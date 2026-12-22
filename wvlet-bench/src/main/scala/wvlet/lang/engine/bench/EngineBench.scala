@@ -166,18 +166,8 @@ object EngineBench extends LogSupport:
         // insertion order, so DuckDB is set up the same way
         execute(conn, s"set parquet_metadata_cache = ${!opts.cold}")
         execute(conn, "set preserve_insertion_order = false")
-      // A `<table>/` folder of Parquet files, when there is one, is read instead of the single
-      // file, to time multi-file scans
-      def folder(t: String): Option[String] = Option(s"${dataDir}/${t}").filter(d =>
-        Files.isDirectory(Paths.get(d))
-      )
-      tables.foreach { t =>
-        // Nested files too, with `key=value` folders as columns, as the engine reads a folder
-        val from = folder(t)
-          .map(d => s"read_parquet('${d}/**/*.parquet', hive_partitioning = true)")
-          .getOrElse(s"'${dataDir}/${t}.parquet'")
-        execute(conn, s"create view ${t} as select * from ${from}")
-      }
+      def folder(t: String): Option[String] = tableFolder(dataDir, t)
+      createViews(conn, dataDir, tables)
       // A folder's Parquet files, nested ones too, as a file-list source is given them
       def filesOf(dir: String): IndexedSeq[String] =
         val s = Files.walk(Paths.get(dir))
@@ -1165,6 +1155,24 @@ object EngineBench extends LogSupport:
     val start = System.nanoTime()
     val rows  = body
     ((System.nanoTime() - start) / 1000000.0, rows)
+
+  /**
+    * A table's `<table>/` folder of Parquet files, which is read instead of the single file when
+    * there is one, to time multi-file scans
+    */
+  private def tableFolder(dataDir: String, table: String): Option[String] = Option(
+    s"${dataDir}/${table}"
+  ).filter(d => Files.isDirectory(Paths.get(d)))
+
+  /** Create a DuckDB view of each table's Parquet files */
+  private[bench] def createViews(conn: Connection, dataDir: String, tables: Seq[String]): Unit =
+    tables.foreach { t =>
+      // Nested files too, with `key=value` folders as columns, as the engine reads a folder
+      val from = tableFolder(dataDir, t)
+        .map(d => s"read_parquet('${d}/**/*.parquet', hive_partitioning = true)")
+        .getOrElse(s"'${dataDir}/${t}.parquet'")
+      execute(conn, s"create view ${t} as select * from ${from}")
+    }
 
   def execute(conn: Connection, sql: String): Unit =
     val st = conn.createStatement()

@@ -128,7 +128,7 @@ engine-bench dist --suite tpcds --data /data/tpcds-sf1000 --skip-local \
 ```
 
 - `wvlet-bench/scripts/gen_tpcds.py` generates TPC-DS as `<table>/` folders in steps, for scale factors that don't fit in DuckDB's `dsdgen`. Its header says how to build the generator it needs.
-- `duckdb-rows` skips queries whose rows are already in the folder, so a stopped run continues where it was.
+- `duckdb-rows` skips queries whose rows are already in the folder, so a stopped run continues where it was. It also skips queries that failed before, unless `--retry` is given.
 - `duckdb.tsv` in the folder gets a line per query run: the query, its time in milliseconds, its row count (-1 on failure), and the error if DuckDB ran out of memory or passed `--timeout`.
 
 ## Runner timing probe

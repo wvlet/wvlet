@@ -160,6 +160,12 @@ case class DistBenchOption(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"--expected-rows ${expectedRows} is not a folder")
+    if expectedRows.nonEmpty &&
+      File(expectedRows).getCanonicalFile == File(outDir, "rows").getCanonicalFile
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"--expected-rows ${expectedRows} is where the distributed rows are written")
     if runs < 0 then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 0, but got ${runs}")
     workerList.foreach { w =>
@@ -377,6 +383,35 @@ object DistributedBench extends LogSupport:
 
   end run
 
+  /** Keep a query's distributed rows, and compare them with DuckDB's if there are expected ones */
+  private def checkRows(
+      opts: DistBenchOption,
+      rowsDir: File,
+      name: String,
+      q: Relation,
+      result: Either[String, EngineResult]
+  )(using Context): ContentsCheck =
+    val file = File(rowsDir, s"${name}.rows")
+    Files.deleteIfExists(file.toPath)
+    result match
+      case Left(_) if opts.expectedRows.isEmpty =>
+        ContentsCheck(ContentsStatus.NotCompared)
+      case Left(_) =>
+        ContentsCheck(ContentsStatus.Error, "the query did not complete")
+      case Right(r) =>
+        try
+          BenchContents.writeEngine(file, r.schema, r.batches)
+          if opts.expectedRows.isEmpty then
+            ContentsCheck(ContentsStatus.NotCompared)
+          else
+            DuckDBRows.compareWith(File(opts.expectedRows), name, q, file)
+        catch
+          // An OutOfMemoryError too: a comparison that didn't finish must not lose the timings
+          case e: Throwable =>
+            ContentsCheck(ContentsStatus.Error, e.toString)
+
+  end checkRows
+
   private def runQueries(opts: DistBenchOption, cluster: HttpCluster, outDir: File): Unit =
     val runs    = opts.runs
     val local   = engine(opts)
@@ -458,14 +493,7 @@ object DistributedBench extends LogSupport:
             (lr == dr).toString
           case _ =>
             ""
-      val rowsFile = File(rowsDir, s"${name}.rows")
-      Files.deleteIfExists(rowsFile.toPath)
-      d.foreach((_, _, r) => BenchContents.writeEngine(rowsFile, r.schema, r.batches))
-      val check =
-        if opts.expectedRows.isEmpty || d.isLeft then
-          ContentsCheck(ContentsStatus.NotCompared)
-        else
-          DuckDBRows.compareWith(File(opts.expectedRows), name, sql, rowsFile)
+      val check = checkRows(opts, rowsDir, name, sql, d.map(_._3))
       checks += name -> check
       if check.detail.nonEmpty then
         info(s"${name}: ${check.detail}")
@@ -520,7 +548,9 @@ object DistributedBench extends LogSupport:
       throw BenchFailed(s"${cluster.stats.lostWorkers.get()} workers were lost")
     val failed = checks.result().filter(_._2.status.failed).map(_._1)
     if failed.nonEmpty then
-      throw BenchFailed(s"Rows differ from DuckDB's: ${failed.mkString(", ")}")
+      throw BenchFailed(
+        s"Queries that failed or differ from DuckDB's rows: ${failed.mkString(", ")}"
+      )
 
   end runQueries
 

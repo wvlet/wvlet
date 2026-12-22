@@ -73,6 +73,16 @@ class EngineBenchMainTest extends UniTest:
     intercept[WvletLangException](
       DistBenchOption(data = "spec/tpch", expectedRows = "no-such-dir").validate()
     )
+    // The distributed rows would replace the expected ones
+    val out = Files.createTempDirectory(Paths.get("target"), "dist-rows-test")
+    Files.createDirectory(out.resolve("rows"))
+    intercept[WvletLangException](
+      DistBenchOption(
+        data = "spec/tpch",
+        expectedRows = out.resolve("rows").toString,
+        outDir = out.toString
+      ).validate()
+    ).getMessage shouldContain "distributed rows"
     intercept[WvletLangException](DuckDBRowsOption(data = "spec/tpch").validate())
   }
 
@@ -109,6 +119,10 @@ class EngineBenchMainTest extends UniTest:
     val tsv = Files.readAllLines(out.resolve("rows/duckdb.tsv"))
     tsv.size shouldBe 2
     tsv.get(0).split("\t", -1).toSeq.patch(1, Nil, 1) shouldBe Seq("q1", "4", "")
+    // A query that DuckDB couldn't finish isn't tried again
+    Files.writeString(out.resolve("rows/duckdb.tsv"), "q14\t9\t-1\tout of memory\n")
+    duckdbRows("q14")
+    Files.exists(out.resolve("rows/q14.rows")) shouldBe false
 
     def dist(outDir: String): Unit = EngineBenchMain.run(
       Seq(

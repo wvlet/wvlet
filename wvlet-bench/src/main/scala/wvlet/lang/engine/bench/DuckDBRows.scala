@@ -23,6 +23,7 @@ import wvlet.uni.log.LogSupport
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.sql.Connection
@@ -65,7 +66,13 @@ case class DuckDBRowsOption(
     )
     maxTempSize: String = "",
     @option(prefix = "--timeout", description = "Seconds before a query is given up (default 1200)")
-    timeout: Int = 1200
+    timeout: Int = 1200,
+    @option(
+      prefix = "--retry",
+      description =
+        "Run the queries that failed or timed out before again, instead of skipping them"
+    )
+    retry: Boolean = false
 ):
   /** Check the options before starting a JVM */
   def validate(): Unit =
@@ -95,13 +102,33 @@ object DuckDBRows extends LogSupport:
     if !f.exists() then
       ContentsCheck(ContentsStatus.NotCompared, s"no DuckDB rows in ${f}")
     else
-      try
-        val expected = BenchContents.read(f)
-        val order    = BenchContents.orderOf(q, sqlOf(q), expected.columns)
-        BenchContents.compare(expected, BenchContents.read(actual), order)
-      catch
-        case NonFatal(e) =>
-          ContentsCheck(ContentsStatus.Error, e.toString)
+      val expected = BenchContents.read(f)
+      val order    = BenchContents.orderOf(q, sqlOf(q), expected.columns)
+      BenchContents.compare(expected, BenchContents.read(actual), order)
+
+  /** Fail when `dir` holds the rows of another suite, scale factor, or data folder */
+  private def checkSource(dir: File, opts: DuckDBRowsOption): Unit =
+    val source = s"suite ${opts.suite}, sf ${opts.sf}, data ${File(opts.data).getCanonicalPath}\n"
+    val f      = File(dir, "source.txt").toPath
+    if !Files.exists(f) then
+      Files.writeString(f, source)
+    else if Files.readString(f) != source then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${dir} holds rows of ${Files.readString(f).trim}, not ${source.trim}")
+
+  private def failedBefore(tsv: Path): Set[String] =
+    if Files.exists(tsv) then
+      Files
+        .readString(tsv)
+        .linesIterator
+        .map(_.split("\t", -1))
+        .collect { case Array(q, _, "-1", _*) =>
+          q
+        }
+        .toSet
+    else
+      Set.empty
 
   private def sqlOf(q: Relation)(using Context): String =
     GenSQL.generateSQLFromRelation(q, addHeader = false).sql
@@ -116,14 +143,7 @@ object DuckDBRows extends LogSupport:
     setIf("memory_limit", opts.memoryLimit)
     setIf("max_temp_directory_size", opts.maxTempSize)
     EngineBench.execute(conn, "set preserve_insertion_order = false")
-    tables.foreach { t =>
-      val from =
-        if File(opts.data, t).isDirectory then
-          s"${opts.data}/${t}/*.parquet"
-        else
-          s"${opts.data}/${t}.parquet"
-      EngineBench.execute(conn, s"create view ${t} as select * from read_parquet('${from}')")
-    }
+    EngineBench.createViews(conn, opts.data, tables)
     conn
 
   /** Run the queries that have no rows yet */
@@ -131,13 +151,19 @@ object DuckDBRows extends LogSupport:
     val suite = DistributedBench.suiteOf(opts.suite)
     val dir   = File(opts.rowsDir)
     dir.mkdirs()
-    val temp = Option(opts.tempDir).filter(_.nonEmpty).map(File(_)).getOrElse(File(dir, "tmp"))
-    val tsv  = File(dir, "duckdb.tsv").toPath
+    checkSource(dir, opts)
+    val temp    = Option(opts.tempDir).filter(_.nonEmpty).map(File(_)).getOrElse(File(dir, "tmp"))
+    val tsv     = File(dir, "duckdb.tsv").toPath
+    val skipped =
+      if opts.retry then
+        Set.empty[String]
+      else
+        failedBefore(tsv)
     val conn = connect(opts, suite.tablesIn(opts.data), temp)
     try
       val todo = DistributedBench
         .queriesOf(suite, EngineBenchMain.list(opts.queries), opts.sf)
-        .filterNot(q => fileOf(dir, q.name).exists())
+        .filterNot(q => fileOf(dir, q.name).exists() || skipped(q.name))
       for DistributedBench.SuiteQuery(name, q, context) <- todo do
         val part  = File(dir, s"${name}.rows.tmp")
         val sql   = sqlOf(q)(using context)

@@ -68,6 +68,13 @@ def gen(step):
 
 if __name__ == "__main__":
     os.makedirs(f"{OUT}-steps", exist_ok=True)
+    params = f"sf {SF} children {CHILDREN}"
+    with open(f"{OUT}-steps/params", "a+") as f:
+        f.seek(0)
+        if (f.read() or params) != params:
+            sys.exit(f"{OUT} was generated with another scale factor or number of children")
+        f.truncate(0)
+        f.write(params)
     start = time.time()
     with Pool(PROCS) as p:
         for step, sec in p.imap_unordered(gen, range(FIRST, LAST)):
