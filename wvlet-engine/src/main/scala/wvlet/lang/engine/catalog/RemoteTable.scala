@@ -192,13 +192,21 @@ private[catalog] final class RemoteTable(
   // Whether uni reads each file as a plain file, asked once per query
   private val plain = mutable.Map.empty[String, Boolean]
 
-  /** [[ParquetDataset.readsAsPlainFile]] of `f`, asked once per query */
+  /**
+    * [[ParquetDataset.readsAsPlainFile]] of `f`, asked once per query, with the errors of
+    * [[RemoteFiles.datasetError]]: it may be the query's first read of the file
+    */
   def readsAsPlainFile(ds: ParquetDataset, f: DatasetFile): Boolean =
     plain.synchronized(plain.get(f.path)) match
       case Some(b) =>
         b
       case None =>
-        val b = scope(ds.readsAsPlainFile(f))
+        val b =
+          try
+            scope(ds.readsAsPlainFile(f))
+          catch
+            case e: Exception =>
+              throw RemoteFiles.datasetError(path, e)
         plain.synchronized(plain.getOrElseUpdate(f.path, b))
 
 end RemoteTable

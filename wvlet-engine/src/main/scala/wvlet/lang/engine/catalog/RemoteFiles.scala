@@ -480,14 +480,15 @@ object RemoteFiles:
       case _ =>
         e
 
-  /** `it`, read from the dataset at `path`, with the errors of [[datasetError]] */
-  private[catalog] def guarded[A](path: String, it: Iterator[A]): Iterator[A] =
+  /** `batches` of the dataset at `path`, opened and read with the errors of [[datasetError]] */
+  private[catalog] def guarded[A](path: String, batches: => Iterator[A]): Iterator[A] =
     def errors[B](body: => B): B =
       try
         body
       catch
         case e: Exception =>
           throw datasetError(path, e)
+    val it = errors(batches)
     new Iterator[A]:
       def hasNext: Boolean = errors(it.hasNext)
       def next(): A        = errors(it.next())

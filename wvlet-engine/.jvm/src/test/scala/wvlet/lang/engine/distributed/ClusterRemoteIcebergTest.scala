@@ -201,10 +201,36 @@ class ClusterRemoteIcebergTest extends UniTest:
             catch
               case e: WvletLangException =>
                 e.getMessage
+              case e: Exception =>
+                fail(s"Replaced ${name}, and the query failed with ${e}")
           s"${name}: ${error}" shouldContain "changed"
+          // The error names the replaced file, not another one
+          error shouldContain name
         }
       }
     }
+  }
+
+  test("should fail with a query error when a data file was replaced after its schema was cached") {
+    val dataFiles = table.map(_._1).filter(n => n.startsWith("data/") && !n.contains("deletes"))
+    for
+      (root, path) <- Seq("/t" -> web, "/bucket/t" -> s3Url)
+      name         <- dataFiles
+    do
+      fresh()
+      val d = descriptorOf(path)
+      // Another query of the same version keeps the table's schema, so that the next one reads no
+      // footer for it
+      rows(d) shouldBe 55
+      server.put(s"${root}/${name}", table.toMap.apply(name), Some("\"replaced\""))
+      def splitRows =
+        SourceDescriptor.open(d).scanSplits(ScanSpec()).get.parts.map(_().map(_.size).sum).sum
+      Seq(() => rows(d), () => splitRows).foreach { read =>
+        val e = intercept[WvletLangException](read())
+        e.statusCode shouldBe StatusCode.QUERY_EXECUTION_FAILURE
+        e.getMessage shouldContain "changed"
+        e.getMessage shouldContain name
+      }
   }
 
   test("should fail a query whose data file was replaced by one of another size") {
