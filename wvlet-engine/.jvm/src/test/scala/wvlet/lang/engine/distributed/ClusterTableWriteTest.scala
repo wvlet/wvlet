@@ -31,11 +31,14 @@ import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogTableTarget
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -252,6 +255,26 @@ class ClusterTableWriteTest extends UniTest:
     ids(w) shouldBe Seq(1L, 2L, 3L)
   }
 
+  test("should end an object's file early when the task's memory runs short") {
+    LogDatabases.setStore("s3://cluster-table-memory", MemoryObjectStore())
+    val root   = s"s3://cluster-table-memory/${System.nanoTime()}"
+    val w      = new LogWarehouse(root, LogWarehouse.create(root))
+    val target = LogTableTarget(w, "t", "01TESTMEMORY", append = false)
+    val sink   = target.sink(longSchema, IndexedSeq(0))
+    val pool   = MemoryPool(1L << 30)
+    val memory = pool.newQuery().withSpill(1L, dir.toString)
+    val fs     =
+      try
+        MemoryContext.withCurrent(memory)(
+          sink.write("01TESTMEMORY-0-0-", longSchema, (longs(1, 2) ++ longs(3)).iterator)
+        )
+      finally memory.close()
+    fs.map(_.rows) shouldBe Seq(2L, 1L)
+    pool.reservedBytes shouldBe 0L
+    target.publish(target.version(), fs) shouldBe PublishResult.Committed
+    ids(w) shouldBe Seq(1L, 2L, 3L)
+  }
+
   test("should write each row once when a worker dies while its tasks write") {
     Seq(copy, grouped).foreach { query =>
       withSession(
@@ -386,6 +409,40 @@ class ClusterTableWriteTest extends UniTest:
     target.publish(target.version(), fs) shouldBe PublishResult.Committed
     target.landed() shouldBe true
     target.publish(target.version(), fs).isInstanceOf[PublishResult.Unknown] shouldBe true
+    ids(w) shouldBe Seq(1L)
+  }
+
+  test("should find a commit whose answer was lost, and remove its staging record") {
+    val store = MemoryObjectStore()
+    LogDatabases.setStore("s3://cluster-table-lost", store)
+    val root   = s"s3://cluster-table-lost/${System.nanoTime()}"
+    val w      = new LogWarehouse(root, LogWarehouse.create(root))
+    val target = LogTableTarget(w, "t", "01TESTLOST", append = false)
+    val fs     = target
+      .sink(longSchema, IndexedSeq(0))
+      .write("01TESTLOST-0-0-", longSchema, longs(1).iterator)
+    val base = target.version()
+    // The log can't be reached from the moment that it has the commit
+    val down                  = AtomicBoolean(false)
+    def isLog(uri: ObjectUri) = uri.key.contains("/log/")
+    def unreachable()         = throw java.io.IOException("unreachable")
+    store.afterWrite =
+      (_, uri) =>
+        if isLog(uri) then
+          down.set(true)
+          unreachable()
+    store.beforeRequest =
+      (_, uri) =>
+        if down.get() && isLog(uri) then
+          unreachable()
+    target.publish(base, fs).isInstanceOf[PublishResult.Unknown] shouldBe true
+    store.afterWrite = (_, _) => ()
+    down.set(false)
+    def staged = store.keys.filter(_.contains("/staging/"))
+    staged.size shouldBe 1
+    target.landed() shouldBe true
+    target.close()
+    staged shouldBe Nil
     ids(w) shouldBe Seq(1L)
   }
 

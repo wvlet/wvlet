@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogFiles
 import wvlet.lang.engine.catalog.lstore.LogProtocol
 import wvlet.lang.engine.catalog.lstore.LogTable
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LocalLogStorage
@@ -113,7 +114,8 @@ end WriteSink
 /**
   * The L-Store database at `root` that a [[WriteSink]] writes table files to, on the object store
   * `store` unless it is a folder. `columnIds` are the table's ids of the sink's columns. A task
-  * starts another file once one has `fileBytes`, as an object is held in memory until it is put
+  * starts another file once one has `fileBytes`. A file for an object store is held in memory until
+  * it is put, so it also ends early when the task's memory runs short
   */
 final case class DatabaseSink(
     root: String,
@@ -153,19 +155,26 @@ final case class DatabaseSink(
     val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
     var written                        = 0L
     var bytes: LogFiles.ChecksumStream = null
-    storage.putStream(path) { out =>
-      bytes = LogFiles.ChecksumStream(out)
-      val part =
-        new Iterator[Batch]:
-          def hasNext: Boolean = (written == 0 || bytes.size < fileBytes) && rows.hasNext
-          def next(): Batch    =
-            val b = rows.next()
-            stats.add(b)
-            written += b.size
-            b
-      // The writer closes `bytes`, which closes `out`
-      DataFileWriter.writeParquet(bytes, schema, part, columnIds.map(LogTable.fieldIdOf))
-    }
+    val memory                         = MemoryContext.current.child()
+    // The buffer's spare room, and its copy when it is put
+    def fits: Boolean =
+      bytes.size < fileBytes &&
+        (store.isEmpty || memory.tryReserve(3 * bytes.size - memory.reservedBytes))
+    try
+      storage.putStream(path) { out =>
+        bytes = LogFiles.ChecksumStream(out)
+        val part =
+          new Iterator[Batch]:
+            def hasNext: Boolean = (written == 0 || fits) && rows.hasNext
+            def next(): Batch    =
+              val b = rows.next()
+              stats.add(b)
+              written += b.size
+              b
+        // The writer closes `bytes`, which closes `out`
+        DataFileWriter.writeParquet(bytes, schema, part, columnIds.map(LogTable.fieldIdOf))
+      }
+    finally memory.release()
     WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 
   end writeOne

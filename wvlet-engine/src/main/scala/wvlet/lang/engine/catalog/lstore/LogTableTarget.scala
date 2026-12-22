@@ -53,7 +53,9 @@ class LogTableTarget(
   private val catalog                                          = warehouse.catalog
   private var planned: Option[(LogTableWrite, LogTableLayout)] = None
   private var sent                                             = false
-  private var committed                                        = Option.empty[Long]
+  // Whether `staging/<writeId>` may still exist: a commit without an answer keeps it
+  private var recorded  = false
+  private var committed = Option.empty[Long]
 
   /**
     * The sink of rows with the columns of `schema`, each read from the query's column at `sources`.
@@ -97,11 +99,14 @@ class LogTableTarget(
             )
         addFiles(files.map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum)))
         sent = true
+        recorded = true
         tx.commit() match
           case CommitResult.Committed(seq) =>
             committed = Some(seq)
+            recorded = false
             PublishResult.Committed
           case CommitResult.Conflict(reason) =>
+            recorded = false
             PublishResult.Refused(
               StatusCode
                 .COMMIT_CONFLICT
@@ -122,6 +127,11 @@ class LogTableTarget(
   def landed(): Boolean =
     committed = catalog.latest.commit(writeId).map(_.seq)
     committed.isDefined
+
+  override def close(): Unit =
+    if recorded then
+      catalog.storage.delete(StagedChanges.stagingPath(writeId))
+      recorded = false
 
   def files(): Seq[String] = planned
     .toSeq

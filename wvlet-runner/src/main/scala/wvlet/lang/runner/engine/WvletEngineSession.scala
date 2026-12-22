@@ -2664,6 +2664,13 @@ class WvletEngineSession private (
     else
       engine
 
+  // The engine whose query writes a table. A transaction block stages its tables here
+  private def tableWriteEngine(using Context): WvletEngine =
+    if inTransaction then
+      engine
+    else
+      writeEngine
+
   // Why the cluster's workers can't write the rows of `save`
   private def whyNotOnWorkers(save: Save)(using ctx: Context): Option[String] =
     val hosted = save.isForTable && hostedOf(save.targetName).isDefined
@@ -2671,6 +2678,9 @@ class WvletEngineSession private (
       save match
         case s if hosted =>
           Some("workers write only L-Store tables and folders of Parquet files")
+        // Asking the writer for its table's database would pick the block's
+        case s if s.isForTable && inTransaction =>
+          Some("a transaction block writes its tables here")
         case s: SaveTo if s.isForTable =>
           writer.whyNotOnWorkers(tableKey(s.targetName), append = false)
         case a: AppendTo if a.isForTable && !a.isMerge && a.keyColumns.isEmpty =>
@@ -2722,7 +2732,7 @@ class WvletEngineSession private (
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
           writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
         case s: SaveTo if s.isForTable =>
-          registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, writeEngine))
+          registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
         case a: AppendTo if a.isForTable && a.isMerge =>
           registerSchema(
             writer.mergeInto(
@@ -2740,7 +2750,7 @@ class WvletEngineSession private (
               a.child,
               columns = a.columns.map(_.leafName),
               keys = a.keyColumns.map(_.leafName),
-              writeEngine = writeEngine
+              writeEngine = tableWriteEngine
             )
           )
         case d: Delete if d.isForTable =>

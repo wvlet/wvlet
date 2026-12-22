@@ -185,8 +185,7 @@ object ClusterWire:
         val replay   = in.readBoolean()
         val cand     = in.readBoolean()
         val verify   = in.readBoolean()
-        val fragment = new Array[Byte](in.readInt())
-        in.readFully(fragment)
+        val fragment = readBytes(in)
         (
           QueryStage(
             id,
@@ -254,11 +253,10 @@ object ClusterWire:
 
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
-    val fragment = new Array[Byte](in.readInt())
-    in.readFully(fragment)
-    val tasks  = in.readInt()
-    val output = readPartitioning(in)
-    val inputs =
+    val fragment = readBytes(in)
+    val tasks    = in.readInt()
+    val output   = readPartitioning(in)
+    val inputs   =
       Seq
         .fill(in.readInt()) {
           val stage = in.readInt()
@@ -414,7 +412,6 @@ object ClusterWire:
     val code = StatusCode.values.find(_.name == name).getOrElse(StatusCode.QUERY_EXECUTION_FAILURE)
     code.newException(readText(in))
 
-  /** Text longer than writeUTF's 64 KB limit (error messages, plans) */
   private def writeBytes(out: DataOutputStream, b: Array[Byte]): Unit =
     out.writeInt(b.length)
     out.write(b)
@@ -424,15 +421,16 @@ object ClusterWire:
     in.readFully(b)
     b
 
-  def writeText(out: DataOutputStream, s: String): Unit =
-    val b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    out.writeInt(b.length)
-    out.write(b)
+  /** Text longer than writeUTF's 64 KB limit (error messages, plans) */
+  def writeText(out: DataOutputStream, s: String): Unit = writeBytes(
+    out,
+    s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+  )
 
-  def readText(in: DataInputStream): String =
-    val b = new Array[Byte](in.readInt())
-    in.readFully(b)
-    String(b, java.nio.charset.StandardCharsets.UTF_8)
+  def readText(in: DataInputStream): String = String(
+    readBytes(in),
+    java.nio.charset.StandardCharsets.UTF_8
+  )
 
   /** A fetch answer: pages as their checked bytes ([[ExchangePage.read]] verifies each) */
   def writeFetch(out: DataOutputStream, r: FetchResult): Unit =
@@ -458,9 +456,7 @@ object ClusterWire:
         val finished = in.readBoolean()
         val pages    =
           IndexedSeq.fill(in.readInt()) {
-            val b = new Array[Byte](in.readInt())
-            in.readFully(b)
-            ExchangePage.read(b)
+            ExchangePage.read(readBytes(in))
           }
         FetchResult.Pages(pages, next, finished)
       case 1 =>

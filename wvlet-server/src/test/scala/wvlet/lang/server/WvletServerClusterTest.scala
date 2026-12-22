@@ -123,6 +123,16 @@ class WvletServerClusterTest extends UniTest:
           .exists(
             _.contains("Runs on the local engine: workers don't delete or update rows")
           ) shouldBe true
+        // A block's database is the first one it writes to, which this doesn't
+        run(service, s"create database '${out}/db2' as w2").errors shouldBe Nil
+        val block = run(
+          service,
+          s"""transaction {
+             |  from [[1]] as t(x) save to w.main.t if not exists
+             |  from [[1]] as t(x) save to w2.main.u
+             |}""".stripMargin
+        )
+        block.errors shouldBe Nil
         val csv = run(service, s"${rows}\nsave to '${out}/t.csv'")
         csv.errors shouldBe Nil
         csv.enginePlans.head shouldContain
