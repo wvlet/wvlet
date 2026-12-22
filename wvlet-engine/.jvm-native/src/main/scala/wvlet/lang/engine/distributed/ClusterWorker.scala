@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
@@ -271,6 +273,8 @@ class ClusterWorker(
       case e: java.io.IOException =>
         // The heartbeat registers once the coordinator answers
         warn(s"Worker ${info.id} can't reach the coordinator yet: ${e}")
+      case e: WvletLangException if e.statusCode == StatusCode.WORKER_UNREACHABLE =>
+        warn(s"${e.getMessage}. Trying again")
     heartbeat.start()
     threads.foreach(_.start())
 
@@ -403,7 +407,10 @@ class ClusterWorker(
                 lastContact = 0L
               else
                 coordinator.register(registration)
-                warn(s"Worker ${info.id} was declared lost and registered again")
+                if lastContact == 0L then
+                  info(s"Worker ${info.id} joined the cluster")
+                else
+                  warn(s"Worker ${info.id} was declared lost and registered again")
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
@@ -671,6 +678,8 @@ class ClusterWorker(
             finally helped.addAndGet(System.nanoTime() - t0)
         ,
         check = () => rt.check(),
+        reader = s"Worker ${info.id}",
+        unreachableMillis = options.leaseMillis * LocatingProducers.UnreachableLeases,
         store = options.exchangeStore,
         waitForLost = !split
       ),
