@@ -64,13 +64,28 @@ private[expr] object CompiledBytes:
     case BigEndian64
     case Xor
 
+    /** `length`: code points of text, or bytes of binary values */
+    case Length(binary: Boolean)
+
+    /** `lower` or `upper` */
+    case CaseMap(upper: Boolean)
+
+    /** `trim`, `ltrim`, or `rtrim` of DuckDB's spaces ([[TrimSpaces]]) */
+    case Trim(left: Boolean, right: Boolean)
+
+    /** `starts_with` */
+    case StartsWith
+
+    /** `replace` of a non-empty constant by a constant */
+    case Replace(from: Array[Byte], to: Array[Byte])
+
     /**
       * Whether the function runs on a guard's active rows only: it can fail, or costs enough per
       * row that skipping rows pays
       */
     def onActiveRows: Boolean =
       this match
-        case _: Fn.Concat | _: Fn.Digest | Fn.BigEndian64 =>
+        case _: Fn.Concat | _: Fn.Digest | Fn.BigEndian64 | _: Fn.CaseMap | _: Fn.Replace =>
           true
         case _ =>
           false
@@ -118,6 +133,25 @@ private[expr] object CompiledBytes:
         Some(Fn.BigEndian64)
       case "xor" if !r.nullSafe && r.ptype == PType.Int64 && args(PType.Int64, PType.Int64) =>
         Some(Fn.Xor)
+      case "length" if !r.nullSafe && r.ptype == PType.Int64 && args(PType.Str) =>
+        Some(Fn.Length(binary = false))
+      case "length" if !r.nullSafe && r.ptype == PType.Int64 && args(PType.BinaryT) =>
+        Some(Fn.Length(binary = true))
+      case "lower" | "upper"
+          if !r.nullSafe && r.ptype == PType.Str && args(PType.Str) &&
+            AsciiBytesKernel.asciiCaseIsRoot =>
+        Some(Fn.CaseMap(upper = r.name == "upper"))
+      case "trim" | "ltrim" | "rtrim" if !r.nullSafe && r.ptype == PType.Str && args(PType.Str) =>
+        Some(Fn.Trim(left = r.name != "rtrim", right = r.name != "ltrim"))
+      case "starts_with" if !r.nullSafe && r.ptype == PType.Bool && args(PType.Str, PType.Str) =>
+        Some(Fn.StartsWith)
+      case "replace"
+          if !r.nullSafe && r.ptype == PType.Str && args(PType.Str, PType.Str, PType.Str) =>
+        (constBytes(r.args(1)), constBytes(r.args(2))) match
+          case (Some(from), Some(to)) if from.nonEmpty =>
+            Some(Fn.Replace(from, to))
+          case _ =>
+            None
       case _ =>
         None
     end match

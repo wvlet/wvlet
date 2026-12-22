@@ -73,7 +73,7 @@ object AsciiBytesKernel:
 
   // String.toLowerCase/toUpperCase use the default locale, which maps ASCII letters as the byte
   // path does in every locale but Turkish and Azeri (dotted and dotless i)
-  private val asciiCaseIsRoot: Boolean =
+  private[expr] val asciiCaseIsRoot: Boolean =
     val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     val lower = "abcdefghijklmnopqrstuvwxyz"
     upper.toLowerCase == lower && lower.toUpperCase == upper
