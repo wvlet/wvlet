@@ -1609,29 +1609,28 @@ class QueryExecutor(
       throw QueryCancel.cancelled()
 
   /**
-    * Drop the temporary copies created since `mark`. Runs with the thread's interrupt cleared, so a
-    * cancelled statement still drops them; a failed drop is logged, not thrown
+    * Drop the temporary copies created since `mark`, also after a cancelled statement; a failed
+    * drop is logged, not thrown
     */
   private def dropCopies(mark: Int): Unit =
     if copies.size > mark then
-      val interrupted = Thread.interrupted()
       try
         given QueryProgressMonitor = QueryProgressMonitor.noOp
-        copies
-          .drop(mark)
-          .reverse
-          .foreach { (site, table) =>
-            Try(
-              dbConnectorProvider
-                .getDBConnector(connectorConfig(site).get)
-                .execute(PinnedCopies.dropTable(table))
-            ).failed
-              .foreach(e => warn(s"Failed to drop the temporary copy ${table} on ${site}: ${e}"))
-          }
+        QueryCancel.runCleanup {
+          copies
+            .drop(mark)
+            .reverse
+            .foreach { (site, table) =>
+              Try(
+                dbConnectorProvider
+                  .getDBConnector(connectorConfig(site).get)
+                  .execute(PinnedCopies.dropTable(table))
+              ).failed
+                .foreach(e => warn(s"Failed to drop the temporary copy ${table} on ${site}: ${e}"))
+            }
+        }
       finally
         copies.remove(mark, copies.size - mark)
-        if interrupted then
-          Thread.currentThread().interrupt()
 
   /** The plan with each pinned model's inputs from other sites inlined into it */
   private def shipPinnedInputs(plan: LogicalPlan)(using context: Context): LogicalPlan =
@@ -2256,7 +2255,9 @@ class QueryExecutor(
             case Some(session) =>
               session.dropTemporary(staging)
             case None =>
-              activeDBConnector.execute(s"""drop table if exists "${staging}"""")
+              QueryCancel.runCleanup(
+                activeDBConnector.execute(s"""drop table if exists "${staging}"""")
+              )
         catch
           case scala.util.control.NonFatal(e) =>
             debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")

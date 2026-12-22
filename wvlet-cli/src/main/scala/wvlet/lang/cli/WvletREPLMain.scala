@@ -85,7 +85,7 @@ class WvletREPLMain(
     terminalDesign
       .bindProvider[WvletScriptRunner, REPLTerminal, WvletREPL] {
         (runner: WvletScriptRunner, terminal: REPLTerminal) =>
-          WvletREPL(runner, terminal)
+          WvletREPL(runner, terminal, replOpts.timeoutMillis)
       }
       .bindInstance[Profile](currentProfile)
       .bindInstance[WorkEnv](WorkEnv(path = replOpts.workFolder, logLevel = cliOption.logLevel))

@@ -8,6 +8,7 @@ import wvlet.lang.compiler.analyzer.duckdb.QueryResultPrinter as CsvPrinter
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
@@ -308,7 +309,7 @@ trait WvletCliCommands extends LogSupport:
   }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
-    val result = execute(opt, runOpt)
+    val result = QueryCancel.withTimeout(runOpt.timeoutMillis)(execute(opt, runOpt))
     val output =
       runOpt.format.toLowerCase match
         case "csv" =>
