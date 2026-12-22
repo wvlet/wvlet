@@ -365,8 +365,8 @@ class EngineCompiledExprsTest extends UniTest:
        |select k, r.m
        |order by (k % 7) * 2 + k desc, k % 3 + m % 5, m""".stripMargin
 
-  /** The compiled expressions of the sort keys and hash join keys */
-  private def compiledKeys(e: WvletEngine, q: String): Int =
+  /** The compiled expressions of the sort keys (`sort`) or else the hash join keys */
+  private def compiledKeys(e: WvletEngine, q: String, sort: Boolean): Int =
     def in(x: VExpr): Int =
       (
         if isCompiled(x) then
@@ -377,9 +377,9 @@ class EngineCompiledExprsTest extends UniTest:
     def collect(op: Operator): Int =
       (
         op match
-          case s: SortOp =>
+          case s: SortOp if sort =>
             s.keys.map(k => in(k.expr)).sum
-          case j: HashJoinOp =>
+          case j: HashJoinOp if !sort =>
             j.leftKeys.map(in).sum + j.rightKeys.map(in).sum
           case _ =>
             0
@@ -387,8 +387,10 @@ class EngineCompiledExprsTest extends UniTest:
     runOf(q)(r => collect(e.physicalPlan(r)))
 
   test("compile computed join keys and sort keys, with the same rows and plan") {
-    (compiledKeys(on, keys) >= 4) shouldBe true
-    compiledKeys(off, keys) shouldBe 0
+    (compiledKeys(on, keys, sort = true) >= 2) shouldBe true
+    (compiledKeys(on, keys, sort = false) >= 4) shouldBe true
+    compiledKeys(off, keys, sort = true) shouldBe 0
+    compiledKeys(off, keys, sort = false) shouldBe 0
     runOf(keys)(r => on.explain(r)) shouldBe runOf(keys)(r => off.explain(r))
     val rows = runOf(keys)(r => on.execute(r)).rows.map(_.toSeq).toSeq
     rows shouldBe runOf(keys)(r => off.execute(r)).rows.map(_.toSeq).toSeq

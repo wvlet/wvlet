@@ -829,8 +829,8 @@ object Lowering:
       JoinOrderOptimizer.semiJoinOp(
         lower(f.build),
         lower(f.probe),
-        f.buildKeys.map(_.lower(positions(f.build))),
-        f.probeKeys.map(_.lower(positions(f.probe))),
+        f.buildKeys.map(keyExpr(_, positions(f.build))),
+        f.probeKeys.map(keyExpr(_, positions(f.probe))),
         JoinKind.Semi,
         f.matches.map(_.lower(inputs)),
         buildLeft = true,
