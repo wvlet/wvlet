@@ -13,6 +13,9 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.uni.util.ULID
+
+import java.util.concurrent.CountDownLatch
 import scala.collection.mutable
 
 /**
@@ -36,10 +39,14 @@ class JobAdmission(
   val lock: Object = Object()
 
   // Guarded by `lock`
-  private val queues     = JobQueues(q => limitsOf(q))
-  private val starts     = mutable.HashMap.empty[String, () => Unit]
-  private val flowLimits = mutable.HashMap.empty[QueuePath, Int]
-  private var closed     = false
+  private val queues = JobQueues(q => limitsOf(q))
+  private val starts = mutable.HashMap.empty[String, () => Unit]
+  // The stage queries of running flow runs. In a tree of their own with the same limits: a run holds
+  // its slot until its stages end, so a queue full of runs would never let a stage start
+  private val stages      = JobQueues(q => limitsOf(q).noMaxQueued())
+  private val stageStarts = mutable.HashMap.empty[String, CountDownLatch]
+  private val flowLimits  = mutable.HashMap.empty[QueuePath, Int]
+  private var closed      = false
 
   /** The settings of a queue; the root has the server's own limits */
   def limitsOf(queue: QueuePath): QueueLimits =
@@ -118,7 +125,39 @@ class JobAdmission(
     dispatch()
   }
 
-  /** Starts no more jobs */
+  /**
+    * Waits until a stage of a flow run in `queue` may run its query, and returns what frees the
+    * slot. An interrupt ends the wait
+    */
+  def acquireStage(queue: QueuePath): AutoCloseable =
+    val id      = ULID.newULIDString
+    val started = CountDownLatch(1)
+    lock.synchronized {
+      stages.submit(id, queue, id)
+      stageStarts += id -> started
+      stages.ready(id)
+      dispatch()
+    }
+    try
+      started.await()
+      () => releaseStage(id)
+    catch
+      case e: InterruptedException =>
+        releaseStage(id)
+        throw e
+
+  private def releaseStage(id: String): Unit = lock.synchronized {
+    if stages.cancel(id) then
+      stageStarts -= id
+    else
+      stages.finish(id)
+    dispatch()
+  }
+
+  /** The running and waiting stage queries of every queue that holds any */
+  def stageUsage: Map[QueuePath, (Int, Int)] = lock.synchronized(stages.usage)
+
+  /** Starts no more jobs. The stages of running ones go on */
   def close(): Unit = lock.synchronized {
     closed = true
   }
@@ -130,6 +169,11 @@ class JobAdmission(
         .takeWhile(_.isDefined)
         .flatten
         .foreach(jobId => starts.remove(jobId).foreach(_.apply()))
+    Iterator
+      .continually(stages.startNext(hasResources = hasMemory()))
+      .takeWhile(_.isDefined)
+      .flatten
+      .foreach(id => stageStarts.remove(id).foreach(_.countDown()))
 
   private def forgetIdleFlows(): Unit =
     if flowLimits.nonEmpty then

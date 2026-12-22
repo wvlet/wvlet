@@ -15,6 +15,8 @@ package wvlet.lang.server.job
 
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 
 /** What [[JobAdmission]] adds to the queues: starting jobs, and the runs of limited flows */
@@ -54,6 +56,49 @@ class JobAdmissionTest extends UniTest:
     e.started.last shouldBe "daily-2"
     e.admission.finish("daily-2")
     e.flowUsage("sales.daily") shouldBe None
+  }
+
+  test("should let stages run beside the runs that fill their queue, within its limit") {
+    val e = Env()
+    (1 to 3).foreach(i => e.submit(s"run-${i}"))
+    val held    = (1 to 3).map(_ => e.admission.acquireStage(batch))
+    val entered = CountDownLatch(1)
+    val waiter  = Thread(() =>
+      val slot = e.admission.acquireStage(batch)
+      entered.countDown()
+      slot.close()
+    )
+    waiter.start()
+    def awaitUsage(expected: Option[(Int, Int)]): Unit =
+      val deadline = System.currentTimeMillis() + 10000
+      while e.admission.stageUsage.get(batch) != expected && System.currentTimeMillis() < deadline
+      do
+        Thread.sleep(5)
+      e.admission.stageUsage.get(batch) shouldBe expected
+    awaitUsage(Some((3, 1)))
+    entered.getCount shouldBe 1L
+    // Closing twice frees one slot
+    held.head.close()
+    held.head.close()
+    entered.await(10, TimeUnit.SECONDS) shouldBe true
+    waiter.join()
+
+    // A stage that is stopped while it waits leaves nothing behind
+    val again       = e.admission.acquireStage(batch)
+    val interrupted = Thread(() =>
+      try
+        e.admission.acquireStage(batch).close()
+      catch
+        case _: InterruptedException =>
+          ()
+    )
+    interrupted.start()
+    awaitUsage(Some((3, 1)))
+    interrupted.interrupt()
+    interrupted.join()
+    (again +: held.tail).foreach(_.close())
+    e.admission.stageUsage.get(batch) shouldBe None
+    e.admission.usage(batch) shouldBe (3, 0)
   }
 
   test("should apply the limit of a flow's newest revision to the runs that wait") {
