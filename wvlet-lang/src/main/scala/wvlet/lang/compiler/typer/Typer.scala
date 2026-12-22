@@ -192,6 +192,14 @@ object Typer extends Phase("typer") with LogSupport:
       case _ =>
         false
 
+  /** The values of a struct column in a group. A sampled file may not show all of its fields */
+  private def isGroupOfStructs(t: Type): Boolean =
+    t match
+      case DataType.ArrayType(_: DataType.RecordType) =>
+        true
+      case _ =>
+        false
+
   /** A function of this name that could take a value of type `t` as its first argument */
   private def hasFunctionFor(name: String, t: Type)(using ctx: Context): Boolean =
     def accepts(param: DataType): Boolean =
@@ -282,6 +290,7 @@ object Typer extends Phase("typer") with LogSupport:
       case d: DotRef
           if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
             !calls.containsKey(d) && !isAlias(d.qualifier) &&
+            !(grouped && isGroupOfStructs(d.qualifier.tpe)) &&
             !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
         unknownMember(d, grouped)
       case op: ArithmeticBinaryExpr

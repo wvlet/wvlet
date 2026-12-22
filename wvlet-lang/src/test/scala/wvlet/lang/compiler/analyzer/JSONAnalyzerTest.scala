@@ -65,7 +65,7 @@ class JSONAnalyzerTest extends UniTest:
     val types = columnTypes(
       JSONAnalyzer.analyzeJSONContent(json, isJsonLines = false, sampleSize = 1)
     )
-    types shouldBe Map("id" -> DataType.LongType, "tags" -> DataType.StringType)
+    types shouldBe Map("id" -> DataType.LongType, "tags" -> DataType.ArrayType(DataType.StringType))
   }
 
   test("analyze a JSON file from the spec folder") {
@@ -103,6 +103,22 @@ class JSONAnalyzerTest extends UniTest:
       JSONAnalyzer.analyzeJSONContent(jsonl, isJsonLines = true, sampleSize = 10)
     )
     types shouldBe Map("id" -> DataType.LongType)
+  }
+
+  test("type a nested value as one column") {
+    val json =
+      """{"a": {"x": 1, "in": {"y": "p"}}, "b": [{"z": 1}], "c": null, "d": {}, "e": null}
+      |{"a": {"x": 2.5, "w": true}, "b": [], "c": null, "d": {}, "e": 3}
+      |{"a": null, "b": null, "c": null, "d": null, "e": null}""".stripMargin
+    val rel = JSONAnalyzer.analyzeJSONContent(json, isJsonLines = true)
+    rel.fields.map(f => f.name.name -> f.dataType.typeDescription).toList shouldBe
+      List(
+        "a" -> "record(x:double,in:record(y:string),w:boolean)",
+        "b" -> "array(record(z:long))",
+        "c" -> "null",
+        "d" -> "any",
+        "e" -> "long"
+      )
   }
 
 end JSONAnalyzerTest

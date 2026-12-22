@@ -1557,9 +1557,10 @@ object ScalarFunctions:
       Coalesce(args, commonType(args))
     }
     reg("nullif")(exactly(2)) { args =>
-      val t = PType.common(args(0).ptype, args(1).ptype)
-      nullSafeFn("nullif", Seq(CastExpr(args(0), t), CastExpr(args(1), t)), args(0).ptype) { a =>
-        if a(0) != null && a(1) != null && ValueOps.compare(a(0), a(1)) == 0 then
+      val t        = PType.common(args(0).ptype, args(1).ptype)
+      val compared = args.map(CastExpr(_, t))
+      nullSafeFn("nullif", args.head +: compared, args(0).ptype) { a =>
+        if a(1) != null && a(2) != null && ValueOps.compare(a(1), a(2)) == 0 then
           null
         else
           a(0)
