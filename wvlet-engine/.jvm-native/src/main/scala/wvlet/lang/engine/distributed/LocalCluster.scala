@@ -33,14 +33,27 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
     with AutoCloseable:
 
   private val transport: PageTransport =
-    (worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =>
-      PageTransport.direct(
-        workers(worker.id.stripPrefix("w").toInt).output,
+    new PageTransport:
+      private def workerOf(w: WorkerInfo) = workers(w.id.stripPrefix("w").toInt)
+
+      def fetcher(
+          worker: WorkerInfo,
+          task: ProducerTask,
+          attempt: Int,
+          consumer: String
+      ): PageFetcher = PageTransport.direct(
+        workerOf(worker).output,
         AttemptId(task.query, task.stage, task.task, attempt),
         consumer,
         options.heartbeatMillis,
         1
       )
+
+      override def probe(worker: WorkerInfo): WorkerProbe =
+        if workerOf(worker).isAlive then
+          WorkerProbe.Reachable
+        else
+          WorkerProbe.Refused
 
   val coordinator = ClusterCoordinator(engine, clusterOptions, transport)
 
@@ -58,7 +71,7 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   private val workers =
     IndexedSeq.tabulate(options.workers) { i =>
       ClusterWorker(
-        WorkerInfo(s"w${i}", "local"),
+        WorkerInfo(s"w${i}", s"local/w${i}"),
         engine.noAccelerator(),
         coordinator,
         transport,

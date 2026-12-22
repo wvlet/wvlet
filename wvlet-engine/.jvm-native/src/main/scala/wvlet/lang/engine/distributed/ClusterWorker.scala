@@ -496,7 +496,7 @@ class ClusterWorker(
         .StatusCode
         .NOT_IMPLEMENTED
         .newException(s"Worker ${info.id} has no exchange store for durable task ${a}")
-      coordinator.fail(info.id, a, e, retry = false)
+      coordinator.fail(info.id, a, e, TaskFailure.Environment)
       return
     val objectTier = options
       .exchangeStore
@@ -578,11 +578,7 @@ class ClusterWorker(
       case e: Throwable if rt.stopped || !alive =>
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
-        val lost = Iterator
-          .iterate[Throwable](e)(_.getCause)
-          .takeWhile(_ != null)
-          .exists(_.isInstanceOf[ProducerLost])
-        report(rt)(coordinator.fail(info.id, a, e, retry = lost))
+        report(rt)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
     finally
       running.remove(a)
       out.signal()

@@ -113,6 +113,8 @@ object ClusterTimeline:
           "left the cluster"
         else if running && worker.exists(_.status == ClusterWorkerStatus.DRAINING) then
           s"leaving, ${busy} of ${slots} busy"
+        else if running && worker.exists(_.status == ClusterWorkerStatus.SUSPENDED) then
+          "▲ suspended"
         else if !running then
           val ran  = spans.map(s => clip(s, a)).sum
           val time = slots * (a.toMillis - since)

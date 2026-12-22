@@ -35,8 +35,8 @@ class HttpBloomFetchTest extends UniTest:
         keys: Map[Int, KeyStats]
     ): Unit = ()
 
-    def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit = ()
-    def bloom(query: String, id: Long): Array[Byte]                                      =
+    def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = ()
+    def bloom(query: String, id: Long): Array[Byte]                                          =
       if query == "q1" && id == 7L then
         ClusterWire.write(filter.write)
       else
