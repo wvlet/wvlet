@@ -910,12 +910,13 @@ final class ObjVec(
       values(i)
 
   def gather(idx: Array[Int], n: Int): Vec =
+    val vs  = values
     val out = new Array[AnyRef](n)
     var i   = 0
     while i < n do
       val k = idx(i)
       if k >= 0 then
-        out(i) = values(k)
+        out(i) = vs(k)
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
     ObjVec(ptype, out, outNulls)
