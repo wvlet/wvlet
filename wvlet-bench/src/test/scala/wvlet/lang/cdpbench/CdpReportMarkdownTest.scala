@@ -73,6 +73,80 @@ class CdpReportMarkdownTest extends UniTest:
     md.shouldContain("import database 'target/cdp-bench/run-x/L0' as cdp")
   }
 
+  test("report each job's cost per strategy and where B differs from L0") {
+    def flow(s: String, epoch: Int, step: String, name: String, ms: Long) = CdpFlowMetric(
+      s,
+      epoch,
+      step,
+      name,
+      ms,
+      Nil
+    )
+    val steps =
+      Seq(1, 2, 3).flatMap(e =>
+        Seq(
+          metric("B", e, "prep", 100),
+          metric("B", e, "journey", 30),
+          metric("B", e, "statistics", 9)
+        )
+      ) :+ metric("B", 1, "offer", 500)
+    val flows = Seq(1, 2, 3).flatMap(e =>
+      Seq(
+        flow("B", e, "prep", "cdp_erasure", 1),
+        flow("B", e, "prep", "cdp_events_full", 4),
+        flow("B", e, "prep", "cdp_unify_pass", 10L * e),
+        flow("B", e, "prep", "cdp_activities_full", 3),
+        flow("B", e, "prep", "cdp_attributes_full", 2),
+        flow("B", e, "prep", "cdp_product_catalog_full", 5),
+        flow("B", e, "prep", "segment_queries", 20),
+        flow("B", e, "prep", "cdp_progress", 1),
+        flow("B", e, "journey", "cdp_journey_tick", 15),
+        flow("B", e, "journey", "cdp_stats", 6)
+      )
+    )
+    val costs = CdpJobReport.costs(steps, flows)
+    costs.filter(_.epoch == 1).map(c => c.job -> c.ms) shouldBe
+      Seq(
+        "ingestion"      -> 5.0,
+        "unification"    -> 10.0,
+        "audience build" -> 5.0,
+        "segmentation"   -> 25.0,
+        "statistics"     -> 15.0,
+        "journey"        -> 15.0,
+        // 130 ms of prep and journey, less the 66 ms of their flows
+        "overhead" -> 64.0
+      )
+    val found = Seq(
+      CdpJobFinding(1, "unification", "identity_map", 10, 11, Some(1), Some(2)),
+      CdpJobFinding(2, "unification", "identity_map", 10, 10, Some(0), Some(0)),
+      CdpJobFinding(2, "segmentation", "audience_members", 7, 7, Some(0), Some(0)),
+      CdpJobFinding(2, "ingestion", "events", 2000000, 2000001, None, None)
+    )
+    val md = CdpJobReport.markdown(Seq("B"), costs, found)
+    // The median of the epochs after the first
+    md.shouldContain("| unification | 25 |")
+    md.shouldContain("| unification | identity_map | 1 | 1 | 2 |")
+    md.shouldContain("| segmentation | none | 0 | 0 | 0 |")
+    // Too large to count its rows, but reported as different
+    md.shouldContain("| ingestion | events | 1 | 0+ | 0+ |")
+    md.shouldContain("| journey | not compared | 0 | 0 | 0 |")
+  }
+
+  test("assign every flow a strategy runs to a job") {
+    val expected = Seq[(String, CdpStrategy => Seq[CdpFlowCall])](
+      CdpJobReport.ingestion     -> (_.events),
+      CdpJobReport.unification   -> (_.identity),
+      CdpJobReport.audienceBuild -> (s => s.profiles ++ s.attributes),
+      CdpJobReport.segmentation  -> (s => s.window ++ s.audiences ++ s.backfill)
+    )
+    for
+      s            <- CdpStrategy.selectable
+      (job, calls) <- expected
+      c            <- calls(s)
+    do
+      (c.name, CdpJobReport.jobOf(c.name)) shouldBe (c.name, Some(job))
+  }
+
   test("explain the break-even lifetime of each churn cell with B") {
     def cell(s: String, fixture: String, audiences: Int, breakEven: Option[Long]) = CdpChurnCell(
       fixture,

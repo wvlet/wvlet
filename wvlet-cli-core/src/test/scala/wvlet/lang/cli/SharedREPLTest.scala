@@ -64,6 +64,16 @@ class SharedREPLTest extends UniTest:
     }
   }
 
+  test("stop a query at the timeout") {
+    // The join runs for minutes without a timeout
+    val join =
+      "from tpch.tiny.lineitem as a join tpch.tiny.lineitem as b on a.l_orderkey < b.l_partkey " +
+        "and a.l_comment < b.l_comment agg _.count as c"
+    runRepl("timeout 300ms;\r", s"${join}\n\u0014", "\u0003").map { r =>
+      r.screen shouldContain "timeout of 300ms"
+    }
+  }
+
   test("run a shell command with !") {
     runRepl("! echo hello-from-shell\r", "!echo no-space | cat\r", "! echo keep-semicolon\\;\r")
       .map { r =>

@@ -516,7 +516,7 @@ class ModelParameterScopeTest extends UniTest:
         """model b(c: any) = { from r0 select id, c as y }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a column argument, three levels down",
@@ -524,21 +524,21 @@ class ModelParameterScopeTest extends UniTest:
           |model b(c: any) = { from a(c) }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "an integer column argument when the parameter is a string",
         """model b(c: any) = { from r0 select id, c as y }
           |model m(c: any, v: string) = { from b(c) select id, y, v as z }
           |from m(v, 'q')""".stripMargin,
-        "id:long, y:long, z:string"
+        "id:int, y:int, z:string"
       ),
       (
         "a column argument of a model in a join",
         """model b(c: any) = { from r0 select id, c as y }
           |model m(c: any, s: int) = { from b(c) as x join r0 as z on x.id = z.id select x.id as id, x.y as y where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a column of an interpolated model",
@@ -546,14 +546,14 @@ class ModelParameterScopeTest extends UniTest:
           |model a(k: int) = { from s`m_${k}` select id, s as y }
           |model m(s: int) = { from a(0) where id < s }
           |from m(3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a parameter of the model itself",
         """model b(c: any, w: any) = { from r0 select id, c as y, w as x }
           |model m(s: int) = { from b(s, v) select id, y, x }
           |from m(3)""".stripMargin,
-        "id:long, y:long, x:long"
+        "id:int, y:int, x:int"
       ),
       (
         "a val that the model reads",
@@ -561,7 +561,7 @@ class ModelParameterScopeTest extends UniTest:
           |model b(c: any) = { from r0 select id, n as y, c as x }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string, x:string"
+        "id:int, y:string, x:string"
       )
     )
   do

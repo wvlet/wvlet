@@ -37,7 +37,7 @@ import scala.util.control.NonFatal
   * Records the server's queries and native statements as jobs in a [[JobStore]], from their
   * [[QueryEvent]]s. Writes go to the store on one thread of their own, several events per
   * transaction, so a query never waits for the store's disk; events of one query stay in order.
-  * Jobs of queries are in the `default` queue and run on the `local` target.
+  * Jobs of queries run on the `local` target.
   */
 class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
   import JobRecorder.*
@@ -137,7 +137,7 @@ class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
 end JobRecorder
 
 object JobRecorder:
-  /** The queue of every job until queues arrive */
+  /** The queue of a job no rule matches */
   val DefaultQueue: String = QueuePath.default.toString
 
   /** The target of jobs this server's process runs */
@@ -162,7 +162,7 @@ object JobRecorder:
           JobKind.QUERY
       ,
       state = JobState.QUEUED,
-      queue = DefaultQueue,
+      queue = e.queue.getOrElse(DefaultQueue),
       target = LocalTarget,
       attemptId = attemptId,
       ownerUser = user,
@@ -171,6 +171,7 @@ object JobRecorder:
       requestId = Some(e.requestId),
       spec = JobSpec(
         statement = e.query,
+        language = e.language,
         profile = e.profile,
         sessionId = e.sessionId,
         runAsUser = user,

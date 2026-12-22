@@ -123,6 +123,55 @@ class Planner(
 
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
 
+  /** Whether a column is the key of one input of an outer USING join, hidden by the merged key */
+  private[engine] def isUsingKey(name: String): Boolean = name.startsWith(BindScope.UsingKeyPrefix)
+
+  // The names the query reads by an input's name, `u.b`, as (lowercase qualifier, lowercase name),
+  // with `*` for `u.*`
+  private val qualifiedNames = mutable.HashSet.empty[(String, String)]
+
+  // An expression with a subquery has some of the subquery's expressions as children, so without
+  // this, the scan of nested subqueries would double with each level
+  private val scannedForNames = java.util.IdentityHashMap[Relation, Unit]()
+
+  private[engine] def collectQualifiedNames(r: Relation): Unit =
+    if !scannedForNames.containsKey(r) then
+      scannedForNames.put(r, ())
+      r.traverseExpressions {
+        case DotRef(q: Identifier, n, _, _) =>
+          qualifiedNames += ((q.leafName.toLowerCase, n.leafName.toLowerCase))
+        case s: SubQueryExpression =>
+          collectQualifiedNames(s.query)
+        case in: InRelation =>
+          collectQualifiedNames(in.in)
+        case in: NotInRelation =>
+          collectQualifiedNames(in.in)
+        case in: TupleInRelation =>
+          collectQualifiedNames(in.in)
+        case in: TupleNotInRelation =>
+          collectQualifiedNames(in.in)
+      }
+
+  /** The name that `*`, or `q.*` with a qualifier, shows a field by. None for a hidden field */
+  private[engine] def starName(f: Field, qualifier: Option[String]): Option[String] =
+    if !qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q))) then
+      None
+    else if qualifier.isDefined && isUsingKey(f.name) then
+      Some(f.name.stripPrefix(BindScope.UsingKeyPrefix))
+    else
+      Option.when(!isHidden(f))(f.name)
+
+  /** The qualifiers of an input's field that the query reads its name by */
+  private[engine] def readQualifiers(f: Field): List[String] =
+    if qualifiedNames.isEmpty then
+      Nil
+    else
+      f.qualifiers
+        .filter { q =>
+          val k = q.toLowerCase
+          qualifiedNames.contains((k, f.name.toLowerCase)) || qualifiedNames.contains((k, "*"))
+        }
+
   /**
     * Whether the query is SQL, whose rules on names (in select lists, ORDER BY, and GROUP BY) are
     * stricter than flow's
@@ -148,6 +197,19 @@ class Planner(
     else
       val n = name.toLowerCase
       (a, b) => joinKeyPairs.contains((n, a, b)) || joinKeyPairs.contains((n, b, a))
+
+  /** Equate column `name` of the input `to` with what join conditions equate that of `from` with */
+  private[plan] def equateLike(name: String, from: String, to: String): Unit =
+    val (n, f, t) = (name.toLowerCase, from.toLowerCase, to.toLowerCase)
+    joinKeyPairs ++=
+      joinKeyPairs
+        .toList
+        .collect {
+          case (`n`, `f`, other) if other != t =>
+            (n, t, other)
+          case (`n`, other, `f`) if other != t =>
+            (n, other, t)
+        }
 
   private def collectJoinKeys(r: Relation): Unit =
     def key(e: Expression): Option[(String, String)] =
@@ -259,6 +321,7 @@ class Planner(
           deduped
       if planDepth == 1 && !sqlNames then
         collectJoinKeys(r)
+      collectQualifiedNames(r)
       if enabled(Optimization.PrefetchScalarSubqueries) then
         prefetchScalarSubqueries(r)
       if planDepth == 1 then
@@ -693,11 +756,20 @@ class Planner(
   /** Plan a relation into operators: bind it to the runtime plan, optimize, and lower it */
   private[engine] def planRelation(r: Relation): Operator = lower(runtimePlan(r))
 
+  /**
+    * The columns a query over `r` finds by name: those `r` returns and the keys that its outer
+    * USING joins hide
+    */
+  private[plan] def namedColumns(r: Relation): Schema =
+    collectQualifiedNames(r)
+    lower(optimizeRuntime(runtimeBinder.bindWithKeys(r))).schema
+
   /** The optimized runtime plan of a relation */
   def runtimePlan(rel: Relation): RuntimePlan =
     val r = Binder.withoutCollations(rel)
     if !sqlNames then
       collectJoinKeys(r)
+    collectQualifiedNames(r)
     optimizeRuntime(runtimeBinder.bind(r))
 
   /** Run the logical passes over a bound runtime plan (and validate it, with `validatePlans`) */
@@ -946,7 +1018,12 @@ class Planner(
     sources
       .fileSource(path)
       .getOrElse {
-        throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported file format: ${path}")
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Unsupported file format: ${path}. The wvlet engine reads Parquet, CSV, TSV, and " +
+              "JSON files, and folders of Parquet files"
+          )
       }
   )
 
@@ -1320,14 +1397,23 @@ class Planner(
         .indices
         .foreach { i =>
           val f = visibleFields(i)
-          if !isHidden(f) && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q))) then
-            exprs += ColRef(binder.scope.offset + i, f.ptype, f.name)
-            fields += f
+          starName(f, qualifier).foreach { name =>
+            exprs += ColRef(binder.scope.offset + i, f.ptype, name)
+            fields += f.withName(name)
+          }
         }
     items.foreach {
       // `select *` of a parsed SQL subquery
       case s: SingleColumn if isStar(s.expr) =>
         expandStar(None)
+      // Without an input of the name, the binder reports it
+      case SingleColumn(_, DotRef(q: Identifier, _: Wildcard, _, _), _)
+          if binder
+            .scope
+            .schema
+            .fields
+            .exists(_.qualifiers.exists(_.equalsIgnoreCase(q.leafName))) =>
+        expandStar(Some(q.leafName))
       case a: AllColumns =>
         val qualifier =
           a.nameExpr match

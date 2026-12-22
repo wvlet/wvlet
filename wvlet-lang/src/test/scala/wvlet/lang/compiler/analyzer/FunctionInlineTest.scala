@@ -15,7 +15,7 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.{StatusCode, WvletLangException}
-import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, WorkEnv}
+import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, DBType, WorkEnv}
 import wvlet.lang.compiler.codegen.GenSQL
 
 /**
@@ -23,8 +23,8 @@ import wvlet.lang.compiler.codegen.GenSQL
   */
 class FunctionInlineTest extends UniTest:
 
-  private def generateSQL(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
     val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context)
@@ -171,6 +171,37 @@ class FunctionInlineTest extends UniTest:
         |from [[1], [2]] as t(c1) | select c1 pq_big
         |""".stripMargin)
     sql shouldContain "c1 > 1"
+  }
+
+  test("inline a long chain of calls without a definition") {
+    val chain = (1 to 40).map(i => s".no_such_fn(${i})").mkString
+    val sql   = generateSQL(s"""def f(x: string) = x${chain}
+        |from [['a']] as t(c1) | select f(c1) as v
+        |""".stripMargin)
+    sql shouldContain "no_such_fn(40)"
+  }
+
+  test("not type a lambda parameter in a function body as a val of the same name") {
+    val sql = generateSQL(
+      """val x = 'abc'
+        |def f(a: array) = a.transform(x -> x.length)
+        |from [[[['ab', 'c']]]] as t(names) | select f(names) as v
+        |""".stripMargin,
+      DBType.Trino
+    )
+    sql shouldContain "cardinality(x)"
+  }
+
+  test("not type a lambda parameter as a model parameter of the same name") {
+    val sql = generateSQL(
+      """model m(x: int) = {
+        |  from [[['ab', 'c']]] as t(names) | select names.transform(x -> x.length) as v
+        |}
+        |from m(1)
+        |""".stripMargin,
+      DBType.Trino
+    )
+    sql shouldContain "length(x)"
   }
 
 end FunctionInlineTest

@@ -34,6 +34,7 @@ def name : Operand → String
   | ty t => tyName t
   | date => "date"
   | timestamp => "timestamp"
+  | time => "time"
   | duration => "duration"
   | decimal p s => s!"decimal({p},{s})"
   | decimalUnresolved => "decimal(p,s)"
@@ -43,7 +44,7 @@ def name : Operand → String
 /-- The replayed operand sample. -/
 def domain : List Operand :=
   [noType, null, int, long, float, double, boolean, string].map ty ++
-    (List.range otherNames.length).map (ty ∘ other) ++ [date, timestamp, duration] ++
+    (List.range otherNames.length).map (ty ∘ other) ++ [date, timestamp, time, duration] ++
     [decimal 10 2, decimal 20 4, decimal 30 0, decimal 38 10, decimalUnresolved, unresolved, fnRef,
       ty error]
 
@@ -71,7 +72,7 @@ def arithmeticCases : List String :=
       pairs.map fun (a, b) =>
         jobj [("unit", jstr (if sql then "sql" else "flow")), ("op", jstr sym),
           ("left", jstr (name a)), ("right", jstr (name b)),
-          ("result", jstr (name (arithIn sql op a b)))]
+          ("result", jstr (name (arithIn sql false op a b)))]
 
 def unaryCases : List String :=
   domain.map fun a => jobj [("operand", jstr (name a)), ("result", jstr (name (unary a)))]
@@ -83,6 +84,7 @@ def fixture : String :=
   "  \"types\": [" ++ ", ".intercalate (domain.map (jstr ∘ name)) ++ "],\n" ++
   "  \"unary\": " ++ jarrayLines unaryCases ++ ",\n" ++
   "  \"arithmetic\": " ++ jarrayLines arithmeticCases ++ ",\n" ++
+  "  \"division\": " ++ jarrayLines (pairCases (arithIn false true .divide)) ++ ",\n" ++
   "  \"equality\": " ++ jarrayLines (pairCases equality) ++ ",\n" ++
   "  \"comparison\": " ++ jarrayLines (pairCases compare) ++ ",\n" ++
   "  \"logical\": " ++ jarrayLines (pairCases logical) ++ "\n" ++

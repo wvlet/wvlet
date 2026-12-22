@@ -337,7 +337,21 @@ class ClusterWorker(
     @volatile
     var stopped = false
 
-    def stop(): Unit = stopped = true
+    @volatile
+    var memory: MemoryContext = MemoryContext.NoOp
+
+    @volatile
+    private var token: QueryToken = null
+
+    /** End the task, also inside an operator that reads its whole input before its first batch */
+    def stop(): Unit =
+      stopped = true
+      Option(token).foreach(_.abandon())
+
+    /** Have [[stop]] stop the operators run under `t` */
+    def runsAs(t: QueryToken): Unit =
+      token = t
+      check()
 
     def check(): Unit =
       if stopped || !alive then
@@ -358,7 +372,8 @@ class ClusterWorker(
   private def helpLeaf(): Boolean =
     coordinator.lease(info.id, leafOnly = true, 0) match
       case Some(l) =>
-        run(l)
+        // Stopping the waiting task, maybe of another query, must not stop this one
+        QueryToken.withCurrent(null)(run(l))
         true
       case None =>
         false
@@ -449,9 +464,17 @@ class ClusterWorker(
 
   private def load(): WorkerLoad =
     val rt    = Runtime.getRuntime
-    val bytes = outputs.values.asScala.map(_.buffer.memoryBytes).sum
+    val pages = outputs.asScala.toSeq.map((a, o) => a.query -> o.buffer.memoryBytes)
+    val tasks = running.asScala.toSeq.map((a, t) => a.query -> t.memory.reservedBytes)
+    val bytes = pages.map(_._2).sum
     stats.exchangePeakBytes.accumulateAndGet(bytes, math.max)
-    WorkerLoad(rt.totalMemory() - rt.freeMemory(), rt.maxMemory(), bytes, spilledBytes.get())
+    WorkerLoad(
+      rt.totalMemory() - rt.freeMemory(),
+      rt.maxMemory(),
+      bytes,
+      spilledBytes.get(),
+      (pages ++ tasks).groupMapReduce(_._1)(_._2)(_ + _).filter(_._2 > 0)
+    )
 
   // Readers that came before their attempt's lease reached a task thread
   private val earlyReaders = ConcurrentHashMap[AttemptId, IndexedSeq[Set[String]]]()
@@ -677,7 +700,9 @@ class ClusterWorker(
       keys: IndexedSeq[(Int, KeyStatsCollector)]
   ): Unit = engine.asQuery {
     QueryToken.asQuery { token =>
+      rt.runsAs(token)
       val memory = engine.newQueryMemory(taskSpillBytes)
+      rt.memory = memory
       try
         MemoryContext.withCurrent(memory) {
           val op = engine.fragmentOperator(plan, runner)

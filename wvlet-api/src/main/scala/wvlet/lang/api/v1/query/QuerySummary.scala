@@ -45,6 +45,8 @@ case class QueryMemory(tracked: Boolean = false, reservedBytes: Long = 0L, peakB
   *   The first error of a failed query
   * @param user
   *   The user the query runs as
+  * @param queue
+  *   The server queue the query waits or waited in
   */
 case class QuerySummary(
     queryId: String,
@@ -61,7 +63,8 @@ case class QuerySummary(
     hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
     memory: QueryMemory = QueryMemory(),
-    user: Option[String] = None
+    user: Option[String] = None,
+    queue: Option[String] = None
 )
 
 object QuerySummary:

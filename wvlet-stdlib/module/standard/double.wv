@@ -32,6 +32,9 @@ trait double = {
   def ceil: double = sql"ceil(${this})"
   -- @example 3.8.floor
   def floor: double = sql"floor(${this})"
+  -- Remainder of dividing this value by the divisor (SQL mod)
+  -- @example 7.5.to_double.mod(2)
+  def mod(divisor:double): double = sql"mod(${this},${divisor})"
 
   -- Convert this angle from radians to degrees
   -- @example 3.141592653589793.to_double.degrees

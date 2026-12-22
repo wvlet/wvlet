@@ -96,3 +96,12 @@ where k < 5000
 select k, (k % 6 + k % 4).sum over (partition by k % 10 order by k rows[-2,0]) as w
 order by k
 limit 3
+
+from 'aot-training.parquet' as a
+where k < 20000
+join {
+  from 'aot-training.parquet' where k < 20000 select k * 2 as m
+} as b on (a.k % 7) * 2 + a.k = b.m % 9000 + 1
+select a.k, b.m
+order by (a.k % 11) * 3 + a.k desc, b.m % 5 + b.m
+limit 3

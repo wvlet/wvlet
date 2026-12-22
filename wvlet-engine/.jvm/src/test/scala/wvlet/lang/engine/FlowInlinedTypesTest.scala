@@ -1,0 +1,103 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.uni.test.UniTest
+
+/**
+  * Flow queries whose rows depend on the type of an inlined def, val, model, or alias, on the
+  * engine and as SQL on DuckDB
+  */
+class FlowInlinedTypesTest extends UniTest:
+  private val cte = "with t(id, s, b) as (values (1, 'x', true), (2, 'Y', false)) "
+
+  for (name, defs, flow, sql) <- List(
+      (
+        "choose the methods of a chain in a def by the type of each call",
+        "def f(x: int) = 'A'.or_else('b').or_else('c')",
+        "from t\nselect f(id).lower as x",
+        "select 'a' from t"
+      ),
+      (
+        "cast a chain over a val to the declared type of a def",
+        "val q = 0\ndef f(x: int): string = (q).or_else(2)",
+        "from t\nselect if id = 1 then f(id) else s as x",
+        "select if(id = 1, '0', s) from t"
+      ),
+      (
+        "cast a def that calls a def over a val",
+        "val q = 0\ndef g(x: int) = q.or_else(0)\ndef f(x: int): string = g(g(x))",
+        "from t\nselect f(id) as x",
+        "select '0' from t"
+      ),
+      (
+        "call a method on a column that a def returning an if computes",
+        "def f(k: string) = if k = 'Y' then k.lower else k",
+        "from t\nselect f(s) as v\nselect v.upper as x",
+        "select upper(s) from t"
+      ),
+      (
+        "call a method on a column that a def returning an interpolated string computes",
+        "def f(k: int) = s\"P${(k * 2).to_string}\"",
+        "from t\nselect f(id) as v\nselect v.lower as x",
+        "select 'p' || (id * 2) from t"
+      ),
+      (
+        "call methods in several aggregates of a model",
+        "model m = {\nfrom t\ngroup by b\nagg id.min as n, s.upper.min as q, s.lower.max as r\n}",
+        "from m\nselect n, q, r",
+        "select id, upper(s), lower(s) from t"
+      ),
+      (
+        "call methods in several aggregates of a model with parameters",
+        "model m(p: int) = {\nfrom t\ngroup by b\nagg id.sum + p as n, s = (s.upper).min\n}",
+        "from m(3)\nselect n, s",
+        "select id + 3, upper(s) from t"
+      ),
+      (
+        "read a model's parameter with the name of a val",
+        "val p = ''\nmodel m(p: int) = {\nfrom t\nwhere 1 >= (id + p)\nselect id + p as x\n}",
+        "from m(-1)",
+        "select id - 1 from t"
+      ),
+      (
+        "call a method on a column of an alias that is also a column",
+        "",
+        "from t as b\nwhere b.s.lower = 'y' or b.b\nselect b.s.upper as x, b.id + 1 as y, b.b as z",
+        "select upper(s), id + 1, b from t"
+      ),
+      (
+        "read a lambda's parameter with the name of a val",
+        "val x = 5\ndef f(k: int) = [k, x].transform(x -> x * 2)",
+        "from t\nselect [id, x].transform(x -> x + 1) as v, f(id) as w, x as z",
+        "select [id + 1, 6], [id * 2, 10], 5 from t"
+      ),
+      (
+        "read a lambda's parameter with the name of a model's parameter",
+        "model m(x: int) = {\nfrom t\nselect [id, x].transform(x -> x + 1) as v, id + x as w\n}",
+        "from m(7)",
+        "select [id + 1, 8], id + 7 from t"
+      )
+    )
+  do
+    test(name) {
+      val text     = s"val t(id, s, b) = [[1, 'x', true], [2, 'Y', false]]\n${defs}\n${flow}"
+      val expected = FlowRows.duckdb(cte + sql)
+      FlowRows.engine(text) shouldBe expected
+      FlowRows.generated(text) shouldBe expected
+    }
+
+  end for
+
+end FlowInlinedTypesTest

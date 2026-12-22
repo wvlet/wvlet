@@ -112,7 +112,8 @@ class EditorState(val state: ConsoleState):
             querySelection = selection,
             linePosition = position,
             isDebugRun = false,
-            sessionId = Some(sessionId)
+            sessionId = Some(sessionId),
+            source = Some("wvlet-ui")
           )
         )
         .map { r =>

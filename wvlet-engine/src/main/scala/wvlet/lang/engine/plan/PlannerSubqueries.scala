@@ -408,7 +408,7 @@ trait PlannerSubqueries:
     body match
       case f: Filter =>
         // Planning is lazy, so planning the child only to learn its schema is cheap
-        val childSchema         = planRelation(f.child).schema
+        val childSchema         = namedColumns(f.child)
         val (local, correlated) = conjuncts(f.filterExpr).partition(c => bindsIn(c, childSchema))
         val body                =
           if local.isEmpty then
@@ -840,7 +840,7 @@ trait PlannerSubqueries:
     */
   private def checkExistsItems(sub: Relation, items: Option[List[Attribute]], outer: Schema): Unit =
     items.foreach { its =>
-      lazy val binder = residualBinder(outer, planRelation(selectInput(sub)).schema)
+      lazy val binder = residualBinder(outer, namedColumns(selectInput(sub)))
       def checkAggregates(e: Expression): Unit =
         Binder.expandTemplates(e) match
           case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
@@ -900,9 +900,7 @@ trait PlannerSubqueries:
   /** A scalar subquery, or one compared by IN, returns one column */
   private[engine] def requireOneColumn(n: Int): Unit =
     if n > 1 then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"The subquery returns ${n} columns, where one is expected")
+      throw SubqueryColumnCount(n)
 
   /** `outer` with a column that is true, for an EXISTS that holds for every row */
   private def alwaysMarked[P](b: AggPlanBuilder[P], outer: P): (P, String) =

@@ -64,7 +64,7 @@ class ForLoopTypingTest extends UniTest:
     val f = compileForLoop("""for id in (from [[1, 'a']] as t(id, name) select id) {
         |  select id
         |}""".stripMargin)
-    f.iterable.dataType shouldBe DataType.ArrayType(DataType.LongType)
+    f.iterable.dataType shouldBe DataType.ArrayType(DataType.IntType)
   }
 
   test("type a query iterable with a run-time schema as an array of any") {
@@ -82,11 +82,11 @@ class ForLoopTypingTest extends UniTest:
     f.iterable.dataType match
       case DataType.ArrayType(row: DataType.SchemaType) =>
         row.fields.map(f => f.name.name -> f.dataType) shouldBe
-          List("id" -> DataType.LongType, "name" -> DataType.StringType)
+          List("id" -> DataType.IntType, "name" -> DataType.StringType)
       case other =>
         fail(s"Expected an array of rows, but got ${other}")
     f.body.head.relationType.fields.map(_.dataType) shouldBe
-      List(DataType.LongType, DataType.StringType)
+      List(DataType.IntType, DataType.StringType)
   }
 
   test("type an iterable computed by the engine as an unnest query") {
@@ -114,7 +114,7 @@ class ForLoopTypingTest extends UniTest:
         |  select i * 10 as v
         |}""".stripMargin)
     f.until shouldMatch { case Some(s: SubQueryExpression) =>
-      s.query.relationType.fields.map(_.dataType) shouldBe List(DataType.LongType)
+      s.query.relationType.fields.map(_.dataType) shouldBe List(DataType.IntType)
     }
   }
 

@@ -46,7 +46,7 @@ Three new rule kinds reuse the columns of `audience_rules`: `attribute` names th
 - `order_lines`: at least `min_count` kept order lines of the profile's orders in the window (by the purchase's event time) whose product's current `attribute` is `value`. An empty `attribute` means any product. Example: bought a kept item in category X.
 - `campaign`: at least `min_count` message events of `event_type` in the window whose campaign's current `attribute` (`campaign_id`, `objective`, `category`) is `value`. Example: clicked a promo campaign in the window.
 - Conditions read the current catalog and campaign versions at the cutoff, not the versions at the event's time. So a recategorization changes past purchases' categories, as a CDP's join to its current product table does.
-- Three base audiences use them, one per kind, so the oracle and the tiny fixture check every kind: `category_buyers` (`order_lines`, all time), `brand_viewers` (`product`, `product_view`, all time), and `promo_clickers` (`campaign`, `email_click` with `objective` `promo`, in the run's window). All-time windows let a return or recategorization of a snapshot order move a member in the 3-hour tiny run, and add no new window edge. The base count goes from 7 to 10, and `audiences` defaults to 10. Curated audiences stay drawn from attribute and event candidates (see Assumptions).
+- Three base audiences use them, one per kind, so the oracle and the tiny fixture check every kind: `category_buyers` (`order_lines`, all time), `brand_viewers` (`product`, `product_view`, all time), and `promo_clickers` (`campaign`, `email_click` with `objective` `promo`, in the run's window). All-time windows let a return or recategorization of a snapshot order move a member in the 3-hour tiny run, and add no new window edge. The base count goes from 7 to 10, and `audiences` defaults to 10. The `simple` preset's curated audiences stay drawn from attribute and event candidates (see Assumptions).
 - `L*`: `cdp_audiences_evaluate` gets one match stage per kind over its scope, which feeds the existing And/Or levels. `B`: `CdpSegmentQueries` emits `profile_id in (...)` over the behavior table joined with the current-version models. The oracle adds the same three conditions, and the DuckDB segment check covers them.
 
 ### State and L1's handling
@@ -90,7 +90,7 @@ Each PR updates the README's Reference sections (schema, audience rules, policie
 
 Open questions, recorded instead of blocking:
 
-- Curated audiences don't draw from the new kinds. Their candidates would need the catalog joins in `cdp_audience_candidates`, and the segment-complexity session is rewriting curation. That is a follow-up once both land.
+- Curated audiences draw from the new kinds under any complexity but `simple`, whose rules stay as they were (2026-12-22).
 - Computed attributes over order lines or categories (net spend, top category) aren't in scope. A recategorization would invalidate `L1`'s all-time partials keyed by category, a further case for later.
 - The catalog has 20K products at every scale, as today.
 - Rates (recategorizations, repricing, cancellations, returns, late campaign metadata, relabels) are stated assumptions until a source is cited in PR 1.

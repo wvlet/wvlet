@@ -1254,6 +1254,26 @@ class CdpBenchTest extends UniTest:
       (shapes.map(_.references).sum > 0) shouldBe true
       // Chains of references reach the preset's depth and no further
       CdpAudienceRules.refDepths(rules).values.max shouldBe c.refDepth
+      // With catalog candidates, about a quarter of the conditions count through the catalogs,
+      // and the simple preset ignores them
+      val catalog =
+        for
+          (kind, attribute, source, event, top) <- Seq(
+            ("product", "category", "web", "page_view", 60000L),
+            ("campaign", "objective", "email", "email_open", 35000L),
+            ("order_lines", "brand", "", "", 9000L)
+          )
+          v <- Seq("x", "y")
+          n <- Seq(1, 2, 3, 5, 10)
+        yield CdpAudienceCandidate(kind, attribute, v, source, event, 0, n, top / (n * n))
+      val withCatalog = CdpAudienceRules
+        .curated(60, 3600L, candidates ++ catalog, c)
+        .filter(_.audience.startsWith("g"))
+      val kinds        = catalog.map(_.kind).distinct
+      val catalogShare = withCatalog.count(r => kinds.contains(r.kind)).toDouble / withCatalog.size
+      kinds.foreach(k => withCatalog.exists(_.kind == k) shouldBe true)
+      (catalogShare > 0.1 && catalogShare < 0.4) shouldBe true
+      CdpAudienceRules.curated(24, 3600L, candidates ++ catalog) shouldBe simple
       // About the preset's share of events conditions has no source
       val generated = rules.filter(r => r.audience.startsWith("g") && r.kind == "events")
       val anyShare  = generated.count(_.eventSource.isEmpty).toDouble / generated.size
@@ -1324,6 +1344,11 @@ class CdpBenchTest extends UniTest:
                 0
             unconvergedEdges(b1) shouldBe unconverged
             splitPersons(ref, b1) shouldBe unconverged
+            // The per-job report names the split as a finding of unification
+            def differing(b: CdpBenchArm): Set[String] =
+              CdpJobReport.findings(ref, b, e).filter(_.differs).map(_.job).toSet
+            differing(b1).contains(CdpJobReport.unification) shouldBe (e.epoch == 5)
+            (differing(b3) - CdpJobReport.journey) shouldBe Set.empty
           }
           def passes(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_passes
               |select epoch, pass, updated_count

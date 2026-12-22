@@ -1,0 +1,16 @@
+-- The product catalog: each product's current version among the rows landed by the cutoff, the
+-- latest by updated_sec, ties to the greatest row (by category, brand, price_tier, list_price,
+-- currency, then arrival_sec). A late row older than the current one is landed but doesn't win.
+model cdp_current_products = {
+  from cdp.main.product_landing
+  | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+      arrival_sec,
+      row_number() over (
+        partition by product_id
+        order by updated_sec desc, category desc, brand desc, price_tier desc, list_price desc,
+          currency desc, arrival_sec desc
+      ) as pos
+  | where pos = 1
+  | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+      arrival_sec
+}

@@ -45,6 +45,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileTime
 import java.sql.DriverManager
+import java.time.Instant
 import scala.jdk.CollectionConverters.*
 
 case class ClusterLocalRow(id: Long, v: Long) derives Weaver
@@ -293,6 +294,31 @@ class ClusterLocalFilesTest extends UniTest:
             Files.write(file, saved)
             Files.setLastModifiedTime(file, time)
           }
+      }
+    }
+  }
+
+  test("should tell a host's own copy with another time from the planned version") {
+    val dir     = folder()
+    val parquet = dir.resolve("part-1.parquet")
+    val csv     = dir.resolve("t.csv")
+    Files.writeString(csv, "id,v\n1,0\n")
+    val planned = FileTime.from(Instant.parse("2026-01-02T03:04:05.258Z"))
+    // As tools that keep whole seconds copy it
+    val copied = FileTime.from(Instant.parse("2026-01-02T03:04:05Z"))
+    Seq(parquet, csv).foreach { file =>
+      Files.setLastModifiedTime(file, planned)
+      withPlan(file.toString) { (plan, run) =>
+        plan.processBound shouldBe Map.empty
+        Files.setLastModifiedTime(file, copied)
+        val message = intercept[WvletLangException](run()).getMessage
+        val size    = Files.size(file)
+        message shouldContain s"planned: ${size} bytes, modified at 2026-01-02T03:04:05.258Z"
+        message shouldContain s"found: ${size} bytes, modified at 2026-01-02T03:04:05Z"
+        message shouldContain "run the query again"
+        message shouldContain "rsync -a or cp -p"
+        Files.delete(file)
+        intercept[WvletLangException](run()).getMessage shouldContain "found: no file"
       }
     }
   }

@@ -718,6 +718,20 @@ object ScalarFunctions:
     else
       math.abs(x)
 
+  /** |v| in the type of `v`, failing for a value whose absolute value the type can't hold */
+  private def absOf(v: Any): Any =
+    v match
+      case i: Int =>
+        Math.toIntExact(absExact("abs", i.toLong))
+      case l: Long =>
+        absExact("abs", l)
+      case d: Double =>
+        math.abs(d)
+      case b: JBigDecimal =>
+        b.abs()
+      case other =>
+        other
+
   /** Greatest common divisor, non-negative (0 for gcd(0, 0)) */
   private def gcd(x: Long, y: Long): Long =
     var a = absExact("gcd", x)
@@ -1320,19 +1334,7 @@ object ScalarFunctions:
     // ---- numbers ----
     reg("abs")(exactly(1)) { args =>
       val x = args.head
-      fn("abs", args, x.ptype) { a =>
-        a(0) match
-          case i: Int =>
-            math.abs(i)
-          case l: Long =>
-            math.abs(l)
-          case d: Double =>
-            math.abs(d)
-          case b: JBigDecimal =>
-            b.abs()
-          case other =>
-            other
-      }
+      fn("abs", args, x.ptype)(a => absOf(a(0)))
     }
     reg("round")(exactly(1, 2)) { args =>
       numericRound("round", args, RoundingMode.HALF_UP)
@@ -1872,11 +1874,17 @@ object ScalarFunctions:
       }
     // As in DuckDB, len counts the characters of a string, but cardinality and array_length don't
     def listLength(name: String)(args: Seq[VExpr]): VExpr =
-      if args.head.ptype == PType.Str then
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"${name} takes a list or a map, not a string")
-      length(args)
+      args.head.ptype match
+        case PType.AnyT | PType.Null | _: PType.ListT | _: PType.MapT =>
+          length(args)
+        case PType.Str =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${name} takes a list or a map, not a string")
+        case t =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${name} takes a list or a map, not a value of type ${t.name}")
     reg("len", "list_length")(exactly(1))(length)
     reg("cardinality")(exactly(1))(listLength("cardinality"))
     reg("array_length")(exactly(1, 2)) { args =>
@@ -1886,6 +1894,7 @@ object ScalarFunctions:
         OptionalArguments.arrayLength(args(0), args(1))
     }
     reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
+      CollectionArguments.requireList("list_contains", args.head)
       // A NULL needle is NULL, except in an empty list, which contains nothing
       nullSafeFn("list_contains", args, PType.Bool) { a =>
         if a(0) == null then
@@ -1970,6 +1979,7 @@ object ScalarFunctions:
 
     def listFn(names: String*)(f: (Seq[Any], Array[Any]) => Any): Unit =
       reg(names*)(exactly(1)) { args =>
+        CollectionArguments.requireList(names.head, args.head)
         fn(names.head, args, sameList(args.head))(a =>
           f(CollectionArguments.list(names.head, args.head, a(0)), a)
         )

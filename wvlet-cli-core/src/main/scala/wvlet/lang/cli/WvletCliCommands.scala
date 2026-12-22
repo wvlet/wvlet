@@ -8,6 +8,7 @@ import wvlet.lang.compiler.analyzer.duckdb.QueryResultPrinter as CsvPrinter
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
@@ -308,7 +309,7 @@ trait WvletCliCommands extends LogSupport:
   }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
-    val result = execute(opt, runOpt)
+    val result = QueryCancel.withTimeout(runOpt.timeoutMillis)(execute(opt, runOpt))
     val output =
       runOpt.format.toLowerCase match
         case "csv" =>
@@ -350,8 +351,14 @@ trait WvletCliCommands extends LogSupport:
       WvletCliCommands.runOnRemoteServer(
         opt,
         engine,
-        allRows = runOpt.format.equalsIgnoreCase("csv")
+        allRows = runOpt.format.equalsIgnoreCase("csv"),
+        queue = runOpt.queue,
+        clientTag = runOpt.clientTag
       )
+    else if runOpt.queue.isDefined || runOpt.clientTag.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("--queue and --client-tag need a wvlet server (-t wvlet with --host)")
     else
       runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
 
@@ -404,7 +411,9 @@ object WvletCliCommands:
   def runOnRemoteServer(
       opt: WvletCliCompileOption,
       engine: ConnectorConfig,
-      allRows: Boolean = false
+      allRows: Boolean = false,
+      queue: Option[String] = None,
+      clientTag: Option[String] = None
   ): QueryResult =
     val query =
       (opt.file, opt.query) match
@@ -425,7 +434,10 @@ object WvletCliCommands:
         .map(_.toString)
         .orElse(ServerLogin.savedToken(baseUri)),
       // The server resolves this name in ITS profiles.json; unset runs on the server default
-      profile = engine.properties.get("remoteProfile").map(_.toString)
+      profile = engine.properties.get("remoteProfile").map(_.toString),
+      queue = queue,
+      clientTag = clientTag,
+      source = Some("wvlet-cli")
     )
     try
       client.execute(query).toQueryResult(maxRows = Option.when(!allRows)(RemoteDisplayRows))

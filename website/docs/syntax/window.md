@@ -22,7 +22,7 @@ A function followed by `over (...)` is a window function. The `over` clause says
 
 - `partition by (key)` splits the rows into groups by the key. Each row's window holds only rows of its own group. Without `partition by`, the window is the whole input.
 - `order by (key)` orders the rows within each group. Running totals and rankings follow this order.
-- `rows [start:end]` sets the range of rows around the current row, called the frame.
+- `rows [start, end]` sets the range of rows around the current row, called the frame.
 
 Aggregate functions, such as `sum` and `avg`, become window functions with `over`. They also work with dot syntax: `o_totalprice.sum() over (...)`.
 

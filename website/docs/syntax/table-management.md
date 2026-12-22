@@ -59,7 +59,7 @@ append to events(id, name) {
 }
 ```
 
-`append to` matches the query's columns to the table's columns by name, in any order. Columns the query leaves out get their default value or NULL. Rows whose column names are not table columns at all, such as unnamed rows, fill the columns by position. Some names matching and others not is an error. To fill columns whose names differ, list them, as in `append to events(id, name)`: the query's columns then fill them in order.
+`append to` matches the query's columns to the table's columns by name, in any order. Columns the query leaves out get their default value or NULL. A column selected as `t.id` is named `id`; give an expression a name, as in `total = price * n`. Rows whose column names are not table columns at all, such as unnamed rows, fill the columns by position. Some names matching and others not is an error. To fill columns whose names differ, list them, as in `append to events(id, name)`: the query's columns then fill them in order.
 
 ### Write files and Iceberg tables
 

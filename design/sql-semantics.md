@@ -32,6 +32,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 
 | Case | Rule | Behavior |
 | --- | --- | --- |
+| `count_if` over no rows, in flow | 7 | 0 on every target. DuckDB's own `count_if` gives NULL, so the SQL generated for it counts a `CASE` instead |
 | `-0.0 = 0.0`, in filters, groups, joins, and ranks | 1 | Equal |
 | A boolean compared with a number | 3 | The boolean is 0 or 1 |
 | Parquet UINT64 | 5 | `decimal(20,0)` |
@@ -39,6 +40,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
 | An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
 | Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
+| A key of an outer `USING` join read by an input's name, `u.b` | 1 | The input's own key, NULL in its unmatched rows; unqualified `b` is the merged key |
 | `sum(bigint)` past 64 bits | 4 | An overflow error; DuckDB returns a 128-bit value |
 | `ulid_string()` | 7 | A new value per row and per lambda element |
 | A date or a timestamp `+` a string, in flow | 4, 7 | A compile-time error with a hint (`1.days`, `'1 day':duration`, or `d::string + 'x'`), not a concatenation; Trino rejects `date + varchar`, and DuckDB reads the string as an interval. In SQL, `--strict` reports it |
@@ -62,6 +64,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | `arg_min(x, y)` / `min_by` and `arg_max` / `max_by` when `x` is NULL, in SQL and flow | 3, 7 | Rows whose `x` or `y` is NULL are skipped, as in DuckDB (user chose 2026-12-14); Trino skips only a NULL `y`, so flow on Trino can still return NULL |
 | `approx_count_distinct` and other approximate functions | 3 | May return the exact value: DuckDB's HyperLogLog estimate is its own implementation choice, so `test_approximate_distinct_count.test:59` stays an accepted known difference (user chose 2026-12-14) |
 | `list_concat` with NULL arguments | 3 | NULL lists are skipped; only untyped NULLs alone give NULL (`list_concat(NULL)`), typed NULL lists give `[]`, as in DuckDB |
+| A number with an exponent, such as `2.5e1` | 1 | A DOUBLE, as in DuckDB and Trino (NUMERIC in PostgreSQL); `2.5` is a DECIMAL. Generated SQL keeps the exponent |
 | A DOUBLE cast to text, and `'inf'`, `'infinity'`, `'nan'` cast to DOUBLE | 3, 6 | DuckDB's text: the shortest digits, fixed from 1e-4 to below 1e16 (`123456789.125`, `100.0`), otherwise `1.5e+16` or `1e-07`; `inf`, `-inf`, `nan`. Those words read back in any case and with a sign |
 | A set operation with a text branch beside a number, boolean, date, timestamp, or interval branch, in SQL and flow | 3 | The column is VARCHAR, and every branch of one chain is cast to it at once (`true UNION ALL 1 UNION ALL 'x'` gives `'true'`), as in DuckDB; a chain in parentheses is typed on its own first. SQL `text + x` and `sum(text)` then fail and need a cast; flow keeps `+` as concatenation (user chose 2026-12-14) |
 | `0xFF` in SQL | 3 | No hexadecimal literals: `select 0xFF` is `0` aliased `xFF` and `select 0xFF x` is a syntax error, as in DuckDB (Trino, PostgreSQL 16+, and SQLite read 255); in flow it is a syntax error |

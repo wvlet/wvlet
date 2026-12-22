@@ -16,9 +16,11 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.FilterOp
 import wvlet.lang.engine.exec.HashAggOp
+import wvlet.lang.engine.exec.HashJoinOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.PartitionedAggOp
 import wvlet.lang.engine.exec.ProjectOp
+import wvlet.lang.engine.exec.SortOp
 import wvlet.lang.engine.exec.WindowOp
 import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.AsciiBytesKernel
@@ -347,6 +349,52 @@ class EngineCompiledExprsTest extends UniTest:
       rows shouldBe runOf(q)(r => off.execute(r)).rows.map(_.toSeq).toSeq
       (rows.size >= 3) shouldBe true
     }
+  }
+
+  // Computed join keys on both sides, a cast to text among them, and computed sort keys
+  private val keys =
+    s"""from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |add x + 10 * y as k
+       |join {
+       |  from ${digits} as c(z)
+       |  cross join ${digits} as d(w)
+       |  select z + 10 * w as m
+       |} as r
+       |  on (k % 7) * 2 + k % 3 = r.m % 30 + 1 and (k % 4 + 1)::string = (r.m % 4 + 1)::string
+       |select k, r.m
+       |order by (k % 7) * 2 + k desc, k % 3 + m % 5, m""".stripMargin
+
+  /** The compiled expressions of the sort keys (`sort`) or else the hash join keys */
+  private def compiledKeys(e: WvletEngine, q: String, sort: Boolean): Int =
+    def in(x: VExpr): Int =
+      (
+        if isCompiled(x) then
+          1
+        else
+          0
+      ) + x.children.map(in).sum
+    def collect(op: Operator): Int =
+      (
+        op match
+          case s: SortOp if sort =>
+            s.keys.map(k => in(k.expr)).sum
+          case j: HashJoinOp if !sort =>
+            j.leftKeys.map(in).sum + j.rightKeys.map(in).sum
+          case _ =>
+            0
+      ) + op.children.map(collect).sum
+    runOf(q)(r => collect(e.physicalPlan(r)))
+
+  test("compile computed join keys and sort keys, with the same rows and plan") {
+    (compiledKeys(on, keys, sort = true) >= 2) shouldBe true
+    (compiledKeys(on, keys, sort = false) >= 4) shouldBe true
+    compiledKeys(off, keys, sort = true) shouldBe 0
+    compiledKeys(off, keys, sort = false) shouldBe 0
+    runOf(keys)(r => on.explain(r)) shouldBe runOf(keys)(r => off.explain(r))
+    val rows = runOf(keys)(r => on.execute(r)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(keys)(r => off.execute(r)).rows.map(_.toSeq).toSeq
+    (rows.size >= 20) shouldBe true
   }
 
   test("read shared subexpressions inside a function call's arguments as columns") {

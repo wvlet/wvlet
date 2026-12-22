@@ -94,9 +94,9 @@ Workers open the data themselves, at the path the query names:
 - Iceberg tables on S3 and https, with their deletes, at the snapshot the query started with, even if others commit while it runs
 - [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs. The database may be in a folder on a shared file system, or on S3, GCS, or Azure
 
-If a file is replaced or removed while a query reads it, the query fails with an error that says the file changed, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
+If a file is replaced or removed while a query reads it, the query fails with an error that names the file, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
 
-On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed.
+On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed. Times must match to the millisecond, and some copy tools keep only whole seconds: the error shows the size and time that the query planned with and those it found.
 
 To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
 
@@ -105,6 +105,13 @@ A file that exists only on the server's host fails a query sent to the cluster.
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
+
+Two server options also protect the workers' memory:
+
+- `--cluster-max-query-memory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `--max-query-memory` limits only what a query holds in the server process.
+- `--low-memory-killer-delay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped. `--memory-pool-size` doesn't change the 70%.
+
+Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with each heartbeat, so it can miss a short peak.
 
 The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 

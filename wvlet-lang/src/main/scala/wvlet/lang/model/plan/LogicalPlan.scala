@@ -160,6 +160,20 @@ trait LogicalPlan extends SyntaxTreeNode:
 
   end mapChildren
 
+  /**
+    * This plan with new copies of its nodes, which have computed no relation type yet, except for
+    * the subtrees whose root `isKept`
+    */
+  def renewed(isKept: LogicalPlan => Boolean): LogicalPlan =
+    if isKept(this) then
+      this
+    else
+      val withChildren = mapChildrenOutermost(_.renewed(isKept))
+      if withChildren eq this then
+        copyInstance(productIterator.map(_.asInstanceOf[AnyRef]).toIndexedSeq)
+      else
+        withChildren
+
   private def recursiveTraverse[U](f: PartialFunction[LogicalPlan, U])(arg: Any): Unit =
     def loop(v: Any): Unit =
       v match

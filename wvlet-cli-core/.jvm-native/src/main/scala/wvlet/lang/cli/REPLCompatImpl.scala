@@ -14,6 +14,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.cli.terminal.REPLTerminal
+import wvlet.lang.compiler.QueryCancel
 import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Rx
 import wvlet.uni.util.ThreadUtil
@@ -62,14 +63,24 @@ private[cli] class ThreadQueries extends REPLQueries with LogSupport:
     // Register the handler before submitting, so that an early Ctrl-C is not lost
     val cancelled = AtomicBoolean(false)
     val task      = AtomicReference[Future[A]]()
+    val stop      = AtomicReference[() => Unit](() => ())
     val onCtrlC   = terminal.onInterrupt { () =>
       cancelled.set(true)
       Option(task.get()).foreach(_.cancel(true))
+      stop.get()()
     }
     try
-      task.set(executor.submit(() => body))
+      task.set(
+        executor.submit(() =>
+          QueryCancel.runStoppable { s =>
+            stop.set(s)
+            body
+          }
+        )
+      )
       if cancelled.get() then
         task.get().cancel(true)
+        stop.get()()
       Some(task.get().get())
     catch
       case e: CancellationException =>

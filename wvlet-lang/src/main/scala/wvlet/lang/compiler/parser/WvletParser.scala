@@ -4794,7 +4794,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.DECIMAL_LITERAL =>
           DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.EXP_LITERAL =>
-          DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
+          val value = removeUnderscore(t.str).toDoubleOption.getOrElse(unexpected(t))
+          DoubleLiteral(value, t.str, spanFrom(t))
         case WvletToken.SINGLE_QUOTE_STRING =>
           SingleQuoteString(t.str, spanFrom(t))
         case WvletToken.DOUBLE_QUOTE_STRING =>
