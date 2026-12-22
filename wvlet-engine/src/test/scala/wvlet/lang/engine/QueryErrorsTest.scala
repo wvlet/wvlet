@@ -30,6 +30,9 @@ class QueryErrorsTest extends UniTest:
     codeOf(ArithmeticException("long overflow")) shouldBe StatusCode.INVALID_ARGUMENT
     codeOf(InterruptedException()) shouldBe StatusCode.QUERY_CANCELLED
     codeOf(java.io.IOException("reset")) shouldBe StatusCode.QUERY_EXECUTION_FAILURE
+    codeOf(RuntimeException(java.io.IOException("reset"))) shouldBe
+      StatusCode.QUERY_EXECUTION_FAILURE
+    codeOf(wvlet.uni.io.NoSuchFileException("a.csv")) shouldBe StatusCode.FILE_NOT_FOUND
     codeOf(StackOverflowError()) shouldBe StatusCode.EXPRESSION_DEPTH_LIMIT_EXCEEDED
   }
 

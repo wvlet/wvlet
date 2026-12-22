@@ -21,6 +21,8 @@ import wvlet.lang.engine.exec.TaskGroup
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 
+import scala.util.control.NonFatal
+
 /**
   * A query left open after its first batch, whose reader pulls the next batches one call at a time
   * ([[WvletEngine.openStream]]). Each pull re-enters the query's task group, token, and memory
@@ -100,7 +102,11 @@ final class EngineQueryStream private[engine] (
             case e: Throwable =>
               token.abandon()
               memory.abandon()
-              finish(abandon = false)
+              try
+                finish(abandon = false)
+              catch
+                case NonFatal(closing) =>
+                  e.addSuppressed(closing)
               throw QueryErrors.of(memory, e)
         }
       }
@@ -125,7 +131,11 @@ final class EngineQueryStream private[engine] (
             }
           }
         }
-      finally memory.close()
+      catch
+        case e: Throwable =>
+          throw QueryErrors.of(memory, e)
+      finally
+        memory.close()
 
   /** Stop the query and release its memory; reading after it fails */
   override def close(): Unit =

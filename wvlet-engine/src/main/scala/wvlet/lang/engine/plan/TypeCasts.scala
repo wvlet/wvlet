@@ -341,6 +341,8 @@ private[engine] object TypeCasts:
         ()
       case other if name == "time" && other.typeParams.isEmpty =>
         ()
+      case _ if name == "time" =>
+        notSupported("TIME with a precision", otherEngineHint)
       case _ if unsupportedTypeNames.contains(name) =>
         notSupported(name.toUpperCase, otherEngineHint)
       case _ if name == "any" =>
@@ -362,6 +364,7 @@ private[engine] object TypeCasts:
             case p: DataType =>
               checkSupported(p, otherEngineHint)
           }
+    end match
 
   end checkSupported
 

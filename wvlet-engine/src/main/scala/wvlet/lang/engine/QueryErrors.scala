@@ -17,15 +17,25 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.uni.cloud.parquet.ParquetException
 
+import java.io.IOException
 import scala.util.control.NonFatal
 
 /** The errors users see for what fails inside the engine */
 object QueryErrors:
-  // By name, since Scala.js has neither of the JDK's
-  private val fileNotFoundNames = Set("NoSuchFileException", "FileNotFoundException")
+  // By name, since Scala.js doesn't have the JDK's. A FileNotFoundException can also mean that the
+  // file isn't readable, which its message tells
+  private def isMissingFile(e: Throwable): Boolean =
+    e.getClass.getSimpleName match
+      case "NoSuchFileException" =>
+        true
+      case "FileNotFoundException" =>
+        Option(e.getMessage).exists(_.contains("No such file"))
+      case _ =>
+        false
 
   /**
     * The error of a query that failed with `e`: a [[WvletLangException]] with a status code and `e`
@@ -46,11 +56,15 @@ object QueryErrors:
       case e: ArithmeticException =>
         NumberOutOfRange(e)
       case _: InterruptedException =>
+        TaskRunner.restoreInterrupt()
         QueryCancel.cancelled()
-      case e if fileNotFoundNames.contains(e.getClass.getSimpleName) =>
+      case e if isMissingFile(e) =>
         StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${e.getMessage}", e)
-      case _: ParquetException | _: java.io.IOException =>
+      case _: ParquetException =>
         StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Could not read data: ${e.getMessage}", e)
+      // A read, or a write of a spill file or a result
+      case e if e.isInstanceOf[IOException] || e.getCause.isInstanceOf[IOException] =>
+        StatusCode.QUERY_EXECUTION_FAILURE.newException(s"I/O failure: ${e.getMessage}", e)
       case NonFatal(_) =>
         StatusCode
           .INTERNAL_ERROR

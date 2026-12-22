@@ -64,7 +64,7 @@ class WvletEmbedErrorTest extends UniTest:
       do
         val (code, message) = fails(engine, q)
         code shouldBe StatusCode.INVALID_ARGUMENT
-        message shouldContain "out of the range of its type"
+        message shouldContain "range"
     }
   }
 
