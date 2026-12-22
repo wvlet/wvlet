@@ -134,7 +134,9 @@ class ScriptRunnerSessions(
         connectorProvider,
         profile,
         workEnv,
-        QueryExecutorConfig().withTaskQueue(taskQueue)
+        QueryExecutorConfig()
+          .withTaskQueue(taskQueue)
+          .withOltpBlockRetries(ScriptRunnerSessions.OltpBlockRetries)
       ),
       threadManager
     )
@@ -184,6 +186,9 @@ object SessionKey:
 object ScriptRunnerSessions:
   /** Session key of requests that carry no session id */
   val DefaultSessionKey = "__default"
+
+  /** How many times a conflicting block of only OLTP statements runs again before it fails */
+  val OltpBlockRetries: Int = 10
 
   /** Sessions idle longer than this are evicted */
   val DefaultIdleTimeout: Duration = Duration(1, java.util.concurrent.TimeUnit.HOURS)

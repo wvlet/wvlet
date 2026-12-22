@@ -243,6 +243,19 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   def writeArrow(targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit = ResultArrow
     .encodeBatches(result.schema, result.batches, targetBytes, emit)
 
+  /** Hand every batch to `sink` */
+  def consumeInto(sink: ResultSink): ConsumedRows =
+    val batches = result.batches
+    sink.consume(
+      result.schema,
+      () =>
+        if batches.hasNext then
+          batches.next()
+        else
+          null
+    )
+    ConsumedRows(schema)
+
   override def close(): Unit = result.close()
 
   // Printing must not read the rows, which only the reader reads

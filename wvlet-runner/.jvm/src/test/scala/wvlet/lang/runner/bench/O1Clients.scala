@@ -27,6 +27,7 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.oltp.bench.O1Txn
 import wvlet.lang.oltp.bench.O1Widths
 
@@ -188,6 +189,32 @@ class WvletO1Client(
     finally threads.close()
 
 end WvletO1Client
+
+/**
+  * Sends each transaction as one statement or block to the `wvlet server` at `url`, over its native
+  * query protocol. The server runs a conflicting block again by itself, so an attempt fails only
+  * once the server gave up
+  */
+class ServerO1Client(url: String, statements: O1Statements) extends O1Client:
+  private val client = WvletStatementClient(url)
+
+  /** Runs one statement and returns its rows */
+  def run(query: String): List[IndexedSeq[Any]] =
+    val r = client.execute(query)
+    try r.rows.toList
+    finally r.close()
+
+  override def attempt(txn: O1Txn): O1Attempt =
+    try
+      run(statements.of(txn))
+      O1Attempt(true)
+    catch
+      case e: Throwable if O1Client.isConflict(e) =>
+        O1Attempt(false)
+
+  override def close(): Unit = client.close()
+
+end ServerO1Client
 
 /**
   * Runs the same transactions through the keyed-table transaction API of the OLTP connector, with

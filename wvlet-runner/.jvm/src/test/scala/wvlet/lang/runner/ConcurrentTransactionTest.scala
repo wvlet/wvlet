@@ -57,13 +57,18 @@ class ConcurrentTransactionTest extends UniTest:
       throw IllegalStateException("Timed out waiting for the other runner")
 
   /** A client session: its own compiler and executor on the shared connectors */
-  private class Client(provider: ConnectorProvider, profile: Profile):
+  private class Client(provider: ConnectorProvider, profile: Profile, oltpBlockRetries: Int = 0):
     // Runs at the next query result, which is the first query of a block
     @volatile
     var onNextResult: Option[() => Unit] = None
 
     private val executor =
-      new QueryExecutor(provider, profile, workEnv):
+      new QueryExecutor(
+        provider,
+        profile,
+        workEnv,
+        QueryExecutorConfig().withOltpBlockRetries(oltpBlockRetries)
+      ):
         override protected def onResult(result: QueryResult): Unit =
           val hook = onNextResult
           onNextResult = None
@@ -102,7 +107,32 @@ class ConcurrentTransactionTest extends UniTest:
     /** The schemas that statements compile against */
     def compileSchemas: Seq[String] = compiler.getDefaultCatalog.listSchemaNames
 
-    def run(statement: String): Seq[String] =
+    /** Runs `body` at each query result, from the next one on */
+    def onEveryResult(body: () => Unit): Unit =
+      onNextResult = Some { () =>
+        body()
+        onEveryResult(body)
+      }
+
+    def run(statement: String): Seq[String] = results(statement)
+      .lastOption
+      .map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList)
+      .getOrElse(Nil)
+
+    /** Runs `statement`, returning its results and the rows its last query sent to a sink */
+    def runInto(statement: String): (Seq[QueryResult], Seq[Any]) =
+      val sent             = List.newBuilder[Any]
+      val sink: ResultSink =
+        (_, next) =>
+          var b = next()
+          while b != null do
+            (0 until b.nn.size).foreach(i => sent += b.nn.columns(0).get(i))
+            b = next()
+      executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
+      try (results(statement), sent.result())
+      finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
+
+    def results(statement: String): Seq[QueryResult] =
       val unit   = CompilationUnit.fromWvletString(statement)
       val result = compiler.compileSingleUnit(unit)
       if result.hasFailures then
@@ -117,7 +147,7 @@ class ConcurrentTransactionTest extends UniTest:
             Seq(other)
       val all = flatten(executor.executeSingle(unit, result.context.withDebugRun(true)))
       all.flatMap(_.getError).headOption.foreach(throw _)
-      all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
+      all
 
     /**
       * Starts `statement`, and returns once its first query has run, with the rest held by `gate`
@@ -135,10 +165,17 @@ class ConcurrentTransactionTest extends UniTest:
 
   private def withClients[A](engine: ConnectorConfig, others: ConnectorConfig*)(
       body: (Client, Client) => A
-  ): A =
+  ): A = withRetryingClients(0, engine, others*)(body)
+
+  /** Clients that run an OLTP block again up to `retries` times, as server sessions do */
+  private def withRetryingClients[A](
+      retries: Int,
+      engine: ConnectorConfig,
+      others: ConnectorConfig*
+  )(body: (Client, Client) => A): A =
     val profile  = Profile(name = "dev", connectors = engine +: others)
     val provider = ConnectorProvider(workEnv)
-    try body(Client(provider, profile), Client(provider, profile))
+    try body(Client(provider, profile, retries), Client(provider, profile, retries))
     finally provider.close()
 
   private val memoryEngine = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
@@ -335,6 +372,109 @@ class ConcurrentTransactionTest extends UniTest:
       b.run("transaction {\n  from [[2]] as t(id) append to staging.events\n}")
       a.run("from staging.events select id order by id") shouldBe Seq("1", "2")
     }
+  }
+
+  private val counters = ConnectorConfig(
+    name = "app",
+    `type` = "oltp",
+    properties = Map("ddl" -> "create table kv (k bigint primary key, n bigint);")
+  )
+
+  private val oltpIncrement = "from app.kv where k = 1 update n = n + 1"
+
+  private def withCounter[A](retries: Int)(body: (Client, Client) => A): A =
+    withRetryingClients(retries, memoryEngine, counters) { (a, b) =>
+      a.run("append to app.kv { from [[1, 0]] as t(k, n) }")
+      body(a, b)
+    }
+
+  private def counterOf(c: Client): Seq[String] = c.run("from app.kv where k = 1 select n")
+
+  test("should re-run a conflicting OLTP block, keeping the results of its last run only") {
+    withCounter(retries = 2) { (a, b) =>
+      a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
+      val rows = a.results(
+        s"transaction {\n  from app.kv where k = 1 select n\n  ${oltpIncrement}\n}"
+      )
+      rows.map(_.toTSV.linesIterator.toList) shouldBe Seq(List("n", "10"))
+      counterOf(b) shouldBe Seq("11")
+    }
+  }
+
+  test("should send the rows of an OLTP block's last query once, after its commit") {
+    withCounter(retries = 2) { (a, b) =>
+      a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
+      val (results, sent) = a.runInto(
+        s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}"
+      )
+      sent shouldBe Seq(11L)
+      results.map(_.getClass.getSimpleName) shouldBe Seq("ConsumedRows")
+    }
+  }
+
+  test("should send no rows of a block that fails") {
+    withCounter(retries = 0) { (a, b) =>
+      var sent: Seq[Any] = Nil
+      a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
+      intercept[WvletLangException] {
+        sent =
+          a.runInto(s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}")._2
+      }.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      sent shouldBe Nil
+    }
+  }
+
+  test("should send the rows of a re-run L-Store block once") {
+    withLStore { (a, b, _) =>
+      val increment = "from orders select id, n + 1 as n save to orders"
+      a.onNextResult = Some(() => b.run(increment))
+      val (results, sent) = a.runInto(s"transaction {\n  ${increment}\n  from orders select n\n}")
+      sent shouldBe Seq(12L)
+      results.size shouldBe 1
+    }
+  }
+
+  /** How many times `block` ran when another client changes the counter during every run */
+  private def runsOf(retries: Int, block: String): Int =
+    withCounter(retries) { (a, b) =>
+      a.run("from [[1]] as t(id) save to lookup")
+      var runs = 0
+      a.onEveryResult { () =>
+        runs += 1
+        b.run("from app.kv where k = 1 update n = n + 10")
+      }
+      val e = intercept[WvletLangException](a.run(block))
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      counterOf(b) shouldBe Seq(s"${runs * 10}")
+      runs
+    }
+
+  test("should return the conflict of an OLTP block after its last re-run") {
+    val block = s"transaction {\n  from app.kv where k = 1 select n\n  ${oltpIncrement}\n}"
+    runsOf(3, block) shouldBe 4
+    runsOf(0, block) shouldBe 1
+  }
+
+  test("should re-run an OLTP block whose subquery reads an OLTP table") {
+    runsOf(
+      1,
+      s"transaction {\n  from app.kv where k in (from app.kv select k)\n  ${oltpIncrement}\n}"
+    ) shouldBe 2
+  }
+
+  test("should not re-run an OLTP block that also reads another table") {
+    runsOf(
+      3,
+      s"transaction {\n  from app.kv where k in (from lookup select id)\n  ${oltpIncrement}\n}"
+    ) shouldBe 1
+    runsOf(
+      3,
+      s"""transaction {
+         |  from app.kv where k = 1 select n
+         |  ${oltpIncrement}
+         |  from lookup select id + 1 as k, 0 as n append to app.kv on k
+         |}""".stripMargin
+    ) shouldBe 1
   }
 
 end ConcurrentTransactionTest

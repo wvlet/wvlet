@@ -5,7 +5,9 @@
 #   PG_HOME=<root of an unpacked postgresql-16> wvlet-oltp/scripts/pg-host-bench.sh [phase...]
 #
 # Phases: build, kv, mirror, analytics (the default), and O1's o1-inprocess (Wvlet statements
-# against the keyed-table API, no Postgres), which runs only when named. PG_HOME holds
+# against the keyed-table API, no Postgres) and o1-server (TPC-C as Wvlet blocks sent to a wvlet
+# server, against Postgres over JDBC), which run only when named. SERVER_CLASSPATH is a file with
+# another build's server classpath, to compare builds. PG_HOME holds
 # usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
 #
@@ -70,6 +72,7 @@ export_classpath() { # sbt project, output file
 build() {
   export_classpath oltpJVM "${out}/classpath"
   export_classpath runnerJVM "${out}/classpath-runner"
+  export_classpath server "${out}/classpath-server"
 }
 
 bench() { # main class and options; one locked JVM per run
@@ -98,7 +101,7 @@ pg_stop() {
   rm -f "${work}/pg.log"
 }
 
-trap 'pg_stop' EXIT
+trap 'pg_stop; if declare -F server_stop > /dev/null; then server_stop; fi' EXIT
 
 kv() { # KV API: YCSB-A, YCSB-B, TPC-C on Postgres and on the durable OLTP store
   pg_start
@@ -147,6 +150,65 @@ o1-inprocess() { # O1's compile overhead: Wvlet statements vs the keyed-table AP
     done
   done
   rm -rf "${work}/o1-store"
+}
+
+SERVER_PORT=${SERVER_PORT:-59090}
+server_pid=""
+
+server_stop() {
+  if [[ -n "${server_pid}" ]]; then kill "${server_pid}" 2>/dev/null || true; wait "${server_pid}" 2>/dev/null || true; fi
+  server_pid=""
+}
+
+server_start() { # isolation; serves the store at ${work}/o1-store as the oltp connector o1
+  mkdir -p "${work}/home/.wvlet" "${work}/server"
+  cat > "${work}/home/.wvlet/profiles.json" <<JSON
+{"profiles": [{"name": "o1", "connectors": [
+  {"name": "wvlet", "type": "wvlet", "default": true},
+  {"name": "o1", "type": "oltp", "properties": {"schema": "${work}/o1-store.sql", "path": "${work}/o1-store", "isolation": "$1"}}]}]}
+JSON
+  "${JAVA}" ${JVM_OPTS} -Duser.home="${work}/home" -cp "$(cat "${SERVER_CLASSPATH:-${out}/classpath-server}")" \
+    wvlet.lang.server.WvletServerMain -p "${SERVER_PORT}" -w "${work}/server" --profile o1 \
+    > "${work}/server.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 60); do
+    if curl -s -o /dev/null "http://127.0.0.1:${SERVER_PORT}/"; then return; fi
+    sleep 0.5
+  done
+  tail -20 "${work}/server.log" >&2; exit 1
+}
+
+o1-server() { # O1 over the network: a server and a client process on one host, for each system
+  local cp_runner opts iso c rep
+  cp_runner="$(cat "${out}/classpath-runner")"
+  exec 9> "${lock}"
+  for rep in $(seq 1 "${REPEATS}"); do
+    for iso in ${ISOS}; do
+      for c in ${CLIENTS}; do
+        opts="--workload=tpcc --iso=${iso} --clients=${c} --seconds=${SECONDS_PER_RUN} --warmup=${WARMUP}"
+        flock 9
+        if [[ "${O1_SYSTEMS:-pg wvlet}" == *pg* ]]; then
+          log "run postgres ${opts}"
+          pg_start
+          "${JAVA}" ${JVM_OPTS} -cp "${cp_runner}" wvlet.lang.oltp.bench.PgBench --url="${PG_URL}" ${opts} ${EXTRA_ARGS} 2>&1 \
+            | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
+          pg_stop
+        fi
+        if [[ "${O1_SYSTEMS:-pg wvlet}" == *wvlet* ]]; then
+          log "run server ${opts}"
+          rm -rf "${work}/o1-store"
+          "${JAVA}" ${JVM_OPTS} -cp "${cp_runner}" wvlet.lang.runner.bench.O1Bench --target=load --dir="${work}/o1-store" ${opts} ${EXTRA_ARGS} > /dev/null
+          server_start "${iso}"
+          "${JAVA}" ${JVM_OPTS} -cp "${cp_runner}" wvlet.lang.runner.bench.O1Bench --target=server \
+            --url="http://127.0.0.1:${SERVER_PORT}" ${opts} ${EXTRA_ARGS} 2>&1 \
+            | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
+          server_stop
+        fi
+        flock -u 9
+      done
+    done
+  done
+  rm -rf "${work}/o1-store" "${work}/o1-store.sql" "${work}/server" "${work}/home"
 }
 
 mirror() { # O2: mirror lag at several cut intervals
