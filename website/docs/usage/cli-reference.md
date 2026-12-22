@@ -475,6 +475,7 @@ wvlet server [options]
 | `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
 | `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
+| `--queues <file>` | Job queues with their limits, and the rules that choose one for each query (default: the `queues.jsonc` beside `--access-policy` if there is one, else a single queue). See [Queues](./remote-server.md#queues) |
 | `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |

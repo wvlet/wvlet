@@ -31,7 +31,10 @@ import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.server.job.JobOrigin
 import wvlet.lang.server.job.JobQueues
+import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
 import wvlet.uni.io.FileSystem
@@ -87,7 +90,8 @@ class QueryService(
       FileSystem.tempDirectory.path,
       s"wvlet-results-${ULID.newULIDString}"
     ),
-    audit: Option[AccessAuditLog] = None
+    audit: Option[AccessAuditLog] = None,
+    val queueConfig: QueueConfig = QueueConfig.default
 ) extends LogSupport
     with AutoCloseable:
 
@@ -109,6 +113,7 @@ class QueryService(
       seq: Long,
       request: QueryRequest,
       principal: Principal,
+      queue: QueuePath,
       createdAt: Instant,
       recorder: QueryRecorder,
       // The result of a query submitted over the native protocol
@@ -178,12 +183,7 @@ class QueryService(
   // Guarded by `lock`
   private val lock = Object()
   // Which waiting query starts next, and how many wait and run
-  private val queues = JobQueues {
-    case QueuePath.root =>
-      QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries))
-    case _ =>
-      QueueLimits()
-  }
+  private val queues = JobQueues(limitsOf)
 
   // Dispatched query -> its worker thread, once the worker picks the query up
   private val running  = mutable.HashMap.empty[String, Option[Thread]]
@@ -210,11 +210,40 @@ class QueryService(
     QueryServiceStats(running = running.size, queued = queues.queued, finished = finished.size)
   }
 
+  /** The settings of a queue; the root has the server's own limits */
+  def limitsOf(queue: QueuePath): QueueLimits =
+    if queue.isRoot then
+      QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries))
+    else
+      queueConfig.limitsOf(queue)
+
+  /** The running and waiting queries of every queue that holds any, those below it included */
+  def queueUsage: Map[QueuePath, (Int, Int)] = lock.synchronized(queues.usage)
+
+  // The queue the server's rules choose, or the requested one when they allow it
+  private def queueOf(request: QueryRequest, principal: Principal, native: Boolean): QueuePath =
+    val kind =
+      if native then
+        JobKind.STATEMENT
+      else
+        JobKind.QUERY
+    queueConfig.select(
+      JobOrigin(
+        principal,
+        access.groupsOf(principal),
+        kind,
+        clientTag = request.clientTag,
+        source = request.source
+      ),
+      request.queue
+    )
+
   /**
     * Admit a query: it waits QUEUED until a slot and its session are free.
     *
     * @throws WvletLangException
-    *   RESOURCE_EXHAUSTED if `maxQueuedQueries` queries are already waiting
+    *   RESOURCE_EXHAUSTED if its queue, or one above it, already holds as many waiting queries as
+    *   it may, and PERMISSION_DENIED if no queue rule allows the queue it asks for
     */
   def enqueue(request: QueryRequest, principal: Principal = Principal.admin): QueryResponse =
     admit(request, principal, native = false)._1
@@ -247,15 +276,22 @@ class QueryService(
           debug(s"Request ${request.requestId} was already submitted as query ${existing}")
           Left(existing)
         case None =>
+          val queue   = queueOf(request, principal, native)
           val queryId = idGenerator.next()
           val session = sessionKeyOf(request, principal)
           queues
-            .submit(queryId, QueuePath.default, session)
+            .submit(queryId, queue, session)
             .foreach { full =>
+              val where =
+                if full.queue.isRoot then
+                  ""
+                else
+                  s" in queue '${full.queue}'"
               throw StatusCode
                 .RESOURCE_EXHAUSTED
                 .newException(
-                  s"Too many queued queries (${full.queued}). Retry after running queries finish"
+                  s"Too many queued queries${where} (${full
+                      .queued}). Retry after running queries finish"
                 )
             }
           val info = QueryInfo(
@@ -270,6 +306,7 @@ class QueryService(
             nextSeq,
             request,
             principal,
+            queue,
             now,
             QueryRecorder(),
             Option.when(native)(
@@ -600,7 +637,8 @@ class QueryService(
       hasMoreRows = info.result.exists(_.hasMoreRows),
       errorMessage = info.errors.headOption.map(_.message),
       memory = s.recorder.memory,
-      user = Some(s.principal.user)
+      user = Some(s.principal.user),
+      queue = Some(s.queue.toString)
     )
 
   private def infoOf(queryId: String): QueryInfo = Option(queryMap.get(queryId)).getOrElse {
@@ -866,6 +904,7 @@ class QueryService(
       org = s.principal.org,
       native = s.native.isDefined,
       admin = s.principal.isAdmin,
+      queue = Some(s.queue.toString),
       clusterQueries =
         if eventType == QueryEventType.COMPLETED then
           // A cancelled query completes before its tasks stop

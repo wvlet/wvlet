@@ -7,14 +7,23 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 - Kinds: `query` (RPC `submitQuery`), `statement` (`POST /v1/statement`), `flow_run`. Today only queries and statements become jobs; their job id is the query id. Flow runs stay in `FlowRunStore` and outside `--max-running-queries` until they become jobs.
 - States: `QUEUED → RUNNING → FINISHED | FAILED | CANCELED`, a queued job may end without running, and `LOST` is for a running job whose runner stopped without a result. A finished job never changes again.
 - Every state change is a fenced transaction (`JobWrite`): it applies only to the job's current `attemptId` and only along those edges, so a late, repeated, or stale report is a no-op (the `TaskQueue` rule). Don't add a write that changes a job without checking both.
-- A job records `queue` (`default` for now), `target` (`local`: this server's process), and a `JobSpec` that is self-contained: the statement, profile, session, project, revision, flow, and run-as principal. A future target runs a whole job outside the server (a container per job on AWS Lambda, ECS, or Kubernetes) from the spec alone, leasing and heartbeating its attempt through `JobApi` as activity workers do through `TaskApi`. Keep in-memory server state (session `use`, result slugs) out of the spec's contract.
+- A job records `queue`, `target` (`local`: this server's process), and a `JobSpec` that is self-contained: the statement, profile, session, project, revision, flow, and run-as principal. A future target runs a whole job outside the server (a container per job on AWS Lambda, ECS, or Kubernetes) from the spec alone, leasing and heartbeating its attempt through `JobApi` as activity workers do through `TaskApi`. Keep in-memory server state (session `use`, result slugs) out of the spec's contract.
 
 ## Admission
 
 - [`JobQueues`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobQueues.scala) picks the next waiting job over a tree of queues. Jobs wait in leaves and count against `maxRunning` and `maxQueued` of every queue up to the root. From the root down it serves the queue with a job to start by `priority`, then the smallest `running / weight`, then the longest wait; within a leaf the oldest job whose session is idle goes first. A queue without a job that can start never holds a slot.
 - With one slot to share, `running / weight` always ties, so siblings are served by waiting time: weights matter from two slots up.
-- It only decides: `QueryService` calls it under its lock and runs the jobs. Today every query is in `default` under a root limited by `--max-running-queries` and `--max-queued-queries`, which is the same order as one queue (`pick_single`).
+- It only decides: `QueryService` calls it under its lock and runs the jobs. The root is limited by `--max-running-queries` and `--max-queued-queries`. Without a queues file every query is in `default`, which gives the order of one queue (`pick_single`).
 - The rules, "no job starts twice", and the fencing of `JobStore` are modeled in Lean (`formal/WvletFormal/JobQueue`): change the model first ([formal verification](formal-verification.md)). Gate: `./sbt "server/testOnly *JobQueueConformanceTest"`.
+
+## Queue rules
+
+- [`QueueConfig`](../wvlet-server/src/main/scala/wvlet/lang/server/job/QueueConfig.scala) reads `queues.jsonc` (`--queues`, else beside `--access-policy`) at start. A mistake stops the server, unknown keys included: a dropped limit or condition would make a queue wider than its author meant.
+- Selectors choose the queue at submission, first match first, else `default`. They name leaves only, because `JobQueues` refuses a job for a queue with queues below it. A new condition goes in `QueueSelector`, `selectorKeys`, and the user docs.
+- `clientTag` and `source` are whatever the client sent. A requested `queue` is granted only when a selector resolves to it for that job, so naming a queue never widens access.
+- `${user}` and `${org}` queues are created on demand. Names are escaped (`QueueConfig.nameOf`), so a `/` in a user name can't reach another queue; org names are lowercased, as `Principal` compares them.
+- `QueueApi` shows a non-admin the queues their jobs may go to and the ones above. Another user's or org's on-demand queue answers NOT_FOUND.
+- Gate: `./sbt "server/testOnly *QueueConfigTest *JobQueuesTest *QueryManagerTest"`.
 
 ## Cluster stages
 
