@@ -17,10 +17,12 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr.requiresQuotation
 import wvlet.lang.model.plan.*
 
@@ -449,6 +451,19 @@ case class LambdaExpr(args: List[Identifier], body: Expression, span: Span)
     extends Expression
     with UnaryExpression:
   def child = body
+
+  /**
+    * The defs whose inlining this lambda comes from, innermost first, while its call waits for the
+    * lambda to be typed
+    */
+  var inlinePath: List[Symbol] = Nil
+
+  override def copyMetadataFrom(t: SyntaxTreeNode): Unit =
+    super.copyMetadataFrom(t)
+    t match
+      case l: LambdaExpr =>
+        inlinePath = l.inlinePath
+      case _ =>
 
 case class ListExpr(exprs: List[Expression], span: Span) extends Expression:
   override def children: Seq[Expression] = exprs
