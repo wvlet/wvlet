@@ -94,7 +94,7 @@ Workers open the data themselves, at the path the query names:
 - Iceberg tables on S3 and https, with their deletes, at the snapshot the query started with, even if others commit while it runs
 - [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs. The database may be in a folder on a shared file system, or on S3, GCS, or Azure
 
-If a file is replaced or removed while a query reads it, the query fails with an error that says the file changed, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
+If a file is replaced or removed while a query reads it, the query fails with an error that names the file, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
 
 On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed. Times must match to the millisecond, and some copy tools keep only whole seconds: the error shows the size and time that the query planned with and those it found.
 
