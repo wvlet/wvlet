@@ -56,7 +56,7 @@ private[engine] object RemoteS3:
         if s.anonymous then
           c.withCredentials(AwsCredentialsProvider.anonymous)
         else
-          c
+          s.credentials.fold(c)(id => c.withCredentials(S3Credentials.provider(id)))
       }
     )
   }
@@ -69,6 +69,11 @@ private[engine] object RemoteS3:
     val c     = config(s)
     val moved = bucket.filter(_ => mayMove(s)).flatMap(b => regions.synchronized(regions.get(b)))
     s.copy(region = moved.orElse(c.region), endpoint = c.endpoint, resolved = true)
+
+  /** Forget the configs that sign with the credentials `id`, whose provider is gone */
+  def forget(id: String): Unit = configs.synchronized(
+    configs.filterInPlace((s, _) => !s.credentials.contains(id))
+  )
 
   /** Use `c` for the settings `s`: for tests, which must not sign with the user's credentials */
   private[engine] def setConfig(s: S3Settings, c: S3Config): Unit = configs.synchronized(

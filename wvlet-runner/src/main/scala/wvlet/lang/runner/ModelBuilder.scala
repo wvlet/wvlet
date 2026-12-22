@@ -205,6 +205,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     FlowExecutionResult(ModelBuildPlanner.BuildFlowName, runId, results)
 
   override def close(): Unit =
+    engineSessions.values.foreach(_.close())
     engineSessions.clear()
     connectorProvider.close()
 

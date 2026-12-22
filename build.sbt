@@ -959,7 +959,9 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, engine, client)
   // The DuckDB and Snowflake connectors are optional at runtime; tests use DuckDB as the
   // conformance oracle
-  .jvmConfigure(_.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test"))
+  .jvmConfigure(
+    _.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test", engine.jvm % "test->test")
+  )
 
 lazy val spec = project
   .in(file("wvlet-spec"))

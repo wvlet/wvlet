@@ -848,6 +848,9 @@ class Planner(
   // The source of each remote file or table of this query, so that all its scans read one version
   private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
 
+  // The remote table each name stands for: a catalog may answer with a later version when asked again
+  private val remoteTables = mutable.HashMap.empty[String, TableSource]
+
   private val remoteTexts = mutable.HashMap.empty[(String, S3Settings), RemoteText.Source]
 
   private def pinned(s: TableSource): TableSource =
@@ -878,14 +881,24 @@ class Planner(
         other
 
   /** The source of a catalog table (not a CTE) */
-  private[engine] def tableSource(name: String, fullName: String): TableSource = withFolderFiles(
-    catalog
-      .lookup(name, fullName)
-      .orElse(sources.tableSource(name, fullName))
-      .getOrElse {
-        throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
-      }
-  )
+  private[engine] def tableSource(name: String, fullName: String): TableSource =
+    remoteTables.synchronized(remoteTables.get(fullName)) match
+      case Some(t) =>
+        withFolderFiles(t)
+      case None =>
+        val found = catalog
+          .lookup(name, fullName)
+          .orElse(sources.tableSource(name, fullName))
+          .getOrElse {
+            throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
+          }
+        val table =
+          found match
+            case p: ParquetSource if p.isRemote =>
+              remoteTables.synchronized(remoteTables.getOrElseUpdate(fullName, p))
+            case other =>
+              other
+        withFolderFiles(table)
 
   /** The source of a file path */
   private[engine] def fileSource(path: String): TableSource = withFolderFiles(

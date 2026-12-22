@@ -17,6 +17,7 @@ import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
@@ -68,6 +69,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   /** Switch to the profile connector `parts.head`, then to its `[catalog.]schema` in the rest */
   protected def switchConnector(parts: List[String])(using Context): QueryResult
+
+  /** Fails for a connector that runs no query: a catalog, whose tables the wvlet engine reads */
+  protected def checkRunsQueries(c: ConnectorConfig): Unit =
+    if c.isHostedCatalog then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${c.name} is a catalog, which runs no queries: name its tables as " +
+            s"${c.name}.<schema>.<table>, from any connector"
+        )
 
   /** Handle `use connector <connector>[.<catalog>].<schema>`. */
   protected def executeUseConnector(u: UseConnector)(using Context): QueryResult = switchConnector(

@@ -202,6 +202,12 @@ class Compiler(
       catalogProvider
     )
 
+  /**
+    * Register a catalog whose tables the in-process wvlet engine reads, whatever engine is active
+    */
+  def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit = globalContext
+    .addHostedCatalog(name, catalog, defaultSchema)
+
   def getDefaultCatalog: Catalog = globalContext.defaultCatalog
   def getDefaultSchema: String   = globalContext.defaultSchema
 

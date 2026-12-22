@@ -52,6 +52,8 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.hosted.HostedCatalog
+import wvlet.lang.engine.catalog.hosted.HostedCompileCatalog
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
@@ -136,6 +138,9 @@ import scala.util.control.NonFatal
   * schema and the existing ones open with the session, and a write to a new schema creates its
   * database. Without any of them, `create table` and `save to <table>` keep tables in memory for
   * this session only.
+  *
+  * Tables of the profile's hosted catalogs (`Profile.withHostedCatalogs`) are read as
+  * `<catalog>.<schema>.<table>`.
   */
 class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSupport:
   private val s3Settings: S3Settings =
@@ -160,6 +165,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
   private val attached = mutable.LinkedHashMap.empty[String, LogWarehouse]
+
+  // The profile's hosted catalogs, by lower-case name
+  private val hosted: Map[String, HostedCatalog] =
+    config.hostedCatalogs.map(c => c.name.toLowerCase -> HostedCatalog.of(c)).toMap
 
   // One open catalog per database id, shared by the aliases and paths of one database
   private val openCatalogs = mutable.HashMap.empty[String, LogCatalog]
@@ -438,6 +447,49 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       }
     w.tables.foreach(t => registerUnique(t, Some(s"in the warehouse (${t.path})")))
   }
+
+  // The hosted catalog that table `key` names, with the schema (a nested namespace has dots) and the
+  // table
+  private def hostedOf(key: String): Option[(HostedCatalog, String, String)] =
+    if hosted.isEmpty then
+      None
+    else
+      key.split("\\.").toList match
+        case c :: rest if rest.nonEmpty =>
+          hosted
+            .get(c.toLowerCase)
+            .map { h =>
+              val schema =
+                if rest.size == 1 then
+                  h.defaultSchema
+                else
+                  rest.init.mkString(".")
+              (h, schema, rest.last)
+            }
+        case _ =>
+          None
+
+  // Fails when a statement changes `name` of a hosted catalog
+  private def checkNotHosted(name: String): Unit = hostedOf(name).foreach((h, _, _) =>
+    throw HostedCompileCatalog.readOnly(h)
+  )
+
+  /** The compile-time catalog of the hosted catalog `name` */
+  def hostedCatalog(name: String): Catalog = HostedCompileCatalog(
+    hosted.getOrElse(
+      name.toLowerCase,
+      throw StatusCode.CATALOG_NOT_FOUND.newException(s"Catalog ${name} is not found")
+    )
+  )
+
+  /** Let `compiler` resolve the tables of the hosted catalogs */
+  def registerHostedCatalogs(compiler: Compiler): Unit = WvletEngineSession.registerHosted(
+    compiler,
+    hosted.values
+  )
+
+  /** Close the clients of the hosted catalogs */
+  def close(): Unit = hosted.values.foreach(_.close())
 
   /** Resolve a relative path against `baseDir` */
   def resolvePath(path: String): String =
@@ -811,6 +863,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     finally scratchWrites.set(before)
 
   private def targetWarehouse(key: String): Option[Warehouse] =
+    checkNotHosted(key)
     key.split("\\.").toList match
       case a :: _ :: _ :: Nil =>
         Some(
@@ -856,8 +909,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     throw StatusCode
       .NOT_IMPLEMENTED
       .newException(
-        s"${what} needs an L-Store database: set the connector's lstore property, or import one " +
-          "with import database '<path>' [as <alias>]"
+        s"${what} needs an L-Store database" +
+          hostedOf(key).fold(
+            ": set the connector's lstore property, or import one with " +
+              "import database '<path>' [as <alias>]"
+          )((h, _, _) => s", and ${h.name} is an ${h.kind}")
       )
   )
 
@@ -909,7 +965,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       }
       .getOrElse("")
     def ours(c: String): Boolean =
-      c.equalsIgnoreCase(catalogName) || attached.contains(c.toLowerCase)
+      c.equalsIgnoreCase(catalogName) || attached.contains(c.toLowerCase) ||
+        hosted.contains(c.toLowerCase)
     // The catalog and schema whose tables `show tables [in ...]` lists
     def tablesIn(parts: List[String]): Option[(String, String)] =
       parts match
@@ -917,6 +974,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Some(currentDb.fold((catalogName, schemaName))(db => (db, "main")))
         case a :: Nil if attached.contains(a.toLowerCase) =>
           Some((a.toLowerCase, "main"))
+        case a :: Nil if hosted.contains(a.toLowerCase) =>
+          Some((a, hosted(a.toLowerCase).defaultSchema))
+        // A nested namespace has dots
+        case c :: sc if sc.nonEmpty && hosted.contains(c.toLowerCase) =>
+          Some((c, sc.mkString(".")))
         case sc :: Nil if currentDb.exists(db => attached.get(db).exists(_.hasSchema(sc))) =>
           Some((currentDb.get, sc))
         case sc :: Nil if sc.equalsIgnoreCase(SystemSchema) =>
@@ -993,7 +1055,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     (session ++ rels ++ tablesOf(db, SystemSchema)).distinct.sorted
 
   // The tables of schema `sc` of catalog `c`, as `show tables` lists them
-  private def tablesOf(c: String, sc: String): Seq[String] =
+  private def tablesOf(c: String, sc: String): Seq[String] = hosted
+    .get(c.toLowerCase)
+    .map(_.tables(sc).sorted)
+    .getOrElse(ownTablesOf(c, sc))
+
+  private def ownTablesOf(c: String, sc: String): Seq[String] =
     val names = engine.catalog.tableNames.filterNot(n => n.contains('@') || n.startsWith("$"))
     val alias = c.toLowerCase
     names
@@ -1037,8 +1104,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val (schema, rows) =
       kind match
         case "catalogs" =>
-          val names = (catalogName +: attached.keys.toSeq.sorted) ++ BenchmarkCatalogs.catalogNames
+          val names =
+            (catalogName +: attached.keys.toSeq.sorted) ++ hosted.values.map(_.name).toSeq.sorted ++
+              BenchmarkCatalogs.catalogNames
           (str("name"), names.filter(matches).map(Seq(_)))
+        // `show schemas` alone asks no service: it lists the schemas of the session's own databases
+        case "schemas" if hosted.contains(c.toLowerCase) =>
+          val h = hosted(c.toLowerCase)
+          (str("catalog", "name"), h.schemas.filter(matches).sorted.map(Seq(h.name, _)))
         case "schemas" =>
           val benchmark = BenchmarkCatalogs
             .schemaNames(c)
@@ -1207,6 +1280,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       Some(catalogsTable(key))
     else if base.equalsIgnoreCase("system.branches") then
       Some(branchesTable(key))
+    else if pin.isEmpty && hostedOf(key).isDefined then
+      hostedOf(key).flatMap((h, schema, table) => h.find(schema, table, key))
     else
       logOf(base).flatMap { w =>
         (systemRelation(base), pin.map(p => p.toLongOption.toLeft(p))) match
@@ -1229,20 +1304,28 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case (None, None) =>
             None
       }
+    end if
 
   end onDemand
 
   // Types `from t at version 120` (as table `t@120`) and the catalog relations at compile time
   private object compileTables extends EngineCatalog.CompileTables:
-    override def isAttached(name: String): Boolean = attached.contains(name.toLowerCase)
-    override def current: Option[String]           = currentDb
+    override def isAttached(name: String): Boolean =
+      attached.contains(name.toLowerCase) || hosted.contains(name.toLowerCase)
+
+    override def current: Option[String] = currentDb
 
     override def find(
         name: Catalog.TableName,
         defaultSchema: String,
         pin: Option[TablePin]
     ): Option[Catalog.TableDef] =
-      val key                         = tableKey(name.fullName)
+      val key = tableKey(name.fullName)
+      if pin.isEmpty then
+        hostedOf(key) match
+          case Some((h, schema, table)) =>
+            return HostedCompileCatalog(h).findTable(schema, table)
+          case None =>
       val source: Option[TableSource] =
         pin match
           // A workspace's are typed by their columns alone; they are read when the statement runs
@@ -1371,6 +1454,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         .newException(
           s"Database ${alias} is imported already: read a table of it at a version with " +
             s"from ${alias}.main.<table> at version <n>, or import another one with as <alias>"
+        )
+    if hosted.contains(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${alias} can't be a database alias: it names a catalog of the profile. ${anotherAlias}"
         )
     if name == schemaName.toLowerCase || hasSchema(name) ||
       engine.catalog.tableNames.exists(_.toLowerCase.startsWith(s"${name}."))
@@ -2368,7 +2457,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // Runs a save statement
   private def saveStatement(save: Save)(using ctx: Context): Unit =
-    def tableName(s: Save): String = tableKey(s.targetName)
+    def tableName(s: Save): String =
+      checkNotHosted(s.targetName)
+      tableKey(s.targetName)
     guarded {
       GenSQL.bindSaveTarget(pinReads(save)) match
         case s: SaveTo if s.isForFile =>
@@ -3260,6 +3351,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     */
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
+      case c: CreateSchema if hostedOf(c.schema.fullName).isDefined =>
+        checkNotHosted(c.schema.fullName)
+      case d: DropSchema if hostedOf(d.schema.fullName).isDefined =>
+        checkNotHosted(d.schema.fullName)
       case a: AttachDatabase =>
         outsideTransaction("import database '<path>' as <alias>")
         attach(a)
@@ -3358,6 +3453,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               "Table properties are not supported by the wvlet engine",
               c.sourceLocation
             )
+        checkNotHosted(c.table.fullName)
         val key  = tableKey(c.table.fullName)
         val spec = tableSpecOf(
           c.table.fullName,
@@ -3370,9 +3466,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           .createTable(key, spec, ifNotExists = c.ifNotExists, replace = c.replace)
           .foreach(registerSchema)
       case d: DropTable =>
+        checkNotHosted(d.table.fullName)
         val key = tableKey(d.table.fullName)
         droppingModel(key)(writer.dropTable(key, ifExists = d.ifExists))
       case t: Truncate if t.isForTable =>
+        checkNotHosted(t.targetName)
         registerSchema(writer.truncate(tableKey(t.targetName)))
       case c: CreateSchema
           if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty &&
@@ -3405,13 +3503,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         renameSchema(r)
       case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
         val name = schemaKey(c.schema.fullName)
-        if attached.contains(name.toLowerCase) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Schema ${name} would hide database ${name}: name tables of the database " +
-                s"${name}.<table>, or pick another schema name"
-            )
+        checkNotAlias(name)
         if hasSchema(name) && !c.ifNotExists then
           throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${name} already exists")
         if isOtherSchema(name) then
@@ -3450,6 +3542,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             warehouse.foreach(_.dropSchema(name))
           schemas -= name.toLowerCase
       case a: AlterTable =>
+        checkNotHosted(a.table.fullName)
         val key = tableKey(a.table.fullName)
         engine.catalog.find(key) match
           case None if a.ifExists =>
@@ -3490,9 +3583,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
         None
 
-  // A schema named as an imported database would make `<name>.<table>` ambiguous
+  // A schema named as an imported database or a hosted catalog would make `<name>.<table>` ambiguous
   private def checkNotAlias(name: String): Unit =
-    if attached.contains(name.toLowerCase) then
+    if attached.contains(name.toLowerCase) || hosted.contains(name.toLowerCase) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -3865,6 +3958,18 @@ object WvletEngineSession:
   def tableNameOf(fileName: String): String =
     val lower = fileName.toLowerCase
     dataFileSuffixes.find(lower.endsWith).map(s => fileName.dropRight(s.length)).getOrElse(fileName)
+
+  private def registerHosted(compiler: Compiler, catalogs: Iterable[HostedCatalog]): Unit = catalogs
+    .foreach(h => compiler.addHostedCatalog(h.name, HostedCompileCatalog(h), h.defaultSchema))
+
+  /**
+    * Let `compiler` resolve the tables of the hosted catalogs of `engine` without a session of it.
+    * The catalogs stay open, so this is for a command that compiles once
+    */
+  def registerHostedCatalogs(compiler: Compiler, engine: ConnectorConfig): Unit = registerHosted(
+    compiler,
+    engine.hostedCatalogs.map(HostedCatalog.of)
+  )
 
   /**
     * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as

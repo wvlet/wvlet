@@ -65,7 +65,7 @@ Options of `save to '<path>' with`:
 
 The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or an Iceberg table, on https or S3, in queries and in `tables`. Of a Parquet file they fetch only the parts a query needs, so the server must support range requests.
 
-- Credentials are never read from a Wvlet profile. S3 uses those the AWS CLI would use.
+- Credentials are never read from a Wvlet profile. S3 uses those the AWS CLI would use, or, for tables of an [Iceberg REST catalog](../connectors/iceberg-rest.md), those the catalog gives.
 - Plain `http://` is read only from localhost, and URLs with a query string (such as presigned URLs) aren't supported.
 - A query fails rather than mixing two versions of a file that changes while it runs, if the server sends a strong ETag, as S3 does. Otherwise, some changes can go unnoticed.
 - Globs (`s3://bucket/dir/*.parquet`) are readable on S3. Their files' row groups are read in parallel, and the query fails if a file changes after it was listed. Folders of Hive partitions (`key=value/`) give string partition values.
@@ -85,7 +85,7 @@ The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or
 | Row-level deletes | Reads position deletes, deletion vectors, and equality deletes |
 | Data files | Parquet; ORC and encrypted files are not supported |
 | Writing | Local tables with `metadata/vN.metadata.json`, as the Wvlet engine and Hadoop catalogs create them |
-| Catalog-owned tables (pyiceberg, REST catalogs) | Read-only |
+| Catalog-owned tables (pyiceberg, [REST catalogs](../connectors/iceberg-rest.md)) | Read-only |
 
 - `save to '<dir>' with format: 'iceberg'` creates a table in a new or empty folder, or replaces the rows of an existing Iceberg table. It keeps the table's partitioning unless you give `partition_by` or the result drops a partition column. Any other non-empty folder is an error.
 - `append to` needs an existing table, matches columns by position, and checks the constraints of a table made by `create table`.

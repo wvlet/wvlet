@@ -103,6 +103,15 @@ case class GlobalContext(compilerOptions: CompilerOptions):
       site = CatalogSite.Engine
     )
 
+  /** Register a hosted catalog of the profile, whose tables the in-process wvlet engine reads */
+  def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit =
+    connectorCatalogs(name.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      defaultSchema,
+      site = CatalogSite.Engine,
+      isHosted = true
+    )
+
   // (catalog, schema) locations bound by `table ... in <catalog>.<schema>` declarations,
   // recorded by SymbolLabeler. A non-empty set means an imported static catalog is active for
   // those locations, so DDL statements can warn on targets the snapshot does not know (#1999)
@@ -234,7 +243,17 @@ case class GlobalContext(compilerOptions: CompilerOptions):
             e
           case _ =>
             val e = entry.copy(
-              catalog = visibleCatalog(entry.catalog),
+              catalog =
+                if entry.isHosted then
+                  AccessFilteredCatalog(
+                    entry.catalog,
+                    accessPrincipal,
+                    accessPolicy,
+                    ownTablesOnly = true
+                  )
+                else
+                  visibleCatalog(entry.catalog)
+              ,
               catalogProvider = entry.catalogProvider.map(f => (n: String) => filtered(f(n)))
             )
             filteredCatalogs.put(entry, e)
@@ -582,13 +601,15 @@ enum CatalogSite:
   * configured default schema for resolving 2-part `<connector>.<table>` references. Engines that
   * span multiple catalogs (e.g. Trino) additionally carry a catalogProvider so 4-part
   * `<connector>.<catalog>.<schema>.<table>` references can address catalogs other than the
-  * configured one (#1867)
+  * configured one (#1867). `isHosted` marks a catalog that a service hosts: only its entry resolves
+  * its names, so that a name the entry doesn't show causes no other lookup
   */
 case class ConnectorCatalogEntry(
     catalog: Catalog,
     defaultSchema: String,
     catalogProvider: Option[String => Catalog] = None,
-    site: CatalogSite = CatalogSite.Connector
+    site: CatalogSite = CatalogSite.Connector,
+    isHosted: Boolean = false
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

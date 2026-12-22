@@ -113,7 +113,9 @@ class PlanExecutor(
       None
 
   // The connector provider (and its cached connections) is owned by the caller
-  override def close(): Unit = engineSessions.clear()
+  override def close(): Unit =
+    engineSessions.values.foreach(_.close())
+    engineSessions.clear()
 
   override protected def executeQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     executeQuery(plan, currentRowLimit)
@@ -198,6 +200,7 @@ class PlanExecutor(
               s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
           )
       )
+    checkRunsQueries(config)
     val (catalogName, schemaName) =
       parts.tail match
         case Nil =>

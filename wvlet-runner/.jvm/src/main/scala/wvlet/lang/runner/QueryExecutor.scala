@@ -228,6 +228,7 @@ class QueryExecutor(
               s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
           )
       )
+    checkRunsQueries(config)
     val (catalogName, schemaName) =
       parts.tail match
         case Nil =>

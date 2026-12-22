@@ -84,6 +84,12 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
   with the AWS CLI's credentials; a `wvlet` connector's `s3Region`, `s3Endpoint`, `s3PathStyle`,
   and `s3Anonymous` override the AWS environment. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
   remote writes.
+- Tables of an Iceberg REST catalog (AWS Glue, Polaris) are read on the wvlet engine as
+  `from lake.<schema>.<table>`, read-only, with a profile connector
+  `{ "name": "lake", "type": "iceberg_rest", "schema": "sales", "properties": { "uri": "https://...",
+  "warehouse": "...", "auth": "sigv4", "region": "us-east-1" } }` (`auth`: `none`, `token`,
+  `oauth2`, `sigv4`). Explore it with `show schemas in lake` and `show tables in lake.sales`. See
+  https://wvlet.org/wvlet/docs/connectors/iceberg-rest
 - The wvlet engine writes Iceberg tables to local folders: `save to 'lake/t' with format: 'iceberg'`
   (`partition_by: 'c'` optional; replaces rows in a new snapshot if the table exists), and
   `append to 'lake/t'` adds a snapshot. A `wvlet` connector's `"warehouse": "dir"` keeps every

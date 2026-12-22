@@ -3,7 +3,6 @@ package wvlet.lang.cli
 import wvlet.uni.control.Control
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
@@ -104,29 +103,12 @@ class WvletCompiler(
     // Register every profile connector under its name so queries can reference
     // `from <connector>.<table>` and switch engines with `use <connector>` (#1861 Phase 2).
     // Non-default connectors get a LazyCatalog so they only connect on first reference.
-    currentProfile
-      .connectors
-      .foreach { c =>
-        val schema                                   = c.schema.getOrElse("main")
-        val catalogName                              = c.catalog.getOrElse(c.name)
-        def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
-          name,
-          c.dbType,
-          () => ConnectorCatalogs.catalogOf(dbConnectorProvider.getConnector(c), c, name, schema)
-        )
-        compiler.addConnectorCatalog(
-          c.name,
-          lazyCatalogOf(catalogName),
-          schema,
-          // Engines may span multiple catalogs (e.g. Trino), addressable with 4-part
-          // <connector>.<catalog>.<schema>.<table> names
-          catalogProvider =
-            if dbConnectorProvider.isEngineType(c.`type`) then
-              Some(lazyCatalogOf)
-            else
-              None
-        )
-      }
+    ConnectorCatalogs.register(
+      compiler,
+      currentProfile,
+      dbConnectorProvider.getConnector,
+      c => dbConnectorProvider.isEngineType(c.`type`)
+    )
 
     compiler
 
