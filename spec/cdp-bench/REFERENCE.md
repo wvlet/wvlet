@@ -276,7 +276,7 @@ Definitions:
 
 Production insert statistics run each segment's full query, so their cost grows with each segment's rules, not only with the number of segments. A segment sweep measures both: `B` compiles and runs one query per segment (references inlined), and the `L*` strategies interpret every rule in one set-at-a-time pass per reference level.
 
-- `segment_cells.tsv`: one row per cell and strategy: `audiences`, `complexity`, `epochs`, and per epoch (median) `segmentation_ms` and `statistics_ms`, then for `B` `compile_ms` (its segment and count queries' compile time per epoch) and the total `query_chars` and `plan_nodes` of its segment queries at the last epoch. Segmentation is the audience flows' time (`cdp_audience_*`, `cdp_audiences_*`); for `B` it adds the prep step's execute time outside its flows, which is its segment queries. `statistics_ms` is the `statistics` step, compile included.
+- `segment_cells.tsv`: one row per cell and strategy: `audiences`, `complexity`, `epochs`, and per epoch (median) `segmentation_ms` and `statistics_ms`, then for `B` `compile_ms` (its segment and count queries' compile time per epoch) and the total `query_chars` and `plan_nodes` of its segment queries at the last epoch. Segmentation is the audience flows' time (`cdp_audience_*`, `cdp_audiences_*`); for `B` it adds the `segment_queries` row of `flows.tsv`. `statistics_ms` is the `statistics` step, compile included.
 - `segment_scaling.md`: the cells and the exponents as tables, per dataset and interval.
 - `segment_scaling.tsv`: the same rows sorted by strategy, complexity, and audiences, plus `segmentation_exponent` and `statistics_exponent`: per strategy and complexity, the least-squares slope of log time over log audiences. 1 means time grows linearly with the segment count; `B` near 1 with a larger slope at higher complexity means each segment's query got heavier, and an `L*` slope well below 1 means its per-pass cost dominates.
 - `cdp-bench report <sweep dirs>` merges the `segment_cells.tsv` of finished sweeps into one `segment_scaling.tsv` next to the report.
@@ -298,7 +298,7 @@ Production insert statistics run each segment's full query, so their cost grows 
 - A job's time is the wall time of its flows, or of its models in `L2-auto`. Statistics add the whole `statistics` step and the lazy reads, compilation included, because `B`'s count loop is one statement block.
 - `overhead` is the rest of the prep and journey steps: compilation, audits, progress records, and commits. They can't be split over the jobs, which share a transaction. The offer and rule-change steps are left out.
 - The summary shows the median over the epochs after the first, because the first one builds `B`'s and `L2-auto`'s state in full.
-- A finding counts the rows only one side has, per output table and epoch. A table is read row by row only when its fingerprint differs. Journeys are compared by their counts of entries, actions, and outcomes, since `B`'s tick keeps its own state tables.
+- A finding counts the rows only one side has, per output table and epoch. A table is read, as one hash per row, only when its fingerprint differs; above 1,000,000 rows the finding says that it differs but leaves the counts empty. `audience_changes` is a log, so each epoch compares only its own rows. Journeys are compared by their counts of entries, actions, and outcomes, since `B`'s tick keeps its own state tables.
 
 ## Unification benchmarks
 

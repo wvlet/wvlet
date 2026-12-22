@@ -1163,16 +1163,24 @@ class CdpBenchArm(
 
   end unifyEpoch
 
+  private def rowHash(columns: Seq[String]): String =
+    s"hash(${columns.map(c => s"${c}::string").mkString(", ")})"
+
+  private def tableOf(table: String, epoch: Option[Int]): String =
+    s"from cdp.main.${table}${epoch.fold("")(e => s"\nwhere epoch = ${e}")}"
+
   /**
-    * A fingerprint of a table: its row count and the sum of a hash of each row's values as text,
-    * which doesn't depend on row order or column types
+    * A fingerprint of a table, or of its rows of `epoch`: its row count and the sum of a hash of
+    * each row's values as text, which doesn't depend on row order or column types
     */
-  def fingerprint(table: String, columns: Seq[String]): (Long, String) =
-    val r =
-      rows(s"""from cdp.main.${table}
-        |agg _.count as n, sum(hash(${columns.map(c => s"${c}::string").mkString(", ")})) as h
-        |""".stripMargin).head
+  def fingerprint(table: String, columns: Seq[String], epoch: Option[Int] = None): (Long, String) =
+    val r = rows(s"${tableOf(table, epoch)}\nagg _.count as n, sum(${rowHash(columns)}) as h").head
     (r(0).toString.toLong, String.valueOf(r(1)))
+
+  /** The hash of each row that [[fingerprint]] sums, in no particular order */
+  def rowHashes(table: String, columns: Seq[String], epoch: Option[Int] = None): Seq[String] = rows(
+    s"${tableOf(table, epoch)}\nselect ${rowHash(columns)} as h"
+  ).map(r => String.valueOf(r(0)))
 
   /**
     * Create the database, bind the dataset's files and the clock to the raw tables, and normalize

@@ -462,7 +462,7 @@ class CdpGenTest extends UniTest:
       intervals = Seq(86400L),
       horizons = Map(86400L -> 2 * 86400L),
       strategies = CdpBenchSweep.strategiesNamed(Seq("B", "L1")),
-      audiences = Seq(7, 12),
+      audiences = Seq(10, 16),
       segmentComplexities = Seq(CdpSegmentComplexity.simple, CdpSegmentComplexity.medium)
     )
     val path = CdpBenchSweep.run(ciParams, dir, opts, info(_))

@@ -31,26 +31,13 @@ class CdpChurnReportTest extends UniTest:
 
   // L1 spends 100 ms on a backfill in the epochs that rebuild audiences and nothing else on
   // audiences; B spends bMs per epoch on its segment statements
-  private def lifetimes(bMs: Double): Seq[CdpRuleLifetime] =
+  private def lifetimes(bMs: Long): Seq[CdpRuleLifetime] =
     val epochs = tinyRun.clock.map(_.epoch)
     val steps  =
       for
         s <- Seq("L1", "B")
         e <- epochs
-      yield CdpStepMetric(
-        s,
-        e,
-        "prep",
-        "executed",
-        0,
-        if s == "B" then
-          bMs
-        else
-          100
-        ,
-        "",
-        0
-      )
+      yield CdpStepMetric(s, e, "prep", "executed", 0, 100, "", 0)
     val backfill = Seq(
       "cdp_audiences_backfill_stash",
       "cdp_audiences_evaluate",
@@ -61,7 +48,8 @@ class CdpChurnReportTest extends UniTest:
         e       <- Seq(2, 3, 5)
         (f, ms) <- backfill.zip(Seq(20L, 50L, 30L))
       yield CdpFlowMetric("L1", e, "prep", f, ms, Nil)
-    CdpChurnReport.lifetimes(tinyRun, stream, base, steps, flows)
+    val segments = epochs.map(e => CdpFlowMetric("B", e, "prep", "segment_queries", bMs, Nil))
+    CdpChurnReport.lifetimes(tinyRun, stream, base, steps, flows ++ segments)
 
   end lifetimes
 

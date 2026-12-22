@@ -18,7 +18,8 @@ case class CdpJobCost(strategy: String, epoch: Int, job: String, ms: Double)
 
 /**
   * How one output of a job differs between the reference and `B` after an epoch: the rows only the
-  * reference has and the rows only `B` has, or for a journey, its two counts of a metric
+  * reference has and the rows only `B` has, or for a journey, its two counts of a metric.
+  * `onlyReference` and `onlyB` are None when the outputs differ but are too large to compare by row
   */
 case class CdpJobFinding(
     epoch: Int,
@@ -26,10 +27,10 @@ case class CdpJobFinding(
     output: String,
     reference: Long,
     b: Long,
-    onlyReference: Long,
-    onlyB: Long
+    onlyReference: Option[Long],
+    onlyB: Option[Long]
 ):
-  def differs: Boolean = onlyReference > 0 || onlyB > 0
+  def differs: Boolean = !onlyReference.contains(0L) || !onlyB.contains(0L)
 
 /**
   * The per-job report: what each production job costs in each strategy, and where `B`'s outputs
@@ -114,6 +115,12 @@ object CdpJobReport:
 
   end costs
 
+  /** The most rows of a differing table to compare row by row */
+  private val maxComparedRows: Long = 1000000L
+
+  // Appended to by every epoch, so an epoch's finding compares only its own rows
+  private val appended: Set[String] = Set("audience_changes")
+
   /** The tables of each job that `B` and the reference both publish */
   private val outputs: Seq[(String, Seq[String])] =
     val prep = CdpBenchArm.prepTables.toMap
@@ -128,23 +135,35 @@ object CdpJobReport:
 
   /**
     * Compare every output of `B` with the reference's after epoch `e`: the tables by fingerprint,
-    * counting the rows of those that differ, the statistics by segment, and the journeys by their
-    * counts ([[CdpJourneyTick.findings]])
+    * counting the rows of those that differ by row hash, the statistics by segment, and the
+    * journeys by their counts ([[CdpJourneyTick.findings]])
     */
   def findings(ref: CdpBenchArm, b: CdpBenchArm, e: CdpEpoch): Seq[CdpJobFinding] =
     val columns = CdpChecks.outputColumns.toMap
     def rowsDiffer(job: String, output: String, r: Seq[Any], t: Seq[Any]): CdpJobFinding =
-      CdpJobFinding(e.epoch, job, output, r.size, t.size, r.diff(t).size, t.diff(r).size)
+      CdpJobFinding(
+        e.epoch,
+        job,
+        output,
+        r.size,
+        t.size,
+        Some(r.diff(t).size),
+        Some(t.diff(r).size)
+      )
     val tables =
       for
         (job, names) <- outputs
         t            <- names
       yield
-        val want = ref.fingerprint(t, columns(t))
-        if b.fingerprint(t, columns(t)) == want then
-          CdpJobFinding(e.epoch, job, t, want._1, want._1, 0, 0)
+        val epoch = Option.when(appended.contains(t))(e.epoch)
+        val want  = ref.fingerprint(t, columns(t), epoch)
+        val got   = b.fingerprint(t, columns(t), epoch)
+        if got == want then
+          CdpJobFinding(e.epoch, job, t, want._1, got._1, Some(0), Some(0))
+        else if want._1.max(got._1) > maxComparedRows then
+          CdpJobFinding(e.epoch, job, t, want._1, got._1, None, None)
         else
-          rowsDiffer(job, t, CdpChecks.compared(ref, t), CdpChecks.compared(b, t))
+          rowsDiffer(job, t, ref.rowHashes(t, columns(t), epoch), b.rowHashes(t, columns(t), epoch))
     val sizes    = Seq(ref, b).map(a => CdpChecks.insertStatistics(a, e.epoch)._2)
     val journeys = CdpJourneyTick
       .findings(ref, b, e)
@@ -155,8 +174,8 @@ object CdpJobReport:
           s"${f.journey} ${f.metric}",
           f.reference,
           f.b,
-          math.max(0L, f.reference - f.b),
-          math.max(0L, f.b - f.reference)
+          Some(math.max(0L, f.reference - f.b)),
+          Some(math.max(0L, f.b - f.reference))
         )
       )
     (tables :+ rowsDiffer(statistics, "segment_statistics", sizes(0), sizes(1))) ++ journeys
@@ -171,9 +190,16 @@ object CdpJobReport:
   /** `job_findings.tsv`: one line per epoch and compared output of `B` */
   def findingsTsv(findings: Seq[CdpJobFinding]): String = findings
     .map(f =>
-      Seq(f.epoch, f.job, f.output, f.reference, f.b, f.onlyReference, f.onlyB, f.differs).mkString(
-        "\t"
-      )
+      Seq(
+        f.epoch,
+        f.job,
+        f.output,
+        f.reference,
+        f.b,
+        f.onlyReference.getOrElse(""),
+        f.onlyB.getOrElse(""),
+        f.differs
+      ).mkString("\t")
     )
     .mkString("epoch\tjob\toutput\treference\tb\tonly_reference\tonly_b\tdiffers\n", "\n", "\n")
 
@@ -208,11 +234,19 @@ object CdpJobReport:
       }
       md ++= s"| ${j} | ${cells.mkString(" | ")} |\n"
     }
+    // A sum with an uncounted difference is only a lower bound
+    def total(counts: Seq[Option[Long]]): String =
+      s"${counts.flatten.sum}${
+          if counts.contains(None) then
+            "+"
+          else
+            ""
+        }"
     if findings.nonEmpty then
       md ++= s"\n## How ${CdpStrategy.baseline.name} differs from ${CdpStrategy.reference.name}\n\n"
       md ++=
         "Outputs that differ after some epoch, with the rows (for a journey, the count) only " +
-          "one side has, summed over the epochs. Every comparison is in `job_findings.tsv`.\n\n"
+          "one side has, summed over the epochs (`+`: more in tables too large to count). Every comparison is in `job_findings.tsv`.\n\n"
       md ++= "| job | outputs that differ | epochs | only L0 | only B |\n|---|---|---:|---:|---:|\n"
       jobs.foreach { j =>
         val diffs = findings.filter(f => f.job == j && f.differs)
@@ -224,9 +258,9 @@ object CdpJobReport:
           else
             diffs.map(_.output).distinct.mkString(", ")
         md ++=
-          s"| ${j} | ${names} | ${diffs.map(_.epoch).distinct.size} | ${diffs
-              .map(_.onlyReference)
-              .sum} | ${diffs.map(_.onlyB).sum} |\n"
+          s"| ${j} | ${names} | ${diffs.map(_.epoch).distinct.size} | ${total(
+              diffs.map(_.onlyReference)
+            )} | ${total(diffs.map(_.onlyB))} |\n"
       }
     md.result()
 

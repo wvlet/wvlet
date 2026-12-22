@@ -117,15 +117,18 @@ class CdpReportMarkdownTest extends UniTest:
         "overhead" -> 64.0
       )
     val found = Seq(
-      CdpJobFinding(1, "unification", "identity_map", 10, 11, 1, 2),
-      CdpJobFinding(2, "unification", "identity_map", 10, 10, 0, 0),
-      CdpJobFinding(2, "segmentation", "audience_members", 7, 7, 0, 0)
+      CdpJobFinding(1, "unification", "identity_map", 10, 11, Some(1), Some(2)),
+      CdpJobFinding(2, "unification", "identity_map", 10, 10, Some(0), Some(0)),
+      CdpJobFinding(2, "segmentation", "audience_members", 7, 7, Some(0), Some(0)),
+      CdpJobFinding(2, "ingestion", "events", 2000000, 2000001, None, None)
     )
     val md = CdpJobReport.markdown(Seq("B"), costs, found)
     // The median of the epochs after the first
     md.shouldContain("| unification | 25 |")
     md.shouldContain("| unification | identity_map | 1 | 1 | 2 |")
     md.shouldContain("| segmentation | none | 0 | 0 | 0 |")
+    // Too large to count its rows, but reported as different
+    md.shouldContain("| ingestion | events | 1 | 0+ | 0+ |")
     md.shouldContain("| journey | not compared | 0 | 0 | 0 |")
   }
 
