@@ -49,8 +49,7 @@ enum SqlToken(val tokenType: TokenType, val str: String):
   // Identifiers
   case IDENTIFIER extends SqlToken(Identifier, "<identifier>")
   // Identifier wrapped in double quotes "...."
-  case DOUBLE_QUOTED_IDENTIFIER extends SqlToken(Identifier, "<doublequoted identifier>")
-  case BACK_QUOTED_IDENTIFIER   extends SqlToken(Identifier, "<backquoted identifier>")
+  case BACK_QUOTED_IDENTIFIER extends SqlToken(Identifier, "<backquoted identifier>")
 
   case SINGLE_QUOTE extends SqlToken(Quote, "'")
   case DOUBLE_QUOTE extends SqlToken(Quote, "\"")

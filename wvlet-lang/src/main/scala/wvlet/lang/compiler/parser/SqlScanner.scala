@@ -88,9 +88,9 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
       case '\'' =>
         getSingleQuoteString()
       case '\"' =>
-        getDoubleQuoteString(resultingToken = SqlToken.DOUBLE_QUOTED_IDENTIFIER)
+        getQuotedName('"', SqlToken.DOUBLE_QUOTE_STRING)
       case '`' =>
-        getBackQuoteString()
+        getQuotedName('`', SqlToken.BACK_QUOTED_IDENTIFIER)
       case '/' =>
         scanSlash()
       case SU =>
@@ -103,6 +103,30 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     end match
 
   end fetchToken
+
+  /**
+    * A name in quotes, where a doubled quote stands for one: `"my""col"` is `my"col`
+    */
+  private def getQuotedName(quote: Char, token: SqlToken): Unit =
+    val start = offset
+    consume(quote)
+    var done = false
+    while !done do
+      if ch == quote then
+        nextChar()
+        if ch == quote then
+          putChar(quote)
+          nextChar()
+        else
+          done = true
+      else if ch == SU && isAtEnd then
+        failUnclosed("quoted name", start)
+        done = true
+      else
+        putChar(ch)
+        nextChar()
+    current.token = token
+    current.str = flushTokenString()
 
   /**
     * An escape string `E'...'` as DuckDB and PostgreSQL read it: backslash escapes `\n`, `\t`,
