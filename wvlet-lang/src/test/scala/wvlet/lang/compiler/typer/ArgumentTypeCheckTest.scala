@@ -1,0 +1,103 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.typer
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.test.UniTest
+
+/** Reports an argument that can't be of the type its parameter is declared with */
+class ArgumentTypeCheckTest extends UniTest:
+
+  private val defs =
+    """def at_least(n: int) = where id >= n
+      |def named(s: string) = where name = s
+      |def since(d: date) = where day >= d
+      |def in_range(lo: int, hi: int) = where id >= lo and id <= hi
+      |def outer_least(x: string) = where id > 0 | at_least(x)
+      |def anything(v: any) = where id = v
+      |model m(n: int, s: string) = {
+      |  from [[1, 'x']] as t(id, name)
+      |  where id = n and name = s
+      |}
+      |""".stripMargin
+
+  private val rows = "from [[1, 'x', '2026-01-01':date]] as t(id, name, day)\n"
+
+  private def mismatchesOf(query: String): List[ArgumentTypeMismatch] =
+    val unit = CompilationUnit.fromWvletString(s"${defs}${query}")
+    Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")))
+      .compileSingleUnit(unit)
+      .reportAllErrors
+    // The bodies may report a comparison of their own
+    unit
+      .typerErrors
+      .collect { case e: ArgumentTypeMismatch =>
+        e
+      }
+
+  test("warn of an argument of another type than its parameter's") {
+    List(
+      s"${rows}apply at_least('A')"         -> "parameter 'n' of 'at_least' is int, got string",
+      s"${rows}apply at_least(name)"        -> "parameter 'n' of 'at_least' is int, got string",
+      s"${rows}apply at_least(true)"        -> "parameter 'n' of 'at_least' is int, got boolean",
+      s"${rows}apply named(1)"              -> "parameter 's' of 'named' is string, got int",
+      s"${rows}apply since(3)"              -> "parameter 'd' of 'since' is date, got int",
+      s"${rows}apply in_range(hi = 'A', 1)" -> "parameter 'hi' of 'in_range' is int, got string",
+      s"${rows}apply outer_least('A')"      -> "parameter 'n' of 'at_least' is int, got string",
+      "from m('abc', 'x')"                  -> "parameter 'n' of 'm' is int, got string",
+      "from m(s = 'x', n = 'abc')"          -> "parameter 'n' of 'm' is int, got string"
+    ).foreach { (query, message) =>
+      mismatchesOf(query).map(e => (query, e.severity, e.message)) shouldBe
+        List((query, TyperError.Severity.Warning, s"Type mismatch: ${message}"))
+    }
+  }
+
+  test("fail at the argument with --strict") {
+    val query    = s"${rows}apply at_least('A')"
+    val compiler = Compiler(
+      CompilerOptions(workEnv = WorkEnv("spec/empty")).withFailOnTypeErrors(true)
+    )
+    val e = intercept[WvletLangException] {
+      compiler
+        .compileSingleUnit(CompilationUnit.fromWvletString(s"${defs}${query}"))
+        .reportAllErrors
+    }
+    e.statusCode shouldBe StatusCode.TYPE_ERROR
+    e.sourceLocation.codeLineAt shouldBe "apply at_least('A')"
+    e.sourceLocation.position.column shouldBe 16
+  }
+
+  test("accept arguments that engines convert, and those of unknown types") {
+    List(
+      s"${rows}apply at_least(1.5)",
+      s"${rows}apply at_least('1')",
+      s"${rows}apply at_least(null)",
+      s"${rows}apply at_least(id + 1)",
+      s"${rows}apply at_least(no_col)",
+      s"${rows}apply since('2026-01-01')",
+      s"${rows}apply since(current_timestamp)",
+      s"${rows}apply anything('A')",
+      "from m(1, 'x')",
+      "from m(n = '2', s = 'x')"
+    ).foreach { query =>
+      (query, mismatchesOf(query)) shouldBe (query, Nil)
+    }
+  }
+
+end ArgumentTypeCheckTest

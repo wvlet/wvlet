@@ -29,6 +29,13 @@ object TyperError:
     case Warning,
       Error
 
+  /** For what a query may still run with: a warning, and an error with --strict */
+  def severityByOption(using ctx: Context): Severity =
+    if ctx.global.compilerOptions.failOnTypeErrors then
+      Severity.Error
+    else
+      Severity.Warning
+
 /**
   * Base trait for typing errors
   */
@@ -86,6 +93,30 @@ end ColumnNotFound
 
 object ColumnNotFound:
   private inline val maxShownColumns = 20
+
+/**
+  * Error for an argument that can't be of the type its parameter is declared with
+  *
+  * @param target
+  *   the name of the def or model
+  */
+case class ArgumentTypeMismatch(
+    target: String,
+    param: String,
+    expected: Type,
+    actual: Type,
+    location: SourceLocation,
+    span: Span,
+    override val severity: TyperError.Severity
+) extends TyperError:
+  override def sourceLocation(using ctx: Context): SourceLocation =
+    if location == SourceLocation.NoSourceLocation then
+      super.sourceLocation
+    else
+      location
+
+  def message: String =
+    s"Type mismatch: parameter '${param}' of '${target}' is ${expected}, got ${actual}"
 
 /**
   * Error for type mismatches
