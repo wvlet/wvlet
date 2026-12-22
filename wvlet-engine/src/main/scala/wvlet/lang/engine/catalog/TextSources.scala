@@ -185,8 +185,6 @@ object JsonRows:
         a.v.map(toValue).toList
       case o: JSONObject =>
         ListMap.from(o.v.map((k, x) => k -> toValue(x)))
-      case other =>
-        other.toString
 
 end JsonRows
 

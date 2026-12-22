@@ -134,7 +134,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
         EditorResponse(status = "cancelled", outputs = outputs.toList)
       case NonFatal(e) =>
         val error = withLocation(
-          located.foldLeft(EditorOutput.error(e))(_ at _),
+          located.foldLeft(EditorOutput.error(e))(_.at(_)),
           docPath,
           current.orElse(position.map(p => startOfQueryAt(text, p).getOrElse(p)))
         )

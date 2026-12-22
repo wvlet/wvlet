@@ -65,13 +65,16 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     (ch: @switch) match
       case ' ' | '\t' | CR | LF | FF =>
         getWhiteSpaces()
-      case 'E' | 'e' if lookAheadChar() == '\'' =>
-        nextChar()
-        getEscapeString()
-      case 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' |
-          'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z' | '_' | 'a' | 'b' | 'c' |
-          'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' |
-          's' | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z' =>
+      case 'E' | 'e' =>
+        if lookAheadChar() == '\'' then
+          nextChar()
+          getEscapeString()
+        else
+          getIdentifier()
+      case 'A' | 'B' | 'C' | 'D' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' | 'P' |
+          'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z' | '_' | 'a' | 'b' | 'c' | 'd' |
+          'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's' | 't' |
+          'u' | 'v' | 'w' | 'x' | 'y' | 'z' =>
         getIdentifier()
       case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '*' | '+' | '<' | '>' | '?' | ':' | '=' | '&' |
           '|' | '\\' =>

@@ -407,7 +407,7 @@ class PartitionedAggOp(
     val parts  = GroupTable.partitionCount(runner.parallelism)
     val splits =
       if sortedSplits then
-        SortedAggSplits.of(input, keys, parts)
+        SortedAggSplits.of(input.toIndexedSeq, keys, parts)
       else
         None
     splits match

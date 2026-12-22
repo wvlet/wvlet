@@ -737,10 +737,11 @@ lazy val kafka = project
     description := "Kafka sink of wvlet changes",
     libraryDependencies ++=
       Seq(
-        ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION)
-          .exclude("com.github.luben", "zstd-jni")
-          .exclude("at.yawk.lz4", "lz4-java")
-          .exclude("org.xerial.snappy", "snappy-java")
+        ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION).excludeAll(
+          ExclusionRule("com.github.luben", "zstd-jni"),
+          ExclusionRule("at.yawk.lz4", "lz4-java"),
+          ExclusionRule("org.xerial.snappy", "snappy-java")
+        )
       )
   )
   .dependsOn(cliCore.jvm, testUtil % Test)

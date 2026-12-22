@@ -691,14 +691,14 @@ object CaseWhen:
         return null
       // Only literal constants: evaluating a constant expression here could fail a CASE that the
       // comparison passes would never reach
-      val tests = conds.map {
+      val tests = conds.collect {
         case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
           (l, c)
         case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
           (r, c)
-        case _ =>
-          return null
       }
+      if tests.size < conds.size then
+        return null
       val operand = tests.head._1
       val t       = operand.ptype
       if !tests.forall((x, c) => x == operand && c != null) || RowFn.callsVolatile(operand) then
