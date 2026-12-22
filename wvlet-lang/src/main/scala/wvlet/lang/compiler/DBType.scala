@@ -27,6 +27,8 @@ enum DBType(
     val supportStructExpr: Boolean = false,
     val supportRowExpr: Boolean = false,
     val supportAsOfJoin: Boolean = false,
+    // NATURAL joins are supported
+    val supportNaturalJoin: Boolean = true,
     val arrayConstructorSyntax: SQLDialect.ArraySyntax = SQLDialect.ArraySyntax.ArrayLiteral,
     // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
     val mapConstructorSyntax: SQLDialect.MapSyntax = KeyValue,
@@ -120,7 +122,8 @@ enum DBType(
         supportRLike = true,
         // Trino's CREATE TABLE grammar has no column DEFAULT clause and no key constraints
         supportColumnDefaultValues = false,
-        supportKeyConstraints = false
+        supportKeyConstraints = false,
+        supportNaturalJoin = false
       )
 
   case Hive
@@ -132,10 +135,11 @@ enum DBType(
         arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayPrefix,
         mapConstructorSyntax = SQLDialect.MapSyntax.ArrayPair,
         requireParenForValues = false,
-        supportRLike = true
+        supportRLike = true,
+        supportNaturalJoin = false
       )
 
-  case BigQuery   extends DBType(starExcludeKeyword = Some("except"))
+  case BigQuery   extends DBType(starExcludeKeyword = Some("except"), supportNaturalJoin = false)
   case MySQL      extends DBType
   case PostgreSQL extends DBType
   case SQLite     extends DBType
@@ -152,9 +156,9 @@ enum DBType(
         supportStarRename = true
       )
 
-  case ClickHouse extends DBType
+  case ClickHouse extends DBType(supportNaturalJoin = false)
   case Oracle     extends DBType
-  case SQLServer  extends DBType
+  case SQLServer  extends DBType(supportNaturalJoin = false)
   case InMemory
       extends DBType(
         // Basically same with DuckDB

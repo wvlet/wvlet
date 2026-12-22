@@ -1081,20 +1081,46 @@ case class Join(
 //        // Report including duplicated name columns
 //        inputAttributes
 
-  override lazy val relationType: RelationType =
+  /**
+    * The names of the columns that a NATURAL join matches: those of the left input that the right
+    * input has too. None for other joins, and when an input's columns aren't known
+    */
+  def naturalKeys: Option[List[String]] =
+    // A `*` that isn't expanded is a column without a name
+    def known(t: RelationType): Boolean =
+      t match
+        case c: ConcatType =>
+          c.inputTypes.forall(known)
+        case a: AliasedType =>
+          known(a.baseType)
+        case _ =>
+          !t.hasUnknownColumns && t.fields.nonEmpty &&
+          t.fields.forall(f => !f.name.isEmpty && f.name.name != "*")
     cond match
-      case j: JoinOnTheSameColumns =>
+      case _: NaturalJoin if known(left.relationType) && known(right.relationType) =>
+        val names = right.relationType.fields.map(_.name.name.toLowerCase).toSet
+        Some(left.relationType.fields.map(_.name.name).filter(n => names.contains(n.toLowerCase)))
+      case _ =>
+        None
+
+  override lazy val relationType: RelationType =
+    val merged: Option[List[String]] =
+      cond match
+        case j: JoinOnTheSameColumns =>
+          Some(j.columns.map(_.leafName))
+        case _ =>
+          naturalKeys
+    merged match
+      case Some(joinColumns) =>
         // If the join condition is on the same column names, merge the column types
         val mergedColumns = List.newBuilder[NamedType]
-
-        val joinColumns = j.columns.map(_.toTermName)
 
         mergedColumns ++= left.relationType.fields
         right
           .relationType
           .fields
           .foreach { f =>
-            if !joinColumns.contains(f.name) then
+            if !joinColumns.exists(_.equalsIgnoreCase(f.name.name)) then
               mergedColumns += f
           }
         ConcatType(
@@ -1102,11 +1128,13 @@ case class Join(
           List(left.relationType, right.relationType),
           Some(mergedColumns.result())
         )
-      case _ =>
+      case None =>
         ConcatType(
           Name.typeName(RelationType.newRelationTypeName),
           List(left.relationType, right.relationType)
         )
+
+  end relationType
 
 end Join
 

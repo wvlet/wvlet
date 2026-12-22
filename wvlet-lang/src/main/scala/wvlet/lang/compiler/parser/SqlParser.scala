@@ -2006,12 +2006,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.COMMA =>
         consume(SqlToken.COMMA)
         // Note: Parsing the rest as a new relation is important to build a left-deep plan
-        val next = relation()
+        var next = relation()
+        // JOIN binds tighter than a comma, which decides the columns that a NATURAL join matches
+        while scanner.lookAhead().token == SqlToken.NATURAL do
+          next = join(next)
         relationRest(
           Join(JoinType.ImplicitJoin, r, next, NoJoinCriteria, asof = false, spanFrom(next.span))
         )
       case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL | SqlToken.CROSS |
-          SqlToken.ASOF | SqlToken.JOIN =>
+          SqlToken.ASOF | SqlToken.JOIN | SqlToken.NATURAL =>
         relationRest(join(r))
       case SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken.SORT =>
         val hinted = hivePartitionClauses(r)
@@ -4613,6 +4616,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     end match
   end joinCriteria
 
+  // Whether the joins on the left of a relation start from comma-separated relations
+  private def hasCommaJoin(r: Relation): Boolean =
+    r match
+      case j: Join =>
+        j.joinType == JoinType.ImplicitJoin || hasCommaJoin(j.left)
+      case _ =>
+        false
+
   def join(r: Relation): Relation =
     def joinType(): JoinType =
       val t = scanner.lookAhead()
@@ -4671,8 +4682,30 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         val right   = relation()
         val joinOn  = requiredJoinCriteria()
         Join(joinTpe, r, right, joinOn, asof = isAsOfJoin, spanFrom(t))
+      case SqlToken.NATURAL if !isAsOfJoin =>
+        if hasCommaJoin(r) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "A NATURAL join after a comma and another join is not supported. List the join columns " +
+                "with USING",
+              t.sourceLocation(using compilationUnit)
+            )
+        consume(SqlToken.NATURAL)
+        val joinTpe =
+          scanner.lookAhead().token match
+            case SqlToken.JOIN =>
+              consume(SqlToken.JOIN)
+              JoinType.InnerJoin
+            case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL =>
+              joinType()
+            case _ =>
+              unexpected(scanner.lookAhead())
+        val right = relation()
+        Join(joinTpe, r, right, NaturalJoin(spanFrom(t)), asof = false, spanFrom(t))
       case _ =>
         unexpected(t)
+    end match
 
   end join
 

@@ -5,6 +5,7 @@ import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.Context
@@ -2942,16 +2943,23 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       else
         None
 
+    val isNatural = j.cond.isInstanceOf[NaturalJoin] && dbType.supportNaturalJoin
+    val modifier  =
+      if isNatural then
+        Some(text("natural") + ws)
+      else
+        asof
+
     val joinType: Doc =
       j.joinType match
         case InnerJoin =>
-          wsOrNL + asof + text("join")
+          wsOrNL + modifier + text("join")
         case LeftOuterJoin =>
-          wsOrNL + asof + text("left join")
+          wsOrNL + modifier + text("left join")
         case RightOuterJoin =>
-          wsOrNL + asof + text("right join")
+          wsOrNL + modifier + text("right join")
         case FullOuterJoin =>
-          wsOrNL + asof + text("full outer join")
+          wsOrNL + modifier + text("full outer join")
         case CrossJoin =>
           wsOrNL + asof + text("cross join")
         case ImplicitJoin =>
@@ -2969,14 +2977,29 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             .hiddenName(side)
             .filterNot(n => names.contains(n.leafName.toLowerCase))
             .fold(d)(n => group(wl(d, "as", expr(n))))
-    val l              = input(j.left, j.right)
-    val r              = input(j.right, j.left)
+    val l          = input(j.left, j.right)
+    val rightInput = input(j.right, j.left)
+    // Without a condition that follows, only parentheses keep the inputs of a nested join together
+    val r =
+      if isNatural && j.right.isInstanceOf[Join] then
+        paren(rightInput)
+      else
+        rightInput
     val c: Option[Doc] =
       j.cond match
         case NoJoinCriteria =>
           None
-        case NaturalJoin(_) =>
+        case NaturalJoin(_) if isNatural =>
           None
+        case NaturalJoin(_) =>
+          j.naturalKeys match
+            case Some(keys) if keys.nonEmpty =>
+              val names = keys.map(k => text(Name.termName(k).toSQLAttributeName))
+              Some(wsOrNL + text("using") + ws + paren(cl(names)))
+            case Some(_) =>
+              syntaxError("A NATURAL join needs a column that both inputs have")
+            case None =>
+              notSupported("A NATURAL join of tables with unknown columns")
         case u: JoinOnTheSameColumns =>
           Some(wsOrNL + text("using") + ws + paren(cl(u.columns.map(expr))))
         case JoinOn(e, _) =>

@@ -150,6 +150,7 @@ LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	t
 DuckDB departs from standard SQL	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
+DuckDB departs from standard SQL	join/natural/natural_join.test	46	rows differ	f29f1ef07df2	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	c76611b16310	1
