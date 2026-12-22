@@ -25,6 +25,7 @@ import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.server.job.JobEngine
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -108,6 +109,17 @@ class ScriptRunnerSessions(
     entry.runner
 
   end runnerFor
+
+  /**
+    * The engine that queries choosing `profileName` start on. An unknown profile fails later, in
+    * [[runnerFor]]
+    */
+  def engineOf(profileName: Option[String]): JobEngine =
+    profileName.filter(_ != config.profile.name) match
+      case None =>
+        JobEngine.of(config.profile.defaultEngine)
+      case Some(name) =>
+        Profile.getProfile(name).map(p => JobEngine.of(p.defaultEngine)).getOrElse(JobEngine.Local)
 
   /** The number of live sessions (for monitoring and tests) */
   def sessionCount: Int = sessions.size()

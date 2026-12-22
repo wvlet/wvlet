@@ -92,6 +92,9 @@ enum JobWait:
   /** Another job of its session runs */
   case SessionBusy
 
+  /** Its engine runs as many jobs as it may */
+  case EngineAtLimit(engine: JobEngine, running: Int, maxRunning: Int)
+
   /** The machine is short of what running jobs will free */
   case Resources
 
@@ -105,7 +108,8 @@ case class QueueFull(queue: QueuePath, queued: Int)
   * Decides which waiting job runs next, over a tree of queues. Jobs wait in leaf queues and count
   * against every queue up to the root.
   *
-  *   - A job starts only when every queue on its path has a free slot and its session runs nothing.
+  *   - A job starts only when every queue on its path has a free slot, its session runs nothing,
+  *     and its engine has room ([[EngineCapacity]]).
   *   - From the root down, the queue with a job to start that has the highest priority is served,
   *     then the one with the smallest `running / weight`, then the one whose job waited longest.
   *     Within a leaf the oldest job goes first.
@@ -118,7 +122,13 @@ case class QueueFull(queue: QueuePath, queued: Int)
   *   [[JobQueues.reloadLimits]]
   */
 class JobQueues(limitsOf: QueuePath => QueueLimits):
-  private class Entry(val jobId: String, val seq: Long, val session: Any, val leaf: Node):
+  private class Entry(
+      val jobId: String,
+      val seq: Long,
+      val session: Any,
+      val leaf: Node,
+      val engine: JobEngine
+  ):
     var ready = false
 
   private class Node(val path: QueuePath, val parent: Option[Node], var limits: QueueLimits):
@@ -145,10 +155,33 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   private val waitingJobs  = mutable.HashMap.empty[String, Entry]
   private val runningJobs  = mutable.HashMap.empty[String, Entry]
   private val busySessions = mutable.HashSet.empty[Any]
+  private val byEngine     = mutable.HashMap.empty[JobEngine, Int]
   private var nextSeq      = 0L
 
   /** Jobs running now */
   def running: Int = root.running
+
+  /** Whether any job waits */
+  def hasWaiting: Boolean = waitingJobs.nonEmpty
+
+  /** Jobs running now on `engine` */
+  def runningOn(engine: JobEngine): Int = byEngine.getOrElse(engine, 0)
+
+  private def loadOf(engine: JobEngine, capacity: EngineCapacity): Int =
+    capacity.othersOn(engine) + runningOn(engine)
+
+  // Without resources the machine still runs one job, since only running jobs release memory
+  private def engineWait(engine: JobEngine, capacity: EngineCapacity): Option[JobWait] =
+    def load = loadOf(engine, capacity)
+    capacity
+      .limitOf(engine)
+      .filter(load >= _)
+      .map(JobWait.EngineAtLimit(engine, load, _))
+      .orElse(
+        Option.when(engine == JobEngine.Local && !capacity.hasResources && load > 0)(
+          JobWait.Resources
+        )
+      )
 
   /** The running and waiting jobs of every queue that holds any, those below it included */
   def usage: Map[QueuePath, (Int, Int)] =
@@ -160,7 +193,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     counts.result()
 
   /** What keeps job `jobId` from running; None unless it waits and is [[ready]] */
-  def waitOf(jobId: String, hasResources: Boolean): Option[JobWait] = waitingJobs
+  def waitOf(jobId: String, capacity: EngineCapacity): Option[JobWait] = waitingJobs
     .get(jobId)
     .filter(_.ready)
     .map { e =>
@@ -173,10 +206,8 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         .getOrElse {
           if busySessions.contains(e.session) then
             JobWait.SessionBusy
-          else if !hasResources && root.running > 0 then
-            JobWait.Resources
           else
-            JobWait.Turn
+            engineWait(e.engine, capacity).getOrElse(JobWait.Turn)
         }
     }
 
@@ -205,7 +236,12 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     * holds its place but doesn't start before [[ready]]. Jobs with the same `session` run one at a
     * time
     */
-  def submit(jobId: String, path: QueuePath, session: Any): Option[QueueFull] =
+  def submit(
+      jobId: String,
+      path: QueuePath,
+      session: Any,
+      engine: JobEngine = JobEngine.Local
+  ): Option[QueueFull] =
     require(!waitingJobs.contains(jobId) && !runningJobs.contains(jobId), s"Known job: ${jobId}")
     val leaf =
       path
@@ -222,7 +258,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         dropIfEmpty(leaf)
         Some(QueueFull(full.path, full.queued))
       case None =>
-        val e = Entry(jobId, nextSeq, session, leaf)
+        val e = Entry(jobId, nextSeq, session, leaf, engine)
         nextSeq += 1
         leaf.waiting += jobId -> e
         waitingJobs += jobId  -> e
@@ -232,21 +268,15 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   /** Lets a submitted job start */
   def ready(jobId: String): Unit = waitingJobs.get(jobId).filter(!_.ready).foreach(_.ready = true)
 
-  /**
-    * Moves the next job to running and returns it, or None when no job can start. Without
-    * `hasResources` a job starts only when nothing runs, since only running jobs release memory
-    */
-  def startNext(hasResources: Boolean): Option[String] =
-    if !hasResources && root.running > 0 then
-      None
-    else
-      nextEntry().map { e =>
-        removeWaiting(e)
-        runningJobs += e.jobId -> e
-        busySessions += e.session
-        e.leaf.upward.foreach(_.running += 1)
-        e.jobId
-      }
+  /** Moves the next job to running and returns it, or None when no job can start */
+  def startNext(capacity: EngineCapacity): Option[String] = nextEntry(capacity).map { e =>
+    removeWaiting(e)
+    runningJobs += e.jobId -> e
+    busySessions += e.session
+    byEngine(e.engine) = runningOn(e.engine) + 1
+    e.leaf.upward.foreach(_.running += 1)
+    e.jobId
+  }
 
   /** Drops a waiting job that is [[ready]]; false for any other job */
   def cancel(jobId: String): Boolean =
@@ -263,6 +293,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     .remove(jobId)
     .foreach { e =>
       busySessions -= e.session
+      byEngine(e.engine) = runningOn(e.engine) - 1
       e.leaf.upward.foreach(_.running -= 1)
       dropIfEmpty(e.leaf)
     }
@@ -281,23 +312,29 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     }
 
   // The oldest job at or below `n` that can start
-  private def oldestStartable(n: Node): Option[Entry] =
+  private def oldestStartable(n: Node, hasRoom: JobEngine => Boolean): Option[Entry] =
     if n.queued == 0 || !n.hasSlot then
       None
     else
       n.waiting
         .valuesIterator
-        .find(e => e.ready && !busySessions.contains(e.session))
-        .orElse(n.children.valuesIterator.flatMap(oldestStartable).minByOption(_.seq))
+        .find(e => e.ready && !busySessions.contains(e.session) && hasRoom(e.engine))
+        .orElse(n.children.valuesIterator.flatMap(oldestStartable(_, hasRoom)).minByOption(_.seq))
 
-  private def nextEntry(): Option[Entry] =
-    var found = oldestStartable(root)
+  private def nextEntry(capacity: EngineCapacity): Option[Entry] =
+    // Asked for every waiting job, and the same for all jobs of an engine
+    val rooms                      = mutable.HashMap.empty[JobEngine, Boolean]
+    def hasRoom(engine: JobEngine) = rooms.getOrElseUpdate(
+      engine,
+      engineWait(engine, capacity).isEmpty
+    )
+    var found = oldestStartable(root, hasRoom)
     var at    = root
     while found.isDefined && at.children.nonEmpty do
       val (queue, entry) = at
         .children
         .valuesIterator
-        .flatMap(c => oldestStartable(c).map(c -> _))
+        .flatMap(c => oldestStartable(c, hasRoom).map(c -> _))
         .reduceLeft { (a, b) =>
           if b._1.servedBefore(a._1) || (!a._1.servedBefore(b._1) && b._2.seq < a._2.seq) then
             b

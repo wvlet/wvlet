@@ -199,7 +199,13 @@ class FlowJobs(
           .flowConcurrency
           .map(FlowRunRecord.slotKey(flowOf(job.spec), job.spec.project) -> _)
         admission
-          .submit(job.jobId, QueuePath.parse(job.queue), RunSession(runId), flow)(() => launch(run))
+          .submit(
+            job.jobId,
+            QueuePath.parse(job.queue),
+            RunSession(runId),
+            flow,
+            JobEngine.Coordinator
+          )(() => launch(run))
           .foreach { full =>
             throw StatusCode
               .RESOURCE_EXHAUSTED
@@ -221,6 +227,7 @@ class FlowJobs(
       case e: Throwable =>
         runs.remove(runId, run)
         throw e
+    end try
 
   end admit
 

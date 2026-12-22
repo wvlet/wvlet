@@ -119,6 +119,23 @@ A queue has these settings, all optional:
 - A client may also ask for a `queue` by name (`wvlet run -t wvlet -q batch`). It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
 - The server reads the file when it starts, and doesn't start if the file has a mistake, such as an unknown setting.
 
+The file can also tell what the engines behind the queues can take:
+
+```json
+{
+  "engines": {
+    // At most 8 queries and flow stages at once on the profile's connector named trino
+    "trino": {"maxRunning": 8}
+  },
+  // Start no more jobs in the server's process from this load average per CPU
+  "maxCpuLoad": 1.5
+}
+```
+
+- `engines` limits remote engines by connector name, over all queues. Connectors of the same name in several profiles share the limit. A query counts for the default connector of its profile.
+- Queries of remote engines (such as Trino, Snowflake, or another Wvlet server) wait for neither the memory nor the CPUs of this server. Those of the Wvlet engine and DuckDB, which run in its process, wait for both.
+- `maxCpuLoad` compares the machine's one-minute load average, divided by its CPUs. In a container the load average may be that of the whole host. Without the setting, CPU load holds no job back. One job runs even above it.
+
 [`wvlet queue list`](./cli-reference.md#wvlet-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
 
 ### Changing limits at run time
