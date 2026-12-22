@@ -43,7 +43,9 @@ enum DBType(
     // Keyword of the star modifier that drops columns: `* exclude (a)` or `* except (a)`
     val starExcludeKeyword: Option[String] = None,
     // `* rename (a as b)` is supported
-    val supportStarRename: Boolean = false
+    val supportStarRename: Boolean = false,
+    // The quote of identifiers. Hive reads "x" as a string
+    val identifierQuote: Char = '"'
 ):
 
   /**
@@ -136,7 +138,8 @@ enum DBType(
         mapConstructorSyntax = SQLDialect.MapSyntax.ArrayPair,
         requireParenForValues = false,
         supportRLike = true,
-        supportNaturalJoin = false
+        supportNaturalJoin = false,
+        identifierQuote = '`'
       )
 
   case BigQuery   extends DBType(starExcludeKeyword = Some("except"), supportNaturalJoin = false)

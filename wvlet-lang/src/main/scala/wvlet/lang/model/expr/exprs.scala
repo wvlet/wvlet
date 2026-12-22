@@ -117,13 +117,20 @@ sealed trait NameExpr extends Expression:
     else
       Some(f(this))
 
-  def toSQLAttributeName: String = nameParts
+  def toSQLAttributeName: String = toSQLAttributeName('"')
+
+  /**
+    * The name in SQL, with the parts that need it in `quote`, the identifier quote of the dialect
+    */
+  def toSQLAttributeName(quote: Char): String = nameParts
     .map { s =>
-      if s.startsWith("\"") && s.endsWith("\"") then
-        s
+      if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
+        if quote == '"' then
+          s
+        else
+          NameExpr.quoteIdentifier(s.substring(1, s.length - 1).replace("\"\"", "\""), quote)
       else if requiresQuotation(s) then
-        // Escape embedded double quotes by doubling them, as in `my"col` -> "my""col" (#1697)
-        s""""${s.replace("\"", "\"\"")}""""
+        NameExpr.quoteIdentifier(s, quote)
       else
         s
     }
@@ -153,6 +160,11 @@ object NameExpr:
   // `table`)
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
+
+  /** `s` in `quote`, doubling the quotes in it, as in `my"col` -> "my""col" (#1697) */
+  def quoteIdentifier(s: String, quote: Char): String =
+    val q = quote.toString
+    s"${q}${s.replace(q, q + q)}${q}"
 
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
