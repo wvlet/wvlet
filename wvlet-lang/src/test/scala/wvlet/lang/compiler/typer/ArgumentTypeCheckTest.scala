@@ -19,6 +19,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.model.plan.AddColumnsToRelation
 import wvlet.uni.test.UniTest
 
 /** Reports an argument that can't be of the type its parameter is declared with */
@@ -30,6 +31,7 @@ class ArgumentTypeCheckTest extends UniTest:
       |def since(d: date) = where day >= d
       |def in_range(lo: int, hi: int) = where id >= lo and id <= hi
       |def outer_least(x: string) = where id > 0 | at_least(x)
+      |def below(x: double) = where id < x
       |def anything(v: any) = where id = v
       |model m(n: int, s: string) = {
       |  from [[1, 'x']] as t(id, name)
@@ -93,11 +95,50 @@ class ArgumentTypeCheckTest extends UniTest:
       s"${rows}apply since('2026-01-01')",
       s"${rows}apply since(current_timestamp)",
       s"${rows}apply anything('A')",
+      s"${rows}apply below('Infinity')",
+      // The difference of two dates is a number of days
+      s"${rows}apply at_least(day - day)",
+      s"${rows}apply at_least('2026-12-22':date - '2026-01-01':date)",
+      // A val hides a column of its name
+      s"val name = 5\n${rows}apply at_least(name)",
+      s"for name in [1, 2] {\n  ${rows}  apply at_least(name)\n}",
       "from m(1, 'x')",
       "from m(n = '2', s = 'x')"
     ).foreach { query =>
       (query, mismatchesOf(query)) shouldBe (query, Nil)
     }
+  }
+
+  test("keep the type of a column that a def adds before a nested apply") {
+    val unit = CompilationUnit.fromWvletString(
+      s"${defs}def nested(k: int) = add id * 2 as twice | at_least(twice)\n${rows}apply nested(1)"
+    )
+    Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")))
+      .compileSingleUnit(unit)
+      .reportAllErrors
+    val types = List.newBuilder[String]
+    unit
+      .resolvedPlan
+      .traverse { case a: AddColumnsToRelation =>
+        types ++= a.relationType.fields.filter(_.name.name == "twice").map(_.dataType.toString)
+      }
+    // The body in the def itself stays untyped
+    types.result() shouldContain "int"
+  }
+
+  test("mark nothing in the query's file for an argument in another file") {
+    val lib = CompilationUnit.fromWvletString(
+      "-- a comment\ndef low(n: int) = where id >= n\ndef outer_low = where id > 0 | low('A')"
+    )
+    val query = CompilationUnit.fromWvletString("from [[1]] as t(id)\napply outer_low")
+    Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")))
+      .compileMultipleUnits(List(lib), query)
+      .reportAllErrors
+    query
+      .typerErrors
+      .collect { case e: ArgumentTypeMismatch =>
+        (e.location.fileName, e.span.exists)
+      } shouldBe List((lib.sourceFile.fileName, false))
   }
 
 end ArgumentTypeCheckTest

@@ -38,6 +38,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -1261,7 +1262,16 @@ object FunctionInliner extends ContextLogSupport:
             // frame by the bottom-up traversal, so substitute-first keeps caller-side scoping
             val substitutedBody =
               if pqInfo.params.nonEmpty then
-                substituteParams(p, body, pqInfo.params)
+                substituteParams(
+                  p,
+                  body,
+                  pqInfo.params,
+                  // The operators of a def's body aren't typed yet, and keep the type first read
+                  if activeQueries.isEmpty then
+                    p.child.relationType
+                  else
+                    DataType.EmptyRelationType
+                )
               else
                 body
 
@@ -1294,7 +1304,10 @@ object FunctionInliner extends ContextLogSupport:
                 s"(${d.params.map(_.name).mkString(", ")}), but ${p.args.length} were provided",
               SourceLocator.locationOf(p)
             )
-        inlinePartialQueryBody(p.child, substituteParams(p, d.body, d.params))
+        inlinePartialQueryBody(
+          p.child,
+          substituteParams(p, d.body, d.params, DataType.EmptyRelationType)
+        )
       case None if partialQueryName.name == ConnectedComponents.name =>
         def column(e: Expression): Option[Expression] =
           e match
@@ -1507,9 +1520,12 @@ object FunctionInliner extends ContextLogSupport:
   /**
     * Substitute parameter references in the partial query body with actual argument values.
     */
-  private def substituteParams(p: PartialQueryApply, body: Relation, params: List[DefArg])(using
-      context: Context
-  ): Relation =
+  private def substituteParams(
+      p: PartialQueryApply,
+      body: Relation,
+      params: List[DefArg],
+      input: RelationType
+  )(using context: Context): Relation =
     // Create a mapping from parameter names to argument values
     val paramNames = params.map(_.name)
     val paramMap   =
@@ -1533,7 +1549,7 @@ object FunctionInliner extends ContextLogSupport:
     ArgumentTypeCheck.report(
       p.partialQueryRef.leafName,
       params.map(param => param -> paramMap(param.name)),
-      p.child.relationType
+      input
     )
 
     // Replace identifier references to parameters with their argument values

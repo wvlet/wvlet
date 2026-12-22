@@ -13,7 +13,10 @@
  */
 package wvlet.lang.compiler.typer
 
+import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.Span
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
@@ -53,28 +56,38 @@ private[compiler] object ArgumentTypeCheck:
 
   private def valueOf(arg: Expression): Expression =
     arg match
+      // The argument of an outer def, put in place of its parameter, is one, too
       case a: FunctionArg =>
-        a.value
+        valueOf(a.value)
       case e =>
         e
 
-  // The columns among the arguments of an `apply` aren't typed yet when its body is inlined
-  private def typeOf(e: Expression, input: RelationType): DataType =
+  /**
+    * The type of an argument, which isn't typed yet when the body of a def is inlined. Only forms
+    * that tell their type by themselves have one: `d1 - d2` of two dates would read as a date
+    */
+  private def typeOf(e: Expression, input: RelationType)(using ctx: Context): DataType =
     e match
-      case i: Identifier if !i.dataType.isResolved =>
+      case _: Literal | _: Cast =>
+        e.dataType
+      case p: ParenthesizedExpression =>
+        typeOf(p.child, input)
+      // A val or a loop variable hides a column of its name
+      case i: Identifier if ctx.findSymbolByName(Name.termName(i.leafName)).isEmpty =>
         input.fields.filter(_.name.name.equalsIgnoreCase(i.leafName)) match
           case List(column) =>
             column.dataType
           case _ =>
-            i.dataType
+            DataType.UnknownType
       case _ =>
-        e.dataType
+        DataType.UnknownType
 
   private def readsAs(literal: StringLiteral, kind: Kind): Boolean =
     val text = literal.unquotedValue.trim
     kind match
       case Kind.Number =>
-        Try(BigDecimal(text)).isSuccess
+        Try(BigDecimal(text.replace("_", ""))).isSuccess ||
+        Set("nan", "inf", "infinity").contains(text.toLowerCase.stripPrefix("-").stripPrefix("+"))
       case Kind.Bool =>
         Set("true", "false", "t", "f", "1", "0").contains(text.toLowerCase)
       case Kind.Time | Kind.Text =>
@@ -106,6 +119,14 @@ private[compiler] object ArgumentTypeCheck:
         case s: StringLiteral if readsAs(s, expected) =>
         case _                                        =>
           val location = SourceLocator.locationOf(value)
+          // Editors show the span in this file, which the argument may not be in
+          val span =
+            if location == SourceLocation.NoSourceLocation ||
+              location.path == ctx.sourceLocationAt(value.span).path
+            then
+              value.span
+            else
+              Span.NoSpan
           ctx.addTyperError(
             ArgumentTypeMismatch(
               target,
@@ -113,7 +134,7 @@ private[compiler] object ArgumentTypeCheck:
               param.givenDataType,
               typeOf(value, input),
               location,
-              value.span,
+              span,
               TyperError.severityByOption
             )
           )
