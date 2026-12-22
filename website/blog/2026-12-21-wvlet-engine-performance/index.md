@@ -36,7 +36,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## Matching DuckDB on one machine, and scaling out to two
+## A vectorized columnar DBMS as fast as DuckDB
 
 We compared the engine on the JVM with DuckDB, the reference for in-process analytics, on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
