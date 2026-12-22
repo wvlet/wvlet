@@ -216,7 +216,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   private def switchDevice(device: String)(using context: Context): QueryResult =
     // Switch before logging: info doesn't evaluate its message below the INFO level
     val switched = activeEngineSession.get.useDevice(device)
-    val global = context.global
+    val global   = context.global
     // The latest choice wins: a session on the cluster doesn't use the GPU
     if device != WvletEngineSession.CpuDevice &&
       global.queryPlacement.contains(QueryPlacement.Cluster)
