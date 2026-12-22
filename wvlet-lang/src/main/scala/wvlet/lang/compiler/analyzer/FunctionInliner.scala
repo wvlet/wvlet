@@ -917,18 +917,6 @@ object FunctionInliner extends ContextLogSupport:
       case _ =>
         None
 
-  /** The type of an integer literal or of a val of an integer type */
-  private def constantIntegerType(e: Expression)(using context: Context): Option[DataType] =
-    e match
-      case l: LongLiteral =>
-        Some(l.dataType)
-      case p: ParenthesizedExpression =>
-        constantIntegerType(p.child)
-      case u: ArithmeticUnaryExpr =>
-        constantIntegerType(u.child)
-      case _ =>
-        valTypeOf(e, Set.empty).filter(isInteger)
-
   /**
     * The body of a lambda with its parameters replaced by the given arguments. A parameter
     * reference is matched by the symbol the Typer bound to the parameter, so a nested lambda that
@@ -1063,9 +1051,8 @@ object FunctionInliner extends ContextLogSupport:
           case t: TypedExpression if t.targetType == m.ft.returnType =>
             t
           case _ if m.ft.returnType == UnknownType =>
-            // No declared type to hide the type of the body. A constant integer is marked as a
-            // value, since a bare one as a sort key is a position
-            constantIntegerType(result).fold(result)(TypedExpression(result, _, expr.span))
+            // No declared type to hide the type of the body
+            result
           case _ =>
             TypedExpression(result, m.ft.returnType, expr.span)
     end match

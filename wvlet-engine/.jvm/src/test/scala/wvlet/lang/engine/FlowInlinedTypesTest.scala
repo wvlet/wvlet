@@ -128,6 +128,36 @@ class FlowInlinedTypesTest extends UniTest:
         "select * from t where id = 2"
       ),
       (
+        "sort by a val that a def returns",
+        "val c = 1\ndef f(x: int) = x",
+        "from t\norder by f(c), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by a def without parameters",
+        "def one = 1",
+        "from t\norder by one, id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by the negated result of a def",
+        "def f(x: int) = 1",
+        "from t\norder by -f(id), (f(id)), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by the column at the position in a val that a def computes",
+        "def f(x: int): int = 1\nval v = f(0)",
+        "from t\norder by v, id desc\nlimit 1",
+        "select * from t where id = 1"
+      ),
+      (
+        "group by a def's constant result without a name",
+        "def f(x: int) = 3",
+        "from t\ngroup by f(id)\nagg id.sum as n",
+        "select 3, sum(id) from t"
+      ),
+      (
         "group by a def's constant result",
         "def f(x: int): int = 3",
         "from t\ngroup by f(id) as k\nagg id.sum as n",
@@ -161,5 +191,11 @@ class FlowInlinedTypesTest extends UniTest:
     }
 
   end for
+
+  for returnType <- List("", ": int") do
+    test(s"read a table named by the result of a def${returnType}") {
+      FlowRows.sql(s"def f(x: int)${returnType} = 2\nval v = f(0)\nfrom s`t_$${v}`") shouldContain
+        "t_2"
+    }
 
 end FlowInlinedTypesTest
