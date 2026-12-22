@@ -2167,8 +2167,8 @@ enum Optimization(val name: String):
   case DistributedLStoreTables extends Optimization("distributed_lstore_tables")
 
   /**
-    * Cluster workers read Parquet files on https and S3, at the versions the query was planned
-    * with. Without it, a query over one runs where it was planned
+    * Cluster workers read Parquet files and Iceberg tables on https and S3, at the versions the
+    * query was planned with. Without it, a query over one runs where it was planned
     */
   case DistributedRemoteFiles extends Optimization("distributed_remote_files")
 

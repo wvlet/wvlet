@@ -334,8 +334,14 @@ object RemoteFiles:
       s3: S3Settings,
       version: ObjectVersion,
       within: RemoteAccessPolicy
+  ): RemoteFile = openAt(validate(path), s3, version, within)
+
+  private[catalog] def openAt(
+      loc: RemoteLocation,
+      s3: S3Settings,
+      version: ObjectVersion,
+      within: RemoteAccessPolicy
   ): RemoteFile =
-    val loc = validate(path)
     val key = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
     RemoteFile(
       loc,
@@ -352,12 +358,27 @@ object RemoteFiles:
     val at = RemoteAccess.check(loc)
     openRemote(at, s3, RemoteFile.Key(at.display, Option.when(!at.isHttp)(s3)))
 
-  /** A data file of an Iceberg table on https, pinned to its current version */
-  private[catalog] def openTableFile(loc: RemoteLocation): RemoteFile = openRemote(
-    RemoteAccess.check(loc),
-    S3Settings.default,
-    RemoteFile.Key(loc.display, None)
-  )
+  /**
+    * A data file of an Iceberg table on https, pinned to its current version. One read `within`
+    * another process's policy isn't shared with other queries
+    */
+  private[catalog] def openTableFile(
+      loc: RemoteLocation,
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
+  ): RemoteFile =
+    val at  = RemoteAccess.check(loc)
+    val key = RemoteFile.Key(loc.display, None)
+    if within eq RemoteAccessPolicy.Open then
+      openRemote(at, S3Settings.default, key)
+    else
+      try
+        RemoteCall.run {
+          val (version, led) = RemoteHttp.probe(at, within)
+          RemoteFile(at, version, key, httpReader(at, version, led, within))
+        }
+      catch
+        case e: Throwable =>
+          throw RemoteHttp.error(at, e)
 
   private def openRemote(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
     val now   = VersionClock.nanoTime()

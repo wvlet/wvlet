@@ -572,16 +572,18 @@ class ClusterCoordinator(
   private val remoteFiles = engine.optimizer.isEnabled(Optimization.DistributedRemoteFiles)
 
   // How workers re-open a source, or None for one that only this process reads
-  private def describe(s: TableSource): Option[SourceDescriptor] = s
-    .descriptor
-    .filter {
-      case _: SourceDescriptor.LStore | _: SourceDescriptor.EmptyLStore =>
-        lstoreTables
-      case _: SourceDescriptor.RemoteParquet =>
-        remoteFiles
-      case _ =>
-        true
-    }
+  private def describe(s: TableSource): Option[SourceDescriptor] =
+    def ships(d: SourceDescriptor): Boolean =
+      d match
+        case b: SourceDescriptor.Bucketed =>
+          ships(b.source)
+        case _: SourceDescriptor.LStore | _: SourceDescriptor.EmptyLStore =>
+          lstoreTables
+        case _: SourceDescriptor.RemoteParquet =>
+          remoteFiles
+        case _ =>
+          true
+    s.descriptor.filter(ships)
 
   // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
   private def encode(

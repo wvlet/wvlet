@@ -31,8 +31,8 @@ import java.io.File
 import scala.util.control.NonFatal
 
 /**
-  * TPC-H on worker processes that read L-Store tables and Parquet files from a real S3 API. Runs
-  * only when `WVLET_LSTORE_S3_TEST` names a prefix (`s3://bucket/prefix`) and
+  * TPC-H on worker processes that read L-Store tables, Parquet files, and Iceberg tables from a
+  * real S3 API. Runs only when `WVLET_LSTORE_S3_TEST` names a prefix (`s3://bucket/prefix`) and
   * `WVLET_LSTORE_S3_ENDPOINT` the service, as `S3CompatibleStoreTest` does; the workers inherit the
   * AWS environment. The test deletes what it writes
   */
@@ -113,7 +113,8 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
     }
   }
 
-  test("should run TPC-H over Parquet files on S3 on worker processes") {
+  // `files` on S3, by their names under the root that `f` gets
+  private def withFiles[A](files: Seq[(String, Array[Byte])])(f: (String, S3Settings) => A): A =
     withPrefix { (uri, _) =>
       val s3 = S3Settings
         .default
@@ -124,14 +125,24 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
         S3Config.default.withEndpoint(endpoint.get).withPathStyle(true).withRegion(s3.region.get)
       )
       // Outside the prefix that `withPrefix` attaches as a database
-      val root  = s"${uri}-files"
-      val files = RemoteTpchFiles.files()
+      val root = s"${uri}-files"
       try
         files.foreach((n, bytes) => store.put(ObjectUri.parse(s"${root}/${n}"), bytes))
-        runTpch(RemoteTpchFiles.conformance(root, s3, _))
+        f(root, s3)
       finally
         files.foreach((n, _) => store.delete(ObjectUri.parse(s"${root}/${n}")))
     }
+
+  test("should run TPC-H over Parquet files on S3 on worker processes") {
+    withFiles(RemoteTpchFiles.files())((root, s3) =>
+      runTpch(RemoteTpchFiles.conformance(root, s3, _))
+    )
+  }
+
+  test("should run TPC-H over Iceberg tables with delete files on S3 on worker processes") {
+    withFiles(IcebergTpchTables.files(IcebergTpchTables.write()))((root, s3) =>
+      runTpch(IcebergTpchTables.conformance(root, s3, _))
+    )
   }
 
 end S3CompatibleClusterTest

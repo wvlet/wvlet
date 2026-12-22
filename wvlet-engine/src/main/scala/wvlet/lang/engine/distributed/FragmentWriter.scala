@@ -234,6 +234,17 @@ private[distributed] class FragmentWriter(
           }
         }
         opt(r.allowed)(ps => seq(ps)(str))
+        opt(r.table) { t =>
+          str(t.metadata)
+          seq(t.digests) { (name, digest) =>
+            str(name)
+            str(digest)
+          }
+          seq(t.files) { (name, version) =>
+            str(name)
+            objectVersion(version)
+          }
+        }
     end match
 
   end descriptor

@@ -16,9 +16,11 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDataset
@@ -42,6 +44,17 @@ case class RemoteListing(
 )
 
 /**
+  * One version of a remote Iceberg table as a query reads it: its metadata file, the SHA-256 of the
+  * metadata, manifest, and delete files read whole, and the versions of the files pinned so far.
+  * The manifests give the sizes of the other data files
+  */
+case class RemoteTableVersion(
+    metadata: String,
+    digests: Seq[(String, String)],
+    files: Seq[(String, ObjectVersion)]
+)
+
+/**
   * A remote dataset as one query reads it: a glob of Parquet files on an object store, or an
   * Iceberg table on https or S3. The table's folder is resolved to one metadata file once, and what
   * its metadata names is read once, so that the schema and every scan of the query read one
@@ -51,13 +64,18 @@ case class RemoteListing(
   * ([[file]]), as those of https always are: every reader of the query, uni's dataset and the
   * engine's row-group parts, reads that version, which must be the one the listing or the manifests
   * name. Requests that uni sends from its own threads run as part of the query that last called
-  * into the table, so that a cancel stops them
+  * into the table, so that a cancel stops them.
+  *
+  * Another process's snapshot is read with the `known` listings of a glob, or the `version` of a
+  * table, and only `within` the policy of that process
   */
 private[catalog] final class RemoteTable(
     path: String,
     s3: S3Settings,
     fileScans: Boolean = false,
-    known: Seq[RemoteListing] = Nil
+    known: Seq[RemoteListing] = Nil,
+    version: Option[RemoteTableVersion] = None,
+    within: RemoteAccessPolicy = RemoteAccessPolicy.Open
 ):
   private val loc = RemoteFiles.validate(path)
 
@@ -70,6 +88,9 @@ private[catalog] final class RemoteTable(
 
   private val scope = RemoteTable.QueryScope()
   private val pins  = RemoteTable.Pins()
+  version.foreach(_.files.foreach(pins.expect))
+
+  private val digests = RemoteTable.Digests(version.fold(Nil)(_.digests).toMap)
 
   // An S3 folder opens as an Iceberg table only, never as a Delta table or plain files
   private val options =
@@ -81,8 +102,8 @@ private[catalog] final class RemoteTable(
   // The store, and the root that uni opens: an https folder's metadata file
   private lazy val opened: (RemoteTable.PinningStore, String) = scope {
     if loc.isHttp then
-      val web = RemoteTable.WebStore(loc, pins)
-      (web, web.resolve(path))
+      val web = RemoteTable.WebStore(loc, pins, digests, within)
+      (web, version.fold(web.resolve(path))(v => web.open(v.metadata)))
     else
       val store =
         loc.scheme match
@@ -95,10 +116,12 @@ private[catalog] final class RemoteTable(
       (
         RemoteTable.Snapshot(
           RemoteFiles.GuardedStore(store),
-          Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3)),
-          known
+          Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3, within)),
+          known,
+          digests,
+          within
         ),
-        path
+        version.fold(path)(_.metadata)
       )
   }
 
@@ -138,6 +161,19 @@ private[catalog] final class RemoteTable(
         )
       case _ =>
         None
+
+  /**
+    * The version of the Iceberg table that this query opened, for another process to read the same;
+    * None for a glob, or when the data files aren't pinned
+    */
+  lazy val openedVersion: Option[RemoteTableVersion] =
+    if !isTable || !readsFiles then
+      None
+    else
+      opened
+        ._1
+        .metadataFile
+        .map(m => RemoteTableVersion(m, digests.read, pins.pinned.filter(_._2.isPinned)))
 
   /**
     * Data file `name` (a path of the dataset's files), pinned to one version for the query. The
@@ -202,6 +238,25 @@ private[catalog] object RemoteTable:
       else
         QueryToken.lending(token)(body)
 
+  /**
+    * The SHA-256 of a table's files that are read whole. A file that differs from the `expected`
+    * digest, which another process read, fails the query
+    */
+  private[catalog] final class Digests(expected: Map[String, String]):
+    private val contents = mutable.Map.empty[String, Array[Byte]]
+
+    /** `bytes`, the content of file `name` at `at` */
+    def checked(name: String, at: RemoteLocation, bytes: Array[Byte]): Array[Byte] =
+      if expected.get(name).exists(_ != Encoding.sha256(bytes)) then
+        throw RemoteHttp.changed(at)
+      synchronized(contents(name) = bytes)
+      bytes
+
+    /** The digests of the files read so far */
+    def read: Seq[(String, String)] = synchronized(contents.toSeq)
+      .map((n, b) => n -> Encoding.sha256(b))
+      .sortBy(_._1)
+
   /** The data files of a query's table, each pinned to one version */
   private[catalog] final class Pins:
     private val files            = mutable.Map.empty[String, RemoteFile]
@@ -219,6 +274,11 @@ private[catalog] object RemoteTable:
         case _ =>
           expectedVersions(k) = v
     }
+
+    /** The versions of the files pinned so far */
+    def pinned: Seq[(String, ObjectVersion)] = synchronized(
+      files.toSeq.map((n, f) => n -> f.version)
+    ).sortBy(_._1)
 
     /** The version of file `name` that a listing or manifest gave */
     def expected(name: String): Option[ObjectVersion] = synchronized(
@@ -255,14 +315,17 @@ private[catalog] object RemoteTable:
     /** Data file `name`, pinned to one version for the query */
     def pin(name: String): RemoteFile
 
+    /** The Iceberg metadata file that the table was opened from */
+    def metadataFile: Option[String]
+
   /** How a query's S3 snapshot pins data files: by the listing's version when it is given */
-  private[catalog] final class S3Pins(pins: Pins, s3: S3Settings):
+  private[catalog] final class S3Pins(pins: Pins, s3: S3Settings, within: RemoteAccessPolicy):
     def expect(info: ObjectInfo): Unit =
       if !info.isDirectory then
         pins.expect(info.uri.toString, ObjectVersion(info.size, info.etag, info.lastModified))
 
     def pin(name: String): RemoteFile =
-      val at = RemoteAccess.check(name)
+      val at = RemoteAccess.check(RemoteAccess.check(name), within)
       pins.pin(name, at) { want =>
         want
           .flatMap(v => RemoteFiles.openListed(at, s3, v))
@@ -303,9 +366,18 @@ private[catalog] object RemoteTable:
     * [[MaxFileBytes]] each and [[MaxBytes]] in all; data files are read by ranges, each pinned to
     * the version first seen.
     */
-  private[catalog] class WebStore(table: RemoteLocation, pins: Pins) extends PinningStore:
+  private[catalog] class WebStore(
+      table: RemoteLocation,
+      pins: Pins,
+      digests: Digests,
+      within: RemoteAccessPolicy
+  ) extends PinningStore:
     @volatile
     private var metadataUrl = ""
+
+    // As the table's path or version hint gives it
+    @volatile
+    private var givenUrl = ""
 
     @volatile
     private var folder = ""
@@ -319,11 +391,15 @@ private[catalog] object RemoteTable:
     private val loading  = mutable.Map.empty[String, AnyRef]
     private var received = 0L
 
+    /** Read the table of the metadata file `url`, whose name may be of any kind */
+    def open(url: String): String =
+      use(url)
+      metadataUrl
+
     /** The metadata file that the table at `path` reads, found once */
     def resolve(path: String): String =
       if IcebergUrls.isMetadataUrl(path) then
-        use(path)
-        metadataUrl
+        open(path)
       else
         val hintAt = RemoteAccess.check(IcebergUrls.hintUrl(path))
         count(hintAt.url)
@@ -357,13 +433,17 @@ private[catalog] object RemoteTable:
               s"${table}: the metadata file that its metadata/version-hint.text names is not found"
             )
 
+    override def metadataFile: Option[String] = Option.when(givenUrl.nonEmpty)(givenUrl)
+
     private def use(url: String): Unit =
+      givenUrl = url
       // uni asks for the files by the names it parses
       metadataUrl = ObjectUri.parse(url).toString
       folder = IcebergUrls.rootOf(metadataUrl)
 
     private def urlOf(name: String): RemoteLocation = RemoteAccess.check(
-      IcebergUrls.urlOf(name, metadataUrl, folder, encoded)
+      RemoteAccess.check(IcebergUrls.urlOf(name, metadataUrl, folder, encoded)),
+      within
     )
 
     private def count(name: String): Unit = synchronized {
@@ -398,23 +478,36 @@ private[catalog] object RemoteTable:
             val bytes =
               try
                 RemoteCall.run(
-                  RemoteHttp.download(at, max, receive, "a metadata, manifest, or delete file")
+                  RemoteHttp.download(
+                    at,
+                    max,
+                    receive,
+                    "a metadata, manifest, or delete file",
+                    within
+                  )
                 )
               catch
                 case e: Throwable =>
                   throw RemoteHttp.error(at, e)
+            digests.checked(name, at, bytes)
             if name == metadataUrl then
               encoded = IcebergUrls.recordsUrls(bytes)
             synchronized(whole(name) = bytes)
             bytes
       }
 
+    end get
+
     // A data file, pinned to the version first seen
     private def file(name: String): RemoteFile =
       val at = urlOf(name)
-      pins.pin(name, at) { _ =>
+      pins.pin(name, at) { want =>
         count(name)
-        RemoteFiles.openTableFile(at)
+        want
+          .filter(_.isPinned)
+          .fold(RemoteFiles.openTableFile(at, within))(
+            RemoteFiles.openAt(at, S3Settings.default, _, within)
+          )
       }
 
     override def pin(name: String): RemoteFile = file(name)
@@ -459,7 +552,9 @@ private[catalog] object RemoteTable:
   private[catalog] class Snapshot(
       store: ReadOnlyStore,
       pins: Option[S3Pins],
-      known: Seq[RemoteListing] = Nil
+      known: Seq[RemoteListing],
+      digests: Digests,
+      within: RemoteAccessPolicy
   ) extends PinningStore:
     private val listed = mutable.Map.empty[(String, Boolean), Seq[ObjectInfo]]
     private val whole  = mutable.Map.empty[String, Array[Byte]]
@@ -495,6 +590,16 @@ private[catalog] object RemoteTable:
       }
       .sortBy(l => (l.prefix, l.recursive))
 
+    // uni reads one metadata file, that of the version it opens
+    override def metadataFile: Option[String] =
+      synchronized(whole.keys.toSeq).filter(n =>
+        n.endsWith(".metadata.json") || n.endsWith(".metadata.json.gz")
+      ) match
+        case Seq(one) =>
+          Some(one)
+        case _ =>
+          None
+
     private def isData(uri: ObjectUri): Boolean = pins.isDefined && !uri.key.contains("metadata/")
 
     override def pin(name: String): RemoteFile = pins
@@ -502,7 +607,7 @@ private[catalog] object RemoteTable:
       .pin(name)
 
     override def get(uri: ObjectUri): Array[Byte] =
-      RemoteAccess.check(uri.toString)
+      val at = RemoteAccess.check(RemoteAccess.check(uri.toString), within)
       if isData(uri) then
         val f = pin(uri.toString)
         f.read(0, f.version.size.toInt)
@@ -511,6 +616,9 @@ private[catalog] object RemoteTable:
       else
         synchronized(whole.get(uri.toString)).getOrElse {
           val b = store.get(uri)
+          // The hint of the next version may differ, and the metadata file is given instead
+          if !uri.key.endsWith("version-hint.text") then
+            digests.checked(uri.toString, at, b)
           synchronized(whole.getOrElseUpdate(uri.toString, b))
         }
 
