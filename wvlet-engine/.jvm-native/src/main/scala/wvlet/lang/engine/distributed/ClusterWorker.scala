@@ -346,10 +346,10 @@ class ClusterWorker(
             reply.readers.foreach(setReaders)
             if !reply.known then
               // Declared lost: every attempt here was given to another worker
-              warn(s"Worker ${info.id} was declared lost; registering again")
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
               coordinator.register(registration)
+              warn(s"Worker ${info.id} was declared lost and registered again")
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>

@@ -991,6 +991,9 @@ class ClusterCoordinator(
 
     def resultWasRead: Boolean = resultRead
 
+    /** Whether the result still depends on a worker, instead of only on pages in the store */
+    def needsWorkers: Boolean = !(durable && queued(stages.root.id) && committed(stages.root.id))
+
     /** The committed tasks' timings and bytes. With the lock */
     def timings(slots: Int): QueryTimings =
       def bytes(ts: TaskState): Long = ts.stats.map(_.bytes).sum
@@ -1670,7 +1673,8 @@ class ClusterCoordinator(
       runs
         .toSeq
         .filter(r =>
-          !r.isDone && now - math.max(r.startedMillis, lastLiveMillis) >= options.noWorkerMillis
+          !r.isDone && r.needsWorkers &&
+            now - math.max(r.startedMillis, lastLiveMillis) >= options.noWorkerMillis
         )
         .foreach(
           _.fail(
