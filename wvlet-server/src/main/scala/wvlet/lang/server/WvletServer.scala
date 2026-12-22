@@ -44,6 +44,7 @@ import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.design.{Design, Session}
@@ -781,20 +782,19 @@ object WvletServer extends LogSupport:
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
   private def jobDesign: Design = Design
     .newSilentDesign
-    // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
-    .bindProvider {
-      (
-          store: JobStore,
-          queries: QueryService,
-          access: AccessControl,
-          threadManager: ThreadManager
-      ) =>
-        FlowJobs(store, queries.admission, access, threadManager)
-    }
-    .onShutdown(_.close())
+    .add(flowJobDesign)
     .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
+
+  // Each part is apart because the JVM limits the size of a method
+  private def flowJobDesign: Design = Design
+    .newSilentDesign
+    .bindProvider((queries: QueryService) => queries.admission)
+    // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
+    .bindSingleton[FlowJobs]
+    .onShutdown(_.close())
+    .bindSingleton[QueueLimitStore]
 
   // Apart from `design` for the same reason
   private def apiDesign: Design = Design
@@ -806,6 +806,7 @@ object WvletServer extends LogSupport:
 
   // Before schedules and requests bring new runs, the ones that waited take their places
   private def recoverFlowRuns(session: Session): Unit =
+    session.build[QueueLimitStore].load()
     val projectRuns    = session.build[ProjectFlowRuns]
     val workFolderRuns = session.build[WorkFolderFlowRuns]
     session

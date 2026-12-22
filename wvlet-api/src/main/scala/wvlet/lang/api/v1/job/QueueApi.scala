@@ -38,6 +38,14 @@ import wvlet.uni.http.router.RxRouterProvider
   * @param onDemand
   *   the queue stands for the ones created for each user or org (`${user}`, `${org}`), which are
   *   listed on their own while they hold jobs
+  * @param runningStages
+  *   queries of flow stages that run now. They are limited by `maxRunning` too, apart from the jobs
+  * @param queuedStages
+  *   queries of flow stages that wait now
+  * @param waitingReason
+  *   why the job that has waited longest doesn't run yet
+  * @param isChanged
+  *   whether an admin changed the settings with [[QueueApi.setLimits]]
   */
 case class QueueInfo(
     path: String,
@@ -47,11 +55,32 @@ case class QueueInfo(
     priority: Int = 0,
     running: Int = 0,
     queued: Int = 0,
-    onDemand: Boolean = false
+    onDemand: Boolean = false,
+    runningStages: Int = 0,
+    queuedStages: Int = 0,
+    waitingReason: Option[String] = None,
+    isChanged: Boolean = false
 )
 
 /** Which queue [[QueueApi.getQueue]] reads */
 case class QueueRequest(path: String)
+
+/**
+  * New settings of a queue; those left out stay as they are.
+  *
+  * @param path
+  *   the queue; `/` or an empty path for the whole server, which has no weight and priority
+  * @param reset
+  *   go back to the settings of the queues file and the server's options first
+  */
+case class QueueLimitsRequest(
+    path: String,
+    maxRunning: Option[Int] = None,
+    maxQueued: Option[Int] = None,
+    weight: Option[Int] = None,
+    priority: Option[Int] = None,
+    reset: Boolean = false
+)
 
 /** Queues in the order of their tree, each before the queues below it */
 case class QueueList(queues: Seq[QueueInfo])
@@ -67,6 +96,16 @@ trait QueueApi:
   /** One queue. Fails with NOT_FOUND for an unknown or hidden queue */
   def getQueue(
       request: QueueRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueueInfo
+
+  /**
+    * Changes the settings of a queue while the server runs. For server admins only. Running jobs go
+    * on, even over a lowered limit. The change outlasts a restart, until the queue's settings in
+    * the queues file change
+    */
+  def setLimits(
+      request: QueueLimitsRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): QueueInfo
 

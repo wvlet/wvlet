@@ -27,36 +27,91 @@ import scala.collection.mutable
   *   the limits of the whole server
   * @param hasMemory
   *   whether a job may start while others run
+  * @param memoryUse
+  *   how full the engine's memory is, for the reason a job waits
   */
 class JobAdmission(
     serverLimits: QueueLimits,
     val config: QueueConfig,
-    hasMemory: () => Boolean = () => true
+    hasMemory: () => Boolean = () => true,
+    memoryUse: () => String = () => ""
 ):
   import JobAdmission.*
 
   /** Guards the queues; hold it to change them together with other state */
   val lock: Object = Object()
 
-  // Guarded by `lock`
-  private val queues = JobQueues(q => limitsOf(q))
-  private val starts = mutable.HashMap.empty[String, () => Unit]
+  // Guarded by `lock`, like all below. First, because creating the queues reads them
+  private val flowLimits = mutable.HashMap.empty[QueuePath, Int]
+  private var overrides  = Map.empty[QueuePath, QueueOverride]
+  private val queues     = JobQueues(q => limitsOf(q))
+  private val starts     = mutable.HashMap.empty[String, () => Unit]
   // The stage queries of running flow runs. In a tree of their own with the same limits: a run holds
   // its slot until its stages end, so a queue full of runs would never let a stage start
   private val stages      = JobQueues(q => limitsOf(q).noMaxQueued())
   private val stageStarts = mutable.HashMap.empty[String, CountDownLatch]
-  private val flowLimits  = mutable.HashMap.empty[QueuePath, Int]
   private var closed      = false
 
-  /** The settings of a queue; the root has the server's own limits */
-  def limitsOf(queue: QueuePath): QueueLimits =
+  /** The settings of a queue as configured; the root has the server's own limits */
+  def configuredLimitsOf(queue: QueuePath): QueueLimits =
     if queue.isRoot then
       serverLimits
     else
-      lock
-        .synchronized(flowLimits.get(queue))
-        .map(n => QueueLimits().withMaxRunning(n))
-        .getOrElse(config.limitsOf(queue))
+      config.limitsOf(queue)
+
+  /** The settings of a queue now */
+  def limitsOf(queue: QueuePath): QueueLimits = lock.synchronized {
+    flowLimits.get(queue) match
+      case Some(n) =>
+        QueueLimits().withMaxRunning(n)
+      case None =>
+        // The queue of one org or user has the changes of the queue it is created from, and its own
+        val changes = config.definitionOf(queue).filter(_ != queue).toSeq :+ queue
+        changes
+          .flatMap(overrides.get)
+          .foldLeft(configuredLimitsOf(queue))((limits, o) => o.applyTo(limits))
+  }
+
+  /** Whether the settings of a queue were changed with [[setOverrides]] */
+  def isChanged(queue: QueuePath): Boolean = lock.synchronized(overrides.contains(queue))
+
+  /** Replaces the changes to the configured settings, and starts the jobs they let run */
+  def setOverrides(changes: Map[QueuePath, QueueOverride]): Unit = lock.synchronized {
+    overrides = changes
+    queues.reloadLimits()
+    stages.reloadLimits()
+    dispatch()
+  }
+
+  /** Why a waiting job doesn't run yet; None for any other job */
+  def waitingReason(jobId: String): Option[String] = lock.synchronized {
+    queues.waitOf(jobId, hasMemory()).map(describe)
+  }
+
+  /** Why the job that has waited longest in each queue doesn't run yet */
+  def waitingReasons: Map[QueuePath, String] = lock.synchronized {
+    val memory = hasMemory()
+    queues
+      .longestWaiting
+      .flatMap((q, jobId) => queues.waitOf(jobId, memory).map(w => q -> describe(w)))
+  }
+
+  private def describe(wait: JobWait): String =
+    wait match
+      case JobWait.QueueAtLimit(q, running, max) =>
+        q.names.lastOption match
+          case None =>
+            s"the server is at ${running}/${max} running"
+          case Some(_) if flowLimits.contains(q) =>
+            s"the flow is at ${running}/${max} running"
+          case _ =>
+            s"queue '${q}' is at ${running}/${max} running"
+      case JobWait.SessionBusy =>
+        "another job of its session is running"
+      case JobWait.Resources =>
+        s"the engine's memory is full${memoryUse()}"
+      case JobWait.Turn =>
+        "other jobs go first"
 
   /** The running and waiting jobs of every queue that holds any, those below it included */
   def usage: Map[QueuePath, (Int, Int)] = lock.synchronized {

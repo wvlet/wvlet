@@ -258,6 +258,25 @@ class JobStore private (
     tx.get(runKey(runId)).flatMap(id => readJob(tx, id.utf8))
   }
 
+  /** The stored changes of queue settings */
+  def queueLimits: Map[QueuePath, StoredLimits] = reading { tx =>
+    tx.scanPrefix(QueuePrefix)
+      .map((k, v) =>
+        QueuePath.parse(k.slice(QueuePrefix.length, k.length).utf8) -> limitsWeaver.fromJson(v.utf8)
+      )
+      .toMap
+  }
+
+  /** Stores the changed settings of a queue, or forgets them */
+  def setQueueLimits(queue: QueuePath, limits: Option[StoredLimits]): Unit = withTransaction { tx =>
+    val key = QueuePrefix ++ Bytes(queue.toString)
+    limits match
+      case Some(l) =>
+        tx.put(key, Bytes(limitsWeaver.toJson(l)))
+      case None =>
+        tx.delete(key)
+  }
+
   /** What job `jobId` ran on the cluster, in order; empty until it finishes */
   def clusterQueries(jobId: String): Seq[ClusterQuery] =
     val stages = reading { tx =>
@@ -481,6 +500,7 @@ object JobStore extends LogSupport:
   private val SweepBatch     = 500
   private val RowPrefix      = Bytes("j/")
   private val RunPrefix      = Bytes("r/")
+  private val QueuePrefix    = Bytes("q/")
   private val EventPrefix    = Bytes("e/")
   private val StagePrefix    = Bytes("s/")
   private val IndexPrefix    = Bytes("c/")
@@ -488,6 +508,7 @@ object JobStore extends LogSupport:
   private val jobWeaver      = Weaver.of[JobInfo]
   private val eventWeaver    = Weaver.of[JobEvent]
   private val stageWeaver    = Weaver.of[JobStage]
+  private val limitsWeaver   = Weaver.of[StoredLimits]
   private val formatWeaver   = Weaver.of[StoreFormat]
   private val asideTimestamp = DateTimeFormatter
     .ofPattern("yyyyMMdd_HHmmss_SSS")

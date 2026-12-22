@@ -137,7 +137,7 @@ class ProjectFlowRunsTest extends UniTest:
       store,
       admission,
       jobs,
-      JobApiImpl(store, access, queries = null, flows = api)
+      JobApiImpl(store, access, queries = null, flows = api, admission)
     )
     try
       body(env)
@@ -440,6 +440,7 @@ class ProjectFlowRunsTest extends UniTest:
       val (first, second) = (start(), start())
       first.message shouldContain "in 'batch'"
       env.state(first.runId) shouldBe FlowJobs.StateQueued
+      env.job(first.runId).waitingReason shouldBe Some("queue 'batch' is at 1/1 running")
       env.api.listRuns(FlowRunListRequest(), admin).map(_.state).distinct shouldBe
         List(FlowJobs.StateQueued)
       intercept[WvletLangException](start()).getMessage shouldContain "queue 'batch'"

@@ -121,6 +121,22 @@ A queue has these settings, all optional:
 
 [`wvlet queue list`](./cli-reference.md#wvlet-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
 
+### Changing limits at run time
+
+A server admin can change the settings of a queue while the server runs:
+
+```bash
+wvlet queue set batch --max-running 8 --server https://wvlet.example.com
+wvlet queue set / --max-running 16 --server https://wvlet.example.com   # the whole server
+wvlet queue reset batch --server https://wvlet.example.com
+```
+
+- Running jobs go on, even over a lowered limit. `--max-running 0` holds the jobs of a queue.
+- A change of `batch/${org}` applies to the queue of every org, one of `batch/acme` to that org only.
+- Changes are kept over restarts, until you edit the queue's settings in the queues file (for the whole server, `--max-running-queries` or `--max-queued-queries`). Then the edited settings win.
+
+`wvlet job list`, `wvlet job show`, and `wvlet queue list` tell why a job waits, such as `queue 'batch' is at 4/4 running` or that the engine's memory is full.
+
 ## Job history
 
 Every query, native-protocol statement, and flow run the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.

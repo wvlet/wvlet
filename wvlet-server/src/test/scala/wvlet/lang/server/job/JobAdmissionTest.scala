@@ -101,6 +101,75 @@ class JobAdmissionTest extends UniTest:
     e.admission.usage(batch) shouldBe (3, 0)
   }
 
+  test("should tell why a job waits, and start it once its limit is raised") {
+    val e                      = Env(maxRunning = 4)
+    def reason(id: String)     = e.admission.waitingReason(id)
+    def set(q: String, n: Int) = e
+      .admission
+      .setOverrides(Map(QueuePath.parse(q) -> QueueOverride(maxRunning = Some(n))))
+    e.submit("daily-1", Some("daily" -> 1))
+    e.submit("daily-2", Some("daily" -> 1))
+    reason("daily-1") shouldBe None
+    reason("daily-2") shouldBe Some("the flow is at 1/1 running")
+    e.submit("q1")
+    e.submit("q2")
+    e.submit("q3")
+    reason("q3") shouldBe Some("queue 'batch' is at 3/3 running")
+    e.admission.waitingReasons(batch) shouldBe "the flow is at 1/1 running"
+
+    set("batch", 5)
+    e.started.last shouldBe "q3"
+    e.submit("q4")
+    reason("q4") shouldBe Some("the server is at 4/4 running")
+    e.admission.limitsOf(batch).maxRunning shouldBe Some(5)
+    (e.admission.isChanged(batch), e.admission.isChanged(QueuePath.default)) shouldBe (true, false)
+
+    // Lowering a limit stops nothing, and going back restores the file's
+    set("batch", 1)
+    e.admission.usage(batch) shouldBe (4, 2)
+    e.admission.setOverrides(Map.empty)
+    e.admission.limitsOf(batch).maxRunning shouldBe Some(3)
+    set("", 6)
+    e.started.size shouldBe 4
+    reason("q4") shouldBe Some("queue 'batch' is at 4/3 running")
+  }
+
+  test("should tell when a job waits for its session or for memory") {
+    var free      = true
+    val admission = JobAdmission(
+      QueueLimits(Some(4), Some(100)),
+      QueueConfig.default,
+      hasMemory = () => free,
+      memoryUse = () => " (104% of its pool)"
+    )
+    def submit(id: String, session: String) =
+      admission.submit(id, QueuePath.default, session)(() => ()) shouldBe None
+      admission.ready(id)
+    submit("a1", "a")
+    submit("a2", "a")
+    free = false
+    submit("b1", "b")
+    admission.waitingReason("a2") shouldBe Some("another job of its session is running")
+    admission.waitingReason("b1") shouldBe Some("the engine's memory is full (104% of its pool)")
+  }
+
+  test("should give each org's queue the changes of the queue it is created from") {
+    val admission = JobAdmission(
+      QueueLimits(Some(10)),
+      QueueConfig.parse(
+        """{"queues": {"batch": {"queues": {"${org}": {"maxRunning": 2, "weight": 3}}}}}"""
+      )
+    )
+    admission.setOverrides(
+      Map(
+        QueuePath.parse("batch/${org}") -> QueueOverride(maxRunning = Some(4)),
+        QueuePath.parse("batch/acme")   -> QueueOverride(weight = Some(9))
+      )
+    )
+    admission.limitsOf(QueuePath.parse("batch/beta")) shouldBe QueueLimits(Some(4), weight = 3)
+    admission.limitsOf(QueuePath.parse("batch/acme")) shouldBe QueueLimits(Some(4), weight = 9)
+  }
+
   test("should apply the limit of a flow's newest revision to the runs that wait") {
     val e = Env()
     e.submit("run-1", Some("daily" -> 1))

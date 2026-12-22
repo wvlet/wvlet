@@ -19,6 +19,8 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.QueueLimitsRequest
+import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -126,6 +128,32 @@ class JobActionsTest extends WvletDITest:
     intercept[Exception](withRpc(bobKey)(_.JobApi.cancelJob(JobRequest(done.jobId))))
       .getMessage
       .toLowerCase shouldContain "not found"
+  }
+
+  test("should let only a server admin change the limits of queues") {
+    val more = QueueLimitsRequest("default", maxRunning = Some(7), maxQueued = Some(50))
+    Seq(aliceKey, carolKey).foreach { key =>
+      intercept[Exception](withRpc(key)(_.QueueApi.setLimits(more))).getMessage shouldContain
+        "Only server admins"
+    }
+    withRpc(rootKey) { rpc =>
+      val q = rpc.QueueApi.setLimits(more)
+      (q.maxRunning, q.maxQueued, q.isChanged) shouldBe (Some(7), Some(50), true)
+      rpc.QueueApi.getQueue(QueueRequest("default")).maxRunning shouldBe Some(7)
+      def refused(r: QueueLimitsRequest) =
+        intercept[Exception](rpc.QueueApi.setLimits(r)).getMessage.toLowerCase
+      refused(QueueLimitsRequest("no_such_queue", maxRunning = Some(1))) shouldContain "not found"
+      refused(QueueLimitsRequest("default", weight = Some(0))) shouldContain "at least 1"
+      refused(QueueLimitsRequest("default")) shouldContain "no setting"
+      refused(QueueLimitsRequest("/", priority = Some(1))) shouldContain "whole server"
+      val before = rpc.FrontendApi.getClusterInfo.queries.maxRunning
+      rpc.QueueApi.setLimits(QueueLimitsRequest("/", maxRunning = Some(before + 1)))
+      rpc.FrontendApi.getClusterInfo.queries.maxRunning shouldBe before + 1
+      Seq("/", "default").foreach { q =>
+        rpc.QueueApi.setLimits(QueueLimitsRequest(q, reset = true)).isChanged shouldBe false
+      }
+      rpc.FrontendApi.getClusterInfo.queries.maxRunning shouldBe before
+    }
   }
 
   test("should list the queues over RPC") {

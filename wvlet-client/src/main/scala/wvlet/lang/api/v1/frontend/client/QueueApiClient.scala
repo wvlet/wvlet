@@ -15,6 +15,7 @@ package wvlet.lang.api.v1.frontend.client
 
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.QueueInfo
+import wvlet.lang.api.v1.job.QueueLimitsRequest
 import wvlet.lang.api.v1.job.QueueList
 import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.uni.http.*
@@ -34,6 +35,12 @@ object QueueApiClient:
 
     def getQueue(request: QueueRequest): QueueInfo = rpc.callSync(client, "getQueue", Seq(request))
 
+    def setLimits(request: QueueLimitsRequest): QueueInfo = rpc.callSync(
+      client,
+      "setLimits",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -42,6 +49,12 @@ object QueueApiClient:
     def getQueue(request: QueueRequest): Rx[QueueInfo] = rpc.callAsync(
       client,
       "getQueue",
+      Seq(request)
+    )
+
+    def setLimits(request: QueueLimitsRequest): Rx[QueueInfo] = rpc.callAsync(
+      client,
+      "setLimits",
       Seq(request)
     )
 
