@@ -103,6 +103,12 @@ class HiveSqlGeneratorTest extends UniTest:
       printSQL("select x from (select a as x from t) as s", t) shouldNotContain "( ("
       printSQL("select x from (select a from t union all select b from u) as s", t) shouldNotContain
         "( ("
+      printSQL("select * from (values (1, 2)) as t(a, b)", t) shouldContain "from (values (1, 2"
+      printSQL("select * from (select * from (values (1, 2)) as t(a, b)) as s", t).replace(
+        "( ",
+        "("
+      ) shouldNotContain "((select"
+    printSQL("select * from (values (1)) as t(\"a b\")") shouldContain "as t(`a b`)"
   }
 
   test("should print a decimal with its leading zero") {

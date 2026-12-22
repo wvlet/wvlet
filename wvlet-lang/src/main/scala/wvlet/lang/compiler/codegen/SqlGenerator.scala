@@ -1733,8 +1733,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case a: AliasedRelation =>
         val tableAlias: Doc = tableAliasOf(a)
 
-        // For a simple table input,
-        a.child match
+        // The subquery brings its own parentheses, and Hive rejects `((select ...)) as t`
+        SqlGenerator.unbraced(a.child) match
           case r: RawSQL =>
             selectAll(group(wl(indentedParen(expr(r.sqlExpr)), "as", tableAlias)), block)
           case t: TableInput =>
@@ -1746,15 +1746,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // VALUES with alias needs parentheses
             selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
           case child =>
-            // The subquery brings its own parentheses, and Hive rejects `((select ...)) as t`
-            val subQuery =
-              SqlGenerator.unbraced(child) match
-                case _: Values | AliasedRelation(_: Values, _, _, _) =>
-                  child
-                case x =>
-                  x
             selectAll(
-              group(wl(relation(subQuery, SQLBlock())(using InSubQuery), "as", tableAlias)),
+              group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
               block
             )
       case p: BracedRelation =>
@@ -2865,7 +2858,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case Some(columns) =>
         val cols = cl(
           columns.map { c =>
-            text(sqlName(NameExpr.fromString(c.toSQLAttributeName)))
+            text(sqlName(NameExpr.fromString(c.name.name)))
           }
         )
         name + paren(cols)
