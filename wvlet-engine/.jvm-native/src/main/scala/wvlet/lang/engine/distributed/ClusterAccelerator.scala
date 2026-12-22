@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -173,6 +174,7 @@ end ClusterAccelerator
 class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
     extends Operator:
   private var rows: Iterator[Batch] = null
+  private var result: SpooledResult = null
 
   /** The stages of this query while and after it runs */
   val progress: ClusterProgress = ClusterProgress()
@@ -185,17 +187,23 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
 
   protected def nextBatch(): Batch =
     if rows == null then
-      rows = execute().iterator
+      result = execute()
+      rows = result.batches
     if rows.hasNext then
       rows.next()
     else
       null
 
   // Cancelling the enclosing query stops the cluster's tasks
-  private def execute(): IndexedSeq[Batch] =
+  private def execute(): SpooledResult =
     val cancel = ClusterCancel(progress)
     val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
-    try cluster.execute(plan, cancel)
+    try cluster.run(plan, cancel)
     finally hook.foreach(_.close())
 
-  override def close(): Unit = rows = Iterator.empty
+  override def close(): Unit =
+    rows = Iterator.empty
+    if result != null then
+      result.close()
+
+end ClusterOp

@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -52,6 +53,8 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
   private val won                   = AtomicReference[ExecutionMode](null)
   private var rows: Iterator[Batch] = null
   private var started               = false
+  // The cluster's result, if it won
+  private var result: SpooledResult = null
 
   /** The side whose rows were returned (Local or Distributed), or null before the race ends */
   def winner: ExecutionMode = won.get()
@@ -59,15 +62,15 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
   protected def nextBatch(): Batch =
     if rows == null then
       started = true
-      rows = race().iterator
+      rows = race()
     if rows.hasNext then
       rows.next()
     else
       null
 
-  private def race(): Seq[Batch] =
+  private def race(): Iterator[Batch] =
     val cancel         = ClusterCancel(remote.progress)
-    val cluster        = CompletableFuture[IndexedSeq[Batch]]()
+    val cluster        = CompletableFuture[SpooledResult]()
     val stopEnclosing  = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
     var thread: Thread = null
     try
@@ -103,34 +106,38 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
               throw e
             // The cluster's rows, or the local side's failure if both failed
             try
-              val r = clusterRows(cluster, cancel)
+              result = clusterRows(cluster, cancel)
               won.compareAndSet(null, ExecutionMode.Distributed)
-              return r
+              return result.batches
             catch
               case c: Throwable =>
                 e.addSuppressed(c)
                 throw e
       localRows match
         case Some(r) if won.get() == ExecutionMode.Local =>
-          r
+          r.iterator
         case _ =>
-          clusterRows(cluster, cancel)
+          result = clusterRows(cluster, cancel)
+          result.batches
     finally
       stopEnclosing.foreach(_.close())
       // The cancelled cluster query ends (and tells its workers to drop it) before returning
       if thread != null then
         joinUninterruptibly(thread)
+      // The cluster finished too, but its rows aren't used
+      if result == null && cluster.isDone && !cluster.isCompletedExceptionally then
+        cluster.join().close()
     end try
 
   end race
 
   private def runCluster(
       cancel: ClusterCancel,
-      result: CompletableFuture[IndexedSeq[Batch]],
+      result: CompletableFuture[SpooledResult],
       local: QueryToken
   ): Unit =
     try
-      result.complete(remote.cluster.execute(remote.plan, cancel))
+      result.complete(remote.cluster.run(remote.plan, cancel))
       if won.compareAndSet(null, ExecutionMode.Distributed) then
         local.cancel()
     catch
@@ -148,9 +155,9 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
 
   /** The cluster side's rows; an interrupt while waiting cancels the cluster query */
   private def clusterRows(
-      f: CompletableFuture[IndexedSeq[Batch]],
+      f: CompletableFuture[SpooledResult],
       cancel: ClusterCancel
-  ): IndexedSeq[Batch] =
+  ): SpooledResult =
     try
       f.get()
     catch
@@ -174,6 +181,8 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
 
   override def close(): Unit =
     rows = Iterator.empty
+    if result != null then
+      result.close()
     // Never started: release the local side's operators (a race closes them itself)
     if !started then
       local.close()

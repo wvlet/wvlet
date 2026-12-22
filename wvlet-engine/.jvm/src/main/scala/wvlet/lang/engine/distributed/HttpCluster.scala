@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -56,10 +57,7 @@ class HttpCluster(
 
   override def accepts(plan: ClusterPlan): Boolean = plan.processBound.isEmpty
 
-  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = coordinator.execute(
-    plan,
-    cancel
-  )
+  def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = coordinator.run(plan, cancel)
 
   def close(): Unit =
     coordinator.close()

@@ -24,9 +24,12 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -75,7 +78,8 @@ import scala.collection.mutable
   * ([[ClusterCoordinator.lastQueryTimings]]). With `liveSizing` (for a cluster whose workers join
   * and leave, as a server's), each query's slots, tasks, and buckets come from the workers live
   * when it is planned, instead of `workers`. A query fails once no worker has been live for
-  * `noWorkerMillis` of its run
+  * `noWorkerMillis` of its run. The coordinator keeps up to `resultMemoryBytes` of a query's result
+  * in memory, and the rest in a file
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -109,7 +113,8 @@ final case class ClusterOptions(
     mergeJoins: Boolean = false,
     taskTimings: Boolean = false,
     liveSizing: Boolean = false,
-    noWorkerMillis: Long = 60_000
+    noWorkerMillis: Long = 60_000,
+    resultMemoryBytes: Long = 64L << 20
 ):
   require(
     workers > 0 && slots.forall(_ > 0),
@@ -157,6 +162,7 @@ final case class ClusterOptions(
   def withTaskTimings(b: Boolean): ClusterOptions             = copy(taskTimings = b)
   def withLiveSizing(b: Boolean): ClusterOptions              = copy(liveSizing = b)
   def withNoWorkerMillis(ms: Long): ClusterOptions            = copy(noWorkerMillis = ms)
+  def withResultMemoryBytes(bytes: Long): ClusterOptions      = copy(resultMemoryBytes = bytes)
 
   /** Task threads per worker ([[resolved]] sets it) */
   def taskSlots: Int = slots.getOrElse(2)
@@ -323,14 +329,18 @@ trait QueryCluster:
   /** The stages of `plan`, with each stage's fragment encoded */
   def prepare(plan: RuntimePlan): ClusterPlan
 
-  /** Run a planned query and return its rows */
-  def execute(plan: ClusterPlan): IndexedSeq[Batch] = execute(plan, ClusterCancel())
+  /** Run a planned query and return its rows, all in memory */
+  def execute(plan: ClusterPlan, cancel: ClusterCancel = ClusterCancel()): IndexedSeq[Batch] =
+    val r = run(plan, cancel)
+    try r.batches.toIndexedSeq
+    finally r.close()
 
   /**
-    * Run a planned query and return its rows, unless `cancel` stops it first: it then fails with
-    * QUERY_CANCELLED once its tasks were told to stop and its exchange data is released
+    * Run a planned query to its end and return its result, unless `cancel` stops it first: it then
+    * fails with QUERY_CANCELLED once its tasks were told to stop and its exchange data is released.
+    * Rows past [[ClusterOptions.resultMemoryBytes]] are in a file that closing the result deletes
     */
-  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch]
+  def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult
 
   /**
     * Counters by name, for benchmarks: monotonic except those ending in `peak_bytes`. Empty for a
@@ -618,8 +628,8 @@ class ClusterCoordinator(
     java.util.concurrent.ThreadLocalRandom.current().nextLong() & (Long.MaxValue >> 1)
   )
 
-  /** Run a planned query and return its rows, running it again after a retryable failure */
-  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = run(plan, None, cancel)
+  /** Run a planned query and return its result, running it again after a retryable failure */
+  def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = run(plan, None, cancel)
 
   /**
     * Resume `query`, which a coordinator that stopped ran under `durable` in the same exchange
@@ -639,16 +649,18 @@ class ClusterCoordinator(
       )
     stats.resumedQueries.incrementAndGet()
     stats.sweptObjects.addAndGet(journal.sweep())
-    run(plan.withDurability(ExchangeDurability.Durable), Some(query), ClusterCancel())
+    val r = run(plan.withDurability(ExchangeDurability.Durable), Some(query), ClusterCancel())
+    try r.batches.toIndexedSeq
+    finally r.close()
 
   private def run(
       plan: ClusterPlan,
       resumeId: Option[String],
       cancel: ClusterCancel
-  ): IndexedSeq[Batch] =
+  ): SpooledResult =
     stats.queries.incrementAndGet()
     var attempt = 1
-    var result  = Option.empty[IndexedSeq[Batch]]
+    var result  = Option.empty[SpooledResult]
     val asked   = System.currentTimeMillis()
     lock.synchronized(asking += asked)
     // The runs before this one, whose tasks belong to the same query
@@ -678,7 +690,7 @@ class ClusterCoordinator(
           // The worker did its part this time, as no other one was left
           if run.usedAvoided then
             blamed = None
-          stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
+          stats.resultRows.addAndGet(result.get.rowCount)
         catch
           case e: RetryQuery if attempt < options.queryAttempts =>
             warn(s"Running query ${run.id} again: ${e.getMessage}")
@@ -2088,7 +2100,7 @@ class ClusterCoordinator(
       ts.committed < 0 && ts.current != null && !ts.current.lost
 
     /** Read the root stage's rows, in task order */
-    def readResult(): IndexedSeq[Batch] =
+    def readResult(): SpooledResult =
       // The root's task count is known once it is queued (re-planning may change it)
       lock.synchronized {
         while !queued(stages.root.id) && failure == null && !closed do
@@ -2111,8 +2123,25 @@ class ClusterCoordinator(
         ),
         idle = () => check()
       )
+      var rows: SpooledResult = null
+      var kept                = false
       try
-        val rows = reader.batches.toIndexedSeq
+        val batches = reader.batches
+        rows = SpooledResult.drain(
+          root.plan.schema,
+          () =>
+            MemoryContext.current.checkKilled()
+            if batches.hasNext then
+              batches.next()
+            else
+              null
+          ,
+          // Bounded by the budget, and the reader of the result reserves the rows it keeps
+          MemoryContext.NoOp,
+          options.resultMemoryBytes,
+          engine.spillDirectory.getOrElse(SpillCompat.defaultDirectory),
+          latin1Strings = engine.optimizer.isEnabled(Optimization.Latin1SpillStrings)
+        )
         check()
         if durable then
           // Every commit lands before the query's objects are deleted
@@ -2130,6 +2159,7 @@ class ClusterCoordinator(
               lock.wait(left.max(1L))
           }
         resultRead = true
+        kept = true
         rows
       catch
         case e: WvletLangException
@@ -2138,6 +2168,9 @@ class ClusterCoordinator(
           throw RetryQuery(e.getMessage, e)
       finally
         reader.close()
+        if !kept && rows != null then
+          rows.close()
+      end try
 
     end readResult
 

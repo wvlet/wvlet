@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
@@ -311,6 +312,45 @@ class LocalClusterTest extends UniTest:
     )
     debug(s"${fair} of the long query's tasks ran first with fair leases, ${unfair} without")
     fair < unfair / 2 shouldBe true
+  }
+
+  test("should return a result that doesn't fit in the coordinator's memory from a file") {
+    val spill = java.nio.file.Files.createTempDirectory("wvlet-cluster-result").toFile
+    val e     = engine().withSpillDirectory(spill.getPath)
+    val sql   = "select l_orderkey, l_comment, l_shipdate, l_quantity, l_shipmode from lineitem"
+    def files = Option(spill.listFiles()).toSeq.flatten.filterNot(_.getName.contains("exchange"))
+    withSql(sql) { q =>
+      val r        = GenSQL.expand(q, summon[Context])
+      val expected = engine().execute(r).toExternalRows().map(_.mkString("|")).sorted
+      val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withResultMemoryBytes(1L << 16))
+      try
+        val p      = e.runtimePlan(r)
+        val result = cluster.run(cluster.prepare(p), ClusterCancel())
+        files.nonEmpty shouldBe true
+        EngineResult(p.schema, result.batches.toIndexedSeq)
+          .toExternalRows()
+          .map(_.mkString("|"))
+          .sorted shouldBe expected
+        result.close()
+        files shouldBe Nil
+        // The operator deletes the file with the query
+        e.withAccelerator(ClusterAccelerator(cluster)).execute(r).numRows shouldBe expected.size
+        files shouldBe Nil
+        // A result in memory doesn't count toward the query's limit, as its reader counts its rows
+        val roomy = LocalCluster(e, ClusterOptions().withWorkers(2))
+        try
+          var read = 0
+          e.withAccelerator(ClusterAccelerator(roomy))
+            .withQueryMemoryLimit(1L << 20)
+            .executeInto(r) { (_, next) =>
+              Iterator.continually(next()).takeWhile(_ != null).foreach(b => read += b.nn.size)
+            }
+          read shouldBe expected.size
+        finally
+          roomy.close()
+      finally
+        cluster.close()
+    }
   }
 
 end LocalClusterTest
