@@ -122,7 +122,7 @@ class JobStoreTest extends UniTest:
           JobWrite.Create(job("admins", user = "admin", org = None).copy(ownerAdmin = true))
         )
       )
-      val api              = JobApiImpl(s, AccessControl.allowAll)
+      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null)
       def as(p: Principal) = RequestAttributes.empty.updated(Authenticator.identity, p)
       val alice            = as(Principal("alice", org = Some("a")))
       // A user named like the admin isn't the admin
@@ -207,7 +207,7 @@ class JobStoreTest extends UniTest:
     withStore(config) { s =>
       s.clusterQueries("q1") shouldBe ran
       s.clusterQueries("q10") shouldBe Nil
-      val api              = JobApiImpl(s, AccessControl.allowAll)
+      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null)
       def as(user: String) = RequestAttributes
         .empty
         .updated(Authenticator.identity, Principal(user, org = Some("a")))

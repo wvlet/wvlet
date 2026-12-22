@@ -46,6 +46,9 @@ enum QueryEventType:
   *   The user is a server admin principal
   * @param queue
   *   The queue the query was submitted to
+  * @param language
+  *   The language of a query that `query` holds in full, set only on CREATED: a statement of the
+  *   native protocol, which always runs whole, without redacted credentials
   * @param clusterQueries
   *   What ran on the server's cluster and how it ended, on COMPLETED only
   */
@@ -71,6 +74,7 @@ case class QueryEvent(
     native: Boolean = false,
     admin: Boolean = false,
     queue: Option[String] = None,
+    language: Option[String] = None,
     clusterQueries: Seq[ClusterQuery] = Nil
 )
 

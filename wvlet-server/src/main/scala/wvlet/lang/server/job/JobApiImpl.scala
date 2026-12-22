@@ -15,22 +15,27 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.job.JobActionResult
 import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobStages
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.server.QueryService
 import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
 
 /**
-  * Reads jobs from the job store with the visibility of `listQueries`: a caller's own jobs, the
+  * Reads, cancels, and retries jobs with the visibility of `listQueries`: a caller's own jobs, the
   * org's for an org admin, and all for a server admin ([[QueryService.canSee]])
   */
-class JobApiImpl(store: JobStore, access: AccessControl) extends JobApi:
+class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService) extends JobApi:
   private def visibleTo(viewer: Principal)(job: JobInfo): Boolean = QueryService.canSee(
     access,
     viewer,
@@ -51,3 +56,37 @@ class JobApiImpl(store: JobStore, access: AccessControl) extends JobApi:
 
   override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList = store
     .list(request, visibleTo(principalOf(attributes)))
+
+  override def cancelJob(request: JobRequest, attributes: RequestAttributes): JobActionResult =
+    val job = getJob(request, attributes)
+    if job.state.isFinished then
+      JobActionResult(job.jobId, job.state)
+    else
+      // Queries run in QueryService, whose status is ahead of the job store's
+      val status = queries.cancel(job.jobId, principalOf(attributes)).status
+      JobActionResult(job.jobId, JobState.fromName(status.toString).getOrElse(JobState.CANCELED))
+
+  override def retryJob(request: JobRequest, attributes: RequestAttributes): JobActionResult =
+    val job                          = getJob(request, attributes)
+    def refuse(why: String): Nothing =
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Job ${job.jobId} can't be retried: ${why}")
+    if !job.state.isFinished || job.state == JobState.FINISHED then
+      refuse(s"it is ${job.state}")
+    (job.spec.statement, job.spec.language) match
+      case (Some(statement), Some(language)) =>
+        val response = queries.enqueue(
+          QueryRequest(
+            query = statement,
+            querySelection = QuerySelection.All,
+            profile = job.spec.profile,
+            maxRows = Some(queries.config.resultRowCap),
+            sessionId = job.spec.sessionId,
+            language = Some(language)
+          ),
+          principalOf(attributes)
+        )
+        JobActionResult(response.queryId, JobState.QUEUED)
+      case _ =>
+        refuse("the job history doesn't have the full statement it ran. Submit it again")
+
+end JobApiImpl

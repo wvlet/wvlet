@@ -171,6 +171,7 @@ object JobRecorder:
       requestId = Some(e.requestId),
       spec = JobSpec(
         statement = e.query,
+        language = e.language,
         profile = e.profile,
         sessionId = e.sessionId,
         runAsUser = user,

@@ -905,6 +905,10 @@ class QueryService(
       native = s.native.isDefined,
       admin = s.principal.isAdmin,
       queue = Some(s.queue.toString),
+      language =
+        Option.when(s.native.isDefined && query.contains(s.request.query))(
+          s.request.language.getOrElse("wvlet")
+        ),
       clusterQueries =
         if eventType == QueryEventType.COMPLETED then
           // A cancelled query completes before its tasks stop

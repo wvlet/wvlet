@@ -119,7 +119,8 @@ class WvletDriverImpl extends Driver:
     val client = WvletStatementClient(
       s"${scheme}://${uri.getHost}:${port}",
       token = property("token").orElse(property("password")),
-      profile = property("profile")
+      profile = property("profile"),
+      source = Some("wvlet-jdbc")
     )
     WvletConnection(RemoteBackend(client), url, language)
 

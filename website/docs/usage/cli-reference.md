@@ -241,8 +241,7 @@ wvlet workspace unmount [--dir /work/docs]                         # commit the 
 ```
 
 - `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
-- `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
-- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
+- `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
 - `merge` in a folder takes the folder's branch as the target. If files conflict, the merge stays staged on that branch, as `wvlet workspace merge` with `--into` does, and the folder is unchanged.
 - `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
 
@@ -315,7 +314,9 @@ wvlet run [options] [query]
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Trino uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`; a wvlet server uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
+<<<<<<< HEAD
 | `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and `OPERATION_TIMED_OUT` (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
+| `-q, --queue <name>`, `--client-tag <tag>` | With `-t wvlet`: the server [queue](./remote-server.md#queues) to wait in, if the server's rules allow it, and a tag its rules can match |
 | `--allow-udf-dir <dir>` | Run [script functions](../syntax/user-defined-functions.md#script-functions) whose files are in this folder (after symlinks). Repeatable (default: none) |
 | `--udf-env <NAME>` | Pass this environment variable to script functions, which otherwise see only `PATH` and `LANG`. Repeatable |
 | `--udf-launcher "<command>"` | Run script functions under this command, such as an OS sandbox (`bwrap ...`, `sandbox-exec ...`), split at spaces |
@@ -413,6 +414,28 @@ List the projects deployed to a wvlet server and their revisions, roll back, and
 | `wvlet project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
 | `wvlet project rollback <revision>` | Make an older (or any stored) revision active; the server's schedules switch to it |
 | `wvlet project run <flow>` | Start a run of a flow of the active revision on the server and print its run id; `<flow>` is a name or a flow call like `"daily(segment = 'a')"` |
+
+### `wvlet job`
+
+List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries and statements it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes `--server <url>` or `-p <profile>` like `wvlet deploy`.
+
+| Command | Description |
+|---------|-------------|
+| `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>` and `--state <state>` (such as `running` or `failed`); `--limit <n>` shows more than 20 |
+| `wvlet job show <id>` | One job with its times, its full statement, and its error |
+| `wvlet job cancel <id>` | Cancel a waiting or running job |
+| `wvlet job retry <id>` | Run a failed or canceled statement again as a new job, with your permissions, and print its id |
+
+`retry` works for statements sent by `wvlet run -t wvlet` and the drivers. It refuses jobs from the web UI, which may have run only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
+
+### `wvlet queue`
+
+Show the [queues](./remote-server.md#queues) of a wvlet server, with the same connection options.
+
+| Command | Description |
+|---------|-------------|
+| `wvlet queue list` | Each queue with its running and waiting queries against its limits, weight, and priority. The first line is the whole server |
+| `wvlet queue show <queue>` | One queue, such as `batch/acme` |
 
 ### `wvlet login`
 

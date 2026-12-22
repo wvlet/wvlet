@@ -1,0 +1,73 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.cli
+
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobSpec
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.QueueInfo
+import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.test.UniTest
+
+import java.time.Instant
+
+/** The output of `wvlet job` and `wvlet queue`, and the queue options of `wvlet run` */
+class WvletJobCommandTest extends UniTest:
+
+  private val job = JobInfo(
+    jobId = "20261222_000000_00001_abcde",
+    kind = JobKind.STATEMENT,
+    state = JobState.FAILED,
+    queue = "batch/acme",
+    target = "local",
+    attemptId = "a1",
+    ownerUser = "alice",
+    spec = JobSpec(statement = Some("from t\nselect a")),
+    createdAt = Instant.ofEpochMilli(0),
+    statusCode = Some("TABLE_NOT_FOUND"),
+    error = Some("Table t not found")
+  )
+
+  test("should print a job on one line") {
+    WvletJobCommand.describe(job) shouldBe
+      "20261222_000000_00001_abcde\tFAILED\tbatch/acme\talice\t1970-01-01 00:00:00 UTC\tfrom t select a"
+  }
+
+  test("should show a job's statement as written, and leave out what it lacks") {
+    val text = WvletJobCommand.details(job)
+    text shouldContain "statement: from t\nselect a"
+    text shouldContain "error:     TABLE_NOT_FOUND: Table t not found"
+    text.contains("started:") shouldBe false
+  }
+
+  test("should print a queue's use against its limits") {
+    WvletQueueCommand.describe(
+      QueueInfo("batch", maxRunning = Some(4), weight = 2, running = 3, queued = 7)
+    ) shouldBe "batch\t3/4 running\t7 queued\tweight 2\tpriority 0"
+    WvletQueueCommand.describe(QueueInfo("")) shouldContain "(all)"
+  }
+
+  test("should refuse a queue for a query that no server runs") {
+    val e = intercept[Exception](
+      Launcher.of[WvletCli].execute(Array("run", "-q", "batch", "select 1"))
+    )
+    Iterator
+      .iterate[Throwable](e)(_.getCause)
+      .takeWhile(_ != null)
+      .map(_.getMessage)
+      .mkString(" ") shouldContain "need a wvlet server"
+  }
+
+end WvletJobCommandTest

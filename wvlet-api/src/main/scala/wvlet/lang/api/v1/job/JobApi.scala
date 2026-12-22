@@ -57,7 +57,8 @@ object JobState:
   * @param statement
   *   the query or statement text, for `query` and `statement` jobs
   * @param language
-  *   the statement's language (`wvlet`, `sql`, or `auto`), when the client chose one
+  *   the statement's language (`wvlet`, `sql`, or `auto`), known only for a statement that ran
+  *   whole and is kept as it was sent, so that [[JobApi.retryJob]] can run it again
   * @param project
   *   the deployed project of a flow run
   * @param revision
@@ -143,6 +144,9 @@ object JobListRequest:
   */
 case class JobStages(jobId: String, clusterQueries: Seq[ClusterQuery] = Nil)
 
+/** The job an action left or started: `jobId` in the state `state` */
+case class JobActionResult(jobId: String, state: JobState)
+
 case class JobList(jobs: Seq[JobInfo], nextPageToken: Option[String] = None)
 
 /**
@@ -168,6 +172,27 @@ trait JobApi:
       request: JobListRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): JobList
+
+  /**
+    * Cancel a waiting or running job. A finished job stays as it is, and the result tells its
+    * state. Fails with NOT_FOUND like [[getJob]]
+    */
+  def cancelJob(
+      request: JobRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): JobActionResult
+
+  /**
+    * Run a FAILED, CANCELED, or LOST statement again as a new job of the caller, in the queue the
+    * rules choose for the caller. Read the result with `getQueryInfo`. Fails for a job whose text
+    * isn't known in full: one from the web UI, or with credentials that were redacted
+    */
+  def retryJob(
+      request: JobRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): JobActionResult
+
+end JobApi
 
 object JobApi extends RxRouterProvider:
   override def router: RxRouter = RxRouter.of[JobApi]

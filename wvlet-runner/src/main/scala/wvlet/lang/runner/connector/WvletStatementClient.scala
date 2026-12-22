@@ -58,6 +58,12 @@ import scala.util.control.NonFatal
   *   how long a submit waits on the server for the first batch
   * @param fetchWaitMillis
   *   how long a batch fetch waits on the server for a batch the query hasn't produced yet
+  * @param queue
+  *   the server queue to ask for
+  * @param clientTag
+  *   a tag that the server's queue rules can match
+  * @param source
+  *   the name of the client program, which the queue rules can match too
   */
 class WvletStatementClient(
     baseUri: String,
@@ -65,7 +71,10 @@ class WvletStatementClient(
     profile: Option[String] = None,
     prefetch: Int = WvletStatementClient.DefaultPrefetch,
     waitMillis: Long = WvletStatementClient.DefaultWaitMillis,
-    fetchWaitMillis: Long = WvletStatementClient.DefaultFetchWaitMillis
+    fetchWaitMillis: Long = WvletStatementClient.DefaultFetchWaitMillis,
+    queue: Option[String] = None,
+    clientTag: Option[String] = None,
+    source: Option[String] = None
 ) extends AutoCloseable
     with LogSupport:
 
@@ -106,7 +115,10 @@ class WvletStatementClient(
         sessionId = Some(sessionId),
         profile = profile,
         requestId = Some(ULID.newULIDString),
-        waitMillis = Some(waitMillis)
+        waitMillis = Some(waitMillis),
+        queue = queue,
+        clientTag = clientTag,
+        source = source
       )
     )
     val resp    = send(Request.post(P.BasePath).withJsonContent(body))

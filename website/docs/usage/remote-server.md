@@ -95,7 +95,7 @@ By default all queries wait in one queue, so a batch of slow queries can keep ot
     }
   },
   "selectors": [
-    {"source": "nightly-report", "queue": "batch/${org}"},
+    {"clientTag": "nightly", "queue": "batch/${org}"},
     {"group": ["analysts", "sales"], "queue": "dashboards"}
   ]
 }
@@ -114,11 +114,11 @@ A queue has these settings, all optional:
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
 - The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `kind` (`query` or `statement`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
 - A selector names a queue without queues inside it, such as `batch/${org}`.
-- Clients send `clientTag` and `source` with a query to describe it, so use them to sort work, not to protect a queue: anyone can send any value. `user`, `group`, and `org` come from the [signed-in user](#users-and-sign-in).
-- A client may also ask for a `queue` by name. It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
+- Clients send `clientTag` and `source` with a query to describe it, so use them to sort work, not to protect a queue: anyone can send any value. `wvlet run` sends `--client-tag` and the source `wvlet-cli`, the JDBC driver the source `wvlet-jdbc`, and the web UI's editors `wvlet-ui`. `user`, `group`, and `org` come from the [signed-in user](#users-and-sign-in).
+- A client may also ask for a `queue` by name (`wvlet run -t wvlet -q batch`). It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
 - The server reads the file when it starts, and doesn't start if the file has a mistake, such as an unknown setting.
 
-`QueueApi.listQueues` returns the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
+[`wvlet queue list`](./cli-reference.md#wvlet-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
 
 ## Job history
 
@@ -126,6 +126,7 @@ Every query and native-protocol statement the server runs is a job, recorded in 
 
 - A job has the query's id, a kind (`query` or `statement`), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again.
+- [`wvlet job`](./cli-reference.md#wvlet-job) lists, shows, cancels, and retries jobs from the command line.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`).
 - The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), and `job_stages` (one row per cluster stage of a finished job), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
