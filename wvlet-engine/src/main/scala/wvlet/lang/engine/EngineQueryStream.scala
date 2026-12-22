@@ -101,7 +101,7 @@ final class EngineQueryStream private[engine] (
               token.abandon()
               memory.abandon()
               finish(abandon = false)
-              throw EngineQueryStream.queryError(memory, e)
+              throw QueryErrors.of(memory, e)
         }
       }
     catch
@@ -134,14 +134,3 @@ final class EngineQueryStream private[engine] (
       finish(abandon = true)
 
 end EngineQueryStream
-
-object EngineQueryStream:
-  /** A failure of a query as [[WvletEngine.runQuery]] reports it */
-  private[engine] def queryError(memory: MemoryContext, e: Throwable): Throwable =
-    e match
-      case e: OutOfMemoryError =>
-        MemoryContext.outOfHeap(memory, e)
-      case e: ArithmeticException =>
-        NumberOutOfRange(e)
-      case _ =>
-        e

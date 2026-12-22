@@ -517,7 +517,7 @@ class WvletEngine(
           token.abandon()
           memory.abandon()
           memory.close()
-          throw EngineQueryStream.queryError(memory, e)
+          throw QueryErrors.of(memory, e)
     lazy val planText = op.explain()
     debug(s"[physical plan]\n${planText}")
     ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
@@ -585,16 +585,8 @@ class WvletEngine(
           }
         finally memory.close()
       catch
-        case e: OutOfMemoryError =>
-          throw MemoryContext.outOfHeap(memory, e)
-        case e: ArithmeticException =>
-          throw NumberOutOfRange(e)
-        case _: StackOverflowError =>
-          throw StatusCode
-            .EXPRESSION_DEPTH_LIMIT_EXCEEDED
-            .newException(
-              "Max expression depth limit exceeded: the query is nested too deeply to plan or run"
-            )
+        case e: Throwable =>
+          throw QueryErrors.of(memory, e)
       end try
     }
   }

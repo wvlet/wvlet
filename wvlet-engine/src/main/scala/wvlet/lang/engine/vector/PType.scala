@@ -224,6 +224,9 @@ object PType:
         Str
       case DataType.DateType =>
         Date
+      // `time` in a Wvlet query, which its parser keeps as a type name
+      case DataType.GenericType(n, Nil) if n.name.equalsIgnoreCase("time") =>
+        TimeT
       case t: DataType.TimestampType if t.field == DataType.TimestampField.TIME =>
         if t.withTimeZone then
           AnyT

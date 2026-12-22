@@ -59,7 +59,10 @@ object ScalarFunctions:
     */
   private[expr] def constantsReadAt(name: String, args: Seq[VExpr], index: Int): Seq[Int] =
     val r                                  = rowFnAt(name, args, index)
-    def holds(x: VExpr, c: VExpr): Boolean = (x eq c) || x.children.exists(holds(_, c))
+    def holds(x: VExpr, c: VExpr): Boolean =
+      (
+        x eq c
+      ) || x.children.exists(holds(_, c))
     args.indices.filter(i => args(i).isInstanceOf[Const] && !r.args.exists(holds(_, args(i))))
 
   private def rowFnAt(name: String, args: Seq[VExpr], index: Int): RowFn =
@@ -330,8 +333,18 @@ object ScalarFunctions:
     val r     = scala.util.Random
     val bytes = new Array[Byte](16)
     r.nextBytes(bytes)
-    bytes(6) = ((bytes(6) & 0x0f) | 0x40).toByte
-    bytes(8) = ((bytes(8) & 0x3f) | 0x80).toByte
+    bytes(6) =
+      (
+        (
+          bytes(6) & 0x0f
+        ) | 0x40
+      ).toByte
+    bytes(8) =
+      (
+        (
+          bytes(8) & 0x3f
+        ) | 0x80
+      ).toByte
     val h = Encoding.hex(bytes)
     s"${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h
         .substring(20)}"
@@ -418,7 +431,12 @@ object ScalarFunctions:
       ""
     else
       val bi = s.offsetByCodePoints(0, b.toInt)
-      val ei = s.offsetByCodePoints(bi, (e - b).toInt)
+      val ei = s.offsetByCodePoints(
+        bi,
+        (
+          e - b
+        ).toInt
+      )
       s.substring(bi, ei)
 
   end utf8Substring
@@ -452,15 +470,23 @@ object ScalarFunctions:
       case "day" | "days" | "d" | "dayofmonth" =>
         ymd._3
       case "quarter" =>
-        (ymd._2 - 1) / 3 + 1
+        (
+          ymd._2 - 1
+        ) / 3 + 1
       case "hour" | "hours" | "h" =>
         rest / (3600L * ValueOps.MicrosPerSecond)
       case "minute" | "minutes" | "m" =>
-        (rest / (60L * ValueOps.MicrosPerSecond)) % 60
+        (
+          rest / (60L * ValueOps.MicrosPerSecond)
+        ) % 60
       case "second" | "seconds" | "s" =>
-        (rest / ValueOps.MicrosPerSecond) % 60
+        (
+          rest / ValueOps.MicrosPerSecond
+        ) % 60
       case "millisecond" | "milliseconds" | "ms" =>
-        (rest / 1000L) % 60000L
+        (
+          rest / 1000L
+        ) % 60000L
       case "microsecond" | "microseconds" | "us" =>
         rest % (60L * ValueOps.MicrosPerSecond)
       case "dow" | "dayofweek" =>
@@ -485,7 +511,11 @@ object ScalarFunctions:
     val thursday  = day - isoDow + 4
     val (y, _, _) = ValueOps.civilFromDays(thursday)
     val jan1      = ValueOps.daysFromCivil(y, 1, 1)
-    ((thursday - jan1) / 7 + 1).toLong
+    (
+      (
+        thursday - jan1
+      ) / 7 + 1
+    ).toLong
 
   def dateTrunc(part: String, ptype: PType, v: Any): Any =
     val micros: Long =
@@ -501,7 +531,17 @@ object ScalarFunctions:
         case "year" | "years" =>
           Some(ValueOps.daysFromCivil(y, 1, 1))
         case "quarter" =>
-          Some(ValueOps.daysFromCivil(y, ((m - 1) / 3) * 3 + 1, 1))
+          Some(
+            ValueOps.daysFromCivil(
+              y,
+              (
+                (
+                  m - 1
+                ) / 3
+              ) * 3 + 1,
+              1
+            )
+          )
         case "month" | "months" =>
           Some(ValueOps.daysFromCivil(y, m, 1))
         case "week" | "weeks" =>
@@ -537,9 +577,21 @@ object ScalarFunctions:
   def addInterval(ptype: PType, v: Any, unit: String, amount: Long): Any =
     unit.toLowerCase.stripSuffix("s") match
       case "year" =>
-        addMonthsTo(ptype, v, (amount * 12).toInt)
+        addMonthsTo(
+          ptype,
+          v,
+          (
+            amount * 12
+          ).toInt
+        )
       case "quarter" =>
-        addMonthsTo(ptype, v, (amount * 3).toInt)
+        addMonthsTo(
+          ptype,
+          v,
+          (
+            amount * 3
+          ).toInt
+        )
       case "month" =>
         addMonthsTo(ptype, v, amount.toInt)
       case "week" =>
@@ -567,7 +619,9 @@ object ScalarFunctions:
   private def addMicros(ptype: PType, v: Any, micros: Long): Any =
     ptype match
       case PType.Date if micros % ValueOps.MicrosPerDay == 0 =>
-        v.asInstanceOf[Int] + (micros / ValueOps.MicrosPerDay).toInt
+        v.asInstanceOf[Int] + (
+          micros / ValueOps.MicrosPerDay
+        ).toInt
       case PType.Date =>
         v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay + micros
       case _ =>
@@ -578,7 +632,9 @@ object ScalarFunctions:
       case "day" =>
         Math.floorDiv(to, ValueOps.MicrosPerDay) - Math.floorDiv(from, ValueOps.MicrosPerDay)
       case "week" =>
-        (Math.floorDiv(to, ValueOps.MicrosPerDay) - Math.floorDiv(from, ValueOps.MicrosPerDay)) / 7
+        (
+          Math.floorDiv(to, ValueOps.MicrosPerDay) - Math.floorDiv(from, ValueOps.MicrosPerDay)
+        ) / 7
       case "hour" =>
         Math.floorDiv(to, 3600L * ValueOps.MicrosPerSecond) -
           Math.floorDiv(from, 3600L * ValueOps.MicrosPerSecond)
@@ -590,14 +646,27 @@ object ScalarFunctions:
       case "month" | "year" | "quarter" =>
         val (y1, m1, _) = ValueOps.civilFromDays(Math.floorDiv(from, ValueOps.MicrosPerDay).toInt)
         val (y2, m2, _) = ValueOps.civilFromDays(Math.floorDiv(to, ValueOps.MicrosPerDay).toInt)
-        val months      = (y2 - y1) * 12L + (m2 - m1)
+        val months      =
+          (
+            y2 - y1
+          ) * 12L + (m2 - m1)
         unit.toLowerCase.stripSuffix("s") match
           case "month" =>
             months
           case "quarter" =>
-            ((y2 * 12L + m2 - 1) / 3) - ((y1 * 12L + m1 - 1) / 3)
+            (
+              (
+                y2 * 12L + m2 - 1
+              ) / 3
+            ) - (
+              (
+                y1 * 12L + m1 - 1
+              ) / 3
+            )
           case _ =>
-            (y2 - y1).toLong
+            (
+              y2 - y1
+            ).toLong
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date_diff unit: ${unit}")
 
@@ -635,7 +704,13 @@ object ScalarFunctions:
           case 'H' =>
             sb.append(p2(secs / 3600))
           case 'M' =>
-            sb.append(p2((secs % 3600) / 60))
+            sb.append(
+              p2(
+                (
+                  secs % 3600
+                ) / 60
+              )
+            )
           case 'S' =>
             sb.append(p2(secs % 60))
           case 'y' =>
@@ -1323,8 +1398,12 @@ object ScalarFunctions:
       fn("abs", args, x.ptype) { a =>
         a(0) match
           case i: Int =>
+            if i == Int.MinValue then
+              throw ArithmeticException(s"Overflow on abs(${i})")
             math.abs(i)
           case l: Long =>
+            if l == Long.MinValue then
+              throw ArithmeticException(s"Overflow on abs(${l})")
             math.abs(l)
           case d: Double =>
             math.abs(d)
@@ -1437,7 +1516,9 @@ object ScalarFunctions:
             .INVALID_ARGUMENT
             .newException(s"factorial(${n}) is out of range for a long")
         else
-          (2L to n).product
+          (
+            2L to n
+          ).product
       }
     }
     dbl("radians")(math.toRadians)
@@ -1634,8 +1715,14 @@ object ScalarFunctions:
     def toInterval(name: String, argType: PType)(f: Any => Interval): Unit =
       reg(name)(exactly(1)) { args =>
         val x = args.head
-        if !(x.ptype.isNumeric || x.ptype == PType.Null) ||
-          (argType != PType.Float64 && !(x.ptype.isIntegral || x.ptype == PType.Null))
+        if !(
+            x.ptype.isNumeric || x.ptype == PType.Null
+          ) ||
+          (
+            argType != PType.Float64 && !(
+              x.ptype.isIntegral || x.ptype == PType.Null
+            )
+          )
         then
           throw StatusCode
             .INVALID_ARGUMENT
@@ -2174,7 +2261,9 @@ object ScalarFunctions:
               .newException("Time out of range: seconds must be a finite number")
           val day = ValueOps.daysFromCivil(i(0), i(1), i(2)).toLong
           day * ValueOps.MicrosPerDay +
-            (i(3) * 3600L + i(4) * 60L) * ValueOps.MicrosPerSecond +
+            (
+              i(3) * 3600L + i(4) * 60L
+            ) * ValueOps.MicrosPerSecond +
             math.round(seconds * ValueOps.MicrosPerSecond)
         }
     }
@@ -2281,18 +2370,33 @@ object MD5:
     6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
   )
 
-  private val K = Array.tabulate(64)(i => (math.abs(math.sin(i + 1.0)) * 4294967296.0).toLong.toInt)
+  private val K =
+    Array.tabulate(64)(i =>
+      (
+        math.abs(math.sin(i + 1.0)) * 4294967296.0
+      ).toLong.toInt
+    )
 
   /** Lowercase hex MD5 digest of `msg` */
   def hex(msg: Array[Byte]): String =
     val bitLen = msg.length.toLong * 8
-    val padLen = ((msg.length + 8) / 64 + 1) * 64
-    val buf    = new Array[Byte](padLen)
+    val padLen =
+      (
+        (
+          msg.length + 8
+        ) / 64 + 1
+      ) * 64
+    val buf = new Array[Byte](padLen)
     System.arraycopy(msg, 0, buf, 0, msg.length)
     buf(msg.length) = 0x80.toByte
     var i = 0
     while i < 8 do
-      buf(padLen - 8 + i) = ((bitLen >>> (8 * i)) & 0xff).toByte
+      buf(padLen - 8 + i) =
+        (
+          (
+            bitLen >>> (8 * i)
+          ) & 0xff
+        ).toByte
       i += 1
     var a0    = 0x67452301
     var b0    = 0xefcdab89.toInt
@@ -2303,10 +2407,24 @@ object MD5:
       val m =
         Array.tabulate(16) { j =>
           val o = chunk + j * 4
-          (buf(o) & 0xff) |
-            ((buf(o + 1) & 0xff) << 8) |
-            ((buf(o + 2) & 0xff) << 16) |
-            ((buf(o + 3) & 0xff) << 24)
+          (
+            buf(o) & 0xff
+          ) |
+            (
+              (
+                buf(o + 1) & 0xff
+              ) << 8
+            ) |
+            (
+              (
+                buf(o + 2) & 0xff
+              ) << 16
+            ) |
+            (
+              (
+                buf(o + 3) & 0xff
+              ) << 24
+            )
         }
       var a = a0
       var b = b0
@@ -2317,17 +2435,32 @@ object MD5:
         var f = 0
         var g = 0
         if k < 16 then
-          f = (b & c) | (~b & d)
+          f =
+            (
+              b & c
+            ) | (~b & d)
           g = k
         else if k < 32 then
-          f = (d & b) | (~d & c)
-          g = (5 * k + 1) % 16
+          f =
+            (
+              d & b
+            ) | (~d & c)
+          g =
+            (
+              5 * k + 1
+            ) % 16
         else if k < 48 then
           f = b ^ c ^ d
-          g = (3 * k + 5) % 16
+          g =
+            (
+              3 * k + 5
+            ) % 16
         else
           f = c ^ (b | ~d)
-          g = (7 * k) % 16
+          g =
+            (
+              7 * k
+            ) % 16
         val tmp = d
         d = c
         c = b
@@ -2345,7 +2478,10 @@ object MD5:
     for v <- Seq(a0, b0, c0, d0) do
       var j = 0
       while j < 4 do
-        val byte = (v >>> (8 * j)) & 0xff
+        val byte =
+          (
+            v >>> (8 * j)
+          ) & 0xff
         sb.append(f"${byte}%02x")
         j += 1
     sb.toString

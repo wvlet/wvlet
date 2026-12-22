@@ -4062,7 +4062,10 @@ object WvletEngineSession:
   /** The error for SQL statements (DDL, `execute`), which the engine can't run */
   def sqlNotSupported(sqls: Seq[String]): Exception = StatusCode
     .NOT_IMPLEMENTED
-    .newException(s"SQL statements are not supported by the wvlet engine:\n${sqls.mkString(";\n")}")
+    .newException(
+      "SQL statements are not supported by the wvlet engine. Run them on a SQL engine " +
+        s"(e.g. -t duckdb):\n${sqls.mkString(";\n")}"
+    )
 
   private val dataFileSuffixes = Seq(
     ".parquet",

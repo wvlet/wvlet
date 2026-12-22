@@ -250,9 +250,18 @@ class RuntimeBinder(planner: Planner):
       case t: UserTableFunctionApply =>
         tableFunction(t)
       case other =>
+        val construct =
+          other match
+            case t: TableFunctionCall =>
+              s"the table function ${t.name.fullName}"
+            case _ =>
+              s"the ${other.nodeName} operator"
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"Unsupported relation in the engine: ${other.nodeName}")
+          .newException(
+            s"The wvlet engine does not support ${construct}." +
+              planner.otherEngineHint(" Run the query on a SQL engine (e.g. -t duckdb)")
+          )
 
   end bindRelation
 
