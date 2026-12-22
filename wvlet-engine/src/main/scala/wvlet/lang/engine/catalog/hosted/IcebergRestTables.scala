@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog.hosted
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
@@ -22,12 +21,9 @@ import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Credentials
 import wvlet.lang.engine.catalog.S3Settings
-import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
-import wvlet.uni.cloud.CloudErrorCode
-import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.iceberg.IcebergLoadedTable
 import wvlet.uni.cloud.iceberg.IcebergNamespace
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
@@ -48,8 +44,10 @@ import java.util.concurrent.ConcurrentHashMap
   *   the S3 settings of the connector, which win over those that the catalog sends
   * @param signingRegion
   *   the region of the catalog itself: that of its tables when nothing tells another
-  * @param secrets
-  *   what no message may quote, should the service send it back
+  * @param requests
+  *   sends the requests of `client`
+  * @param withoutKeys
+  *   what to do when the catalog gives no credentials for a table
   */
 private[engine] class IcebergRestTables(
     override val name: String,
@@ -59,12 +57,17 @@ private[engine] class IcebergRestTables(
     ownCredentials: Option[AwsCredentialsProvider],
     s3: S3Settings,
     signingRegion: Option[String] = None,
-    secrets: Seq[String] = Nil,
+    requests: CatalogRequests = CatalogRequests("Iceberg REST catalog"),
+    withoutKeys: String =
+      "Allow the principal to read its data in the catalog, or set " +
+        "storageCredentials: aws in the connector to read with your own AWS credentials",
     clock: () => Long = () => System.currentTimeMillis()
 ) extends HostedCatalog:
   import IcebergRestTables.*
 
-  override def kind: String = "Iceberg REST catalog"
+  import requests.call
+
+  override def kind: String = requests.kind
 
   // Two catalogs of one name, in two profiles, never share credentials or what was read with them
   private val id = s"${name}/${ULID.newULIDString}"
@@ -155,9 +158,7 @@ private[engine] class IcebergRestTables(
       def none(): Throwable = StatusCode
         .UNAUTHENTICATED
         .newException(
-          s"The ${kind} ${name} gave no storage credentials for ${full}. Allow the principal to " +
-            "read its data in the catalog, or set storageCredentials: aws in the connector to " +
-            "read with your own AWS credentials"
+          s"The ${kind} ${name} gave no storage credentials for ${full}. ${withoutKeys}"
         )
       val initial = credentialsOf(sent).getOrElse(throw none())
       def fresh() = credentialsOf(
@@ -189,36 +190,6 @@ private[engine] class IcebergRestTables(
     else
       throw unsupported(full, "the catalog sent an S3 endpoint that isn't an https URL")
 
-  /** Ask the service, as part of the query: a cancel doesn't wait for it */
-  private def call[A](what: String)(body: => A): A =
-    try
-      RemoteCall.run(body)
-    catch
-      case e: CloudException =>
-        throw errorOf(what, e)
-      case e: WvletLangException =>
-        throw e
-      case e: InterruptedException =>
-        throw e
-      case e: Exception =>
-        throw failed(
-          s"Failed to ${what}: the ${kind} can't be reached (${e.getClass.getSimpleName})"
-        )
-
-  private def errorOf(what: String, e: CloudException): WvletLangException =
-    // AWS goes on with the signed request, headers included, after the first line
-    val line = e.getMessage.linesIterator.nextOption().getOrElse("")
-    val said = MessageSecrets.hide(UrlRedaction.redact(line), secrets).take(500)
-    e.code match
-      case CloudErrorCode.NotFound =>
-        StatusCode.TABLE_NOT_FOUND.newException(s"Failed to ${what}: ${said}")
-      case CloudErrorCode.AccessDenied =>
-        StatusCode.PERMISSION_DENIED.newException(s"Failed to ${what}: ${said}")
-      case CloudErrorCode.NoCredentials =>
-        StatusCode.UNAUTHENTICATED.newException(s"Failed to ${what}: ${said}")
-      case _ =>
-        failed(s"Failed to ${what}: ${said}")
-
   override def close(): Unit =
     credentialIds.forEach(S3Credentials.remove(_))
     credentialIds.clear()
@@ -234,7 +205,7 @@ private[engine] object IcebergRestTables:
     .QUERY_EXECUTION_FAILURE
     .newException(message)
 
-  private def unsupported(table: String, why: String): WvletLangException = StatusCode
+  private[hosted] def unsupported(table: String, why: String): WvletLangException = StatusCode
     .NOT_IMPLEMENTED
     .newException(s"The wvlet engine can't read ${table}: ${why}")
 
@@ -312,7 +283,7 @@ private[engine] object IcebergRestTables:
       aws,
       s3,
       signingRegion = p.string("region"),
-      secrets = Seq("token", "clientSecret").flatMap(p.string)
+      requests = CatalogRequests("Iceberg REST catalog", p.secrets)
     )
 
   end of

@@ -273,6 +273,30 @@ class HostedCatalogQueryTest extends UniTest:
     as("carol")("show catalogs").flatten.contains("lake") shouldBe false
   }
 
+  test("should query a Unity Catalog") {
+    fresh()
+    val uc = ConnectorConfig(
+      name = "uc",
+      `type` = "unity",
+      catalog = Some("main"),
+      schema = Some("sales"),
+      properties = Map("uri" -> fake.unityUri)
+    )
+    val r = Runner(wvletEngine, lake, uc)
+    try
+      long(r.rows("from uc.sales.orders agg _.count as c")) shouldBe 55
+      r.rows("show tables in uc.sales").flatten.contains("plain") shouldBe true
+      fails(StatusCode.NOT_IMPLEMENTED)(r.rows("from uc.plain")) shouldContain "UniForm"
+      fails(StatusCode.NOT_IMPLEMENTED)(r.rows("drop table uc.sales.orders")) shouldContain
+        "read-only"
+      // Two catalogs in one query
+      long(r.rows("""from uc.sales.orders as a
+          |join lake.sales.orders as b on a.id = b.id
+          |agg _.count as c""".stripMargin)) shouldBe 55
+    finally
+      r.close()
+  }
+
   test("should query a catalog with the executor of the npm and Native CLIs") {
     fresh()
     val profile                = Profile("test", Seq(wvletEngine, lake)).withHostedCatalogs()

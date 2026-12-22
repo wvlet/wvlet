@@ -14,6 +14,7 @@ Wvlet queries run on the in-process [Wvlet engine](../engines/wvlet-engine.md) b
 | [Snowflake](../engines/snowflake.md) | Your tables live in Snowflake | A Snowflake profile: `--profile <name>` |
 | [OLTP tables](./oltp.md) | An application reads and writes rows by key, in transactions, next to its analytics | A profile connector with `"type": "oltp"` |
 | [Iceberg REST catalogs](./iceberg-rest.md) | Your Iceberg tables are in a catalog such as AWS Glue or Polaris | A profile connector with `"type": "iceberg_rest"` |
+| [Unity Catalog](./unity-catalog.md) | Your Iceberg or UniForm tables are in a Databricks or open-source Unity Catalog | A profile connector with `"type": "unity"` |
 
 The JVM `wvlet` downloads the DuckDB and Snowflake drivers the first time a query uses them. See [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
 

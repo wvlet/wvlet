@@ -77,6 +77,10 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var versionOf: Int => Int = _ => 3
 
+  /** The tables that Unity Catalog lists in schema `sales`: name -> type, format, and properties */
+  @volatile
+  var unityTables = Map.empty[String, (String, Option[String], Map[String, String])]
+
   /** The S3 region sent with vended credentials */
   @volatile
   var region = "us-east-1"
@@ -132,6 +136,9 @@ class FakeIcebergRest extends AutoCloseable:
 
   val uri: String = s"http://localhost:${server.getAddress.getPort}/iceberg"
 
+  /** The same tables behind a Unity Catalog server, as its catalog `main` */
+  val unityUri: String = s"http://localhost:${server.getAddress.getPort}"
+
   reset()
 
   def reset(): Unit =
@@ -151,6 +158,15 @@ class FakeIcebergRest extends AutoCloseable:
     errors = Map.empty
     versionOf = _ => 3
     otherTables = Map.empty
+    val uniform = Map("delta.universalFormat.enabledFormats" -> "iceberg")
+    unityTables = Map(
+      "orders" -> ("MANAGED", Some("DELTA"), uniform),
+      "plain"  -> ("MANAGED", Some("DELTA"), Map.empty),
+      "csv"    -> ("EXTERNAL", Some("CSV"), Map.empty),
+      "late"   -> ("MANAGED", Some("DELTA"), uniform),
+      "v"      -> ("VIEW", None, Map.empty),
+      "v2"     -> ("VIEW", Some("UNKNOWN_DATA_SOURCE_FORMAT"), Map.empty)
+    )
     loads.set(0)
     keys.set(0)
 
@@ -173,7 +189,7 @@ class FakeIcebergRest extends AutoCloseable:
 
   private def answer(x: HttpExchange): Unit =
     val uri  = x.getRequestURI
-    val path = uri.getRawPath.stripPrefix("/iceberg")
+    val path = uri.getRawPath.stripPrefix("/iceberg").stripPrefix(s"${UnityApi}/iceberg-rest")
     val req  = Req(
       x.getRequestMethod,
       path,
@@ -187,6 +203,19 @@ class FakeIcebergRest extends AutoCloseable:
     x.getResponseHeaders.set("Content-Type", "application/json")
     x.sendResponseHeaders(status, bytes.length)
     x.getResponseBody.write(bytes)
+
+  private val UnityApi       = "/api/2.1/unity-catalog"
+  private val UnitySchemas   = s"${UnityApi}/schemas"
+  private val UnityTableList = s"${UnityApi}/tables"
+
+  private def unityTable(name: String): Option[String] = unityTables
+    .get(name)
+    .map { (tpe, format, properties) =>
+      val f = format.map(x => s""", "data_source_format": "${x}"""").mkString
+      val p = properties.map((k, v) => s"${q(k)}: ${q(v)}").mkString(", ")
+      s"""{"catalog_name": "main", "schema_name": "sales", "name": ${q(name)},
+         |"table_type": "${tpe}"${f}, "properties": {${p}}}""".stripMargin
+    }
 
   private def error(status: Int, message: String): (Int, String) = (
     status,
@@ -212,10 +241,25 @@ class FakeIcebergRest extends AutoCloseable:
         (200, """{"access_token": "issued", "token_type": "bearer", "expires_in": 3600}""")
       else
         (401, """{"error": "invalid_client", "error_description": "bad client"}""")
+    else if r.path == "/oidc/v1/token" then
+      val basic = r.headers.get("authorization").map(_.stripPrefix("Basic ")).getOrElse("")
+      String(java.util.Base64.getDecoder.decode(basic), "UTF-8") match
+        case s"${id}:${secret}" if clients.get(id).contains(secret) =>
+          (200, """{"access_token": "issued", "token_type": "bearer", "expires_in": 3600}""")
+        case _ =>
+          (401, """{"error": "invalid_client", "error_description": "bad client"}""")
     else if authorization.exists(a => !r.headers.get("authorization").contains(a)) then
       error(401, s"not authorized: ${r.headers.getOrElse("authorization", "")}")
     else
       r.path match
+        case "/v1/config" if r.query.contains("warehouse=nope") =>
+          error(404, "no such catalog")
+        case UnitySchemas if r.query.contains("catalog_name=main") =>
+          (200, """{"schemas": [{"catalog_name": "main", "name": "sales"}]}""")
+        case UnityTableList if r.query.contains("schema_name=sales") =>
+          (200, s"""{"tables": [${unityTables.keys.flatMap(unityTable).mkString(", ")}]}""")
+        case s"/api/2.1/unity-catalog/tables/main.sales.${t}" if unityTables.contains(t) =>
+          (200, unityTable(t).get)
         case "/v1/config" =>
           (200, """{"defaults": {}, "overrides": {"prefix": "p"}}""")
         // One item a page

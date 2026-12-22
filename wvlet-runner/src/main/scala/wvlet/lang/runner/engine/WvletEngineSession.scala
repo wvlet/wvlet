@@ -913,7 +913,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           hostedOf(key).fold(
             ": set the connector's lstore property, or import one with " +
               "import database '<path>' [as <alias>]"
-          )((h, _, _) => s", and ${h.name} is an ${h.kind}")
+          )((h, _, _) => s", not the ${h.kind} ${h.name}")
       )
   )
 

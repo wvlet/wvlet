@@ -58,6 +58,9 @@ private[hosted] class CatalogProperties(c: ConnectorConfig, known: Set[String]):
     if actual != value then
       keys.find(string(_).isDefined).foreach(k => throw invalid(s"${k} needs ${key}: ${value}"))
 
+  /** The values that no message may quote */
+  def secrets: Seq[String] = Seq("token", "clientSecret").flatMap(string)
+
   def uri: String =
     val u = required("uri")
     if !S3Settings.isEndpoint(u) then

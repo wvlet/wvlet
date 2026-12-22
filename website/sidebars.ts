@@ -92,6 +92,7 @@ const sidebars: SidebarsConfig = {
         'engines/trino',
         'engines/snowflake',
         'connectors/iceberg-rest',
+        'connectors/unity-catalog',
         'connectors/oltp',
         'usage/connectors',
         'usage/federated-queries',
