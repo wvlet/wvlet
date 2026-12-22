@@ -1,12 +1,12 @@
 ---
-sidebar_label: GPU Executor (experimental)
-description: "An experimental plugin of the JVM wvlet CLI runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf: install it with wvlet install gpu, and switch with use gpu / use cpu. Results on TPC-H SF10 on one DGX Spark."
+sidebar_label: GPU Executor
+description: "A plugin of the JVM wvlet CLI runs the Wvlet engine's joins and aggregations on an NVIDIA GPU through cudf: install it with wvlet install gpu, and switch with use gpu / use cpu. Results on TPC-H SF10 on one DGX Spark."
 ---
 
-# GPU Executor (experimental)
+# GPU Executor
 
-:::warning Experimental example
-The GPU executor is an experimental plugin of the JVM `wvlet` CLI (Homebrew and the release packages) for Linux with an NVIDIA GPU. `wvlet install gpu` downloads cudf, which the packages don't bundle.
+:::note Requirements
+The GPU executor is a plugin of the JVM `wvlet` CLI (Homebrew and the release packages) for Linux with an NVIDIA GPU. `wvlet install gpu` downloads cudf, which the packages don't bundle.
 :::
 
 The [Wvlet engine](wvlet-engine.md) can hand whole plan subtrees to an accelerator before it plans them for the CPU. The GPU module implements that hook with [cudf-java](https://github.com/rapidsai/cudf), so it translates the engine's plans instead of writing CUDA kernels. See the [engine design page](https://github.com/wvlet/wvlet/blob/main/design/engine.md#accelerators-gpu-offload).
