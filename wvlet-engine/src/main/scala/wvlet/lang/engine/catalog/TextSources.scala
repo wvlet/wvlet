@@ -220,30 +220,28 @@ sealed abstract class TextSource extends TableSource:
     * only this process then reads
     */
   private[engine] def pinned(): TextSource =
+    // Before the file is looked at
     val now = System.currentTimeMillis()
-    FileVersion.of(path) match
-      case None =>
-        this
-      case Some(v) =>
-        lastPinned
-          .collect {
-            case (s, takenAt)
-                if s.version.contains(v) &&
-                  !ParquetFooterCache.isRecentWrite(v.lastModified, takenAt) =>
-              s
-          }
-          .getOrElse {
-            val s = withVersion(v)
-            lastPinned = Some((s, now))
-            s
-          }
+    FileVersion.of(path).fold(this)(pinnedAt(_, now))
 
   /** This source, reading the version that `other`, a [[pinned]] source of its file, does */
   private[engine] def pinnedAs(other: TextSource): TextSource =
     if getClass == other.getClass && name == other.name then
       other
     else
-      other.version.fold(this)(withVersion)
+      other.version.fold(this)(pinnedAt(_, System.currentTimeMillis()))
+
+  private def pinnedAt(v: FileVersion, now: Long): TextSource = lastPinned
+    .collect {
+      case (s, takenAt)
+          if s.version.contains(v) && !ParquetFooterCache.isRecentWrite(v.lastModified, takenAt) =>
+        s
+    }
+    .getOrElse {
+      val s = withVersion(v)
+      lastPinned = Some((s, now))
+      s
+    }
 
   /** What `body` reads of the file, once the file is seen to still have `version` */
   protected def reading[A](body: => A): A =

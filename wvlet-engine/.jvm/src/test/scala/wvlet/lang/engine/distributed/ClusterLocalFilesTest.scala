@@ -589,6 +589,12 @@ class ClusterLocalFilesTest extends UniTest:
     s.pinned() shouldBeTheSameInstanceAs first
     Files.writeString(f, "id,v\n1,1\n2,1\n")
     rowsOf(s.pinned()) shouldBe 2
+    // A table of another name reads the version its query has already, parsing the file once
+    val other = CsvSource("u", f.toString)
+    val u     = other.pinnedAs(first)
+    u.name shouldBe "u"
+    u.version shouldBe first.version
+    shouldFailAsChanged("read at the first table's version")(rowsOf(u))
     // What a query has read stays its version
     rowsOf(first) shouldBe 1
   }
