@@ -42,7 +42,8 @@ object LogGoldenDatabases:
     "1.0-picks",
     "1.0-forever-truncated",
     "1.0-git",
-    "1.0-chunks"
+    "1.0-chunks",
+    "1.0-binary"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -99,7 +100,8 @@ object LogGoldenDatabases:
     * a stale one, a dropped one, and one of branch dev. Then merges of branch dev, and staged
     * merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks among them. Then git
     * sync: a source workspace's sync table (`repo$git`) on main and on branch github_main, an
-    * import there, and its merge into main, which leaves the table out
+    * import there, and its merge into main, which leaves the table out. Then a table with a binary
+    * column
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -738,6 +740,20 @@ object LogGoldenDatabases:
         )
       case other =>
         throw IllegalStateException(s"The merge of github_main didn't commit: ${other}")
+
+    val blobs = Schema(IndexedSeq(Field("id", PType.Int64), Field("b", PType.BinaryT)))
+    m.replace(
+      "blobs",
+      blobs,
+      batch(
+        blobs,
+        Seq(
+          Seq(1L, Blob.wrap(Array[Byte](0, -1, 97))),
+          Seq(2L, null),
+          Seq(3L, Blob.wrap(Array.emptyByteArray))
+        )
+      )
+    )
 
   end write
 

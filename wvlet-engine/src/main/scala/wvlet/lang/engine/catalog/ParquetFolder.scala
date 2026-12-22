@@ -371,9 +371,10 @@ private[catalog] final class ParquetFolder(
       bucketOf: Option[Int => Int] = None,
       minParts: Int = 1
   ): Option[ScanSplits] =
-    val keys    = listing.keys
-    val cols    = spec.columns.getOrElse(schema.names)
-    val options = ParquetSource.readOptions(schema, spec)._3
+    val keys = listing.keys
+    val cols = spec.columns.getOrElse(schema.names)
+    // Partition keys are text
+    val options = ParquetSource.readOptions(schema, spec, binaryAsString = true)._3
     val chosen  =
       if listing.isPartitioned then
         dataset.selectFiles(options).map(_.path).toSet
@@ -662,7 +663,8 @@ private[catalog] object ParquetFolder:
       reuse: IndexedSeq[ParquetSource] = IndexedSeq.empty,
       parallelFooters: Boolean = false,
       fileFooterCache: Boolean = processFileFooterCache,
-      local: Option[LocalSnapshot] = None
+      local: Option[LocalSnapshot] = None,
+      binaryAsString: Boolean = false
   ): Option[ParquetFolder] =
     // The dataset's columns are the files' columns, then the partition keys
     val k           = listing.keys.size
@@ -689,7 +691,8 @@ private[catalog] object ParquetFolder:
                   p
                 ,
                 footerCache || fileFooterCache,
-                local = local
+                local = local,
+                binaryAsString = binaryAsString
               )
             )
       if parallelFooters && reuse.isEmpty then

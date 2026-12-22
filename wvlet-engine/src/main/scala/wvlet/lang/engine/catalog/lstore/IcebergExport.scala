@@ -104,6 +104,8 @@ object IcebergExport:
         Some("double")
       case "string" | "varchar" =>
         Some("string")
+      case "binary" =>
+        Some("binary")
       case "date" =>
         Some("date")
       case "timestamp" =>

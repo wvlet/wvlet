@@ -324,7 +324,8 @@ private[catalog] final class RemoteRowGroups(
     dataset: ParquetDataset,
     name: String,
     columns: IndexedSeq[(String, Any)],
-    footerCache: Boolean
+    footerCache: Boolean,
+    binaryAsString: Boolean
 ):
   private val known = scala.collection.mutable.Map.empty[String, Option[ParquetSource]]
 
@@ -335,7 +336,13 @@ private[catalog] final class RemoteRowGroups(
       case None =>
         val s =
           if table.readsAsPlainFile(dataset, f) then
-            val s = ParquetSource.ofRemoteFile(name, f.path, table.file(f.path), footerCache)
+            val s = ParquetSource.ofRemoteFile(
+              name,
+              f.path,
+              table.file(f.path),
+              footerCache,
+              binaryAsString
+            )
             Option.when(s.columnTypes == columns)(s)
           else
             None

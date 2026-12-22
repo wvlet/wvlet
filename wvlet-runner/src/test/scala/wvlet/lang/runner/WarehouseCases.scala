@@ -101,6 +101,23 @@ abstract class WarehouseCases(property: String) extends UniTest:
     run(w, "from [[3, null]] as s(id, b)\nappend to only_nulls")
   }
 
+  test("keep binary columns of a table and a Parquet file, and read them as text when asked to") {
+    val w    = newWarehouse()
+    val file = s"${w}-files/bin.parquet"
+    run(w, "from [[1, 'ab'], [2, null]] as t(id, s)\nselect id, s::binary as b\nsave to bins")
+    run(w, s"from bins\nsave to '${file}'")
+    def typeOfB(from: String, tpe: String, props: Map[String, Any] = Map.empty) = run(
+      w,
+      s"from ${from}\nwhere b = 'ab'\nselect id, typeof(b) as t, b.to_string as s\ntest _.rows should be [[1, '${tpe}', 'ab']]",
+      props
+    )
+    typeOfB("bins", "BLOB")
+    typeOfB(s"'${file}'", "BLOB")
+    typeOfB(s"'${file}'", "VARCHAR", Map("binaryAsString" -> true))
+    // The table's own column type wins
+    typeOfB("bins", "BLOB", Map("binaryAsString" -> true))
+  }
+
   test("keep saved tables across sessions") {
     val w = newWarehouse()
     run(
