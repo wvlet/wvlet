@@ -70,6 +70,12 @@ trait PlanAccelerator:
     */
   def race(cpu: Operator, accelerated: Operator): Operator = accelerated
 
+  /**
+    * Plan a query with `plan`, then `report` where it runs and why, for query details. An
+    * accelerator that has nothing to say reports nothing
+    */
+  def reportPlacement[A](report: String => Unit)(plan: => A): A = plan
+
 end PlanAccelerator
 
 /**

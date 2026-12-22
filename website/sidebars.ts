@@ -108,6 +108,7 @@ const sidebars: SidebarsConfig = {
         'development/syntax-highlighting',
         'usage/slack',
         'usage/remote-server',
+        'engines/wvlet-engine-cluster',
         {
           type: 'category',
           label: 'Language Bindings',

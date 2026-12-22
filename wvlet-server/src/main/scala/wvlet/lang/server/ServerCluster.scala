@@ -1,0 +1,97 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.distributed.ClusterAccelerator
+import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ExecutionMode
+import wvlet.lang.engine.distributed.HttpCluster
+import wvlet.lang.engine.distributed.ModeOptions
+import wvlet.uni.log.LogSupport
+
+/**
+  * The cluster a server coordinates.
+  *
+  * @param token
+  *   The secret workers and the coordinator send each other
+  * @param mode
+  *   Where wvlet-engine queries run; None chooses for each query by its input size
+  */
+case class ServerClusterConfig(
+    host: String,
+    port: Int,
+    token: String,
+    mode: Option[ExecutionMode] = None,
+    options: ClusterOptions = ClusterOptions().withLiveSizing(true)
+):
+  def withHost(host: String): ServerClusterConfig               = copy(host = host)
+  def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
+  def withToken(token: String): ServerClusterConfig             = copy(token = token)
+  def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
+  def noMode(): ServerClusterConfig                             = copy(mode = None)
+  def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)
+
+  override def toString: String = s"ServerClusterConfig(${host}:${port}, mode: ${mode})"
+
+object ServerClusterConfig:
+  /** Parse `--cluster-mode`; None for `auto` */
+  def parseMode(s: String): Option[ExecutionMode] =
+    s.trim.toLowerCase match
+      case "auto" =>
+        None
+      case "local" =>
+        Some(ExecutionMode.Local)
+      case "cluster" =>
+        Some(ExecutionMode.Distributed)
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid --cluster-mode: ${s} (use auto, local, or cluster)")
+
+/**
+  * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config
+  */
+class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable with LogSupport:
+  private var running: Option[(HttpCluster, ClusterAccelerator)] = None
+
+  def start(): Unit = synchronized {
+    if running.isEmpty then
+      config.foreach { c =>
+        val cluster     = HttpCluster(WvletEngine(), c.options, c.host, c.port, c.token)
+        val accelerator = ClusterAccelerator(
+          cluster,
+          c.mode.fold(ModeOptions())(ModeOptions().withMode(_))
+        )
+        running = Some((cluster, accelerator))
+        info(s"Cluster workers join at ${c.host}:${cluster.boundPort}")
+      }
+  }
+
+  /** The running cluster */
+  def cluster: Option[HttpCluster] = synchronized(running.map(_._1))
+
+  /** What engine sessions offer their queries to; starts the cluster */
+  def accelerator: Option[ClusterAccelerator] = synchronized {
+    start()
+    running.map(_._2)
+  }
+
+  override def close(): Unit = synchronized {
+    running.foreach(_._1.close())
+    running = None
+  }
+
+end ServerCluster

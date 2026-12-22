@@ -52,20 +52,63 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       )
     )
 
-  // The last root decided, as the planner asks again for the same root before lowering it
-  @volatile
-  private var last: (RuntimePlan, ModeDecision) = null
+  // What the planning thread's query was decided, as concurrent queries share this accelerator
+  private final class Planning:
+    // The last root decided, as the planner asks again for the same root before lowering it
+    var last: (RuntimePlan, ModeDecision) = null
+    // The first decision, on the query's root
+    var root: Option[ModeDecision] = None
+    var onCluster: Boolean         = false
+    var declined: Seq[String]      = Nil
+
+    def placement: Option[String] =
+      val why = root.fold("")(d => s": ${d.explain}")
+      if onCluster && root.exists(_.mode == ExecutionMode.Race) then
+        Some(s"the cluster and the local engine at once${why}")
+      else if onCluster && declined.nonEmpty then
+        Some(s"the cluster in part; a worker can't run ${declined.mkString(", ")}")
+      else if onCluster then
+        Some(s"the cluster${why}")
+      else if declined.nonEmpty then
+        Some(s"the local engine: a worker can't run ${declined.mkString(", ")}")
+      else
+        root.map(_ => s"the local engine${why}")
+
+  end Planning
+
+  private val planning = ThreadLocal[Planning]()
+
+  override def reportPlacement[A](report: String => Unit)(plan: => A): A =
+    val outer = planning.get()
+    val p     = Planning()
+    planning.set(p)
+    try
+      val result = plan
+      p.placement.foreach(report)
+      result
+    finally
+      if outer == null then
+        planning.remove()
+      else
+        planning.set(outer)
 
   /** The decision for `root`, or None without `distributed_mode_selection` */
   def decision(root: RuntimePlan): Option[ModeDecision] = selector.map { s =>
-    val l = last
-    if l != null && (l._1 eq root) then
-      l._2
-    else
-      val d = s.decide(root)
-      debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
-      last = (root, d)
-      d
+    val p = Option(planning.get())
+    p.map(_.last)
+      .collect {
+        case (r, d) if r eq root =>
+          d
+      }
+      .getOrElse {
+        val d = s.decide(root)
+        debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
+        p.foreach { q =>
+          q.last = (root, d)
+          q.root = q.root.orElse(Some(d))
+        }
+        d
+      }
   }
 
   override def recomputesSharedCTEs: Boolean = true
@@ -91,7 +134,14 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val prepared = cluster.prepare(p)
     val plan     = decision(p).flatMap(_.durability).fold(prepared)(prepared.withDurability)
-    Option.when(cluster.accepts(plan))(ClusterOp(cluster, plan, p.schema))
+    val accepted = cluster.accepts(plan)
+    Option(planning.get()).foreach { q =>
+      if accepted then
+        q.onCluster = true
+      else
+        q.declined = (q.declined ++ plan.processBound.values).distinct
+    }
+    Option.when(accepted)(ClusterOp(cluster, plan, p.schema))
 
 end ClusterAccelerator
 

@@ -233,7 +233,9 @@ class WvletEngine(
       path
 
   /** Build the physical plan of a relation (model references must already be expanded) */
-  def physicalPlan(r: Relation)(using ctx: Context): Operator = newPlanner.plan(lowerShow(r))
+  def physicalPlan(r: Relation)(using ctx: Context): Operator =
+    def plan: Operator = newPlanner.plan(lowerShow(r))
+    accelerator.fold(plan)(_.reportPlacement(ctx.queryProgressMonitor.engineQueryPlaced)(plan))
 
   /** A planner for one query over this engine's catalog and options */
   private[engine] def newPlanner(using ctx: Context): Planner = Planner(

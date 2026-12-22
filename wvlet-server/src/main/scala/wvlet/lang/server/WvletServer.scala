@@ -14,6 +14,7 @@ import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -202,7 +203,25 @@ case class WvletServerConfig(
       prefix = "--job-retention",
       description = "How long finished jobs stay in the job history (e.g. 30d, 12h). default:90d"
     )
-    jobRetention: Option[String] = None
+    jobRetention: Option[String] = None,
+    @option(
+      prefix = "--cluster-port",
+      description =
+        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN. default: no cluster"
+    )
+    clusterPort: Option[Int] = None,
+    @option(
+      prefix = "--cluster-host",
+      description =
+        "Address the cluster port listens on; workers on other hosts need one they can reach (e.g. 0.0.0.0). default:127.0.0.1"
+    )
+    clusterHost: String = "127.0.0.1",
+    @option(
+      prefix = "--cluster-mode",
+      description =
+        "Where wvlet-engine queries run: auto (large ones on the cluster), local, or cluster. default:auto"
+    )
+    clusterMode: String = "auto"
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -220,6 +239,29 @@ case class WvletServerConfig(
         .getOrElse(c.noLowMemoryKiller())
     }
     c
+
+  /** The cluster this server coordinates, with `--cluster-port` */
+  def serverClusterConfig(
+      token: Option[String] = sys.env.get(ClusterWorkerConfig.TokenEnv)
+  ): Option[ServerClusterConfig] =
+    val mode = ServerClusterConfig.parseMode(clusterMode)
+    clusterPort.map { port =>
+      ServerClusterConfig(
+        clusterHost,
+        port,
+        token
+          .filter(_.nonEmpty)
+          .getOrElse {
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"--cluster-port needs a cluster token in ${ClusterWorkerConfig.TokenEnv}, which " +
+                  "workers send to join"
+              )
+          },
+        mode
+      )
+    }
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
   def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
@@ -603,6 +645,17 @@ object WvletServer extends LogSupport:
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
 
+  /** The connectors of every session, and the cluster their wvlet-engine queries may run on */
+  private def connectorDesign(cluster: Option[ServerClusterConfig]): Design = Design
+    .newSilentDesign
+    .bindInstance[ServerCluster](ServerCluster(cluster))
+    .onShutdown(_.close())
+    // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
+    // shouldn't try to resolve
+    .bindProvider { (workEnv: WorkEnv, cluster: ServerCluster) =>
+      ConnectorProvider(workEnv, cluster = cluster.accelerator)
+    }
+
   /**
     * Script runner sessions and the query service. A separate method from `design`, whose DI
     * expansion would pass the JVM's method size limit
@@ -625,11 +678,6 @@ object WvletServer extends LogSupport:
         accessControl = access,
         accessAudit = audit
       )
-    }
-    // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
-    // shouldn't try to resolve
-    .bindProvider[WorkEnv, ConnectorProvider] { (workEnv: WorkEnv) =>
-      ConnectorProvider(workEnv)
     }
     // One script runner (compiler + executor) per client session, so concurrent sessions
     // racing `use` statements cannot corrupt each other's active engine (#1867). Explicit
@@ -708,7 +756,8 @@ object WvletServer extends LogSupport:
     val authenticators = resolvedConf.loadAuthenticators()
     resolvedConf.checkAuthentication(authenticators, access)
     // Without a policy nothing is checked, so there is nothing to audit
-    val audit = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
+    val cluster = resolvedConf.serverClusterConfig()
+    val audit   = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
@@ -716,6 +765,7 @@ object WvletServer extends LogSupport:
       .bindInstance[Profile](profile)
       .bindInstance[AccessAuditLog](audit)
       .onShutdown(_.close())
+      .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .bindImpl[FrontendApi, FrontendApiImpl]
       .bindImpl[FileApi, FileApiImpl]
@@ -742,6 +792,8 @@ object WvletServer extends LogSupport:
         val projectApi  = session.build[ProjectApi]
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         val jobApi      = session.build[JobApi]
+        // Listening before the server is ready, so that workers can join
+        session.build[ServerCluster].start()
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs

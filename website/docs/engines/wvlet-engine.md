@@ -78,4 +78,5 @@ The fraction of `quantile_cont`, `quantile_disc`, `quantile`, and `approx_quanti
 - [Sample Data](wvlet-engine-sample-data.md): the built-in TPC-H and TPC-DS tables.
 - [Performance](wvlet-engine-performance.md): TPC-H and TPC-DS at scale factor 10, against DuckDB, DataFusion, and Trino.
 - [GPU Executor](wvlet-engine-gpu.md): the experimental cudf offload and its DGX Spark results.
+- [Running on a Cluster](wvlet-engine-cluster.md): split large queries over several machines.
 - [Embedding](wvlet-engine-embedding.md): run the engine inside your application from Java, Scala, Python, or C.

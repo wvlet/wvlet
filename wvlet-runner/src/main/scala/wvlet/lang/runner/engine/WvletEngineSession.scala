@@ -31,6 +31,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
 import scala.collection.mutable
+import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.vector.PType
@@ -711,12 +712,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     gpuEngine = None
   }
 
+  @volatile
+  private var cluster: Option[PlanAccelerator] = None
+
+  /** Offer the queries of this session that don't use the GPU to the cluster behind `a` */
+  def useCluster(a: PlanAccelerator): Unit = cluster = Some(a)
+
   /** Whether queries of this session offload to the GPU */
   def usesGpu: Boolean = gpuOn
 
   private def queryEngine: WvletEngine =
     if !gpuOn then
-      cpuEngine
+      cluster.fold(cpuEngine)(cpuEngine.withAccelerator)
     else
       gpuEngine.getOrElse {
         synchronized {

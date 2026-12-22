@@ -17,6 +17,8 @@ class QueryRecorder extends QueryProgressMonitor:
   private var sqls     = Vector.empty[String]
   private var plans    = Vector.empty[String]
   private var memories = Vector.empty[QueryMemoryUsage]
+  // Where the statement that starts next runs
+  private var placement = Option.empty[String]
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
@@ -25,6 +27,10 @@ class QueryRecorder extends QueryProgressMonitor:
   override def newQuery(sql: String): Unit = synchronized {
     if sqls.size < QueryRecorder.MaxStatements then
       sqls :+= UrlRedaction.redact(sql)
+  }
+
+  override def engineQueryPlaced(p: String): Unit = synchronized {
+    placement = Some(p)
   }
 
   override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit =
@@ -36,8 +42,9 @@ class QueryRecorder extends QueryProgressMonitor:
     synchronized {
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
-          plans :+= UrlRedaction.redact(t)
+          plans :+= UrlRedaction.redact(placement.fold(t)(p => s"Runs on ${p}\n\n${t}"))
       )
+      placement = None
       if memory.isTracking then
         // A query's statements run one after another, so earlier contexts holding nothing have
         // finished: fold them into the dropped peak and keep only those still holding memory

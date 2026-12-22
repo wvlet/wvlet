@@ -23,6 +23,8 @@ import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryRegistry
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -38,11 +40,14 @@ import scala.jdk.CollectionConverters.*
   * @param installDrivers
   *   install the driver of such a connector on first use (see [[JdbcDriver.ensure]]) instead of
   *   failing with how to install it
+  * @param cluster
+  *   the cluster that queries of the in-process wvlet engine may run on
   */
 class ConnectorProvider(
     workEnv: WorkEnv,
     factories: Seq[ConnectorFactory] = ConnectorProvider.defaultFactories,
-    installDrivers: Boolean = JdbcDriver.autoInstallEnabled
+    installDrivers: Boolean = JdbcDriver.autoInstallEnabled,
+    cluster: Option[PlanAccelerator] = None
 ) extends LogSupport
     with AutoCloseable:
 
@@ -65,7 +70,13 @@ class ConnectorProvider(
 
   def getConnector(config: ConnectorConfig): Connector = connectorCache.computeIfAbsent(
     config,
-    c => createConnector(c)
+    c =>
+      val connector = createConnector(c)
+      connector match
+        case w: WvletEngineConnector =>
+          cluster.foreach(w.session.useCluster)
+        case _ =>
+      connector
   )
 
   /**
