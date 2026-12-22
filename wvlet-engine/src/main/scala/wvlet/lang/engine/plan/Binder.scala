@@ -2131,7 +2131,7 @@ class Binder(
       return Const(null, PType.Bool)
     val t =
       (l.ptype, r.ptype) match
-        case (a: PType.StructT, b: PType.StructT) if a != b =>
+        case (a: (PType.StructT | PType.ListT), b: (PType.StructT | PType.ListT)) if a != b =>
           PType.compared(a, b)
         case (a, b) if a.isNested || b.isNested =>
           PType.AnyT

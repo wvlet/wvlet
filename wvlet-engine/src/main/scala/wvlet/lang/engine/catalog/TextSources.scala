@@ -85,7 +85,18 @@ private[catalog] object TypeInference:
       case PType.StructT(Nil) =>
         PType.AnyT
       case PType.StructT(fields) =>
-        PType.StructT(fields.map((n, f) => n -> columnType(f)))
+        // A field of only nulls is unknown rather than text, so that its struct combines with one
+        // that has a value there
+        PType.StructT(
+          fields.map((n, f) =>
+            n -> (
+              if f == PType.Null then
+                PType.AnyT
+              else
+                columnType(f)
+            )
+          )
+        )
       case PType.Null =>
         PType.Str
       case other =>
