@@ -16,6 +16,7 @@ package wvlet.lang.compiler.typer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.MethodSymbolInfo
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.FunctionInliner
@@ -63,12 +64,31 @@ object TyperRules:
 
   /**
     * Catch-all rule so that the materialization above runs for expression classes that no dedicated
-    * typing rule matches
+    * typing rule matches. A type that follows from the children is set again on every pass, since a
+    * model's argument may have another type than the parameter it replaces
     */
   private def materializeStructuralTypeRules: PartialFunction[Expression, Expression] = {
     case e: Expression =>
+      e.refreshStructuralType()
       e
   }
+
+  /** The declared type of the enclosing model's parameter of the name, unknown for `any` */
+  private[compiler] def modelParameterType(name: Name)(using ctx: Context): Option[DataType] = ctx
+    .outersIterator
+    .map(_.owner.tree)
+    .collectFirst { case m: ModelDef =>
+      m.params
+    }
+    .flatMap(_.find(_.name == name))
+    .map {
+      _.dataType match
+        case DataType.AnyType =>
+          // The argument decides the type
+          DataType.UnknownType
+        case t =>
+          t
+    }
 
   /**
     * All typing rules for relations. Sets tpe field from relationType.
@@ -137,35 +157,24 @@ object TyperRules:
             case _ =>
               false
         )
-      // In the body of a model, its parameter hides a val of the same name
-      lazy val modelParam: Option[DefArg] = ctx
-        .outersIterator
-        .map(_.owner.tree)
-        .collectFirst { case m: ModelDef =>
-          m.params
-        }
-        .flatMap(_.find(_.name == id.toTermName))
+      def modelParam: Option[DataType]    = modelParameterType(id.toTermName)
+      def columnOrParam: Option[DataType] = inputColumn.map(_.dataType).orElse(modelParam)
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
-          val shadowingColumn =
-            if isFunctionDef(sym) then
-              inputColumn
-            else if isModelArgument(sym) then
+          val shadowingType =
+            if isFunctionDef(sym) || isModelArgument(sym) then
               // GenSQL rejects a model's parameter named like a column of its input, so an argument
               // seen beside a column belongs to a model that reads this one, which mustn't type it
-              inputColumn
+              columnOrParam
+            else if sym.tree.isInstanceOf[ValDef] then
+              modelParam
             else
               None
-          shadowingColumn match
-            case Some(column) =>
-              // A column of the input relation shadows a function definition of the same
-              // name: a bare identifier in a query denotes the column (function calls use
-              // parentheses), so an imported engine function named like a column (e.g. age)
-              // must not steal its typing
-              id.tpe = column.dataType
-              id
-            case None if sym.tree.isInstanceOf[ValDef] && modelParam.isDefined =>
-              id.tpe = modelParam.get.dataType
+          shadowingType match
+            case Some(tpe) =>
+              // A bare identifier denotes the column or the parameter, not a function of the same
+              // name, such as an imported engine function named like a column (e.g. age)
+              id.tpe = tpe
               id
             case None =>
               id.symbol = sym // Attach symbol for named reference
@@ -185,10 +194,9 @@ object TyperRules:
               id
 
         case None =>
-          // Check input relation for column
-          inputColumn match
-            case Some(field) =>
-              id.tpe = field.dataType
+          columnOrParam match
+            case Some(tpe) =>
+              id.tpe = tpe
               id
             case None =>
               // Unresolved identifier
@@ -653,6 +661,20 @@ object TyperRules:
             BuiltinFunctions.returnTypeOf(d.name.leafName, funcApply.args)
           case _ =>
             None
+
+      // A column or a parameter of the function's name doesn't hide it in a call
+      funcApply.base match
+        case id: Identifier if id.tpe.isInstanceOf[DataType] =>
+          ctx
+            .findSymbolByName(id.toTermName)
+            .filterNot(_.isCompleting)
+            .map(_.symbolInfo)
+            .foreach {
+              case m: MethodSymbolInfo =>
+                id.tpe = m.ft
+              case _ =>
+            }
+        case _ =>
 
       // The type of a function application is the function's return type
       funcApply.base.tpe match
