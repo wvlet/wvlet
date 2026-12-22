@@ -33,45 +33,47 @@ class QueueApiImpl(queries: QueryService, limits: QueueLimitStore, access: Acces
     extends QueueApi
     with LogSupport:
 
+  private def admission: JobAdmission = queries.admission
+
   override def listQueues(attributes: RequestAttributes): QueueList =
     val viewer = principalOf(attributes)
     val config = queries.queueConfig
-    val usage  = queries.admission.usage
-    val stages = queries.admission.stageUsage
-    val waits  = queries.admission.waitingReasons
-    val all    = config.queues.keySet ++ usage.keySet ++ stages.keySet + QueuePath.root
     val shown  =
       if access.isAdmin(viewer) then
-        all
+        config.queues.keySet ++ admission.usage.keySet ++ admission.stageUsage.keySet ++
+          admission.changedQueues + QueuePath.root
       else
         val own = config.queuesFor(viewer, access.groupsOf(viewer))
         own.flatMap(q => q.names.inits.map(QueuePath(_)))
-    QueueList(
-      shown
-        .toSeq
-        .sortBy(_.names)(using Ordering.Implicits.seqOrdering)
-        .map { q =>
-          val limits                        = queries.admission.limitsOf(q)
-          val (running, queued)             = usage.getOrElse(q, (0, 0))
-          val (runningStages, queuedStages) = stages.getOrElse(q, (0, 0))
-          QueueInfo(
-            path = q.toString,
-            maxRunning = limits.maxRunning,
-            maxQueued = limits.maxQueued,
-            weight = limits.weight,
-            priority = limits.priority,
-            running = running,
-            queued = queued,
-            onDemand = q.names.exists(QueueConfig.isPlaceholder),
-            runningStages = runningStages,
-            queuedStages = queuedStages,
-            waitingReason = waits.get(q),
-            isChanged = queries.admission.isChanged(q)
-          )
-        }
-    )
+    QueueList(infoOf(shown.toSet))
 
-  end listQueues
+  private def infoOf(shown: Set[QueuePath]): Seq[QueueInfo] =
+    val usage  = admission.usage
+    val stages = admission.stageUsage
+    // The queue of another org or user must not be named to those who can't see it
+    val waits = admission.waitingReasons(shown.contains)
+    shown
+      .toSeq
+      .sortBy(_.names)(using Ordering.Implicits.seqOrdering)
+      .map { q =>
+        val limits                        = admission.limitsOf(q)
+        val (running, queued)             = usage.getOrElse(q, (0, 0))
+        val (runningStages, queuedStages) = stages.getOrElse(q, (0, 0))
+        QueueInfo(
+          path = q.toString,
+          maxRunning = limits.maxRunning,
+          maxQueued = limits.maxQueued,
+          weight = limits.weight,
+          priority = limits.priority,
+          running = running,
+          queued = queued,
+          onDemand = q.names.exists(QueueConfig.isPlaceholder),
+          runningStages = runningStages,
+          queuedStages = queuedStages,
+          waitingReason = waits.get(q),
+          isChanged = admission.isChanged(q)
+        )
+      }
 
   override def getQueue(request: QueueRequest, attributes: RequestAttributes): QueueInfo =
     val path = QueuePath.parse(request.path).toString
@@ -94,7 +96,7 @@ class QueueApiImpl(queries: QueryService, limits: QueueLimitStore, access: Acces
       .filter(_ < min)
       .foreach(n => invalid(s"${name} must be at least ${min}: ${n}"))
     atLeast(0, "maxRunning", request.maxRunning)
-    atLeast(0, "maxQueued", request.maxQueued)
+    atLeast(1, "maxQueued", request.maxQueued)
     atLeast(1, "weight", request.weight)
     if path.isRoot && (request.weight.isDefined || request.priority.isDefined) then
       invalid("The whole server has no weight and priority")
@@ -107,22 +109,8 @@ class QueueApiImpl(queries: QueryService, limits: QueueLimitStore, access: Acces
     if changes.isEmpty && !request.reset then
       invalid("No setting to change")
     limits.set(path, changes, request.reset)
-    val now = queries.admission.limitsOf(path)
-    info(s"${caller.user} changed queue '${path}': ${now}")
-    listQueues(attributes)
-      .queues
-      .find(_.path == path.toString)
-      // An on-demand queue that holds no job isn't listed
-      .getOrElse(
-        QueueInfo(
-          path.toString,
-          now.maxRunning,
-          now.maxQueued,
-          now.weight,
-          now.priority,
-          isChanged = queries.admission.isChanged(path)
-        )
-      )
+    info(s"${caller.user} changed queue '${path}': ${admission.limitsOf(path)}")
+    infoOf(Set(path)).head
 
   end setLimits
 

@@ -144,6 +144,7 @@ class JobActionsTest extends WvletDITest:
         intercept[Exception](rpc.QueueApi.setLimits(r)).getMessage.toLowerCase
       refused(QueueLimitsRequest("no_such_queue", maxRunning = Some(1))) shouldContain "not found"
       refused(QueueLimitsRequest("default", weight = Some(0))) shouldContain "at least 1"
+      refused(QueueLimitsRequest("default", maxQueued = Some(0))) shouldContain "at least 1"
       refused(QueueLimitsRequest("default")) shouldContain "no setting"
       refused(QueueLimitsRequest("/", priority = Some(1))) shouldContain "whole server"
       val before = rpc.FrontendApi.getClusterInfo.queries.maxRunning

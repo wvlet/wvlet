@@ -115,7 +115,7 @@ class JobAdmissionTest extends UniTest:
     e.submit("q2")
     e.submit("q3")
     reason("q3") shouldBe Some("queue 'batch' is at 3/3 running")
-    e.admission.waitingReasons(batch) shouldBe "the flow is at 1/1 running"
+    e.admission.waitingReasons(_ => true)(batch) shouldBe "the flow is at 1/1 running"
 
     set("batch", 5)
     e.started.last shouldBe "q3"
@@ -132,6 +132,42 @@ class JobAdmissionTest extends UniTest:
     set("", 6)
     e.started.size shouldBe 4
     reason("q4") shouldBe Some("queue 'batch' is at 4/3 running")
+  }
+
+  test("should let a started flow go on when its queue is held") {
+    val e = Env(maxRunning = 4)
+    e.submit("daily-1", Some("daily" -> 1))
+    e.admission.setOverrides(Map(QueuePath.root -> QueueOverride(maxRunning = Some(0))))
+    e.submit("q1")
+    e.started.toSeq shouldBe Seq("daily-1")
+    // Would wait forever without a slot
+    e.admission.acquireStage(batch).close()
+  }
+
+  test("should keep the jobs accepted before a restart, over the limit on waiting jobs") {
+    val admission          = JobAdmission(QueueLimits(Some(1), Some(1)), QueueConfig.default)
+    def submit(id: String) =
+      val full = admission.submit(id, QueuePath.default, id)(() => ())
+      if full.isEmpty then
+        admission.ready(id)
+      full.isEmpty
+    admission.acceptingAll(Seq("a", "b", "c", "d").map(submit)) shouldBe Seq.fill(4)(true)
+    admission.usage(QueuePath.default) shouldBe (1, 3)
+    submit("e") shouldBe false
+  }
+
+  test("should not name a queue the caller can't see as the reason") {
+    val admission = JobAdmission(
+      QueueLimits(Some(10)),
+      QueueConfig.parse("""{"queues": {"batch": {"queues": {"${org}": {"maxRunning": 1}}}}}""")
+    )
+    val globex = QueuePath.parse("batch/globex")
+    Seq("a", "b").foreach { id =>
+      admission.submit(id, globex, id)(() => ()) shouldBe None
+      admission.ready(id)
+    }
+    admission.waitingReasons(_ => true)(QueuePath.root) shouldContain "batch/globex"
+    admission.waitingReasons(_ != globex) shouldBe Map.empty
   }
 
   test("should tell when a job waits for its session or for memory") {
@@ -166,6 +202,7 @@ class JobAdmissionTest extends UniTest:
         QueuePath.parse("batch/acme")   -> QueueOverride(weight = Some(9))
       )
     )
+    admission.isChanged(QueuePath.parse("batch/beta")) shouldBe true
     admission.limitsOf(QueuePath.parse("batch/beta")) shouldBe QueueLimits(Some(4), weight = 3)
     admission.limitsOf(QueuePath.parse("batch/acme")) shouldBe QueueLimits(Some(4), weight = 9)
   }

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.lang.server.QueryManagerConfig
 import wvlet.uni.log.LogSupport
 
 /**
@@ -32,12 +33,20 @@ class QueueLimitStore(store: JobStore, admission: JobAdmission) extends LogSuppo
     store
       .queueLimits
       .foreach { (path, stored) =>
-        if !isKnown(path) || admission.configuredLimitsOf(path) != stored.base then
+        if !isKnown(path) || baseOf(path) != stored.base then
           info(s"Dropped the changed limits of queue '${path}': its configuration changed")
           store.setQueueLimits(path, None)
       }
     apply()
   }
+
+  // The default limit of the server follows the machine's CPUs, so a change of it is no edit
+  private def baseOf(path: QueuePath): QueueLimits =
+    val limits = admission.configuredLimitsOf(path)
+    if path.isRoot && limits.maxRunning.contains(QueryManagerConfig.defaultMaxRunningQueries) then
+      limits.noMaxRunning()
+    else
+      limits
 
   /** Whether `path` is the whole server, a configured queue, or one created on demand */
   def isKnown(path: QueuePath): Boolean =
@@ -51,10 +60,7 @@ class QueueLimitStore(store: JobStore, admission: JobAdmission) extends LogSuppo
       else
         store.queueLimits.get(path).map(_.changes).getOrElse(QueueOverride())
     val next = before.updated(changes)
-    store.setQueueLimits(
-      path,
-      Option.unless(next.isEmpty)(StoredLimits(admission.configuredLimitsOf(path), next))
-    )
+    store.setQueueLimits(path, Option.unless(next.isEmpty)(StoredLimits(baseOf(path), next)))
     apply()
   }
 

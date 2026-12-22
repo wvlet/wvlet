@@ -95,7 +95,7 @@ enum JobWait:
   /** The machine is short of what running jobs will free */
   case Resources
 
-  /** It could run, but other jobs go first */
+  /** It could run now, and starts with the next dispatch */
   case Turn
 
 /** The queue on a job's path that had no room for one more waiting job */

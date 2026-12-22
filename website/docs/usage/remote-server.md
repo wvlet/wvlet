@@ -131,7 +131,7 @@ wvlet queue set / --max-running 16 --server https://wvlet.example.com   # the wh
 wvlet queue reset batch --server https://wvlet.example.com
 ```
 
-- Running jobs go on, even over a lowered limit. `--max-running 0` holds the jobs of a queue.
+- Running jobs go on, even over a lowered limit. `--max-running 0` holds the waiting jobs of a queue; its running flows go on, one stage at a time.
 - A change of `batch/${org}` applies to the queue of every org, one of `batch/acme` to that org only.
 - Changes are kept over restarts, until you edit the queue's settings in the queues file (for the whole server, `--max-running-queries` or `--max-queued-queries`). Then the edited settings win.
 
