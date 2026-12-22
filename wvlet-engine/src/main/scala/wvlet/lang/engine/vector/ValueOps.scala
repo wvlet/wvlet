@@ -431,6 +431,12 @@ object ValueOps:
       null
     else if from == to then
       v
+    else if to == PType.Null then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"A column of type null can't hold the value ${v}. Give the column a type when creating the table, such as null::string"
+        )
     // DuckDB casts a TIME only to text
     else if from == PType.TimeT &&
       (to.isNumeric || to == PType.Bool || to == PType.Date || to.isTimestamp)
