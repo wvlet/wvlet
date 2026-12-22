@@ -128,6 +128,10 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         .foldLeft(root)((n, name) =>
           n.children.getOrElseUpdate(name, Node(n.path / name, Some(n), limitsOf(n.path / name)))
         )
+    // The choice descends to a queue without children, so a job in another one would never be reached
+    if path.isRoot || leaf.children.nonEmpty || leaf.upward.drop(1).exists(_.waiting.nonEmpty) then
+      dropIfEmpty(leaf)
+      throw IllegalArgumentException(s"Not a leaf queue: ${path}")
     leaf.upward.find(!_.hasQueueRoom) match
       case Some(full) =>
         dropIfEmpty(leaf)
