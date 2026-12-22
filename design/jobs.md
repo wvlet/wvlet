@@ -13,8 +13,10 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 
 - [`JobQueues`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobQueues.scala) picks the next waiting job over a tree of queues. Jobs wait in leaves and count against `maxRunning` and `maxQueued` of every queue up to the root. From the root down it serves the queue with a job to start by `priority`, then the smallest `running / weight`, then the longest wait; within a leaf the oldest job whose session is idle goes first. A queue without a job that can start never holds a slot.
 - With one slot to share, `running / weight` always ties, so siblings are served by waiting time: weights matter from two slots up.
-- It only decides: `QueryService` calls it under its lock and runs the jobs. The root is limited by `--max-running-queries` and `--max-queued-queries`. Without a queues file every query is in `default`, which gives the order of one queue (`pick_single`).
-- The rules, "no job starts twice", and the fencing of `JobStore` are modeled in Lean (`formal/WvletFormal/JobQueue`): change the model first ([formal verification](formal-verification.md)). Gate: `./sbt "server/testOnly *JobQueueConformanceTest"`.
+- It only decides. [`JobAdmission`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobAdmission.scala) calls it under one lock and starts each job with the action its submitter gave, so kinds of jobs that run on different threads share the slots. `QueryService` holds the same lock for its own state. The root is limited by `--max-running-queries` and `--max-queued-queries`. Without a queues file every query is in `default`, which gives the order of one queue (`pick_single`).
+- Limits may change while jobs wait and run (`JobQueues.reloadLimits`): a queue over a lowered limit keeps its jobs and only drains.
+- A flow with a `concurrency:` limit gets a queue of its own (`flow:<name>`) below the queue its runs go to, limited to that number. The queue's other jobs share one unnamed leaf beside it, so jobs still wait in leaves only.
+- The rules, "no job starts twice", and the fencing of `JobStore` are modeled in Lean (`formal/WvletFormal/JobQueue`): change the model first ([formal verification](formal-verification.md)). Gate: `./sbt "server/testOnly *JobQueueConformanceTest *JobAdmissionTest"`.
 
 ## Queue rules
 

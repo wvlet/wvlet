@@ -76,13 +76,14 @@ case class QueueFull(queue: QueuePath, queued: Int)
   * decides, and isn't thread-safe: the caller holds its own lock and runs the jobs.
   *
   * @param limitsOf
-  *   the settings of each queue, read when a job first enters it while it is empty
+  *   the settings of each queue, read when a job first enters it while it is empty, and again by
+  *   [[JobQueues.reloadLimits]]
   */
 class JobQueues(limitsOf: QueuePath => QueueLimits):
   private class Entry(val jobId: String, val seq: Long, val session: Any, val leaf: Node):
     var ready = false
 
-  private class Node(val path: QueuePath, val parent: Option[Node], val limits: QueueLimits):
+  private class Node(val path: QueuePath, val parent: Option[Node], var limits: QueueLimits):
     val children = mutable.LinkedHashMap.empty[String, Node]
     // The jobs waiting in this leaf, oldest first
     val waiting = mutable.LinkedHashMap.empty[String, Entry]
@@ -107,7 +108,6 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   private val runningJobs  = mutable.HashMap.empty[String, Entry]
   private val busySessions = mutable.HashSet.empty[Any]
   private var nextSeq      = 0L
-  private var readyJobs    = 0
 
   /** Jobs running now */
   def running: Int = root.running
@@ -121,8 +121,15 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     visit(root)
     counts.result()
 
-  /** Jobs waiting to start, without those not [[ready]] yet */
-  def queued: Int = readyJobs
+  /**
+    * Takes over changed settings. A queue over its new limit keeps its jobs, and starts or accepts
+    * the next one once it is below it
+    */
+  def reloadLimits(): Unit =
+    def visit(n: Node): Unit =
+      n.limits = limitsOf(n.path)
+      n.children.valuesIterator.foreach(visit)
+    visit(root)
 
   /**
     * Puts a job at the end of the leaf queue `path`, or returns the queue that is full. The job
@@ -154,13 +161,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         None
 
   /** Lets a submitted job start */
-  def ready(jobId: String): Unit = waitingJobs
-    .get(jobId)
-    .filter(!_.ready)
-    .foreach { e =>
-      e.ready = true
-      readyJobs += 1
-    }
+  def ready(jobId: String): Unit = waitingJobs.get(jobId).filter(!_.ready).foreach(_.ready = true)
 
   /**
     * Moves the next job to running and returns it, or None when no job can start. Without
@@ -201,7 +202,6 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     e.leaf.waiting -= e.jobId
     waitingJobs -= e.jobId
     e.leaf.upward.foreach(_.queued -= 1)
-    readyJobs -= 1
 
   // Queues appear with their first job, so per-user queues don't pile up
   private def dropIfEmpty(leaf: Node): Unit = leaf

@@ -29,7 +29,7 @@ class QueueApiImpl(queries: QueryService, access: AccessControl) extends QueueAp
   override def listQueues(attributes: RequestAttributes): QueueList =
     val viewer = principalOf(attributes)
     val config = queries.queueConfig
-    val usage  = queries.queueUsage
+    val usage  = queries.admission.usage
     val all    = config.queues.keySet ++ usage.keySet + QueuePath.root
     val shown  =
       if access.isAdmin(viewer) then
@@ -42,7 +42,7 @@ class QueueApiImpl(queries: QueryService, access: AccessControl) extends QueueAp
         .toSeq
         .sortBy(_.names)(using Ordering.Implicits.seqOrdering)
         .map { q =>
-          val limits            = queries.limitsOf(q)
+          val limits            = queries.admission.limitsOf(q)
           val (running, queued) = usage.getOrElse(q, (0, 0))
           QueueInfo(
             path = q.toString,

@@ -33,8 +33,8 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobOrigin
-import wvlet.lang.server.job.JobQueues
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
@@ -181,11 +181,16 @@ class QueryService(
   // Guarded by `lock`
   private var nextSeq = 0L
 
-  // Guarded by `lock`
-  private val lock = Object()
-  // Which waiting query starts next, and how many wait and run
-  private val queues = JobQueues(limitsOf)
+  /** Decides which waiting job starts next */
+  val admission: JobAdmission = JobAdmission(
+    QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries)),
+    queueConfig,
+    hasMemory = () => !memoryPool.isOverCapacity
+  )
 
+  private val lock = admission.lock
+  // Queries that may start and wait for a slot. This and the maps below are guarded by `lock`
+  private val waiting = mutable.HashSet.empty[String]
   // Dispatched query -> its worker thread, once the worker picks the query up
   private val running  = mutable.HashMap.empty[String, Option[Thread]]
   private val finished = mutable.Queue.empty[(String, Instant)]
@@ -197,6 +202,7 @@ class QueryService(
   FileSystem.deleteRecursively(resultFolder)
 
   override def close(): Unit =
+    admission.close()
     killerTimer.foreach(_.shutdownNow())
     idleSweeper.shutdownNow()
     workers.shutdownNow()
@@ -208,18 +214,8 @@ class QueryService(
 
   /** Current running, queued, and kept finished query counts */
   def stats: QueryServiceStats = lock.synchronized {
-    QueryServiceStats(running = running.size, queued = queues.queued, finished = finished.size)
+    QueryServiceStats(running = running.size, queued = waiting.size, finished = finished.size)
   }
-
-  /** The settings of a queue; the root has the server's own limits */
-  def limitsOf(queue: QueuePath): QueueLimits =
-    if queue.isRoot then
-      QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries))
-    else
-      queueConfig.limitsOf(queue)
-
-  /** The running and waiting queries of every queue that holds any, those below it included */
-  def queueUsage: Map[QueuePath, (Int, Int)] = lock.synchronized(queues.usage)
 
   // The queue the server's rules choose, or the requested one when they allow it
   private def queueOf(request: QueryRequest, principal: Principal, native: Boolean): QueuePath =
@@ -280,8 +276,8 @@ class QueryService(
           val queue   = queueOf(request, principal, native)
           val queryId = idGenerator.next()
           val session = sessionKeyOf(request, principal)
-          queues
-            .submit(queryId, queue, session)
+          admission
+            .submit(queryId, queue, session)(() => start(queryId))
             .foreach { full =>
               val where =
                 if full.queue.isRoot then
@@ -340,8 +336,8 @@ class QueryService(
         // its completion
         emit(event(QueryEventType.CREATED, s, info, query = Some(s.shownQuery)))
         lock.synchronized {
-          queues.ready(s.queryId)
-          dispatch()
+          waiting += s.queryId
+          admission.ready(s.queryId)
         }
         (QueryResponse(queryId = s.queryId, requestId = request.requestId), s.native)
 
@@ -420,7 +416,10 @@ class QueryService(
   def cancel(queryId: String, viewer: Principal = Principal.admin): QueryInfo =
     requireVisible(queryId, viewer)
     val dropped = lock.synchronized {
-      Option.when(queues.cancel(queryId))(submittedMap.get(queryId))
+      Option.when(admission.cancel(queryId)) {
+        waiting -= queryId
+        submittedMap.get(queryId)
+      }
     }
     val now      = Instant.now()
     val canceled =
@@ -673,19 +672,13 @@ class QueryService(
     request.profile
   )
 
-  /** Start queued queries while slots and memory are free; the caller holds `lock` */
-  private def dispatch(): Unit =
-    if !workers.isShutdown then
-      Iterator
-        .continually(queues.startNext(hasResources = !memoryPool.isOverCapacity))
-        .takeWhile(_.isDefined)
-        .flatten
-        .foreach { queryId =>
-          running += queryId -> None
-          val s              = submittedMap.get(queryId)
-          val task: Runnable = () => runAndRelease(s)
-          workers.execute(task)
-        }
+  /** Hand an admitted query to a worker; the caller holds `lock` */
+  private def start(queryId: String): Unit =
+    waiting -= queryId
+    running += queryId -> None
+    val s              = submittedMap.get(queryId)
+    val task: Runnable = () => runAndRelease(s)
+    workers.execute(task)
 
   private def runAndRelease(s: Submitted): Unit =
     lock.synchronized(running(s.queryId) = Some(Thread.currentThread()))
@@ -706,9 +699,9 @@ class QueryService(
         running -= s.queryId
         // An interrupt from a cancel that landed after the statement returned must not leak
         Thread.interrupted()
-        queues.finish(s.queryId)
-        markFinished(s.queryId, now)
-        dispatch()
+        // Dropping an old result may fail; the slot must be freed all the same
+        try markFinished(s.queryId, now)
+        finally admission.finish(s.queryId)
       }
 
   /** The caller holds `lock` */

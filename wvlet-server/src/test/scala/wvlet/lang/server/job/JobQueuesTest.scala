@@ -31,12 +31,10 @@ class JobQueuesTest extends UniTest:
     q.submit("b", QueuePath.default, 2) shouldBe None
     // Both count against the limit, though neither can start yet
     q.submit("c", QueuePath.default, 3) shouldBe Some(QueueFull(QueuePath.root, 2))
-    q.queued shouldBe 0
     q.startNext(hasResources = true) shouldBe None
     q.cancel("a") shouldBe false
 
     q.ready("b")
-    q.queued shouldBe 1
     q.startNext(hasResources = true) shouldBe Some("b")
     q.ready("a")
     q.finish("b")
