@@ -36,6 +36,18 @@ class FlowInlinedTypesTest extends UniTest:
         "select if(id = 1, '0', s) from t"
       ),
       (
+        "cast a def over a val that names another val",
+        "val p = 2\nval q = p\ndef f(x: int): string = q.or_else(0)",
+        "from t\nselect replace(f(id), '2', 'b') as x",
+        "select 'b' from t"
+      ),
+      (
+        "cast a def over a val that negates another val",
+        "val p = 2\nval q = -p\ndef f(x: int): string = q",
+        "from t\nselect replace(f(id), '2', 'b') as x",
+        "select '-b' from t"
+      ),
+      (
         "cast a def that calls a def over a val",
         "val q = 0\ndef g(x: int) = q.or_else(0)\ndef f(x: int): string = g(g(x))",
         "from t\nselect f(id) as x",

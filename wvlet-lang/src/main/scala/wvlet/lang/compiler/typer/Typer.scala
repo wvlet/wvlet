@@ -44,6 +44,7 @@ import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
+import wvlet.lang.model.expr.ArithmeticUnaryExpr
 import wvlet.lang.model.expr.CaseExpr
 import wvlet.lang.model.expr.IfExpr
 import wvlet.lang.model.expr.ParenthesizedExpression
@@ -652,7 +653,7 @@ object Typer extends Phase("typer") with LogSupport:
       // The parser knows no type for these
       val isUntyped = (e :: e.collectSubExpressions).exists {
         case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression | _: ArithmeticBinaryExpr |
-            _: TypedExpression =>
+            _: TypedExpression | _: Identifier | _: ArithmeticUnaryExpr =>
           true
         case _ =>
           false
