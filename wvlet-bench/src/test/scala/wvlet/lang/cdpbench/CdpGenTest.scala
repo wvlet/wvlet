@@ -376,19 +376,23 @@ class CdpGenTest extends UniTest:
     checkComplexity(CdpSegmentComplexity.complex)
   }
 
-  // Every strategy and B over the CI dataset with 24 audiences curated at `complexity`: each
+  // Every strategy and B over the CI dataset with 17 audiences curated at `complexity`: each
   // strategy equals L0 after every epoch, L0 equals the oracle, and B's query of every audience
   // gives the same members on L-Store and DuckDB; the L* strategies evaluate one level per step
   // of reference depth
   private def checkComplexity(complexity: CdpSegmentComplexity, probe: Boolean = false): Unit =
     val dir = tmpDir(complexity.name)
+    // Every fifth curated audience starts with a reference, so 17 can reach a chain of three
+    val audiences = CdpAudienceRules.baseCount + 17
     CdpDataset.write(ciParams, dir)
     val run = generatedRun(dir, 86400L, 12 * 3600L, 12 * 3600L)
-      .withAudiences(24)
+      .withAudiences(audiences)
       .withSegmentComplexity(complexity)
       .withSegmentProbe(probe)
-    val runId    = s"${complexity.name}-${System.nanoTime()}"
-    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val runId = s"${complexity.name}-${System.nanoTime()}"
+    val arms  = (CdpStrategy.all :+ CdpStrategy.L2Auto).map(s =>
+      CdpBenchArm(s, newDbPath(runId, s.name), run)
+    )
     val ref      = arms.head
     val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
     val oracle   = CdpOracle(run)
@@ -401,6 +405,9 @@ class CdpGenTest extends UniTest:
       (shapes.map(_.conditions).max > 2) shouldBe true
       (shapes.map(_.anySource).sum > 0) shouldBe true
       CdpAudienceRules.refDepths(ref.audienceRules).values.max shouldBe complexity.refDepth
+      // The curated audiences read the catalogs and order lines
+      ref.audienceRules.filter(_.audience.startsWith("g")).map(_.kind).distinct.sorted shouldBe
+        Seq("attribute", "audience", "campaign", "events", "order_lines", "product")
       val segments = Seq.newBuilder[CdpSegmentWindowRow]
       run
         .clock
@@ -415,18 +422,23 @@ class CdpGenTest extends UniTest:
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
-          // Levels 0 to the depth each added audiences, and the last left none pending
-          arms.foreach { a =>
-            CdpChecks
-              .text(a.rows("from cdp.main.audience_levels\nselect level, pending\norder by level"))
-              .map(_.head) shouldBe (0 to complexity.refDepth).map(_.toString)
-            CdpChecks
-              .text(a.rows("from cdp.main.audience_levels\nwhere added = 0 or pending = 0"))
-              .size shouldBe 1
-          }
+          // Levels 0 to the depth each added audiences, and the last left none pending; L2-auto's
+          // models have no levels
+          arms
+            .filterNot(_.strategy == CdpStrategy.L2Auto)
+            .foreach { a =>
+              CdpChecks
+                .text(
+                  a.rows("from cdp.main.audience_levels\nselect level, pending\norder by level")
+                )
+                .map(_.head) shouldBe (0 to complexity.refDepth).map(_.toString)
+              CdpChecks
+                .text(a.rows("from cdp.main.audience_levels\nwhere added = 0 or pending = 0"))
+                .size shouldBe 1
+            }
         }
       val checked = segments.result()
-      checked.map(_.audience).distinct.size shouldBe 24
+      checked.map(_.audience).distinct.size shouldBe audiences
       // Most generated audiences have members at the last epoch
       val last = checked.filter(r => r.epoch == run.epochs && r.windowMode == "cutoff")
       (last.count(r => r.audience.startsWith("g") && r.members > 0) > 8) shouldBe true
@@ -437,12 +449,12 @@ class CdpGenTest extends UniTest:
       // B's segment and count queries were compiled for every segment after every epoch, and
       // probed when asked
       val costs = baseline.segmentCosts.toSeq
-      costs.size shouldBe 24 * run.epochs
+      costs.size shouldBe audiences * run.epochs
       costs.forall(c => c.planNodes > 0 && c.countPlanNodes > c.planNodes) shouldBe true
       costs.forall(_.probeMs.isDefined) shouldBe probe
       arms.forall(_.segmentCosts.isEmpty) shouldBe true
       val path = writeMetrics(runId, run, arms :+ baseline, Nil)
-      Files.readAllLines(path.resolveSibling("segment_shapes.tsv")).size shouldBe 25
+      Files.readAllLines(path.resolveSibling("segment_shapes.tsv")).size shouldBe audiences + 1
       Files.readAllLines(path.resolveSibling("segment_cost.tsv")).size shouldBe costs.size + 1
       info(
         s"cdp-bench ${complexity.name} segment shapes: ${path.resolveSibling("segment_shapes.tsv")}"
