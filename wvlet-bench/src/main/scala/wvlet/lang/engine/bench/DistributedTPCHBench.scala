@@ -273,7 +273,7 @@ object DistributedTPCHBench extends LogSupport:
     val outDir = File(opts.outDir)
     outDir.mkdirs()
     writeEnvironment(outDir, command, options, opts)
-    val cluster = HttpCluster(engine(opts), options, "0.0.0.0", 0, token)
+    val cluster = HttpCluster(engine(opts), options, "0.0.0.0", 0, ClusterToken(token))
     try
       val launched = WorkerLauncher.startAll(
         cluster,

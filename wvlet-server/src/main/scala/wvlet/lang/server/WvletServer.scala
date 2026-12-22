@@ -14,7 +14,7 @@ import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
-import wvlet.lang.engine.distributed.ClusterWorkerConfig
+import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -216,7 +216,7 @@ case class WvletServerConfig(
     @option(
       prefix = "--cluster-port",
       description =
-        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN. default: no cluster"
+        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
     )
     clusterPort: Option[Int] = None,
     @option(
@@ -257,23 +257,21 @@ case class WvletServerConfig(
 
   /** The cluster this server coordinates, with `--cluster-port` */
   def serverClusterConfig(
-      token: Option[String] = sys.env.get(ClusterWorkerConfig.TokenEnv)
+      token: => Option[ClusterToken] = ClusterToken.fromEnv()
   ): Option[ServerClusterConfig] =
     val mode = ServerClusterConfig.parseMode(clusterMode)
     clusterPort.map { port =>
       ServerClusterConfig(
         clusterHost,
         port,
-        token
-          .filter(_.nonEmpty)
-          .getOrElse {
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"--cluster-port needs a cluster token in ${ClusterWorkerConfig.TokenEnv}, which " +
-                  "workers send to join"
-              )
-          },
+        token.getOrElse {
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"--cluster-port needs a cluster token, which workers send to join, in ${ClusterToken
+                  .Env} or a file named by ${ClusterToken.FileEnv}"
+            )
+        },
         mode
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),

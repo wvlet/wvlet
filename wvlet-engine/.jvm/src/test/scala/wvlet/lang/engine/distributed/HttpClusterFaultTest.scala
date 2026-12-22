@@ -34,7 +34,7 @@ class HttpClusterFaultTest extends UniTest:
       Thread.sleep(10)
     cond shouldBe true
 
-  private val token   = "fault-token"
+  private val token   = ClusterToken("fault-token")
   private val options = ClusterOptions()
     .withWorkers(3)
     .withSlots(1)

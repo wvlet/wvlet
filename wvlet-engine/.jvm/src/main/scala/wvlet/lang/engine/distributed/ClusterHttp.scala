@@ -28,7 +28,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.Executors
 
@@ -81,7 +80,7 @@ object ClusterHttp:
   final class Server(
       host: String,
       port: Int,
-      token: String,
+      token: ClusterToken,
       name: String,
       handle: (String, IndexedSeq[String], Map[String, String], Array[Byte]) => Reply,
       ready: () => Boolean = () => true
@@ -93,9 +92,6 @@ object ClusterHttp:
       t.setDaemon(true)
       t
     }
-
-    require(token.nonEmpty, "A cluster needs a non-empty token")
-    private val expected = token.getBytes(StandardCharsets.UTF_8)
 
     server.createContext("/", (ex: HttpExchange) => serve(ex))
     server.setExecutor(executor)
@@ -114,8 +110,7 @@ object ClusterHttp:
               .filter(_.startsWith("Bearer "))
               .map(_.stripPrefix("Bearer ").trim)
           )
-          .map(_.getBytes(StandardCharsets.UTF_8))
-          .getOrElse(Array.emptyByteArray)
+          .getOrElse("")
         val rawPath = ex.getRequestURI.getRawPath
         val isGet   = ex.getRequestMethod == "GET"
         val reply   =
@@ -126,7 +121,7 @@ object ClusterHttp:
               Reply.text(200, "ready\n")
             else
               Reply.text(503, "not ready\n")
-          else if !MessageDigest.isEqual(sent, expected) then
+          else if !token.accepts(sent) then
             Reply(401, Array.emptyByteArray)
           else
             val body = ex.getRequestBody.readAllBytes()
@@ -160,7 +155,7 @@ object ClusterHttp:
   end Server
 
   /** A client of [[Server]]s, sending the shared `token` */
-  final class Client(token: String, connectTimeoutMillis: Long = 5_000):
+  final class Client(token: ClusterToken, connectTimeoutMillis: Long = 5_000):
     private val client = HttpClient
       .newBuilder()
       .connectTimeout(Duration.ofMillis(connectTimeoutMillis))
@@ -175,7 +170,7 @@ object ClusterHttp:
       val req = HttpRequest
         .newBuilder(uri)
         .timeout(Duration.ofMillis(timeoutMillis))
-        .header(TokenHeader, token)
+        .header(TokenHeader, token.current)
         .method(method, HttpRequest.BodyPublishers.ofByteArray(body))
         .build()
       val res = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
@@ -199,7 +194,7 @@ end ClusterHttp
   * Serves a [[CoordinatorApi]] to workers in other processes: `POST /cluster/<call>` with the
   * call's arguments in a [[ClusterWire]] body.
   */
-final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, token: String)
+final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, token: ClusterToken)
     extends AutoCloseable:
   import ClusterHttp.Reply
   import ClusterWire.*
@@ -260,7 +255,7 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
 end CoordinatorServer
 
 /** A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`) */
-final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Long = 30_000)
+final class HttpCoordinatorClient(uri: String, token: ClusterToken, timeoutMillis: Long = 30_000)
     extends CoordinatorApi:
   import ClusterWire.*
 
@@ -359,7 +354,7 @@ final class WorkerServer(
     outputs: AttemptId => Either[Boolean, AttemptOutput],
     host: String,
     port: Int,
-    token: String,
+    token: ClusterToken,
     waitMillis: Long,
     ready: () => Boolean = () => true,
     metrics: () => String = () => OpenMetrics().result
@@ -428,7 +423,7 @@ end WorkerServer
   * Fetches pages from [[WorkerServer]]s. A worker that can't be reached answers
   * [[FetchResult.UnknownAttempt]], so the consumer asks the coordinator where the task runs now
   */
-final class HttpPageTransport(token: String, waitMillis: Long)
+final class HttpPageTransport(token: ClusterToken, waitMillis: Long)
     extends PageTransport
     with LogSupport:
   private val client = ClusterHttp.Client(token)

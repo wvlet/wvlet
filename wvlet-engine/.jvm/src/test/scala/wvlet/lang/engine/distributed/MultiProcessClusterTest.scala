@@ -40,7 +40,7 @@ class MultiProcessClusterTest extends UniTest:
       optimizer: OptimizerOptions = OptimizerOptions()
   )(f: (HttpCluster, Seq[LaunchedWorker]) => A): A =
     val coordinator = WvletEngine(optimizer = optimizer)
-    val cluster     = HttpCluster(coordinator, options, "127.0.0.1", 0, token)
+    val cluster     = HttpCluster(coordinator, options, "127.0.0.1", 0, ClusterToken(token))
     try
       val launcher = WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g"))
       val configs  = (0 until options.workers).map { i =>

@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** An [[HttpCluster]] that plans for the workers it has, as a server runs one */
 class HttpClusterMembershipTest extends UniTest:
-  private val token    = "membership-token"
+  private val token    = ClusterToken("membership-token")
   private val compiler = Compiler(
     CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
   )
@@ -487,7 +487,7 @@ class HttpClusterMembershipTest extends UniTest:
         eventually(get(s"${url}/ready")._1 == 200)
         get(s"${url}/metrics")._1 shouldBe 401
         get(s"${url}/metrics", "Authorization" -> "Bearer wrong")._1 shouldBe 401
-        val (status, text) = get(s"${url}/metrics", "Authorization" -> s"Bearer ${token}")
+        val (status, text) = get(s"${url}/metrics", "Authorization" -> s"Bearer ${token.current}")
         status shouldBe 200
         text shouldContain "wvlet_worker_slots 2\n"
         text shouldContain "wvlet_worker_connected 1\n"

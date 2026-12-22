@@ -22,6 +22,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.WorkerLauncher
@@ -48,7 +49,7 @@ class WvletServerClusterTest extends UniTest:
     val config = ServerClusterConfig(
       "127.0.0.1",
       0,
-      token,
+      ClusterToken(token),
       mode,
       ClusterOptions().withLiveSizing(true).withNoWorkerMillis(noWorkerMillis)
     )
@@ -247,27 +248,28 @@ class WvletServerClusterTest extends UniTest:
     intercept[WvletLangException](c.serverClusterConfig(None)).statusCode shouldBe
       StatusCode.INVALID_ARGUMENT
     intercept[WvletLangException] {
-      c.copy(clusterMode = "remote").serverClusterConfig(Some(token))
+      c.copy(clusterMode = "remote").serverClusterConfig(Some(ClusterToken(token)))
     }.getMessage shouldContain "auto, local, or cluster"
-    c.copy(clusterMode = "cluster").serverClusterConfig(Some(token)).flatMap(_.mode) shouldBe
-      Some(ExecutionMode.Distributed)
+    c.copy(clusterMode = "cluster")
+      .serverClusterConfig(Some(ClusterToken(token)))
+      .flatMap(_.mode) shouldBe Some(ExecutionMode.Distributed)
     // The limit of a query in the server's process isn't one for all workers
     val limited =
       c.copy(maxQueryMemory = Some("2GB"), clusterMaxQueryMemory = Some("64GB"))
-        .serverClusterConfig(Some(token))
+        .serverClusterConfig(Some(ClusterToken(token)))
         .get
         .options
     limited.queryMemoryBytes shouldBe Some(64L << 30)
     limited.lowMemoryKillMillis shouldBe Some(5_000L)
     val unlimited =
       c.copy(maxQueryMemory = Some("2GB"), lowMemoryKillerDelay = Some("off"))
-        .serverClusterConfig(Some(token))
+        .serverClusterConfig(Some(ClusterToken(token)))
         .get
         .options
     unlimited.queryMemoryBytes shouldBe None
     unlimited.lowMemoryKillMillis shouldBe None
     WvletServerConfig().serverClusterConfig(None) shouldBe None
-    c.serverClusterConfig(Some(token)).get.toString.contains(token) shouldBe false
+    c.serverClusterConfig(Some(ClusterToken(token))).get.toString.contains(token) shouldBe false
   }
 
 end WvletServerClusterTest
