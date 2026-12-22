@@ -13,15 +13,19 @@ image: ./social-card.png
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
+<!-- truncate -->
+
 Wvlet started in 2024 as a compiler that translates Wvlet queries into SQL for DuckDB, Trino, Snowflake, and Hive, to fix the shortcomings of 50-year-old SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). Then AI changed the picture. AI assistants now write most SQL queries, so people no longer feel SQL's shortcomings as much, and a language that only translates into SQL lost most of its value. That was our challenge.
 
 Our answer was to give Wvlet its own query engine, written in Scala. With its own engine, Wvlet is no longer limited to what other databases can run. The same query plan runs on a columnar engine, on a distributed engine across machines, on a [graph engine](/docs/syntax/graphs), and on an [NVIDIA GPU](/docs/engines/wvlet-engine-gpu). A [federated query](/docs/usage/federated-queries) can join a Trino table with a Snowflake table, and `wvlet run` queries Parquet, Iceberg, JSON, and CSV files with no database to set up. The engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, so the same engine code compiles to the JVM, to JavaScript, and to native code. You can run it in your web browser, in a Python process, or in a C program.
 
+The compiler turns a Wvlet query or SQL into a typed logical plan. From that plan, Wvlet either generates SQL for other databases or runs the plan on one of its own engines, which read data through Uni:
+
+![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
+
 An engine is only useful if it is fast, and the first version was much slower than DuckDB. To close the gap, we studied query optimization techniques from research papers and other engines, and adopted about 250 of them as optimizer rules, one at a time. We made sure each rule keeps query results correct, and we measured low-level costs, such as how fast the engine reads Parquet and decompresses Snappy. Today, the engine runs on the JVM at about the speed of DuckDB, which is written in C++. On TPC-H and TPC-DS, its query time is 1.02x and 0.90x of DuckDB's, where lower is faster.
 
-<!-- truncate -->
-
-Try the query from the figure on the TPC-H tiny tables. **Run** runs it in this page on the Wvlet engine compiled to JavaScript:
+Try the TPC-H Q1 query from the first figure on the TPC-H tiny tables. **Run** runs it in this page on the Wvlet engine compiled to JavaScript:
 
 ```wvlet run
 from tpch.tiny.lineitem
@@ -47,10 +51,6 @@ Wvlet returned the same rows as DuckDB for every query. To keep the comparison f
 Wvlet also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. DuckDB and DataFusion don't run distributed, so we compared Wvlet with Trino and Spark on the same machines and files, both with their documented settings. Every engine started each query with an empty page cache:
 
 ![Total time of the 22 TPC-H queries at SF1000 on two DGX Sparks. Wvlet takes 433 seconds, Trino 484 takes 642 seconds, and Spark 4.3.0 takes 2,081 seconds.](./sf1000-distributed.svg)
-
-The next figure shows where the engine sits in Wvlet. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
-
-![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
 The columnar engine processes a batch of column values at a time and uses all cores with [morsel-driven parallelism](https://db.in.tum.de/~leis/papers/morsels.pdf). Its optimizer rules include [DPccp](https://www.vldb.org/conf/2006/p930-moerkotte.pdf) join ordering, [eager aggregation](https://www.vldb.org/conf/1995/P345.PDF), and DuckDB's perfect hash joins. We adopted a technique only when other engines found it effective across workloads, so no rule targets a specific benchmark query. Each rule has its own switch, and we checked that no rule slows a TPC query down beyond run-to-run noise.
 
