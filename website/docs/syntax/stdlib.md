@@ -2029,7 +2029,7 @@ Return the other value if this value is null (SQL coalesce)
 
 Return null if this value equals the given value (SQL nullif)
 
-<StdlibMeta on={"any"} />
+<StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, string, date, timestamp"} />
 
 - `from [[0], [5]] as t(x) select x.null_if(0)` → `null, 5`
 

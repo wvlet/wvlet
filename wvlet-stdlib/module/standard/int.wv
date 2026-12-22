@@ -19,6 +19,7 @@ trait int = {
 
   -- @example from [[1], [null]] as t(x) select x.or_else(0)
   def or_else(other:int): int = sql"coalesce(${this},${other})"
+  def null_if(v:any): int = sql"nullif(${this},${v})"
 
   -- Absolute value
   -- @example from [[-5]] as t(x) select x.abs

@@ -22,6 +22,7 @@ trait date = {
   def week: int = sql"extract(week from ${this})"
 
   def or_else(other:date): date = sql"coalesce(${this},${other})"
+  def null_if(v:any): date = sql"nullif(${this},${v})"
 
   -- Truncate to the given unit ('year', 'quarter', 'month', 'week', 'day')
   -- @example '2024-03-15'.to_date.truncate_to('month')
