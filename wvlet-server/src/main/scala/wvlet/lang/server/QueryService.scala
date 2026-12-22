@@ -699,8 +699,9 @@ class QueryService(
         running -= s.queryId
         // An interrupt from a cancel that landed after the statement returned must not leak
         Thread.interrupted()
-        markFinished(s.queryId, now)
-        admission.finish(s.queryId)
+        // Dropping an old result may fail; the slot must be freed all the same
+        try markFinished(s.queryId, now)
+        finally admission.finish(s.queryId)
       }
 
   /** The caller holds `lock` */

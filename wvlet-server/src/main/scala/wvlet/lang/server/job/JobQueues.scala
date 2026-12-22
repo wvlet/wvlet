@@ -108,7 +108,6 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   private val runningJobs  = mutable.HashMap.empty[String, Entry]
   private val busySessions = mutable.HashSet.empty[Any]
   private var nextSeq      = 0L
-  private var readyJobs    = 0
 
   /** Jobs running now */
   def running: Int = root.running
@@ -131,9 +130,6 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
       n.limits = limitsOf(n.path)
       n.children.valuesIterator.foreach(visit)
     visit(root)
-
-  /** Jobs waiting to start, without those not [[ready]] yet */
-  def queued: Int = readyJobs
 
   /**
     * Puts a job at the end of the leaf queue `path`, or returns the queue that is full. The job
@@ -165,13 +161,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
         None
 
   /** Lets a submitted job start */
-  def ready(jobId: String): Unit = waitingJobs
-    .get(jobId)
-    .filter(!_.ready)
-    .foreach { e =>
-      e.ready = true
-      readyJobs += 1
-    }
+  def ready(jobId: String): Unit = waitingJobs.get(jobId).filter(!_.ready).foreach(_.ready = true)
 
   /**
     * Moves the next job to running and returns it, or None when no job can start. Without
@@ -212,7 +202,6 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
     e.leaf.waiting -= e.jobId
     waitingJobs -= e.jobId
     e.leaf.upward.foreach(_.queued -= 1)
-    readyJobs -= 1
 
   // Queues appear with their first job, so per-user queues don't pile up
   private def dropIfEmpty(leaf: Node): Unit = leaf

@@ -71,15 +71,21 @@ class JobAdmission(
       start: () => Unit
   ): Option[QueueFull] = lock.synchronized {
     // Jobs wait in leaves only, so those without a flow limit share one beside the flows' queues
-    val leaf = queue / flow.map((name, _) => flowQueue(name)).getOrElse(OtherJobs)
-    flow.foreach { (_, limit) =>
-      // The newest run has the limit of the newest revision
-      if !flowLimits.put(leaf, limit).contains(limit) then
-        queues.reloadLimits()
-    }
+    val leaf   = queue / flow.map((name, _) => flowQueue(name)).getOrElse(OtherJobs)
+    val before = flowLimits.get(leaf)
+    // The queue reads its limit when its first job enters
+    flow.foreach((_, limit) => flowLimits.getOrElseUpdate(leaf, limit))
     val full = queues.submit(jobId, leaf, session)
     if full.isEmpty then
       starts += jobId -> start
+      // The newest run has the limit of the newest revision
+      flow
+        .map(_._2)
+        .filter(limit => before.exists(_ != limit))
+        .foreach { limit =>
+          flowLimits(leaf) = limit
+          queues.reloadLimits()
+        }
     forgetIdleFlows()
     full
   }
