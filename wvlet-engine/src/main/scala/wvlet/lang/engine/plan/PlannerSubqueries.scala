@@ -408,7 +408,7 @@ trait PlannerSubqueries:
     body match
       case f: Filter =>
         // Planning is lazy, so planning the child only to learn its schema is cheap
-        val childSchema         = planRelation(f.child).schema
+        val childSchema         = namedColumns(f.child)
         val (local, correlated) = conjuncts(f.filterExpr).partition(c => bindsIn(c, childSchema))
         val body                =
           if local.isEmpty then
@@ -840,7 +840,7 @@ trait PlannerSubqueries:
     */
   private def checkExistsItems(sub: Relation, items: Option[List[Attribute]], outer: Schema): Unit =
     items.foreach { its =>
-      lazy val binder = residualBinder(outer, planRelation(selectInput(sub)).schema)
+      lazy val binder = residualBinder(outer, namedColumns(selectInput(sub)))
       def checkAggregates(e: Expression): Unit =
         Binder.expandTemplates(e) match
           case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>

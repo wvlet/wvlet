@@ -221,7 +221,9 @@ trait PlannerJoins:
       case u: JoinOnTheSameColumns =>
         Some(u.columns.map(_.leafName))
       case _: NaturalJoin =>
-        Some(left.names.filter(n => right.names.exists(_.equalsIgnoreCase(n))).toList)
+        Some(
+          left.names.filter(n => !isUsingKey(n) && right.names.exists(_.equalsIgnoreCase(n))).toList
+        )
       case _ =>
         None
 
@@ -357,22 +359,58 @@ trait PlannerJoins:
         case _ =>
           castExpr(ColRef(li, lf.ptype, lf.name), t)
     }
+    // The merged key has a value where an input without a matching row has NULL, so the key of that
+    // input is a column of its own, for the names of the input that the query reads it by
+    def ownNames(f: Field, isNullable: Boolean): List[String] =
+      if isNullable then
+        readQualifiers(f)
+      else
+        Nil
+    val ownKeys = keyIdx.map { (li, ri) =>
+      (
+        ownNames(left.schema(li), kind == JoinKind.Right || kind == JoinKind.Full),
+        ownNames(right.schema(ri), kind == JoinKind.Left || kind == JoinKind.Full)
+      )
+    }
     val keyFields = keyIdx
-      .zip(keyExprs)
-      .map { case ((li, ri), e) =>
+      .lazyZip(keyExprs)
+      .lazyZip(ownKeys)
+      .map { case ((li, ri), e, (lq, rq)) =>
         Field(
           left.schema(li).name,
           e.ptype,
-          left.schema(li).qualifiers ++ right.schema(ri).qualifiers
+          left.schema(li).qualifiers.diff(lq) ++ right.schema(ri).qualifiers.diff(rq)
         )
       }
-    val leftRest  = left.schema.fields.indices.filterNot(i => keyIdx.exists(_._1 == i))
-    val rightRest = right.schema.fields.indices.filterNot(i => keyIdx.exists(_._2 == i))
-    val exprs     =
-      keyExprs ++ leftRest.map(i => ColRef(i, left.schema(i).ptype, left.schema(i).name)) ++
-        rightRest.map(i => ColRef(lw + i, right.schema(i).ptype, right.schema(i).name))
-    val fields = keyFields ++ leftRest.map(left.schema(_)) ++ rightRest.map(right.schema(_))
-    builder.project(join, exprs.toIndexedSeq, Schema(fields.toIndexedSeq))
+    // The columns of one input, whose key is left out unless the query reads it as its own
+    def inputColumns(s: Schema, offset: Int, keys: Map[Int, List[String]]) = s
+      .fields
+      .zipWithIndex
+      .flatMap { (f, i) =>
+        val ref = ColRef(offset + i, f.ptype, f.name): VExpr
+        keys.get(i) match
+          case None =>
+            Some(ref -> f)
+          case Some(Nil) =>
+            None
+          case Some(names) =>
+            Some(ref -> Field(s"${BindScope.UsingKeyPrefix}${f.name}", f.ptype, names, f.variant))
+      }
+    val columns =
+      keyExprs.zip(keyFields) ++
+        inputColumns(left.schema, 0, keyIdx.map(_._1).zip(ownKeys.map(_._1)).toMap) ++
+        inputColumns(right.schema, lw, keyIdx.map(_._2).zip(ownKeys.map(_._2)).toMap)
+    // What a flow join equates with an input's own key still reads as one column with the merged key
+    keyFields
+      .zip(ownKeys)
+      .foreach { case (f, (lq, rq)) =>
+        for
+          own    <- lq ++ rq
+          merged <- f.qualifiers
+        do
+          equateLike(f.name, own, merged)
+      }
+    builder.project(join, columns.map(_._1).toIndexedSeq, Schema(columns.map(_._2).toIndexedSeq))
 
   end usingJoin
 
