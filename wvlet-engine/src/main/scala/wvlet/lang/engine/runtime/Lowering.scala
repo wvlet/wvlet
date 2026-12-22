@@ -381,6 +381,14 @@ object Lowering:
 
     end expr
 
+    /** A sort or join key, its operator trees compiled with `compiledExprs` ([[CompiledExpr]]) */
+    private def keyExpr(e: BExpr, pos: Array[Int]): VExpr =
+      val x = e.lower(pos)
+      if compiledExprs then
+        CompiledExpr.rewrite(x)
+      else
+        x
+
     /** Calls evaluated by the special string and binary kernels, where enabled */
     private def specialKernels(e: VExpr): VExpr =
       val substrings =
@@ -592,7 +600,7 @@ object Lowering:
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)
-          SortOp(lower(child), keys.map(_.lower(pos)), limit)
+          SortOp(lower(child), keys.map(k => k.lower(pos).copy(expr = keyExpr(k.expr, pos))), limit)
         case Limit(child, limit, offset) =>
           LimitOp(lower(child), limit, offset)
         case j: Join if semiAntiOneProbe && SemiAntiProbe.of(j).isDefined =>
@@ -602,7 +610,7 @@ object Lowering:
           val k = MergeJoins.key(j, mergeAnyKey, mergeMinBuildRows).get
           // The merged pair first
           def merged(keys: IndexedSeq[BExpr], pos: Array[Int]) = (keys(k) +: keys.patch(k, Nil, 1))
-            .map(_.lower(pos))
+            .map(keyExpr(_, pos))
           MergeJoinOp(
             lower(left),
             lower(right),
@@ -625,8 +633,8 @@ object Lowering:
             lower(left),
             lower(right),
             kind,
-            lk.map(_.lower(lpos)),
-            rk.map(_.lower(rpos)),
+            lk.map(keyExpr(_, lpos)),
+            rk.map(keyExpr(_, rpos)),
             residual.map(_.lower(positions(j.inputs))),
             buildLeft,
             p.schema,
@@ -638,8 +646,8 @@ object Lowering:
           AsOfJoinOp(
             lower(left),
             lower(right),
-            lk.map(_.lower(lpos)),
-            rk.map(_.lower(rpos)),
+            lk.map(keyExpr(_, lpos)),
+            rk.map(keyExpr(_, rpos)),
             lv.lower(lpos),
             rv.lower(rpos),
             op,
