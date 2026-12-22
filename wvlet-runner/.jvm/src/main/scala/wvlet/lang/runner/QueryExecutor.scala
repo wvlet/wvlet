@@ -2167,7 +2167,7 @@ class QueryExecutor(
         val result =
           try super.executeCommand(cmd)
           finally
-            if e.analyze && UdfCalls.inPlan(e.child) then
+            if UdfCalls.inPlan(e.child) then
               stopScriptFunctions()
         explainFederation(e.child).foreach(printOutput)
         result

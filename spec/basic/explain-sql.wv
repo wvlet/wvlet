@@ -1,5 +1,8 @@
 -- explain raw sql
 explain sql"""
+with
+  customer(c_custkey) as (values (1), (2)),
+  orders(o_orderkey, o_custkey, o_comment) as (values (10, 1, ''special requests''), (11, 2, ''''))
 select
   c_count,
   count(*) as custdist

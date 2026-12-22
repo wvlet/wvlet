@@ -16,6 +16,7 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.atomic.AtomicLong
+import scala.jdk.CollectionConverters.*
 
 /**
   * What one operator of a profiled plan did, summed over the copies of it that run on parts of the
@@ -101,10 +102,14 @@ object OperatorStats:
 
   private val running = ThreadLocal[Frame]()
 
-  /** Stats for an operator made now: null unless the current query is profiled */
+  /**
+    * Stats for an operator made now: null unless the current query is profiled. An operator that
+    * another one makes while it runs (to join a spilled partition, say) has none either, so that
+    * its time counts for the one that made it
+    */
   private[engine] def forNewOperator(): OperatorStats =
     val p = QueryProfile.current
-    if p == null then
+    if p == null || running.get() != null then
       null
     else
       p.newStats()
@@ -169,18 +174,15 @@ final class QueryProfile:
   private[exec] val shown = java.util.concurrent.ConcurrentHashMap.newKeySet[OperatorStats]()
 
   /** The time in operators that the explained plan doesn't show: those run while planning */
-  def hiddenBusyNanos: Long = operators
-    .stream()
-    .filter(s => !shown.contains(s))
-    .mapToLong(_.busyNanos)
-    .sum()
+  def hiddenBusyNanos: Long =
+    operators.asScala.iterator.filterNot(shown.contains).map(_.busyNanos).sum
 
   /** Whether the query ran, so that `explain` shows what the operators did */
   @volatile
   private[engine] var hasRun: Boolean = false
 
   /** The threads' time in the query's operators, those run while planning included */
-  def totalBusyNanos: Long = operators.stream().mapToLong(_.busyNanos).sum().max(1L)
+  def totalBusyNanos: Long = operators.asScala.iterator.map(_.busyNanos).sum.max(1L)
 
   /** Run `body`, which computes estimates for display only, and keep its time apart */
   private[engine] def estimate[A](body: => A): A =

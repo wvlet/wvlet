@@ -92,6 +92,16 @@ class ExplainAnalyzeTest extends UniTest:
     output(duckdb, "explain from [[1]] as t(a)") shouldContain "Values"
   }
 
+  test("should count the row groups of partitions that a filter skips") {
+    val dir = java.nio.file.Files.createTempDirectory("explain-analyze").toString
+    Seq(1, 2, 3).foreach { p =>
+      java.nio.file.Files.createDirectories(java.nio.file.Path.of(dir, s"p=${p}"))
+      output(engine, s"from [[1], [2]] as t(id) save to '${dir}/p=${p}/data.parquet'")
+    }
+    output(engine, s"explain analyze from '${dir}' where p >= 2") shouldContain
+      "row groups 2 of 3"
+  }
+
   test("should keep analyze usable as a name") {
     output(engine, "explain from [[1]] as analyze(a) select analyze.a") shouldContain "a"
   }

@@ -221,7 +221,7 @@ describe
 where column_name like '%name%'
 ```
 
-`explain` prints the plan of a query without running it. On the Wvlet engine, it is the plan the engine would run, with the number of rows it expects from each operator. On other connectors, it is the logical plan, one operator per line, with the position of each in the source:
+`explain` prints the plan of a query instead of its result. On the Wvlet engine, it is the plan the engine would run, with the number of rows it expects from each operator. The engine still computes the scalar subqueries and shared CTEs that it needs to choose a plan. On other connectors, it is the logical plan, one operator per line, with the position of each in the source:
 
 ```wvlet
 explain from nation where n_regionkey = 1

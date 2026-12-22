@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.connector.QueryStats
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.exec.JoinSpill
 import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
@@ -27,14 +28,16 @@ class EngineExplainAnalyzeTest extends UniTest:
     CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
   )
 
-  private val engine =
-    val e = WvletEngine(baseDir = "spec/tpch")
+  private def newEngine(spillAt: Option[Long] = None) =
+    val e = WvletEngine(baseDir = "spec/tpch", spillThreshold = spillAt)
     EngineTPCHBench
       .tables
       .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
     e
 
-  private def analyzed(name: String): String =
+  private val engine = newEngine()
+
+  private def analyzed(name: String, engine: WvletEngine = engine): String =
     val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
     val ctx       = compiler.compileSingleUnit(unit).context
     given Context = ctx
@@ -50,6 +53,15 @@ class EngineExplainAnalyzeTest extends UniTest:
       // Each line is rounded to 0.1%
       (total - 100).abs < 2.5 shouldBe true
       text shouldNotContain "not run"
+  }
+
+  test("should count what an operator does with spilled data for that operator") {
+    val before = JoinSpill.partitionsJoined.get()
+    val text   = analyzed("q3", newEngine(spillAt = Some(100000L)))
+    (JoinSpill.partitionsJoined.get() > before) shouldBe true
+    val total =
+      share.findAllMatchIn(text.substring(text.indexOf("\n\n"))).map(_.group(1).toDouble).sum
+    (total - 100).abs < 2.5 shouldBe true
   }
 
   test("should report the rows scanned while a query runs, to a monitor that asks for it") {

@@ -88,7 +88,7 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
 
       override def newQuery(sql: String): Unit = printLine(f"Query starting...")
 
-      override def engineProgressMillis: Option[Long] = Option.when(terminal.isRealTerminal)(300L)
+      override def engineProgressMillis: Option[Long] = Option.when(terminal.isRealTerminal)(100L)
 
       override def reportProgress(metric: QueryMetric): Unit =
         metric match

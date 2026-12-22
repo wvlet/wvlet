@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
@@ -325,7 +326,7 @@ private[catalog] final class ParquetFolder(
     */
   def scanSplits(spec: ScanSpec): Option[ScanSplits] =
     if listing.isPartitioned || evolved then
-      partitionSplits(spec).filter(_.parts.size > 1)
+      partitionSplits(spec, minParts = 2)
     else
       fileSplits(spec)
 
@@ -359,11 +360,12 @@ private[catalog] final class ParquetFolder(
     * columns it lacks; its partition values are added as constant columns, and the columns it lacks
     * as NULLs. The row filter's conjuncts on partition keys are decided by each file's values
     * ([[ParquetFolder.decideKeys]]): a file they reject is skipped, and the file reads the rest.
-    * None when no row group is left
+    * None when fewer than `minParts` row groups are left
     */
   private def partitionSplits(
       spec: ScanSpec,
-      bucketOf: Option[Int => Int] = None
+      bucketOf: Option[Int => Int] = None,
+      minParts: Int = 1
   ): Option[ScanSplits] =
     val keys    = listing.keys
     val cols    = spec.columns.getOrElse(schema.names)
@@ -411,7 +413,7 @@ private[catalog] final class ParquetFolder(
         (i, fs, files(i).selectedRowGroups(fs))
       }
       .filter(_._3.nonEmpty)
-    if selected.isEmpty then
+    if selected.iterator.map(_._3.size).sum < minParts then
       None
     else
       val types = cols.map(c => schema.fields.find(_.name == c).map(_.ptype).getOrElse(PType.AnyT))
@@ -467,7 +469,13 @@ private[catalog] final class ParquetFolder(
             )
       }
       val holders = held.result()
-      selected.foreach((i, fs, groups) => files(i).recordRead(fs, groups))
+      if OperatorStats.isCounting then
+        selected.foreach((i, fs, groups) => files(i).recordRead(fs, groups))
+        val read = selected.map(_._1).toSet
+        files
+          .indices
+          .filterNot(read)
+          .foreach(i => OperatorStats.recordRowGroups(0, files(i).rowGroupCount, 0))
       Some(
         ScanSplits(
           parts.result(),
