@@ -117,6 +117,24 @@ enum Optimization(val name: String):
   case ParquetDatasetSchemaCache extends Optimization("parquet_dataset_schema_cache")
 
   /**
+    * Decode the row groups of a Parquet footer directly into its metadata
+    * ([[wvlet.lang.engine.catalog.ParquetFooterReader]]) instead of through uni's generic Thrift
+    * values: the first query on a file waits for its footer, which describes thousands of column
+    * chunks in a large file (TPC-DS SF10's fact tables). The footers are shared by the process, so
+    * the `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case ParquetDirectFooter extends Optimization("parquet_direct_footer")
+
+  /**
+    * Read the row groups that a column's statistics (distinct strings, run lengths) come from as
+    * tasks of the engine's pool: planning the first query on a file waits for them. The statistics
+    * are shared by the process, so its `wvlet.engine.optimizer.disabled` system property (or
+    * environment variable) turns this off, not a query's options
+    */
+  case ParallelColumnSamples extends Optimization("parallel_column_samples")
+
+  /**
     * The files of a local folder read as single-file sources
     * ([[wvlet.lang.engine.catalog.ParquetFolder]]) read their schema, row counts, and statistics
     * through [[wvlet.lang.engine.catalog.ParquetFooterCache]], even when the folder's source
