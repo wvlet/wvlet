@@ -21,7 +21,7 @@ An engine is only useful if it is fast, and the first version was much slower th
 
 <!-- truncate -->
 
-Try the query from the figure, here on the TPC-H tiny tables with a smaller count threshold. **Run** runs it in this page on the Wvlet engine compiled to JavaScript, and **Open in Playground** lets you edit it:
+Try the query from the figure on the TPC-H tiny tables. **Run** runs it in this page on the Wvlet engine compiled to JavaScript:
 
 ```wvlet run
 from tpch.tiny.lineitem
@@ -38,7 +38,7 @@ order by disc_ratio desc
 
 ## A vectorized columnar DBMS as fast as DuckDB
 
-We compared the engine on the JVM with DuckDB, the reference for in-process analytics, on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
+We compared the engine on the JVM with DuckDB on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
 ![Geometric mean of each engine's query time divided by DuckDB's time at SF10. Wvlet is at 1.02x on TPC-H and 0.90x on TPC-DS. ClickHouse and DataFusion are between 1.66x and 1.97x.](./ratio-vs-duckdb.svg)
 
@@ -54,11 +54,11 @@ The next figure shows where the engine sits in Wvlet. The compiler turns a query
 
 The columnar engine processes a batch of column values at a time and uses all cores with [morsel-driven parallelism](https://db.in.tum.de/~leis/papers/morsels.pdf). Its optimizer rules include [DPccp](https://www.vldb.org/conf/2006/p930-moerkotte.pdf) join ordering, [eager aggregation](https://www.vldb.org/conf/1995/P345.PDF), and DuckDB's perfect hash joins. We adopted a technique only when other engines found it effective across workloads, so no rule targets a specific benchmark query. Each rule has its own switch, and we checked that no rule slows a TPC query down beyond run-to-run noise.
 
-Most of the gain comes from reading less data. The keys from one side of a hash join filter the scan of the other side, and rewrites such as turning a filtering join into a semi join make TPC-DS q95 10x faster. The Parquet and Snappy measurements led to fixes in Uni's Parquet reader, so any Scala application that uses Uni gets the faster reader too.
+Most of the gain comes from reading less data. The keys from one side of a hash join filter the scan of the other side, and rewrites such as turning a filtering join into a semi join make TPC-DS q95 10x faster. The Parquet and Snappy measurements led to fixes in Uni's Parquet reader.
 
 ## One portable engine for your terminal, your browser, and your code
 
-Because the engine is built on Uni, the same code runs on the JVM, as JavaScript, and as a native library. To try it on an Apple silicon Mac or Linux, install `wvlet` with Homebrew and start the REPL with `wv`. It comes with TPC-H data, and each query ends with `;`:
+To try the engine on an Apple silicon Mac or Linux, install `wvlet` with Homebrew and start the REPL with `wv`. It comes with TPC-H data, and each query ends with `;`:
 
 ```bash
 brew install wvlet/wvlet/wvlet
@@ -91,11 +91,11 @@ The same engine also runs in these places:
 | --- | --- | --- |
 | Browser | [Wvlet Playground](https://wvlet.org/wvlet/playground/) | JavaScript |
 | Node.js | `npm install -g @wvlet/cli` | JavaScript |
-| Java and Scala | [Embedded engine](/docs/bindings/jvm) in your JVM process | JVM |
-| BI tools and Spark | [JDBC driver](/docs/bindings/jdbc) for DBeaver, DataGrip, and Spark | JVM |
-| Python | `pip install wvlet`, which [runs queries in your Python process](/docs/bindings/python) | native |
+| Java and Scala | [Embedded engine](/docs/bindings/jvm) | JVM |
+| BI tools and Spark | [JDBC driver](/docs/bindings/jdbc) | JVM |
+| Python | [`pip install wvlet`](/docs/bindings/python) | native |
 | C, C++, and Rust | [`libwvlet`](/docs/bindings/c) through a C interface | native |
-| VS Code | The [Wvlet extension](/docs/usage/vscode) runs a query in the editor, with nothing else to install | JavaScript |
+| VS Code | [Wvlet extension](/docs/usage/vscode) | JavaScript |
 
 See [Language Bindings](/docs/bindings/) for the status of each binding.
 
