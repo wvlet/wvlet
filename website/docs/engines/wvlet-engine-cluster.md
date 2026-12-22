@@ -41,6 +41,8 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
    wvlet run -t wvlet --host localhost --port 9090 "from '/data/lineitem.parquet' group by l_returnflag agg _.count"
    ```
 
+To run the server and the workers as services, in containers, or on Kubernetes, see [Deploying a Cluster](wvlet-engine-cluster-deploy.md).
+
 To try it on one machine, leave out `--cluster-host` and start two workers in other terminals with `--advertise localhost`.
 
 :::warning

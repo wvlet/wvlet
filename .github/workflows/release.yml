@@ -175,6 +175,30 @@ jobs:
           python3 .github/scripts/maven_repo.py metadata target/sona-staging "${dest}" target/repo-metadata
           aws s3 cp target/repo-metadata/ "${dest}/" --recursive --cache-control "no-cache"
 
+  container_image:
+    name: Publish the container image
+    needs: [release, platform_packages]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and push ghcr.io/wvlet/wvlet:(version)
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          mkdir -p target/image
+          for p in x64:amd64 arm64:arm64; do
+            gh release download "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" \
+              --pattern "wvlet-cli-${VERSION}-linux-${p%:*}.tar.gz" \
+              --output "target/image/wvlet-cli-${p#*:}.tar.gz"
+          done
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --tag "ghcr.io/wvlet/wvlet:${VERSION}" -f packaging/container/Dockerfile target/image
   homebrew:
     name: Update homebrew-wvlet
     # The formula downloads the per-platform packages, so wait for all of them
