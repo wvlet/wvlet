@@ -108,6 +108,7 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     * A name in quotes, where a doubled quote stands for one: `"my""col"` is `my"col`
     */
   private def getQuotedName(quote: Char, token: SqlToken): Unit =
+    val start = offset
     consume(quote)
     var done = false
     while !done do
@@ -119,8 +120,7 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
         else
           done = true
       else if ch == SU && isAtEnd then
-        // Reports the unclosed name
-        consume(quote)
+        failUnclosed("quoted name", start)
         done = true
       else
         putChar(ch)

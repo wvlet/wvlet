@@ -77,6 +77,11 @@ class SqlQuotingTest extends UniTest:
     reprint(sql, DBType.Hive) shouldBe sql
   }
 
+  test("read a quoted key of a SQL map as a column") {
+    for name <- List("k", "x.y") do
+      reprint(s"select map {\"${name}\": 1} from t") shouldContain s"{\"${name}\": 1}"
+  }
+
   test("keep quoted names in the flow form of a SQL query") {
     for sql <- quotedNames.init do
       val flow = WvletGenerator().print(SqlParser(CompilationUnit.fromSqlString(sql)).parse())

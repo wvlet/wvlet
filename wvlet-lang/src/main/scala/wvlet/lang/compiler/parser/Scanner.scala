@@ -512,6 +512,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     pushComment()
 
   protected def getSingleQuoteString(): Unit =
+    val start = offset
     consume('\'')
 
     @scala.annotation.tailrec
@@ -528,7 +529,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
               current.token = tokenTypeInfo.singleQuoteString
               current.str = flushTokenString()
         case SU if isAtEnd =>
-          // Unclosed string literal
+          failUnclosed("string literal", start)
           consume('\'')
         case _ =>
           putChar(ch)
@@ -607,26 +608,31 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       putChar('"')
       false
 
+  /** Reads the rest of a comment after its opening `/` and `*` */
   protected def getBlockComment(): Unit =
+    val start = offset
     @tailrec
-    def readToCommentEnd(): Unit =
-      putChar(ch)
-      nextChar()
-      if ch == '*' then
-        putChar(ch)
-        nextChar()
-        if ch == '/' then
-          putChar(ch)
-          nextChar()
-        else
-          readToCommentEnd()
+    def readToCommentEnd(afterStar: Boolean): Unit =
+      if ch == SU && isAtEnd then
+        failUnclosed("comment", start)
       else
-        readToCommentEnd()
+        val c = ch
+        putChar(c)
+        nextChar()
+        if !(afterStar && c == '/') then
+          readToCommentEnd(c == '*')
 
-    readToCommentEnd()
+    readToCommentEnd(afterStar = false)
     current.token = tokenTypeInfo.commentToken
     current.str = flushTokenString()
     pushComment()
+
+  /** Fails at `start`, unless the text is being typed, as in the REPL (`reportErrorToken`) */
+  protected def failUnclosed(what: String, start: Int): Unit =
+    if !config.reportErrorToken then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(s"Unclosed ${what}", sourceFile.sourceLocationAt(start))
 
 end ScannerBase
 

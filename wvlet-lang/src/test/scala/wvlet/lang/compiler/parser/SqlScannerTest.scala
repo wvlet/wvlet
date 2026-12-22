@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.SourceFile
 
@@ -95,6 +97,30 @@ class SqlScannerTest extends UniTest:
       SqlToken.DOUBLE_QUOTE_STRING -> "a",
       SqlToken.DOUBLE_QUOTE_STRING -> "b"
     )
+  }
+
+  test("end a block comment at its first */") {
+    for comment <- List("/**/", "/***/", "/* a **/", "/*/ a */", "/* a * b */") do
+      checkTokens(s"${comment} 1", SqlToken.COMMENT -> comment, SqlToken.INTEGER_LITERAL -> "1")
+  }
+
+  test("report unclosed comments, names, and strings") {
+    for (text, what) <- List(
+        "/* a"  -> "comment",
+        "/*/"   -> "comment",
+        "`a``"  -> "quoted name",
+        "\"a"   -> "quoted name",
+        "'it''" -> "string literal"
+      )
+    do
+      val e = intercept[WvletLangException] {
+        SqlParser(CompilationUnit.fromSqlString(s"select 1 as x, ${text}")).parse()
+      }
+      e.getMessage shouldContain s"Unclosed ${what}"
+    val e = intercept[WvletLangException] {
+      WvletParser(CompilationUnit.fromWvletString("from [[1]] as t(a) /* note")).parse()
+    }
+    e.getMessage shouldContain "Unclosed comment"
   }
 
   test("scan >> as two GT tokens") {

@@ -3821,7 +3821,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           case SqlToken.R_BRACE =>
           // ok
           case _ =>
-            val key = expression()
+            val key =
+              expression() match
+                // A column, where a flow query's {"a": 1} has the string a as its key
+                case d: DoubleQuotedIdentifier =>
+                  BackQuotedIdentifier(d.unquotedValue, DataType.UnknownType, d.span)
+                case other =>
+                  other
             consume(SqlToken.COLON)
             val value = expression()
             entries += MapEntry(key, value, spanFrom(t))
