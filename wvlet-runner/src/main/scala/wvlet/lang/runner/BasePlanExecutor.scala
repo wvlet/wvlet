@@ -697,12 +697,33 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           .INVALID_ARGUMENT
           .newException(s"for-loop until query returned no table result", loop.sourceLocation)
 
+  /** Whether the active connector is the wvlet engine, and `r` runs on it alone */
+  protected def runsOnEngine(r: Relation)(using context: Context): Boolean =
+    activeEngineSession.isDefined
+
   protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match
       case e: ExecuteExpr =>
         val cmd = GenSQL.generateExecute(e.expr)
         runStatements(List(cmd))
         QueryResult.empty
+      case e @ ExplainPlan(r: Relation, _, _, _, _) if runsOnEngine(r) =>
+        val session = activeEngineSession.get
+        printOutput(
+          if e.analyze then
+            session.explainAnalyze(r)
+          else
+            session.explain(r)
+        )
+        QueryResult.empty
+      case e: ExplainPlan if e.analyze =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "explain analyze runs queries over the wvlet engine's own tables and files only. Use " +
+              "explain to show the plan of this statement",
+            e.sourceLocation
+          )
       case e: ExplainPlan =>
         // Expand RawSQL to a logical plan
         val plan = e

@@ -571,6 +571,34 @@ object Stats:
   end treeRows
 
   /**
+    * The rows the planner expects of p, for `explain`: [[treeRows]], or None where that would be a
+    * default or the rows of an input rather than an estimate of p
+    */
+  def expectedRows(p: RuntimePlan, options: OptimizerOptions): Option[Double] =
+    def known(p: RuntimePlan): Boolean =
+      p match
+        case Scan(source, _, _, _) =>
+          source.estimatedRows.isDefined
+        case CTERef(cte, _) =>
+          cte.rows.isDefined
+        case Values(columns, rows) =>
+          columns.nonEmpty
+        case Join(left, right, _, leftKeys, _, _, _) =>
+          leftKeys.nonEmpty && known(left) && known(right)
+        case InnerJoins(_, _) | Distinct(_) | SetOp(_, _, _, _, _) =>
+          false
+        case Filter(_, _, _) | Project(_, _, _) | Sort(_, _, _) | Limit(_, _, _) | Union(_, _) |
+            Aggregate(_, _, _, _) | Window(_, _, _) | Sample(_, SampleSize.Rows(_, _)) =>
+          p.children.forall(known)
+        case _ =>
+          false
+    p match
+      case Values(_, rows) =>
+        Some(rows.size.toDouble)
+      case _ =>
+        Option.when(known(p))(treeRows(p, options, build = true))
+
+  /**
     * Estimated fraction of the rows of p passing all of `conds`: with `range_selectivity`, the
     * range comparisons of each integer or date column with known [min, max] as one interval
     * ([[RangeSelectivity.conjunction]]), and the [[selectivity]] of each other condition

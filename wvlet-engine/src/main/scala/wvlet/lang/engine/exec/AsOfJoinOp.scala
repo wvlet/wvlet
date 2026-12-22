@@ -95,7 +95,7 @@ class AsOfJoinOp(
     }
     groupValues = groupRows.map(_.map(values.get))
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if build == null then
       buildTable()
     var out: Batch = null

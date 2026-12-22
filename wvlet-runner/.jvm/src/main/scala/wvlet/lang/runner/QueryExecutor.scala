@@ -2155,10 +2155,20 @@ class QueryExecutor(
 
   end explainFederation
 
+  override protected def runsOnEngine(r: Relation)(using context: Context): Boolean =
+    super.runsOnEngine(r) && {
+      val plan = withModelsInlined(r)
+      placementOf(plan) == Placement.Active && !readsOtherConnectors(plan)
+    }
+
   override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match
       case e: ExplainPlan =>
-        val result = super.executeCommand(cmd)
+        val result =
+          try super.executeCommand(cmd)
+          finally
+            if e.analyze && UdfCalls.inPlan(e.child) then
+              stopScriptFunctions()
         explainFederation(e.child).foreach(printOutput)
         result
       case other =>

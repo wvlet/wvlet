@@ -170,7 +170,7 @@ class WindowOp(
         ""
     s"(${calls.map(_.display).mkString(", ")}${top}${streamed})"
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = compute()
     if result.hasNext then

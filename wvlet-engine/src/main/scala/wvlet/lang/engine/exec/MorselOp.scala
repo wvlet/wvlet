@@ -286,7 +286,7 @@ class MorselOp(
         -1L
     val src  = s.parts(k)
     val sc   = seg.scan
-    val part = IteratorOp(sc.schema, () => src().map(sc.narrow), sc.name, rows)
+    val part = IteratorOp(sc.schema, () => src().map(sc.narrow), sc.name, rows).withStatsOf(sc)
     // A part's partial tables count while the part runs (20 parts hold one each), and return once
     // it is drained, also on the calling thread. Its output counts until read (see drainPart)
     val memory = queryMemory.child()
@@ -405,7 +405,7 @@ class MorselOp(
     else
       val seg = segments(nextSegment)
       nextSegment += 1
-      seg.scan.source.scanSplits(seg.scan.spec).orElse(slices(seg.scan)) match
+      seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan)) match
         case Some(s) =>
           openParts(seg, s)
         case None =>
@@ -471,7 +471,7 @@ class MorselOp(
     s.foreach(x => slicedPartCount += x.parts.size)
     s
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !started then
       started = true
       // e.g. hash join builds, which parts share and must not wait for inside pool threads
@@ -480,7 +480,7 @@ class MorselOp(
       if segments.size == 1 then
         val s = segments.head
         nextSegment = 1
-        s.scan.source.scanSplits(s.scan.spec).orElse(slices(s.scan)) match
+        s.scan.charge(s.scan.source.scanSplits(s.scan.spec)).orElse(slices(s.scan)) match
           case Some(sp) =>
             openParts(s, sp)
           case None =>
@@ -542,7 +542,7 @@ class MorselOp(
     end while
     current.next()
 
-  end next
+  end nextBatch
 
   private var finished = false
 

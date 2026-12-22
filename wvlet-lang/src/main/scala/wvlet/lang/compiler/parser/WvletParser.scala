@@ -1115,6 +1115,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         Describe(r, spanFrom(t))
       case WvletToken.EXPLAIN =>
         consume(WvletToken.EXPLAIN)
+        // Not a keyword: `analyze` stays usable as a name
+        val analyze =
+          scanner.lookAhead() match
+            case a if a.token == WvletToken.IDENTIFIER && a.str == "analyze" =>
+              consume(WvletToken.IDENTIFIER)
+              true
+            case _ =>
+              false
         val t2 = scanner.lookAhead()
         val r  =
           t2.token match
@@ -1123,7 +1131,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               RawSQL(rawSQL, spanFrom(t))
             case _ =>
               query()
-        ExplainPlan(r, span = spanFrom(t))
+        ExplainPlan(r, analyze = analyze, span = spanFrom(t))
       case WvletToken.USE =>
         use()
       case WvletToken.CREATE =>

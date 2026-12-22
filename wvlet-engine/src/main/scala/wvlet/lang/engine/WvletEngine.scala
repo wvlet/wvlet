@@ -547,46 +547,57 @@ class WvletEngine(
     *     are unreachable, so the heap is free again.
     */
   def runQuery[A](r: Relation)(run: (Operator, MemoryContext) => A)(using ctx: Context): A =
-    asQuery {
-      QueryToken.asQuery { token =>
-        val memory = newQueryMemory()
+    runQuery(r, null)(run)
+
+  // Runs a query as above, counting what its operators do in `profile` (null: not counted)
+  private def runQuery[A](r: Relation, profile: QueryProfile)(
+      run: (Operator, MemoryContext) => A
+  )(using ctx: Context): A = asQuery {
+    QueryToken.asQuery { token =>
+      if profile != null then
+        token.profile = profile
+      ctx
+        .queryProgressMonitor
+        .engineProgressMillis
+        .foreach(ms => token.progress = QueryProgress(ctx.queryProgressMonitor, ms))
+      val memory = newQueryMemory()
+      try
         try
-          try
-            MemoryContext.withCurrent(memory) {
-              val op =
-                try
-                  queryPlan(GenSQL.expand(r, ctx))
-                catch
-                  case e: Throwable =>
-                    token.abandon()
-                    memory.abandon()
-                    throw e
+          MemoryContext.withCurrent(memory) {
+            val op =
               try
-                run(op, memory)
+                queryPlan(GenSQL.expand(r, ctx))
               catch
                 case e: Throwable =>
                   token.abandon()
                   memory.abandon()
                   throw e
-              finally
-                // Closing waits for the query's tasks, and runs after the token stopped them
-                QueryToken.closing(token)(op.close())
-            }
-          finally memory.close()
-        catch
-          case e: OutOfMemoryError =>
-            throw MemoryContext.outOfHeap(memory, e)
-          case e: ArithmeticException =>
-            throw NumberOutOfRange(e)
-          case _: StackOverflowError =>
-            throw StatusCode
-              .EXPRESSION_DEPTH_LIMIT_EXCEEDED
-              .newException(
-                "Max expression depth limit exceeded: the query is nested too deeply to plan or run"
-              )
-        end try
-      }
+            try
+              run(op, memory)
+            catch
+              case e: Throwable =>
+                token.abandon()
+                memory.abandon()
+                throw e
+            finally
+              // Closing waits for the query's tasks, and runs after the token stopped them
+              QueryToken.closing(token)(op.close())
+          }
+        finally memory.close()
+      catch
+        case e: OutOfMemoryError =>
+          throw MemoryContext.outOfHeap(memory, e)
+        case e: ArithmeticException =>
+          throw NumberOutOfRange(e)
+        case _: StackOverflowError =>
+          throw StatusCode
+            .EXPRESSION_DEPTH_LIMIT_EXCEEDED
+            .newException(
+              "Max expression depth limit exceeded: the query is nested too deeply to plan or run"
+            )
+      end try
     }
+  }
 
   /**
     * Run `body` (planning and running one query) as one query of the engine's task pool: with
@@ -606,9 +617,63 @@ class WvletEngine(
     try MemoryContext.withCurrent(memory)(body)
     finally memory.close()
 
+  /** The physical plan of a query */
   def explain(r: Relation)(using ctx: Context): String = asQuery {
     withPlanningMemory(physicalPlan(GenSQL.expand(r, ctx)).explain())
   }
+
+  /** The physical plan of a query with the rows the planner expects of each operator */
+  def explainWithEstimates(r: Relation)(using ctx: Context): String = asQuery {
+    QueryToken.asQuery { token =>
+      token.profile = QueryProfile()
+      withPlanningMemory {
+        val op = physicalPlan(GenSQL.expand(r, ctx))
+        try op.explain()
+        finally op.close()
+      }
+    }
+  }
+
+  /**
+    * Run a query, drop its rows, and return its physical plan with the rows and the time of each
+    * operator ([[OperatorStats]]) under a summary of the query's times and memory. It runs in this
+    * process, without the accelerator
+    */
+  def explainAnalyze(r: Relation)(using ctx: Context): String =
+    val profile = QueryProfile()
+    val start   = System.nanoTime()
+    noAccelerator().runQuery(r, profile) { (op, memory) =>
+      val planned = System.nanoTime()
+      var rows    = 0L
+      var b       = op.next()
+      while b != null do
+        rows += b.size
+        b = op.next()
+      val done = System.nanoTime()
+      profile.hasRun = true
+      def ms(nanos: Long): String = f"${nanos / 1e6}%,.1f ms"
+      // The estimates only shown aren't part of the query's planning
+      val planning = planned - start - profile.estimateNanos
+      val plan     = op.explain()
+      val hidden   = profile.hiddenBusyNanos
+      // Their plans are gone: only their results are in the plan
+      val whilePlanning =
+        if hidden == 0 then
+          ""
+        else
+          f"Operators run while planning (subqueries, statistics), not shown below: ${ms(
+              hidden
+            )} " + f"(${hidden * 100.0 / profile.totalBusyNanos}%.1f%%)\n"
+      f"""Returned ${rows}%,d rows in ${ms(planning + done - planned)}: planning ${ms(
+          planning
+        )}, execution ${ms(done - planned)}
+         |Operator time ${ms(profile.totalBusyNanos)} on up to ${TaskRunner
+          .default
+          .parallelism} thread(s), peak memory ${memory.peakBytes / 1e6}%,.1f MB
+         |""".stripMargin + whilePlanning + "\n" + plan
+    }
+
+  end explainAnalyze
 
   /**
     * Plan a query and return each stage, for tools that show how the engine plans it: the runtime

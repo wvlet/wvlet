@@ -342,7 +342,7 @@ class HashAggOp(
 
   end passThrough
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if passing then
       val b = child.next()
       return if b == null then
@@ -445,7 +445,7 @@ class HashAggOp(
     val aggVecs = accs.map(_.result(numGroups))
     Batch(keyVecs ++ aggVecs, numGroups)
 
-  end next
+  end nextBatch
 
 end HashAggOp
 

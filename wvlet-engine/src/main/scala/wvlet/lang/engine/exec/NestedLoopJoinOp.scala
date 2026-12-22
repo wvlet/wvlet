@@ -47,7 +47,7 @@ class NestedLoopJoinOp(
     bounded = b
     this
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if finished then
       return null
     if build == null then
@@ -79,7 +79,7 @@ class NestedLoopJoinOp(
         probing = null
     out
 
-  end next
+  end nextBatch
 
   private def emitUnmatchedBuild(): Batch =
     if buildMatched == null || emittedUnmatched then

@@ -590,8 +590,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     queryEngine.execute(pinReads(r))
   )
 
-  /** The engine's physical plan of a query, without running it */
-  def explain(r: Relation)(using ctx: Context): String = guarded(queryEngine.explain(pinReads(r)))
+  /** The engine's physical plan of a query with the rows it expects, without running it */
+  def explain(r: Relation)(using ctx: Context): String = guarded(
+    queryEngine.explainWithEstimates(pinReads(r))
+  )
+
+  /** Run a query, and return its physical plan with the rows and the time of each operator */
+  def explainAnalyze(r: Relation)(using ctx: Context): String = guarded(
+    queryEngine.explainAnalyze(pinReads(r))
+  )
 
   // ---- Transaction blocks ----
 

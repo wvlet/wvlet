@@ -51,7 +51,7 @@ class UnnestOp(
         PType.AnyT
     }
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var out: Batch = null
     while out == null do
       val in = child.next()

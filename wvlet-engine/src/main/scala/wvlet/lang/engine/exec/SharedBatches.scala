@@ -135,7 +135,7 @@ class StartSharedOp(val child: Operator, shared: Seq[SharedBatches], runner: Tas
 
   override def explain(indent: Int): String = child.explain(indent)
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !started then
       started = true
       handles = shared

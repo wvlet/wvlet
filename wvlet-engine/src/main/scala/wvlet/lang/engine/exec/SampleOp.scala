@@ -142,7 +142,7 @@ class SampleOp(
   private val taken     = mutable.ArrayBuffer.empty[Chunk]
   private var takenRows = 0L
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       fromParts = parts.exists(_.source.open())
       result = SampleOp.coalesce(

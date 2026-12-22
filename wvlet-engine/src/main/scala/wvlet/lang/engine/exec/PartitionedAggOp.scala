@@ -236,7 +236,7 @@ class PartitionedAggOp(
   // The buffered input's reservation, released when the input spills
   private val inputMemory = memory.child()
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = aggregate()
     if result.hasNext then

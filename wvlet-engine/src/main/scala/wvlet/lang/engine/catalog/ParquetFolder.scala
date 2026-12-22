@@ -467,6 +467,7 @@ private[catalog] final class ParquetFolder(
             )
       }
       val holders = held.result()
+      selected.foreach((i, fs, groups) => files(i).recordRead(fs, groups))
       Some(
         ScanSplits(
           parts.result(),
@@ -517,6 +518,7 @@ private[catalog] final class ParquetFolder(
     if total <= 1 && bucketOf.isEmpty then
       None
     else
+      selected.foreach((i, groups) => files(i).recordRead(spec, groups))
       val kept    = selected.filter(_._2.nonEmpty)
       val holders = kept.map((i, groups) => ParquetFolder.FileHolder(files(i), spec, groups))
       Some(

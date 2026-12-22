@@ -179,7 +179,7 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
     plan.explain.linesIterator.map(l => s"${"  " * indent}${l}").mkString("\n")
   )
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if rows == null then
       rows = execute().iterator
     if rows.hasNext then

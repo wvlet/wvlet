@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.JoinOrderOptimizer
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.ColRef
@@ -104,6 +105,7 @@ object Lowering:
       presizeAggs: Boolean = false,
       inSet: Boolean = false,
       accelerator: Option[PlanAccelerator] = None,
+      estimates: Option[OptimizerOptions] = None,
       footerCache: Boolean = false,
       windowTopN: Boolean = false,
       windowKernels: Boolean = false,
@@ -155,6 +157,7 @@ object Lowering:
       remoteStringKeyFilters,
       presizeAggs,
       accelerator,
+      estimates,
       footerCache,
       windowTopN,
       windowKernels,
@@ -224,6 +227,8 @@ object Lowering:
       remoteStringKeyFilters: Boolean,
       presizeAggs: Boolean,
       accelerator: Option[PlanAccelerator],
+      // Set for a profiled query: record the expected rows of each operator
+      estimates: Option[OptimizerOptions],
       footerCache: Boolean,
       windowTopN: Boolean,
       windowKernels: Boolean,
@@ -335,7 +340,15 @@ object Lowering:
         case Some(op) =>
           op
         case None =>
-          lowerNode(p, inSet)
+          val op = lowerNode(p, inSet)
+          estimates.foreach { options =>
+            if op.stats != null then
+              QueryProfile
+                .current
+                .estimate(Stats.expectedRows(p, options))
+                .foreach(op.stats.estimatedRows = _)
+          }
+          op
       end match
 
     end lower

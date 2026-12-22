@@ -1191,7 +1191,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case u: UseConnector =>
           group(wl("use", "connector", expr(u.connector)))
         case e: ExplainPlan =>
-          group(wl("explain", render(e.child)))
+          group(
+            wl(
+              "explain",
+              if e.analyze then
+                Some("analyze")
+              else
+                None
+              ,
+              render(e.child)
+            )
+          )
         case p: PrivilegeCommand =>
           val (verb, prep) =
             p match

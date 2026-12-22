@@ -529,6 +529,7 @@ class ScanOp(
     * tested ([[joinRowFilters]]) are skipped
     */
   def narrow(b: Batch): Batch =
+    QueryProgress.scanned(b.size)
     if rowFilters.isEmpty || b.size == 0 then
       return b
     var sel: Array[Int] = null
@@ -562,7 +563,7 @@ class ScanOp(
     * The next non-empty batch. Each source batch first checks [[QueryToken]], so Ctrl-C in the npm
     * REPL, where the query blocks the only thread, stops a scan between batches
     */
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var b: Batch = null
     while b == null && it.hasNext do
       QueryToken.check()

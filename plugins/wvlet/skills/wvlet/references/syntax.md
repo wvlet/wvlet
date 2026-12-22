@@ -35,6 +35,9 @@ Column types can be declared: `val users(id: int, name: string, active: boolean)
 Catalog discovery: `show tables`, `show tables in sales`, `show schemas`, `show catalogs`
 (also `show databases`), `show models`, `describe orders`, `explain from orders`.
 
+To find what is slow in a query, `explain analyze from orders ...` runs it on the wvlet engine and prints
+each operator's rows (and the estimate), time, and row groups read instead of the result.
+
 ## Filtering and selection
 
 ```wvlet run

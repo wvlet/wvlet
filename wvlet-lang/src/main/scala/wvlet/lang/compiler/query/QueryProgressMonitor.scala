@@ -17,6 +17,12 @@ trait QueryProgressMonitor extends AutoCloseable:
   def reportProgress(metric: QueryMetric): Unit
 
   /**
+    * How often the in-process engine reports the progress of a query ([[reportProgress]]), from the
+    * threads running it; None for never
+    */
+  def engineProgressMillis: Option[Long] = None
+
+  /**
     * The in-process engine planned a statement: `plan` is its physical plan text, evaluated only
     * when a monitor reads it, and `memory` the statement's memory context, readable while and after
     * it runs
@@ -36,6 +42,8 @@ trait QueryProgressMonitor extends AutoCloseable:
   def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
 
   def close(): Unit = {}
+
+end QueryProgressMonitor
 
 object QueryProgressMonitor:
   def noOp: QueryProgressMonitor =

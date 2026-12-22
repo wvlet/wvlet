@@ -88,6 +88,8 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
 
       override def newQuery(sql: String): Unit = printLine(f"Query starting...")
 
+      override def engineProgressMillis: Option[Long] = Option.when(terminal.isRealTerminal)(300L)
+
       override def reportProgress(metric: QueryMetric): Unit =
         metric match
           case stats: QueryStats =>
@@ -97,12 +99,15 @@ class WvletREPL(runner: ScriptRunner, terminal: REPLTerminal) extends AutoClosea
               lastUpdateTimeMillis = t
               val elapsed = stats.elapsedMs.getOrElse(0L)
               val rows    = stats.rowsProcessed.getOrElse(0L)
-              val done    = stats.splitsCompleted.getOrElse(0)
-              val total   = stats.splitsTotal.getOrElse(0)
-              val msg     =
+              // Only a cluster such as Trino's has splits
+              val splits = stats
+                .splitsTotal
+                .map(total => s" ${stats.splitsCompleted.getOrElse(0)}/${total}")
+                .getOrElse("")
+              val msg =
                 f"Query ${stats.state.toString.toLowerCase} ${ElapsedTime.succinctMillis(
                     elapsed
-                  )}%6s [${Count.succinct(rows)} rows] ${done}/${total}"
+                  )}%6s [${Count.succinct(rows)} rows]${splits}"
               printLine(msg)
           case _ =>
 
