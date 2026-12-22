@@ -614,7 +614,7 @@ class BatchExecutorTest extends UniTest:
 
   test("should handle heartbeat loss") {
     val store    = newStore()
-    val executor = HeartbeatControlledExecutor(reportHeartbeat = false, executionDelayMs = 500L)
+    val executor = HeartbeatControlledExecutor(reportHeartbeat = false, executionDelayMs = 30000L)
     val batch    = BatchExecutor(
       executor,
       store,

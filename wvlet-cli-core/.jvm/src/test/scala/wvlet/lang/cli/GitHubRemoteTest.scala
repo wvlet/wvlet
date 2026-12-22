@@ -315,13 +315,21 @@ class GitHubRemoteTest extends UniTest:
         a.server.throttle.set(2)
         a.server.secondaryLimit.set(1)
         val paced = a.pacing.withWriteIntervalMillis(200).withDefaultWaitMillis(100)
-        val r     = db.sync(a.api(paced))
+        val api   = a.api(paced)
+        val r     = db.sync(api)
         r.exported.size shouldBe 1
         a.server.limited.get() shouldBe 3
         text(a.show("d.md")) shouldBe "d\n"
-        val gaps = a.server.writes.toSeq.sliding(2).map(w => w(1) - w(0)).toSeq
-        gaps.nonEmpty shouldBe true
-        gaps.foreach(g => (g >= 150) shouldBe true)
+
+        db.agent("Two files", "e.md" -> bytes("e\n"), "f.md" -> bytes("f\n"))
+        a.server.writes.clear()
+        val start = System.currentTimeMillis()
+        db.sync(api).exported.size shouldBe 1
+        // The nth write is sent at least n intervals after the start; the time between two arrivals
+        // can be shorter when the first is slow to arrive
+        val times = a.server.writes.toSeq
+        times.size > 1 shouldBe true
+        times.zipWithIndex.foreach((t, i) => (t - start >= i * 200L) shouldBe true)
       }
   }
 
