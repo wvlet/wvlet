@@ -48,9 +48,9 @@ object AggregationResolver extends ContextLogSupport:
   /**
     * Select an aggregation-shorthand definition for the member reference `d` with the given call
     * arguments: the name must be a member of the array type, and must not be a member of the
-    * qualifier's own type (e.g. map.size, string.split), which resolves through the typed member
-    * path with dialect selection instead. `knownArgs` is None for a bare member, which resolves
-    * only to a no-arg variant.
+    * qualifier's own type (e.g. map.size, string.split, or a struct's field), which resolves
+    * through the typed member path with dialect selection instead. `knownArgs` is None for a bare
+    * member, which resolves only to a no-arg variant.
     */
   private def findAggShorthand(
       aggFunctions: List[Symbol],
@@ -61,6 +61,7 @@ object AggregationResolver extends ContextLogSupport:
 
     def hasOwnMember: Boolean =
       val qualType = d.qualifier.dataType
+      knownArgs.isEmpty && FunctionInliner.isStructField(d.qualifier, d.name) ||
       qualType.isResolved &&
       ctx
         .findSymbolByName(qualType.typeName)

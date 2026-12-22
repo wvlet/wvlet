@@ -327,6 +327,14 @@ object FunctionInliner extends ContextLogSupport:
     */
   inline val maxInlineExpansionDepth = 100
 
+  /** A field hides a method of the same name, as in `s.size` of `{size: 1} as s` */
+  private[compiler] def isStructField(qualifier: Expression, field: NameExpr): Boolean =
+    qualifier.dataType match
+      case r: DataType.RecordType =>
+        r.hasField(field.leafName)
+      case _ =>
+        false
+
   /**
     * Find a corresponding MethodSymbolInfo for the given function expression. With `bareMember` the
     * expression is treated as a member reference without an argument list, which resolves only to
@@ -338,18 +346,21 @@ object FunctionInliner extends ContextLogSupport:
   def findFunctionDef(
       f: Expression,
       knownArgs: List[FunctionArg] = Nil,
-      bareMember: Boolean = false
+      bareMember: Boolean = false,
+      isCall: Boolean = false
   )(using context: Context): Option[MethodSymbolInfo] =
 
     f match
       case fa: FunctionApply =>
-        findFunctionDef(fa.base, fa.args)
+        findFunctionDef(fa.base, fa.args, isCall = true)
       case i: Identifier =>
         // Collect every visible definition of the name so that dialect-specific variants
         // defined in different compilation units (e.g. per-engine function catalogs) are
         // all considered
         val symbolInfos = context.findAllSymbolsByName(i.toTermName).map(_.symbolInfo)
         selectMethodVariant(symbolInfos, knownArgs, context)
+      case DotRef(qual, field: Identifier, _, _) if !isCall && isStructField(qual, field) =>
+        None
       case d @ DotRef(qual, method: Identifier, _, _) =>
         val methodName = method.toTermName
         val qualType   =
