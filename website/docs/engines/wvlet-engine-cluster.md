@@ -196,6 +196,8 @@ Before you start the next step, check that the file has changed on every host, a
 ## Troubleshooting
 
 - **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
+- **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
 - **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
 - **`The certificate of worker … isn't valid for https://…`**: the worker's certificate must name the host in that URL, which `--advertise` sets, and be signed by an authority in the other hosts' `WVLET_CLUSTER_TLS_CA`. A worker with such a certificate can't join. If its certificate expires later, queries that read from it fail with this message.

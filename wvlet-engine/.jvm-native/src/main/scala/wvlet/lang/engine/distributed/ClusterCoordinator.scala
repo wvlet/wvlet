@@ -15,7 +15,6 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.BuildInfo
 import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
@@ -857,14 +856,7 @@ class ClusterCoordinator(
   // CoordinatorApi
 
   def register(r: WorkerRegistration): Unit =
-    // Fragments and pages have no format of their own across builds
-    if r.build != BuildInfo.version then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Worker ${r.worker.id} runs wvlet ${r.build}, but the coordinator runs ${BuildInfo
-              .version}: install the same version on every host"
-        )
+    r.checkBuild()
     lock.synchronized {
       // A process restarted under the same id or address: the earlier one's attempts are gone
       workers
@@ -2140,6 +2132,8 @@ class ClusterCoordinator(
           options.heartbeatMillis,
           help = () => false,
           check = () => check(),
+          reader = "The server",
+          unreachableMillis = options.leaseMillis * LocatingProducers.UnreachableLeases,
           store = options.exchangeStore
         ),
         idle = () => check()
