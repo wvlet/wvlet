@@ -13,11 +13,13 @@ image: ./social-card.png
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
-Wvlet started in 2024 as a compiler that translates Wvlet queries into SQL for DuckDB, Trino, Snowflake, and Hive ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). But a compiler can't run a query without a database, and it can't join tables that live in different engines. So we gave Wvlet its own query engine, written in Scala.
+Wvlet started in 2024 as a compiler that translates Wvlet queries into SQL for DuckDB, Trino, Snowflake, and Hive ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). But a compiler can't run a query without a database, and it can't join tables that live in different engines.
 
-With the engine, `wvlet run` queries Parquet, Iceberg, JSON, and CSV files with no database to set up, and one [federated query](/docs/usage/federated-queries) can join a Trino table with a local CSV file. SQL generation still works from the same plan.
+So we built Wvlet its own query engine, written in Scala. The engine runs on the JVM at about the speed of DuckDB, which is written in C++. On TPC-H and TPC-DS, its query time is 1.02x and 0.90x of DuckDB's, where lower is faster.
 
-The engine runs on the JVM at about the speed of DuckDB, which is written in C++. On TPC-H and TPC-DS, its query time is 1.02x and 0.90x of DuckDB's, where lower is faster. Because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same code also runs as JavaScript and as native code, even inside your browser.
+With the engine, `wvlet run` queries Parquet, Iceberg, JSON, and CSV files directly, with no database to set up. A [federated query](/docs/usage/federated-queries) can also join a Trino table with a local CSV file.
+
+The engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library. So the same engine also runs as JavaScript in your browser, and as native code.
 
 <!-- truncate -->
 
