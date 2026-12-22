@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /** Flow queries that the generated programs found to fail, on the engine and as SQL on DuckDB */
@@ -62,6 +64,76 @@ class FlowQueryRowsTest extends UniTest:
         "use a grouping key in a second group by",
         "group by s\nagg i.sum as total\ngroup by total\nagg s.upper.max as m",
         "select i, upper(s) from t"
+      ),
+      (
+        "filter groups by a computed key that hides a column, before an agg",
+        "from t\ngroup by n + 1 as n\nwhere n > 5\nagg s.max as m",
+        "select n + 1, max(s) from t where n > 4 group by n"
+      ),
+      (
+        "select a computed key by its position",
+        "from t\ngroup by i > 1 as x\nselect _1, n.sum as total",
+        "select i > 1, sum(n) from t group by 1"
+      ),
+      (
+        "exclude, rename, and shift the columns of grouped rows",
+        "from t\ngroup by i > 9 as x, s\nshift s\nrename x as y\nexclude `arbitrary(i)`, `arbitrary(b)`",
+        "select s, false, n, s from t"
+      ),
+      (
+        "select a computed grouping key by its name",
+        "from t\ngroup by i > 1 as x\nselect x, not x as y",
+        "select distinct i > 1, i <= 1 from t"
+      ),
+      (
+        "filter groups by the name of a computed key",
+        "from t\ngroup by n + 1 as n, s\nwhere n > 5 or s = 'c'\nselect n, s",
+        "select n + 1, s from t where n > 4 or s = 'c'"
+      ),
+      (
+        "aggregate the column that a computed key hides",
+        "from t\ngroup by i % 2 as n\nselect n, n.sum as total, n + n.max as m",
+        "select i % 2, sum(n), i % 2 + max(n) from t group by 1"
+      ),
+      (
+        "read a computed key next to an aggregate of the column it hides",
+        "from t\ngroup by i % 2 as n\nagg n.sum as total, n + 1 as m",
+        "select i % 2, sum(n), i % 2 + 1 from t group by 1"
+      ),
+      (
+        "having an aggregate of the column that a computed key hides",
+        "from t\ngroup by i % 2 as n\nwhere n.sum > 4 and n = 1\nselect n",
+        "select 1"
+      ),
+      (
+        "add a column to grouped rows",
+        "from t\ngroup by i % 2 as x, s\nwhere x = 1\nadd x + 1 as y\nselect x, y, s",
+        "select 1, 2, s from t where i <> 2"
+      ),
+      (
+        "rename a computed key",
+        "from t\ngroup by i > 3 as x\nrename x as y\nselect y",
+        "select false"
+      ),
+      (
+        "left join after a filter of a join",
+        "from t as a\njoin big as b on b.k = a.i\nwhere a.n > 4\nleft join t as c on c.i = a.i\nselect a.i, b.i as j, c.s",
+        "select 1, 5, 'a'"
+      ),
+      (
+        "right join after a filter of a join",
+        "from t as a\njoin big as b on b.k = a.i\nwhere a.n > 5\nright join t as c on c.i = a.i\nselect a.n, b.i as j, c.s",
+        "select null::int, null::int, s from t"
+      ),
+      (
+        "left join a table with the column of a filter",
+        "from t as a\njoin big as b on b.k = a.i\nwhere n > 4\nleft join t as c on c.i = b.k + 1\nselect a.i, c.n",
+        "select 1, 4"
+      ),
+      (
+        "join after filters of outer joins",
+        "from t as a\nleft join big as b on b.k = a.i\nwhere b.k is null\nleft join t as c on c.i = a.i\nwhere c.n = 4\njoin t as d on d.i = a.i\nselect a.i, b.i as j, d.s",
+        "select i, null::int, s from t where i > 1"
       )
     )
   do
@@ -77,6 +149,13 @@ class FlowQueryRowsTest extends UniTest:
     }
 
   end for
+
+  test("reject a filter that DuckDB would read from another column of the select list") {
+    val flow = s"${defs}from t\ngroup by n + 1 as n\nwhere n > 5\nselect n * 2 as n"
+    FlowRows.engine(flow) shouldBe FlowRows.duckdb(cte + "select 12 from t where n = 5")
+    intercept[WvletLangException](FlowRows.generated(flow)).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
+  }
 
   for (name, body, rows) <- List(
       ("a call of a method", "k.or_else(0)", "select i::varchar from t"),
