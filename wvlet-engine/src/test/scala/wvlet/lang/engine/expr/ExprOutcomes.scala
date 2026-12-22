@@ -32,7 +32,8 @@ trait ExprOutcomes:
             null
           else
             v.get(i) match
-              case d: Double =>
+              // On Scala.js a boxed Int is a Double too, so the type decides
+              case d: Double if v.ptype == PType.Float64 =>
                 java.lang.Double.doubleToLongBits(d)
               case other =>
                 other
