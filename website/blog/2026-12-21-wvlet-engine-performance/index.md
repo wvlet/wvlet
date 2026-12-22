@@ -38,7 +38,7 @@ order by disc_ratio desc
 
 ## A vectorized columnar DBMS as fast as DuckDB
 
-We compared the engine on the JVM with DuckDB on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
+We compared Wvlet on the JVM with DuckDB on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
 ![Geometric mean of each engine's query time divided by DuckDB's time at SF10. Wvlet is at 1.02x on TPC-H and 0.90x on TPC-DS. ClickHouse and DataFusion are between 1.66x and 1.97x.](./ratio-vs-duckdb.svg)
 
