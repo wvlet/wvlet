@@ -229,12 +229,12 @@ def _dumps(doc: Any) -> bytes:
     return json.dumps(doc, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
-def _arrow():
+def _arrow(feature: str = "kind='arrow'"):
     try:
         import pyarrow
         return pyarrow
     except ImportError as e:
-        raise ImportError("kind='arrow' needs pyarrow: pip install pyarrow") from e
+        raise ImportError(f"{feature} needs pyarrow: pip install 'wvlet[arrow]'") from e
 
 
 def _arrow_type(pa, t: str):

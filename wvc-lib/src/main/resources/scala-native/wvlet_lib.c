@@ -33,6 +33,8 @@ extern char *wvlet_internal_compile_query_json(const char *json);
 extern int64_t wvlet_internal_engine_open(const char *config_json);
 extern char *wvlet_internal_engine_query_json(int64_t engine,
                                               const char *query);
+extern char *wvlet_internal_engine_query_arrow(int64_t engine, const char *query,
+                                               void *callback, void *user_data);
 extern int wvlet_internal_engine_close(int64_t engine);
 extern char *wvlet_internal_engine_create_function(int64_t engine,
                                                    const char *spec_json,
@@ -108,6 +110,13 @@ WVLET_EXPORT int64_t wvlet_engine_open(const char *config_json) {
 WVLET_EXPORT char *wvlet_engine_query_json(int64_t engine, const char *query) {
     wvlet_ensure_init();
     return wvlet_internal_engine_query_json(engine, query);
+}
+
+WVLET_EXPORT char *wvlet_engine_query_arrow(int64_t engine, const char *query,
+                                            wvlet_arrow_batch_callback callback,
+                                            void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_query_arrow(engine, query, (void *)callback, user_data);
 }
 
 WVLET_EXPORT char *wvlet_engine_create_function(int64_t engine,

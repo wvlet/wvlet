@@ -239,6 +239,10 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   /** The rows by column position, converted as they are read. Reading after [[close]] fails */
   def rows: Iterator[IndexedSeq[Any]] = result.batches.flatMap(SpooledRows.rowsOf(result.schema, _))
 
+  /** Write the rows as Arrow IPC streams of about `targetBytes` each ([[ResultArrow]]) */
+  def writeArrow(targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit = ResultArrow
+    .encodeBatches(result.schema, result.batches, targetBytes, emit)
+
   override def close(): Unit = result.close()
 
   // Printing must not read the rows, which only the reader reads

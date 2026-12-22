@@ -89,6 +89,7 @@ Using.resource(WvletEmbed.open("data", Profile("app", Seq(app)))) { engine =>
 - Each column has a name and a Wvlet type name (`int`, `long`, `double`, `string`, `decimal[15,2]`, `date`, ...).
 - Values are `Long` for integers, `Double`, `Boolean`, and `String`. Decimals, dates, and timestamps are strings, so no precision is lost. Arrays are `Seq`s, maps are `Map`s, and NULL is `null`.
 - `toJson` returns `{"columns":[{"name":...,"type":...}],"rows":[[...],...]}` with the same values.
+- `queryArrow(text) { (stream, rowCount) => ... }` passes the rows as Apache Arrow instead: each call gets the bytes of a complete [Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), about 16 MB at a time.
 - One engine runs one query at a time. Open an engine per thread to run queries in parallel. `cancel()` from another thread stops the running query, which then fails with `QUERY_CANCELLED`; the engine stays usable. `close()` cancels a running query and releases the engine; later calls fail.
 
 ## User-defined functions
