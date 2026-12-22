@@ -235,6 +235,18 @@ class WvletEngine(
   /** Build the physical plan of a relation (model references must already be expanded) */
   def physicalPlan(r: Relation)(using ctx: Context): Operator = newPlanner.plan(lowerShow(r))
 
+  /** The physical plan of a query about to run, telling its monitor where it runs */
+  private def queryPlan(r: Relation)(using ctx: Context): Operator =
+    accelerator match
+      case Some(a) =>
+        a.reportPlacement(ctx.queryProgressMonitor.engineQueryPlaced) {
+          val planner = newPlanner
+          val op      = planner.plan(lowerShow(r))
+          (op, planner.rootPlans.map(_.optimized))
+        }
+      case None =>
+        physicalPlan(r)
+
   /** A planner for one query over this engine's catalog and options */
   private[engine] def newPlanner(using ctx: Context): Planner = Planner(
     catalog,
@@ -498,7 +510,7 @@ class WvletEngine(
     val op     =
       try
         QueryToken.resume(token) {
-          MemoryContext.withCurrent(memory)(physicalPlan(GenSQL.expand(r, ctx)))
+          MemoryContext.withCurrent(memory)(queryPlan(GenSQL.expand(r, ctx)))
         }
       catch
         case e: Throwable =>
@@ -543,7 +555,7 @@ class WvletEngine(
             MemoryContext.withCurrent(memory) {
               val op =
                 try
-                  physicalPlan(GenSQL.expand(r, ctx))
+                  queryPlan(GenSQL.expand(r, ctx))
                 catch
                   case e: Throwable =>
                     token.abandon()

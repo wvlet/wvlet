@@ -21,6 +21,12 @@ trait QueryProgressMonitor extends AutoCloseable:
     */
   def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit = {}
 
+  /**
+    * The in-process engine chose where the statement it reports next ([[engineQueryStarted]]) runs:
+    * on this process or a cluster, with the reason. Not called without a cluster
+    */
+  def engineQueryPlaced(placement: String): Unit = {}
+
   def close(): Unit = {}
 
 object QueryProgressMonitor:

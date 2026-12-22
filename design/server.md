@@ -50,6 +50,12 @@
 - `getClusterInfo` reads the memory pool (including `MemoryPool.killedQueries`) and `TaskRunner.load` (busy threads and waiting tasks of the engine task pools against `parallelism`, not the coordinator pools; snapshots, not synchronized). Neither changes plans, so neither has an `Optimization` toggle.
 - Sessions and queries belong to a principal: `SessionKey` (principal, session id, profile) keys both the runners and the one-query-per-session rule, retries are deduplicated by (principal, request id), and each runner compiles as its principal ([access control](access-control.md)). Only admins choose a profile other than the server's. `listQueries` (rows, counts, and facets) covers the caller's own queries, the org's for an org admin, and all for a server admin; `getQueryInfo`, `getQueryDetail`, and `cancelQuery` of another user's query fail with "not found". Idle eviction keeps only the admin's default session.
 
+## Cluster
+
+- With `--cluster-port`, [`ServerCluster`](../wvlet-server/src/main/scala/wvlet/lang/server/ServerCluster.scala) hosts the coordinator of a [distributed engine](distributed.md) cluster on a port of its own (`--cluster-host`, loopback by default), guarded by the token in `WVLET_CLUSTER_TOKEN` and never by the server's bearer tokens. The server refuses to start without the token.
+- The server's `ConnectorProvider` gives the cluster to its in-process engine sessions, so two servers in one process don't share one. Access checks, UDF limits, and remote-read policy apply before a plan reaches it.
+- `ClusterAccelerator` reports where each statement runs and why (`QueryProgressMonitor.engineQueryPlaced`), and `QueryRecorder` puts it before the statement's plan. Gate: `./sbt "server/testOnly *WvletServerClusterTest"`, with real worker processes.
+
 ## Projects
 
 - `wvlet deploy` uploads a project's `wvlet.json` and source files to [`ProjectApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/project/ProjectApi.scala) as the project's next revision ([plan](../plans/2026-12-13-wvlet-project-deploy.md)). Three calls keep every request under `MaxRequestBodyBytes`: `startDeploy` (manifest, file list with sizes and SHA-256), `uploadChunk` (≤ `ProjectApi.MaxChunkBytes` decoded, in order per file), `finishDeploy` (verifies each file, stores, activates). Don't raise the body cap for deploys.

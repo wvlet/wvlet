@@ -52,20 +52,68 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       )
     )
 
-  // The last root decided, as the planner asks again for the same root before lowering it
-  @volatile
-  private var last: (RuntimePlan, ModeDecision) = null
+  // What was decided while a thread plans one query, as concurrent queries share this accelerator:
+  // the planner asks again for the same plan before lowering it
+  private final class Planning:
+    val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
+    // Why the cluster doesn't accept a plan
+    val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
+
+  private val planning = ThreadLocal[Planning]()
+
+  override def reportPlacement(report: String => Unit)(
+      plan: => (Operator, Option[RuntimePlan])
+  ): Operator =
+    val outer = planning.get()
+    val p     = Planning()
+    planning.set(p)
+    try
+      val (op, root) = plan
+      root.foreach(r => placement(p, r, op).foreach(report))
+      op
+    finally
+      if outer == null then
+        planning.remove()
+      else
+        planning.set(outer)
+
+  private def placement(p: Planning, root: RuntimePlan, op: Operator): Option[String] =
+    def uses(o: Operator): Boolean =
+      o match
+        case _: ClusterOp | _: RaceOp =>
+          true
+        case _ =>
+          (o.children ++ o.sharedInputs).exists(uses)
+    val decided = Option(p.decisions.get(root))
+    val why     = decided.fold("")(d => s": ${d.explain}")
+    val cannot  =
+      Option(p.declined.get(root))
+        .filter(_.nonEmpty)
+        .fold("")(r => s": a worker can't run ${r.mkString(", ")}")
+    op match
+      case _: ClusterOp =>
+        Some(s"the cluster${why}")
+      case _: RaceOp =>
+        Some(s"the cluster and the local engine at once${why}")
+      case _ if uses(op) =>
+        Some(s"the cluster in part${cannot}")
+      case _ if decided.exists(_.mode == ExecutionMode.Local) =>
+        Some(s"the local engine${why}")
+      case _ =>
+        Some(s"the local engine${cannot}")
+
+  end placement
 
   /** The decision for `root`, or None without `distributed_mode_selection` */
   def decision(root: RuntimePlan): Option[ModeDecision] = selector.map { s =>
-    val l = last
-    if l != null && (l._1 eq root) then
-      l._2
-    else
-      val d = s.decide(root)
-      debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
-      last = (root, d)
-      d
+    val p = Option(planning.get())
+    p.flatMap(q => Option(q.decisions.get(root)))
+      .getOrElse {
+        val d = s.decide(root)
+        debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
+        p.foreach(_.decisions.put(root, d))
+        d
+      }
   }
 
   override def recomputesSharedCTEs: Boolean = true
@@ -91,7 +139,10 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     val prepared = cluster.prepare(p)
     val plan     = decision(p).flatMap(_.durability).fold(prepared)(prepared.withDurability)
-    Option.when(cluster.accepts(plan))(ClusterOp(cluster, plan, p.schema))
+    val accepted = cluster.accepts(plan)
+    if !accepted then
+      Option(planning.get()).foreach(_.declined.put(p, plan.processBound.values.toSeq.distinct))
+    Option.when(accepted)(ClusterOp(cluster, plan, p.schema))
 
 end ClusterAccelerator
 

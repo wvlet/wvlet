@@ -1,0 +1,156 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterWorkerConfig
+import wvlet.lang.engine.distributed.ExecutionMode
+import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.uni.test.UniTest
+
+import java.io.File
+
+/** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
+class WvletServerClusterTest extends UniTest:
+  private val token    = "server-cluster-token"
+  private val logDir   = File("target/server-cluster")
+  private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
+  private val query    =
+    s"from '${lineitem}' group by l_returnflag agg l_quantity.sum as q order by l_returnflag"
+
+  private def withServer[A](mode: Option[ExecutionMode], noWorkerMillis: Long = 300)(
+      f: (QueryService, ServerCluster) => A
+  ): A =
+    val config = ServerClusterConfig(
+      "127.0.0.1",
+      0,
+      token,
+      mode,
+      ClusterOptions().withLiveSizing(true).withNoWorkerMillis(noWorkerMillis)
+    )
+    WvletServer
+      .testDesign
+      .bindInstance[ServerCluster](ServerCluster(Some(config)))
+      .onShutdown(_.close())
+      .withSession { session =>
+        val cluster = session.build[ServerCluster]
+        cluster.start()
+        f(session.build[QueryService], cluster)
+      }
+
+  private def eventually(what: String)(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 30_000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(20)
+    if !cond then
+      fail(s"Timed out waiting for ${what}")
+
+  private def run(service: QueryService, q: String): QueryDetail =
+    val id = service.enqueue(QueryRequest(query = q)).queryId
+    eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
+    service.detail(id)
+
+  private def launch(cluster: ServerCluster, n: Int) =
+    val port = cluster.cluster.get.boundPort
+    (1 to n).map { i =>
+      val c = ClusterWorkerConfig(s"http://127.0.0.1:${port}")
+        .withId(s"server-w${i}-${port}")
+        .withHost("127.0.0.1")
+        .withAdvertisedHost("127.0.0.1")
+        .withSlots(1)
+        .withSpoolDir(File(logDir, s"spool-${port}-${i}").getAbsolutePath)
+      WorkerLauncher
+        .LocalProcess(jvmOptions = Seq("-Xmx512m"))
+        .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
+    }
+
+  test("should run queries on the worker processes that joined, and say so in query details") {
+    withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val d = run(service, query)
+        d.errors shouldBe Nil
+        d.summary.status shouldBe QueryStatus.FINISHED
+        d.summary.resultRows shouldBe Some(3)
+        d.enginePlans.head shouldContain "Runs on the cluster"
+        d.enginePlans.head shouldContain "Distributed["
+        coordinator.stats.tasks.get() > 0 shouldBe true
+
+        // Inline rows exist only in the server
+        val local = run(service, "from [[1], [2]] as t(x) select x.sum as s")
+        local.summary.status shouldBe QueryStatus.FINISHED
+      finally
+        workers.foreach(_.stop())
+    }
+  }
+
+  test("should fail queries that need a cluster without workers") {
+    withServer(Some(ExecutionMode.Distributed)) { (service, _) =>
+      val d = run(service, query)
+      d.summary.status shouldBe QueryStatus.FAILED
+      d.errors.head.message shouldContain "No cluster worker is connected"
+    }
+  }
+
+  test("should stop a cancelled query on the cluster") {
+    withServer(Some(ExecutionMode.Distributed), noWorkerMillis = 60_000) { (service, cluster) =>
+      val id    = service.enqueue(QueryRequest(query = query)).queryId
+      val stats = cluster.cluster.get.coordinator.stats
+      eventually("the query to reach the cluster")(stats.queries.get() == 1)
+      service.cancel(id)
+      // The worker slot is held until the statement returns
+      eventually("the query to stop")(service.stats.running == 0)
+      service.detail(id).summary.status shouldBe QueryStatus.CANCELED
+    }
+  }
+
+  test("should keep queries on the server in auto mode without workers") {
+    withServer(None) { (service, _) =>
+      val d = run(service, query)
+      d.summary.status shouldBe QueryStatus.FINISHED
+      d.enginePlans.head shouldContain "Runs on the local engine"
+      d.enginePlans.head shouldContain "no live worker"
+
+      // The reason is the whole query's, not that of the subquery planned before it
+      def bytes(q: String): Long =
+        val plan = run(service, q).enginePlans.last
+        "input (\\d+) bytes".r.findFirstMatchIn(plan).get.group(1).toLong
+      val region = File("spec/tpch/data/region.parquet").getAbsolutePath
+      val small  = s"from '${region}' select min(r_regionkey) as m"
+      val whole  = s"from '${lineitem}' where l_orderkey > (${small}) select max(l_orderkey) as m"
+      bytes(whole) > bytes(small) * 10 shouldBe true
+    }
+  }
+
+  test("should need a token and a known mode") {
+    val c = WvletServerConfig(clusterPort = Some(0))
+    intercept[WvletLangException](c.serverClusterConfig(None)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException] {
+      c.copy(clusterMode = "remote").serverClusterConfig(Some(token))
+    }.getMessage shouldContain "auto, local, or cluster"
+    c.copy(clusterMode = "cluster").serverClusterConfig(Some(token)).flatMap(_.mode) shouldBe
+      Some(ExecutionMode.Distributed)
+    WvletServerConfig().serverClusterConfig(None) shouldBe None
+    c.serverClusterConfig(Some(token)).get.toString.contains(token) shouldBe false
+  }
+
+end WvletServerClusterTest

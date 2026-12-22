@@ -484,6 +484,9 @@ wvlet server [options]
 | `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
 | `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
 | `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` (default: no cluster) |
+| `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
+| `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
 
 **Examples:**
 
@@ -495,6 +498,13 @@ wvlet server
 wvlet server --port 9000 --open
 ```
 
+### `wvlet cluster worker`
+
+*JVM CLI.* Join the cluster of a `wvlet server --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN`. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup and the options.
+
+```bash
+wvlet cluster worker --coordinator http://<server>:9091
+```
 
 ## Configuration
 

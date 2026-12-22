@@ -1,0 +1,98 @@
+---
+sidebar_label: Running on a Cluster
+description: "Run large Wvlet engine queries on several machines: start a wvlet server that coordinates a cluster, join worker processes, and check where each query ran."
+---
+
+# Running on a Cluster
+
+When a query reads more data than one machine handles well, a [wvlet server](../usage/remote-server.md) can split it over worker processes on several hosts. Clients don't change: they send queries to the server, and the server decides where each one runs.
+
+:::note
+Clusters are experimental. Workers read files on a local or shared file system, not on S3 or in L-Store; see [What runs on the cluster](#what-runs-on-the-cluster).
+:::
+
+## Start a cluster
+
+You need the [JVM CLI](../usage/install.md) on every host, at the same version, and your data files at the same path on every host (a shared file system, or a copy on each).
+
+1. Choose a token. The server and the workers use it to recognize each other.
+
+   ```bash
+   export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
+   ```
+
+2. Start the server with a cluster port. Workers on other hosts must be able to reach `--cluster-host`.
+
+   ```bash
+   wvlet server --cluster-port 9091 --cluster-host 0.0.0.0
+   ```
+
+3. On each worker host, set the same `WVLET_CLUSTER_TOKEN` and join. `<server>` is the server's host name.
+
+   ```bash
+   wvlet cluster worker --coordinator http://<server>:9091
+   ```
+
+   The worker prints `wvlet-worker <id> <url>` when it is ready. Other workers and the server read its pages at that URL, so if the host name in it doesn't resolve on the other hosts, set a reachable one with `--advertise <host>`.
+
+4. Run a query through the server, on the server's host:
+
+   ```bash
+   wvlet run -t wvlet --host localhost --port 9090 "from '/data/lineitem.parquet' group by l_returnflag agg _.count"
+   ```
+
+To try it on one machine, leave out `--cluster-host` and start two workers in other terminals with `--advertise localhost`.
+
+:::warning
+The cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted, so run a cluster only on a network you trust.
+:::
+
+## Choose where queries run
+
+`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs always stay on the server.
+
+| Mode | Queries run |
+|------|-------------|
+| `auto` (default) | On the server, unless a query reads 32 GB or more after pruning and the cluster is expected to finish it sooner |
+| `cluster` | On the cluster, whatever their size. Use it to test a cluster with small data |
+| `local` | On the server |
+
+Smaller queries stay on the server because starting them on a cluster takes longer than running them.
+
+## Check where a query ran
+
+Open the query in the [web UI](../usage/ui.md) and select **Engine plan**, or call `getQueryDetail` of the [monitoring API](../usage/remote-server.md#monitoring-api). The plan starts with the place and the reason:
+
+```
+Runs on the local engine: local, durability none (input 1048576 bytes; local 0 ms, cluster 750 ms; no live worker)
+```
+
+## What runs on the cluster
+
+Workers open the data themselves: Parquet, CSV, and JSON files and Iceberg tables **on a local or shared file system**, at the path the query names. A file that exists only on the server's host fails a query sent to the cluster.
+
+A query that reads anything else, such as L-Store tables, inline rows, or files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
+
+The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
+
+## Add and remove workers
+
+- **Add** a worker at any time. The next query uses it.
+- **Remove** a worker by stopping its process. Its running tasks start again on the others, and some queries start over. Stop workers when the cluster is idle to avoid that.
+- **Restart the server**, and the workers join again by themselves. Its running queries fail.
+
+Workers take these options:
+
+| Option | Description |
+|--------|-------------|
+| `--slots <n>` | Tasks the worker runs at once (default: one per two CPUs) |
+| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name) |
+| `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
+| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
+
+## Troubleshooting
+
+- **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
+- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and `WVLET_CLUSTER_TOKEN`.
+- **A query fails with a missing file**: the path doesn't exist on that worker's host.
