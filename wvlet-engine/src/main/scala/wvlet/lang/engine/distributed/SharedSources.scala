@@ -17,7 +17,7 @@ import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 
 /**
-  * The Parquet sources a worker's tasks of one query read, opened once per query and descriptor and
+  * The Parquet and L-Store sources a worker's tasks of one query read, opened once per query and descriptor and
   * shared by those tasks (`distributed_shared_task_sources`). The first task to read a source lists
   * its folder, and reads the footers it needs, while the query's other tasks wait for it. A source
   * is shared only within a query, so a later query lists its files again, as each task did before;
@@ -33,18 +33,18 @@ private[distributed] final class SharedSources(
     sharedPlanning: Boolean = false,
     parallelFooters: Boolean = false
 ):
-  private final class Entry(d: SourceDescriptor.Parquet):
+  private final class Entry(d: SourceDescriptor.Files):
     lazy val source: TableSource = SourceDescriptor.openListed(d, sharedPlanning, parallelFooters)
 
   // Access-ordered, so that the eldest entry is the least recently used
   private val entries =
-    new java.util.LinkedHashMap[(String, SourceDescriptor.Parquet), Entry](16, 0.75f, true):
+    new java.util.LinkedHashMap[(String, SourceDescriptor.Files), Entry](16, 0.75f, true):
       override def removeEldestEntry(
-          e: java.util.Map.Entry[(String, SourceDescriptor.Parquet), Entry]
+          e: java.util.Map.Entry[(String, SourceDescriptor.Files), Entry]
       ): Boolean = size() > maxEntries
 
   /** The source of `d` shared by the tasks of `query`, opened on first use */
-  def open(query: String, d: SourceDescriptor.Parquet): TableSource =
+  def open(query: String, d: SourceDescriptor.Files): TableSource =
     val e = entries.synchronized {
       val key = (query, d)
       var e   = entries.get(key)

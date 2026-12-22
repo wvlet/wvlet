@@ -110,6 +110,18 @@ class WvletServerClusterTest extends UniTest:
         cluster.status.get.mode shouldBe "cluster"
         cluster.status.get.workers.count(_.live) shouldBe 2
 
+        // Workers read the L-Store files of the version the server planned with
+        val db = File(logDir, s"db-${System.nanoTime()}").getAbsolutePath
+        val t  = run(
+          service,
+          s"""create database '${db}' as shop
+             |from '${lineitem}' save to shop.main.items
+             |from shop.main.items group by l_returnflag agg l_quantity.sum as q""".stripMargin
+        )
+        t.errors shouldBe Nil
+        t.summary.status shouldBe QueryStatus.FINISHED
+        t.enginePlans.last shouldContain "Runs on the cluster"
+
         // Inline rows exist only in the server
         val local = run(service, "from [[1], [2]] as t(x) select x.sum as s")
         local.summary.status shouldBe QueryStatus.FINISHED

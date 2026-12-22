@@ -25,6 +25,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
@@ -55,8 +56,14 @@ class EmptyLogTable(
     with WarehouseTable:
   override def hasNoFiles: Boolean = true
 
+  override def descriptor: Option[SourceDescriptor] = Some(
+    SourceDescriptor.EmptyLStore(name, path, schema, keys)
+  )
+
 /** One data file of a [[LogWarehouse]] table that holds the table's columns */
-class LogPart(name: String, path: String) extends ParquetSource(name, path) with WarehousePart:
+class LogPart(name: String, val file: DataFile)
+    extends ParquetSource(name, file.path)
+    with WarehousePart:
   override def filePath: String = path
 
 /**
@@ -280,10 +287,9 @@ class LogWarehouse(
       only: Option[Seq[(FileId, PartitionRow)]] = None
   ): WarehouseTable =
     val name   = key.getOrElse(keyOf(view, row))
-    val schema = Schema(
-      view.schema(id).map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType))).toIndexedSeq
-    )
-    val keys =
+    val columns = columnsOf(view, id)
+    val schema  = LogTableFiles.schemaOf(columns)
+    val keys    =
       try
         row
           .properties
@@ -309,10 +315,10 @@ class LogWarehouse(
         schema,
         keys,
         row.properties,
-        rows.zip(parts).map((fp, part) => DeletedLogPart(part, deletes.get(fp))).toIndexedSeq
+        rows.zip(parts).map((fp, part) => DeletedLogPart(part, deletes.get(fp))).toIndexedSeq,
+        columns
       )
     else
-      val columns = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
       LogTable(
         name,
         location(id),
@@ -325,6 +331,10 @@ class LogWarehouse(
       )
 
   end tableAt
+
+  private def columnsOf(view: CatalogReader, id: LogId): Seq[LogColumn] = view
+    .schema(id)
+    .map((i, c) => LogColumn(i, c.name, c.dataType))
 
   /**
     * The absolute paths of the files of `rows` written at a schema version whose columns differ
@@ -645,17 +655,12 @@ class LogWarehouse(
       else
         val entries = visible.map(fp => fp -> (withDels(fp): () => RowFilter)) ++ more
         val files   = entries.map(_._1)
-        val schema  = Schema(
-          view
-            .schema(id)
-            .map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType)))
-            .toIndexedSeq
-        )
+        val columns = columnsOf(view, id)
         Some(
           DeletedLogTable(
             as,
             location(id),
-            schema,
+            LogTableFiles.schemaOf(columns),
             Nil,
             row.properties,
             files
@@ -664,7 +669,8 @@ class LogWarehouse(
               .map { case ((_, part), filter) =>
                 DeletedLogPart(part, filter)
               }
-              .toIndexedSeq
+              .toIndexedSeq,
+            columns
           )
         )
     (
@@ -2861,13 +2867,10 @@ class LogWarehouse(
       files: Seq[(FileId, PartitionRow)]
   ): Seq[WarehousePart] =
     val older     = olderFiles(view, id, files)
-    lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
+    lazy val cols = columnsOf(view, id)
     files.map { (_, p) =>
-      val path = absolute(p.file.path)
-      if older.contains(path) then
-        MappedLogPart(key, location(id), p.file.copy(path = path), cols)
-      else
-        LogPart(key, path)
+      val file = p.file.copy(path = absolute(p.file.path))
+      LogTableFiles.part(key, location(id), file, older.contains(file.path), cols)
     }
 
   private val deleteKeys = DeleteKeyCache()
@@ -2897,44 +2900,21 @@ class LogWarehouse(
       pruning: Boolean
   ): Option[((FileId, PartitionRow)) => () => AppliedDeletes] =
     Option.when(deletes.nonEmpty) {
-      lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
+      lazy val cols = columnsOf(view, id)
       (fp: (FileId, PartitionRow)) =>
         val ds = LogDeletes.applying(fp._1, fp._2, deletes, pruning)
-        () =>
-          AppliedDeletes(
-            ds.groupBy(_._2.keys)
-              .toSeq
-              .sortBy(_._1.mkString(","))
-              .map { (ids, group) =>
-                val keyCols = LogDeletes.keyNames(cols, ids, table)
-                keyCols.map(_.name) -> group.map((_, dp) => deleteKeysOf(id, dp.file, keyCols))
-              }
-          )
-    }
-
-  end deletesWith
-
-  // The keys of a delete file, read by column id with the key columns' current types
-  private def deleteKeysOf(id: LogId, file: DataFile, keyCols: Seq[LogColumn]): DeleteKeys =
-    val path = absolute(file.path)
-    deleteKeys.keysOf(
-      s"${path}:${keyCols.map(_.dataType).mkString(",")}", {
-        val f = file.copy(path = path)
-        val t = LogTable(
-          path,
+        FileDeletes(
           location(id),
-          IndexedSeq(f),
-          keyCols,
-          Nil,
-          Map.empty,
-          olderFiles = Set(path)
+          deleteKeys,
+          () =>
+            ds.map((_, dp) =>
+              LogDeleteFile(
+                dp.file.copy(path = absolute(dp.file.path)),
+                LogDeletes.keyNames(cols, dp.keys, table)
+              )
+            )
         )
-        LogDeletes.keysOf(
-          keyCols.map(_.name),
-          t.scan(ScanSpec(columns = Some(keyCols.map(_.name))))
-        )
-      }
-    )
+    }
 
   /**
     * Applies schema changes. Without `rewriteFiles`, a table with files commits only the new schema

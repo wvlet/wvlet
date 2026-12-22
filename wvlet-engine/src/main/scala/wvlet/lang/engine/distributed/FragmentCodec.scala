@@ -29,33 +29,35 @@ object FragmentCodec:
   val Magic: Int = 0x57564652 // "WVFR"
 
   /** The codec version; a decoder rejects another one */
-  val Version: Int = 4
+  val Version: Int = 5
 
   /**
     * The bytes of `plan`, with objects that stay in this process put into `locals`, and the Bloom
-    * filters `blooms` gives an id for as that id, for the reader to fetch once
+    * filters `blooms` gives an id for as that id, for the reader to fetch once. A source stays in
+    * this process unless `describe` gives its descriptor
     */
   def encode(
       plan: RuntimePlan,
       locals: LocalObjects = LocalObjects.none,
-      blooms: KeyBloom => Option[Long] = _ => None
+      blooms: KeyBloom => Option[Long] = _ => None,
+      describe: TableSource => Option[SourceDescriptor] = _.descriptor
   ): Array[Byte] =
-    val w = FragmentWriter(locals, blooms)
+    val w = FragmentWriter(locals, blooms, describe)
     w.header()
     w.plan(plan)
     w.result
 
   /**
-    * The plan of bytes written by [[encode]], with references into `locals`, its Parquet sources
-    * from `parquet`, and the Bloom filters written as ids from `blooms`
+    * The plan of bytes written by [[encode]], with references into `locals`, its file sources
+    * from `files`, and the Bloom filters written as ids from `blooms`
     */
   def decode(
       bytes: Array[Byte],
       locals: LocalObjects = LocalObjects.none,
-      parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet,
+      files: SourceDescriptor.Files => TableSource = SourceDescriptor.openFiles,
       blooms: Long => KeyBloom = noBlooms
   ): RuntimePlan =
-    val r = FragmentReader(bytes, locals, parquet, blooms)
+    val r = FragmentReader(bytes, locals, files, blooms)
     r.header()
     r.plan()
 

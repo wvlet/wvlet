@@ -16,6 +16,12 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.ColumnStats
+import wvlet.lang.engine.catalog.lstore.DataFile
+import wvlet.lang.engine.catalog.lstore.LogColumn
+import wvlet.lang.engine.catalog.lstore.LogDataFile
+import wvlet.lang.engine.catalog.lstore.LogDeleteFile
+import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.exec.AsOfOp
 import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.JoinKind
@@ -26,6 +32,7 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.io.ByteArrayInputStream
@@ -35,7 +42,7 @@ import java.io.DataInputStream
 private[distributed] class FragmentReader(
     bytes: Array[Byte],
     locals: LocalObjects,
-    parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet,
+    files: SourceDescriptor.Files => TableSource = SourceDescriptor.openFiles,
     blooms: Long => KeyBloom = FragmentCodec.noBlooms
 ):
   import FragmentTags as T
@@ -126,7 +133,7 @@ private[distributed] class FragmentReader(
   private def source(): TableSource =
     int() match
       case T.Descriptor =>
-        SourceDescriptor.open(descriptor(), parquet)
+        SourceDescriptor.open(descriptor(), files)
       case T.LocalSource =>
         local()
       case tag =>
@@ -157,8 +164,61 @@ private[distributed] class FragmentReader(
         SourceDescriptor.Exchange(int(), str(), seq(str()), seq(ptype()), int())
       case 5 =>
         SourceDescriptor.Bucketed(descriptor(), str(), int())
+      case 6 =>
+        val name     = str()
+        val location = str()
+        val columns  = seq(logColumn())
+        val keys     = seq(seq(str()))
+        val deletes  = seq(LogDeleteFile(dataFile(), seq(logColumn())))
+        SourceDescriptor.LStore(
+          LogTableFiles(
+            name,
+            location,
+            columns,
+            keys,
+            seq(LogDataFile(dataFile(), bool(), seq(deletes(int())))),
+            int(),
+            bool(),
+            bool()
+          )
+        )
+      case 7 =>
+        SourceDescriptor.EmptyLStore(
+          str(),
+          str(),
+          Schema(seq(Field(str(), ptype(), seq(str()).toList, bool()))),
+          seq(seq(str()))
+        )
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")
+
+  private def logColumn(): LogColumn = LogColumn(int(), str(), str())
+
+  private def dataFile(): DataFile = DataFile(
+    str(),
+    long(),
+    long(),
+    seq(ColumnStats(int(), logValue(), logValue(), long())),
+    opt(long())
+  )
+
+  private def logValue(): LogValue =
+    // By the ordinals of LogValue's cases
+    int() match
+      case 0 =>
+        LogValue.NullValue
+      case 1 =>
+        LogValue.BoolValue(bool())
+      case 2 =>
+        LogValue.LongValue(long())
+      case 3 =>
+        LogValue.DoubleValue(double())
+      case 4 =>
+        LogValue.StringValue(str())
+      case 5 =>
+        LogValue.ArrayValue(seq(logValue()))
+      case tag =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown statistics tag ${tag}")
 
   private def filter(): ParquetFilter =
     int() match

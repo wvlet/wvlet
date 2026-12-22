@@ -151,13 +151,13 @@ class ClusterWorker(
         throw TaskStopped()
       b
 
-  // The Parquet sources of a task of `query`
-  private def sources(query: String): SourceDescriptor.Parquet => TableSource =
+  // The file sources of a task of `query`
+  private def sources(query: String): SourceDescriptor.Files => TableSource =
     sharedSources match
       case Some(s) =>
         s.open(query, _)
       case None =>
-        SourceDescriptor.openParquet
+        SourceDescriptor.openFiles
 
   private val concurrentSpoolReads = engine
     .optimizer
