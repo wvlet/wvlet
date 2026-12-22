@@ -122,19 +122,31 @@ case class AggCall(
     val acc = Aggregates
       .descendingQuantile(name, order, ptype)
       .getOrElse(Aggregates.accumulator(name, vs, ptype, byteMinMax))
-    val a =
-      if distinct then
+    // DuckDB compares the texts and the keys of string_agg(DISTINCT x ORDER BY k): 1 and '1' in a
+    // VARIANT have one text, and the key keeps them apart
+    val distinctKeys = distinct && order.nonEmpty && Aggregates.isStringAgg(name)
+    val a            =
+      if distinct && !distinctKeys then
         DistinctAccumulator(acc)
       else
         acc
     if order.isEmpty then
       a
+    else if distinctKeys then
+      DistinctAccumulator(OrderedAccumulator(a, vs, order))
     else
       OrderedAccumulator(a, vs, order)
 
 end AggCall
 
 object Aggregates:
+
+  def isStringAgg(name: String): Boolean =
+    name.toLowerCase match
+      case "string_agg" | "listagg" | "group_concat" =>
+        true
+      case _ =>
+        false
 
   /**
     * DuckDB's `quantile_cont(x, q ORDER BY k DESC)`: one descending key, whatever it is, takes the

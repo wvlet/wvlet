@@ -221,7 +221,6 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow_table.t
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	50	the engine accepts what must fail	7084e6c5d4be	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
-aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
