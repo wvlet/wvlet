@@ -83,6 +83,8 @@ object FileVersion:
       case _: Exception =>
         None
 
+  end of
+
 end FileVersion
 
 /**
@@ -90,16 +92,13 @@ end FileVersion
   * paths, each with its version. For an Iceberg table, `metadata` is the metadata file it was
   * opened from, and `files` holds that file, the manifests, the delete files, and the data files
   */
-case class LocalVersions(
-    files: IndexedSeq[(String, FileVersion)],
-    metadata: Option[String] = None
-)
+case class LocalVersions(files: IndexedSeq[(String, FileVersion)], metadata: Option[String] = None)
 
 /**
   * A local Parquet file, folder, glob, file list, or table as one query reads it
   * (`distributed_local_versions`). Each file has the version it was listed at, taken before
-  * anything is read of it. A read returns only after the file is seen to still have that version, so
-  * the query reads the version it planned with or fails, whichever process reads.
+  * anything is read of it. A read returns only after the file is seen to still have that version,
+  * so the query reads the version it planned with or fails, whichever process reads.
   *
   * uni reads datasets through this snapshot as an object store, whose URIs stand for the local
   * paths, so that its opens and listings are checked too. With `known` versions of another process,
@@ -129,22 +128,24 @@ private[catalog] final class LocalSnapshot private (
   private def isParquetFile: Boolean = files.isEmpty && ParquetSource.isFilePath(path)
 
   // The version of file `p`: as listed, or as first seen, before it is read
-  private def versionOf(p: String): Option[FileVersion] =
-    Option(versions.get(p)).orElse {
-      if known.isDefined then
-        throw changed(p)
-      FileVersion.of(p).map(v => Option(versions.putIfAbsent(p, v)).getOrElse(v))
-    }
+  private def versionOf(p: String): Option[FileVersion] = Option(versions.get(p)).orElse {
+    if known.isDefined then
+      throw changed(p)
+    FileVersion.of(p).map(v => Option(versions.putIfAbsent(p, v)).getOrElse(v))
+  }
 
   /** The version of the single file `p` that this query reads, None when there is no such file */
   def version(p: String): Option[FileVersion] = versionOf(p)
 
   /** What `body` reads of file `p`, after checking that `p` still has the version of this query */
   def checked[A](p: String)(body: => A): A =
-    val v                 = versionOf(p)
-    def check(): Unit     = if v.exists(x => !FileVersion.of(p).contains(x)) then throw changed(p)
-    val a                 =
-      try body
+    val v             = versionOf(p)
+    def check(): Unit =
+      if v.exists(x => !FileVersion.of(p).contains(x)) then
+        throw changed(p)
+    val a =
+      try
+        body
       catch
         case e: Exception =>
           // A file replaced under the read may fail in any way
@@ -181,12 +182,12 @@ private[catalog] final class LocalSnapshot private (
     else
       dataset
 
-  private def stats(ps: IndexedSeq[String]): Unit = TaskRunner
-    .inParallel(TaskRunner.default, ps.size)(i => versionOf(ps(i)))
+  private def stats(ps: IndexedSeq[String]): Unit =
+    TaskRunner.inParallel(TaskRunner.default, ps.size)(i => versionOf(ps(i)))
 
   /**
-    * Whether every file read so far, and every listing, is still as this snapshot has it. Not when a
-    * file was written so recently that a later write might keep its time
+    * Whether every file read so far, and every listing, is still as this snapshot has it. Not when
+    * a file was written so recently that a later write might keep its time
     */
   private def isCurrent(fresh: Map[String, IndexedSeq[(String, FileVersion)]]): Boolean =
     val all = versions.asScala.toIndexedSeq
@@ -224,7 +225,8 @@ private[catalog] final class LocalSnapshot private (
       files match
         case Some(fs) =>
           Parquet.dataset(Store, fs.map(uriOf), options)
-        case None if known.fold(FileSystem.isFile(path))(_.files.exists(_._1 == path)) &&
+        case None
+            if known.fold(FileSystem.isFile(path))(_.files.exists(_._1 == path)) &&
               !isMetadataFile(path) =>
           // One file whose name doesn't end with .parquet
           Parquet.dataset(Store, Seq(uriOf(path)), options)
@@ -258,8 +260,7 @@ private[catalog] final class LocalSnapshot private (
         FileSystem.isDirectory(s"${folder}_delta_log")
 
   private lazy val isIceberg: Boolean =
-    files.isEmpty &&
-      known.fold(ParquetSource.isIcebergPath(path) && !isDelta)(_.metadata.isDefined)
+    files.isEmpty && known.fold(ParquetSource.isIcebergPath(path) && !isDelta)(_.metadata.isDefined)
 
   // Ends with a slash
   private def folder: String = s"${path.stripSuffix("/")}/"
@@ -331,8 +332,7 @@ private[catalog] final class LocalSnapshot private (
         finally s.close()
       }
 
-    override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = LocalSnapshot
-      .this
+    override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = LocalSnapshot.this
       .list(pathOf(uri))
       .map((p, v) => ObjectInfo(ObjectUri.parse(uriOf(p)), v.size))
 
@@ -397,9 +397,10 @@ private[catalog] object LocalSnapshot:
     if !FileSystem.isDirectory(root) then
       IndexedSeq.empty
     else
-      val ps = FileSystem
-        .list(root, ListOptions.default.withRecursive(true).withIncludeHidden(true))
-        .toIndexedSeq
+      val ps =
+        FileSystem
+          .list(root, ListOptions.default.withRecursive(true).withIncludeHidden(true))
+          .toIndexedSeq
       TaskRunner
         .inParallel(TaskRunner.default, ps.size) { i =>
           val p = ps(i).posixPath
@@ -415,7 +416,8 @@ private[catalog] object LocalSnapshot:
 
   /** `body` with the errors of a snapshot as they were raised, which uni may have wrapped */
   def guarded[A](body: => A): A =
-    try body
+    try
+      body
     catch
       case e: Exception =>
         Iterator

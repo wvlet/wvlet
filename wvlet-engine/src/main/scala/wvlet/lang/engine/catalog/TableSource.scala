@@ -533,12 +533,13 @@ class ParquetSource(
   private[engine] def pinned(): ParquetSource =
     val last = lastPinned
     try
-      val now = ParquetSource.withDatasetErrors(path) {
-        if last == null then
-          LocalSnapshot.of(path, files)
-        else
-          last.local.get.renewed()
-      }
+      val now =
+        ParquetSource.withDatasetErrors(path) {
+          if last == null then
+            LocalSnapshot.of(path, files)
+          else
+            last.local.get.renewed()
+        }
       if last != null && last.local.exists(_ eq now) then
         last
       else
@@ -1584,8 +1585,9 @@ class ParquetSource(
       val meta              = f.rowGroups
       val (cols, _, option) = readOptions(spec)
       val read              = cols.toSet
-      reading(ParquetSource.selectRowGroups(f, spec, option))
-        .map(g => (g, meta(g).numRows, ParquetSource.decodeBytes(meta(g), read)))
+      reading(ParquetSource.selectRowGroups(f, spec, option)).map(g =>
+        (g, meta(g).numRows, ParquetSource.decodeBytes(meta(g), read))
+      )
     finally
       f.close()
 
@@ -2103,7 +2105,9 @@ object ParquetSource:
   private def cachedPartitionTypes(path: String): Option[Seq[(String, ParquetType.Primitive)]] =
     partitionTypeCache.synchronized(Option(partitionTypeCache.get(path)))
 
-  private[catalog] def partitionOptions(types: Seq[(String, ParquetType.Primitive)]): ParquetDatasetOptions =
+  private[catalog] def partitionOptions(
+      types: Seq[(String, ParquetType.Primitive)]
+  ): ParquetDatasetOptions =
     types.foldLeft(ParquetDatasetOptions.default)((o, t) => o.withPartitionType(t._1, t._2))
 
   /**

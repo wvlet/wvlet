@@ -177,6 +177,8 @@ class ClusterLocalFilesTest extends UniTest:
     finally
       cluster.close()
 
+  end withPlan
+
   private def shouldFailAsChanged(clue: String)(run: => Any): Unit =
     val message =
       try
@@ -289,7 +291,7 @@ class ClusterLocalFilesTest extends UniTest:
   }
 
   test("should read the planned version of a Delta table") {
-    val t                                 = folder()
+    val t                                     = folder()
     def add(version: Int, file: String): Unit =
       val head =
         if version > 0 then
@@ -349,12 +351,13 @@ class ClusterLocalFilesTest extends UniTest:
 
   test("should never return rows of two versions when a file is replaced during a scan") {
     kinds().foreach { (kind, path, _, rows) =>
-      val d     = pinned(path).descriptor.get
-      val data  = plannedFiles(path)
-        .filter(f => f.toString.endsWith(".parquet") && !f.toString.contains("delete"))
+      val d    = pinned(path).descriptor.get
+      val data = plannedFiles(path).filter(f =>
+        f.toString.endsWith(".parquet") && !f.toString.contains("delete")
+      )
       // As a worker's tasks read it: some parts, the change, then the others
-      val s     = SourceDescriptor.open(d)
-      val it    = s
+      val s  = SourceDescriptor.open(d)
+      val it = s
         .scanSplits(ScanSpec())
         .map(_.parts.iterator.flatMap(_()))
         .getOrElse(s.scan(ScanSpec()))
@@ -421,7 +424,7 @@ class ClusterLocalFilesTest extends UniTest:
     val t        = iceberg(deletes = false)
     val metadata = metadataFile(t)
     val json     = Files.readString(metadata)
-    val moved    = json.replaceFirst("\"location\"\\s*:\\s*\"[^\"]*\"", "\"location\":\"/nowhere/t\"")
+    val moved = json.replaceFirst("\"location\"\\s*:\\s*\"[^\"]*\"", "\"location\":\"/nowhere/t\"")
     (moved == json) shouldBe false
     Files.writeString(metadata, moved)
     withPlan(t.toString) { (plan, run) =>
@@ -448,11 +451,12 @@ class ClusterLocalFilesTest extends UniTest:
       true,
       Some(LocalVersions(files.sortBy(_._1), Some("/data/é/v1.metadata.json")))
     )
-    val s = new TableSource:
-      def name: String                                  = "t"
-      def schema: Schema                                = Schema(IndexedSeq(Field("x", PType.Int64)))
-      def scan(spec: ScanSpec): Iterator[Batch]         = Iterator.empty
-      override def descriptor: Option[SourceDescriptor] = Some(d)
+    val s =
+      new TableSource:
+        def name: String                          = "t"
+        def schema: Schema                        = Schema(IndexedSeq(Field("x", PType.Int64)))
+        def scan(spec: ScanSpec): Iterator[Batch] = Iterator.empty
+        override def descriptor: Option[SourceDescriptor] = Some(d)
     val bytes = FragmentCodec.encode(
       RuntimePlan.Scan(s, IndexedSeq(Column(ColumnId(0), "x", PType.Int64)))
     )
@@ -471,13 +475,11 @@ class ClusterLocalFilesTest extends UniTest:
 
   test("should read a folder that changes as each worker finds it without the toggle") {
     val d = folder()
-    withPlan(
-      d.toString,
-      OptimizerOptions().withDisabled(Optimization.DistributedLocalVersions)
-    ) { (plan, run) =>
-      plan.processBound shouldBe Map.empty
-      write(d.resolve("part-9.parquet"), 0, 1)
-      run().size shouldBe 5 * PerFile
+    withPlan(d.toString, OptimizerOptions().withDisabled(Optimization.DistributedLocalVersions)) {
+      (plan, run) =>
+        plan.processBound shouldBe Map.empty
+        write(d.resolve("part-9.parquet"), 0, 1)
+        run().size shouldBe 5 * PerFile
     }
   }
 
