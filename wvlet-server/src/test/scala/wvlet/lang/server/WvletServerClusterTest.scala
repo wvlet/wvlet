@@ -127,6 +127,7 @@ class WvletServerClusterTest extends UniTest:
         local.summary.status shouldBe QueryStatus.FINISHED
       finally
         workers.foreach(_.stop())
+      end try
     }
   }
 
