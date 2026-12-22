@@ -17,7 +17,7 @@ Wvlet started in 2024 as a compiler that translates Wvlet queries into SQL for D
 
 The first version of the engine was much slower than DuckDB. To close the gap, we studied query optimization techniques from research papers and other engines, and adopted about 250 of them as optimizer rules, one at a time. We made sure each rule keeps query results correct, and we measured low-level costs, such as how fast the engine reads Parquet and decompresses Snappy. Today, the engine runs on the JVM at about the speed of DuckDB, which is written in C++. On TPC-H and TPC-DS, its query time is 1.02x and 0.90x of DuckDB's, where lower is faster.
 
-With the engine, `wvlet run` queries Parquet, Iceberg, JSON, and CSV files directly, with no database to set up, and a [federated query](/docs/usage/federated-queries) can join a Trino table with a local CSV file. Because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same engine also runs as JavaScript in your browser and as native code.
+With the engine, `wvlet run` queries Parquet, Iceberg, JSON, and CSV files directly, with no database to set up, and a [federated query](/docs/usage/federated-queries) can join a Trino table with a Snowflake table. Because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same engine also runs as JavaScript in your browser and as native code.
 
 <!-- truncate -->
 
