@@ -586,6 +586,10 @@ class ClusterCoordinator(
           remoteFiles
         case p: SourceDescriptor.Parquet =>
           p.versions.isDefined || !localVersions
+        case j: SourceDescriptor.Json =>
+          j.version.isDefined || !localVersions
+        case c: SourceDescriptor.Csv =>
+          c.version.isDefined || !localVersions
         case _ =>
           true
     s.descriptor.filter(ships)

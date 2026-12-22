@@ -47,10 +47,10 @@ enum SourceDescriptor:
   )
 
   /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped */
-  case Json(name: String, path: String)
+  case Json(name: String, path: String, version: Option[FileVersion] = None)
 
   /** A local CSV or TSV file with a header row */
-  case Csv(name: String, path: String)
+  case Csv(name: String, path: String, version: Option[FileVersion] = None)
 
   /** A table of a built-in benchmark catalog (`tpch`, `tpcds`) at a scale factor */
   case Generated(catalog: String, scaleFactor: Double, table: String)
@@ -169,10 +169,10 @@ object SourceDescriptor:
         files(l)
       case EmptyLStore(name, path, schema, keys) =>
         EmptyLogTable(name, path, schema, keys, Map.empty)
-      case Json(name, path) =>
-        JsonSource(name, path)
-      case Csv(name, path) =>
-        CsvSource(name, path)
+      case Json(name, path, version) =>
+        JsonSource(name, path, version = version)
+      case Csv(name, path, version) =>
+        CsvSource(name, path, version = version)
       case Generated(catalog, sf, table) =>
         BenchmarkCatalogs
           .table(catalog, sf, table)

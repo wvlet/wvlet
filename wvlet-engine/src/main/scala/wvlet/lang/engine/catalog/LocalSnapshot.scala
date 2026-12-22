@@ -48,7 +48,7 @@ object FileVersion:
     * The current version of the file at `path`, following symbolic links; None when no file is
     * there
     */
-  def of(path: String): Option[FileVersion] =
+  private[catalog] def of(path: String): Option[FileVersion] =
     def loop(p: IOPath, links: Int): Option[FileVersion] =
       val info = FileSystem.info(p)
       if info.isSymbolicLink then
@@ -145,25 +145,7 @@ private[catalog] final class LocalSnapshot private (
     * it doesn't, what `body` opened goes to `discard`
     */
   def checked[A](p: String, discard: A => Unit = (_: A) => ())(body: => A): A =
-    val v             = versionOf(p)
-    def check(): Unit =
-      if v.exists(x => !FileVersion.of(p).contains(x)) then
-        throw changed(p)
-    val a =
-      try
-        body
-      catch
-        case e: Exception =>
-          // A file replaced under the read may fail in any way
-          check()
-          throw e
-    try
-      check()
-    catch
-      case e: Exception =>
-        discard(a)
-        throw e
-    a
+    LocalSnapshot.checked(p, versionOf(p), discard)(body)
 
   /** `it`, reading file `p`, each element [[checked]] */
   def checkedIterator[A](p: String, it: => Iterator[A]): Iterator[A] =
@@ -386,12 +368,12 @@ private[catalog] final class LocalSnapshot private (
 
 end LocalSnapshot
 
-private[catalog] object LocalSnapshot:
+private[engine] object LocalSnapshot:
   // Names a local path for uni's dataset reader. It never leaves the process
   private val Root = "wvlet-file://local/"
 
   /** The local path that a file of a snapshot's dataset stands for */
-  def pathOf(uri: String): String =
+  private[catalog] def pathOf(uri: String): String =
     val p = uri.stripPrefix(Root)
     if IOPath.isWindows then
       p
@@ -406,7 +388,7 @@ private[catalog] object LocalSnapshot:
     p.endsWith(".metadata.json") || p.endsWith(".metadata.json.gz")
 
   /** What `path` (or the list `files`) holds now, for one query. The versions are taken here */
-  def of(path: String, files: Option[IndexedSeq[String]]): LocalSnapshot = taken(
+  private[catalog] def of(path: String, files: Option[IndexedSeq[String]]): LocalSnapshot = taken(
     LocalSnapshot(absolute(path), files.map(_.map(absolute)), None, Map.empty)
   )
 
@@ -415,8 +397,16 @@ private[catalog] object LocalSnapshot:
     s
 
   /** The versions that another process planned with */
-  def at(path: String, files: Option[IndexedSeq[String]], known: LocalVersions): LocalSnapshot =
-    LocalSnapshot(absolute(path), files.map(_.map(absolute)), Some(known), Map.empty)
+  private[catalog] def at(
+      path: String,
+      files: Option[IndexedSeq[String]],
+      known: LocalVersions
+  ): LocalSnapshot = LocalSnapshot(
+    absolute(path),
+    files.map(_.map(absolute)),
+    Some(known),
+    Map.empty
+  )
 
   /**
     * `path` as listings name it: absolute, without empty and `.` segments. `..` stays, as it may
@@ -442,6 +432,32 @@ private[catalog] object LocalSnapshot:
           FileVersion.of(p).map(p -> _)
         }
         .flatten
+
+  /**
+    * What `body` reads of file `p`, after checking that `p` still has version `v`, if it has one.
+    * If it doesn't, what `body` opened goes to `discard`
+    */
+  def checked[A](p: String, v: Option[FileVersion], discard: A => Unit = (_: A) => ())(
+      body: => A
+  ): A =
+    def check(): Unit =
+      if v.exists(x => !FileVersion.of(p).contains(x)) then
+        throw changed(p)
+    val a =
+      try
+        body
+      catch
+        case e: Exception =>
+          // A file replaced under the read may fail in any way
+          check()
+          throw e
+    try
+      check()
+    catch
+      case e: Exception =>
+        discard(a)
+        throw e
+    a
 
   def changed(path: String): WvletLangException = StatusCode
     .QUERY_EXECUTION_FAILURE

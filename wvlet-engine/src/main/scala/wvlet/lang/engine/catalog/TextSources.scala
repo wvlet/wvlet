@@ -192,27 +192,92 @@ private[catalog] object TextSource:
   /** Called with the numbers of rows and columns before the rows of a file are built */
   val anySize: (Int, Int) => Unit = (_, _) => ()
 
+/**
+  * A CSV or JSON file, read whole. With `version` ([[pinned]]), it is one query's own source, which
+  * reads that version of the file or fails
+  */
+sealed abstract class TextSource extends TableSource:
+  def path: String
+
+  /** The version of the file that this source reads, None for whatever it finds */
+  def version: Option[FileVersion]
+
+  // Whether the rows come from the local file at `path`, rather than from bytes held in memory
+  protected def isLocalFile: Boolean
+
+  protected def withVersion(v: FileVersion): TextSource
+
+  /** Whether this source reads a local file that [[pinned]] can hold to one version */
+  private[engine] def isPinnable: Boolean = isLocalFile && version.isEmpty
+
+  // The source that pinned gave last, with when it was taken
+  @volatile
+  private var lastPinned: Option[(TextSource, Long)] = None
+
+  /**
+    * A source for one query that reads the version the file has now, whichever process reads it, or
+    * fails (`distributed_local_versions`). This source itself when no regular file is there, which
+    * only this process then reads
+    */
+  private[engine] def pinned(): TextSource =
+    val now = System.currentTimeMillis()
+    FileVersion.of(path) match
+      case None =>
+        this
+      case Some(v) =>
+        lastPinned
+          .collect {
+            case (s, takenAt)
+                if s.version.contains(v) &&
+                  !ParquetFooterCache.isRecentWrite(v.lastModified, takenAt) =>
+              s
+          }
+          .getOrElse {
+            val s = withVersion(v)
+            lastPinned = Some((s, now))
+            s
+          }
+
+  /** This source, reading the version that `other`, a [[pinned]] source of its file, does */
+  private[engine] def pinnedAs(other: TextSource): TextSource =
+    if getClass == other.getClass && name == other.name then
+      other
+    else
+      other.version.fold(this)(withVersion)
+
+  /** What `body` reads of the file, once the file is seen to still have `version` */
+  protected def reading[A](body: => A): A =
+    version.fold(body)(v => LocalSnapshot.checked(path, Some(v))(body))
+
+end TextSource
+
 /** JSON array, JSON object, or JSON Lines file (optionally gzipped) */
 class JsonSource(
     val name: String,
-    path: String,
+    val path: String,
     held: Option[Array[Byte]] = None,
-    beforeRows: (Int, Int) => Unit = TextSource.anySize
-) extends TableSource:
-  override def key: Any = ("json", path, held.map(System.identityHashCode))
+    beforeRows: (Int, Int) => Unit = TextSource.anySize,
+    val version: Option[FileVersion] = None
+) extends TextSource:
+  override def key: Any = ("json", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
-    Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
-      SourceDescriptor.Json(name, SourceDescriptor.absolute(path))
-    )
+    Option.when(isLocalFile)(SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version))
+
+  protected def isLocalFile: Boolean =
+    held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path)
+
+  protected def withVersion(v: FileVersion): TextSource = JsonSource(name, path, version = Some(v))
 
   private lazy val loaded: (Schema, Batch) =
-    val bytes = held.getOrElse {
-      if path.endsWith(".gz") then
-        SourceIO.readGzipAsBytes(path)
-      else
-        SourceIO.readAsBytes(path)
-    }
+    val bytes = held.getOrElse(
+      reading {
+        if path.endsWith(".gz") then
+          SourceIO.readGzipAsBytes(path)
+        else
+          SourceIO.readAsBytes(path)
+      }
+    )
     val text                   = String(bytes, "UTF-8").trim
     val values: Seq[JSONValue] =
       if text.startsWith("[") then
@@ -251,17 +316,21 @@ class CsvSource(
     val name: String,
     val path: String,
     held: Option[Array[Byte]] = None,
-    beforeRows: (Int, Int) => Unit = TextSource.anySize
-) extends TableSource:
-  override def key: Any = ("csv", path, held.map(System.identityHashCode))
+    beforeRows: (Int, Int) => Unit = TextSource.anySize,
+    val version: Option[FileVersion] = None
+) extends TextSource:
+  override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
-    Option.when(held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path))(
-      SourceDescriptor.Csv(name, SourceDescriptor.absolute(path))
-    )
+    Option.when(isLocalFile)(SourceDescriptor.Csv(name, SourceDescriptor.absolute(path), version))
+
+  protected def isLocalFile: Boolean =
+    held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path)
+
+  protected def withVersion(v: FileVersion): TextSource = CsvSource(name, path, version = Some(v))
 
   private lazy val loaded: (Schema, Batch) =
-    val records = CsvSource.withRecords(path, held)(_.toIndexedSeq)
+    val records = reading(CsvSource.withRecords(path, held)(_.toIndexedSeq))
     if records.isEmpty then
       (Schema.empty, Batch.ofRows(0))
     else

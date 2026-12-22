@@ -29,7 +29,7 @@ object FragmentCodec:
   val Magic: Int = 0x57564652 // "WVFR"
 
   /** The codec version; a decoder rejects another one */
-  val Version: Int = 9
+  val Version: Int = 10
 
   /**
     * The bytes of `plan`, with objects that stay in this process put into `locals`, and the Bloom
