@@ -32,6 +32,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 
 | Case | Rule | Behavior |
 | --- | --- | --- |
+| `count_if` over no rows, in flow | 7 | 0 on every target. DuckDB's own `count_if` gives NULL, so the SQL generated for it counts a `CASE` instead |
 | `-0.0 = 0.0`, in filters, groups, joins, and ranks | 1 | Equal |
 | A boolean compared with a number | 3 | The boolean is 0 or 1 |
 | Parquet UINT64 | 5 | `decimal(20,0)` |

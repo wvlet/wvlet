@@ -618,7 +618,8 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     with LogSupport:
   override def toString: String = s"Rename[${columnAliases.mkString(", ")}](${child})"
 
-  val columnMapping: ListMap[TermName, TermName] =
+  // Not a val: the columns of a CTE are known only after this node is built
+  def columnMapping: ListMap[TermName, TermName] =
     val renamedColumns = ListMap.newBuilder[TermName, TermName]
     inputRelationType
       .fields
@@ -636,28 +637,31 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     else
       knownSelectItems
 
-  private def knownSelectItems: List[Attribute] = inputRelationType
-    .fields
-    .map { f =>
-      columnMapping.get(f.name) match
-        case Some(a) =>
-          SingleColumn(
-            NameExpr.fromString(a.toSQLAttributeName, span),
-            NameExpr.fromString(f.toSQLAttributeName, span),
-            span
-          )
-        case None =>
-          SingleColumn(NameExpr.EmptyName, NameExpr.fromString(f.toSQLAttributeName, span), span)
-    }
+  private def knownSelectItems: List[Attribute] =
+    val mapping = columnMapping
+    inputRelationType
+      .fields
+      .map { f =>
+        mapping.get(f.name) match
+          case Some(a) =>
+            SingleColumn(
+              NameExpr.fromString(a.toSQLAttributeName, span),
+              NameExpr.fromString(f.toSQLAttributeName, span),
+              span
+            )
+          case None =>
+            SingleColumn(NameExpr.EmptyName, NameExpr.fromString(f.toSQLAttributeName, span), span)
+      }
 
   override lazy val relationType: RelationType =
+    val mapping    = columnMapping
     val newColumns = List.newBuilder[NamedType]
     // Detect newly added columns
     newColumns ++=
       inputRelationType
         .fields
         .map { f =>
-          columnMapping.get(f.name) match
+          mapping.get(f.name) match
             case Some(a) =>
               NamedType(a, f.dataType)
             case None =>

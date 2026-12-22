@@ -44,6 +44,9 @@ import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
+import wvlet.lang.model.expr.CaseExpr
+import wvlet.lang.model.expr.IfExpr
+import wvlet.lang.model.expr.ParenthesizedExpression
 import wvlet.lang.model.expr.BinaryExprType
 import wvlet.lang.model.expr.ConditionalExpression
 import wvlet.lang.model.expr.ContextInputRef
@@ -628,7 +631,8 @@ object Typer extends Phase("typer") with LogSupport:
   def resolveRelation(r: Relation)(using ctx: Context): Relation = resolveRelation(r, Map.empty)
 
   /**
-    * Inline the function and method calls of an expression that reads no columns, as a query does
+    * Inline the function and method calls of an expression that reads no columns, as a query does,
+    * and type it
     */
   private def resolveCalls(e: Expression)(using ctx: Context): Expression =
     val hasCalls = (e :: e.collectSubExpressions).exists {
@@ -638,6 +642,11 @@ object Typer extends Phase("typer") with LogSupport:
         false
     }
     if !hasCalls then
+      e match
+        case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression =>
+          // The parser knows no type for these
+          typeExpression(e)
+        case _ =>
       e
     else
       val item = SingleColumn(NameExpr.EmptyName, e, e.span)
@@ -903,6 +912,11 @@ object Typer extends Phase("typer") with LogSupport:
         val withChildren = other.mapChildrenOutermost(c => prepare(c, scope))
         val resolved     = structuralResolutionRule.applyOrElse(withChildren, identity[LogicalPlan])
         resolved match
+          case agg: AggSelect if AggregationResolver.hasNamedGroupingKeys(agg) =>
+            // The operators above look the keys up by name, not by _1
+            val keyed = AggregationResolver.resolveGroupingKeyIndexes(agg)
+            typeRelationNode(keyed)
+            keyed
           case rel: Relation =>
             typeRelationNode(rel)
             rel

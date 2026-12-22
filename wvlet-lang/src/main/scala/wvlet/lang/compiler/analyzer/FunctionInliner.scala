@@ -746,21 +746,22 @@ object FunctionInliner extends ContextLogSupport:
           // If the function definition has no body expression, return the original expression
           base
     context.logTrace(s"Resolving ${base} => ${newExpr}: ${m.ft.returnType}")
-    // Always record the declared return type when it is known: the inlined SQL body itself
-    // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
-    // the qualifier's type to resolve its next member. A generic return type with unbound
-    // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
-    // known, so a chained member call like m.keys.mk_string(',') can still find the member
-    if !newExpr.tpe.isResolved then
-      val rt = m.ft.returnType
-      if rt.isResolved || lookupType(rt.typeName, context).isDefined then
-        newExpr.tpe = rt
-    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast)
+    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast), so
+    // the body keeps its own type
     if !(newExpr eq base) && isCastableScalar(m.ft.returnType) &&
       m.body.exists(!_.isInstanceOf[InterpolatedString])
     then
       TypedExpression(newExpr, m.ft.returnType, newExpr.span)
     else
+      // Always record the declared return type when it is known: the inlined SQL body itself
+      // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
+      // the qualifier's type to resolve its next member. A generic return type with unbound
+      // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
+      // known, so a chained member call like m.keys.mk_string(',') can still find the member
+      if !newExpr.tpe.isResolved then
+        val rt = m.ft.returnType
+        if rt.isResolved || lookupType(rt.typeName, context).isDefined then
+          newExpr.tpe = rt
       newExpr
 
   end inlineFunctionBody

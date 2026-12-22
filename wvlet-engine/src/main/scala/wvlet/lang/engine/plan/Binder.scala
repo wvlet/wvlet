@@ -121,6 +121,9 @@ class ColumnNotFound(msg: String, stackTrace: Boolean = true)
     extends Exception(msg, null, true, stackTrace)
     with TracedError
 
+/** A column of the scope that has no such field */
+class FieldNotFound(error: WvletLangException) extends ColumnNotFound(error.getMessage)
+
 /**
   * Aggregation context: grouping keys (bound over the input) and the aggregate calls collected
   * while binding select items. Post-aggregation column layout: keys, then aggregates
@@ -1946,11 +1949,18 @@ class Binder(
         // A struct column or a qualifier unknown to this scope
         scope.find(None, q.leafName) match
           case Some((idx, f)) =>
-            structField(ColRef(idx, f.ptype, f.name), name)
+            try
+              structField(ColRef(idx, f.ptype, f.name), name)
+            catch
+              case ex: WvletLangException =>
+                // The qualifier may be a relation of an enclosing query with the name of a column
+                throw FieldNotFound(ex)
           case None =>
             column(Some(q.leafName), name, d)
       case other =>
         structField(bind(other), name)
+
+  end bindDotRef
 
   /**
     * The receiver of a method-style call of an aggregate or window function, `x.f(y)`, which is its
