@@ -65,9 +65,9 @@ class JobRecorderTest extends UniTest:
 
   private def await(queryId: String): Unit =
     val deadline = System.currentTimeMillis() + 30000
-    while !service.statusOf(queryId).isFinished && System.currentTimeMillis() < deadline do
+    // The query's status changes before the event the job is recorded from
+    while !store.get(queryId).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
       Thread.sleep(20)
-    recorder.flush()
 
   test("should record a query as a job from QUEUED to FINISHED") {
     val alice = Principal("alice", org = Some("a"))

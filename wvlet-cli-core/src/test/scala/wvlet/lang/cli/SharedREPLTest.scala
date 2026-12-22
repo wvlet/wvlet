@@ -22,10 +22,12 @@ class SharedREPLTest extends UniTest:
 
   private def runRepl(inputs: String*): Rx[ReplRun] =
     val workFolder = IO.createTempDirectory(prefix = "shared-repl-test").path
-    val workEnv    = WorkEnv(path = workFolder)
-    val io         = TerminalIO.inMemory(inputs.map(_.getBytes("UTF-8")))
-    val runner     = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
-    val repl       = WvletREPL(runner, UniTerminal(workEnv, io))
+    // A .wv file keeps the history under the work folder, not in the cache other tests share
+    IO.writeString(IO.path(workFolder, "empty.wv"), "-- placeholder\n")
+    val workEnv = WorkEnv(path = workFolder)
+    val io      = TerminalIO.inMemory(inputs.map(_.getBytes("UTF-8")))
+    val runner  = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
+    val repl    = WvletREPL(runner, UniTerminal(workEnv, io))
     repl
       .start()
       .map { _ =>
