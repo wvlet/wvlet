@@ -252,10 +252,20 @@ class ClusterWorker(
   /** Attempts running here or holding output, for tests that check a cancelled query left none */
   def liveAttempts: Int = running.size + outputs.size
 
+  private val registration = WorkerRegistration(
+    info,
+    slots = options.taskSlots,
+    threads = options.workerThreads.getOrElse(TaskRunner.default.parallelism)
+  )
+
+  // A coordinator that is down fails every heartbeat and lease until it is back
+  private val failures      = RepeatedFailure()
+  private val leaseFailures = RepeatedFailure()
+
   /** Register with the coordinator and start leasing tasks */
   def start(): Unit =
     try
-      coordinator.register(info)
+      coordinator.register(registration)
     catch
       case e: java.io.IOException =>
         // The heartbeat registers once the coordinator answers
@@ -311,7 +321,7 @@ class ClusterWorker(
         coordinator.lease(info.id, leafOnly = false, options.heartbeatMillis).foreach(run)
       catch
         case e: Throwable if alive =>
-          warn(s"Worker ${info.id} failed to lease a task: ${e}")
+          leaseFailures.report(s"Worker ${info.id} failed to lease a task: ${e}")(warn(_))
           Thread.sleep(math.max(options.heartbeatMillis, 1_000L))
         case _: Throwable =>
           ()
@@ -336,13 +346,14 @@ class ClusterWorker(
             reply.readers.foreach(setReaders)
             if !reply.known then
               // Declared lost: every attempt here was given to another worker
-              warn(s"Worker ${info.id} was declared lost; registering again")
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
-              coordinator.register(info)
+              coordinator.register(registration)
+              warn(s"Worker ${info.id} was declared lost and registered again")
+          failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
-            warn(s"Worker ${info.id} heartbeat failed: ${e}")
+            failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
         Thread.sleep(options.heartbeatMillis)
     catch
       case _: InterruptedException =>
@@ -619,6 +630,26 @@ class ClusterWorker(
   }
 
 end ClusterWorker
+
+/**
+  * Reports a failure that repeats many times a second at most once per `intervalMillis`, until
+  * [[reset]] says it stopped
+  */
+private[distributed] final class RepeatedFailure(intervalMillis: Long = 30_000):
+  private var last = 0L
+
+  def report(message: => String)(log: String => Unit): Unit = synchronized {
+    val now = System.nanoTime()
+    if last == 0L || now - last >= intervalMillis * 1_000_000L then
+      last = now
+      log(message)
+  }
+
+  def reset(): Unit = synchronized {
+    last = 0L
+  }
+
+end RepeatedFailure
 
 /**
   * What a worker's tasks did: nanoseconds in `ExchangeSink` (partitioning rows and encoding pages),

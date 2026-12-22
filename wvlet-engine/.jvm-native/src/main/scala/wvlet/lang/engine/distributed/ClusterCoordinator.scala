@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.BuildInfo
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
@@ -60,7 +61,10 @@ import scala.collection.mutable
   * `durable` queries), a stage's tasks are queued only once every stage it reads committed: for
   * jobs larger than the cluster, consumers never hold slots waiting for producers. With
   * `taskTimings` (for benchmarks), the coordinator keeps the last query's task times
-  * ([[ClusterCoordinator.lastQueryTimings]])
+  * ([[ClusterCoordinator.lastQueryTimings]]). With `liveSizing` (for a cluster whose workers join
+  * and leave, as a server's), each query's slots, tasks, and buckets come from the workers live
+  * when it is planned, instead of `workers`. A query fails once no worker has been live for
+  * `noWorkerMillis` of its run
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -92,7 +96,9 @@ final case class ClusterOptions(
     stageByStage: Boolean = false,
     sortMergeRows: Double = Double.PositiveInfinity,
     mergeJoins: Boolean = false,
-    taskTimings: Boolean = false
+    taskTimings: Boolean = false,
+    liveSizing: Boolean = false,
+    noWorkerMillis: Long = 60_000
 ):
   require(
     workers > 0 && slots.forall(_ > 0),
@@ -138,6 +144,8 @@ final case class ClusterOptions(
   def withSortMergeRows(rows: Double): ClusterOptions         = copy(sortMergeRows = rows)
   def withMergeJoins(b: Boolean): ClusterOptions              = copy(mergeJoins = b)
   def withTaskTimings(b: Boolean): ClusterOptions             = copy(taskTimings = b)
+  def withLiveSizing(b: Boolean): ClusterOptions              = copy(liveSizing = b)
+  def withNoWorkerMillis(ms: Long): ClusterOptions            = copy(noWorkerMillis = ms)
 
   /** Task threads per worker ([[resolved]] sets it) */
   def taskSlots: Int = slots.getOrElse(2)
@@ -393,19 +401,36 @@ class ClusterCoordinator(
 
   val stats = ClusterStats()
 
+  // The options with the slots, tasks, and buckets of the next query
+  private def sizedOptions: ClusterOptions =
+    val live =
+      if options.liveSizing && engine.optimizer.isEnabled(Optimization.DistributedSizedTasks) then
+        lock.synchronized(liveStates.map(_.slots).toIndexedSeq)
+      else
+        IndexedSeq.empty
+    if live.isEmpty then
+      options
+    else
+      clusterOptions
+        .withWorkers(live.size)
+        .withSlots(clusterOptions.slots.getOrElse(live.max))
+        .withTasks(clusterOptions.tasks.getOrElse(live.sum))
+        .resolved(engine.optimizer)
+
+  private def cutOptions: CutOptions =
+    val sized = sizedOptions
+    val c     = baseCutOptions
+      .withTasks(sized.stageTasks)
+      .withBuckets(sized.hashBuckets)
+      .withWorkerCopies(sized.taskSlots)
+    c.withMergeJoins(c.mergeJoins && options.mergeJoins)
+
   private val baseCutOptions = CutOptions
     .of(engine.optimizer)
-    .withTasks(options.stageTasks)
-    .withBuckets(options.hashBuckets)
     .withBroadcastRows(options.broadcastRows)
     .withBroadcastBytes(options.broadcastBytes)
-    .withWorkerCopies(options.taskSlots)
     .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
     .withSortMergeRows(options.sortMergeRows)
-
-  private val cutOptions = baseCutOptions.withMergeJoins(
-    baseCutOptions.mergeJoins && options.mergeJoins
-  )
 
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions = engine.optimizer
 
@@ -467,7 +492,7 @@ class ClusterCoordinator(
       JoinFilters.BloomProbeRatio
 
   // The copies of a broadcast build a worker holds: each of its slots builds its own
-  private val workerCopies: Long = options.taskSlots.toLong
+  private def workerCopies: Long = sizedOptions.taskSlots.toLong
 
   // Query ids of a cluster that may run durable queries name object prefixes, so they differ
   // across coordinators
@@ -483,6 +508,8 @@ class ClusterCoordinator(
   private val workers  = mutable.LinkedHashMap.empty[String, WorkerState]
   private val ended    = mutable.LinkedHashSet.empty[String]
   private val querySeq = AtomicLong()
+  // When the monitor last saw a live worker
+  private var lastLiveMillis = 0L
   @volatile
   private var closed = false
 
@@ -626,14 +653,29 @@ class ClusterCoordinator(
     monitor.interrupt()
 
   /** Workers registered and not lost */
-  def liveWorkers: Int = lock.synchronized(workers.values.count(!_.lost))
+  def liveWorkers: Int = lock.synchronized(liveStates.size)
+
+  /** The engine threads of the live workers */
+  def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
+
+  // Called with the lock held
+  private def liveStates: Iterator[WorkerState] = workers.valuesIterator.filter(!_.lost)
 
   // CoordinatorApi
 
-  def register(worker: WorkerInfo): Unit = lock.synchronized {
-    workers(worker.id) = WorkerState(worker)
-    lock.notifyAll()
-  }
+  def register(r: WorkerRegistration): Unit =
+    // Fragments and pages have no format of their own across builds
+    if r.build != BuildInfo.version then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Worker ${r.worker.id} runs wvlet ${r.build}, but the coordinator runs ${BuildInfo
+              .version}: install the same version on every host"
+        )
+    lock.synchronized {
+      workers(r.worker.id) = WorkerState(r)
+      lock.notifyAll()
+    }
 
   def heartbeat(worker: String): HeartbeatReply = lock.synchronized {
     // Ended queries, and failed ones whose tasks may still run
@@ -816,7 +858,7 @@ class ClusterCoordinator(
   private def finish(run: QueryRun): Unit =
     lock.synchronized {
       if options.taskTimings && run.resultWasRead then
-        timings = Some(run.timings(workers.values.count(!_.lost) * options.taskSlots))
+        timings = Some(run.timings(liveStates.map(_.slots).sum))
       if !run.isDone then
         run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
       runs -= run
@@ -842,7 +884,10 @@ class ClusterCoordinator(
   // A queued task that reads no exchange, so it never waits for another task
   private def isLeaf(p: Pending): Boolean = p.run.stages.stages(p.stage).inputs.isEmpty
 
-  private final class WorkerState(val info: WorkerInfo):
+  private final class WorkerState(val registration: WorkerRegistration):
+    def info: WorkerInfo = registration.worker
+    def slots: Int       = registration.slots
+
     @volatile
     var lastHeartbeat = System.currentTimeMillis()
 
@@ -907,6 +952,7 @@ class ClusterCoordinator(
     // This run's epoch: its attempt numbers differ from any an earlier coordinator gave
     private val epoch: Int = journal.map(_.claimEpoch()).getOrElse(0)
 
+    val startedMillis: Long            = System.currentTimeMillis()
     def stages: StagePlan              = plan.stages
     val tasks: Array[Array[TaskState]] =
       stages.stages.map(s => Array.fill(s.tasks)(TaskState())).toArray
@@ -944,6 +990,9 @@ class ClusterCoordinator(
     def isDone: Boolean = failure != null || resultRead
 
     def resultWasRead: Boolean = resultRead
+
+    /** Whether the result still depends on a worker, instead of only on pages in the store */
+    def needsWorkers: Boolean = !(durable && queued(stages.root.id) && committed(stages.root.id))
 
     /** The committed tasks' timings and bytes. With the lock */
     def timings(slots: Int): QueryTimings =
@@ -1611,9 +1660,35 @@ class ClusterCoordinator(
           workers.values.filter(w => !w.lost && now - w.lastHeartbeat > options.leaseMillis).toSeq
         )
         lost.foreach(workerLost)
+        failWithoutWorkers(now)
     catch
       case _: InterruptedException =>
         ()
+
+  // Queries that no worker can run: nothing else would ever end them
+  private def failWithoutWorkers(now: Long): Unit = lock.synchronized {
+    if liveStates.nonEmpty then
+      lastLiveMillis = now
+    else
+      runs
+        .toSeq
+        .filter(r =>
+          !r.isDone && r.needsWorkers &&
+            now - math.max(r.startedMillis, lastLiveMillis) >= options.noWorkerMillis
+        )
+        .foreach(
+          _.fail(
+            StatusCode
+              .QUERY_EXECUTION_FAILURE
+              .newException(
+                s"No cluster worker is connected (waited ${options
+                    .noWorkerMillis} ms). Start one " +
+                  "with `wvlet cluster worker --coordinator <url>`"
+              ),
+            retry = false
+          )
+        )
+  }
 
   /**
     * Every attempt of worker `w` is lost: a task whose output some consumer still needs runs again

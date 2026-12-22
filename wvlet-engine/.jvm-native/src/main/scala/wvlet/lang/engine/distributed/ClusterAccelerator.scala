@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.PlanAccelerator
@@ -38,7 +39,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     with LogSupport:
   def name: String = "cluster"
 
-  private val selector: Option[ModeSelector] =
+  // A cluster sized by its live workers has other threads for each query
+  private def selector: Option[ModeSelector] =
     Option.when(cluster.optimizer.isEnabled(Optimization.DistributedModeSelection))(
       ModeSelector(
         modes,
@@ -110,10 +112,17 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
 
   def next(): Batch =
     if rows == null then
-      rows = cluster.execute(plan).iterator
+      rows = execute().iterator
     if rows.hasNext then
       rows.next()
     else
       null
+
+  // Cancelling the enclosing query stops the cluster's tasks
+  private def execute(): IndexedSeq[Batch] =
+    val cancel = ClusterCancel()
+    val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
+    try cluster.execute(plan, cancel)
+    finally hook.foreach(_.close())
 
   override def close(): Unit = rows = Iterator.empty

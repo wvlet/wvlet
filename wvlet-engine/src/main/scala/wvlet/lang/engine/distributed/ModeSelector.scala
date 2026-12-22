@@ -141,7 +141,7 @@ end InputSize
 /**
   * A query's engine and exchange durability, with the estimates they came from, for EXPLAIN and
   * logs. `durability` is None when the query keeps the cluster's (a forced mode without a forced
-  * durability). `forced` says the options chose the mode
+  * durability). `forced` says the options chose the mode, and `noWorkers` that the cluster had none
   */
 final case class ModeDecision(
     mode: ExecutionMode,
@@ -149,7 +149,8 @@ final case class ModeDecision(
     input: InputSize,
     localMillis: Double,
     clusterMillis: Double,
-    forced: Boolean
+    forced: Boolean,
+    noWorkers: Boolean = false
 ):
   def explain: String =
     val how     = f"local ${localMillis}%.0f ms, cluster ${clusterMillis}%.0f ms"
@@ -158,18 +159,24 @@ final case class ModeDecision(
         s", ${input.unknown} of ${input.scans} scans unsized"
       else
         ""
+    val workers =
+      if noWorkers then
+        "; no live worker"
+      else
+        ""
     val d = durability.fold("the cluster's")(_.toString.toLowerCase)
     if forced then
       s"${mode.toString.toLowerCase}, durability ${d} (forced)"
     else
       s"${mode.toString.toLowerCase}, durability ${d} (input ${input
-          .bytes} bytes${unknown}; ${how})"
+          .bytes} bytes${unknown}; ${how}${workers})"
 
 /**
   * Chooses where a query runs and at which durability (`design/distributed.md`, Mode selection):
   * from its pruned input ([[InputSize]]), the local engine's `localThreads` and the cluster's
-  * `clusterThreads`, and whether the cluster has an exchange store for `durable`. With `races`,
-  * queries near the threshold race the local engine against the cluster
+  * `clusterThreads` (0: no live worker, so every query not forced runs locally), and whether the
+  * cluster has an exchange store for `durable`. With `races`, queries near the threshold race the
+  * local engine against the cluster
   */
 class ModeSelector(
     options: ModeOptions,
@@ -181,6 +188,8 @@ class ModeSelector(
 ):
   private val local   = options.localThreads.getOrElse(localThreads).max(1)
   private val cluster = options.clusterThreads.getOrElse(clusterThreads).max(1)
+
+  private val noWorkers = options.clusterThreads.getOrElse(clusterThreads) <= 0
 
   /** The expected milliseconds of reading `bytes` on the local engine */
   def localMillis(bytes: Long): Double = bytes / (options.scanBytesPerMilli * local)
@@ -206,7 +215,7 @@ class ModeSelector(
     val chosen = options
       .mode
       .getOrElse(
-        if input.bytes < options.distributeBytes then
+        if noWorkers || input.bytes < options.distributeBytes then
           ExecutionMode.Local
         else if races && math.max(l, c) <= options.raceBand * math.min(l, c) then
           ExecutionMode.Race
@@ -231,7 +240,7 @@ class ModeSelector(
             ExchangeDurability.None
         )
       )
-    ModeDecision(mode, durability, input, l, c, forced = options.mode.isDefined)
+    ModeDecision(mode, durability, input, l, c, forced = options.mode.isDefined, noWorkers)
 
   end decide
 

@@ -56,6 +56,11 @@ class ClusterWireTest extends UniTest:
       .inputsCommitted shouldBe true
   }
 
+  test("should send a worker's registration") {
+    val r = WorkerRegistration(WorkerInfo("w1", "http://h:1"), slots = 3, threads = 8, build = "x")
+    roundTrip(ClusterWire.writeRegistration, ClusterWire.readRegistration)(r) shouldBe r
+  }
+
   test("should send locations, heartbeats, statistics, and errors") {
     val locs = Seq(
       ProducerLocation.At(WorkerInfo("w1", "http://h:1"), 2),
