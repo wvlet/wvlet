@@ -34,7 +34,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## How fast the Wvlet engine runs
+## Wvlet runs TPC-H and TPC-DS at DuckDB's speed
 
 We compared the engine on the JVM with DuckDB, the reference for in-process analytics, on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
@@ -44,7 +44,7 @@ Wvlet returned the same rows as DuckDB for every query. To keep the comparison f
 
 DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. At SF100, the engine completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, though it is slower than DuckDB on the queries that spill.
 
-## How the engine gets its speed
+## The speed comes from proven techniques and reading less data
 
 The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
 
