@@ -478,6 +478,14 @@ class QueryExecutor(
       case _ =>
         None
 
+  /** The column names of a SQL query on the active connector, without reading its rows */
+  private def queryColumns(sql: String): List[String] =
+    try
+      activeDBConnector.queryColumns(sql)
+    catch
+      case e: SQLException =>
+        throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
+
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
       throw WvletEngineSession.sqlNotSupported(sqls)
@@ -680,7 +688,7 @@ class QueryExecutor(
         // Engines without local file output (e.g. Trino) hand the rows to the engine's writers
         executeSaveToLocalFile(s)
       case _ =>
-        val statements = GenSQL.generateSaveSQL(save, context)
+        val statements = GenSQL.generateSaveSQL(save, context, Some(queryColumns))
         runStatements(statements)
         QueryResult.empty
 

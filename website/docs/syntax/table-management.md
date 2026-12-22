@@ -61,6 +61,8 @@ append to events(id, name) {
 
 `append to` matches the query's columns to the table's columns by name, in any order. Columns the query leaves out get their default value or NULL. A column selected as `t.id` is named `id`; give an expression a name, as in `total = price * n`. Rows whose column names are not table columns at all, such as unnamed rows, fill the columns by position. Some names matching and others not is an error. To fill columns whose names differ, list them, as in `append to events(id, name)`: the query's columns then fill them in order.
 
+When the compiler can't know the query's columns, such as those of `sql"..."`, `wvlet run` asks the database for their names before it appends the rows. `wvlet compile` can't ask, so it reports an error: select the columns by name, or list the target columns.
+
 ### Write files and Iceberg tables
 
 Give `save to` and `append to` a quoted path to write a file or an Iceberg table instead of a table: `save to 'out/orders.parquet'`. See [Save results](../engines/wvlet-engine-tables.md#save-results) for examples and [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for every option.

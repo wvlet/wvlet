@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -103,6 +104,47 @@ class TableColumnDefaultsTest extends UniTest:
         s"${query}\nappend to du_plain\n"
       )
       (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe (query, Some(byName))
+  }
+
+  test("should not append rows of unknown columns by position without saying so") {
+    val table  = "table du_plain = {\n  id: int\n  name: string\n}\n"
+    val rawSQL = "from sql\"select 'a' as name, 1 as id\" as t"
+    for query <- List(
+        rawSQL,
+        s"${rawSQL}\nselect *",
+        s"${rawSQL}\nselect t.*",
+        s"${rawSQL}\nwhere t.id > 0",
+        s"${rawSQL}\ncross join [[2]] as u(x)"
+      )
+    do
+      val message =
+        try
+          compileToSQL(table, s"${query}\nappend to du_plain\n")
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.COLUMN_NOT_FOUND =>
+            e.getMessage
+      (query, message.contains("aren't known until the query runs"), message) shouldBe
+        (query, true, message)
+      message shouldContain "append to du_plain(id, name)"
+    compileToSQL(table, s"${rawSQL}\nappend to du_plain(name, id)\n") shouldContain
+      "insert into main.du_plain (name, id)"
+  }
+
+  test("should append all columns of a known input by name") {
+    val values = "from [['a', 1]] as t(name, id)"
+    for query <- List(
+        s"${values}\nselect *",
+        s"${values}\nselect t.*",
+        s"${values}\ncross join [[2]] as u(x)\nselect t.*",
+        s"${values}\nselect *\nwhere id > 0"
+      )
+    do
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"${query}\nappend to du_plain\n"
+      )
+      (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe
+        (query, Some("insert into main.du_plain (name, id)"))
   }
 
   test("should not name a method call by its method") {

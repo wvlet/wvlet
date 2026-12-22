@@ -156,7 +156,7 @@ where o_totalprice < 100
 delete
 ```
 
-`append to` matches columns by position, or by the names you list as `append to t (c1, c2)`. To insert new keys and update existing rows, use [`append to ... on <key>`](../syntax/table-management.md#keyed-append-insert-or-update). [Managing Tables and Schemas](../syntax/table-management.md) covers the other write statements.
+`append to` matches columns by name, or fills the columns you list in order, as in `append to t (c1, c2)`. To insert new keys and update existing rows, use [`append to ... on <key>`](../syntax/table-management.md#keyed-append-insert-or-update). [Managing Tables and Schemas](../syntax/table-management.md) covers the other write statements.
 
 ## Keep tables across sessions {#persistent-tables}
 

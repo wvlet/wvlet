@@ -241,6 +241,27 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     finally
       progressMonitor.close()
 
+  /**
+    * The column names of a query's result, without reading its rows. `newSession` asks on a session
+    * of its own, as [[executeCancellable]] runs statements
+    */
+  private[lang] def queryColumns(sql: String, newSession: Boolean = false): List[String] =
+    val query = s"select * from (\n${sql.stripTrailing.stripSuffix(";")}\n) as __wv_columns limit 0"
+    def columnsOf(rs: ResultSet): List[String] =
+      val md = rs.getMetaData
+      (1 to md.getColumnCount).map(md.getColumnLabel).toList
+    sqlConnector match
+      case Some(c) =>
+        c.execute(query)(using QueryProgressMonitor.noOp).columns.map(_.name.name).toList
+      case None if newSession =>
+        withSession { conn =>
+          withResource(conn.createStatement()) { stmt =>
+            withResource(stmt.executeQuery(query))(columnsOf)
+          }
+        }
+      case None =>
+        runQuery(query)(columnsOf)
+
   override def executeUpdate(sql: String)(using progressMonitor: QueryProgressMonitor): Int =
     withStatement: stmt =>
       stmt.executeUpdate(sql)

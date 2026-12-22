@@ -192,7 +192,7 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     db.executeCancellable(ddl, hooks.register, hooks.deregister)
 
   override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit = GenSQL
-    .generateSaveSQL(save, ctx)
+    .generateSaveSQL(save, ctx, Some(db.queryColumns(_, newSession = true)))
     .foreach { stmt =>
       debug(s"Saving:\n${stmt}")
       db.executeCancellable(stmt, hooks.register, hooks.deregister)
