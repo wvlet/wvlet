@@ -38,6 +38,7 @@ private[hosted] class VendedCredentials(
 
   private var current   = initial
   private var fetchedAt = clock()
+  private var retryAt   = 0L
 
   override def name: String = "catalog-vended"
 
@@ -50,16 +51,19 @@ private[hosted] class VendedCredentials(
 
   override def credentials: Option[AwsCredentials] = synchronized {
     val now = clock()
-    if now >= refreshAt then
+    if now >= refreshAt && (now >= retryAt || isExpired(now)) then
       try
         current = refresh().getOrElse(throw none())
         fetchedAt = clock()
       catch
         // The catalog may answer again before these expire
-        case e: Exception if current.expirationMillis.exists(_ > now) && !isRefusal(e) =>
-          ()
+        case e: Exception
+            if current.expirationMillis.isDefined && !isExpired(now) && !isRefusal(e) =>
+          retryAt = clock() + RetryMillis
     Some(current)
   }
+
+  private def isExpired(now: Long): Boolean = current.expirationMillis.exists(_ <= now)
 
   private def isRefusal(e: Exception): Boolean =
     e match
@@ -75,6 +79,9 @@ end VendedCredentials
 private[hosted] object VendedCredentials:
   /** How long before they expire credentials are fetched again, at most */
   val MarginMillis: Long = 5 * 60 * 1000L
+
+  /** How long to wait after a refresh that failed, while the credentials still work */
+  val RetryMillis: Long = 20 * 1000L
 
   /** How long credentials are used when the catalog doesn't tell when they expire */
   val UnknownLifetimeMillis: Long = 10 * 60 * 1000L

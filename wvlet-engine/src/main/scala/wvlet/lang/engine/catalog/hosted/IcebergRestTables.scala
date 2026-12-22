@@ -46,6 +46,8 @@ import java.util.concurrent.ConcurrentHashMap
   *   what signs the reads otherwise; None for the AWS default chain
   * @param s3
   *   the S3 settings of the connector, which win over those that the catalog sends
+  * @param signingRegion
+  *   the region of the catalog itself: that of its tables when nothing tells another
   * @param secrets
   *   what no message may quote, should the service send it back
   */
@@ -56,6 +58,7 @@ private[engine] class IcebergRestTables(
     vended: Boolean,
     ownCredentials: Option[AwsCredentialsProvider],
     s3: S3Settings,
+    signingRegion: Option[String] = None,
     secrets: Seq[String] = Nil,
     clock: () => Long = () => System.currentTimeMillis()
 ) extends HostedCatalog:
@@ -138,7 +141,11 @@ private[engine] class IcebergRestTables(
 
   private def settingsOf(t: IcebergLoadedTable, full: String, location: String): S3Settings =
     val sent   = settings ++ t.storageConfigFor(location)
-    val region = s3.region.orElse(sent.get("s3.region")).orElse(sent.get("client.region"))
+    val region = s3
+      .region
+      .orElse(sent.get("s3.region"))
+      .orElse(sent.get("client.region"))
+      .orElse(signingRegion)
     if !vended then
       // Signed with the process's own credentials, so an endpoint that the catalog sends, which
       // would receive them, is not used
@@ -155,8 +162,10 @@ private[engine] class IcebergRestTables(
       val initial = credentialsOf(sent).getOrElse(throw none())
       def fresh() = credentialsOf(
         call(s"get storage credentials for ${full}") {
-          t.copy(config = Map.empty, storageCredentials = client.loadCredentials(t.id))
-            .storageConfigFor(location)
+          // Not the table's old config, whose keys may have expired
+          client.properties ++
+            t.copy(config = Map.empty, storageCredentials = client.loadCredentials(t.id))
+              .storageConfigFor(location)
         }
       )
       val provider = VendedCredentials(initial, () => fresh(), () => none(), clock)
@@ -198,10 +207,8 @@ private[engine] class IcebergRestTables(
 
   private def errorOf(what: String, e: CloudException): WvletLangException =
     // AWS goes on with the signed request, headers included, after the first line
-    val said =
-      secrets.foldLeft(
-        UrlRedaction.redact(e.getMessage.linesIterator.nextOption().getOrElse("").take(500))
-      )(_.replace(_, "***"))
+    val line = e.getMessage.linesIterator.nextOption().getOrElse("")
+    val said = MessageSecrets.hide(UrlRedaction.redact(line), secrets).take(500)
     e.code match
       case CloudErrorCode.NotFound =>
         StatusCode.TABLE_NOT_FOUND.newException(s"Failed to ${what}: ${said}")
@@ -303,7 +310,8 @@ private[engine] object IcebergRestTables:
       ),
       vended,
       aws,
-      s3.copy(region = s3.region.orElse(p.string("region"))),
+      s3,
+      signingRegion = p.string("region"),
       secrets = Seq("token", "clientSecret").flatMap(p.string)
     )
 

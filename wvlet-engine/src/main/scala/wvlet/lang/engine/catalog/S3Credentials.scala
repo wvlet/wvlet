@@ -28,7 +28,9 @@ private[engine] object S3Credentials:
   /** Name `p`, replacing the provider that `id` named before */
   def register(id: String, p: AwsCredentialsProvider): Unit = providers.put(id, p)
 
-  def remove(id: String): Unit = providers.remove(id)
+  def remove(id: String): Unit =
+    providers.remove(id)
+    RemoteS3.forget(id)
 
   /**
     * The credentials of the provider that `id` names when they are asked for. None, which signs

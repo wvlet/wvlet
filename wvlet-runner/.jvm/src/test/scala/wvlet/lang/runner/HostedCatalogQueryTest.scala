@@ -203,6 +203,17 @@ class HostedCatalogQueryTest extends UniTest:
     fake.requests.asScala.forall(_.method == "GET") shouldBe true
   }
 
+  test("should read a nested namespace by its quoted name") {
+    fresh()
+    long(runner.rows("from lake.`sales.emea`.orders agg _.count as c")) shouldBe 55
+    fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("from lake.`sales.emea`.nope"))
+  }
+
+  test("should not create a schema with a catalog's name") {
+    fresh()
+    fails(StatusCode.INVALID_ARGUMENT)(runner.rows("create schema lake")) shouldContain "lake"
+  }
+
   test("should not use a catalog as the engine") {
     fresh()
     Seq("use lake", "use lake.sales").foreach { q =>
@@ -256,6 +267,7 @@ class HostedCatalogQueryTest extends UniTest:
     fails(StatusCode.PERMISSION_DENIED)(as("bob", "staff")(q)) shouldContain "lake.sales.orders"
     fake.requests.clear()
     fails(StatusCode.TABLE_NOT_FOUND)(as("carol")(q))
+    fails(StatusCode.TABLE_NOT_FOUND)(as("carol")("from lake.orders"))
     // Nor does a request tell the table apart from one that doesn't exist
     fake.requests.size shouldBe 0
     as("carol")("show catalogs").flatten.contains("lake") shouldBe false
@@ -270,6 +282,15 @@ class HostedCatalogQueryTest extends UniTest:
       def rows(q: String) = r.runStatement(QueryRequest(q, isDebugRun = false)).toString
       rows("from lake.sales.orders agg _.count as c") shouldContain "55"
       rows("from lake.sales.nope") shouldContain "nope"
+      rows("from lake.`sales.emea`.orders agg _.count as c") shouldContain "55"
+      // Both names are one table, read at one snapshot
+      fake.versionOf = n => n % 3 + 1
+      val loads = fake.loads.get
+      rows("""from lake.orders as a
+          |join lake.sales.orders as b on a.id = b.id
+          |agg _.count as c""".stripMargin)
+      // Once for each name to compile, once to run
+      (fake.loads.get - loads) shouldBe 3
     finally
       r.close()
   }

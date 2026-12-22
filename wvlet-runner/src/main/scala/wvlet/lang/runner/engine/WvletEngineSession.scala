@@ -482,6 +482,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     )
   )
 
+  /** Let `compiler` resolve the tables of the hosted catalogs */
+  def registerHostedCatalogs(compiler: Compiler): Unit = hosted
+    .values
+    .foreach(h => compiler.addHostedCatalog(h.name, HostedCompileCatalog(h), h.defaultSchema))
+
   /** Close the clients of the hosted catalogs */
   def close(): Unit = hosted.values.foreach(_.close())
 
@@ -3493,13 +3498,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         renameSchema(r)
       case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
         val name = schemaKey(c.schema.fullName)
-        if attached.contains(name.toLowerCase) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Schema ${name} would hide database ${name}: name tables of the database " +
-                s"${name}.<table>, or pick another schema name"
-            )
+        checkNotAlias(name)
         if hasSchema(name) && !c.ifNotExists then
           throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${name} already exists")
         if isOtherSchema(name) then
@@ -3579,9 +3578,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
         None
 
-  // A schema named as an imported database would make `<name>.<table>` ambiguous
+  // A schema named as an imported database or a hosted catalog would make `<name>.<table>` ambiguous
   private def checkNotAlias(name: String): Unit =
-    if attached.contains(name.toLowerCase) then
+    if attached.contains(name.toLowerCase) || hosted.contains(name.toLowerCase) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(

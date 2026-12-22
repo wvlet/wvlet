@@ -85,6 +85,7 @@ class PlanScriptRunner(
     )
     engineSession.foreach { session =>
       c.setDefaultCatalog(session.catalog)
+      session.registerHostedCatalogs(c)
       c.setDefaultSchema(engine.schema.getOrElse(PlanScriptRunner.engineSchema))
     }
     c

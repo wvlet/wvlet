@@ -77,6 +77,10 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var versionOf: Int => Int = _ => 3
 
+  /** The S3 region sent with vended credentials */
+  @volatile
+  var region = "us-east-1"
+
   /** Where the metadata of `sales.<name>` is, for tables besides `orders` */
   @volatile
   var otherTables = Map.empty[String, String]
@@ -143,6 +147,7 @@ class FakeIcebergRest extends AutoCloseable:
     vend = true
     expiresAt = None
     endpoint = s3.url
+    region = "us-east-1"
     errors = Map.empty
     versionOf = _ => 3
     otherTables = Map.empty
@@ -223,7 +228,7 @@ class FakeIcebergRest extends AutoCloseable:
           val names = ("orders" +: otherTables.keys.toSeq.sorted)
           val items = names.map(n => s"""{"namespace": ["sales"], "name": ${q(n)}}""")
           (200, s"""{"identifiers": [${items.mkString(", ")}]}""")
-        case s"/v1/p/namespaces/sales/tables/${t}" if t == "orders" =>
+        case "/v1/p/namespaces/sales/tables/orders" | "/v1/p/namespaces/sales%1Femea/tables/orders" =>
           val file = s"metadata/v${versionOf(loads.incrementAndGet())}.metadata.json"
           val json = files.collectFirst { case (`file`, b) =>
             String(b, "UTF-8")
@@ -247,7 +252,7 @@ class FakeIcebergRest extends AutoCloseable:
       s"""{"prefix": "s3://bucket/", "config": {"s3.access-key-id": "VENDED${keys
           .incrementAndGet()}",
        |"s3.secret-access-key": "vended-secret", "s3.session-token": "vended-session",
-       |"s3.region": "us-east-1", "s3.endpoint": ${q(endpoint)},
+       |"s3.region": ${q(region)}, "s3.endpoint": ${q(endpoint)},
        |"s3.path-style-access": "true"${expires}}}""".stripMargin
     }
 

@@ -137,6 +137,11 @@ class IcebergRestTablesTest extends UniTest:
       now += hour - VendedCredentials.MarginMillis
       fake.errors = Map("/orders" -> (500, "down"))
       key shouldBe "VENDED2"
+      // It isn't asked again for every request meanwhile
+      val asked = fake.requests.size
+      key shouldBe "VENDED2"
+      fake.requests.size shouldBe asked
+      now += VendedCredentials.RetryMillis
       // Rights that were taken away do
       fake.errors = Map("/orders" -> (403, "revoked"))
       fails(StatusCode.PERMISSION_DENIED)(key)
@@ -224,6 +229,31 @@ class IcebergRestTablesTest extends UniTest:
     withCatalog("uri" -> "http://localhost:1/x")(c =>
       fails(StatusCode.QUERY_EXECUTION_FAILURE)(orders(c)) shouldContain "can't be reached"
     )
+  }
+
+  test("should hide a secret that a message quotes in part, and issued tokens") {
+    val jwt = s"eyJhbGciOi${"x" * 900}"
+    MessageSecrets.hide(s"no: ${jwt.take(300)}...", Seq(jwt)) shouldBe "no: ***"
+    MessageSecrets.hide(s"no: ${jwt} ends", Seq(jwt)) shouldBe "no: *** ends"
+    MessageSecrets.hide("not authorized: Bearer issued-by-oauth", Nil) shouldBe
+      "not authorized: Bearer ***"
+    MessageSecrets.hide("table sales.orders", Seq(jwt)) shouldBe "table sales.orders"
+  }
+
+  test("should read a table in the region that the catalog sends, not that of the catalog") {
+    fresh()
+    fake.region = "eu-west-1"
+    val c = IcebergRestTables(
+      "lake",
+      "sales",
+      IcebergRestCatalog(IcebergRestConfig().withUri(fake.uri).withVendedCredentials),
+      vended = true,
+      ownCredentials = None,
+      s3 = S3Settings.default,
+      signingRegion = Some("us-east-1")
+    )
+    try orders(c).s3.region shouldBe Some("eu-west-1")
+    finally c.close()
   }
 
   test("should reject settings that don't fit together, without quoting their values") {

@@ -84,7 +84,10 @@ object RelationRefResolver extends ContextLogSupport:
         tbl
 
   private def resolveAt(ref: TableRef, pin: TablePin, context: Context): Relation =
-    if nameParts(ref.name).length > 3 then
+    val parts = nameParts(ref.name)
+    if parts.length > 3 ||
+      parts.length > 1 && context.connectorCatalog(parts.head).exists(_.isHosted)
+    then
       ref
     else
       val tableName = TableName.parse(ref.name.fullName)
@@ -329,7 +332,8 @@ object RelationRefResolver extends ContextLogSupport:
     if nameParts(ref.name).length > 3 then
       // A 4-part name resolves only through a connector (connector.catalog.schema.table); when
       // that fails, leave the reference unresolved instead of failing TableName.parse, so the
-      // error reported downstream points at the reference itself
+      // error reported downstream points at the reference itself. Nor is a table that its hosted
+      // catalog doesn't show looked up elsewhere
       ref
     else
       val tableName = TableName.parse(ref.name.fullName)

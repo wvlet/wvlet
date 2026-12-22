@@ -115,7 +115,7 @@ case class ModelBuildPlan(
     else
       val sessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
       val upstream = mutable.Map.empty[String, RefreshAction]
-      selected
+      try selected
         .flatMap { m =>
           val config  = ModelBuildPlan.engineOf(profile, m)
           val session =
@@ -146,6 +146,7 @@ case class ModelBuildPlan(
           action.map(m.name -> _)
         }
         .toMap
+      finally sessions.values.foreach(_.close())
     end if
 
   end dryRunActions

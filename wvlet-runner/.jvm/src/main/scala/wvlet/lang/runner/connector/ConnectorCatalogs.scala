@@ -80,7 +80,7 @@ object ConnectorCatalogs:
       engine
         .hostedCatalogs
         .foreach { c =>
-          compiler.addEngineCatalog(
+          compiler.addHostedCatalog(
             c.name,
             LazyCatalog(
               c.name,

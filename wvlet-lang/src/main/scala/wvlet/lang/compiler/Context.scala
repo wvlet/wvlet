@@ -95,15 +95,21 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // against the connectors activated by the current profile (#1861 Phase 2)
   val connectorCatalogs = scala.collection.mutable.Map.empty[String, ConnectorCatalogEntry]
 
-  /**
-    * Register a database whose tables the in-process wvlet engine reads under its alias: an
-    * imported L-Store database, or a hosted catalog of the profile
-    */
-  def addEngineDatabase(alias: String, catalog: Catalog, defaultSchema: String = "main"): Unit =
+  /** Register a database imported on the in-process wvlet engine under its alias */
+  def addEngineDatabase(alias: String, catalog: Catalog): Unit =
     connectorCatalogs(alias.toLowerCase) = ConnectorCatalogEntry(
       catalog,
-      defaultSchema,
+      "main",
       site = CatalogSite.Engine
+    )
+
+  /** Register a hosted catalog of the profile, whose tables the in-process wvlet engine reads */
+  def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit =
+    connectorCatalogs(name.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      defaultSchema,
+      site = CatalogSite.Engine,
+      isHosted = true
     )
 
   // (catalog, schema) locations bound by `table ... in <catalog>.<schema>` declarations,
@@ -238,7 +244,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
           case _ =>
             val e = entry.copy(
               catalog =
-                if entry.site == CatalogSite.Engine then
+                if entry.isHosted then
                   AccessFilteredCatalog(
                     entry.catalog,
                     accessPrincipal,
@@ -595,13 +601,15 @@ enum CatalogSite:
   * configured default schema for resolving 2-part `<connector>.<table>` references. Engines that
   * span multiple catalogs (e.g. Trino) additionally carry a catalogProvider so 4-part
   * `<connector>.<catalog>.<schema>.<table>` references can address catalogs other than the
-  * configured one (#1867)
+  * configured one (#1867). `isHosted` marks a catalog that a service hosts: only its entry resolves
+  * its names, so that a name the entry doesn't show causes no other lookup
   */
 case class ConnectorCatalogEntry(
     catalog: Catalog,
     defaultSchema: String,
     catalogProvider: Option[String => Catalog] = None,
-    site: CatalogSite = CatalogSite.Connector
+    site: CatalogSite = CatalogSite.Connector,
+    isHosted: Boolean = false
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

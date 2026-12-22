@@ -112,6 +112,9 @@ private class PlanExecutorBackend(baseDir: String, workEnv: WorkEnv, profile: Pr
 
   override def streams: Boolean = true
 
+  override def configure(compiler: Compiler, compile: CompilationUnit => CompileResult): Unit =
+    session.registerHostedCatalogs(compiler)
+
   override def close(): Unit =
     executor.close()
     connectorProvider.close()
