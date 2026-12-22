@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
@@ -164,6 +165,7 @@ private[distributed] class FragmentWriter(
         bool(p.datasetFiles)
         bool(p.partitionRowFilters)
         bool(p.icebergRowGroups)
+        opt(p.versions)(localVersions)
       case SourceDescriptor.Json(name, path) =>
         str(name)
         str(path)
@@ -260,6 +262,40 @@ private[distributed] class FragmentWriter(
     bool(s.pathStyle)
     bool(s.anonymous)
     bool(s.resolved)
+
+  // Paths share long prefixes and times are close, so each file is written as what differs from the
+  // file before: a folder may have thousands
+  private def localVersions(v: LocalVersions): Unit =
+    opt(v.metadata)(str)
+    int(v.files.size)
+    var path = ""
+    var time = 0L
+    v.files
+      .foreach { (p, version) =>
+        val max    = math.min(path.length, p.length)
+        var shared = 0
+        while shared < max && path.charAt(shared) == p.charAt(shared) do
+          shared += 1
+        varint(shared)
+        varint(p.length - shared)
+        // Chars as varints: one byte each for ASCII, and any String reads back exactly
+        var i = shared
+        while i < p.length do
+          varint(p.charAt(i))
+          i += 1
+        varint(version.size)
+        val delta = version.lastModified - time
+        varint((delta << 1) ^ (delta >> 63))
+        path = p
+        time = version.lastModified
+      }
+
+  private def varint(v: Long): Unit =
+    var x = v
+    while (x & ~0x7fL) != 0 do
+      out.writeByte(((x & 0x7f) | 0x80).toInt)
+      x = x >>> 7
+    out.writeByte(x.toInt)
 
   private def objectVersion(v: ObjectVersion): Unit =
     long(v.size)

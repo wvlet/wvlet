@@ -19,6 +19,8 @@ import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.RemoteListing
 import wvlet.lang.engine.catalog.RemoteTableVersion
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.FileVersion
+import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
@@ -158,7 +160,8 @@ private[distributed] class FragmentReader(
           bool(),
           bool(),
           bool(),
-          bool()
+          bool(),
+          opt(localVersions())
         )
       case 1 =>
         SourceDescriptor.Json(str(), str())
@@ -214,6 +217,38 @@ private[distributed] class FragmentReader(
   private def storeAccess(): StoreAccess = StoreAccess(s3Settings(), opt(str()), opt(str()))
 
   private def s3Settings(): S3Settings = S3Settings(opt(str()), opt(str()), bool(), bool(), bool())
+
+  private def localVersions(): LocalVersions =
+    val metadata = opt(str())
+    var path     = ""
+    var time     = 0L
+    val files    =
+      IndexedSeq.fill(int()) {
+        val shared = varint().toInt
+        val n      = varint().toInt
+        val sb     = StringBuilder()
+        sb.append(path.substring(0, shared))
+        var i = 0
+        while i < n do
+          sb.append(varint().toChar)
+          i += 1
+        path = sb.toString
+        val size = varint()
+        val z    = varint()
+        time += (z >>> 1) ^ -(z & 1)
+        path -> FileVersion(size, time)
+      }
+    LocalVersions(files, metadata)
+
+  private def varint(): Long =
+    var x     = 0L
+    var shift = 0
+    var b     = in.readByte()
+    while (b & 0x80) != 0 do
+      x |= (b & 0x7fL) << shift
+      shift += 7
+      b = in.readByte()
+    x | (b.toLong << shift)
 
   private def objectVersion(): ObjectVersion = ObjectVersion(long(), opt(str()), opt(str()))
 

@@ -30,7 +30,8 @@ import wvlet.uni.io.IOPath
 enum SourceDescriptor:
   /**
     * A local Parquet file, folder, glob, or Iceberg table, or a fixed list of local files, with the
-    * flags of [[ParquetSource]] that decide how it is read
+    * flags of [[ParquetSource]] that decide how it is read. A process that opens it reads the files
+    * of `versions`, at those versions, or fails; without `versions`, it reads what it finds
     */
   case Parquet(
       name: String,
@@ -41,7 +42,8 @@ enum SourceDescriptor:
       folderFiles: Boolean,
       datasetFiles: Boolean,
       partitionRowFilters: Boolean,
-      icebergRowGroups: Boolean
+      icebergRowGroups: Boolean,
+      versions: Option[LocalVersions] = None
   )
 
   /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped */
@@ -126,7 +128,8 @@ object SourceDescriptor:
           p.partitionRowFilters,
           p.icebergRowGroups,
           files = p.files,
-          parallelFooters = parallelFooters
+          parallelFooters = parallelFooters,
+          local = p.versions.map(LocalSnapshot.at(p.path, p.files, _))
         )
       case r: RemoteParquet =>
         ParquetSource.ofRemote(r)

@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.engine.udf.ScriptFunctions
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -349,7 +350,9 @@ end MemTable
   * some of its columns (schema evolution), read as NULLs. With `partitionRowFilters`, a folder of
   * Hive partitions read as its files takes a row filter, its partition-key conjuncts decided by
   * each file's values (`partition_row_filters`). With `files` ([[ParquetSource.ofFiles]]), the
-  * source reads that fixed list of local files instead of what `path` lists
+  * source reads that fixed list of local files instead of what `path` lists. With `local`
+  * ([[ParquetSource.pinned]]), it is one query's own source, which reads the versions of the local
+  * files that the snapshot holds, or fails
   */
 class ParquetSource(
     val name: String,
@@ -364,7 +367,8 @@ class ParquetSource(
     perQuery: Boolean = false,
     val files: Option[IndexedSeq[String]] = None,
     val remoteFileScans: Boolean = true,
-    val parallelFooters: Boolean = false
+    val parallelFooters: Boolean = false,
+    private[catalog] val local: Option[LocalSnapshot] = None
 ) extends TableSource:
   /**
     * Whether `path` is on https or an object store, read as [[RemoteFiles]] allows. A fixed list of
@@ -497,7 +501,7 @@ class ParquetSource(
   private def localDescriptor: Option[SourceDescriptor] =
     Option.when(
       getClass == classOf[ParquetSource] && !RemoteAccess.isRemote(path) &&
-        !files.exists(_.exists(RemoteAccess.isRemote))
+        !files.exists(_.exists(RemoteAccess.isRemote)) && local.forall(_.described.isDefined)
     ) {
       SourceDescriptor.Parquet(
         name,
@@ -508,9 +512,77 @@ class ParquetSource(
         folderFiles,
         datasetFiles,
         partitionRowFilters,
-        icebergRowGroups
+        icebergRowGroups,
+        local.flatMap(_.described)
       )
     }
+
+  /** Whether this source reads local files that [[pinned]] can hold to one version */
+  private[engine] def isPinnable: Boolean =
+    getClass == classOf[ParquetSource] && !isRemote && !path.contains("://") && local.isEmpty
+
+  // The source that pinned gave last, reused with all it has read while its files stay the same
+  @volatile
+  private var lastPinned: ParquetSource = null
+
+  /**
+    * A source for one query that reads these local files at the versions they have now, whichever
+    * process reads them, or fails (`distributed_local_versions`). This source itself for an Iceberg
+    * table with files outside its location, which only this process then reads
+    */
+  private[engine] def pinned(): ParquetSource =
+    val last = lastPinned
+    try
+      val now = ParquetSource.withDatasetErrors(path) {
+        if last == null then
+          LocalSnapshot.of(path, files)
+        else
+          last.local.get.renewed()
+      }
+      if last != null && last.local.exists(_ eq now) then
+        last
+      else
+        val s = copied(local = Some(now))
+        lastPinned = s
+        s
+    catch
+      // Not one that says a file changed: its table would then be read at no fixed version
+      case e: WvletLangException
+          if e.getCause.isInstanceOf[ParquetException] && ParquetSource.readsUnpinned(path) =>
+        this
+
+  /** This source, reading the versions that `other`, a [[pinned]] source of its path, does */
+  private[engine] def pinnedAs(other: ParquetSource): ParquetSource =
+    if name == other.name && declaredKeys == other.declaredKeys then
+      other
+    else
+      copied(local = other.local)
+
+  /** A file that this [[pinned]] source and `other` read at different versions */
+  private[engine] def conflict(other: ParquetSource): Option[String] = local
+    .zip(other.local)
+    .flatMap(_.conflict(_))
+
+  private def copied(
+      folderFiles: Boolean = folderFiles,
+      datasetFiles: Boolean = datasetFiles,
+      partitionRowFilters: Boolean = partitionRowFilters,
+      icebergRowGroups: Boolean = icebergRowGroups,
+      local: Option[LocalSnapshot] = local
+  ): ParquetSource = ParquetSource(
+    name,
+    path,
+    footerCache,
+    declaredKeys,
+    folderFiles,
+    datasetFiles,
+    partitionRowFilters,
+    icebergRowGroups,
+    s3,
+    files = files,
+    parallelFooters = parallelFooters,
+    local = local
+  )
 
   /**
     * A source in a catalog outlives a query, and one of a remote file or table reads one version: a
@@ -549,7 +621,7 @@ class ParquetSource(
     else if isRemote then
       RemoteFiles.isSingleFile(path)
     else
-      path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
+      ParquetSource.isFilePath(path)
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
   // listing, its files, and the ParquetSource.folderAppends it was listed at
@@ -570,6 +642,8 @@ class ParquetSource(
   private[catalog] def folder: Option[FolderFiles] =
     if isRemote then
       remoteFolder
+    else if local.isDefined then
+      pinnedFolder
     else if files.isDefined then
       checkFiles()
       listedFiles
@@ -626,6 +700,21 @@ class ParquetSource(
         )
         current
       end if
+
+  // A pinned source's files are listed and opened once
+  private lazy val pinnedFolder: Option[FolderFiles] =
+    if files.isDefined then
+      listedFiles
+    else if !mayReadAsFiles then
+      None
+    else
+      try
+        val (l, ds) = ParquetFolder.listing(openLocalDataset())
+        openFiles(l, ds, None)
+      catch
+        // The scan reads through uni's dataset reader, and fails when a file has changed
+        case _: Exception =>
+          None
 
   /**
     * The files of a remote glob or Iceberg table of the query's own source (`remote_file_scans`),
@@ -724,7 +813,8 @@ class ParquetSource(
       schema,
       columnTypes,
       datasetFiles,
-      parallelFooters = parallelFooters
+      parallelFooters = parallelFooters,
+      local = local
     )
 
   /**
@@ -736,6 +826,8 @@ class ParquetSource(
   /** The local dataset of the file list, or of what `path` lists */
   private def openLocalDataset(): ParquetDataset =
     files match
+      case _ if local.isDefined =>
+        ParquetSource.withDatasetErrors(path)(local.get.open())
       case Some(fs) =>
         checkFiles()
         ParquetSource.openFiles(fs)
@@ -786,7 +878,8 @@ class ParquetSource(
                 evolved = true,
                 table = true,
                 reuse,
-                parallelFooters
+                parallelFooters,
+                local = local
               )
             catch
               case _: Exception =>
@@ -804,7 +897,8 @@ class ParquetSource(
         schema,
         columnTypes,
         evolved = datasetFiles,
-        parallelFooters = parallelFooters
+        parallelFooters = parallelFooters,
+        local = local
       )
     else
       None
@@ -845,57 +939,21 @@ class ParquetSource(
     if isSingleFile || isRemote || !folderFiles then
       this
     else
-      ParquetSource(
-        name,
-        path,
-        footerCache,
-        declaredKeys,
-        folderFiles = false,
-        datasetFiles,
-        partitionRowFilters,
-        icebergRowGroups,
-        s3,
-        files = files,
-        parallelFooters = parallelFooters
-      )
+      copied(folderFiles = false)
 
   /** This source without `datasetFiles`: an Iceberg table is read through uni's dataset reader */
   lazy val withoutDatasetFiles: ParquetSource =
     if isSingleFile || isRemote || !datasetFiles then
       this
     else
-      ParquetSource(
-        name,
-        path,
-        footerCache,
-        declaredKeys,
-        folderFiles,
-        datasetFiles = false,
-        partitionRowFilters,
-        icebergRowGroups,
-        s3,
-        files = files,
-        parallelFooters = parallelFooters
-      )
+      copied(datasetFiles = false)
 
   /** This source without `partitionRowFilters`: a partitioned folder takes no row filter */
   lazy val withoutPartitionRowFilters: ParquetSource =
     if isSingleFile || isRemote || !folderFiles || !partitionRowFilters then
       this
     else
-      ParquetSource(
-        name,
-        path,
-        footerCache,
-        declaredKeys,
-        folderFiles,
-        datasetFiles,
-        partitionRowFilters = false,
-        icebergRowGroups,
-        s3,
-        files = files,
-        parallelFooters = parallelFooters
-      )
+      copied(partitionRowFilters = false)
 
   /**
     * This source without `icebergRowGroups`: an Iceberg table is read file by file through uni's
@@ -905,28 +963,32 @@ class ParquetSource(
     if isSingleFile || isRemote || files.isDefined || !icebergRowGroups then
       this
     else
-      ParquetSource(
-        name,
-        path,
-        footerCache,
-        declaredKeys,
-        folderFiles,
-        datasetFiles,
-        partitionRowFilters,
-        icebergRowGroups = false,
-        s3,
-        files = files,
-        parallelFooters = parallelFooters
-      )
+      copied(icebergRowGroups = false)
 
   /** Open the single file, through the footer cache when `cached` */
   private def openFile(cached: Boolean): ParquetFooterCache.Opened =
     if isRemote then
       remoteFile.open(cached)
-    else if cached then
-      ParquetFooterCache.open(path)
     else
-      ParquetFooterCache.Opened(Parquet.open(path), None, false)
+      reading {
+        if cached then
+          ParquetFooterCache.open(path)
+        else
+          ParquetFooterCache.Opened(Parquet.open(path), None, false)
+      }
+
+  /**
+    * What `body` reads of the single file. Every read of its data goes through here, so that a
+    * [[pinned]] source never returns rows of another version
+    */
+  private def reading[A](body: => A): A = local.fold(body)(_.checked(filePath)(body))
+
+  // The single file as its snapshot names it
+  private lazy val filePath: String = SourceDescriptor.absolute(path)
+
+  private def rowGroup(f: ParquetFile, g: Int, options: ParquetReadOptions): ColumnBatch = reading(
+    f.readRowGroup(g, options)
+  )
 
   /** The footer key-value metadata of a single file; empty for a folder */
   private[catalog] lazy val keyValueMetadata: Map[String, String] =
@@ -956,6 +1018,8 @@ class ParquetSource(
           RemoteFiles.datasetSchema(path, s3, queryTable.listedVersions(ds))(ds.schema)
         else if isRemote then
           ds.schema
+        else if local.isDefined then
+          local.get.datasetSchema
         else
           ParquetFooterCache.datasetSchema(ds)(ds.schema)
       catch
@@ -1187,7 +1251,7 @@ class ParquetSource(
       remoteNoNulls(column)
     else
       try
-        val f = ParquetFooterCache.open(path).file
+        val f = openFile(cached = true).file
         try ParquetSource.hasNoNulls(f, column)
         finally f.close()
       catch
@@ -1311,6 +1375,12 @@ class ParquetSource(
     if isRemote then
       val v = remoteFile.version
       v.strongETag.map(_ => (v.size, 0L))
+    else if local.isDefined then
+      local
+        .get
+        .version(filePath)
+        .filterNot(v => ParquetFooterCache.isRecentWrite(v.lastModified))
+        .map(v => (v.size, v.lastModified))
     else if checked != null && now - checked._1 < ParquetSource.VersionRecheckNanos then
       checked._2
     else
@@ -1377,7 +1447,7 @@ class ParquetSource(
       val (cols, types, options) = readOptions(ScanSpec(Some(Seq(column))))
       groups
         .map(g =>
-          ParquetSource.toBatch(f.readRowGroup(g, options), cols, types, dictionaryCodes = true)
+          ParquetSource.toBatch(rowGroup(f, g, options), cols, types, dictionaryCodes = true)
         )
         .iterator
     finally
@@ -1401,7 +1471,7 @@ class ParquetSource(
       .takeWhile(_ => sampled < ParquetSource.ValueSampleRows)
       .map { g =>
         sampled += groups(g).numRows
-        ParquetSource.toBatch(f.readRowGroup(g, options), cols, types, dictionaryCodes = true)
+        ParquetSource.toBatch(rowGroup(f, g, options), cols, types, dictionaryCodes = true)
       }
 
   private def computeDistinct(column: String): Option[Double] =
@@ -1471,7 +1541,7 @@ class ParquetSource(
       val f                      = openFile(spec.footerCache).file
       val groups                 =
         try
-          ParquetSource.selectRowGroups(f, spec, options)
+          reading(ParquetSource.selectRowGroups(f, spec, options))
         catch
           case e: Throwable =>
             f.close()
@@ -1483,7 +1553,7 @@ class ParquetSource(
         val parts = groups.map { g => () =>
           Iterator.single(
             ParquetSource.toBatch(
-              f.readRowGroup(g, options),
+              rowGroup(f, g, options),
               cols,
               types,
               spec.dictionaryCodes,
@@ -1514,8 +1584,7 @@ class ParquetSource(
       val meta              = f.rowGroups
       val (cols, _, option) = readOptions(spec)
       val read              = cols.toSet
-      ParquetSource
-        .selectRowGroups(f, spec, option)
+      reading(ParquetSource.selectRowGroups(f, spec, option))
         .map(g => (g, meta(g).numRows, ParquetSource.decodeBytes(meta(g), read)))
     finally
       f.close()
@@ -1527,7 +1596,7 @@ class ParquetSource(
   def readRowGroup(f: ParquetFile, g: Int, spec: ScanSpec): Batch =
     val (cols, types, options) = readOptions(spec)
     ParquetSource.toBatch(
-      f.readRowGroup(g, options),
+      rowGroup(f, g, options),
       cols,
       types,
       spec.dictionaryCodes,
@@ -1554,12 +1623,13 @@ class ParquetSource(
               Iterator.single(b)
             case None if spec.filter.exists(DecimalStats.hasDecimalCompare(_, f.schema)) =>
               // Read only the row groups the decimal statistics don't skip either
-              ParquetSource
-                .selectRowGroups(f, spec, options)
+              reading(ParquetSource.selectRowGroups(f, spec, options))
                 .iterator
-                .map(g => batch(f.readRowGroup(g, options)))
+                .map(g => batch(rowGroup(f, g, options)))
             case None =>
-              f.readBatches(options).map(batch)
+              local
+                .fold(f.readBatches(options))(_.checkedIterator(filePath, f.readBatches(options)))
+                .map(batch)
         catch
           case e: Throwable =>
             f.close()
@@ -1576,10 +1646,12 @@ class ParquetSource(
               openRemoteDataset()
             else
               openLocalDataset()
-          val batches = ds.readBatches(options).map(batch)
+          def batches = ds.readBatches(options).map(batch)
           ParquetSource.closing(
             if isRemote then
               RemoteFiles.guarded(path, batches)
+            else if local.isDefined then
+              LocalSnapshot.guardedIterator(batches)
             else
               batches
             ,
@@ -1603,7 +1675,7 @@ class ParquetSource(
     .decodeRunner
     .filter(r => r.parallelism > 1 && cols.size > 1 && spec.rowFilter.isEmpty)
     .flatMap { runner =>
-      val groups = ParquetSource.selectRowGroups(f, spec, options)
+      val groups = reading(ParquetSource.selectRowGroups(f, spec, options))
       if groups.size == 1 then
         val tasks = ParquetSource.decodeTasks(f.rowGroups(groups.head), cols)
         Option.when(tasks.size > 1)(
@@ -1633,7 +1705,7 @@ class ParquetSource(
     TaskRunner.inParallel(runner, tasks.size) { t =>
       val positions          = tasks(t)
       val (names, types, op) = readOptions(spec.copy(columns = Some(positions.map(cols))))
-      val b                  = f.readRowGroup(g, op)
+      val b                  = rowGroup(f, g, op)
       positions
         .indices
         .foreach { k =>
@@ -2031,7 +2103,7 @@ object ParquetSource:
   private def cachedPartitionTypes(path: String): Option[Seq[(String, ParquetType.Primitive)]] =
     partitionTypeCache.synchronized(Option(partitionTypeCache.get(path)))
 
-  private def partitionOptions(types: Seq[(String, ParquetType.Primitive)]): ParquetDatasetOptions =
+  private[catalog] def partitionOptions(types: Seq[(String, ParquetType.Primitive)]): ParquetDatasetOptions =
     types.foldLeft(ParquetDatasetOptions.default)((o, t) => o.withPartitionType(t._1, t._2))
 
   /**
@@ -2058,7 +2130,7 @@ object ParquetSource:
       Parquet.dataset(path, partitionOptions(all))
 
   /** The types of `ds`'s Hive partition keys read as strings, inferred from their values */
-  private def stringKeyTypes(ds: ParquetDataset): Seq[(String, ParquetType.Primitive)] =
+  private[catalog] def stringKeyTypes(ds: ParquetDataset): Seq[(String, ParquetType.Primitive)] =
     if ds.partitionColumns.isEmpty || ds.tableProperties.nonEmpty then
       Nil
     else
@@ -2071,14 +2143,35 @@ object ParquetSource:
         )
 
   private def openUntyped(path: String): ParquetDataset =
+    withDatasetErrors(path)(Parquet.dataset(path))
+
+  private def withDatasetErrors[A](path: String)(open: => A): A =
     try
-      Parquet.dataset(path)
+      open
     catch
       case e: ParquetException if isIcebergPath(path) =>
         throw unreadableTable(path, e)
       case e: ParquetException
           if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>
         throw StatusCode.FILE_NOT_FOUND.newException(e.getMessage, e)
+
+  // Whether the local Iceberg table at `path` opens without a snapshot
+  private def readsUnpinned(path: String): Boolean =
+    isIcebergPath(path) && {
+      try
+        openLocalDataset(path).close()
+        true
+      catch
+        case _: Exception =>
+          false
+    }
+
+  /** The error of a query whose local file at `path` was replaced while it ran */
+  private[engine] def changed(path: String): Exception = LocalSnapshot.changed(path)
+
+  /** Whether the local `path` names one Parquet file, rather than a folder or a glob */
+  private[catalog] def isFilePath(path: String): Boolean =
+    path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
 
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)

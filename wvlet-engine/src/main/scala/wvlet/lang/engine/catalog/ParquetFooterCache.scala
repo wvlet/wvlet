@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
 import wvlet.uni.cloud.parquet.ColumnStatistics
+import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.format.FileMetaData
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -199,12 +200,26 @@ object ParquetFooterCache:
 
   private[engine] def datasetSchema(ds: ParquetDataset, enabled: Boolean)(
       read: => ParquetSchema
-  ): ParquetSchema =
+  ): ParquetSchema = datasetSchema(ds, enabled && !isTable(ds), f => fileVersion(f.path))(read)
+
+  /** [[datasetSchema]] of a dataset whose files have the versions `version` gives */
+  private[catalog] def datasetSchemaAt(
+      ds: ParquetDataset,
+      isTable: Boolean,
+      version: DatasetFile => Option[(Long, Long)]
+  )(read: => ParquetSchema): ParquetSchema =
+    datasetSchema(ds, processDatasetSchemas && !isTable, version)(read)
+
+  private def datasetSchema(
+      ds: ParquetDataset,
+      cached: Boolean,
+      version: DatasetFile => Option[(Long, Long)]
+  )(read: => ParquetSchema): ParquetSchema =
     val versions =
-      if enabled && ds.files.nonEmpty && !isTable(ds) then
+      if cached && ds.files.nonEmpty then
         ds.files
           .map(f =>
-            fileVersion(f.path).collect {
+            version(f).collect {
               case (size, mtime) if size == f.size && !isRecentWrite(mtime) =>
                 (f.path, size, mtime)
             }

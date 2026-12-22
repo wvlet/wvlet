@@ -135,6 +135,10 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
 
   override def joinsScalarSubqueries: Boolean = true
 
+  override def pinsLocalFiles: Boolean = cluster
+    .optimizer
+    .isEnabled(Optimization.DistributedLocalVersions)
+
   override def offers(root: RuntimePlan): Boolean = decision(root).forall(
     _.mode != ExecutionMode.Local
   )
