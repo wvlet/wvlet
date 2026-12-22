@@ -1,0 +1,9 @@
+-- Each profile's events by time, newest first
+model cdp_auto_activity_ranks with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_events
+  | select profile_id,
+      dense_rank() over (partition by profile_id order by event_sec desc) as activity_index,
+      event_source as behavior, event_id, event_sec
+}

@@ -1,0 +1,12 @@
+-- The CRM records by profile, ranked at their creation time
+model cdp_auto_crm_profiles with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_crm as c
+  | join cdp_auto_identity_map as m on m.key_value = c.customer_id
+  | where m.key_type = 'customer_id'
+  | select m.component_id as profile_id, c.email as email, c.country as country,
+      c.lifecycle_stage as lifecycle_stage, c.email_opt_in as email_opt_in,
+      c.push_opt_in as push_opt_in, c.created_at.to_timestamp.to_unixtime as attr_sec,
+      c.created_at.to_timestamp.to_unixtime as rank_sec
+}

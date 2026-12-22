@@ -169,9 +169,12 @@ object CdpBenchSweep:
     log(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
     path
 
-  /** The strategies named in `names`, with the reference first; `B` runs only when named */
+  /**
+    * The strategies named in `names`, with the reference first; `L2-auto` and `B` run only when
+    * named
+    */
   def strategiesNamed(names: Seq[String]): Seq[CdpStrategy] =
-    val known = CdpStrategy.all :+ CdpStrategy.baseline
+    val known = CdpStrategy.selectable
     names
       .filterNot(n => known.exists(_.name == n))
       .foreach(n =>
@@ -263,6 +266,7 @@ object CdpBenchSweep:
         states = arms.flatMap(_.stateMetrics),
         freshness = arms.flatMap(_.freshness),
         maintenance = arms.flatMap(_.maintenance),
+        models = arms.flatMap(_.modelMetrics),
         audienceRules = ref.initialRules,
         segmentCosts = arms.flatMap(_.segmentCosts),
         ruleChurn = arms.flatMap(_.ruleChurnRows).filter(_ => ref.ruleStream.nonEmpty),
@@ -357,6 +361,7 @@ object CdpBenchSweep:
     "-warehouse",
     "-work",
     "-probe-work",
+    "-models",
     "-clock.csv"
   ).map(suffix => Paths.get(s"${dbPath}${suffix}"))
     .filter(Files.exists(_))
@@ -381,6 +386,10 @@ object CdpBenchSweep:
         "window"
       case f if f.startsWith("cdp_audience") =>
         "audiences"
+      case "cdp_auto_publish" =>
+        "events"
+      case f if f.startsWith("cdp_auto_") =>
+        CdpAutoModels.applicationOf(f)
       case f =>
         f.stripPrefix("cdp_")
 
@@ -399,7 +408,13 @@ object CdpBenchSweep:
 
   /** The Flows that compute an application in a strategy, joined by `+` */
   def flowOf(s: CdpStrategy, app: String): String =
-    def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
+    def names(calls: Seq[CdpFlowCall]): String =
+      (
+        if s.models then
+          s"${app} models" +: calls
+        else
+          calls
+      ).mkString("+")
     app match
       case "events" =>
         names(s.events)
@@ -736,7 +751,7 @@ object CdpBenchSweep:
     def sameFlow(s: String, a: String): Boolean =
       !stepTotals.contains(a) &&
         CdpStrategy
-          .all
+          .selectable
           .find(_.name == s)
           .exists(st => flowOf(st, a) == flowOf(CdpStrategy.reference, a))
 

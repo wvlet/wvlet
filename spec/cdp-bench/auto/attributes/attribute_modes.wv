@@ -1,0 +1,11 @@
+-- The most frequent value of each most_frequent attribute, the smallest on a tie
+model cdp_auto_attribute_modes with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_attribute_partials
+  | where function = 'most_frequent'
+  | select profile_id, attribute,
+      row_number() over (partition by profile_id, attribute order by n desc, key) as pos, n, key
+  | where pos = 1
+  | select profile_id, attribute, n, key
+}

@@ -1,0 +1,21 @@
+-- The profiles' attributes that audience rules test, one row per value
+model cdp_auto_profile_attributes = {
+  from cdp_auto_profiles
+  | where lifecycle_stage is not null
+  | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value
+  concat {
+    from cdp_auto_profiles
+    | where country is not null
+    | select profile_id, 'country' as attribute, country as value
+  }
+  concat {
+    from cdp_auto_profiles
+    | where email_opt_in is not null
+    | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value
+  }
+  concat {
+    from cdp_auto_profiles
+    | where push_opt_in is not null
+    | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value
+  }
+}

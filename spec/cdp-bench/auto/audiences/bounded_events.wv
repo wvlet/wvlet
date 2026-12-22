@@ -1,0 +1,20 @@
+-- The events that audience rules with a key type or an attribute-time bound count
+model cdp_auto_bounded_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_events as e
+  | join cdp.main.audience_rules as r
+    on (r.event_source = '' or r.event_source = e.event_source)
+      and (r.event_type = '' or r.event_type = e.event_type)
+  | join cdp_auto_profiles as p on e.profile_id = p.profile_id
+  | where r.kind = 'events' and (r.key_type != '' or r.after_attribute != '')
+      and (r.window_sec = 0
+        or (e.event_sec > now().to_unixtime - r.window_sec
+          and e.event_sec <= now().to_unixtime))
+      and (r.key_type = '' or (r.key_type = 'customer_id' and e.node.starts_with('c:'))
+        or (r.key_type = 'anonymous_id' and e.node.starts_with('d:')))
+      and (r.after_attribute = '' or p.email_opt_in_sec is null
+        or e.event_sec > p.email_opt_in_sec)
+  | select distinct r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+      r.min_count as min_count, e.profile_id as profile_id, e.event_id as event_id
+}

@@ -1,0 +1,23 @@
+-- L2-auto: what the epoch's flows after the model build (spec/cdp-bench/auto) read besides the
+-- models' tables: the events the epoch accepted, its erasures, and an empty start for the audience
+-- levels. The erasures come from the ledger: a retried prep finds them there already, so its
+-- cdp_erasure leaves batch_erasures empty
+flow cdp_auto_publish(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage accepted = from cdp.main.events
+    | where sealed_epoch = epoch
+  stage rules = from cdp.main.audience_rules
+    | where false
+  stage erased = from cdp.main.erasures
+    | where erased_sec > prev_cutoff and erased_sec <= cutoff
+  stage publish_erasures = from erased save to cdp.main.batch_erasures
+  stage publish_batch = from accepted save to cdp.main.batch_accepted
+  stage publish_members = from rules
+    | select audience, '' as profile_id
+    | save to cdp.main.audience_evaluated
+  stage publish_resolved = from rules
+    | select audience, 0 as level
+    | save to cdp.main.audience_resolved
+  stage publish_levels = from rules
+    | select 0 as level, 0 as added, 0 as pending
+    | save to cdp.main.audience_levels
+}

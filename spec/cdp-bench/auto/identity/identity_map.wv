@@ -1,0 +1,9 @@
+-- The identity map: every identifier with the canonical id of its component
+model cdp_auto_identity_map with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'identity_map'
+} = {
+  from cdp_auto_identity_nodes as n
+  | join cdp_auto_unify_graph as c on n.node = c.follower
+  | select n.key_type as key_type, n.key_value as key_value, n.node as node,
+      c.leader as component_id
+}

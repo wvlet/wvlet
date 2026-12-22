@@ -1,0 +1,10 @@
+-- Each component's canonical id: its smallest leader
+model cdp_auto_identity_component_ids with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_leaders as g
+  | join cdp_auto_identity_components as c on g.leader = c.node
+  | select c.component as component, g.leader as leader
+  | group by component
+  | agg leader.min as canonical_id
+}

@@ -1,0 +1,14 @@
+-- Events per profile, event source, event type, and rule window, ending at the build's time
+model cdp_auto_event_type_counts with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_candidate_events as e
+  | cross join cdp_auto_rule_windows as r
+  | where (r.window_sec = 0
+        or (e.event_sec > now().to_unixtime - r.window_sec
+          and e.event_sec <= now().to_unixtime))
+  | select e.profile_id as profile_id, e.event_source as event_source, e.event_type as event_type,
+      r.window_sec as window_sec
+  | group by profile_id, event_source, event_type, window_sec
+  | agg _.count as n
+}

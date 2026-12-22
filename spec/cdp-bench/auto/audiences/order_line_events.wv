@@ -1,0 +1,20 @@
+-- The kept order lines that order-lines rules count
+model cdp_auto_order_line_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_behavior_orders as e
+  | join cdp_auto_order_lines as l on l.order_id = e.event_id
+  | left join cdp_auto_product_catalog as c on c.product_id = l.product_id
+  | cross join cdp.main.audience_rules as r
+  | where r.kind = 'order_lines' and l.status = 'kept'
+      and (r.window_sec = 0
+        or (e.event_sec > now().to_unixtime - r.window_sec
+          and e.event_sec <= now().to_unixtime))
+      and (r.attribute = ''
+        or (r.attribute = 'category' and c.category = r.value)
+        or (r.attribute = 'brand' and c.brand = r.value)
+        or (r.attribute = 'price_tier' and c.price_tier = r.value))
+  | select distinct r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+      r.min_count as min_count, e.profile_id as profile_id, l.order_id as order_id,
+      l.line_no as line_no
+}

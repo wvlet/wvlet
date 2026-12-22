@@ -492,8 +492,10 @@ class CdpGenTest extends UniTest:
       .withAudiences(24)
       .withSimCadences(Seq(2, 4))
       .withActivityCap(3)
-    val runId    = s"gen-${System.nanoTime()}"
-    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val runId = s"gen-${System.nanoTime()}"
+    val arms  = (CdpStrategy.all :+ CdpStrategy.L2Auto).map(s =>
+      CdpBenchArm(s, newDbPath(runId, s.name), run)
+    )
     val ref      = arms.head
     val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
     val l1Tick   = CdpBenchArm(CdpStrategy.L1Tick, newDbPath(runId, CdpStrategy.L1Tick.name), run)

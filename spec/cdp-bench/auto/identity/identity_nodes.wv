@@ -1,0 +1,28 @@
+-- Every identifier with its type: the CRM's, and those of the events
+model cdp_auto_identity_nodes with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_crm
+  | select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select 'email' as key_type, email as key_value, 'e:' + email as node
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'phone' as key_type, phone as key_value, 'p:' + phone as node
+  }
+  concat {
+    from cdp_auto_identity_pairs
+    | where customer_id is not null
+    | select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
+  }
+  concat {
+    from cdp_auto_identity_pairs
+    | where anonymous_id is not null
+    | select 'anonymous_id' as key_type, anonymous_id as key_value, 'd:' + anonymous_id as node
+  }
+  | select distinct key_type, key_value, node
+}

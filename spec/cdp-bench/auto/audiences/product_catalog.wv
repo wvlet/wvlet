@@ -1,0 +1,15 @@
+-- Each product's current version: the latest by updated_sec, ties to the greatest row
+model cdp_auto_product_catalog with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'product_catalog'
+} = {
+  from cdp.main.product_landing
+  | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+      arrival_sec,
+      row_number() over (
+        partition by product_id
+        order by updated_sec desc, category desc, brand desc, price_tier desc, list_price desc,
+          currency desc, arrival_sec desc
+      ) as pos
+  | where pos = 1
+  | select product_id, category, brand, price_tier, list_price, currency, updated_sec, arrival_sec
+}

@@ -1,0 +1,16 @@
+-- The latest add_to_cart per key in the run's window, ending at the build's time
+model cdp_auto_cart_window with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'cart_window'
+} = {
+  from cdp_auto_events as e
+  | cross join cdp.main.auto_params as p
+  | where e.event_type = 'add_to_cart'
+      and e.event_sec > now().to_unixtime - p.window_sec
+      and e.event_sec <= now().to_unixtime
+      and (e.customer_id is not null or e.anonymous_id is not null)
+  | select if e.customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+      if e.customer_id is null then e.anonymous_id else e.customer_id as key_value,
+      e.event_sec as event_sec
+  | group by key_type, key_value
+  | agg event_sec.max as last_sec
+}
