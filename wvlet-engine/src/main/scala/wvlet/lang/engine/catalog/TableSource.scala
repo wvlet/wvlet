@@ -1344,15 +1344,20 @@ class ParquetSource(
     * cache is computed once per source (a source lives for one query)
     */
   private def cachedPerVersion[A](column: String, stat: String)(compute: => Option[A]): Option[A] =
+    // A cancelled read gives no estimate: don't keep that for later queries
+    def computed: Option[A] =
+      val d = compute
+      QueryToken.check()
+      d
     if !isSingleFile then
       // A folder read as its files: once per listing
-      folder.flatMap(_.cached(column, stat)(compute))
+      folder.flatMap(_.cached(column, stat)(computed))
     else
       fileVersion() match
         case None =>
           // A file whose rewrites can't be told apart: not shared with other queries
           localStats
-            .synchronized(localStats.getOrElseUpdate((column, stat), compute))
+            .synchronized(localStats.getOrElseUpdate((column, stat), computed))
             .asInstanceOf[Option[A]]
         case Some(v) =>
           ParquetSource.cachedStat(statPath, column, stat, v) match
@@ -1360,9 +1365,7 @@ class ParquetSource(
               d.asInstanceOf[Option[A]]
             case None =>
               // Computed outside the lock, so that a scan doesn't block other planners
-              val d = compute
-              // A cancelled read gives no estimate: don't keep that for later queries
-              QueryToken.check()
+              val d = computed
               ParquetSource.putStat(statPath, column, stat, v, d)
               d
 
@@ -1481,13 +1484,21 @@ class ParquetSource(
         spec.plainStringBytes
       )
 
-  /** `stat` of `column` in each of the row groups `groups` of `f` (`parallel_column_samples`) */
+  /**
+    * `stat` of `column` in each of the row groups `groups` of `f`, decoding as many at once as fit
+    * in the scans' budget (`parallel_column_samples`)
+    */
   private def eachRowGroup[A](f: ParquetFile, column: String, groups: IndexedSeq[Int])(
       stat: Batch => A
   ): IndexedSeq[A] =
     val read = readSample(f, column)
     if ParquetSource.parallelSamples then
-      TaskRunner.inParallel(TaskRunner.default, groups.size)(i => stat(read(groups(i))))
+      val bytes = groups.map(g => ParquetSource.decodeBytes(f.rowGroups(g), Set(column)))
+      ColumnSample
+        .withinBudget(bytes, ScanDecodeBudget.process.capacityBytes)
+        .flatMap(r =>
+          TaskRunner.inParallel(TaskRunner.default, r.size)(i => stat(read(groups(r(i)))))
+        )
     else
       groups.map(g => stat(read(g)))
 

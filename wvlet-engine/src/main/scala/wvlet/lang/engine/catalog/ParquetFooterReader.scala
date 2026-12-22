@@ -67,7 +67,9 @@ private[engine] object ParquetFooterReader:
     val metadata =
       try
         val (tail, size) = source.readTail(TailLength)
-        footerOf(tail, size, source).flatMap((bytes, off, len) => decode(bytes, off, len))
+        footerOf(tail, size, source)
+          .flatMap((bytes, off, len) => decode(bytes, off, len))
+          .filter(chunksAreWithin(_, size))
       catch
         case e: Throwable =>
           source.close()
@@ -77,6 +79,18 @@ private[engine] object ParquetFooterReader:
         ParquetFile.open(source, m)
       case None =>
         ParquetFile.open(source)
+
+  // uni checks the chunks it reads against the file's size, which a file opened with a footer lacks
+  private def chunksAreWithin(m: FileMetaData, size: Long): Boolean = m
+    .rowGroups
+    .forall(
+      _.columns
+        .forall { c =>
+          val start = c.startOffset
+          val len   = c.totalCompressedSize
+          start >= 0 && len >= 0 && start <= size && len <= size - start
+        }
+    )
 
   /** The array holding the footer, its offset there, and its length; None when it isn't valid */
   private def footerOf(
@@ -192,14 +206,26 @@ private[engine] object ParquetFooterReader:
         b = byte()
       result | (b.toLong << shift)
 
-    private def length(): Int =
-      val n = varLong()
-      if n < 0 || n > end - pos then
+    /** A varint of 32 bits; uni rejects a longer one */
+    private def varInt(): Int =
+      val start = pos
+      val n     = varLong()
+      if pos - start > 5 || (n >>> 32) != 0 then
         throw Unsupported
       n.toInt
 
+    private def length(): Int =
+      val n = varInt()
+      if n < 0 || n > end - pos then
+        throw Unsupported
+      n
+
     private def zigzag(): Long =
       val n = varLong()
+      (n >>> 1) ^ -(n & 1)
+
+    private def zigzagInt(): Int =
+      val n = varInt()
       (n >>> 1) ^ -(n & 1)
 
     private def expect(tpe: Int, expected: Int): Unit =
@@ -212,7 +238,7 @@ private[engine] object ParquetFooterReader:
 
     private def int(tpe: Int): Int =
       expect(tpe, TI32)
-      zigzag().toInt
+      zigzagInt()
 
     private def bool(tpe: Int): Boolean =
       if tpe != BoolTrue && tpe != BoolFalse then
@@ -236,7 +262,7 @@ private[engine] object ParquetFooterReader:
         val delta = header >>> 4
         id =
           if delta == 0 then
-            zigzag().toShort.toInt
+            zigzagInt().toShort.toInt
           else
             id + delta
         field(id, header & 0x0f)
@@ -265,7 +291,9 @@ private[engine] object ParquetFooterReader:
         // The value is in the type
         case TByte =>
           byte()
-        case TI16 | TI32 | TI64 =>
+        case TI16 | TI32 =>
+          varInt()
+        case TI64 =>
           varLong()
         case TDouble =>
           skipBytes(8)

@@ -56,6 +56,27 @@ class ColumnSampleTest extends UniTest:
     )
   }
 
+  test("should compare strings held as bytes without building them") {
+    val bytes   = "ababbccab".getBytes("UTF-8")
+    val offsets = Array(0, 2, 4, 5, 5, 5, 7, 9)
+    val nulls   = Array(false, false, false, true, false, false, false)
+    val v       = StrVec.ofBytes(bytes, offsets, nulls, 7)
+    // ab ab b NULL "" cc ab
+    ColumnSample.meanRunLength(Iterator(batch(v))) shouldBe Some(7.0 / 6)
+    (v.bytesView != null) shouldBe true
+    check(StrVec.ofBytes(bytes, offsets, null, 7))
+  }
+
+  test("should split row groups by the bytes to decode at once") {
+    def split(budget: Long, bytes: Long*) = ColumnSample
+      .withinBudget(bytes.toIndexedSeq, budget)
+      .map(_.toList)
+    split(10, 4, 4, 4, 20, 1, 9, 1) shouldBe
+      IndexedSeq(List(0, 1), List(2), List(3), List(4, 5), List(6))
+    split(100, 1, 2, 3) shouldBe IndexedSeq(List(0, 1, 2))
+    split(10) shouldBe IndexedSeq.empty
+  }
+
   test("should have no run length without rows") {
     check()
     check(LongVec(PType.Int64, Array.empty[Long], null))

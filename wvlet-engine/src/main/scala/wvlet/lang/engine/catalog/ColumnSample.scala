@@ -141,8 +141,39 @@ private[catalog] object ColumnSample:
           else
             x.get(i) != x.get(j)
         )
+      case x: StrVec if x.bytesView != null =>
+        val b = x.bytesView
+        countChanges(v, n)((i, j) => !sameBytes(b.data, b.offsets, b.rowOf(i), b.rowOf(j)))
       case _ =>
         countChanges(v, n)((i, j) => v.get(i) != v.get(j))
+
+  private def sameBytes(data: Array[Byte], offsets: Array[Int], a: Int, b: Int): Boolean =
+    val from = offsets(a)
+    val n    = offsets(a + 1) - from
+    val at   = offsets(b)
+    var i    = 0
+    if offsets(b + 1) - at == n then
+      while i < n && data(from + i) == data(at + i) do
+        i += 1
+      i == n
+    else
+      false
+
+  /**
+    * Consecutive ranges of `bytes`, each of one entry or of entries adding up to `budget` at most
+    */
+  def withinBudget(bytes: IndexedSeq[Long], budget: Long): IndexedSeq[Range] =
+    val ranges = IndexedSeq.newBuilder[Range]
+    var from   = 0
+    while from < bytes.size do
+      var sum   = bytes(from)
+      var until = from + 1
+      while until < bytes.size && sum + bytes(until) <= budget do
+        sum += bytes(until)
+        until += 1
+      ranges += from until until
+      from = until
+    ranges.result()
 
   private inline def countChanges(v: Vec, n: Int)(inline differ: (Int, Int) => Boolean): Long =
     val nulls   = v.nulls

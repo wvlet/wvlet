@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.format.FileMetaData
 import wvlet.uni.cloud.parquet.format.Statistics
 import wvlet.uni.test.UniTest
@@ -101,6 +102,20 @@ class ParquetFooterReaderTest extends UniTest:
         .toOption
         .flatten
         .foreach(m => Try(text(m)).toOption shouldBe uniText(bytes).toOption)
+  }
+
+  test("should fail to read chunks past the end of a cut file with uni's error") {
+    val file       = Files.readAllBytes(parquetFiles("spec/tpch/data").head)
+    val (off, len) = footerOf(file)
+    // The footer without most of the data before it
+    val cut                                   = file.take(4) ++ file.drop(off)
+    def failure(open: => ParquetFile): String =
+      val f = open
+      try intercept[Exception](f.readRowGroup(0)).getMessage
+      finally f.close()
+    val e = failure(ParquetFooterReader.open(ByteSource.ofBytes(cut)))
+    e shouldContain "invalid range"
+    e shouldBe failure(Parquet.open(cut))
   }
 
   test("should fail on a file that isn't Parquet with uni's error") {
