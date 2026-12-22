@@ -94,7 +94,8 @@ case class ModelBuildPlan(
         val fingerprint = IncrementalState.fingerprintOf(
           statements ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
         )
-        m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key)
+        val hasReaders = graph.downstreams(m.name).exists(graph.get(_).exists(_.spec.isIncremental))
+        m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key, hasReaders)
     }
     IncrementalBuild(models.toMap, fullRefresh)
 
