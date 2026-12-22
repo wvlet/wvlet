@@ -72,7 +72,7 @@ class QueryMonitorTest extends UniTest:
   )
 
   private val service = QueryService(duckdbSessions)
-  private val impl    = FrontendApiImpl(service, workEnv)
+  private val impl    = FrontendApiImpl(service, workEnv, ServerCluster(None))
 
   // The calls as the RPC dispatcher makes them on a server without authenticators
   private object api:

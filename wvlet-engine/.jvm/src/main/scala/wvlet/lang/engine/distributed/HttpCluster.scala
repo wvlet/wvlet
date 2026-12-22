@@ -91,7 +91,15 @@ class HttpClusterWorker(
   private def outputs(a: AttemptId): Either[Boolean, AttemptOutput] =
     Option(worker).fold(Left(false))(_.output(a))
 
-  private val server = WorkerServer(outputs, host, port, token, pollMillis)
+  private val server = WorkerServer(
+    outputs,
+    host,
+    port,
+    token,
+    pollMillis,
+    ready = () => Option(worker).exists(_.isConnected),
+    metrics = () => Option(worker).fold(OpenMetrics().result)(_.metrics)
+  )
 
   val info: WorkerInfo = WorkerInfo(id, s"http://${advertisedHost}:${server.boundPort}")
 

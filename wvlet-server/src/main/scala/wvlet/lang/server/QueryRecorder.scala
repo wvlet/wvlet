@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryMemory
 import wvlet.lang.compiler.query.QueryMemoryUsage
@@ -19,6 +20,8 @@ class QueryRecorder extends QueryProgressMonitor:
   private var memories = Vector.empty[QueryMemoryUsage]
   // Where the statement that starts next runs
   private var placement = Option.empty[String]
+  // The parts that ran on the cluster; these hold no plans once they end
+  private var clusterParts = Vector.empty[() => Option[ClusterQuery]]
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
@@ -32,6 +35,16 @@ class QueryRecorder extends QueryProgressMonitor:
   override def engineQueryPlaced(p: String): Unit = synchronized {
     placement = Some(p)
   }
+
+  override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
+    if clusterParts.size < QueryRecorder.MaxStatements then
+      clusterParts :+= progress
+  }
+
+  /** What ran on the cluster, as it is now */
+  def clusterQueries: Seq[ClusterQuery] =
+    // Read outside this lock: each takes the coordinator's
+    synchronized(clusterParts).flatMap(_.apply())
 
   override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit =
     val text =

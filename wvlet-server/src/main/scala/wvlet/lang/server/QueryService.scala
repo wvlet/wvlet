@@ -497,7 +497,8 @@ class QueryService(
       query = s.shownQuery,
       sql = s.recorder.sql,
       enginePlans = s.recorder.enginePlans,
-      errors = info.errors
+      errors = info.errors,
+      clusterQueries = s.recorder.clusterQueries
     )
 
   private def summaryOf(s: Submitted, info: QueryInfo, now: Instant): QuerySummary =

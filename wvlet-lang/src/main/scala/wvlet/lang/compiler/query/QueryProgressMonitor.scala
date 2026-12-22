@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.query
 
+import wvlet.lang.api.v1.query.ClusterQuery
+
 import wvlet.lang.compiler.CompilationUnit
 
 /**
@@ -26,6 +28,12 @@ trait QueryProgressMonitor extends AutoCloseable:
     * on this process or a cluster, with the reason. Not called without a cluster
     */
   def engineQueryPlaced(placement: String): Unit = {}
+
+  /**
+    * A part of the statement reported next runs on a cluster: `progress` reads its stages while and
+    * after it runs, None before it starts. It holds no plan or rows, so a monitor may keep it
+    */
+  def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
 
   def close(): Unit = {}
 

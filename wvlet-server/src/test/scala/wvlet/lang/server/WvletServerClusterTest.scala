@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
@@ -101,6 +102,14 @@ class WvletServerClusterTest extends UniTest:
         d.enginePlans.head shouldContain "Distributed["
         coordinator.stats.tasks.get() > 0 shouldBe true
 
+        val c = d.clusterQueries.head
+        c.running shouldBe false
+        c.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
+        c.stages.last.outputRows shouldBe 3L
+        (c.stages.head.outputBytes > 0) shouldBe true
+        cluster.status.get.mode shouldBe "cluster"
+        cluster.status.get.workers.count(_.live) shouldBe 2
+
         // Inline rows exist only in the server
         val local = run(service, "from [[1], [2]] as t(x) select x.sum as s")
         local.summary.status shouldBe QueryStatus.FINISHED
@@ -122,6 +131,11 @@ class WvletServerClusterTest extends UniTest:
       val id    = service.enqueue(QueryRequest(query = query)).queryId
       val stats = cluster.cluster.get.coordinator.stats
       eventually("the query to reach the cluster")(stats.queries.get() == 1)
+      eventually("its stages")(service.detail(id).clusterQueries.nonEmpty)
+      val waiting = service.detail(id).clusterQueries.head
+      waiting.running shouldBe true
+      waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
+      (cluster.status.get.queuedTasks > 0) shouldBe true
       service.cancel(id)
       // The worker slot is held until the statement returns
       eventually("the query to stop")(service.stats.running == 0)

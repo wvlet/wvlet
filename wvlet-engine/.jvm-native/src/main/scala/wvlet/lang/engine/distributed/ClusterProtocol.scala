@@ -111,7 +111,7 @@ trait CoordinatorApi:
   def register(registration: WorkerRegistration): Unit
 
   /** The worker is alive; the reply names the queries it stops */
-  def heartbeat(worker: String): HeartbeatReply
+  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply
 
   /**
     * Lease the next queued task, waiting up to `waitMillis` for one. With `leafOnly`, only a task

@@ -207,10 +207,34 @@ The tag records identity only: Snowflake and Trino still authorize the service c
 The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:
 
 - `listQueries` lists running, queued, and kept finished queries, newest first. Filter by `statuses`, `sessionId`, `profile`, `createdAfter` / `createdBefore`, and `text` (case-insensitive); page with `limit` (default 100, at most 1000) and the response's `nextPageToken`. Each entry has the status, session, profile, the first 200 characters of the query, times, queued and run milliseconds (up to now while waiting or running), result rows, the first error, and memory.
-- `getQueryDetail` returns one query's full text, the SQL it sent to DuckDB or Trino, the in-process engine's physical plan of each statement (with where it ran, on a server with a [cluster](../engines/wvlet-engine-cluster.md)), its errors, and memory: bytes held now and the peak of one statement. `memory.tracked` is false for queries on other engines, which the server does not count. Result rows stay in `getQueryInfo`.
-- `getClusterInfo` reports running, queued, and kept finished query counts against `--max-running-queries` / `--max-queued-queries`, the engine memory pool (held bytes, capacity, per-query limit, open queries, queries the low-memory killer failed), the load of query workers and engine task threads, the JVM heap, and the uptime.
+- `getQueryDetail` returns one query's full text, the SQL it sent to DuckDB or Trino, the in-process engine's physical plan of each statement (with where it ran, on a server with a [cluster](../engines/wvlet-engine-cluster.md)), its errors, and memory. For what ran on the cluster, `clusterQueries` has each stage's status, tasks, retries, output, and the median and maximum of its tasks' time and input. Memory is the bytes held now and the peak of one statement. `memory.tracked` is false for queries on other engines, which the server does not count. Result rows stay in `getQueryInfo`.
+- `getClusterInfo` reports running, queued, and kept finished query counts against `--max-running-queries` / `--max-queued-queries`, the engine memory pool (held bytes, capacity, per-query limit, open queries, queries the low-memory killer failed), the load of query workers and engine task threads, the JVM heap, and the uptime. With a cluster, `cluster` lists its workers (whether they are live, slots, running tasks, memory, spilled bytes, and last heartbeat) and counts running and waiting tasks.
 
 Each user lists, reads, and cancels only their own queries; an org admin sees the org's, and a server admin sees all. Another user's query id answers "not found".
+
+## Metrics and health checks
+
+`GET /metrics` reports queries, memory, and the cluster's workers and tasks in the [OpenMetrics](https://prometheus.io/docs/specs/om/open_metrics_spec/) format, for Prometheus and compatible systems. On a server with [authentication](#authentication), a scrape needs a bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: wvlet
+    authorization:
+      credentials_file: /etc/prometheus/wvlet-token
+    static_configs:
+      - targets: ["localhost:9090"]
+```
+
+| Metric | Watch it for |
+| --- | --- |
+| `wvlet_queries_running`, `wvlet_queries_queued` | Load against `wvlet_queries_max_running` |
+| `wvlet_queries_ended_total{status="failed"}` | Failing queries |
+| `wvlet_memory_pool_reserved_bytes`, `wvlet_heap_used_bytes` | Memory pressure |
+| `wvlet_cluster_workers`, `wvlet_cluster_lost_workers_total` | Workers that left |
+| `wvlet_cluster_tasks_queued` | Tasks waiting for a free slot |
+| `wvlet_cluster_task_retries_total`, `wvlet_cluster_query_retries_total` | Work done twice |
+
+`GET /health` and `GET /ready` answer 200 without a token once the server takes queries. [Cluster workers](../engines/wvlet-engine-cluster.md#monitor-the-cluster) have the same three endpoints.
 
 ## Native query protocol
 

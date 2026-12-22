@@ -41,10 +41,17 @@ object ClusterHttp:
   final val TokenHeader = "X-Wvlet-Cluster-Token"
 
   /** The answer to a request: a status and a body */
-  final case class Reply(status: Int, body: Array[Byte])
+  final case class Reply(
+      status: Int,
+      body: Array[Byte],
+      contentType: String = "application/octet-stream"
+  )
 
   object Reply:
     def ok(f: DataOutputStream => Unit): Reply = Reply(200, ClusterWire.write(f))
+
+    def text(status: Int, body: String, contentType: String = "text/plain; charset=utf-8"): Reply =
+      Reply(status, body.getBytes(StandardCharsets.UTF_8), contentType)
 
   def encode(s: String): String = URLEncoder.encode(s, StandardCharsets.UTF_8)
   def decode(s: String): String = URLDecoder.decode(s, StandardCharsets.UTF_8)
@@ -67,13 +74,17 @@ object ClusterHttp:
     * An HTTP server on `host:port` (port 0: any free port) that checks the shared `token` and
     * passes each request's method, path segments, query parameters, and body to `handle`. Long
     * polls hold a thread each, so requests run on a cached thread pool.
+    *
+    * `GET /health` and `GET /ready` need no token: probes can't send one, and they answer only
+    * whether the process serves requests and `ready` holds.
     */
   final class Server(
       host: String,
       port: Int,
       token: String,
       name: String,
-      handle: (String, IndexedSeq[String], Map[String, String], Array[Byte]) => Reply
+      handle: (String, IndexedSeq[String], Map[String, String], Array[Byte]) => Reply,
+      ready: () => Boolean = () => true
   ) extends AutoCloseable
       with LogSupport:
     private val server   = HttpServer.create(InetSocketAddress(host, port), 128)
@@ -95,22 +106,38 @@ object ClusterHttp:
 
     private def serve(ex: HttpExchange): Unit =
       try
-        val sent = Option(ex.getRequestHeaders.getFirst(TokenHeader))
+        val headers = ex.getRequestHeaders
+        // Metrics scrapers send a bearer token
+        val sent = Option(headers.getFirst(TokenHeader))
+          .orElse(
+            Option(headers.getFirst("Authorization"))
+              .filter(_.startsWith("Bearer "))
+              .map(_.stripPrefix("Bearer ").trim)
+          )
           .map(_.getBytes(StandardCharsets.UTF_8))
           .getOrElse(Array.emptyByteArray)
-        val reply =
-          if !MessageDigest.isEqual(sent, expected) then
+        val rawPath = ex.getRequestURI.getRawPath
+        val isGet   = ex.getRequestMethod == "GET"
+        val reply   =
+          if isGet && rawPath == "/health" then
+            Reply.text(200, "ok\n")
+          else if isGet && rawPath == "/ready" then
+            if ready() then
+              Reply.text(200, "ready\n")
+            else
+              Reply.text(503, "not ready\n")
+          else if !MessageDigest.isEqual(sent, expected) then
             Reply(401, Array.emptyByteArray)
           else
             val body = ex.getRequestBody.readAllBytes()
-            val path = ex.getRequestURI.getRawPath.split('/').filter(_.nonEmpty).map(decode)
+            val path = rawPath.split('/').filter(_.nonEmpty).map(decode)
             try
               handle(ex.getRequestMethod, path.toIndexedSeq, params(ex.getRequestURI), body)
             catch
               case e: Exception =>
                 warn(s"${name} failed to answer ${ex.getRequestURI}: ${e}")
                 Reply(500, ClusterWire.write(out => ClusterWire.writeError(out, e)))
-        ex.getResponseHeaders.set("Content-Type", "application/octet-stream")
+        ex.getResponseHeaders.set("Content-Type", reply.contentType)
         ex.sendResponseHeaders(
           reply.status,
           if reply.body.isEmpty then
@@ -193,7 +220,8 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
         api.register(in(readRegistration))
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "heartbeat") =>
-        val r = api.heartbeat(in(_.readUTF()))
+        val (worker, load) = in(i => (i.readUTF(), readLoad(i)))
+        val r              = api.heartbeat(worker, load)
         Reply.ok(writeHeartbeat(_, r))
       case IndexedSeq("cluster", "lease") =>
         val (worker, leafOnly, wait) = in(i => (i.readUTF(), i.readBoolean(), i.readLong()))
@@ -248,8 +276,11 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
 
   def register(r: WorkerRegistration): Unit = call("register")(writeRegistration(_, r))(_ => ())
 
-  def heartbeat(worker: String): HeartbeatReply =
-    call("heartbeat")(_.writeUTF(worker))(readHeartbeat)
+  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply =
+    call("heartbeat") { out =>
+      out.writeUTF(worker)
+      writeLoad(out, load)
+    }(readHeartbeat)
 
   def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =
     call("lease", waitMillis) { out =>
@@ -310,17 +341,20 @@ end HttpCoordinatorClient
   *     ([[PageFetcher.fetchStarts]])
   *   - `POST /exchange/<query>/<stage>/<task>/<attempt>/done?consumer=<id>` is a consumer's final
   *     acknowledgement
+  *   - `GET /metrics` is a scrape of the worker's metrics ([[OpenMetrics]])
   */
 final class WorkerServer(
     outputs: AttemptId => Either[Boolean, AttemptOutput],
     host: String,
     port: Int,
     token: String,
-    waitMillis: Long
+    waitMillis: Long,
+    ready: () => Boolean = () => true,
+    metrics: () => String = () => OpenMetrics().result
 ) extends AutoCloseable:
   import ClusterHttp.Reply
 
-  private val server = ClusterHttp.Server(host, port, token, "worker", handle)
+  private val server = ClusterHttp.Server(host, port, token, "worker", handle, ready)
 
   def boundPort: Int = server.boundPort
 
@@ -331,6 +365,8 @@ final class WorkerServer(
       body: Array[Byte]
   ): Reply =
     path match
+      case IndexedSeq("metrics") if method == "GET" =>
+        Reply.text(200, metrics(), OpenMetrics.ContentType)
       case IndexedSeq("exchange", q, s, t, a, b, tok) if method == "GET" =>
         val consumer = params.getOrElse("consumer", "")
         val maxBytes = params

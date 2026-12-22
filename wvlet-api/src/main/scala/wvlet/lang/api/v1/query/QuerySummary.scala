@@ -153,6 +153,8 @@ case class QueryDetailRequest(queryId: String)
   * @param enginePlans
   *   The physical plan of each statement the in-process engine ran, in order, drawn source-first
   *   (`Operator.explain`)
+  * @param clusterQueries
+  *   What ran on the server's cluster, in order, with the progress of each stage
   */
 case class QueryDetail(
     summary: QuerySummary,
@@ -160,5 +162,6 @@ case class QueryDetail(
     query: String,
     sql: Seq[String] = Nil,
     enginePlans: Seq[String] = Nil,
-    errors: List[QueryError] = Nil
+    errors: List[QueryError] = Nil,
+    clusterQueries: Seq[ClusterQuery] = Nil
 )

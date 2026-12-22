@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference
   * A side that fails leaves the other to finish; the query fails only when both do. Cancelling the
   * enclosing query cancels both. Both sides read the whole result before the first batch returns
   */
-class RaceOp(local: Operator, remote: ClusterOp) extends Operator with LogSupport:
+class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSupport:
   def schema: Schema = local.schema
 
   override def name: String = "Race"
@@ -66,7 +66,7 @@ class RaceOp(local: Operator, remote: ClusterOp) extends Operator with LogSuppor
       null
 
   private def race(): Seq[Batch] =
-    val cancel         = ClusterCancel()
+    val cancel         = ClusterCancel(remote.progress)
     val cluster        = CompletableFuture[IndexedSeq[Batch]]()
     val stopEnclosing  = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
     var thread: Thread = null

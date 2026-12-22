@@ -339,12 +339,13 @@ class ClusterWorker(
     try
       while alive do
         try
-          sampleExchangeMemory()
-          val reply = coordinator.heartbeat(info.id)
+          val reply = coordinator.heartbeat(info.id, load())
           if alive then
             reply.endedQueries.foreach(dropQuery)
             reply.readers.foreach(setReaders)
-            if !reply.known then
+            if reply.known then
+              lastContact = System.currentTimeMillis()
+            else
               // Declared lost: every attempt here was given to another worker
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
@@ -359,9 +360,56 @@ class ClusterWorker(
       case _: InterruptedException =>
         ()
 
-  private def sampleExchangeMemory(): Unit =
+  // When the coordinator last answered that it knows this worker (0: never)
+  @volatile
+  private var lastContact = 0L
+
+  /** Whether the coordinator answered recently enough to count this worker as live */
+  def isConnected: Boolean = alive && System.currentTimeMillis() - lastContact < options.leaseMillis
+
+  /** This worker's metrics in the OpenMetrics format */
+  def metrics: String =
+    val l                                               = load()
+    def one(v: Double): (Seq[(String, String)], Double) = Nil -> v
+    def seconds(nanos: AtomicLong)                      = one(nanos.get() / 1e9)
+    OpenMetrics()
+      .gauge("wvlet_worker_info", "The worker's id and version")(
+        Seq("worker" -> info.id, "version" -> registration.build) -> 1.0
+      )
+      .gauge("wvlet_worker_connected", "1 while the coordinator answers its heartbeats")(
+        one(
+          if isConnected then
+            1.0
+          else
+            0.0
+        )
+      )
+      .gauge("wvlet_worker_slots", "Tasks it runs at once")(one(registration.slots))
+      .gauge("wvlet_worker_running_tasks", "Tasks running now")(one(running.size))
+      .counter("wvlet_worker_tasks", "Tasks started")(one(stats.tasks.get().toDouble))
+      .gauge("wvlet_worker_heap_used_bytes", "JVM heap in use")(one(l.heapUsedBytes.toDouble))
+      .gauge("wvlet_worker_heap_max_bytes", "JVM heap limit")(one(l.heapMaxBytes.toDouble))
+      .gauge("wvlet_worker_exchange_memory_bytes", "Task output held in memory for its readers")(
+        one(l.exchangeBytes.toDouble)
+      )
+      .counter("wvlet_worker_spilled_bytes", "Task output written to the spool folder")(
+        one(l.spilledBytes.toDouble)
+      )
+      .counter("wvlet_worker_exchange_write_seconds", "Task time partitioning and encoding output")(
+        seconds(stats.sinkNanos)
+      )
+      .counter("wvlet_worker_exchange_wait_seconds", "Task time waiting for other tasks' output")(
+        seconds(stats.fetchNanos)
+      )
+      .result
+
+  end metrics
+
+  private def load(): WorkerLoad =
+    val rt    = Runtime.getRuntime
     val bytes = outputs.values.asScala.map(_.buffer.memoryBytes).sum
     stats.exchangePeakBytes.accumulateAndGet(bytes, math.max)
+    WorkerLoad(rt.totalMemory() - rt.freeMemory(), rt.maxMemory(), bytes, spilledBytes.get())
 
   // Readers that came before their attempt's lease reached a task thread
   private val earlyReaders = ConcurrentHashMap[AttemptId, IndexedSeq[Set[String]]]()
@@ -452,6 +500,7 @@ class ClusterWorker(
       dropAttempt(a)
     try
       rt.check()
+      stats.tasks.incrementAndGet()
       onTaskStart(a)
       val start = System.nanoTime()
       val plan  = TaskBinder.bind(
@@ -658,6 +707,8 @@ end RepeatedFailure
   * memory, sampled every heartbeat, and the page bytes written to spools
   */
 final class WorkerStats:
+  // Task attempts started
+  val tasks               = AtomicLong()
   val sinkNanos           = AtomicLong()
   val fragmentDecodeNanos = AtomicLong()
   val fetchNanos          = AtomicLong()

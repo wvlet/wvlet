@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 4
+  final val Version: Int = 5
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -79,6 +79,19 @@ object ClusterWire:
     out.writeUTF(w.address)
 
   def readWorker(in: DataInputStream): WorkerInfo = WorkerInfo(in.readUTF(), in.readUTF())
+
+  def writeLoad(out: DataOutputStream, l: WorkerLoad): Unit =
+    out.writeLong(l.heapUsedBytes)
+    out.writeLong(l.heapMaxBytes)
+    out.writeLong(l.exchangeBytes)
+    out.writeLong(l.spilledBytes)
+
+  def readLoad(in: DataInputStream): WorkerLoad = WorkerLoad(
+    in.readLong(),
+    in.readLong(),
+    in.readLong(),
+    in.readLong()
+  )
 
   def writeRegistration(out: DataOutputStream, r: WorkerRegistration): Unit =
     writeWorker(out, r.worker)

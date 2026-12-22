@@ -16,6 +16,12 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.BuildInfo
+import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
+import wvlet.lang.api.v1.frontend.WorkerCluster
+import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.ClusterStage
+import wvlet.lang.api.v1.query.ClusterTask
+import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
@@ -26,6 +32,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.atomic.AtomicLong
+import java.time.Instant
 import scala.collection.mutable
 
 /**
@@ -279,7 +286,7 @@ end ClusterStats
   * Stops a distributed query from another thread ([[QueryCluster.execute]]): the coordinator fails
   * the query, its workers stop its tasks and drop its buffers and spools at their next heartbeat
   */
-final class ClusterCancel:
+final class ClusterCancel(val progress: ClusterProgress = ClusterProgress()):
   private var cancelled        = false
   private var hook: () => Unit = null
 
@@ -618,6 +625,8 @@ class ClusterCoordinator(
         else
           None
       )
+      val number = attempt
+      cancel.progress.follow(() => snapshot(run, number))
       cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
       try
         result = Some(run.readResult())
@@ -632,10 +641,67 @@ class ClusterCoordinator(
             .QUERY_EXECUTION_FAILURE
             .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
       finally
+        cancel.progress.end(snapshot(run, number, ended = true))
         finish(run)
     result.get
 
   end run
+
+  private def snapshot(run: QueryRun, attempt: Int, ended: Boolean = false): ClusterQuery = lock
+    .synchronized {
+      val isEnded = ended || run.isDone
+      ClusterQuery(
+        run.id,
+        attempt,
+        running = !isEnded,
+        runMillis = System.currentTimeMillis() - run.startedMillis,
+        stages = run.stageSummaries(isEnded)
+      )
+    }
+
+  /** The cluster's workers and task counts now, for a server whose queries run in mode `mode` */
+  def status(mode: String): WorkerCluster = lock.synchronized {
+    val running = mutable.Map.empty[String, Int].withDefaultValue(0)
+    for
+      run <- runs
+      if !run.isDone
+      row <- run.tasks
+      ts  <- row
+      if ts.isRunning
+    do
+      running(ts.current.worker.info.id) += 1
+    WorkerCluster(
+      mode,
+      runningQueries = runs.count(!_.isDone),
+      queuedTasks = queue.count(!_.run.isDone),
+      runningTasks = running.values.sum,
+      workers = workers
+        .values
+        .toSeq
+        .sortBy(_.info.id)
+        .map { w =>
+          WorkerInfoSummary(
+            id = w.info.id,
+            live = !w.lost,
+            version = w.registration.build,
+            slots = w.slots,
+            threads = w.registration.threads,
+            runningTasks =
+              if w.lost then
+                0
+              else
+                running(w.info.id)
+            ,
+            registeredAt = Instant.ofEpochMilli(w.registeredMillis),
+            lastHeartbeatAt = Instant.ofEpochMilli(w.lastHeartbeat),
+            heapUsedBytes = w.load.heapUsedBytes,
+            heapMaxBytes = w.load.heapMaxBytes,
+            exchangeMemoryBytes = w.load.exchangeBytes,
+            spilledBytes = w.load.spilledBytes
+          )
+        }
+    )
+  }
 
   /** Stop as if the process died: running queries fail and keep their exchange objects (tests) */
   def crash(): Unit =
@@ -677,12 +743,13 @@ class ClusterCoordinator(
       lock.notifyAll()
     }
 
-  def heartbeat(worker: String): HeartbeatReply = lock.synchronized {
+  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply = lock.synchronized {
     // Ended queries, and failed ones whose tasks may still run
     val stop = ended.toSet ++ runs.filter(_.isDone).map(_.id)
     workers.get(worker) match
       case Some(w) if !w.lost =>
         w.lastHeartbeat = System.currentTimeMillis()
+        w.load = load
         // Readers of ended or failed queries' attempts are dropped with them
         val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
         w.readerUpdates.clear()
@@ -888,8 +955,12 @@ class ClusterCoordinator(
     def info: WorkerInfo = registration.worker
     def slots: Int       = registration.slots
 
+    val registeredMillis = System.currentTimeMillis()
+
     @volatile
     var lastHeartbeat = System.currentTimeMillis()
+
+    var load = WorkerLoad()
 
     var lost = false
 
@@ -919,6 +990,10 @@ class ClusterCoordinator(
     var leasedNanos    = 0L
     var committedNanos = 0L
     var reads          = Map.empty[Int, IndexedSeq[(Int, Int)]]
+    // The bytes of `reads` once the task committed (-1: not summed yet)
+    var inputBytes = -1L
+
+    def isRunning: Boolean = committed < 0 && current != null && !current.lost
 
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
@@ -994,6 +1069,93 @@ class ClusterCoordinator(
     /** Whether the result still depends on a worker, instead of only on pages in the store */
     def needsWorkers: Boolean = !(durable && queued(stages.root.id) && committed(stages.root.id))
 
+    // The bytes the committed task `ts` read from other stages. With the lock
+    private def readBytes(ts: TaskState): Long =
+      if ts.inputBytes >= 0 then
+        ts.inputBytes
+      else
+        val read =
+          ts.reads
+            .iterator
+            .flatMap((p, xs) => xs.iterator.map((t, b) => (tasks(p)(t), b)))
+            .toIndexedSeq
+        val bytes = read.map((p, b) => p.stats.lift(b).map(_.bytes).getOrElse(0L)).sum
+        // A producer's commit may arrive after its consumer's
+        if ts.committed >= 0 && read.forall(_._1.stats.nonEmpty) then
+          ts.inputBytes = bytes
+        bytes
+
+    // Labels only read the plan, which a barrier may replace
+    private var labels = (null: StagePlan, IndexedSeq.empty[String])
+
+    /** Each stage's progress. With the lock */
+    def stageSummaries(ended: Boolean): Seq[ClusterStage] =
+      if labels._1 ne stages then
+        labels = (stages, stages.stages.map(s => QueryTimings.label(s.plan.explain)).toIndexedSeq)
+      val now = System.nanoTime()
+      stages
+        .stages
+        .map { s =>
+          val isQueued = queued(s.id)
+          ClusterProgress.stage(
+            s.id,
+            labels._2(s.id),
+            s.inputs.map(_.stage).distinct,
+            isQueued,
+            ended,
+            tasks(s.id)
+              .toIndexedSeq
+              .zipWithIndex
+              .map { (ts, i) =>
+                val done = ts.committed >= 0
+                ClusterTask(
+                  i,
+                  status =
+                    if done then
+                      ClusterTaskStatus.FINISHED
+                    else if ended then
+                      ClusterTaskStatus.STOPPED
+                    else if ts.isRunning then
+                      ClusterTaskStatus.RUNNING
+                    else if isQueued then
+                      ClusterTaskStatus.QUEUED
+                    else
+                      ClusterTaskStatus.PLANNED
+                  ,
+                  attempts = ts.attempts,
+                  worker = Option(ts.current).map(_.worker.info.id),
+                  runMillis =
+                    if ts.leasedNanos == 0L || !done && !ts.isRunning then
+                      0L
+                    else if done then
+                      math.max(ts.committedNanos - ts.leasedNanos, 0L) / 1_000_000L
+                    else
+                      (now - ts.leasedNanos) / 1_000_000L
+                  ,
+                  inputBytes =
+                    if done then
+                      readBytes(ts)
+                    else
+                      0L
+                  ,
+                  outputRows =
+                    if done then
+                      ts.stats.map(_.rows).sum
+                    else
+                      0L
+                  ,
+                  outputBytes =
+                    if done then
+                      ts.stats.map(_.bytes).sum
+                    else
+                      0L
+                )
+              }
+          )
+        }
+
+    end stageSummaries
+
     /** The committed tasks' timings and bytes. With the lock */
     def timings(slots: Int): QueryTimings =
       def bytes(ts: TaskState): Long = ts.stats.map(_.bytes).sum
@@ -1002,18 +1164,7 @@ class ClusterCoordinator(
           (row, stage) <- tasks.zipWithIndex.toIndexedSeq
           (ts, task)   <- row.zipWithIndex
           if ts.committed >= 0 && ts.leasedNanos > 0 && ts.committedNanos > 0
-        yield TaskTiming(
-          stage,
-          task,
-          ts.leasedNanos,
-          ts.committedNanos,
-          ts.reads
-            .map((p, xs) =>
-              xs.map((t, b) => tasks(p)(t).stats.lift(b).map(_.bytes).getOrElse(0L)).sum
-            )
-            .sum,
-          bytes(ts)
-        )
+        yield TaskTiming(stage, task, ts.leasedNanos, ts.committedNanos, readBytes(ts), bytes(ts))
       QueryTimings(stages.stages.map(s => QueryTimings.label(s.plan.explain)), all, slots)
 
     /** Find the re-planning barriers and queue every stage that waits for none. With the lock */
@@ -1565,6 +1716,7 @@ class ClusterCoordinator(
       val s   = stages.stages(stage)
       val ins = inputs(stage, task)
       ts.reads = ins
+      ts.inputBytes = -1L
       TaskLease(
         AttemptId(id, stage, task, number),
         plan.fragments(stage),
@@ -1661,6 +1813,12 @@ class ClusterCoordinator(
         )
         lost.foreach(workerLost)
         failWithoutWorkers(now)
+        // Worker ids are per process, so a server would collect every worker it ever lost
+        lock.synchronized(
+          workers.filterInPlace((_, w) =>
+            !w.lost || now - w.lastHeartbeat < ClusterCoordinator.LostWorkerKeptMillis
+          )
+        )
     catch
       case _: InterruptedException =>
         ()
@@ -1736,6 +1894,9 @@ class ClusterCoordinator(
 end ClusterCoordinator
 
 object ClusterCoordinator:
+  /** How long a lost worker stays listed ([[ClusterCoordinator.status]]) */
+  final val LostWorkerKeptMillis: Long = 60L * 60 * 1000
+
   /**
     * The fewest words (512 KB) of a Bloom filter that fragments name by id for workers to fetch
     * once each, with `distributed_worker_shared_blooms`

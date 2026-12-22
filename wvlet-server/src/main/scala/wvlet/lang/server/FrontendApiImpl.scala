@@ -23,7 +23,7 @@ import wvlet.uni.util.ElapsedTime
 
 import java.time.Instant
 
-class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
+class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: ServerCluster)
     extends FrontendApi
     with LogSupport:
   private val startTimeNs = System.nanoTime()
@@ -95,7 +95,8 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
         usedBytes = rt.totalMemory() - rt.freeMemory(),
         committedBytes = rt.totalMemory(),
         maxBytes = rt.maxMemory()
-      )
+      ),
+      cluster = cluster.status
     )
 
   end getClusterInfo

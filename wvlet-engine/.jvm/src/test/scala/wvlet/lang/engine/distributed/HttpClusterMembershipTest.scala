@@ -15,6 +15,9 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.frontend.WorkerCluster
+import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
@@ -154,6 +157,130 @@ class HttpClusterMembershipTest extends UniTest:
     }
   }
 
+  private def get(uri: String, header: (String, String)*): (Int, String) =
+    val b = java.net.http.HttpRequest.newBuilder(java.net.URI(uri))
+    header.foreach((k, v) => b.header(k, v))
+    val r = java
+      .net
+      .http
+      .HttpClient
+      .newHttpClient()
+      .send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
+    (r.statusCode(), r.body())
+
+  // Run `query` on one worker of one slot, look at it while its first task runs, then kill the
+  // worker and let another one finish the query
+  private def loseWorker(
+      query: String
+  )(running: (ClusterQuery, WorkerCluster) => Unit): ClusterQuery =
+    withCluster(options.withLeaseMillis(300)) { cluster =>
+      val w1      = worker(cluster, "w1", 1)
+      val started = CountDownLatch(1)
+      val release = CountDownLatch(1)
+      w1.setOnTaskStart { _ =>
+        started.countDown()
+        release.await(30, TimeUnit.SECONDS)
+      }
+      val op = clusterOp(cluster, query)
+      op.progress.current shouldBe None
+      val result = CompletableFuture.supplyAsync(() => op.next())
+      try
+        started.await(10, TimeUnit.SECONDS) shouldBe true
+        eventually(cluster.coordinator.status("auto").workers.head.heapUsedBytes > 0)
+        running(op.progress.current.get, cluster.coordinator.status("auto"))
+        w1.kill()
+        // Otherwise w2 may read from w1 before its lease ends, which runs the whole query again
+        eventually(cluster.coordinator.liveWorkers == 0)
+        val w2 = worker(cluster, "w2", 1)
+        try
+          result.get(30, TimeUnit.SECONDS)
+          cluster.coordinator.status("auto").workers.map(w => w.id -> w.live) shouldBe
+            Seq("w1" -> false, "w2" -> true)
+          op.progress.current.get
+        finally
+          w2.close()
+      finally
+        release.countDown()
+        w1.close()
+      end try
+    }
+
+  test("should report a running query's stages, its retried tasks, and the workers") {
+    val done =
+      loseWorker("q3") { (q, status) =>
+        q.running shouldBe true
+        val stage = q.stages.find(_.runningTasks == 1).get
+        stage.status shouldBe ClusterTaskStatus.RUNNING
+        stage.notableTasks.head.worker shouldBe Some("w1")
+        status.runningQueries shouldBe 1
+        status.runningTasks shouldBe 1
+        (status.queuedTasks > 0) shouldBe true
+        status.workers.map(w => (w.id, w.live, w.slots, w.runningTasks)) shouldBe
+          Seq(("w1", true, 1, 1))
+      }
+    done.running shouldBe false
+    done.attempt shouldBe 1
+    done.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
+    done.stages.map(_.retries).sum shouldBe 1
+    val retried = done.stages.find(_.retries == 1).get.notableTasks.head
+    retried.attempts shouldBe 2
+    retried.worker shouldBe Some("w2")
+    done.stages.last.outputRows shouldBe 10L
+  }
+
+  test("should report a query that started over") {
+    // A lost partial aggregation can't be replayed
+    val done = loseWorker("q6")((q, _) => q.attempt shouldBe 1)
+    done.attempt shouldBe 2
+    done.stages.map(_.retries).sum shouldBe 0
+    done.running shouldBe false
+  }
+
+  test("should answer probes without a token and metrics only with it") {
+    withCluster(options.withLeaseMillis(300)) { cluster =>
+      val w = worker(cluster, "w1", 2)
+      try
+        val url = w.info.address
+        get(s"${url}/health")._1 shouldBe 200
+        eventually(get(s"${url}/ready")._1 == 200)
+        get(s"${url}/metrics")._1 shouldBe 401
+        get(s"${url}/metrics", "Authorization" -> "Bearer wrong")._1 shouldBe 401
+        val (status, text) = get(s"${url}/metrics", "Authorization" -> s"Bearer ${token}")
+        status shouldBe 200
+        text shouldContain "wvlet_worker_slots 2\n"
+        text shouldContain "wvlet_worker_connected 1\n"
+        text shouldContain "# TYPE wvlet_worker_tasks counter\n"
+        text shouldContain "wvlet_worker_tasks_total 0\n"
+        text.endsWith("# EOF\n") shouldBe true
+        get(s"http://127.0.0.1:${cluster.boundPort}/health")._1 shouldBe 200
+      finally
+        w.close()
+    }
+  }
+
+  test("should answer not ready once the coordinator is gone") {
+    val cluster = HttpCluster(engine, options, "127.0.0.1", 0, token)
+    val w       = HttpClusterWorker(
+      "w1",
+      WvletEngine(),
+      s"http://127.0.0.1:${cluster.boundPort}",
+      "127.0.0.1",
+      0,
+      "127.0.0.1",
+      token,
+      ClusterOptions().withSlots(1).withHeartbeatMillis(20).withLeaseMillis(300),
+      None
+    )
+    try
+      eventually(get(s"${w.info.address}/ready")._1 == 200)
+      cluster.close()
+      eventually(get(s"${w.info.address}/ready")._1 == 503)
+      get(s"${w.info.address}/health")._1 shouldBe 200
+    finally
+      w.close()
+      cluster.close()
+  }
+
   test("should stop the workers' tasks when the query is cancelled") {
     withCluster(options) { cluster =>
       val w = worker(cluster, "w1", 2)
@@ -177,6 +304,10 @@ class HttpClusterMembershipTest extends UniTest:
         val e = intercept[java.util.concurrent.ExecutionException](result.get(10, TimeUnit.SECONDS))
         e.getCause.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.QUERY_CANCELLED
         eventually(w.liveAttempts == 0)
+        val ended = op.progress.current.get
+        ended.running shouldBe false
+        ended.stages.map(_.runningTasks).sum shouldBe 0
+        ended.stages.last.status shouldBe ClusterTaskStatus.STOPPED
       finally
         w.close()
     }

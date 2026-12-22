@@ -100,7 +100,7 @@ class HttpClusterTest extends UniTest:
   test("should refuse a request without the cluster token") {
     val e = intercept[wvlet.lang.api.WvletLangException] {
       HttpCoordinatorClient(s"http://127.0.0.1:${tpchCluster.coordinator.boundPort}", "wrong")
-        .heartbeat("w0")
+        .heartbeat("w0", WorkerLoad())
     }
     e.getMessage shouldContain "refused the cluster token"
   }
