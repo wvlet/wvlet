@@ -410,12 +410,19 @@ object FunctionInliner extends ContextLogSupport:
           }
 
         // Fall back along the widening chain when the method is not a member of the qualifier's
-        // own type: numeric values (int, long, float, real, double, decimal) consult the shared
-        // `numeric` type next, so common math functions need only one definition, and every
+        // own type: an int also has the methods of a long, and numeric values (int, long, float,
+        // real, double, decimal) consult the shared `numeric` type next, so common math functions
+        // need only one definition, and every
         // lookup ends at the any type (with an unresolved qualifier this lookup has always
         // consulted the any type, so typing the qualifier must not narrow what could be
         // resolved before)
         val m: Option[MethodSymbolInfo] = memberOf(qualType)
+          .orElse {
+            if qualType == DataType.IntType then
+              memberOf(DataType.LongType)
+            else
+              None
+          }
           .orElse {
             if qualType.isNumeric then
               memberOf(DataType.GenericType(Name.typeName("numeric")))
@@ -1059,7 +1066,7 @@ object FunctionInliner extends ContextLogSupport:
     * collections, `sql"..."` templates)
     */
   def declaredReturnCast(t: TypedExpression): Option[Cast] =
-    val bodyType = valueType(t.child)
+    val bodyType = t.child.dataType
     // An integer literal takes any integer type it fits: def page: long = 5 needs no cast
     val literalFits =
       t.child match
@@ -1071,31 +1078,6 @@ object FunctionInliner extends ContextLogSupport:
       bodyType != t.targetType && !literalFits && isCastableScalar(bodyType) &&
         isCastableScalar(t.targetType)
     )(Cast(t.child, t.targetType, span = t.span))
-
-  /**
-    * The type of the value an expression yields, as DuckDB and the Wvlet engine compute it. The
-    * Typer types `int / int` as an integer and every integer literal as a long, but `/` of two
-    * integers is a double, and an integer literal in the int range is an int
-    */
-  private def valueType(e: Expression): DataType =
-    e match
-      case p: ParenthesizedExpression =>
-        valueType(p.child)
-      case l: LongLiteral if l.value.isValidInt =>
-        DataType.IntType
-      case a: ArithmeticBinaryExpr if a.dataType.isNumeric =>
-        val l = valueType(a.left)
-        val r = valueType(a.right)
-        if a.exprType == BinaryExprType.Divide && isInteger(l) && isInteger(r) then
-          DataType.DoubleType
-        else
-          TyperRules.arithmeticType(a.exprType, l, r) match
-            case t: DataType if t.isNumeric =>
-              t
-            case _ =>
-              a.dataType
-      case other =>
-        other.dataType
 
   private def isInteger(dt: DataType): Boolean =
     dt match

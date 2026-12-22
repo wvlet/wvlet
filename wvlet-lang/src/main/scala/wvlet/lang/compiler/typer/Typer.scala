@@ -642,11 +642,16 @@ object Typer extends Phase("typer") with LogSupport:
         false
     }
     if !hasCalls then
-      e match
-        case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression =>
-          // The parser knows no type for these
-          typeExpression(e)
+      // The parser knows no type for these
+      val isUntyped = (e :: e.collectSubExpressions).exists {
+        case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression | _: ArithmeticBinaryExpr |
+            _: TypedExpression =>
+          true
         case _ =>
+          false
+      }
+      if isUntyped then
+        typeExpression(e)
       e
     else
       val item = SingleColumn(NameExpr.EmptyName, e, e.span)

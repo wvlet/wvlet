@@ -23,7 +23,7 @@ trait long = {
   def mod(divisor:long): long = sql"mod(${this},${divisor})"
 
   -- Bitwise exclusive OR of the two longs
-  -- @example 12.to_long.xor(10)
+  -- @example 12.xor(10)
   def xor(other:long): long = sql"xor(${this}, ${other})"
   def xor(other:long) in trino: long = sql"bitwise_xor(${this}, ${other})"
   -- The 8 bytes of the long, most significant byte first

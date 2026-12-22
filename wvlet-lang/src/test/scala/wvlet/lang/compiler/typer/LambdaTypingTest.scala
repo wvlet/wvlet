@@ -84,20 +84,20 @@ class LambdaTypingTest extends UniTest:
 
   test("type the accumulator of reduce with an initial value from that value") {
     val List(l) = compileLambdas("select [1, 2].reduce('', (acc, x) -> acc + 'a') as a"): @unchecked
-    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.LongType)
+    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.IntType)
   }
 
   test("type the accumulator of DuckDB's list_reduce with an initial value") {
     val List(l) =
       compileLambdas("select list_reduce([1, 2], (acc, x) -> acc, 'a') as a"): @unchecked
-    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.LongType)
+    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.IntType)
   }
 
   test("type the lambda parameter of exists and forall") {
     val lambdas = compileLambdas(
       "select ['a', 'bb'].exists(s -> s.length > 1) as e, [1].forall(x -> x > 0) as f"
     )
-    lambdas.map(_.args.head.dataType) shouldBe List(DataType.StringType, DataType.LongType)
+    lambdas.map(_.args.head.dataType) shouldBe List(DataType.StringType, DataType.IntType)
     lambdas.map(_.body.dataType) shouldBe List(DataType.BooleanType, DataType.BooleanType)
   }
 
@@ -108,7 +108,7 @@ class LambdaTypingTest extends UniTest:
         "select ['a'].zip_with([1], (s, n) -> s + n.to_string) as a",
         DBType.Trino
       ): @unchecked
-    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.LongType)
+    l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.IntType)
     l.body.dataType shouldBe DataType.StringType
   }
 

@@ -89,6 +89,7 @@ class OperatorTypingConformanceTest extends UniTest:
     "json"           -> JsonType,
     "date"           -> DateType,
     "timestamp"      -> TimestampType(TimestampField.TIMESTAMP, withTimeZone = false),
+    "time"           -> TimestampType(TimestampField.TIME, withTimeZone = false),
     "duration"       -> DurationType,
     "decimal(10,2)"  -> DecimalType.of(10, 2),
     "decimal(20,4)"  -> DecimalType.of(20, 4),
@@ -156,6 +157,12 @@ class OperatorTypingConformanceTest extends UniTest:
         describe(TyperRules.arithmeticType(op, tpe(c.str("left")), tpe(c.str("right")), sql))
       ) shouldBe (clue, c.str("result"))
     }
+  }
+
+  test("an exact division follows the model") {
+    replayPairs("division", "/")(
+      TyperRules.arithmeticType(BinaryExprType.Divide, _, _, exactDivision = true)
+    )
   }
 
   test("equality follows the model") {
