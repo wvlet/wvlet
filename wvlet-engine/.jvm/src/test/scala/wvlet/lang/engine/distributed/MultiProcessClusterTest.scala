@@ -111,8 +111,7 @@ class MultiProcessClusterTest extends UniTest:
         .withBroadcastBytes(0)
         .withPageRows(100)
         .withChunkRows(500)
-        .withHeartbeatMillis(50)
-        .withLeaseMillis(1_000),
+        .withHeartbeatMillis(50),
       haltOnTask = Some("0.1"),
       // Stage 0 of q3, whose task halts, is a probe side that distributed_adaptive_broadcast
       // would merge into its join
