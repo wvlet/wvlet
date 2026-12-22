@@ -86,4 +86,27 @@ class HiveSqlGeneratorTest extends UniTest:
     sql shouldNotContain "(values"
   }
 
+  test("should quote identifiers with backquotes for Hive") {
+    printSQL("select a as \"order count\" from t") shouldBe "select a as `order count` from t"
+    printSQL("select \"a`b\" from \"my table\" as \"x y\"") shouldBe
+      "select `a``b` from `my table` as `x y`"
+    printSQL("select a as \"order count\" from t", DBType.Trino) shouldBe
+      "select a as \"order count\" from t"
+    generateSQL("from t select a as `order count`") shouldContain "as `order count`"
+    printSQL(
+      "select * from (select 1 as \"a b\") as t natural join (select 1 as \"a b\") as u"
+    ) shouldContain "using (`a b`)"
+  }
+
+  test("should print an aliased subquery in one pair of parentheses") {
+    for t <- Seq(DBType.Hive, DBType.Trino, DBType.DuckDB, DBType.Snowflake) do
+      printSQL("select x from (select a as x from t) as s", t) shouldNotContain "( ("
+      printSQL("select x from (select a from t union all select b from u) as s", t) shouldNotContain
+        "( ("
+  }
+
+  test("should print a decimal with its leading zero") {
+    printSQL("select a from t where a > .06") shouldContain "a > 0.06"
+  }
+
 end HiveSqlGeneratorTest

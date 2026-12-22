@@ -5,7 +5,6 @@ import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.Context
@@ -82,13 +81,12 @@ object SqlGenerator:
     "extract"
   )
 
-  private val identifierPattern                         = "^[_a-zA-Z][_a-zA-Z0-9]*$".r
-  private def doubleQuoteIfNecessary(s: String): String =
+  private val identifierPattern                                = "^[_a-zA-Z][_a-zA-Z0-9]*$".r
+  private def quoteIfNecessary(s: String, quote: Char): String =
     if identifierPattern.matches(s) then
       s
     else
-      // Escape embedded double quotes by doubling them, as in `my"col` -> "my""col" (#1697)
-      s""""${s.replace("\"", "\"\"")}""""
+      NameExpr.quoteIdentifier(s, quote)
 
   /**
     * What the SELECT-block folding decision observes of a plan node. Mirrors `Kind` in
@@ -1184,10 +1182,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         None
       else if dbType.supportStarRename then
         Some(
-          wl(
-            "rename",
-            paren(cl(a.renames.map(r => wl(expr(r.expr), "as", r.nameExpr.toSQLAttributeName))))
-          )
+          wl("rename", paren(cl(a.renames.map(r => wl(expr(r.expr), "as", sqlName(r.nameExpr))))))
         )
       else
         unknownColumns("rename")
@@ -1750,9 +1745,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case v: Values =>
             // VALUES with alias needs parentheses
             selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
-          case _ =>
+          case child =>
+            // The subquery brings its own parentheses, and Hive rejects `((select ...)) as t`
+            val subQuery =
+              SqlGenerator.unbraced(child) match
+                case _: Values | AliasedRelation(_: Values, _, _, _) =>
+                  child
+                case x =>
+                  x
             selectAll(
-              group(wl(relation(a.child, SQLBlock())(using InSubQuery), "as", tableAlias)),
+              group(wl(relation(subQuery, SQLBlock())(using InSubQuery), "as", tableAlias)),
               block
             )
       case p: BracedRelation =>
@@ -2852,6 +2854,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           Set.empty
     s.orderBy.exists(k => hasWindow(k.sortKey) && !items.contains(render(k.sortKey)))
 
+  /** The name in the dialect's quotes */
+  private def sqlName(name: NameExpr): String = name.toSQLAttributeName(dbType.identifierQuote)
+
   private def tableAliasOf(alias: NameExpr, columnNames: Option[List[NamedType]])(using
       sc: SyntaxContext
   ): Doc =
@@ -2860,7 +2865,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case Some(columns) =>
         val cols = cl(
           columns.map { c =>
-            text(c.toSQLAttributeName)
+            text(sqlName(NameExpr.fromString(c.toSQLAttributeName)))
           }
         )
         name + paren(cols)
@@ -2994,7 +2999,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         case NaturalJoin(_) =>
           j.naturalKeys match
             case Some(keys) if keys.nonEmpty =>
-              val names = keys.map(k => text(Name.termName(k).toSQLAttributeName))
+              val names = keys.map(k => text(sqlName(NameExpr.fromString(k))))
               Some(wsOrNL + text("using") + ws + paren(cl(names)))
             case Some(_) =>
               syntaxError("A NATURAL join needs a column that both inputs have")
@@ -3357,7 +3362,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               f.base match
                 case d: DoubleQuoteString =>
                   // Handle double-quoted strings as identifiers when used as function names
-                  text(doubleQuoteIfNecessary(d.unquotedValue))
+                  text(quoteIfNecessary(d.unquotedValue, dbType.identifierQuote))
                 case id: UnquotedIdentifier =>
                   // Output unquoted identifiers as-is for function names
                   text(id.unquotedValue)
@@ -3429,7 +3434,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val parts = List.newBuilder[Doc]
 
         // `=` would be a comparison in a scalar function
-        f.name.foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
+        f.name
+          .foreach(n => parts += wl(text(quoteIfNecessary(n.name, dbType.identifierQuote)), "=>"))
 
         // Add DISTINCT if present
         if f.isDistinct then
@@ -3535,14 +3541,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case _ =>
             // Trino and others use INTERVAL '1' DAY (with quotes)
             text(i.sqlExpr)
+      case l @ (_: DecimalLiteral | _: DoubleLiteral) if l.sqlExpr.startsWith(".") =>
+        // Hive has no `.06`
+        text(s"0${l.sqlExpr}")
       case l: Literal =>
         text(l.sqlExpr)
       case bq: BackQuotedIdentifier =>
-        // SQL needs to use double quotes for back-quoted identifiers, which represents table or
-        // column names. Embedded double quotes are escaped by doubling them (#1697)
-        text("\"") + bq.unquotedValue.replace("\"", "\"\"") + text("\"")
+        text(NameExpr.quoteIdentifier(bq.unquotedValue, dbType.identifierQuote))
       case i: Identifier =>
-        text(i.toSQLAttributeName)
+        text(sqlName(i))
       case s: SortItem =>
         expr(s.sortKey) + s.ordering.map(x => ws + text(x.expr)) +
           s.nullOrdering.map(x => ws + text(x.expr))
@@ -3551,11 +3558,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case left if s.nameExpr.isEmpty =>
             // no alias
             left
-          case t @ Text(str) if str == s.nameExpr.toSQLAttributeName =>
+          case t @ Text(str) if str == sqlName(s.nameExpr) =>
             // alias is the same with the expression
             t
           case left =>
-            wl(left, "as", s.nameExpr.toSQLAttributeName)
+            wl(left, "as", sqlName(s.nameExpr))
       case a: AllColumnsWithModifiers =>
         allColumnsWithModifiers(a)
       case a: Attribute =>
