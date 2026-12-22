@@ -36,11 +36,12 @@ object CdpBenchRun:
       s"run-${run.fixtureId.replaceAll("[^A-Za-z0-9.-]", "_")}-${LocalDateTime
           .now()
           .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
-    val arms    = strategies.map(s => CdpBenchArm(s, CdpBenchArm.newDbPath(runId, s.name), run))
-    val ref     = arms.head
-    val checked = arms.tail.filterNot(_.strategy == CdpStrategy.baseline)
-    val epochs  = Seq.newBuilder[CdpRunEpoch]
-    val t0      = System.nanoTime()
+    val arms     = strategies.map(s => CdpBenchArm(s, CdpBenchArm.newDbPath(runId, s.name), run))
+    val ref      = arms.head
+    val checked  = arms.tail.filterNot(_.strategy == CdpStrategy.baseline)
+    val epochs   = Seq.newBuilder[CdpRunEpoch]
+    val findings = Seq.newBuilder[CdpJobFinding]
+    val t0       = System.nanoTime()
     try
       log(s"${runId}: ${strategies.map(_.name).mkString(", ")}, ${run.epochs} epochs")
       arms.foreach(_.init())
@@ -53,20 +54,35 @@ object CdpBenchRun:
             a.journey(e)
           }
           CdpChecks.assertAgreeByFingerprint(ref, checked, e)
+          arms
+            .filter(_.strategy == CdpStrategy.baseline)
+            .foreach(b => findings ++= CdpJobReport.findings(ref, b, e))
           arms.foreach(_.recordState(e))
           epochs += CdpRunEpoch(e.epoch, e.cutoff, ref.stats(e).toMap)
           log(s"epoch ${e.epoch} of ${run.epochs} (cutoff ${time(e.cutoff)}) done")
         }
       val wallSec = (System.nanoTime() - t0) / 1e9
       CdpBenchArm.writeMetrics(runId, run, arms, Nil)
-      val dir  = Paths.get("target", "cdp-bench", runId)
-      val path = dir.resolve("summary.md")
+      val dir   = Paths.get("target", "cdp-bench", runId)
+      val path  = dir.resolve("summary.md")
+      val found = findings.result()
+      if found.nonEmpty then
+        Files.writeString(dir.resolve("job_findings.tsv"), CdpJobReport.findingsTsv(found))
+      val jobs = CdpJobReport.markdown(
+        arms.map(_.strategy.name),
+        CdpJobReport.costs(arms.flatMap(_.metrics), arms.flatMap(_.flowMetrics)),
+        found
+      )
       Files.writeString(
         path,
-        summary(run, arms.map(_.strategy.name), arms.flatMap(_.metrics), epochs.result(), dir)(
-          wallSec,
-          checked.map(_.strategy.name)
-        )
+        summary(
+          run,
+          arms.map(_.strategy.name),
+          arms.flatMap(_.metrics),
+          epochs.result(),
+          dir,
+          jobs
+        )(wallSec, checked.map(_.strategy.name))
       )
       path
     finally
@@ -90,13 +106,14 @@ object CdpBenchRun:
     "intents_total"  -> "intents"
   )
 
-  /** The text of `summary.md` */
+  /** The text of `summary.md`; `jobs` is the per-job report's section */
   def summary(
       run: CdpRun,
       strategies: Seq[String],
       metrics: Seq[CdpStepMetric],
       epochs: Seq[CdpRunEpoch],
-      dir: Path
+      dir: Path,
+      jobs: String = ""
   )(wallSec: Double, checked: Seq[String]): String =
     val ref = strategies.head
     val md  = StringBuilder()
@@ -177,6 +194,8 @@ object CdpBenchRun:
     )
     epochs.foreach(e => row(e.epoch.toString, (s, st) => ms(s, e.epoch, st)))
     row("epochs", (s, st) => epochs.map(e => ms(s, e.epoch, st)).sum)
+
+    md ++= jobs
 
     md ++= "\n## Explore\n\n"
     md ++= s"Each strategy's L-Store database is in `${dir}/<strategy>`, next to the metrics TSV " +

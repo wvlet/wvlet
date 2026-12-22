@@ -21,8 +21,8 @@ import scala.jdk.CollectionConverters.*
   * Segmentation and insert-statistics cost of one strategy in one sweep cell (a number of audiences
   * at one segment complexity): the median per epoch of the segmentation time and of the
   * `statistics` step, and for `B` the compile time per epoch and the total text length and plan
-  * nodes of its segment queries at the last epoch. Segmentation is the audience flows' time; for
-  * `B` it adds the prep step's execute time outside its flows, which is its segment queries
+  * nodes of its segment queries at the last epoch. Segmentation is the time of the audience flows
+  * and of `B`'s segment queries
   */
 case class CdpSegmentScalingRow(
     fixtureId: String,
@@ -73,7 +73,7 @@ object CdpSegmentScaling:
         val flows                                = cell.flows.filter(_.strategy == s)
         def stepMs(name: String, e: Int): Double =
           steps.filter(m => m.step == name && m.epoch == e).map(m => m.compileMs + m.executeMs).sum
-        def segmentation(e: Int): Double = CdpChurnReport.segmentationMs(steps, flows, s, e)
+        def segmentation(e: Int): Double = CdpChurnReport.segmentationMs(flows, s, e)
         val costs                        = cell.segmentCosts.filter(_.strategy == s)
         val last                         = costs.filter(_.epoch == epochs.lastOption.getOrElse(0))
         CdpSegmentScalingRow(
