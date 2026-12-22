@@ -786,7 +786,6 @@ class QueryExecutor(
           .MergePlan
           .relation(
             {
-              // The table read through its connector, which stages it in this transaction
               val tpe = SchemaType(
                 None,
                 Name.typeName(table.name),

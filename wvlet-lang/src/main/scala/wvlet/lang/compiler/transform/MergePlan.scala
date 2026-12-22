@@ -25,8 +25,7 @@ import wvlet.lang.model.plan.*
   * row), and the row the clause writes ([[valueColumn]] per table column, NULL for a delete)
   */
 object MergePlan:
-  val ClauseColumn: String = "__wv_merge_clause"
-  // The name merge clauses use for the incoming row
+  val ClauseColumn: String           = "__wv_merge_clause"
   val SourceAlias: String            = "new"
   private val TargetMark: String     = "__wv_merge_t"
   private val SourceMark: String     = "__wv_merge_n"

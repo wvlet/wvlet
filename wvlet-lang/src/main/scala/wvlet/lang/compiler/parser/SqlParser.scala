@@ -1522,8 +1522,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val source      = relationPrimary()
     val sourceAlias = optionalAlias().map(_.leafName)
     consume(SqlToken.ON)
-    val on = expression()
-    // Qualifiers of the two sides become the table's name and `new`
+    val on                                = expression()
     def rename(e: Expression): Expression = e.transformUpExpression {
       case d @ DotRef(q: Identifier, n, tpe, sp) if q.leafName.equalsIgnoreCase(targetAlias) =>
         DotRef(UnquotedIdentifier(target.leafName, q.span), n, tpe, sp)

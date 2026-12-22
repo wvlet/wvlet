@@ -100,7 +100,6 @@ object KeyedWrites:
         if txn.get(table.name, key).isDefined then
           throw duplicateKey(table, key)
       else if !seen.add(key) then
-        // The row a key ends with would depend on the order of the incoming rows
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(

@@ -995,7 +995,6 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val catalogFilter  = keyFilter.filter(_ => catalogPruning)
         val (parts, close) = wh(name).parts(name, schema, catalogFilter)
         try
-          // Without a `missing` clause, only the files holding an incoming key take part
           val candidates = parts.filter { part =>
             allRows ||
             part
@@ -1441,7 +1440,6 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       .foreach(i =>
         m.keyOf(rows(i)).foreach(k => positions.getOrElseUpdate(k, mutable.ArrayBuffer.empty) += i)
       )
-    // One table row taking the values of two incoming rows would depend on their order
     val applied = mutable.HashSet.empty[Seq[Any]]
     m.incoming
       .foreach { incoming =>
