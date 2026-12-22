@@ -20,8 +20,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.Connector
-import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.runner.QueryExecutor
@@ -140,24 +138,17 @@ end O1Statements
 
 /**
   * Runs each transaction as Wvlet statement text through a [[WvletScriptRunner]], the path of the
-  * CLI, REPL, and server, with its plan cache. Each client has its own runner, query executor, and
-  * engine session (a session runs one `transaction { … }` block at a time), all on one shared OLTP
-  * connector
+  * CLI, REPL, and server, with its plan cache. Each client has its own runner and query executor on
+  * one shared `provider`, as the sessions of a server do
   */
 class WvletO1Client(
     workEnv: WorkEnv,
     oltp: ConnectorConfig,
-    shared: Connector,
+    provider: ConnectorProvider,
     statements: O1Statements,
     planCache: Boolean
 ) extends O1Client:
-  private val profile  = Profile("o1", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), oltp))
-  private val provider = ConnectorProvider(
-    workEnv,
-    ConnectorProvider.defaultFactories.filterNot(_.connectorType == "oltp") :+
-      WvletO1Client.SharedFactory(shared)
-  )
-
+  private val profile = Profile("o1", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), oltp))
   private val threads = ThreadManager()
   val runner          = WvletScriptRunner(
     workEnv,
@@ -193,26 +184,10 @@ class WvletO1Client(
     O1Attempt(committed, Some(runner.cachedPlanHits > hits))
 
   override def close(): Unit =
-    try
-      runner.close()
-    finally
-      threads.close()
-      provider.close()
+    try runner.close()
+    finally threads.close()
 
 end WvletO1Client
-
-object WvletO1Client:
-  /** Hands every client's provider the one OLTP connector, which only its owner closes */
-  class SharedFactory(shared: Connector) extends ConnectorFactory:
-    override def connectorType: String                                        = "oltp"
-    override def isEngine: Boolean                                            = false
-    override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
-      new Connector:
-        override def name          = shared.name
-        override def connectorType = shared.connectorType
-        override def catalog       = shared.catalog
-        override def keyedTables   = shared.keyedTables
-        override def close(): Unit = ()
 
 /**
   * Runs the same transactions through the keyed-table transaction API of the OLTP connector, with

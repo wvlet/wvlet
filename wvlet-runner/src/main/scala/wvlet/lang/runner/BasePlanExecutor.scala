@@ -285,6 +285,21 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       )
 
   /**
+    * Run `body` of a transaction block of `session` with names resolving in the catalog of `block`,
+    * the block's own session, which has the tables it stages
+    */
+  protected def withBlockCatalog[A](session: WvletEngineSession, block: WvletEngineSession)(
+      body: => A
+  )(using context: Context): A =
+    val global = context.global
+    if global.defaultCatalog eq session.catalog then
+      global.defaultCatalog = block.catalog
+    try body
+    finally
+      if global.defaultCatalog eq block.catalog then
+        global.defaultCatalog = session.catalog
+
+  /**
     * Called for each result as it is produced, in execution order and including those of debug
     * blocks, so that a caller sees the results before a statement that fails
     */

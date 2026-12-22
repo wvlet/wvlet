@@ -106,9 +106,19 @@ class PlanExecutor(
   // against a session's catalog (WvletEmbed) run on that same session
   private val engineSessions = mutable.Map.from(initialEngineSessions)
 
+  // The session of the running transaction block, in place of its connector's
+  private var blockSession: Option[(ConnectorConfig, WvletEngineSession)] = None
+
   private def engineSessionOf(config: ConnectorConfig): Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(config) then
-      Some(engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path)))
+      blockSession
+        .collect {
+          case (c, block) if c == config =>
+            block
+        }
+        .orElse(
+          Some(engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path)))
+        )
     else
       None
 
@@ -163,7 +173,12 @@ class PlanExecutor(
   )(body: () => Boolean)(using context: Context): Unit =
     engineSessionOf(activeConfig) match
       case Some(session) =>
-        session.transaction(block.rollback)(body())
+        val config = activeConfig
+        session.transaction(block.rollback) { own =>
+          blockSession = Some(config -> own)
+          try withBlockCatalog(session, own)(body())
+          finally blockSession = None
+        }
       case None =>
         super.executeTransaction(block)(body)
 

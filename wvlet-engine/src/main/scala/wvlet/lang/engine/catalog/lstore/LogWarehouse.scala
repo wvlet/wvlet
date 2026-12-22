@@ -2590,6 +2590,17 @@ class LogWarehouse(
   }
 
   /**
+    * Starts a transaction block as [[beginTransaction]] does, and returns every table at the
+    * version its changeset is based on, which this warehouse then reads. For a new [[sibling]],
+    * whose tables no one has registered yet
+    */
+  def beginTransactionWithTables(): Seq[WarehouseTable] = synchronized {
+    beginTransaction()
+    staged.foreach(tx => pinned = tx.base)
+    tables
+  }
+
+  /**
     * Records `entries` in the `reads` of the open transaction block, such as `oltp:<id>` with the
     * OLTP version a mirror's batch applies ([[OltpMirror]])
     */

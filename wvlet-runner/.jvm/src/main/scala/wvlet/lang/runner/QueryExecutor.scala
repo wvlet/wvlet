@@ -153,7 +153,7 @@ class QueryExecutor(
     config
   )
 
-  def getConnector(config: ConnectorConfig): Connector = dbConnectorProvider.getConnector(config)
+  def getConnector(config: ConnectorConfig): Connector = connectorOf(config)
 
   /** True when the config names a SQL-engine connector (as opposed to a source connector) */
   def isEngineConnector(config: ConnectorConfig): Boolean = dbConnectorProvider.isEngineType(
@@ -166,16 +166,28 @@ class QueryExecutor(
   // server does by building one script runner per client session (ScriptRunnerSessions, #1867)
   private var activeEngine: ConnectorConfig = defaultProfile.defaultEngine
 
+  // The connector of the running transaction block's own session, in place of the shared one. Flow
+  // stages read it on their own threads
+  @volatile
+  private var blockConnector: Option[(ConnectorConfig, WvletEngineConnector)] = None
+
+  private def connectorOf(config: ConnectorConfig): Connector = blockConnector
+    .collect {
+      case (c, block) if c == config =>
+        block
+    }
+    .getOrElse(dbConnectorProvider.getConnector(config))
+
   private def activeDBConnector: DBConnector = dbConnectorProvider.getDBConnector(activeEngine)
 
   // The active connector: a SQL engine, or the in-process wvlet engine
-  private def activeConnector: Connector = dbConnectorProvider.getConnector(activeEngine)
+  private def activeConnector: Connector = connectorOf(activeEngine)
 
   // The in-process engine session when the active connector is a `wvlet` engine, which runs
   // typed plans directly instead of SQL
   override protected def activeEngineSession: Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(activeEngine) then
-      dbConnectorProvider.getConnector(activeEngine) match
+      connectorOf(activeEngine) match
         case w: WvletEngineConnector =>
           Some(w.session)
         case _ =>
@@ -187,7 +199,7 @@ class QueryExecutor(
   // one): it holds the L-Store databases imported while a SQL connector is active, and reads local
   // files on engines that can't
   private def localEngineSession: WvletEngineSession =
-    dbConnectorProvider.getConnector(engineConfig) match
+    connectorOf(engineConfig) match
       case w: WvletEngineConnector =>
         w.session
       case other =>
@@ -200,7 +212,7 @@ class QueryExecutor(
   private def profileEngineResolver(name: String): Connector = defaultProfile
     .connectors
     .find(_.name == name)
-    .map(dbConnectorProvider.getConnector)
+    .map(connectorOf)
     .getOrElse(
       throw StatusCode
         .INVALID_ARGUMENT
@@ -259,12 +271,7 @@ class QueryExecutor(
       )
     // Resolve the connector and its catalog BEFORE committing any state, so a connection
     // failure leaves the previous engine fully active
-    val newCatalog = ConnectorCatalogs.catalogOf(
-      dbConnectorProvider.getConnector(config),
-      config,
-      catalog,
-      schema
-    )
+    val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
     context.global.defaultCatalog = newCatalog
     context.global.defaultSchema = schema
@@ -279,9 +286,7 @@ class QueryExecutor(
   // stage outputs through its MCP-shaped tools (e.g. activate('slack', tool: 'post_message'))
   private def profileActivationSinks: List[ActivationSink] =
     FlowExecutor.defaultActivationSinks ++
-      defaultProfile
-        .connectors
-        .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c)))
+      defaultProfile.connectors.map(c => ConnectorActivationSink(c.name, () => connectorOf(c)))
 
   /**
     * Make tables of other connectors (e.g. Slack) referenced by the plan readable as session tables
@@ -492,18 +497,21 @@ class QueryExecutor(
   )(body: () => Boolean)(using context: Context): Unit =
     activeEngineSession match
       case Some(session) =>
-        session.transaction(block.rollback) {
+        val engine = activeEngine
+        session.transaction(block.rollback) { blockSession =>
           // Each run of the block (L-Store re-runs it on a conflict) reads OLTP stores afresh
           val keyed = KeyedBlock()
           keyedBlock = Some(keyed)
+          blockConnector = Some(engine -> WvletEngineConnector(engine, blockSession))
           try
-            val commit = body() && !block.rollback
+            val commit = withBlockCatalog(session, blockSession)(body()) && !block.rollback
             if commit then
-              keyed.checkOneStore(session.writesDatabase)
+              keyed.checkOneStore(blockSession.writesDatabase)
               keyed.commit()
             commit
           finally
             keyedBlock = None
+            blockConnector = None
             keyed.rollback()
         }
       case None =>
@@ -1063,7 +1071,7 @@ class QueryExecutor(
               ct.sourceLocation(using context)
             )
         )
-      val target = dbConnectorProvider.getConnector(config)
+      val target = connectorOf(config)
       if !target.tools.exists(_.name == toolName) then
         throw StatusCode
           .INVALID_ARGUMENT
@@ -1922,7 +1930,7 @@ class QueryExecutor(
         debug(s"Failed to stop script functions: ${e.getMessage}")
 
   private def engineSession: WvletEngineSession =
-    dbConnectorProvider.getConnector(engineConfig) match
+    connectorOf(engineConfig) match
       case w: WvletEngineConnector =>
         w.session
       case other =>
