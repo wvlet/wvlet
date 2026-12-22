@@ -340,7 +340,18 @@ class ClusterWorker(
     @volatile
     var memory: MemoryContext = MemoryContext.NoOp
 
-    def stop(): Unit = stopped = true
+    @volatile
+    private var token: QueryToken = null
+
+    /** End the task, also inside an operator that reads its whole input before its first batch */
+    def stop(): Unit =
+      stopped = true
+      Option(token).foreach(_.abandon())
+
+    /** Have [[stop]] stop the operators run under `t` */
+    def runsAs(t: QueryToken): Unit =
+      token = t
+      check()
 
     def check(): Unit =
       if stopped || !alive then
@@ -687,45 +698,50 @@ class ClusterWorker(
       plan: RuntimePlan,
       keys: IndexedSeq[(Int, KeyStatsCollector)]
   ): Unit = engine.asQuery {
-    QueryToken.asQuery { token =>
-      val memory = engine.newQueryMemory(taskSpillBytes)
-      rt.memory = memory
-      try
-        MemoryContext.withCurrent(memory) {
-          val op = engine.fragmentOperator(plan, runner)
-          try
-            val sink = ExchangeSink(
-              op.schema,
-              rt.lease.output,
-              out.buffer,
-              rt.lease.pageRows,
-              scatter
-            )
-            var b = op.next()
-            while b != null do
-              rt.check()
-              keys.foreach(_._2.add(b))
+    // Not part of the task that helps with this one while it waits: stopping that one, maybe of
+    // another query, must not stop this one
+    QueryToken.withCurrent(null)(
+      QueryToken.asQuery { token =>
+        rt.runsAs(token)
+        val memory = engine.newQueryMemory(taskSpillBytes)
+        rt.memory = memory
+        try
+          MemoryContext.withCurrent(memory) {
+            val op = engine.fragmentOperator(plan, runner)
+            try
+              val sink = ExchangeSink(
+                op.schema,
+                rt.lease.output,
+                out.buffer,
+                rt.lease.pageRows,
+                scatter
+              )
+              var b = op.next()
+              while b != null do
+                rt.check()
+                keys.foreach(_._2.add(b))
+                val t0 = System.nanoTime()
+                sink.add(b)
+                stats.sinkNanos.addAndGet(System.nanoTime() - t0)
+                if exchangeMemory.isOver then
+                  relieveFinished()
+                out.signal()
+                b = op.next()
               val t0 = System.nanoTime()
-              sink.add(b)
+              sink.finish()
               stats.sinkNanos.addAndGet(System.nanoTime() - t0)
-              if exchangeMemory.isOver then
-                relieveFinished()
-              out.signal()
-              b = op.next()
-            val t0 = System.nanoTime()
-            sink.finish()
-            stats.sinkNanos.addAndGet(System.nanoTime() - t0)
-          catch
-            case e: Throwable =>
-              token.abandon()
-              memory.abandon()
-              throw e
-          finally
-            QueryToken.closing(token)(op.close())
-        }
-      finally memory.close()
-      end try
-    }
+            catch
+              case e: Throwable =>
+                token.abandon()
+                memory.abandon()
+                throw e
+            finally
+              QueryToken.closing(token)(op.close())
+          }
+        finally memory.close()
+        end try
+      }
+    )
   }
 
 end ClusterWorker
