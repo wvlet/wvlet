@@ -875,8 +875,25 @@ class Planner(
         s
   }
 
+  // Those of its CSV and JSON files, by path: a table of another name reads the first one's version
+  private val localTexts = mutable.HashMap.empty[String, Seq[TextSource]]
+
+  private def pinnedText(t: TextSource): TextSource = localTexts.synchronized {
+    val file = LocalSnapshot.absolute(t.path)
+    val seen = localTexts.getOrElse(file, Nil)
+    seen
+      .find(s => s.name == t.name && s.getClass == t.getClass)
+      .getOrElse {
+        val p = seen.headOption.fold(t.pinned())(t.pinnedAs)
+        localTexts.put(file, seen :+ p)
+        p
+      }
+  }
+
   private def pinned(s: TableSource): TableSource =
     s match
+      case t: TextSource if pinsLocalFiles && t.isPinnable =>
+        pinnedText(t)
       case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
         pinnedLocal(p)
       case t: RemoteText.Source =>

@@ -164,9 +164,9 @@ private[distributed] class FragmentReader(
           opt(localVersions())
         )
       case 1 =>
-        SourceDescriptor.Json(str(), str())
+        SourceDescriptor.Json(str(), str(), opt(fileVersion()))
       case 2 =>
-        SourceDescriptor.Csv(str(), str())
+        SourceDescriptor.Csv(str(), str(), opt(fileVersion()))
       case 3 =>
         SourceDescriptor.Generated(str(), double(), str())
       case 4 =>
@@ -239,6 +239,8 @@ private[distributed] class FragmentReader(
         path -> FileVersion(size, time)
       }
     LocalVersions(files, metadata)
+
+  private def fileVersion(): FileVersion = FileVersion(long(), long())
 
   private def varint(): Long =
     var x     = 0L

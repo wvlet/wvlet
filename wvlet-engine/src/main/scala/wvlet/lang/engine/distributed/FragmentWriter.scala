@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.FileVersion
 import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
@@ -166,12 +167,14 @@ private[distributed] class FragmentWriter(
         bool(p.partitionRowFilters)
         bool(p.icebergRowGroups)
         opt(p.versions)(localVersions)
-      case SourceDescriptor.Json(name, path) =>
+      case SourceDescriptor.Json(name, path, version) =>
         str(name)
         str(path)
-      case SourceDescriptor.Csv(name, path) =>
+        opt(version)(fileVersion)
+      case SourceDescriptor.Csv(name, path, version) =>
         str(name)
         str(path)
+        opt(version)(fileVersion)
       case SourceDescriptor.Generated(catalog, sf, table) =>
         str(catalog)
         double(sf)
@@ -289,6 +292,10 @@ private[distributed] class FragmentWriter(
         path = p
         time = version.lastModified
       }
+
+  private def fileVersion(v: FileVersion): Unit =
+    long(v.size)
+    long(v.lastModified)
 
   private def varint(v: Long): Unit =
     var x = v

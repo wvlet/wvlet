@@ -18,6 +18,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.FileVersion
 import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.ParquetSource
@@ -53,7 +54,9 @@ case class ClusterLocalRow(id: Long, v: Long) derives Weaver
   * the version it planned with, or fails
   */
 class ClusterLocalFilesTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("."))
+  )
 
   // Rows written as version 0 have v = 0, and those of a replacement v = 1
   private val PerFile = 3000
@@ -234,8 +237,12 @@ class ClusterLocalFilesTest extends UniTest:
     }
   }
 
-  test("should open a table of a catalog at its metadata file") {
+  test("should read an Iceberg table at its metadata file") {
     val t = iceberg(deletes = true)
+    withPlan(metadataFile(t).toString) { (plan, run) =>
+      plan.processBound shouldBe Map.empty
+      run().size shouldBe 2 * PerFile - 5
+    }
     val s = pinned(metadataFile(t).toString)
     commit(t)
     val o = SourceDescriptor.open(s.descriptor.get)
@@ -533,6 +540,63 @@ class ClusterLocalFilesTest extends UniTest:
           s
     )
     opened shouldBe Some(d)
+  }
+
+  test("should read the planned version of CSV and JSON files") {
+    val d = newDir()
+    Seq("x.csv", "x.tsv", "x.json").foreach { name =>
+      val f                                  = d.resolve(name)
+      def rows(version: Int, n: Int): String =
+        if name.endsWith("json") then
+          (0 until n).map(i => s"""{"id":${i},"v":${version}}""").mkString("", "\n", "\n")
+        else
+          val sep =
+            if name.endsWith("csv") then
+              ","
+            else
+              "\t"
+          (s"id${sep}v" +: (0 until n).map(i => s"${i}${sep}${version}")).mkString("", "\n", "\n")
+      Files.writeString(f, rows(0, 50))
+      age(d)
+      withPlan(f.toString) { (plan, run) =>
+        s"${name}: ${plan.processBound}" shouldBe s"${name}: Map()"
+        run() shouldBe (0 until 50).map(i => (i.toLong, 0L))
+      }
+      // Of the same size, and of another
+      Seq(50, 60).foreach { n =>
+        withPlan(f.toString) { (_, run) =>
+          Files.writeString(f, rows(1, n))
+          shouldFailAsChanged(s"${name} replaced")(run())
+        }
+        withPlan(f.toString)((_, run) => run().map(_._2) shouldBe Seq.fill(n)(1L))
+        Files.writeString(f, rows(0, 50))
+        age(d)
+      }
+      withPlan(f.toString) { (_, run) =>
+        Files.delete(f)
+        shouldFailAsChanged(s"${name} deleted")(run())
+      }
+    }
+  }
+
+  test("should read a CSV file of a catalog again once it changed") {
+    val f = newDir().resolve("x.csv")
+    Files.writeString(f, "id,v\n1,0\n")
+    age(f.getParent)
+    val s     = CsvSource("t", f.toString)
+    val first = s.pinned()
+    rowsOf(first) shouldBe 1
+    s.pinned() shouldBeTheSameInstanceAs first
+    Files.writeString(f, "id,v\n1,1\n2,1\n")
+    rowsOf(s.pinned()) shouldBe 2
+    // A table of another name reads the version its query has already, parsing the file once
+    val other = CsvSource("u", f.toString)
+    val u     = other.pinnedAs(first)
+    u.name shouldBe "u"
+    u.version shouldBe first.version
+    shouldFailAsChanged("read at the first table's version")(rowsOf(u))
+    // What a query has read stays its version
+    rowsOf(first) shouldBe 1
   }
 
   test("should read a folder that changes as each worker finds it without the toggle") {
