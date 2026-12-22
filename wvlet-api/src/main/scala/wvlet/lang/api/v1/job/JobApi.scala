@@ -13,6 +13,7 @@
  */
 package wvlet.lang.api.v1.job
 
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
@@ -136,6 +137,12 @@ object JobListRequest:
   val DefaultLimit: Int = 100
   val MaxLimit: Int     = 1000
 
+/**
+  * What a job ran on the server's cluster, as it ended. Empty for a job that isn't finished or ran
+  * only on the server
+  */
+case class JobStages(jobId: String, clusterQueries: Seq[ClusterQuery] = Nil)
+
 case class JobList(jobs: Seq[JobInfo], nextPageToken: Option[String] = None)
 
 /**
@@ -146,6 +153,15 @@ case class JobList(jobs: Seq[JobInfo], nextPageToken: Option[String] = None)
 trait JobApi:
   /** One job. Fails with NOT_FOUND for an unknown, expired, or hidden job */
   def getJob(request: JobRequest, attributes: RequestAttributes = RequestAttributes.empty): JobInfo
+
+  /**
+    * The cluster stages of one job, kept as long as the job, so that a slow query can be examined
+    * after a restart. Fails with NOT_FOUND like [[getJob]]
+    */
+  def getJobStages(
+      request: JobRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): JobStages
 
   /** Jobs matching the filters, newest first, one page at a time */
   def listJobs(

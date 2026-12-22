@@ -1,5 +1,9 @@
 package wvlet.lang.server.job
 
+import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.ClusterStage
+import wvlet.lang.api.v1.query.ClusterTask
+import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
@@ -158,6 +162,65 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  private def clusterQuery(id: String, stages: Int): ClusterQuery = ClusterQuery(
+    id,
+    attempt = 1,
+    running = false,
+    runMillis = 1200,
+    stages = (0 until stages).map(i =>
+      ClusterStage(
+        i,
+        s"stage ${i}",
+        inputs = (0 until i),
+        ClusterTaskStatus.FINISHED,
+        tasks = 4,
+        queuedTasks = 0,
+        runningTasks = 0,
+        finishedTasks = 4,
+        retries = i,
+        outputRows = 10,
+        outputBytes = 100,
+        medianTaskMillis = 5,
+        maxTaskMillis = 500,
+        medianInputBytes = 1,
+        maxInputBytes = 2,
+        notableTasks = Seq(ClusterTask(3, ClusterTaskStatus.FINISHED, 2, Some("w1"), 500))
+      )
+    )
+  )
+
+  test("should keep a finished job's cluster stages across restarts, and only for its owner") {
+    val config = newConfig()
+    // More stages than one digit, so that key order must be numeric
+    val ran = Seq(clusterQuery("c1", 12), clusterQuery("c2", 1))
+    withStore(config) { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("q1")),
+          JobWrite.Finish("q1", "stale", JobState.FAILED, t0, clusterQueries = ran.take(1)),
+          JobWrite.Create(job("q10"))
+        )
+      )
+      s.clusterQueries("q1") shouldBe Nil
+      s.write(Seq(JobWrite.Finish("q1", "q1-a1", JobState.FINISHED, t0, clusterQueries = ran)))
+    }
+    withStore(config) { s =>
+      s.clusterQueries("q1") shouldBe ran
+      s.clusterQueries("q10") shouldBe Nil
+      val api              = JobApiImpl(s, AccessControl.allowAll)
+      def as(user: String) = RequestAttributes
+        .empty
+        .updated(Authenticator.identity, Principal(user, org = Some("a")))
+      api.getJobStages(JobRequest("q1"), as("alice")).clusterQueries shouldBe ran
+      intercept[ServiceException](api.getJobStages(JobRequest("q1"), as("bob")))
+        .getMessage shouldContain "Job not found"
+    }
+    withStore(config.withRetention(Duration.ofDays(1))) { s =>
+      s.sweep(t0.plus(Duration.ofDays(3)))
+      s.clusterQueries("q1") shouldBe Nil
+    }
+  }
+
   test("should delete finished jobs past the retention, with their events") {
     withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
       val old = t0.minus(Duration.ofDays(3))
@@ -184,7 +247,16 @@ class JobStoreTest extends UniTest:
         Seq(
           JobWrite.Create(job("q1")),
           JobWrite.Start("q1", "q1-a1", t0),
-          JobWrite.Finish("q1", "q1-a1", JobState.FAILED, t0, Some("X"), Some("boom")),
+          JobWrite.Finish(
+            "q1",
+            "q1-a1",
+            JobState.FAILED,
+            t0,
+            Some("X"),
+            Some("boom"),
+            None,
+            Seq(clusterQuery("c1", 2))
+          ),
           JobWrite.Create(job("q2", kind = JobKind.STATEMENT))
         )
       )
@@ -199,6 +271,8 @@ class JobStoreTest extends UniTest:
       val jobs = rows("jobs").map(r => (r(0), r(1), r(2), r(21))).sortBy(_._1.toString)
       jobs shouldBe Seq(("q1", "query", "FAILED", "boom"), ("q2", "statement", "QUEUED", null))
       rows("job_events").map(r => r(0).toString).sorted shouldBe Seq("q1/0", "q1/1", "q1/2", "q2/0")
+      rows("job_stages").map(r => (r(0), r(7), r(8), r(12), r(16))).sortBy(_._1.toString) shouldBe
+        Seq(("q1/0/0", "stage 0", "", 0L, 500L), ("q1/0/1", "stage 1", "0", 1L, 500L))
     }
   }
 

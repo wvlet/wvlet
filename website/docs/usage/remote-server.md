@@ -70,7 +70,7 @@ The server runs a bounded number of queries at once and queues the rest; a clien
 - `--low-memory-killer-delay DURATION` (e.g. `10s`, default `5s`) protects the server when running queries keep growing past the pool: once they stay over `--memory-pool-size` that long with more than one running, the query holding the most memory fails with `RESOURCE_EXHAUSTED` ("Query was killed to free memory"), so the others can finish. Its client sees the error and can retry later. `off` never kills; a single running query is never killed, since `--max-query-memory` bounds it.
 - Each query gets an id like `20261127_155437_00042_x7k2p`: the UTC creation time, a per-server sequence number, and a server instance id, so ids sort by time and neighboring queries differ in the sequence.
 - Finished queries stay readable by id for an hour (at most 1000 are kept).
-- Query events (`CREATED`, `STARTED`, `COMPLETED`, with status, times, row counts, and errors) are appended as JSON lines to `query-events-yyyy-MM-dd.jsonl` in the `logs` folder next to the server log; the server prints the folder at startup.
+- Query events (`CREATED`, `STARTED`, `COMPLETED`, with status, times, row counts, errors, and the stages that ran on a cluster) are appended as JSON lines to `query-events-yyyy-MM-dd.jsonl` in the `logs` folder next to the server log; the server prints the folder at startup.
 
 ```bash
 wvlet server --port 9090 --max-running-queries 4 --max-queued-queries 100 --max-query-memory 2GB
@@ -82,10 +82,10 @@ Every query and native-protocol statement the server runs is a job, recorded in 
 
 - A job has the query's id, a kind (`query` or `statement`), an owner, a queue (`default` for now), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again.
-- `JobApi.getJob` and `JobApi.listJobs` read the history with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
+- `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`).
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job) and `job_events` (one row per state change), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
-- Back up `--jobs-dir` with the server's other state. A server that can't read the store (for example, one written by a newer release) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), and `job_stages` (one row per cluster stage of a finished job), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- Back up `--jobs-dir` with the server's other state. A server that can't read the store (one written by a release with another store format) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
 
 ## Remote files
 

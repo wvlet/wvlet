@@ -79,6 +79,7 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 - **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. A lost worker stays listed for an hour.
 - **Stages of a query**: `getQueryDetail` reports each stage while the query runs. A stage whose slowest task takes much longer than the median, with much more input, is skewed. A task with more than one attempt ran again after its worker was lost.
+- **Past queries**: the [job history](../usage/remote-server.md#job-history) keeps the stages of finished queries, also after a restart. For example, `from wvlet_server.job_stages where max_task_millis > median_task_millis * 5` lists stages with a slow task.
 - **Metrics**: the server's [`/metrics`](../usage/remote-server.md#metrics-and-health-checks) covers the whole cluster. Each worker serves its own at the URL it prints when it starts, with the cluster token as the bearer token. Set `--port` to scrape it at a fixed address.
 - **Probes**: on a worker, `GET /health` answers 200 while the process runs, and `GET /ready` while it is connected to the server (503 otherwise). Neither needs a token.
 

@@ -24,6 +24,7 @@ import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.server.job.JobStore
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -38,6 +39,10 @@ class WvletServerClusterTest extends UniTest:
 
   private def withServer[A](mode: Option[ExecutionMode], noWorkerMillis: Long = 300)(
       f: (QueryService, ServerCluster) => A
+  ): A = withServerJobs(mode, noWorkerMillis)((service, cluster, _) => f(service, cluster))
+
+  private def withServerJobs[A](mode: Option[ExecutionMode], noWorkerMillis: Long = 300)(
+      f: (QueryService, ServerCluster, JobStore) => A
   ): A =
     val config = ServerClusterConfig(
       "127.0.0.1",
@@ -53,7 +58,7 @@ class WvletServerClusterTest extends UniTest:
       .withSession { session =>
         val cluster = session.build[ServerCluster]
         cluster.start()
-        f(session.build[QueryService], cluster)
+        f(session.build[QueryService], cluster, session.build[JobStore])
       }
 
   private def eventually(what: String)(cond: => Boolean): Unit =
@@ -89,7 +94,7 @@ class WvletServerClusterTest extends UniTest:
     }
 
   test("should run queries on the worker processes that joined, and say so in query details") {
-    withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
+    withServerJobs(Some(ExecutionMode.Distributed)) { (service, cluster, jobs) =>
       val workers = launch(cluster, 2)
       try
         val coordinator = cluster.cluster.get.coordinator
@@ -107,6 +112,10 @@ class WvletServerClusterTest extends UniTest:
         c.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
         c.stages.last.outputRows shouldBe 3L
         (c.stages.head.outputBytes > 0) shouldBe true
+        // The job history keeps the same stages after the server forgets the query
+        eventually("the job history")(jobs.clusterQueries(d.summary.queryId).nonEmpty)
+        jobs.clusterQueries(d.summary.queryId) shouldBe
+          d.clusterQueries.map(_.withNotableTasks(QueryEvent.MaxNotableTasks))
         cluster.status.get.mode shouldBe "cluster"
         cluster.status.get.workers.count(_.live) shouldBe 2
 
@@ -140,19 +149,25 @@ class WvletServerClusterTest extends UniTest:
   }
 
   test("should stop a cancelled query on the cluster") {
-    withServer(Some(ExecutionMode.Distributed), noWorkerMillis = 60_000) { (service, cluster) =>
-      val id    = service.enqueue(QueryRequest(query = query)).queryId
-      val stats = cluster.cluster.get.coordinator.stats
-      eventually("the query to reach the cluster")(stats.queries.get() == 1)
-      eventually("its stages")(service.detail(id).clusterQueries.nonEmpty)
-      val waiting = service.detail(id).clusterQueries.head
-      waiting.running shouldBe true
-      waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
-      (cluster.status.get.queuedTasks > 0) shouldBe true
-      service.cancel(id)
-      // The worker slot is held until the statement returns
-      eventually("the query to stop")(service.stats.running == 0)
-      service.detail(id).summary.status shouldBe QueryStatus.CANCELED
+    withServerJobs(Some(ExecutionMode.Distributed), noWorkerMillis = 60_000) {
+      (service, cluster, jobs) =>
+        val id    = service.enqueue(QueryRequest(query = query)).queryId
+        val stats = cluster.cluster.get.coordinator.stats
+        eventually("the query to reach the cluster")(stats.queries.get() == 1)
+        eventually("its stages")(service.detail(id).clusterQueries.nonEmpty)
+        val waiting = service.detail(id).clusterQueries.head
+        waiting.running shouldBe true
+        waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
+        (cluster.status.get.queuedTasks > 0) shouldBe true
+        service.cancel(id)
+        // The worker slot is held until the statement returns
+        eventually("the query to stop")(service.stats.running == 0)
+        service.detail(id).summary.status shouldBe QueryStatus.CANCELED
+        eventually("the job history")(jobs.clusterQueries(id).nonEmpty)
+        val stopped = jobs.clusterQueries(id).head
+        stopped.running shouldBe false
+        stopped.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.STOPPED)
+        stopped.stages.map(s => s.queuedTasks + s.runningTasks).sum shouldBe 0
     }
   }
 

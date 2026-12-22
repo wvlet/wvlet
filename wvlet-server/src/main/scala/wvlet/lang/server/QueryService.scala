@@ -792,7 +792,13 @@ class QueryService(
       user = Some(s.principal.user),
       org = s.principal.org,
       native = s.native.isDefined,
-      admin = s.principal.isAdmin
+      admin = s.principal.isAdmin,
+      clusterQueries =
+        if eventType == QueryEventType.COMPLETED then
+          // A cancelled query completes before its tasks stop
+          s.recorder.clusterQueries.map(_.stopped.withNotableTasks(QueryEvent.MaxNotableTasks))
+        else
+          Nil
     )
 
   end event
