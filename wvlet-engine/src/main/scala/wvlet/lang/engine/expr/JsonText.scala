@@ -68,7 +68,6 @@ object JsonText:
                 )
                 sb.append(':')
                 appendTyped(sb, x, vt)
-              case _ =>
           }
         sb.append('}')
       case _ =>

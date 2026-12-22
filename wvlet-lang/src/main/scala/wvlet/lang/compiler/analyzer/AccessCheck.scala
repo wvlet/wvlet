@@ -355,7 +355,8 @@ object AccessCheck extends Phase("access-check"):
               g.serves(conn, c)
             case SecurableObject.Table(c, _, _) =>
               g.serves(conn, c)
-            case _: SecurableObject.Connection =>
+            case _: SecurableObject.Connection | _: SecurableObject.Org |
+                _: SecurableObject.Project =>
               true
         }
 
