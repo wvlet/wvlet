@@ -140,7 +140,7 @@ Where a test runs depends on what only it can find and on what it costs:
 - **Nightly or weekly** (`generated-queries.yml`, `logic-tests.yml`, `native.yml`): full corpora, fresh seeds, and all native platforms.
 - **Quarantined**: a test that fails on main by timing, not by a change, gets uni-test's `Flaky` tag (`test("name", Flaky)`), which reports its failure as skipped. The PR that tags it names a tracking item, and the PR that fixes the test removes the tag.
 
-A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). "PR" elsewhere on this page means full CI.
+A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). Where this page says what PRs run in `test.yml`, it means full CI.
 
 A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. Nothing reports the nightly and weekly runs. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
 
@@ -148,14 +148,14 @@ A failure of a lower tier is found after `main` moved. A failed scheduled daily 
 
 PRs go to `develop`, and `main` is always a commit that passed full CI.
 
-- A PR into `develop` or `develop/<topic>` runs one job, "Develop check" (`develop.yml`): the format, and the JVM projects compiled with their tests. Workflows with path filters of their own (`native.yml`, `formal.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native or run any test, so run those your change can affect first.
+- A PR into `develop` or a series' `topic/<name>` branch runs one job, "Develop check" (`develop.yml`): the format, and the JVM projects compiled with their tests. Workflows with path filters of their own (`native.yml`, `formal.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native or run any test, so run those your change can affect first.
 - A push to `develop` runs full CI (`test.yml`), one run at a time. PRs merged during a run are tested together by the next one.
 - A maintainer moves `main` by hand to the newest `develop` commit that passed. It is a fast-forward, so `main` needs no second run, and git refuses the push when `main` has a commit that `develop` lacks:
 
 ```bash
 git fetch origin
 sha=$(gh run list -R wvlet/wvlet -w CI -b develop -e push -s success -L 1 --json headSha -q '.[0].headSha')
-git push origin "${sha}:refs/heads/main"
+git push origin "${sha:?no passing develop run}:refs/heads/main"
 ```
 
 - Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, merge `main` into `develop` with a merge commit (`git merge origin/main`), not a squash or a rebase, or `main` can't be fast-forwarded.

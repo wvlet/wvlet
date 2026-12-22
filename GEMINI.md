@@ -233,7 +233,7 @@ The project follows semantic versioning and uses SBT plugins for cross-platform 
 ### Development Workflow
 
 - To develop a code, create a new branch and create a pull request
-- **Before addressing a new task, switch to main and pull, and then create a new branch**
+- **Before addressing a new task, create a new branch from the latest origin/develop, and open the PR with `gh pr create --base develop`**
 
 ## Error Handling
 
@@ -253,7 +253,7 @@ For error reporting, use WvletLangException and StatusCode enum. If necessary er
   - Ensure the guidance remains clear, concise, and helpful for developers
 
 ## Memory
-- In git worktree environment, create a new branch based on origin/main
+- In git worktree environment, create a new branch based on origin/develop
 - For creating temporary files, use target folder, which will be ignored in git
 - **Before making changes, always create a new branch for pull request**
 

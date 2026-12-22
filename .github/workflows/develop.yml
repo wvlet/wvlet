@@ -6,7 +6,8 @@ on:
   pull_request:
     branches:
       - develop
-      - 'develop/**'
+      # Not develop/**: git can't hold develop and develop/<name> at once
+      - 'topic/**'
 
 permissions:
   contents: read
