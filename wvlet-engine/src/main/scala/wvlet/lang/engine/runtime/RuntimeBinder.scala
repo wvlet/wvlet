@@ -53,6 +53,7 @@ import wvlet.lang.engine.plan.JoinPlanBuilder
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.Planner
+import wvlet.lang.engine.plan.SubqueryColumnCount
 import wvlet.lang.engine.plan.SubqueryConjunct
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
@@ -1505,6 +1506,8 @@ class RuntimeBinder(planner: Planner):
                     .withSqlTextMarkOf(item)
               }
           catch
+            case count: SubqueryColumnCount =>
+              throw count
             case NonFatal(_) =>
               throw e
         f(current.plan, rewritten)

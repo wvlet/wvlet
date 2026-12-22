@@ -900,9 +900,7 @@ trait PlannerSubqueries:
   /** A scalar subquery, or one compared by IN, returns one column */
   private[engine] def requireOneColumn(n: Int): Unit =
     if n > 1 then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"The subquery returns ${n} columns, where one is expected")
+      throw SubqueryColumnCount(n)
 
   /** `outer` with a column that is true, for an EXISTS that holds for every row */
   private def alwaysMarked[P](b: AggPlanBuilder[P], outer: P): (P, String) =
