@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue
 import wvlet.lang.compiler.remote.RemoteAccess
 
 /** A delete file (at an absolute path) and the table's current columns it holds keys of */
@@ -103,13 +104,28 @@ object LogTableFiles:
     else
       LogPart(name, file)
 
+  private def bound(v: LogValue): LogValue =
+    v match
+      case l: LogValue.LongValue =>
+        l
+      case _ =>
+        LogValue.NullValue
+
   /**
-    * The descriptor of the files `t` with absolute paths; None for a database on an object store,
+    * The descriptor of the files `t` with absolute paths and only the statistics that a [[LogTable]]
+    * plans from (null counts, and integer and date bounds), since every task decodes them; None for a database on an object store,
     * which a worker has no credentials for
     */
   private[lstore] def descriptor(t: LogTableFiles): Option[SourceDescriptor] =
     Option.when(!RemoteAccess.isRemote(t.location)) {
-      def absolute(f: DataFile): DataFile = f.copy(path = SourceDescriptor.absolute(f.path))
+      def absolute(f: DataFile): DataFile = f.copy(
+        path = SourceDescriptor.absolute(f.path),
+        stats =
+          if t.catalogStats then
+            f.stats.map(s => s.copy(min = bound(s.min), max = bound(s.max)))
+          else
+            Nil
+      )
       SourceDescriptor.LStore(
         t.copy(
           location = SourceDescriptor.absolute(t.location),
