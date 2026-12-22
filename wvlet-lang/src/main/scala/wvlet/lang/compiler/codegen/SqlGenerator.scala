@@ -794,6 +794,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   import CodeFormatter.*
 
   private def dbType: DBType = config.sqlDBType
+  // The root context of a compiler has no unit of its own
+  private lazy val ofSqlText =
+    (
+      ctx eq Context.NoContext
+    ) ||
+      ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
   def print(e: Expression): String =
     val doc = expr(e)
@@ -2975,6 +2981,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // matched exactly, as the typed resolution path does, and calls carrying a
             // window, filter or argument modifiers are left to the regular path
             expr(lowerOperatorMethodCall(f, qual, method.unquotedValue))
+          case id: Identifier
+              if dbType == DBType.DuckDB && !ofSqlText &&
+                Set("count_if", "countif").contains(id.unquotedValue.toLowerCase) && f
+                  .args
+                  .size == 1 &&
+                f.args.forall(_.isPlainArg) =>
+            // DuckDB's count_if over no rows is NULL, and a flow's is 0
+            val one   = LongLiteral(1, "1", f.span)
+            val value = CaseExpr(
+              None,
+              List(WhenClause(f.args.head.value, one, f.span)),
+              None,
+              f.span
+            )
+            expr(
+              f.copy(
+                base = UnquotedIdentifier("count", id.span),
+                args = List(f.args.head.copy(value = value))
+              )
+            )
           case _ =>
             // Regular function handling
             val base =

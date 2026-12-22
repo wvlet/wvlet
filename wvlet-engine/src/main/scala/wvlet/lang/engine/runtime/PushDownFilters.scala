@@ -396,7 +396,8 @@ object PushDownFilters extends Pass:
       * one with `fromLeft`), over the matching key columns of the other input instead. A row of the
       * other input matches a row of this one only when their keys are equal and not NULL, so the
       * conjunct has the same value on both rows. Only key pairs of plain columns of the same type
-      * count, and not floating-point ones, whose key equality differs from `=` (`-0.0`, NaN)
+      * count, and not floating-point ones, whose key equality differs from `=` (`-0.0`, NaN). A
+      * conjunct that can throw isn't carried: the other input has rows that match none of this one
       */
     private def carry(conds: List[Conjunct], j: Join, fromLeft: Boolean): List[Conjunct] =
       if !carryKeys || conds.isEmpty then
@@ -423,7 +424,7 @@ object PushDownFilters extends Pass:
           val carried = conds
             .filter(c =>
               c.refs.nonEmpty && c.refs.forall(id => partner.contains(id.value)) &&
-                isDeterministic(c.expr) && !isNotNullKey(c.expr)
+                isDeterministic(c.expr) && !isNotNullKey(c.expr) && Selection.isSafe(c.expr)
             )
             .map(_.substitute(r => partner(r.index)))
           if carried.nonEmpty then

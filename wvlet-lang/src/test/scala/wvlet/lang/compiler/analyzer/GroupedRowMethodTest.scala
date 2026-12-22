@@ -69,8 +69,8 @@ class GroupedRowMethodTest extends UniTest:
   }
 
   test("resolve methods in the arguments of an aggregation") {
-    grouped("n.count_if(n.abs > 5)") shouldContain "count_if(abs(n) > 5)"
-    grouped("_.count_if(n.abs > 5)") shouldContain "count_if(abs(n) > 5)"
+    grouped("n.count_if(n.abs > 5)") shouldContain "count(case when abs(n) > 5 then 1 end)"
+    grouped("_.count_if(n.abs > 5)") shouldContain "count(case when abs(n) > 5 then 1 end)"
     grouped("s.max_by(n.abs)") shouldContain "max_by(s, abs(n))"
     grouped("n.abs.to_array(n.sqrt)") shouldContain "array_agg(abs(n) order by sqrt(n))"
   }
@@ -163,11 +163,32 @@ class GroupedRowMethodTest extends UniTest:
       "max(upper(k)) as a, lower(k) as b"
   }
 
+  test("resolve methods on the grouping key of an earlier group by") {
+    Seq(
+      "agg s.upper.max as a"                               -> "max(upper(s)) as a",
+      "agg s.max.upper as a"                               -> "upper(max(s)) as a",
+      "agg (if s.starts_with('a') then 2 else 3).sum as a" ->
+        "sum((if(starts_with(s,'a'), 2, 3))) as a"
+    ).foreach { (agg, expected) =>
+      sql(s"group by s\nagg n.sum as total\ngroup by total\n${agg}") shouldContain expected
+    }
+    sql(
+      "group by s.lower as v\nagg n.sum as total\ngroup by total\nagg v.upper.max as a"
+    ) shouldContain "max(upper(v)) as a"
+  }
+
+  test("name no grouping key after the method it calls") {
+    sql("group by s.length\nagg n.sum as total") shouldNotContain "as length"
+    sql("group by s.upper.length\nagg n.sum as total") shouldNotContain "as length"
+    sql("group by ev.s\nagg n.sum as total\ngroup by total\nagg s.upper.max as a") shouldContain
+      "max(upper(s)) as a"
+  }
+
   test("resolve methods in the body of a function called in an aggregation") {
     val f = "def magnitude(x: long): long = x.abs\n"
     Seq(
       "magnitude(n).sum"             -> "sum(abs(n))",
-      "n.count_if(magnitude(n) > 5)" -> "count_if(abs(n) > 5)"
+      "n.count_if(magnitude(n) > 5)" -> "count(case when abs(n) > 5 then 1 end)"
     ).foreach { (expr, expected) =>
       val (unit, result) = compile(s"${f}${rows}group by k\nagg ${expr} as a", DBType.DuckDB)
       GenSQL.generateSQL(unit)(using result.context) shouldContain expected
@@ -212,7 +233,7 @@ class GroupedRowMethodTest extends UniTest:
     grouped("max(k).concat('z')") shouldContain "max(k) || 'z' as a"
     grouped("max(xs).concat([9])") shouldContain "list_concat(max(xs),[9]) as a"
     sql("group by s.length as len\nagg max(len).abs as a") shouldContain "abs(max(len)) as a"
-    grouped("count_if(n.abs > 3)") shouldContain "count_if(abs(n) > 3)"
+    grouped("count_if(n.abs > 3)") shouldContain "count(case  when abs(n) > 3 then 1 end)"
     Seq(DBType.Trino, DBType.Snowflake, DBType.Wvlet).foreach { t =>
       grouped("max(s).concat('z')", t) shouldContain "max(s) || 'z' as a"
     }

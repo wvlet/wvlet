@@ -24,6 +24,7 @@ import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -385,6 +386,23 @@ object AggregationResolver extends ContextLogSupport:
         findAggregate(p.child)
       case _ =>
         None
+
+  /**
+    * Whether the names of the grouping keys are known before method calls are inlined: `s.length`
+    * is a call, whose key has no name, or a column `length` of a relation `s`
+    */
+  def hasNamedGroupingKeys(p: AggSelect): Boolean =
+    def isNamed(input: RelationType)(k: GroupingKey): Boolean =
+      k.name.nonEmpty || (
+        k.child match
+          case DotRef(relation: Identifier, _, _, _) =>
+            RelationType.findRelation(input, relation.unquotedValue).isDefined
+          case _: DotRef =>
+            false
+          case _ =>
+            true
+      )
+    findAggregate(p.child).exists(g => g.groupingKeys.forall(isNamed(g.child.relationType)))
 
   /**
     * Replace grouping key indexes (_1, _2, ...) in select clauses with the referenced grouping keys
