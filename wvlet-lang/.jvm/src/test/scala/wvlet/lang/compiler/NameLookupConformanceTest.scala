@@ -339,11 +339,12 @@ class NameLookupConformanceTest extends UniTest:
       val scope = Scope.newScope(0)
       val input =
         c.str("column") match
-          case "typed" | "parameter" =>
+          case "typed" =>
             List(NamedType(n0, IntType))
           case "untyped" =>
             List(NamedType(n0, DataType.UnknownType))
-          case "none" =>
+          case "none" | "parameter" =>
+            // The input of a relation in the model's body has no column for the parameter
             Nil
           case other =>
             fail(s"Unknown column: ${other}")
@@ -365,7 +366,7 @@ class NameLookupConformanceTest extends UniTest:
       clue(s"case ${c}") {
         c.str("result") match
           case "column" =>
-            id.tpe shouldBe input.head.dataType
+            id.tpe shouldBe input.headOption.fold(IntType)(_.dataType)
             id.symbol shouldBe Symbol.NoSymbol
           case "symbol" =>
             (id.symbol eq sym.get) shouldBe true

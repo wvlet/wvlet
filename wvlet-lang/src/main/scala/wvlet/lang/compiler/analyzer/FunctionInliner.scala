@@ -623,6 +623,7 @@ object FunctionInliner extends ContextLogSupport:
   def inlineBareFunction(id: Identifier)(using context: Context): Option[Expression] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
+      .filter(_ => TyperRules.modelParameterType(id.toTermName).isEmpty)
       // A symbol whose lazy completion is in progress cannot be expanded yet
       .filterNot(_.isCompleting)
       .map(_.symbolInfo)

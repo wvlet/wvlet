@@ -72,6 +72,32 @@ class FlowInlinedTypesTest extends UniTest:
         "select id - 1 from t"
       ),
       (
+        "call methods in a chain on a model's parameter",
+        "model m(p: string, n: int) = {\nfrom t\nwhere p.or_else('x').lower = 'ab'\n" +
+          "select p.or_else(s).upper as v, n.or_else(id).abs as w\n}",
+        "from m('Ab', -3)\nselect v.lower as x, w",
+        "select 'ab', 3 from t"
+      ),
+      (
+        "call methods on a model's parameter with the name of a function",
+        "def f(k: string) = k.upper\nmodel m(f: string, lower: string) = {\nfrom t\n" +
+          "select f.or_else('x').lower as v, f(s) as w, lower.or_else('k').upper as x, s.lower as y\n}",
+        "from m('Ab', 'c')",
+        "select 'ab', upper(s), 'C', lower(s) from t"
+      ),
+      (
+        "read a model's parameter with the name of a def without arguments",
+        "def k = 1\nmodel m(k: any) = {\nfrom t\nselect id + k as v, k as w\n}",
+        "from m(5)",
+        "select id + 5, 5 from t"
+      ),
+      (
+        "call a method on the declared array of a def",
+        "def f(k: int): array[double] = [k, 2.5]",
+        "from t\nselect f(id).transform(v -> v.round(0)) as x",
+        "select list_transform([id, 2.5], lambda v: round(v, 0)) from t"
+      ),
+      (
         "call a method on a column of an alias that is also a column",
         "",
         "from t as b\nwhere b.s.lower = 'y' or b.b\nselect b.s.upper as x, b.id + 1 as y, b.b as z",

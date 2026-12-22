@@ -556,6 +556,12 @@ class ModelParameterScopeTest extends UniTest:
         "id:int, y:int, x:int"
       ),
       (
+        "arguments of other types than the parameters",
+        """model b(p: string, q: long, w: double) = { from r0 select id, p as y, q as x, [w] as z, max(p) over (order by id) as o }
+          |from b(id, s, 'a')""".stripMargin,
+        "id:int, y:int, x:string, z:array(string), o:int"
+      ),
+      (
         "a val that the model reads",
         """val n = 'a'
           |model b(c: any) = { from r0 select id, n as y, c as x }

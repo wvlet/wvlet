@@ -135,8 +135,8 @@ A symbol whose tree is a `ValDef` in `identifierRules`, also while its completio
 def Info.isConstant (i : Info) : Bool := i.kind == .constant || i.kind == .tableValue
 
 /--
-The input relation's column of the name. The parameters of a model are columns of the input of its
-body.
+What else a bare name may denote: a column of the input relation, or else a parameter of the model
+whose body reads it.
 -/
 inductive Column where
   | none
