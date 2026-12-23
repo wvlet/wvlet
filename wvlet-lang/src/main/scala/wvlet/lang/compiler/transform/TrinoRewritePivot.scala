@@ -16,6 +16,9 @@ package wvlet.lang.compiler.transform
 import wvlet.lang.compiler.RewriteRule.PlanRewriter
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.DBType.Trino
+import wvlet.lang.compiler.analyzer.AggregationFunctions
+import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.DataType
@@ -58,94 +61,188 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
 
   private def hasValues(p: Pivot): Boolean = p.pivotKeys.forall(_.values.nonEmpty)
 
-  private def rewritePivot(p: Pivot, aggExprs: List[Attribute]): Relation =
-    // Rewrite pivot function for Trino
-    val pivotKeyNames                        = p.pivotKeys.map(_.name.fullName)
-    val pivotGroupingKeys: List[GroupingKey] =
-      if p.groupingKeys.isEmpty then
-        // If no grouping key is given, use all columns in the relation
+  /**
+    * A group by with one filtered aggregate per combination of the keys' values and aggregate,
+    * whose columns are those of the engine and DuckDB: `<values>` for a single unnamed aggregate,
+    * and `<values>_<name>` otherwise
+    */
+  private def rewritePivot(p: Pivot, aggItems: List[Attribute]): Relation =
+    val columnNames = p.child.relationType.fields.map(_.name.name.toLowerCase).toSet
+    val isColumn: Identifier => Boolean = id => columnNames.contains(id.leafName.toLowerCase)
+    val groupingKeys: List[GroupingKey] =
+      if p.groupingKeys.nonEmpty then
+        p.groupingKeys
+      else
+        // Every column that neither the pivot keys nor the aggregates read
+        val used = (p.pivotKeys.map(_.name) ++ aggItems.flatMap(a => columnsOf(aggregateOf(a))))
+          .map(_.leafName.toLowerCase)
+          .toSet
         p.child
           .relationType
           .fields
-          .filterNot(f => pivotKeyNames.contains(f.name.name))
+          .filterNot(f => used.contains(f.name.name.toLowerCase))
           .map { f =>
-            UnresolvedGroupingKey(
-              NameExpr.EmptyName,
-              UnquotedIdentifier(f.name.name, NoSpan),
-              NoSpan
-            )
+            UnresolvedGroupingKey(NameExpr.EmptyName, columnRef(f.name.name), NoSpan)
           }
           .toList
+
+    val keyItems: List[Attribute] = groupingKeys.map(k => SingleColumn(k.name, k.child, NoSpan))
+
+    val aggregates: List[(Option[String], Expression)] = aggItems.map(a =>
+      (explicitName(a), aggregateOf(a))
+    )
+    val appendsName = aggregates.size > 1 || aggregates.exists(_._1.isDefined)
+
+    val combinations: List[List[(PivotKey, Literal)]] =
+      p.pivotKeys
+        .foldRight(List(List.empty[(PivotKey, Literal)])) { (k, rest) =>
+          for
+            v <- k.values
+            r <- rest
+          yield (k, v) :: r
+        }
+
+    val pivotItems: List[Attribute] = combinations.flatMap { combination =>
+      val values = combination.map(_._2.unquotedValue).mkString("_")
+      val cond   = combination
+        .map((k, v) => Eq(k.name, v, NoSpan): Expression)
+        .reduceLeft((a, b) => And(a, b, NoSpan))
+      if aggregates.isEmpty then
+        List(pivotColumn(values, call("count_if", cond)))
       else
-        p.groupingKeys
-
-    // Wrap with group by for specifying aggregation keys
-    val g = GroupBy(p.child, pivotGroupingKeys, p.span)
-
-    // Pivot keys are used as grouping keys
-    val pivotKeys: List[Attribute] = p.groupingKeys.map(k => SingleColumn(k.name, k.name, NoSpan))
-    // Pivot aggregation expressions
-    val pivotAggExprs: List[Attribute] = p
-      .pivotKeys
-      .flatMap { pivotKey =>
-        val targetColumn = pivotKey.name
-        val pivotExprs   = pivotKey
-          .values
-          .flatMap { v =>
-            val exprs = List.newBuilder[SingleColumn]
-            if aggExprs.isEmpty then
-              // count_if(pivot_column = value) as "value"
-              exprs +=
-                SingleColumn(
-                  // Use a quoted column name for safely wrapping arbitrary column values
-                  BackQuotedIdentifier(v.unquotedValue, pivotKey.dataType, NoSpan),
-                  FunctionApply(
-                    UnquotedIdentifier("count_if", NoSpan),
-                    List(FunctionArg(None, Eq(targetColumn, v, NoSpan), false, Nil, NoSpan)),
-                    None,
-                    None,
-                    None,
-                    NoSpan
-                  ),
-                  NoSpan
-                )
+        aggregates.map { (name, agg) =>
+          val columnName =
+            if appendsName then
+              s"${values}_${name.getOrElse(sqlName(agg))}"
             else
-              val fieldNames = p.inputRelationType.fields.map(_.name).toSet
-              aggExprs.foreach { aggExpr =>
-                // Rewrite agg expr to conditional aggregation. For example:
-                // sum(price) => sum(if(pivot_column = value, price, null)) as "value"
-                val pivotAggExpr = aggExpr.transformUpExpression {
-                  // Replace input relation field access to conditional access
-                  // TODO Do not replace identifiers used for aliases
-                  case id: Identifier if fieldNames.contains(id.toTermName) =>
-                    FunctionApply(
-                      UnquotedIdentifier("if", NoSpan),
-                      List(
-                        FunctionArg(None, Eq(targetColumn, v, NoSpan), false, Nil, NoSpan),
-                        FunctionArg(None, id, false, Nil, NoSpan),
-                        FunctionArg(None, NullLiteral(NoSpan), false, Nil, NoSpan)
-                      ),
-                      None,
-                      None,
-                      None,
-                      NoSpan
-                    )
-                }
-                exprs +=
-                  // Use a quoted column name for safely wrapping arbitrary column values
-                  SingleColumn(
-                    BackQuotedIdentifier(v.unquotedValue, pivotKey.dataType, NoSpan),
-                    pivotAggExpr,
-                    NoSpan
-                  )
-              }
-            end if
-            exprs.result()
-          }
-        pivotExprs
-      }
-    Project(g, pivotKeys ++ pivotAggExprs, p.span)
+              values
+          pivotColumn(columnName, filtered(agg, cond, isColumn))
+        }
+    }
+    Project(GroupBy(p.child, groupingKeys, p.span), keyItems ++ pivotItems, p.span)
 
   end rewritePivot
+
+  /** A column whose name is quoted, as it comes from arbitrary values */
+  private def pivotColumn(name: String, expr: Expression): Attribute = SingleColumn(
+    BackQuotedIdentifier(name, expr.dataType, NoSpan),
+    expr,
+    NoSpan
+  )
+
+  private def columnRef(name: String): Identifier =
+    if name.matches("[A-Za-z_][A-Za-z0-9_]*") then
+      UnquotedIdentifier(name, NoSpan)
+    else
+      BackQuotedIdentifier(name, DataType.UnknownType, NoSpan)
+
+  private def aggregateOf(a: Attribute): Expression =
+    a match
+      case s: SingleColumn =>
+        s.expr
+      case a: Alias =>
+        a.expr
+      case other =>
+        other
+
+  private def explicitName(a: Attribute): Option[String] = Option
+    .when(a.nameExpr.nonEmpty)(a.nameExpr.leafName)
+    .filterNot(_.startsWith("<"))
+
+  /** The name of an unnamed aggregate: its SQL text in DuckDB, as the engine names it */
+  private def sqlName(e: Expression): String = SqlGenerator(
+    CodeFormatterConfig(sqlDBType = DBType.DuckDB, fitToLine = true, maxLineWidth = 10000)
+  ).print(e).replaceAll("\\s+", " ").replace("count(*)", "count_star()")
+
+  private def call(name: String, args: Expression*): FunctionApply = FunctionApply(
+    UnquotedIdentifier(name, NoSpan),
+    args.map(a => FunctionArg(None, a, false, Nil, NoSpan)).toList,
+    None,
+    span = NoSpan
+  )
+
+  /** The identifiers in `e` other than function names */
+  private def columnsOf(e: Expression): List[Identifier] =
+    e match
+      case i: Identifier =>
+        List(i)
+      case FunctionApply(_: Identifier, args, _, filter, _, _) =>
+        (args ++ filter).flatMap(columnsOf)
+      case other =>
+        other.children.flatMap(columnsOf).toList
+
+  /**
+    * `e` whose aggregate calls read only the rows where `cond` is true, through a FILTER clause,
+    * which also restricts `count(*)` and the aggregates that keep NULLs. An unknown function, which
+    * may aggregate, reads NULL in place of the other rows' columns
+    */
+  private def filtered(
+      e: Expression,
+      cond: Expression,
+      isColumn: Identifier => Boolean
+  ): Expression =
+    def go(x: Expression): Expression =
+      x match
+        case f @ FunctionApply(name: Identifier, args, None, filter, _, _) =>
+          if AggregationFunctions.isAggregateCall(name.leafName) then
+            f.copy(filter =
+              Some(filter.fold(cond)(c => And(ParenthesizedExpression(c, NoSpan), cond, NoSpan)))
+            )
+          else
+            f.copy(args = args.map(a => a.copy(value = go(a.value))))
+        case s: InterpolatedString =>
+          filteredTemplate(s, cond).getOrElse(s.copy(parts = s.parts.map(go)))
+        case id: Identifier if isColumn(id) =>
+          call("if", cond, id, NullLiteral(NoSpan))
+        case other =>
+          other.mapChildExpressions(go)
+    go(e)
+
+  private val calledName   = """(\w+)\s*$""".r
+  private val callModifier = """(?is)\s*(filter|within|over)\b.*""".r
+
+  /**
+    * The SQL template of an inlined function, such as `sum(${this})`, with a FILTER clause after
+    * each of its aggregate calls. None if it calls no aggregate, or one with a clause of its own
+    */
+  private def filteredTemplate(s: InterpolatedString, cond: Expression): Option[Expression] =
+    val parts = List.newBuilder[Expression]
+    // Whether each open parenthesis is the one of an aggregate call
+    var open        = List.empty[Boolean]
+    var inLiteral   = false
+    var found       = false
+    var unsupported = false
+    s.parts
+      .foreach {
+        case p: StringPart =>
+          val text  = p.value
+          var start = 0
+          for i <- text.indices do
+            text(i) match
+              case '\'' =>
+                inLiteral = !inLiteral
+              case '(' if !inLiteral =>
+                open =
+                  calledName
+                    .findFirstMatchIn(text.substring(0, i))
+                    .exists(m => AggregationFunctions.isAggregateCall(m.group(1))) :: open
+              case ')' if !inLiteral && open.nonEmpty =>
+                if open.head then
+                  found = true
+                  if callModifier.matches(text.substring(i + 1)) then
+                    unsupported = true
+                  parts += p.copy(value = text.substring(start, i + 1) + " filter (where ")
+                  parts += cond
+                  parts += p.copy(value = ")")
+                  start = i + 1
+                open = open.tail
+              case _ =>
+          parts += p.copy(value = text.substring(start))
+        case other =>
+          parts += other
+      }
+    Option.when(found && !unsupported)(s.copy(parts = parts.result()))
+
+  end filteredTemplate
 
 end TrinoRewritePivot

@@ -67,10 +67,54 @@ class TrinoPivotTest extends UniTest:
     sql(s"model m = {\n  ${rows}\n  pivot on s\n  agg k.sum\n}\n\nselect 1 as x") shouldContain "1"
   }
 
-  test("keep the aggregates of a pivot with values") {
-    val s = sql(s"${rows}\npivot on s in ('a', 'b')\ngroup by id\nagg k.sum")
-    s shouldContain "sum(if(s = 'a', k, null))"
-    s shouldContain "sum(if(s = 'b', k, null))"
+  private val on = "pivot on s in ('a', 'b')"
+
+  test("aggregate the rows of each value") {
+    val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.sum")
+    s shouldContain """sum(k) filter (where s = 'a') as a"""
+    s shouldContain """sum(k) filter (where s = 'b') as b"""
+  }
+
+  test("count the rows of each value") {
+    sql(s"${rows}\n${on}\ngroup by id\nagg _.count") shouldContain
+      "count(*) filter (where s = 'a') as a"
+  }
+
+  test("filter each aggregate call of a function") {
+    val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(')')")
+    s shouldContain "array_join(array_agg(k) filter (where s = 'a'),')')"
+    sql(s"${rows}\n${on}\ngroup by id\nagg k.skewness")
+      .split("filter \\(where s = 'a'\\)")
+      .length shouldBe 7
+  }
+
+  test("filter each aggregate of an expression") {
+    sql(s"${rows}\n${on}\ngroup by id\nagg k.sum / _.count") shouldContain
+      "sum(k) filter (where s = 'a') / count(*) filter (where s = 'a')"
+  }
+
+  test("append the names of the aggregates") {
+    val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.sum as total, k.max, _.count")
+    s shouldContain "sum(k) filter (where s = 'a') as a_total"
+    s shouldContain "max(k) filter (where s = 'a') as \"a_max(k)\""
+    s shouldContain "count(*) filter (where s = 'b') as \"b_count_star()\""
+  }
+
+  test("pivot several keys on the combinations of their values") {
+    val s = sql(s"${rows}\n${on}, k in (10, 20)\ngroup by id\nagg _.count as n")
+    s shouldContain "count(*) filter (where s = 'a' and k = 10) as a_10_n"
+    s shouldContain "count(*) filter (where s = 'b' and k = 20) as b_20_n"
+  }
+
+  test("group by the columns that the pivot doesn't read") {
+    val s = sql(s"${rows}\n${on}\nagg k.sum")
+    s shouldContain "select id, sum(k)"
+    s shouldContain "group by id"
+    s shouldNotContain "group by id, k"
+  }
+
+  test("name a grouping key") {
+    sql(s"${rows}\n${on}\ngroup by id as g\nagg k.sum") shouldContain "select id as g, "
   }
 
   test("let DuckDB find the values") {
