@@ -446,10 +446,7 @@ object LogCatalogCheck:
             val from = c.root.filter(_ => start > 1).fold(0L)(_.seq)
             // Files that deleted batches named: every version the replay holds
             if start > 1 then
-              c.relations
-                .partitions
-                .entries
-                .foreach((_, vs) => vs.foreach(v => files(v.row.file.path) = v.row.file))
+              c.relations.foreachFile()((_, _, v) => files(v.row.file.path) = v.row.file)
               c.relations
                 .partitionSets
                 .entries

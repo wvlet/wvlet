@@ -36,15 +36,33 @@ class LogCatalogModelTest extends UniTest:
   import LogCatalogModelTest.*
 
   test("should decide and read every seq as a naive model does") {
-    for seed <- 1 to 25 do
+    run(1 to 25, compacting = false)
+  }
+
+  test("should decide and read as the model does with roots, reopened processes, and small sets") {
+    run(101 to 112, compacting = true)
+  }
+
+  private def run(seeds: Seq[Int], compacting: Boolean): Unit =
+    def tuned(c: LogCatalog): LogCatalog =
+      c.rootSetFiles = 3
+      c
+    for seed <- seeds do
       val rnd     = Random(seed)
       val storage = newStorage()
-      val procs   = Seq(LogCatalog.create(storage), LogCatalog.open(storage))
+      val procs   = scala.collection.mutable.ArrayBuffer(
+        tuned(LogCatalog.create(storage)),
+        tuned(LogCatalog.open(storage))
+      )
       var model   = Vector(NState.empty)
       for step <- 1 to 50 do
         val proc = procs(rnd.nextInt(procs.size))
         if rnd.nextInt(4) == 0 then
           proc.head
+        if compacting && rnd.nextInt(6) == 0 then
+          proc.compact()
+        if compacting && rnd.nextInt(8) == 0 then
+          procs(rnd.nextInt(procs.size)) = tuned(LogCatalog.open(storage))
         val view = proc.at(proc.appliedSeq)
         val txs  = (1 to (1 + rnd.nextInt(3))).map { _ =>
           val (ops, conditions) = randomTx(rnd, view)
@@ -71,7 +89,8 @@ class LogCatalogModelTest extends UniTest:
         p.head shouldBe model.size - 1L
         (0 until model.size).foreach(seq => observe(p.at(seq)) shouldBe model(seq).observed(model))
       }
-  }
+
+  end run
 
 end LogCatalogModelTest
 

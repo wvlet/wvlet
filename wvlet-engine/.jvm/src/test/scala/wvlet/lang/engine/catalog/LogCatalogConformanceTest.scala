@@ -443,7 +443,6 @@ class LogCatalogConformanceTest extends UniTest:
   private var rootRuns: List[Long]    = Nil
   private var lastCatalog: LogCatalog = null
 
-  // Every file id a root holds statistics of, over all tables
   // The model's file ids, as `[op, n]` pairs
   private def fileIds(v: JSONValue): Set[(Long, Long)] =
     arr(v)
@@ -464,13 +463,12 @@ class LogCatalogConformanceTest extends UniTest:
       (o.toLong, n.toLong)
     }
 
+  // Every file id a root holds, over all tables
   private def rootIds(c: LogCatalog, seq: Long): Set[(Long, Long)] =
     val r = CatalogRoots.read(c.storage, c.database, seq).filter(_.seq == seq).get
-    // A read before the root's seq sees its live and history sets
-    r.tables
-      .keys
-      .flatMap(t => c.at(0).rootFiles(r, t, Nil).keys)
-      .map(f => (f.seq, f.n.toLong))
+    r.sets
+      .flatMap(s => lstore.StoredPartitionSets(c.database).scanRoot(s.set))
+      .map(f => (f.id.seq, f.id.n.toLong))
       .toSet
 
   test(

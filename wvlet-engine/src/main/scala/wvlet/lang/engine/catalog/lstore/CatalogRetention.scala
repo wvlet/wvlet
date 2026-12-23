@@ -603,7 +603,7 @@ object CatalogExpiry:
     if view.table(id).isDefined then
       view.files(id).foreach((_, p) => out += p.file.path)
       view.deleteFiles(id).foreach((_, p) => out += p.file.path)
-      view.liveItems(id)._2.foreach(p => setPaths.get(p).foreach(out += _))
+      view.liveSets(id).foreach(p => setPaths.get(p).foreach(out += _))
 
   /**
     * Paths of the files and partition sets a retained version of branch `c` up to `head` reads,
@@ -631,11 +631,10 @@ object CatalogExpiry:
             )
             .foreach((v, _) => readAt(c.at(v.addedSeq), id, setPaths, out))
           // Every file and partition set added after the floor
-          relations
-            .partitions
-            .entriesFrom((id, FileId.min))
-            .takeWhile(_._1._1 == id)
-            .foreach((_, vs) => vs.filter(_.addedSeq > ft).foreach(v => out += v.row.file.path))
+          relations.foreachFile(Some(id))((_, _, v) =>
+            if v.addedSeq > ft then
+              out += v.row.file.path
+          )
           relations
             .partitionSets
             .entriesFrom((id, LogId.min))
@@ -681,13 +680,10 @@ object CatalogExpiry:
   private[lstore] def referenced(c: LogCatalog, head: Long): Map[String, Ref] =
     val relations = c.relations
     val out       = collection.mutable.LinkedHashMap.empty[String, Ref]
-    relations
-      .partitions
-      .entries
-      .foreach { (k, vs) =>
-        vs.filter(_.addedSeq <= head)
-          .foreach(v => out(v.row.file.path) = Ref(v.row.file.path, k._1, v.row.file.bytes, false))
-      }
+    relations.foreachFile()((t, _, v) =>
+      if v.addedSeq <= head then
+        out(v.row.file.path) = Ref(v.row.file.path, t, v.row.file.bytes, false)
+    )
     val sets =
       relations
         .partitionSets

@@ -30,8 +30,14 @@ trait PartitionSetSource:
     */
   def rows(set: PartitionSetRow, predicate: Seq[ColumnRange]): IndexedSeq[(Int, PartitionRow)]
 
-  /** The rows of a root partition set that can hold a row in `predicate`, by file id */
-  def rootRows(set: PartitionSet, predicate: Seq[ColumnRange]): IndexedSeq[(FileId, PartitionRow)]
+  /** The files of a root partition set that can hold a row in `predicate` */
+  def rootRows(set: PartitionSet, predicate: Seq[ColumnRange]): IndexedSeq[RootFile]
+
+  /** Every file of a root partition set, for a pass over many sets: nothing is cached */
+  def scanRoot(set: PartitionSet): IndexedSeq[RootFile]
+
+  /** The file ids of a root partition set. Replay and commit validation may call it */
+  def index(ref: SegmentRef): FileIndex
 
 object PartitionSetSource:
   /** For a catalog that has no partition sets to read */
@@ -42,21 +48,26 @@ object PartitionSetSource:
           .UNEXPECTED_STATE
           .newException(s"No source to read partition set ${e.set.path}")
 
-      override def rootRows(
-          set: PartitionSet,
-          p: Seq[ColumnRange]
-      ): IndexedSeq[(FileId, PartitionRow)] =
-        throw StatusCode
-          .UNEXPECTED_STATE
-          .newException(s"No source to read root partition set ${set.path}")
+      override def rootRows(set: PartitionSet, p: Seq[ColumnRange]): IndexedSeq[RootFile] =
+        noRoot(set.path)
+
+      override def scanRoot(set: PartitionSet): IndexedSeq[RootFile] = noRoot(set.path)
+
+      override def index(ref: SegmentRef): FileIndex = noRoot(ref.path)
+
+      private def noRoot(path: String): Nothing =
+        throw StatusCode.UNEXPECTED_STATE.newException(s"No source to read ${path} of a root")
+
+end PartitionSetSource
 
 /**
-  * How a live file is held: an inline row, a row of an own partition set, or inherited from a
-  * parent
+  * How a live file is held: an inline row, a row of an own partition set, in a root partition set
+  * alone, or inherited from a parent
   */
 enum FileHold:
   case Inline,
     InSet,
+    Covered,
     Inherited
 
 /**
@@ -69,11 +80,15 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val columns       = LogRelation[(LogId, Int, Int), ColumnRow]("system.columns")
   val partitions    = LogRelation[(LogId, FileId), PartitionRow]("system.partitions")
   val partitionSets = LogRelation[(LogId, LogId), PartitionSetRow]("system.partition_sets")
-  // Removal rows: inherited files a clone retired and files of the table's own partition sets
+  // Removal rows: inherited files a clone retired, files of the table's own partition sets, and
+  // files the root covers that were retired after it
   val tombstones = LogRelation[(LogId, FileId), Boolean]("tombstones")
   // Partition sets a clone inherited and retired as a whole
   val setTombstones = LogRelation[(LogId, LogId), Boolean]("partition_set_tombstones")
-  val changes       = LogRelation[LogId, TableChange]("changes")
+  // The last `RetireAll` of a table: its files added before the operation, and those it inherits,
+  // are retired
+  val retiredAll = LogRelation[LogId, LogId]("retired_all")
+  val changes    = LogRelation[LogId, TableChange]("changes")
   val snapshots     = LogRelation[String, SnapshotRow]("system.snapshots")
   val commits       = LogRelation[String, CommitRow]("system.commits")
   val schemas       = LogRelation[LogId, String]("system.schemas")
@@ -131,19 +146,100 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     retiredCount = files
 
   /**
-    * Makes `r` the root, then drops the inline statistics of the files it covers. A reader that
-    * sees a dropped one therefore sees the root. `covered`: the [[inlineBytes]] when `r.seq` was
-    * the latest applied seq. Call while no batch is applied
+    * Makes `r` the root, then drops the rows of the files it covers, which reads take from its
+    * partition sets from then on ([[stable]]). `covered`: the [[inlineBytes]] when `r.seq` was the
+    * latest applied seq. Call while no batch is applied
     */
   private[lstore] def adopt(r: CatalogRoot, covered: Long): Unit =
     // Orphan removal keeps only the adopted root's chunks
     val named = r.state.segments.map(_.path).toSet
     workspaceFiles.unloadedRanges.filterNot(u => named(u.source)).foreach(_.load())
+    // A covered file retired after the root's seq gets the removal row it would have now
+    if r.columnar then
+      partitions
+        .entries
+        .filter { case ((_, f), vs) =>
+          r.covers(f) && !vs.last.row.isDelete
+        }
+        .foreach { case ((t, f), vs) =>
+          val v = vs.last
+          if !v.isOpen && v.removedSeq > r.seq then
+            tombstones.upsert((t, f), true, v.removedSeq)
+        }
     adopted = Some(r)
     tailBytes = (tailBytes - covered).max(0L)
-    partitions.replaceRows((k, p) =>
-      Option.when(r.covers(k._2) && p.file.stats.nonEmpty && !p.isDelete)(p.withoutStats)
-    )
+    if r.columnar then
+      partitions.retainVersions((k, v) => v.row.isDelete || !r.covers(k._2))
+      tombstones.retainVersions((k, v) => v.addedSeq > r.seq || !foldsRemoval(r, k._1, k._2))
+
+  /**
+    * Whether root `r` holds the removals of file `f` of table `t` in its partition sets: a data
+    * file of the table's own that it covers, not one a clone inherits or of a large partition set
+    */
+  private[lstore] def foldsRemoval(r: CatalogRoot, t: LogId, f: FileId): Boolean =
+    r.covers(f) && isOwn(t, f) && !inLargeSet(t, f)
+
+  /** Whether file `f` is in a partition set of table `t` that roots leave as it is */
+  private[lstore] def inLargeSet(t: LogId, f: FileId): Boolean = partitionSets
+    .versions((t, f.opId))
+    .headOption
+    .exists(_.row.set.count >= CatalogRoots.maxAbsorbedFiles)
+
+  // A table's own files are added after it is created, and those a clone inherits before
+  private[lstore] def isOwn(t: LogId, f: FileId): Boolean =
+    summon[Ordering[LogId]].gt(f.opId, t)
+
+  /**
+    * The result of `read`, which reads one root and the rows after it: runs it again when a root
+    * was adopted meanwhile, since adoption drops rows. `read` must return no lazy iterator over
+    * the relations
+    */
+  private[lstore] def stable[A](read: => A): A =
+    var result = Option.empty[A]
+    while result.isEmpty do
+      val before = adopted
+      val a      = read
+      if adopted eq before then
+        result = Some(a)
+    result.get
+
+  /**
+    * Every data file version of table `only` (every table's when None): its row, the seq that added
+    * it, and the seq that removed it. Files of the partition sets the root doesn't hold are left
+    * out. Reads each root partition set once, and may pass a file twice when a root is adopted
+    * meanwhile
+    */
+  private[lstore] def foreachFile(only: Option[LogId] = None)(
+      f: (LogId, FileId, wvlet.lang.lstore.RowVersion[PartitionRow]) => Unit
+  ): Unit = stable {
+    val r = adopted.filter(_.columnar)
+    partitions
+      .entriesFrom((only.getOrElse(LogId.min), FileId.min))
+      .takeWhile((k, _) => only.forall(_ == k._1))
+      .foreach { case ((t, id), vs) =>
+        if vs.last.row.isDelete || !r.exists(_.covers(id)) then
+          vs.foreach(f(t, id, _))
+      }
+    for
+      root    <- r.toSeq
+      (t, tr) <- only.fold(root.tables.toSeq)(t => root.tables.get(t).map(t -> _).toSeq)
+      s       <- tr.sets
+      file    <- setSource.scanRoot(s.set)
+    do
+      f(t, file.id, wvlet.lang.lstore.RowVersion(file.id.seq, removalOf(t, file), file.row))
+  }
+
+  // The seq that removed a file of a root partition set, by the root or after it
+  private def removalOf(t: LogId, file: RootFile): Long =
+    if file.removed != Long.MaxValue then
+      file.removed
+    else
+      val alone = tombstones.versions((t, file.id)).headOption.map(_.addedSeq)
+      val all   = retiredAll
+        .versions(t)
+        .find(v => summon[Ordering[LogId]].lt(file.id.opId, v.row))
+        .map(_.addedSeq)
+      (alone ++ all).minOption.getOrElse(Long.MaxValue)
 
   /** Loads the unloaded workspace chunks that hold `path` of workspace `w` or its folders */
   private[lstore] def preloadPut(w: LogId, path: String): Unit =
@@ -224,13 +320,32 @@ trait CatalogReader:
 
   def change(id: LogId): Option[TableChange]
 
-  /** The table's own live files with an id at or after `from`, in id order */
-  def ownFiles(id: LogId, from: FileId = FileId.min): Iterator[(FileId, PartitionRow)]
+  /** The table's own files held in memory with an id at or after `from`, in id order */
+  protected def heldFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)]
+
+  /**
+    * The table's own live files with an id at or after `from`, in id order, that aren't in a
+    * partition set or covered by the root: those added after the root, and every delete file
+    */
+  def ownFiles(id: LogId, from: FileId = FileId.min): Iterator[(FileId, PartitionRow)] =
+    // The rows before the root: adoption drops the rows of the files it covers after publishing it
+    val rows = heldFiles(id, from)
+    root.filter(_.columnar) match
+      case Some(r) =>
+        rows.filter((f, p) => p.isDelete || !r.covers(f))
+      case None =>
+        rows
 
   /** The table's own partition sets with a pointer id at or after `from`, in id order */
   def ownSets(id: LogId, from: LogId = LogId.min): Iterator[(LogId, PartitionSetRow)]
 
   def tombstoned(id: LogId, file: FileId): Boolean
+
+  /** The last operation that retired every file of the table */
+  def retiredAll(id: LogId): Option[LogId]
+
+  /** The result of `read`, all of it against one adopted root */
+  private[lstore] def stable[A](read: => A): A
 
   /** Whether the clone retired its inherited partition set `pointer` as a whole */
   def setRetired(id: LogId, pointer: LogId): Boolean
@@ -244,39 +359,170 @@ trait CatalogReader:
   /** The version this reader reads */
   def seq: Long
 
-  /**
-    * The rows of table `id`'s root partition sets that can hold a row in `predicate`, by file id:
-    * the live sets, and the history sets for a read before the root's seq
-    */
-  def rootFiles(r: CatalogRoot, id: LogId, predicate: Seq[ColumnRange]): Map[FileId, PartitionRow] =
-    r.tables
-      .get(id)
-      .toSeq
-      .flatMap(_.sets)
-      .filter(s =>
-        (s.live || seq < r.seq) && CatalogSemantics.mayMatch(s.set.asDataFile, predicate)
-      )
-      .flatMap(s => setSource.rootRows(s.set, predicate))
-      .toMap
+  // The root partition sets of table `id` that hold a file live at this version
+  private def rootSets(r: CatalogRoot, id: LogId): Seq[(RootSet, RootSetIndex)] =
+    for
+      s <- r.tables.get(id).toSeq.flatMap(_.sets)
+      i <- s.index
+      if i.first.seq <= seq && (s.live || seq < r.seq && i.removedTo.exists(_ > seq))
+    yield s -> i
+
+  // Whether a file of a root partition set that is live at the root's seq was retired after it
+  private def retiredAfterRoot(id: LogId): FileId => Boolean =
+    val all = retiredAll(id)
+    f => all.exists(op => summon[Ordering[LogId]].lt(f.opId, op)) || tombstoned(id, f)
 
   /**
-    * Inline rows with their statistics, taken from the root for files it covers, that can hold a
-    * row in `predicate`
+    * The live files of table `id` that root `r` covers and that can hold a row in `predicate`, in id
+    * order: the files of its live sets, and for a read before the root's seq those of its history
+    * sets, without the ones retired since. `ids` narrows the sets read to those that may hold them
     */
-  private def withStats(
-      rows: Seq[(FileId, PartitionRow)],
+  protected def coveredFiles(
+      r: CatalogRoot,
+      id: LogId,
       predicate: Seq[ColumnRange],
-      rr: RootRows
-  ): Seq[(FileId, PartitionRow)] = rows.flatMap { (f, p) =>
-    if rr.root.exists(_.covers(f)) then
-      rr.rows.get(f) match
-        case Some(q) =>
-          Some(f -> p.copy(file = q.file))
-        case None =>
-          // The root holds every covered file, so a missing one can't match
-          Option.when(predicate.isEmpty)(f -> p)
+      ids: Option[Set[FileId]] = None
+  ): Seq[(FileId, PartitionRow)] =
+    val retired = retiredAfterRoot(id)
+    val sets    = rootSets(r, id)
+      .filter((s, i) =>
+        CatalogSemantics.mayMatch(s.set.asDataFile, predicate) &&
+          ids.forall(_.exists(i.mayHold))
+      )
+      .map(_._1.set)
+      .toIndexedSeq
+    LogCatalog
+      .parallelCalls(sets.size)(i =>
+        setSource
+          .rootRows(sets(i), predicate)
+          .filter(f => f.visibleAt(seq) && ids.forall(_.contains(f.id)) && !retired(f.id))
+          .map(f => f.id -> f.row)
+      )
+      .flatten
+      .sortBy(_._1)
+
+  /** The indexed file `f` of table `id`, when the root covers it and it is live */
+  private def coveredFile(id: LogId, f: FileId): Option[IndexedFile] = root
+    .filter(_.covers(f))
+    .flatMap(r =>
+      rootSets(r, id)
+        .iterator
+        .filter(_._2.mayHold(f))
+        .flatMap((_, i) => setSource.index(i.segment).lookup(f))
+        .find(_.visibleAt(seq))
+    )
+    .filterNot(_ => retiredAfterRoot(id)(f))
+
+  /**
+    * Whether the root covers a live data file of the table that was added after `base`, whose rows
+    * don't all date from `base` or before, and whose root partition set may match `predicate`
+    */
+  def coveredMayMatch(id: LogId, base: Long, predicate: Seq[ColumnRange]): Option[FileId] = stable {
+    val retired = retiredAfterRoot(id)
+    root
+      .toSeq
+      .flatMap(rootSets(_, id))
+      .iterator
+      .filter((s, i) =>
+        i.last.seq > base && CatalogSemantics.mayMatch(s.set.asDataFile, predicate)
+      )
+      .flatMap((_, i) => setSource.index(i.segment).files)
+      .find(f =>
+        f.id.seq > base && !f.since.exists(_ <= base) && f.visibleAt(seq) && !retired(f.id)
+      )
+      .map(_.id)
+  }
+
+  /** The seq the rows of the table's own live file `f` date from, None when it isn't its own */
+  def sinceOf(id: LogId, f: FileId): Option[Long] = stable {
+    ownFiles(id, f)
+      .nextOption()
+      .filter(_._1 == f)
+      .map(_._2.sinceOf(f))
+      .orElse(
+        ownSets(id, f.opId).nextOption().filter(_._1 == f.opId).map(_._2.since.getOrElse(f.seq))
+      )
+      .orElse(coveredFile(id, f).map(_.dated))
+  }
+
+  /** The table's live data files whose rows date from before `at`, from the catalog only */
+  def liveBefore(id: LogId, at: Long): Option[FileId] = stable(filesBefore(id, at).nextOption())
+
+  private def filesBefore(id: LogId, at: Long): Iterator[FileId] =
+    if table(id).isEmpty then
+      Iterator.empty
     else
-      Option.when(CatalogSemantics.mayMatch(p.file, predicate))(f -> p)
+      val retired = retiredAfterRoot(id)
+      val r       = root
+      ownFiles(id).filter((f, p) => !p.isDelete && p.sinceOf(f) < at).map(_._1) ++
+        largeSets(r, id)
+          .iterator
+          .filter((p, e) => e.since.getOrElse(p.seq) < at)
+          .flatMap((p, e) => Iterator.range(0, e.set.count).map(FileId(p.seq, p.tx, p.ord, _)))
+          .filterNot(tombstoned(id, _)) ++
+        r.toSeq
+          .flatMap(rootSets(_, id))
+          .iterator
+          .filter(_._2.oldest < at)
+          .flatMap((_, i) => setSource.index(i.segment).files)
+          .filter(f => f.dated < at && f.visibleAt(seq) && !retired(f.id))
+          .map(_.id) ++
+        parentOf(id)
+          .iterator
+          .flatMap((parent, view) => view.filesBefore(parent, at))
+          .filterNot(inheritedRetired(id, _))
+
+  /** An estimate of the table's live data files and their bytes, from the catalog only */
+  def fileEstimate(id: LogId): (Long, Long) = stable {
+    val r       = root
+    val own     = ownFiles(id).map(_._2.file.bytes).toSeq
+    val inSets  = largeSets(r, id).map(_._2.set.count.toLong).sum
+    val covered =
+      if retiredAll(id).exists(op => r.exists(_.seq < op.seq)) then
+        Nil
+      else
+        r.toSeq.flatMap(rootSets(_, id))
+    val (inherited, inheritedBytes) = parentOf(id)
+      .filter(_ => retiredAll(id).isEmpty)
+      .fold((0L, 0L))((parent, view) => view.fileEstimate(parent))
+    (
+      own.size + inSets + covered.map(_._1.set.count.toLong).sum + inherited,
+      own.sum + inSets * CatalogApplier.retiredFileBytes + covered.map(_._2.bytes).sum +
+        inheritedBytes
+    )
+  }
+
+  /** The bytes of the table's own file `f`, or an estimate when the catalog doesn't hold its size */
+  def bytesOf(id: LogId, f: FileId): Long = stable {
+    ownFiles(id, f)
+      .nextOption()
+      .filter(_._1 == f)
+      .map(_._2.file.bytes)
+      .orElse(
+        root
+          .filter(_.covers(f))
+          .flatMap(rootSets(_, id).find(_._2.mayHold(f)))
+          .map((s, i) => i.bytes / s.set.count.max(1))
+      )
+      .getOrElse(CatalogApplier.retiredFileBytes)
+  }
+
+  /** Whether more than `n` of the table's own files outside partition sets are under `bytes` */
+  def hasSmallFiles(id: LogId, bytes: Long, n: Int): Boolean = stable {
+    val held    = ownFiles(id).count((_, p) => !p.isDelete && p.file.bytes < bytes)
+    val r       = root
+    val retired = retiredAfterRoot(id)
+    held > n ||
+    r.toSeq
+      .flatMap(rootSets(_, id))
+      .iterator
+      .flatMap((s, _) => setSource.rootRows(s.set, Nil))
+      .filter(f =>
+        f.row.file.bytes < bytes && !r.exists(_.absorbs(id, f.id.opId)) && f.visibleAt(seq) &&
+          !retired(f.id)
+      )
+      .take(n + 1 - held)
+      .size + held > n
   }
 
   def snapshot(name: String): Option[SnapshotRow]
@@ -337,36 +583,35 @@ trait CatalogReader:
   def inheritedFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
     parentOf(id)
       .map((parent, view) =>
-        view
-          .files(parent, predicate)
-          .filterNot((f, _) => tombstoned(id, f) || setRetired(id, f.opId))
+        // Every file is retired: don't read the parent's
+        if retiredAll(id).isDefined then
+          Seq.empty
+        else
+          view.files(parent, predicate).filterNot((f, _) => inheritedRetired(id, f))
       )
       .getOrElse(Seq.empty)
 
-  /**
-    * The live files of the table's own partition sets that can hold a row in `predicate`: partition
-    * sets whose merged statistics can't match are not read
-    */
-  def setFiles(id: LogId, predicate: Seq[ColumnRange] = Nil): Seq[(FileId, PartitionRow)] =
-    setFiles(id, predicate, RootRows(this, id, predicate))
+  private def inheritedRetired(id: LogId, f: FileId): Boolean =
+    retiredAll(id).isDefined || tombstoned(id, f) || setRetired(id, f.opId)
 
+  // The table's own partition sets whose rows the root doesn't hold
+  private def largeSets(r: Option[CatalogRoot], id: LogId): Seq[(LogId, PartitionSetRow)] =
+    ownSets(id).filterNot((p, _) => r.exists(_.absorbs(id, p))).toSeq
+
+  // The live files of the table's own partition sets that the root doesn't hold and that can hold a
+  // row in `predicate`: sets whose merged statistics can't match are not read
   private def setFiles(
+      r: Option[CatalogRoot],
       id: LogId,
-      predicate: Seq[ColumnRange],
-      rr: RootRows
-  ): Seq[(FileId, PartitionRow)] =
-    val sets =
-      ownSets(id).filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate)).toSeq
-    sets.flatMap { (ptr, e) =>
-      val rows =
-        if rr.root.exists(_.absorbs(id, ptr)) then
-          // The root holds the rows of a small partition set
-          rr.byPointer.getOrElse(ptr, Nil).filter(_._1.n < e.set.count)
-        else
-          setSource.rows(e, predicate).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
-      // A set a `RewriteFiles` added dates its files' rows, which delete files compare against
-      rows
+      predicate: Seq[ColumnRange]
+  ): Seq[(FileId, PartitionRow)] = largeSets(r, id)
+    .filter((_, e) => CatalogSemantics.mayMatch(e.set.asDataFile, predicate))
+    .flatMap { (ptr, e) =>
+      setSource
+        .rows(e, predicate)
+        .map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
         .filterNot((f, _) => tombstoned(id, f))
+        // A set a `RewriteFiles` added dates its files' rows, which delete files compare against
         .map((f, p) => f -> e.since.fold(p)(s => p.copy(since = Some(s))))
     }
 
@@ -380,17 +625,47 @@ trait CatalogReader:
     if table(id).isEmpty then
       Seq.empty
     else
-      val rows = ownFiles(id).filterNot(_._2.isDelete).toSeq
-      // Read the root after the rows: a row without statistics implies its root is adopted
-      val rr      = RootRows(this, id, predicate)
-      val inlined = withStats(rows, predicate, rr)
-      val held    = setFiles(id, predicate, rr)
-      val own     =
+      val own = stable {
+        val r    = root
+        val rows = ownFiles(id)
+          .filter((_, p) => !p.isDelete && CatalogSemantics.mayMatch(p.file, predicate))
+          .toSeq
+        val covered = r.toSeq.flatMap(coveredFiles(_, id, predicate))
+        val held    = setFiles(r, id, predicate)
         if held.isEmpty then
-          inlined
+          // Every file the root covers was added before the others
+          covered ++ rows
         else
-          (inlined ++ held).sortBy(_._1)
+          (covered ++ rows ++ held).sortBy(_._1)
+      }
       inheritedFiles(id, predicate) ++ own
+
+  /** The live files of the table among `ids`, reading only the partition sets that hold them */
+  def filesOf(id: LogId, ids: Set[FileId]): Seq[(FileId, PartitionRow)] =
+    if ids.isEmpty || table(id).isEmpty then
+      Seq.empty
+    else
+      val ops = ids.map(_.opId)
+      val own = stable {
+        val r = root
+        r.toSeq.flatMap(coveredFiles(_, id, Nil, Some(ids))) ++
+          ownFiles(id).filter((f, p) => !p.isDelete && ids.contains(f)) ++
+          largeSets(r, id)
+            .filter((p, _) => ops.contains(p))
+            .flatMap((p, e) =>
+              setSource
+                .rows(e, Nil)
+                .map((n, row) => FileId(p.seq, p.tx, p.ord, n) -> row)
+                .filter((f, _) => ids.contains(f) && !tombstoned(id, f))
+            )
+      }
+      own ++
+        parentOf(id)
+          .toSeq
+          .flatMap((parent, view) =>
+            view.filesOf(parent, ids.filterNot(f => own.exists(_._1 == f)))
+          )
+          .filterNot((f, _) => inheritedRetired(id, f))
 
   /**
     * The table's live delete files, inherited ones first, then its own in id order. Their rows keep
@@ -401,59 +676,42 @@ trait CatalogReader:
       Seq.empty
     else
       val inherited = parentOf(id)
-        .map((parent, view) => view.deleteFiles(parent).filterNot((f, _) => tombstoned(id, f)))
+        .map((parent, view) => view.deleteFiles(parent).filterNot((f, _) => inheritedRetired(id, f)))
         .getOrElse(Seq.empty)
       inherited ++ ownFiles(id).filter(_._2.isDelete)
 
   /** How file `f` is live in the table, read from the catalog only; None when it isn't live */
-  def liveFile(id: LogId, f: FileId): Option[FileHold] =
+  def liveFile(id: LogId, f: FileId): Option[FileHold] = stable {
     if ownFiles(id, f).nextOption().exists(_._1 == f) then
       Some(FileHold.Inline)
     else if tombstoned(id, f) then
       None
     else if ownSets(id, f.opId)
         .nextOption()
-        .exists((p, e) => p == f.opId && f.n >= 0 && f.n < e.set.count)
+        .exists((p, e) =>
+          p == f.opId && f.n >= 0 && f.n < e.set.count && !root.exists(_.absorbs(id, p))
+        )
     then
       Some(FileHold.InSet)
+    else if coveredFile(id, f).isDefined then
+      Some(FileHold.Covered)
     else
       parentOf(id).flatMap((parent, view) =>
-        Option.when(!setRetired(id, f.opId) && view.liveFile(parent, f).isDefined)(
+        Option.when(!inheritedRetired(id, f) && view.liveFile(parent, f).isDefined)(
           FileHold.Inherited
         )
       )
+  }
 
-  /**
-    * The inline files and partition sets of the table, inherited ones included, read from the
-    * catalog only: what retiring all files retires
-    */
-  def liveItems(id: LogId): (Seq[FileId], Seq[LogId]) =
-    val (files, pointers) = inheritedItems(id)
-    (files ++ ownFiles(id).map(_._1), pointers ++ ownSets(id).map(_._1))
-
-  /** The inline files and partition sets a clone inherits and hasn't retired */
-  def inheritedItems(id: LogId): (Seq[FileId], Seq[LogId]) = parentOf(id)
-    .map { (parent, view) =>
-      val (files, pointers) = view.liveItems(parent)
-      (files.filterNot(tombstoned(id, _)), pointers.filterNot(setRetired(id, _)))
-    }
-    .getOrElse((Nil, Nil))
+  /** The partition sets of the table, inherited ones included */
+  def liveSets(id: LogId): Seq[LogId] =
+    parentOf(id)
+      .filter(_ => retiredAll(id).isEmpty)
+      .toSeq
+      .flatMap((parent, view) => view.liveSets(parent).filterNot(setRetired(id, _))) ++
+      ownSets(id).map(_._1)
 
 end CatalogReader
-
-/** The root a read uses, and its rows of one table, decoded at most once per read */
-private class RootRows(reader: CatalogReader, id: LogId, predicate: Seq[ColumnRange]):
-  val root: Option[CatalogRoot] = reader.root
-
-  lazy val rows: Map[FileId, PartitionRow] = root
-    .map(reader.rootFiles(_, id, predicate))
-    .getOrElse(Map.empty)
-
-  /** The rows of each absorbed partition set, by pointer id, in file id order */
-  lazy val byPointer: Map[LogId, Seq[(FileId, PartitionRow)]] = rows
-    .toSeq
-    .groupBy(_._1.opId)
-    .map((k, v) => k -> v.sortBy(_._1))
 
 /**
   * The catalog as of `seq`. Reads take no lock and see nothing committed after `seq`; `seq` must
@@ -552,7 +810,10 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
 
   override def change(id: LogId): Option[TableChange] = relations.changes.at(seq).lookup(id)
 
-  override def ownFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] = relations
+  protected override def heldFiles(
+      id: LogId,
+      from: FileId
+  ): Iterator[(FileId, PartitionRow)] = relations
     .partitions
     .at(seq)
     .scanFrom((id, from))
@@ -568,6 +829,10 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
 
   override def tombstoned(id: LogId, file: FileId): Boolean =
     relations.tombstones.at(seq).lookup((id, file)).isDefined
+
+  override def retiredAll(id: LogId): Option[LogId] = relations.retiredAll.at(seq).lookup(id)
+
+  private[lstore] override def stable[A](read: => A): A = relations.stable(read)
 
   override def setRetired(id: LogId, pointer: LogId): Boolean =
     relations.setTombstones.at(seq).lookup((id, pointer)).isDefined
@@ -604,28 +869,33 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     * `system.partitions`: every live file of a table's own, inline or in a partition set, including
     * files of dropped tables
     */
-  def partitions: Iterator[((LogId, FileId), PartitionRow)] =
-    val inline = relations.partitions.at(seq).scan()
-    // Read the root after the rows: a row without statistics implies its root is adopted
-    val r      = root
-    val byFile = mutable.HashMap.empty[LogId, Map[FileId, PartitionRow]]
-    inline.map { case ((t, f), p) =>
-      r.filter(_.covers(f)) match
-        case Some(r) =>
-          val q = byFile.getOrElseUpdate(t, rootFiles(r, t, Nil)).get(f)
-          (t, f) -> q.fold(p)(q => p.copy(file = q.file))
-        case None =>
-          (t, f) -> p
-    } ++
-      sets.flatMap { case ((t, ptr), e) =>
+  def partitions: Iterator[((LogId, FileId), PartitionRow)] = stable {
+    val r       = root.filter(_.columnar)
+    val held    = relations.partitions.at(seq).scan().filter { case ((_, f), p) =>
+      p.isDelete || !r.exists(_.covers(f))
+    }
+    val covered = r
+      .toSeq
+      .flatMap(r => r.tables.keys.toSeq.flatMap(t => coveredFiles(r, t, Nil).map((f, p) => (t, f) -> p)))
+    // The files of the partition sets the root holds are listed with the other partition sets'
+    val (absorbed, inline) = covered.partition { case ((t, f), _) =>
+      r.exists(_.absorbs(t, f.opId))
+    }
+    val large = sets
+      .filterNot { case ((t, ptr), _) =>
+        r.exists(_.absorbs(t, ptr))
+      }
+      .toSeq
+      .flatMap { case ((t, ptr), e) =>
         setSource
           .rows(e, Nil)
-          .iterator
-          .map((n, p) => (t, FileId(ptr.seq, ptr.tx, ptr.ord, n)) -> p)
+          .map((n, p) => (t, FileId(ptr.seq, ptr.tx, ptr.ord, n)) -> p.copy(since = e.since))
           .filterNot { case ((t, f), _) =>
             tombstoned(t, f)
           }
       }
+    ((held ++ inline).toSeq.sortBy(_._1) ++ (absorbed ++ large).sortBy(_._1)).iterator
+  }
 
   /**
     * `system.partition_sets`: every partition set of a table's own, including those of dropped

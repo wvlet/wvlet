@@ -188,8 +188,8 @@ class CatalogRootStateTest extends UniTest:
     val first = c.compact().map(_.state).get
     c.commit(Seq(AddFiles(b, 1, Seq(file("b2", 10)))))
     val second = c.compact().map(_.state).get
-    second.files(a) shouldBe first.files(a)
-    (second.files(b) == first.files(b)) shouldBe false
+    // The root's partition sets hold data files: only delete files need a segment
+    second.files.keySet shouldBe Set(a, b).filter(first.files.contains)
     second.commits.take(first.commits.size) shouldBe first.commits
     second.commits.size shouldBe first.commits.size + 1
   }

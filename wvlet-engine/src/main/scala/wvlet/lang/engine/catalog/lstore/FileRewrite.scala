@@ -212,10 +212,9 @@ object FileRewrite:
       out += group
     out.result().filter(_.size >= 2)
 
-  /** The number of small inline files of a table, which decides an automatic rewrite */
-  def smallFiles(view: CatalogReader, id: LogId, options: RewriteOptions): Int = view
-    .ownFiles(id)
-    .count((_, p) => !p.isDelete && p.file.bytes < options.smallBytes)
+  /** Whether a table has more than `n` small inline files, which decides an automatic rewrite */
+  def moreSmallFiles(view: CatalogReader, id: LogId, options: RewriteOptions, n: Int): Boolean =
+    view.hasSmallFiles(id, options.smallBytes, n)
 
   /**
     * The delete files that, after a rewrite of `rewritten` into files dated from `dated`, hide no

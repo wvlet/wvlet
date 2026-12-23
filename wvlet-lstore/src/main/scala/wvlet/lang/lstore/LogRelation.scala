@@ -155,6 +155,18 @@ class LogRelation[K, R](val name: String, lock: Option[AnyRef] = None)(using ord
       rows = rows.transform((k, vs) => vs.map(v => f(k, v.row).fold(v)(r => v.copy(row = r))))
 
   /**
+    * Keeps only the versions `p` holds for. Only for versions reads now take from elsewhere; the
+    * caller excludes appliers
+    */
+  private[lang] def retainVersions(p: (K, RowVersion[R]) => Boolean): Unit =
+    allRows
+    guard.synchronized:
+      if rows.exists((k, vs) => !vs.forall(p(k, _))) then
+        rows = TreeMap.from(
+          rows.iterator.map((k, vs) => k -> vs.filter(p(k, _))).filter(_._2.nonEmpty)
+        )
+
+  /**
     * Replaces every row with `entries`, each key's versions oldest first, as a root holds them.
     * Only before the first batch is applied
     */

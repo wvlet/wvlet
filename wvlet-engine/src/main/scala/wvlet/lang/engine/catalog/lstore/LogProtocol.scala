@@ -137,8 +137,14 @@ object LogProtocol:
 
   end Support
 
-  /** What this build supports: format 1 has no features yet */
-  val current: Support = Support()
+  /**
+    * A database whose truncated log depends on a root of format 3, which older builds skip: they
+    * would find neither the root nor the batches before it
+    */
+  val ColumnarRoots: LogFeature = LogFeature("columnar_roots", reader = true)
+
+  /** What this build supports */
+  val current: Support = Support(known = Set(ColumnarRoots))
 
   /**
     * Orders wvlet versions such as `2026.12.1` or `2026.12.1-3-abcdef-SNAPSHOT` by their numeric

@@ -37,7 +37,8 @@ case class WorkspaceChunk(first: String, last: String, segment: SegmentRef)
 
 /**
   * The part of a root beyond statistics: the state of every relation at the root's seq, in
-  * segments. `files` holds each table's data file entries and removal rows, `workspaces` each
+  * segments. `files` holds each table's delete files and the removal rows its root partition sets
+  * don't hold (in root formats before 3, every data file entry and removal row), `workspaces` each
   * workspace's entries and path changes in chunks by path, `relations` the other relations but
   * commits, and `commits` the commits in chunks by seq; later roots reuse what didn't change.
   * `timeMillis`, `revision`, `retiredBytes`, and `retiredFiles` are what replay would have at the
@@ -67,8 +68,16 @@ case class RootState(
 private[lstore] class LoadedState(
     val state: RootState,
     val relations: Map[String, Seq[(LogValue, Seq[RowVersion[LogValue]])]],
-    val chunks: Option[String => Option[Array[Byte]]] = None
-)
+    val chunks: Option[String => Option[Array[Byte]]] = None,
+    val statistics: Map[FileId, Seq[ColumnStats]] = Map.empty
+):
+  /** With the statistics of data files, which root formats before 3 hold apart from their rows */
+  def withStatistics(s: Map[FileId, Seq[ColumnStats]]): LoadedState = LoadedState(
+    state,
+    relations,
+    chunks,
+    s
+  )
 
 /**
   * Writes and reads the segments of roots. A segment is a [[LogSegmentCodec]] file whose payload is
@@ -217,8 +226,8 @@ object CatalogSegments:
         case Seq(t, f) =>
           (CatalogCodec.toId(t), CatalogCodec.toFileId(f))
     ,
-    // The root's partition sets hold the statistics of data files; a delete file keeps its own
-    // and its key column ids
+    // Only delete files are written, with their statistics and key column ids; the data files of
+    // older formats have their statistics in the root's partition sets
     p =>
       val file =
         if p.isDelete then
@@ -283,6 +292,14 @@ object CatalogSegments:
     partitionSets.toKey,
     BoolValue(_),
     flag
+  )
+
+  private val retiredAll = Codec[LogId, LogId](
+    _.retiredAll,
+    CatalogCodec.id,
+    CatalogCodec.toId,
+    CatalogCodec.id,
+    CatalogCodec.toId
   )
 
   private val changes = Codec[LogId, TableChange](
@@ -386,6 +403,7 @@ object CatalogSegments:
     "partition_sets"  -> partitionSets,
     "tombstones"      -> tombstones,
     "set_tombstones"  -> setTombstones,
+    "retired_all"     -> retiredAll,
     "changes"         -> changes,
     "snapshots"       -> snapshots,
     "commits"         -> commits,
@@ -404,6 +422,7 @@ object CatalogSegments:
     "columns",
     "partition_sets",
     "set_tombstones",
+    "retired_all",
     "changes",
     "snapshots",
     "horizon",
@@ -495,6 +514,16 @@ object CatalogSegments:
     .entriesFrom((t, FileId.min))
     .takeWhile(_._1._1 == t)
 
+  // The rows of table `t`'s files segment: its delete files, and the removals its root partition
+  // sets don't hold. Those hold every other data file and removal
+  private def deletesOf(relations: CatalogRelations, t: LogId) =
+    ofTable(relations.partitions, t).filter(_._2.last.row.isDelete)
+
+  private def removalsOf(relations: CatalogRelations, t: LogId) =
+    ofTable(relations.tombstones, t).filter { case ((_, f), _) =>
+      !relations.isOwn(t, f) || relations.inLargeSet(t, f)
+    }
+
   /**
     * Writes the segments of the state of `relations` at `seq` (applied) to `database`, without the
     * row versions and commits `pruning` drops. A table's file segment and the commit chunks of
@@ -530,20 +559,20 @@ object CatalogSegments:
         .toSeq
         .distinct
     val files = tableIds.flatMap { t =>
-      val reused = prevFull.flatMap { (prevSeq, s) =>
+      // An older format's files segment holds the files the sets now do
+      val reused = prevFull.filter(_ => prev.exists(_.columnar)).flatMap { (prevSeq, s) =>
         s.files
           .get(t)
           .filterNot(_ =>
-            changedIn(ofTable(relations.partitions, t), prevSeq, seq) ||
-              changedIn(ofTable(relations.tombstones, t), prevSeq, seq)
+            changedIn(deletesOf(relations, t), prevSeq, seq) ||
+              changedIn(removalsOf(relations, t), prevSeq, seq)
           )
       }
       reused
         .orElse {
           val parts = Seq(
-            "partitions" ->
-              entries(partitions, ofTable(relations.partitions, t), seq, pruning.keep),
-            "tombstones" -> entries(tombstones, ofTable(relations.tombstones, t), seq, pruning.keep)
+            "partitions" -> entries(partitions, deletesOf(relations, t), seq, pruning.keep),
+            "tombstones" -> entries(tombstones, removalsOf(relations, t), seq, pruning.keep)
           )
           // A table whose every file version is pruned needs no segment
           Option.when(parts.exists(_._2.nonEmpty))(write(database, seq, parts))
@@ -859,6 +888,16 @@ object CatalogSegments:
     codecs.foreach((name, codec) =>
       restoreOne(codec, loaded.relations.getOrElse(name, Nil), relations)
     )
+    if loaded.statistics.nonEmpty then
+      relations
+        .partitions
+        .replaceRows((k, p) =>
+          loaded
+            .statistics
+            .get(k._2)
+            .filterNot(_ => p.isDelete)
+            .map(s => p.copy(file = p.file.copy(stats = s)))
+        )
     loaded
       .chunks
       .foreach { read =>
@@ -945,7 +984,7 @@ object CatalogSegments:
       case Seq(first, last, p, c, k) =>
         WorkspaceChunk(str(first), str(last), SegmentRef(str(p), long(c), long(k)))
 
-  /** The root payload's value of `s`, in root format 2 */
+  /** The root payload's value of `s`, in root formats 2 and 3 */
   def encode(s: RootState): LogValue = ArrayValue(
     Seq(
       LongValue(s.timeMillis),
@@ -970,7 +1009,7 @@ object CatalogSegments:
 
   /**
     * The state of a root of `rootFormat`: format 1 has no workspace chunks, its `relations` segment
-    * holding every workspace's rows; format 2 names them last
+    * holding every workspace's rows; later formats name them last
     */
   def decode(v: LogValue, rootFormat: Int): RootState =
     def state(
@@ -1017,7 +1056,7 @@ object CatalogSegments:
           ) =>
         state(time, rev, bytes, retired, rels, files, cs, Nil)
       case (
-            2,
+            2 | 3,
             ArrayValue(
               Seq(
                 time,

@@ -143,6 +143,12 @@ object PartitionSets:
   /** The columns a root partition set adds: the id of each row's data file */
   val IdColumns = Seq("file_seq", "file_tx", "file_op", "file_n")
 
+  /** The seq a row's data dates from, when a rewrite added its file */
+  val SinceColumn = "since"
+
+  /** The seq that removed a file of a history set */
+  val RemovedColumn = "removed_seq"
+
   /**
     * A root partition set of table `table`: one row per data file with its file id and its schema
     * version, and the statistics columns of every column the files have statistics for, typed by
@@ -150,11 +156,11 @@ object PartitionSets:
     */
   def encodeRoot(
       table: String,
-      files: Seq[(FileId, PartitionRow)],
+      files: Seq[RootFile],
       rowGroupSize: Option[Long] = None
   ): Array[Byte] =
     val columns = files
-      .flatMap(_._2.file.stats)
+      .flatMap(_.row.file.stats)
       .groupBy(_.columnId)
       .toSeq
       .sortBy(_._1)
@@ -174,8 +180,9 @@ object PartitionSets:
           .getOrElse(PType.Int64)
         id -> t
       }
-    val s    = Schema((schema(columns).fields ++ IdColumns.map(Field(_, PType.Int64))).toIndexedSeq)
-    val rows = files.map { (f, p) =>
+    val added = (IdColumns :+ SinceColumn :+ RemovedColumn).map(Field(_, PType.Int64))
+    val s     = Schema((schema(columns).fields ++ added).toIndexedSeq)
+    val rows  = files.map { case RootFile(f, p, removed) =>
       val stats = columns.flatMap { (id, st) =>
         p.file.stats.find(_.columnId == id) match
           case Some(c) =>
@@ -189,7 +196,18 @@ object PartitionSets:
         p.file.bytes,
         p.schemaVersion.toLong,
         p.file.checksum.getOrElse(null)
-      ) ++ stats ++ Seq(f.seq, f.tx.toLong, f.op.toLong, f.n.toLong)
+      ) ++ stats ++
+        Seq(
+          f.seq,
+          f.tx.toLong,
+          f.op.toLong,
+          f.n.toLong,
+          p.since.getOrElse(null),
+          if removed == Long.MaxValue then
+            null
+          else
+            removed
+        )
     }
     write(s, Map(TableKey -> table, VersionKey -> RootVersion), rows, rowGroupSize)
 
@@ -331,13 +349,11 @@ object PartitionSets:
   def decodeRoot(
       bytes: Array[Byte],
       predicate: Seq[ColumnRange] = Nil
-  ): IndexedSeq[(FileId, PartitionRow)] = decodeRoot(Parquet.open(bytes), predicate)
+  ): IndexedSeq[RootFile] = decodeRoot(Parquet.open(bytes), predicate)
 
   /** [[decodeRoot]] of an opened root partition set */
-  def decodeRoot(
-      file: ParquetFile,
-      predicate: Seq[ColumnRange]
-  ): IndexedSeq[(FileId, PartitionRow)] =
+  def decodeRoot(file: ParquetFile, predicate: Seq[ColumnRange]): IndexedSeq[RootFile] =
+    val names = file.schema.fields.map(_.name).toSet
     scan(file, predicate) { (b, i, _, columns) =>
       def long(name: String): Long =
         b.column(name).getValue(i) match
@@ -349,13 +365,22 @@ object PartitionSets:
             throw StatusCode
               .UNEXPECTED_STATE
               .newException(s"A root partition set has no ${name} in a row: ${other}")
-      FileId(
+      // Sets of root formats before 3 have neither column
+      def optional(name: String): Option[Long] =
+        Option.when(names.contains(name) && !b.column(name).isNull(i))(long(name))
+      val id = FileId(
         long("file_seq"),
         long("file_tx").toInt,
         long("file_op").toInt,
         long("file_n").toInt
-      ) -> rowOf(b, i, columns, 0)
+      )
+      val removed = optional(RemovedColumn).getOrElse(Long.MaxValue)
+      (id, removed) -> rowOf(b, i, columns, 0).copy(since = optional(SinceColumn))
+    }.map { case ((id, removed), row) =>
+      RootFile(id, row, removed)
     }
+
+  end decodeRoot
 
   // Rows of `bytes` that can hold a row in `predicate`: `f` makes each from its batch, its index
   // there, its row number in the file, and the ids of the columns with statistics columns
@@ -486,24 +511,19 @@ end PartitionSets
   * partition sets never change, so a path always holds the same rows
   */
 class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends PartitionSetSource:
-  private val sets  = RowCache[Int](maxCached)
-  private val roots = RowCache[FileId](maxCached)
+  private val sets    = RowCache[(Int, PartitionRow)](maxCached, _._2.file)
+  private val roots   = RowCache[RootFile](maxCached, _.row.file, StoredPartitionSets.maxRootRows)
+  private val indexes = FileIndexes(storage)
   // Opened files, so a filtered read parses no footer and decodes only the row groups it needs
   private val opened = mutable.LinkedHashMap.empty[String, ParquetFile]
 
-  private def open(path: String): ParquetFile =
+  private def open(path: String)(read: => Array[Byte]): ParquetFile =
     opened.synchronized(opened.remove(path)) match
       case Some(f) =>
         opened.synchronized(opened(path) = f)
         f
       case None =>
-        val f = Parquet.open(
-          storage
-            .read(path)
-            .getOrElse(
-              throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing")
-            )
-        )
+        val f = Parquet.open(read)
         opened.synchronized {
           if opened.size >= maxCached then
             opened.remove(opened.head._1)
@@ -516,25 +536,48 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
       predicate: Seq[ColumnRange]
   ): IndexedSeq[(Int, PartitionRow)] =
     sets.rows(e.set.path, predicate)(p =>
-      PartitionSets.decode(open(e.set.path), e.schemaVersion, p)
+      PartitionSets.decode(open(e.set.path)(bytesOf(e.set.path)), e.schemaVersion, p)
     )
 
-  override def rootRows(
-      set: PartitionSet,
-      predicate: Seq[ColumnRange]
-  ): IndexedSeq[(FileId, PartitionRow)] =
-    roots.rows(set.path, predicate)(p => PartitionSets.decodeRoot(open(set.path), p))
+  private def bytesOf(path: String): Array[Byte] = storage
+    .read(path)
+    .getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing")
+    )
+
+  private def rootBytes(set: PartitionSet): Array[Byte] = RootFiles.read(
+    storage,
+    set.path,
+    set.checksum,
+    "Root partition set"
+  )
+
+  override def rootRows(set: PartitionSet, predicate: Seq[ColumnRange]): IndexedSeq[RootFile] =
+    roots.rows(set.path, predicate)(p =>
+      PartitionSets.decodeRoot(open(set.path)(rootBytes(set)), p)
+    )
+
+  override def scanRoot(set: PartitionSet): IndexedSeq[RootFile] = PartitionSets.decodeRoot(
+    rootBytes(set)
+  )
+
+  override def index(ref: SegmentRef): FileIndex = indexes.of(ref)
 
 end StoredPartitionSets
 
+object StoredPartitionSets:
+  /** The rows of root partition sets kept decoded: a table's live files may be many */
+  val maxRootRows: Int = 256 * 1024
+
 // The decoded rows of recently read partition sets by path, most recently read last
-private class RowCache[K](maxCached: Int):
-  private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[(K, PartitionRow)]]
+private class RowCache[R](maxCached: Int, fileOf: R => DataFile, maxRows: Int = Int.MaxValue):
+  private val cache = mutable.LinkedHashMap.empty[String, IndexedSeq[R]]
+  private var held  = 0L
 
   /** The rows of `path` that can hold a row in `predicate`; `decode` reads them with a predicate */
   def rows(path: String, predicate: Seq[ColumnRange])(
-      decode: Seq[ColumnRange] => IndexedSeq[(K, PartitionRow)]
-  ): IndexedSeq[(K, PartitionRow)] =
+      decode: Seq[ColumnRange] => IndexedSeq[R]
+  ): IndexedSeq[R] =
     // Re-inserting a hit keeps the most recently read files
     cache.synchronized(
       cache
@@ -545,15 +588,18 @@ private class RowCache[K](maxCached: Int):
         }
     ) match
       case Some(all) =>
-        all.filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
+        all.filter(r => CatalogSemantics.mayMatch(fileOf(r), predicate))
       case None if predicate.nonEmpty =>
         decode(predicate)
       case None =>
         val all = decode(Nil)
         cache.synchronized {
-          if cache.size >= maxCached then
-            cache.remove(cache.head._1)
-          cache(path) = all
+          cache.remove(path).foreach(held -= _.size)
+          while cache.nonEmpty && (cache.size >= maxCached || held + all.size > maxRows) do
+            cache.remove(cache.head._1).foreach(held -= _.size)
+          if all.size <= maxRows then
+            cache(path) = all
+            held += all.size
         }
         all
 

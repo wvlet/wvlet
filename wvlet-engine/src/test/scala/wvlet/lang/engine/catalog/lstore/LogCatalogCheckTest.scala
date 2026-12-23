@@ -86,10 +86,17 @@ class LogCatalogCheckTest extends UniTest:
 
   test("should keep the golden bytes of a root") {
     val set   = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
+    val index = RootSetIndex(
+      SegmentRef("segments/3-e", 5L, 2),
+      FileId(2, 0, 0, 0),
+      FileId(3, 0, 0, 0),
+      200,
+      2
+    )
     val files = SegmentRef("segments/3-b", 2L, 4)
     val r     = CatalogRoot(
       3,
-      Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      Map(t -> TableRoot(Seq(RootSet(set, true, Some(index))), Nil)),
       RootState(
         timeMillis = 1000,
         revision = 1,
@@ -106,9 +113,12 @@ class LogCatalogCheckTest extends UniTest:
     )
     hex(CatalogRoots.encode(r)) shouldBe goldenRoot
     CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
+    // Before format 3, the sets have no file index
+    val format2 = r.copy(tables = Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)), format = 2)
+    CatalogRoots.decode(unhex(goldenRootFormat2)) shouldBe format2
     // A format 1 root has no workspace chunks: its `relations` segment holds every workspace row
     CatalogRoots.decode(unhex(goldenRootFormat1)) shouldBe
-      r.copy(state = r.state.copy(workspaces = Map.empty))
+      format2.copy(state = r.state.copy(workspaces = Map.empty), format = 1)
   }
 
   test("should read a partition set's checksum column, null when unknown") {
@@ -266,6 +276,14 @@ class LogCatalogCheckTest extends UniTest:
   }
 
   private val goldenRoot =
+    "575652540303939193930100009197d927706172746974696f6e5f736574732f312e302e302f72" +
+      "6f6f742d332d782d302e706172717565740214cd04d290c399ac7365676d656e74732f332d6505" +
+      "0294020000009403000000ccc802c0c090b03031323334353637383961626364656698cd03e801" +
+      "0a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e74732f332d6202" +
+      "049193000393ac7365676d656e74732f332d6303039192930200009195a4612e6d64a6622f632e" +
+      "6d64ac7365676d656e74732f332d64040416b851ae"
+
+  private val goldenRootFormat2 =
     "575652540302939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +
       "6f742d332d782d302e706172717565740214cd04d290c390b0303132333435363738396162636465" +
       "6698cd03e8010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e7473" +
