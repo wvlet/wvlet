@@ -24,7 +24,8 @@ import wvlet.lang.model.plan.*
 
 /**
   * Rewrite pivot relations to group by queries for engines not supporting pivot function (e.g.,
-  * Trino)
+  * Trino). A pivot key without values has no group-by form, as its columns are known only once the
+  * query runs, so its pivot stays for SqlGenerator to report
   */
 object TrinoRewritePivot extends Phase("rewrite-pivot"):
   private def rewriteRules: List[RewriteRule] = List(rewritePivotAggForTrino, rewritePivotForTrino)
@@ -44,16 +45,18 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
 
   private object rewritePivotAggForTrino extends RewriteRule:
     override def apply(context: Context): PlanRewriter =
-      case a: Agg if a.child.isPivot && context.dbType == DBType.Trino =>
-        rewritePivot(a.child.asInstanceOf[Pivot], a.selectItems)
+      case a @ Agg(p: Pivot, _, _, _) if context.dbType == DBType.Trino && hasValues(p) =>
+        rewritePivot(p, a.selectItems)
 
   private object rewritePivotForTrino extends RewriteRule:
     override def apply(context: Context): PlanRewriter =
-      case p: Pivot if context.dbType == DBType.Trino =>
+      case p: Pivot if context.dbType == DBType.Trino && hasValues(p) =>
         rewritePivot(p, Nil)
     end apply
 
   end rewritePivotForTrino
+
+  private def hasValues(p: Pivot): Boolean = p.pivotKeys.forall(_.values.nonEmpty)
 
   private def rewritePivot(p: Pivot, aggExprs: List[Attribute]): Relation =
     // Rewrite pivot function for Trino

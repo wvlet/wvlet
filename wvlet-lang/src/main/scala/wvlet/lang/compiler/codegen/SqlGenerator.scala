@@ -3230,7 +3230,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     p.pivotKeys
       .map { k =>
         val values = cl(k.values.map(v => expr(v)))
-        if k.values.isEmpty then
+        if k.values.isEmpty && dbType == DBType.Trino then
+          val name = k.name.fullName
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"pivot on ${name} needs its values on ${dbType}, which can't find them itself: " +
+                s"list them, as in pivot on ${name} in ('a', 'b')",
+              ctx.sourceLocationAt(p.span)
+            )
+        else if k.values.isEmpty then
           expr(k.name)
         else
           wl(expr(k.name), "in", paren(values))

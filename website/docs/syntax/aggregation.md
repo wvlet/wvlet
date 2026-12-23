@@ -369,7 +369,7 @@ agg _.count;
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-To choose which values become columns, add `in`:
+To choose which values become columns, add `in`. Trino needs this list, because it can't find the values itself, and a `pivot` without it is a compile error there:
 
 ```wvlet
 from orders
