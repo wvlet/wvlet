@@ -1061,7 +1061,7 @@ object ScalarFunctions:
     reg("contains")(exactly(2)) { args =>
       if args.head.ptype.isNested then
         // contains(list, x)
-        nullSafeFn("contains", args, PType.Bool) { a =>
+        nullSafeFn("contains", CollectionArguments.comparable(args), PType.Bool) { a =>
           a(0) match
             case null =>
               null
@@ -1897,7 +1897,7 @@ object ScalarFunctions:
     reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
       CollectionArguments.requireList("list_contains", args.head)
       // A NULL needle is NULL, except in an empty list, which contains nothing
-      nullSafeFn("list_contains", args, PType.Bool) { a =>
+      nullSafeFn("list_contains", CollectionArguments.comparable(args), PType.Bool) { a =>
         if a(0) == null then
           null
         else
@@ -1961,7 +1961,7 @@ object ScalarFunctions:
 
     reg("list_position", "array_position", "list_indexof", "array_indexof")(exactly(2)) { args =>
       // 1-origin position of the first match, or NULL when absent; a NULL needle finds a NULL
-      nullSafeFn("list_position", args, PType.Int64) { a =>
+      nullSafeFn("list_position", CollectionArguments.comparable(args), PType.Int64) { a =>
         if a(0) == null then
           null
         else
