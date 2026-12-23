@@ -321,7 +321,56 @@ The cluster is measured as scaling, from one host to two, on data one host can't
 - `main` at 9102c5029: one host 728 s, two hosts 392 s (1.86x, page caches dropped once per configuration; `main4one.tsv`, `main4h1.tsv`, `main4h2.tsv`). On one and two hosts, every query returns the same rows (`digest` column) as the local engine. Per-query times are in the [comparison table](#comparison-with-trino-and-spark).
 - With the page caches of both hosts dropped before every query, as Trino's and Spark's runs do (`--before-query`), two hosts take 433 s (424 and 443 s in two runs; 9102c5029, same rows). The 41 s over 392 s are about 30 s of tables that had stayed cached from the previous query, plus one slow q10 run (59 s against 35 s).
 - Per query, 2-host speedup: q15 2.13, q20 2.05, q17 2.04, q14 2.01, q3 2.00, q13 1.96, q21 1.96, q18 1.95, q19 1.94, q7 1.90, q2 1.88, q10 1.86, q8 1.83, q1 1.78, q12 1.73, q5 1.72, q11 1.67, q9 1.66, q6 1.66, q4 1.60, q16 1.54, q22 1.52. The lowest, q16 and q22, take under 10 s on one host, mostly fixed planning and stage start.
-- Known next steps: the queries where Trino leads (see [Comparison with Trino and Spark](#comparison-with-trino-and-spark)). Reusing a source's listing across queries needs the coordinator to pin the files it planned with. TPC-DS SF1000 needs a generator that writes in steps. Runs on cloud workers remain. Check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
+- Known next steps: the queries where Trino leads (see [Comparison with Trino and Spark](#comparison-with-trino-and-spark)). Reusing a source's listing across queries needs the coordinator to pin the files it planned with. Runs on cloud workers remain. Check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
+
+### TPC-DS SF1000
+
+All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s, two hosts 998.2 s (1.79x), with no failed query and no lost worker.
+
+- Build: 6cf094893, a local merge of `develop` at cfaa34aa0 with the branches of #3569 and #3571, which have both merged since.
+- Data: 326 GB of Parquet per host, the same files on both, generated in steps by `wvlet-bench/scripts/gen_tpcds.py`. No keys are declared.
+- Runs: `engine-bench dist --suite tpcds --skip-local --expected-rows`, 10 slots and a 48 GB heap per worker, a 24 GB coordinator heap, and `distributed_mode_selection` and `distributed_race_local` off. Each query ran once per configuration, in five chunks. The data's page cache was dropped at the start of each chunk, not before each query, so later queries of a chunk may read cached tables. Single runs vary: between two one-host suites, four queries whose stages hadn't changed took at least 15% longer, so small differences and the speedup of one query say little.
+- Rows: every query returns DuckDB's rows on one and on two hosts (floating-point values within the benchmark's small relative tolerance). 94 match in the order the query asks for. In q18, q44, q65, q71, and q73, only rows that tie on the ORDER BY keys are in another order. The benchmark reports q71 as `order_unverified`, because it doesn't match the key `i_brand_id` to its output column `brand_id`; a separate check found the same 209,234 rows, sorted by the query's keys.
+- q78's reference: DuckDB ran out of memory on q78 as written, so its rows were computed in 8 partitions of the item key, which every join of the query includes. At SF1 that gives the same rows as the whole query.
+- Slower on two hosts: q01 (12.3 s to 14.5 s), the first query of the suite, probably because it includes the workers' warm-up; and q12, q20, q21, q32, q41, and q91, each by less than 0.2 s on a query under 2.5 s.
+- Longer queries that gain little: q74 (1.06x), q04 (1.10x), and q11 (1.14x). In q04 and q11, a join broadcasts filtered reads of a large shared CTE to every task, on a guess of the CTE's rows, so a second host doubles the copies. #3576 is the proposed fix.
+
+| Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) |
+| --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: |
+| q01 | 12.3 | 14.5 | q34 | 3.5 | 2.0 | q67 | 228.4 | 105.3 |
+| q02 | 5.6 | 3.6 | q35 | 6.6 | 4.5 | q68 | 23.2 | 6.9 |
+| q03 | 7.2 | 4.1 | q36 | 6.3 | 3.5 | q69 | 10.0 | 3.3 |
+| q04 | 53.4 | 48.6 | q37 | 4.4 | 3.6 | q70 | 5.8 | 3.1 |
+| q05 | 21.3 | 11.5 | q38 | 14.5 | 8.1 | q71 | 7.9 | 3.5 |
+| q06 | 4.7 | 3.4 | q39 | 1.1 | 1.0 | q72 | 26.8 | 12.3 |
+| q07 | 9.1 | 5.0 | q40 | 1.5 | 1.5 | q73 | 6.0 | 2.6 |
+| q08 | 6.4 | 3.2 | q41 | 1.3 | 1.5 | q74 | 28.1 | 26.5 |
+| q09 | 19.4 | 11.5 | q42 | 8.1 | 4.9 | q75 | 64.6 | 29.6 |
+| q10 | 4.8 | 2.8 | q43 | 7.6 | 4.2 | q76 | 16.8 | 6.9 |
+| q11 | 35.6 | 31.1 | q44 | 8.0 | 5.4 | q77 | 11.7 | 4.7 |
+| q12 | 1.3 | 1.4 | q45 | 3.8 | 3.2 | q78 | 201.9 | 69.9 |
+| q13 | 21.9 | 10.4 | q46 | 9.6 | 4.5 | q79 | 13.5 | 6.8 |
+| q14 | 43.0 | 25.2 | q47 | 20.9 | 10.5 | q80 | 14.6 | 12.4 |
+| q15 | 1.6 | 1.1 | q48 | 16.7 | 7.4 | q81 | 9.9 | 6.0 |
+| q16 | 7.9 | 6.8 | q49 | 14.3 | 7.0 | q82 | 16.7 | 9.8 |
+| q17 | 11.1 | 7.2 | q50 | 10.9 | 6.1 | q83 | 2.8 | 2.3 |
+| q18 | 11.1 | 6.5 | q51 | 18.7 | 12.1 | q84 | 1.1 | 1.0 |
+| q19 | 8.2 | 3.8 | q52 | 4.8 | 2.3 | q85 | 5.4 | 3.7 |
+| q20 | 0.3 | 0.4 | q53 | 6.6 | 3.4 | q86 | 2.2 | 1.4 |
+| q21 | 2.4 | 2.4 | q54 | 5.3 | 4.3 | q87 | 15.9 | 9.1 |
+| q22 | 2.5 | 2.0 | q55 | 3.4 | 1.9 | q88 | 5.9 | 2.5 |
+| q23 | 248.2 | 141.6 | q56 | 6.2 | 4.3 | q89 | 7.2 | 3.9 |
+| q24 | 23.7 | 16.4 | q57 | 3.9 | 2.8 | q90 | 0.8 | 0.6 |
+| q25 | 9.5 | 7.6 | q58 | 15.0 | 8.3 | q91 | 0.7 | 0.7 |
+| q26 | 2.1 | 1.3 | q59 | 17.4 | 7.6 | q92 | 1.3 | 0.7 |
+| q27 | 7.5 | 4.6 | q60 | 7.5 | 4.5 | q93 | 10.6 | 6.1 |
+| q28 | 21.4 | 17.6 | q61 | 16.6 | 11.4 | q94 | 5.7 | 4.1 |
+| q29 | 28.0 | 15.1 | q62 | 3.2 | 2.2 | q95 | 28.2 | 23.0 |
+| q30 | 2.4 | 1.8 | q63 | 6.1 | 3.4 | q96 | 5.0 | 2.4 |
+| q31 | 7.8 | 5.3 | q64 | 44.6 | 23.1 | q97 | 29.6 | 15.7 |
+| q32 | 0.3 | 0.3 | q65 | 18.6 | 11.9 | q98 | 5.3 | 3.2 |
+| q33 | 6.1 | 4.0 | q66 | 4.4 | 2.2 | q99 | 3.1 | 1.6 |
+| Total | 1,786.4 | 998.2 | | | | | | |
 
 ### Writes
 
