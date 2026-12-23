@@ -26,6 +26,7 @@ import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.transform.HiveHoistCTEs
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
@@ -168,9 +169,13 @@ object GenSQL extends Phase("generate-sql"):
   def generateSQLFromRelation(q: Relation, addHeader: Boolean = true)(using
       ctx: Context
   ): GeneratedSQL =
-    val expanded = expand(q, ctx)
-    val gen      = sqlGeneratorFor(ctx.dbType)
-    val sql      = gen.print(expanded)
+    val expanded =
+      if ctx.dbType == DBType.Hive then
+        HiveHoistCTEs.hoist(expand(q, ctx))
+      else
+        expand(q, ctx)
+    val gen = sqlGeneratorFor(ctx.dbType)
+    val sql = gen.print(expanded)
 
     val query: String =
       if addHeader then
@@ -336,6 +341,15 @@ object GenSQL extends Phase("generate-sql"):
       s"creating table ${tableName} with ${feature} is not supported on ${context.dbType}",
       loc
     )
+
+  /** Hive takes the WITH clause before INSERT, not after it */
+  private def insertSQL(target: String, query: GeneratedSQL)(using ctx: Context): String =
+    query.plan match
+      case w: WithQuery if ctx.dbType == DBType.Hive =>
+        val gen = sqlGeneratorFor(ctx.dbType)
+        s"${gen.printWithClause(w)}\ninsert into ${target}\n${gen.print(w.queryBody)}"
+      case _ =>
+        s"insert into ${target}\n${query.sql}"
 
   // Unnamed columns have placeholder names such as <empty>
   private def isUnnamed(column: String): Boolean =
@@ -608,9 +622,10 @@ object GenSQL extends Phase("generate-sql"):
       a: AppendTo,
       fullTableName: String,
       declaredCols: List[ColumnDef],
-      baseSQL: String,
+      query: GeneratedSQL,
       describe: Option[DescribeQuery]
   )(using context: Context): List[String] =
+    val baseSQL = query.sql
     if declaredCols.nonEmpty then
       unsupportedColumnFeature(declaredCols).foreach { feature =>
         throw columnFeatureNotSupported(feature, fullTableName, a.sourceLocation)
@@ -643,10 +658,11 @@ object GenSQL extends Phase("generate-sql"):
           ""
       List(
         withHeader(createSQL, a.sourceLocation),
-        withHeader(s"insert into ${fullTableName}${columnList}\n${baseSQL}", a.sourceLocation)
+        withHeader(insertSQL(s"${fullTableName}${columnList}", query), a.sourceLocation)
       )
     else
       List(withHeader(s"create table ${fullTableName} as\n${baseSQL}", a.sourceLocation))
+    end if
 
   end appendToNewTableSQL
 
@@ -944,8 +960,7 @@ object GenSQL extends Phase("generate-sql"):
             statements += withHeader(mergeSQL, a.sourceLocation)
           case None =>
             // No existing table: nothing to merge with, so the keyed append reduces to a create
-            statements ++=
-              appendToNewTableSQL(a, fullTableName, declaredCols, baseSQL.sql, describe)
+            statements ++= appendToNewTableSQL(a, fullTableName, declaredCols, baseSQL, describe)
         end match
       case u: UpdateColumns =>
         val gen = sqlGeneratorFor(context.dbType)
@@ -993,13 +1008,9 @@ object GenSQL extends Phase("generate-sql"):
                   describe
                 ).map(cols => s" (${cols.mkString(", ")})").getOrElse("")
             statements +=
-              withHeader(
-                s"insert into ${fullTableName}${columnList}\n${baseSQL.sql}",
-                save.sourceLocation
-              )
+              withHeader(insertSQL(s"${fullTableName}${columnList}", baseSQL), save.sourceLocation)
           case None =>
-            statements ++=
-              appendToNewTableSQL(a, fullTableName, declaredCols, baseSQL.sql, describe)
+            statements ++= appendToNewTableSQL(a, fullTableName, declaredCols, baseSQL, describe)
       case a: AppendTo if a.isForFile && context.dbType == DBType.DuckDB =>
         val baseSQL    = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
         val targetPath = context.dataFilePath(a.targetName)
@@ -1044,11 +1055,7 @@ object GenSQL extends Phase("generate-sql"):
             ""
           else
             i.columns.map(writtenColumn).mkString(" (", ", ", ")")
-        val insertSQL = withHeader(
-          s"insert into ${i.targetName}${columns}\n${baseSQL.sql}",
-          i.sourceLocation
-        )
-        statements += insertSQL
+        statements += withHeader(insertSQL(s"${i.targetName}${columns}", baseSQL), i.sourceLocation)
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED

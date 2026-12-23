@@ -81,6 +81,9 @@ final class RuntimeFilter(
     if rows then
       perRow.foreach(this.perRow = _)
 
+  /** Drop the per-row filter, once no scan of its probe side reads on; the range stays */
+  private[exec] def dropRowFilter(): Unit = perRow = null
+
   /** Set the filter from the [min, max] range of the non-NULL build keys */
   def setRange(bounds: (Long, Long)): Unit =
     current = range(bounds._1, bounds._2)
@@ -94,7 +97,9 @@ object RuntimeFilter:
   /**
     * Set the filters of one build key `keys` (at rows `rows(0 until n)`, all non-NULL), computing
     * its range and its per-row filter once for all of them (a probe-side UNION ALL gives each input
-    * scan its own filter). `largeBitmaps`: see [[RowKeyFilter.of]]
+    * scan its own filter). `largeBitmaps`: see [[RowKeyFilter.of]]. A build past
+    * [[RowKeyFilter.MaxKeys]] rows without a bitmap gets a [[RowKeyFilter.largeBloom]] when
+    * `reserveBloom` counts its bytes; null for the range alone
     */
   def setAll(
       filters: Seq[RuntimeFilter],
@@ -102,7 +107,8 @@ object RuntimeFilter:
       rows: Array[Int],
       n: Int,
       runner: TaskRunner,
-      largeBitmaps: Boolean = false
+      largeBitmaps: Boolean = false,
+      reserveBloom: Long => Boolean = null
   ): Unit =
     keys match
       case s: StrVec =>
@@ -112,7 +118,15 @@ object RuntimeFilter:
         JoinBuildSteps
           .keyRange(keys, rows, n, runner)
           .foreach { bounds =>
-            lazy val perRow = RowKeyFilter.of(keys, rows, n, bounds._1, bounds._2, largeBitmaps)
+            val (lo, hi)    = bounds
+            lazy val perRow =
+              RowKeyFilter.of(keys, rows, n, lo, hi, largeBitmaps) match
+                case Some(f) if f.kind == RowKeyFilter.Kind.Range && reserveBloom != null =>
+                  RowKeyFilter
+                    .largeBloom(keys, rows, n, lo, hi, runner, reserveBloom)
+                    .orElse(Some(f))
+                case f =>
+                  f
             filters.foreach(_.set(bounds, perRow))
           }
 

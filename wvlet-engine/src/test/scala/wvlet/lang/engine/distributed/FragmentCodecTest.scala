@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
 class FragmentCodecTest extends UniTest:
@@ -163,6 +164,21 @@ class FragmentCodecTest extends UniTest:
         o.descriptor shouldBe src.descriptor
         cols shouldBe columns
         read shouldBe Some(IndexedSeq(0))
+      case other =>
+        fail(s"Not a scan: ${other}")
+  }
+
+  test("should decode the filter of a scan") {
+    val src     = JsonSource("p", "spec/basic/person.json")
+    val columns = IndexedSeq(col(0, "id", PType.Int64))
+    val date    = java.time.LocalDate.of(2026, 12, 23)
+    val filter  =
+      !(ParquetFilter.OneOf("a", Seq("x", 1L, date)) || ParquetFilter.IsNull("b")) &&
+        ParquetFilter.col("c") >= date
+    val scan = RuntimePlan.Scan(src, columns, Some(IndexedSeq(0)), Some(filter))
+    FragmentCodec.decode(FragmentCodec.encode(scan)) match
+      case RuntimePlan.Scan(_, _, _, f) =>
+        f shouldBe Some(filter)
       case other =>
         fail(s"Not a scan: ${other}")
   }

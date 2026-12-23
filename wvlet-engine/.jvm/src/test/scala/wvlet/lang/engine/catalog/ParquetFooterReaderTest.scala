@@ -23,6 +23,7 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.sql.DriverManager
 import scala.jdk.CollectionConverters.*
 import scala.util.Random
 import scala.util.Try
@@ -102,6 +103,40 @@ class ParquetFooterReaderTest extends UniTest:
         .toOption
         .flatten
         .foreach(m => Try(text(m)).toOption shouldBe uniText(bytes).toOption)
+  }
+
+  test("should leave the wrong decimal bounds of old Arrow C++ versions to uni") {
+    val file = Files.createTempDirectory("wvlet-footer").resolve("d.parquet")
+    val c    = DriverManager.getConnection("jdbc:duckdb:")
+    try c
+        .createStatement()
+        .execute(s"copy (select 1.27::decimal(38, 2) as d) to '${file}' (format parquet)")
+    finally c.close()
+    val bytes                   = Files.readAllBytes(file)
+    def decoded(b: Array[Byte]) =
+      val (off, len) = footerOf(b)
+      ParquetFooterReader.decode(b, off, len)
+    def hasBounds(m: FileMetaData) = m
+      .rowGroups
+      .head
+      .columns
+      .head
+      .statistics
+      .exists(_.min.isDefined)
+    val m = decoded(bytes).get
+    hasBounds(m) shouldBe true
+    // The same file, written by another version
+    val writer = m.createdBy.get
+    val at     = String(bytes, "ISO-8859-1").lastIndexOf(writer)
+    val old    = bytes.clone()
+    "parquet-cpp version 1.5.1".padTo(writer.length, ' ').getBytes("UTF-8").copyToArray(old, at)
+    decoded(old) shouldBe None
+    val f = ParquetFooterReader.open(ByteSource.ofBytes(old))
+    try
+      f.metadata.createdBy.get shouldContain "parquet-cpp version 1.5.1"
+      hasBounds(f.metadata) shouldBe false
+    finally
+      f.close()
   }
 
   test("should fail to read chunks past the end of a cut file with uni's error") {

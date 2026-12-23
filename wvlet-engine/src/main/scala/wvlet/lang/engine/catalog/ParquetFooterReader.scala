@@ -127,12 +127,31 @@ private[engine] object ParquetFooterReader:
         else
           r.skip(tpe, 0)
       }
-      Option.when(groups != null)(
-        restOf(bytes, off, len, listStart, listEnd).copy(rowGroups = groups)
-      )
+      Option
+        .when(groups != null)(restOf(bytes, off, len, listStart, listEnd))
+        .filterNot(mayHaveWrongDecimalBounds)
+        .map(_.copy(rowGroups = groups))
     catch
       case Unsupported =>
         None
+
+  /**
+    * True for DECIMALs stored as bytes by Arrow C++ before 4.0.0, whose bounds can exclude values
+    * of the column (PARQUET-1655). uni drops these bounds
+    */
+  private def mayHaveWrongDecimalBounds(m: FileMetaData): Boolean =
+    m.createdBy.exists(_.startsWith("parquet-cpp version")) &&
+      m.schema
+        .exists { e =>
+          (e.physicalType, e.logicalType) match
+            case (
+                  Some(PhysicalType.BYTE_ARRAY | PhysicalType.FIXED_LEN_BYTE_ARRAY),
+                  Some(LogicalType.Decimal(_, _))
+                ) =>
+              true
+            case _ =>
+              false
+        }
 
   /** The footer without its row groups, the list at [listStart, listEnd), as uni reads it */
   private def restOf(
@@ -554,15 +573,26 @@ private[engine] object ParquetFooterReader:
           case _ =>
             skip(tpe, 0)
       }
+      // The deprecated fields, whose order isn't defined for strings, only when both others are absent
+      val legacy = max.isEmpty && min.isEmpty
       Statistics(
-        min = min.orElse(legacyMin),
-        max = max.orElse(legacyMax),
+        min =
+          if legacy then
+            legacyMin
+          else
+            min
+        ,
+        max =
+          if legacy then
+            legacyMax
+          else
+            max
+        ,
         nullCount = nullCount,
         distinctCount = distinctCount,
         isMinExact = isMinExact,
         isMaxExact = isMaxExact,
-        // The deprecated fields, whose order isn't defined for strings
-        isLegacyMinMax = max.isEmpty && min.isEmpty
+        isLegacyMinMax = legacy
       )
 
     end statistics

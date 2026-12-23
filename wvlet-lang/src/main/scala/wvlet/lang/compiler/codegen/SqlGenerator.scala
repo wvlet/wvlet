@@ -187,6 +187,7 @@ object SqlGenerator:
       groupByDistinct: Boolean = false,
       aggregated: Boolean = false,
       having: List[Filter] = Nil,
+      qualify: Option[Expression] = None,
       orderBy: List[SortItem] = Nil,
       inputOrder: Boolean = false,
       orderReadsInput: Boolean = false,
@@ -203,7 +204,12 @@ object SqlGenerator:
     private def hasLimit: Boolean   = limit.nonEmpty
 
     /** True if the select list has window functions, which read every row of their input */
-    lazy val windowed: Boolean = selectItems.exists(hasWindow)
+    lazy val windowed: Boolean = qualify.nonEmpty || selectItems.exists(hasWindow)
+
+    /** Whether a QUALIFY and the select list that it filters can join this block */
+    def acceptsQualify: Boolean =
+      !hasWhere && !hasGroup && !hasHaving && !hasSelect && !isDistinct && qualify.isEmpty &&
+        (!hasOrderBy || orderReadsInput)
 
     /**
       * Whether an operator applied before every clause of this block can join it. It can when no
@@ -271,7 +277,7 @@ object SqlGenerator:
         false
 
   /** Whether `e` has window functions, not counting those of its subqueries */
-  private[codegen] def hasWindow(e: Expression): Boolean =
+  private[compiler] def hasWindow(e: Expression): Boolean =
     isWindow(e) || operands(e).exists(hasWindow)
 
   /** The expressions `e` evaluates on each row, without those of its subqueries */
@@ -489,6 +495,22 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
+  private[codegen] def isAggregateCall(e: Expression): Boolean =
+    e match
+      case i: InterpolatedString =>
+        i.parts
+          .exists {
+            case s: StringPart =>
+              calledName
+                .findAllMatchIn(s.stringValue)
+                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
+            case _ =>
+              false
+          }
+      case other =>
+        AggregationFunctions.operandsOf(other).isDefined
+
   /**
     * The sort key `e` of a flow `order by` with the columns that the select list `items` computes
     * or renames written out, so that it reads them where SQL would read the input columns: SQL
@@ -496,11 +518,14 @@ object SqlGenerator:
     * SELECT
     * @param isOwned
     *   the parts of `e` whose names already mean the input columns
+    * @param readsWindows
+    *   whether `e` may read window columns, which a window can't
     */
   def readComputedColumns(
       e: Expression,
       items: List[Attribute],
-      isOwned: Expression => Boolean = _ => false
+      isOwned: Expression => Boolean = _ => false,
+      readsWindows: Boolean = false
   ): Expression =
     val computed: Map[String, Expression] =
       items
@@ -531,6 +556,8 @@ object SqlGenerator:
           own(x)
         case d: DotRef =>
           own(d.name)
+        case FunctionApply(name: Identifier, _, _, _, _, _) =>
+          own(name)
         case l: LambdaExpr =>
           val vars = l.args.map(_.leafName.toLowerCase).toSet
           l.args.foreach(owned.put(_, ()))
@@ -555,7 +582,7 @@ object SqlGenerator:
         case id: Identifier
             if !owned.containsKey(id) && computed.contains(id.leafName.toLowerCase) =>
           val value = computed(id.leafName.toLowerCase)
-          if hasWindow(value) then
+          if !readsWindows && hasWindow(value) then
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(
@@ -596,7 +623,7 @@ object SqlGenerator:
     * The column name a select item outputs: its alias, or the field of an unaliased reference such
     * as `s.y`
     */
-  private def outputName(item: Attribute): Option[String] =
+  private[codegen] def outputName(item: Attribute): Option[String] =
     item match
       case SingleColumn(name, q: QualifiedName, _) if name.isEmpty =>
         Some(q.leafName)
@@ -913,6 +940,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   def print(e: Expression): String =
     val doc = expr(e)
     formatter.render(0, doc)
+
+  /** The WITH clause of `q`, without its body */
+  def printWithClause(q: WithQuery): String = formatter.render(0, withClause(q)(using InStatement))
 
   override def render(l: LogicalPlan): Doc =
     def iter(plan: LogicalPlan): Doc =
@@ -1563,6 +1593,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         unsupportedNode(s"Update ${u.nodeName}", u.span)
 
+  private def withClause(q: WithQuery)(using sc: SyntaxContext): Doc =
+    val subQueries: List[Doc] = q
+      .queryDefs
+      .map { w =>
+        val subQuery = query(w.child, SQLBlock())(using InStatement)
+        wl(tableAliasOf(w), "as", indentedParen(subQuery))
+      }
+    wl("with", concat(subQueries, text(",") + linebreak))
+
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
@@ -1590,20 +1629,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case e: EmptyRelation =>
         selectAll(empty, block)
       case q: WithQuery =>
-        val subQueries: List[Doc] = q
-          .queryDefs
-          .map { w =>
-            val subQuery = query(w.child, SQLBlock())(using InStatement)
-            wl(tableAliasOf(w), "as", indentedParen(subQuery))
-          }
-        val body     = query(q.queryBody, SQLBlock())
-        val withStmt = wl("with", concat(subQueries, text(",") + linebreak))
-        selectExpr(withStmt + linebreak + body)
+        val body = query(q.queryBody, SQLBlock())
+        selectExpr(withClause(q) + linebreak + body)
       // A node whose clause cannot join the block falls through to the nested-relation case below
       case o: Offset if block.accepts(FoldOp.Offset) =>
         relation(o.child, block.copy(offset = Some(o.rows)))
       case l: Limit if block.accepts(FoldOp.Limit) =>
         relation(l.child, block.copy(limit = Some(l.limit)))
+      case s @ Sort(q: Qualify, _, _, _) if !dbType.supportQualify =>
+        relation(QualifyRewrite(q, Some(s), sortsInside = false), block)
       case s: Sort if block.accepts(sortOp(s, block)) =>
         relation(
           s.child,
@@ -1613,6 +1647,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             orderReadsInput = s.readsInput
           )
         )
+      case q: Qualify if !dbType.supportQualify =>
+        relation(QualifyRewrite(q, None, sortsInside = false), block)
+      case q: Qualify if block.acceptsQualify =>
+        relation(q.child, block.copy(qualify = Some(q.cond)))
+      case q: Qualify =>
+        nestedSelect(q, block)
       case h: PartitioningHint =>
         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
         if dbType == DBType.Hive then
@@ -1748,7 +1788,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
             // VALUES with alias needs parentheses
-            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
+            selectAll(group(wl(paren(values(v, a.columnNames)), "as", tableAlias)), block)
           case child =>
             selectAll(
               group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
@@ -2775,22 +2815,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end selectItemsOf
 
-  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
-  private def isAggregateCall(e: Expression): Boolean =
-    e match
-      case i: InterpolatedString =>
-        i.parts
-          .exists {
-            case s: StringPart =>
-              calledName
-                .findAllMatchIn(s.stringValue)
-                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
-            case _ =>
-              false
-          }
-      case other =>
-        AggregationFunctions.operandsOf(other).isDefined
-
   private def readGroupingKeys(item: Attribute, g: GroupBy): Attribute =
     item match
       case c @ SingleColumn(_, _: GroupingKey, _) =>
@@ -3264,6 +3288,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       if block.having.nonEmpty then
         val cond = Expression.concatWithAnd(block.having.map(_.filterExpr))
         s += group(wl("having", indented(expr(cond))))
+      block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(cl(block.orderBy.map(x => expr(x))))))
       if block.limit.nonEmpty then
@@ -3365,16 +3390,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
-  private def values(values: Values)(using sc: SyntaxContext): Doc =
-    val rows: List[Doc] = values
-      .rows
-      .map {
-        case a: ArrayConstructor =>
-          paren(cl(a.values.map(expr)))
-        case other =>
-          expr(other)
-      }
-    text("values") + nest(wsOrNL + cl(rows))
+  /** The rows of a table value, whose alias has the column names `aliased` */
+  private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
+      sc: SyntaxContext
+  ): Doc =
+    val columns =
+      values.schema match
+        case s: SchemaType if s.columnTypes.nonEmpty =>
+          s.columnTypes
+        case _ =>
+          aliased.getOrElse(Nil)
+    if values.rows.isEmpty && columns.nonEmpty then
+      noRows(columns)
+    else
+      val rows: List[Doc] = values
+        .rows
+        .map {
+          case a: ArrayConstructor =>
+            paren(cl(a.values.map(expr)))
+          case other =>
+            expr(other)
+        }
+      text("values") + nest(wsOrNL + cl(rows))
+
+  // SQL has no VALUES without rows
+  private def noRows(columns: List[NamedType])(using sc: SyntaxContext): Doc =
+    val nulls = columns.map { c =>
+      val n = NullLiteral(NoSpan)
+      expr(
+        if c.dataType.isResolved then
+          Cast(n, c.dataType, span = NoSpan)
+        else
+          n
+      )
+    }
+    wl("select", cl(nulls), "where", "1 = 0")
 
   /**
     * `pivotExpr` with the grouping keys of `p`. The GROUP BY of a DuckDB pivot takes no aliases, so

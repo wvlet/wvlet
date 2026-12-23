@@ -82,7 +82,7 @@ class PlanScriptRunner(
         catalog = engine.catalog,
         schema = engine.schema,
         dbType = engine.dbType
-      )
+      ).withTypeRemoteFiles(true)
     )
     engineSession.foreach { session =>
       c.setDefaultCatalog(session.catalog)

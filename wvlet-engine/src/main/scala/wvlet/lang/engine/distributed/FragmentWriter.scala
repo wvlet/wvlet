@@ -415,6 +415,13 @@ private[distributed] class FragmentWriter(
         int(T.FOr)
         filter(a)
         filter(b)
+      case ParquetFilter.OneOf(c, values) =>
+        int(T.FOneOf)
+        str(c)
+        seq(values)(filterValue)
+      case ParquetFilter.Not(x) =>
+        int(T.FNot)
+        filter(x)
       case in: ParquetFilter.In =>
         int(T.FLocal)
         local("key set filter", in)

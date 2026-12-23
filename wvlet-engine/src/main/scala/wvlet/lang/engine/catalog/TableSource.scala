@@ -2895,17 +2895,22 @@ object EngineCatalog:
   /**
     * An empty compile-time catalog named `catalogName` that also resolves the built-in benchmark
     * tables (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]]), so the typer knows their columns, and
-    * those of data files through `fileSchema` (see [[WvletEngine.fileSchema]])
+    * those of data files through `fileSchema` and `remoteFileSchema` (see
+    * [[WvletEngine.fileSchema]])
     */
   def compileCatalog(
       catalogName: String,
       dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
       fileSchema: String => Option[DataType.SchemaType] = _ => None,
-      extra: CompileTables = CompileTables.none
+      extra: CompileTables = CompileTables.none,
+      remoteFileSchema: String => Option[DataType.SchemaType] = _ => None
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
+
+      override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] =
+        remoteFileSchema(path)
 
       override def builtInCatalogNames: Seq[String] = BenchmarkCatalogs.catalogNames
 

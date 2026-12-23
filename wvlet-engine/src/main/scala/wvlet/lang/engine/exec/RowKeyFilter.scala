@@ -27,9 +27,10 @@ import java.util.concurrent.atomic.AtomicLong
   *   - `Bitmap`: one bit per value of [lo, hi], exact. Used when the range is dense enough.
   *   - `Bloom`: a register-blocked Bloom filter (one 64-bit word per key, 4 bits set) within [lo,
   *     hi], with about 1% false positives at 16 bits per key.
-  *   - `Range`: only [lo, hi], for builds with more keys than [[RowKeyFilter.MaxKeys]] (unless,
-  *     with `large_build_row_filter`, their range fits a bitmap of
-  *     [[RowKeyFilter.MaxLargeBitmapBits]]).
+  *   - `Range`: only [lo, hi], for builds with more keys than [[RowKeyFilter.MaxKeys]], unless
+  *     their range fits a bitmap of [[RowKeyFilter.MaxLargeBitmapBits]] (`large_build_row_filter`)
+  *     or they get a Bloom filter filled in tasks ([[RowKeyFilter.largeBloom]],
+  *     `large_build_bloom_filter`).
   *
   * A Bloom filter over at most [[RowKeyFilter.MaxSortedKeys]] build rows also keeps their keys
   * sorted (`sorted`), so that [[mayIntersect]] can tell exactly whether a Parquet row group's [min,
@@ -368,6 +369,68 @@ object RowKeyFilter:
     */
   val MaxLargeBitmapBits: Long = 1L << 27
 
+  /** The most build rows of a [[largeBloom]], whose filter takes 128 MB */
+  val MaxLargeBloomKeys: Int = 1 << 26
+
+  /** Large Bloom filters made (for tests and benches) */
+  val largeBlooms: AtomicLong = AtomicLong(0)
+
+  /**
+    * The words of a Bloom filter over n build rows: a power of two, at least two so that the word
+    * index shift stays below 64
+    */
+  private def bloomWords(n: Int): Int = Integer.highestOneBit(
+    math.max(2, (n.toLong * BloomBits / 64).toInt) * 2 - 1
+  )
+
+  /**
+    * A Bloom filter over a build with more than [[MaxKeys]] rows, filled by tasks of `runner`,
+    * which OR their bits into one array ([[AtomicWords]]): on the calling thread, 15M keys would
+    * take longer than the probe saves. `reserve` counts its bytes and says whether the query has
+    * room for them. None when it hasn't, for more than [[MaxLargeBloomKeys]] rows, when the keys
+    * may fill at least half of [lo, hi] (the filter would only pause), or without threads to fill
+    * it. The keys are the integers at rows `rows(0 until n)` of `keys`
+    */
+  private[exec] def largeBloom(
+      keys: Vec,
+      rows: Array[Int],
+      n: Int,
+      lo: Long,
+      hi: Long,
+      runner: TaskRunner,
+      reserve: Long => Boolean
+  ): Option[RowKeyFilter] =
+    // A span past the Long range is negative, and sparse
+    val span   = hi - lo + 1
+    val sparse = span <= 0 || span / 2 > n
+    if n > MaxLargeBloomKeys || !sparse || runner.parallelism <= 1 || !AtomicWords.isSupported then
+      return None
+    val words = bloomWords(n)
+    if !reserve(words * 8L) then
+      return None
+    val bits  = new Array[Long](words)
+    val shift = 64 - Integer.numberOfTrailingZeros(words)
+    val ch    = JoinBuildSteps.chunks(n, JoinBuildSteps.taskCount(runner))
+    inline def fill(c: Int, inline key: Int => Long): Unit =
+      var j = ch(c)
+      while j < ch(c + 1) do
+        val h = mix(key(rows(j)))
+        AtomicWords.or(bits, (h >>> shift).toInt, maskOf(h))
+        j += 1
+    keys match
+      case v: IntVec =>
+        val a = v.values
+        JoinBuildSteps.runAll(ch.length - 1, runner)(c => fill(c, i => a(i).toLong))
+      case v: LongVec =>
+        val a = v.values
+        JoinBuildSteps.runAll(ch.length - 1, runner)(c => fill(c, i => a(i)))
+      case _ =>
+        return None
+    largeBlooms.incrementAndGet()
+    Some(RowKeyFilter(Kind.Bloom, lo, hi, bits, shift, n))
+
+  end largeBloom
+
   /**
     * The bitmap filter of a build's keys, bit `x - lo` set for each key x ([[SpilledKeyBitmap]]):
     * `lo` is a multiple of 64 at or below the smallest key, `hi` the largest, and `n` the rows
@@ -423,8 +486,7 @@ object RowKeyFilter:
         j += 1
       Some(RowKeyFilter(Kind.Bitmap, lo, hi, bits, 0, n))
     else
-      // At least two words, so that the word index shift stays below 64
-      val words = Integer.highestOneBit(math.max(2, (n.toLong * BloomBits / 64).toInt) * 2 - 1)
+      val words = bloomWords(n)
       val bits  = new Array[Long](words)
       val shift = 64 - Integer.numberOfTrailingZeros(words)
       var j     = 0

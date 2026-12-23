@@ -584,6 +584,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // RowKeyFilterTest checks the bitmap past MaxKeys
     Optimization.LargeBuildRowFilter ->
       "Changes which per-row filter a large join build sets, not the plan",
+    // RowKeyFilterTest and LargeBuildBloomTest check the Bloom filter past MaxKeys
+    Optimization.LargeBuildBloomFilter ->
+      "Changes which per-row filter a large join build sets, not the plan",
     // JoinSpillTest checks spilled joins with and without the Bloom filter
     Optimization.SpillJoinProbeBloom ->
       "Changes which probe rows of a spilled join go to files, not the plan",

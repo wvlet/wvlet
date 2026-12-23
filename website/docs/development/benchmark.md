@@ -153,17 +153,56 @@ Execution time here includes the JDBC round trip and building the `QueryResult`,
 
 ## Columnar engine on Scala Native
 
-`spec/tpch/bench/run_native_bench.sh` runs the `spec/tpch` queries on the engine inside a Scala Native `wvc` binary, one process per query, and prints each run's wall time, peak RSS, and exit status. A crash or an OutOfMemoryError shows up as a non-zero status followed by the process's error output. The wall time covers the whole process: start-up, compilation, planning, execution, and printing the result.
+`spec/tpch/bench/run_native_bench.sh` runs the `spec/tpch` queries (or, with `SUITE=tpcds`, the `spec/tpcds` queries) on the engine inside a Scala Native `wvc` binary, one process per query, and prints each run's wall time, peak RSS, and exit status. A crash or an OutOfMemoryError shows up as a non-zero status followed by the process's error output. The wall time covers the whole process: start-up, compilation, planning, execution, and printing the result.
 
 ```bash
 # release-fast build; SCALANATIVE_GC=boehm builds the Boehm variant for comparison
 SCALANATIVE_MODE=release-fast SCALANATIVE_GC=immix ./sbt wvc/nativeLink
 cp target/out/native0.5/scala-*/wvc/wvc target/wvc-immix
-# 5 rounds of q1-q22 on the SF1 data that engine-bench tpch generates (spec/tpch/data for tiny data)
+# 5 rounds of q1-q22 on the SF1 data that engine-bench tpch or tpcds --sf 1 generates (spec/tpch/data for tiny data)
 spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpch-sf1 5
+SUITE=tpcds spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpcds-sf1 3
 ```
 
-On Scala Native 0.5.13 (Apple M5 Pro, 18 cores, 48 GB, 5 alternating rounds per GC), all 22 queries completed in all 220 runs. The sum of the per-query median wall times was 6.0 s with Immix and 9.9 s with Boehm. Peak RSS was 981 MB with Immix (median over queries 421 MB) and 583 MB with Boehm (196 MB). Immix's heap grows past the live data, and `GC_MAXIMUM_HEAP_SIZE` bounds it: 768M ran every query at 806 MB peak and about 10% slower, while 512M and 256M ran out of heap on 2 and 15 of 44 runs. The engine's live data grows with the input, so `wvc` ships with no cap. Set `GC_MAXIMUM_HEAP_SIZE` to bound its memory.
+Results of these commands with Immix on an NVIDIA DGX Spark (Linux aarch64, 20 cores, 121 GB), commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. Every run succeeded:
+
+| Suite at SF1 | Queries × rounds | Sum of median wall times | Median query | Peak RSS, median query | Peak RSS, largest query |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TPC-H | 22 × 5 | 4.2 s | 0.18 s | 329 MB | 498 MB (q9) |
+| TPC-DS | 99 × 3 | 24.7 s | 0.24 s | 316 MB | 926 MB (q23) |
+
+The `wvc` binary of that build is 76.7 MB, or 57.3 MB after `strip` and 15.2 MB after `strip` and `gzip -9`.
+
+Cold start of one process on the same machine, next to the DuckDB 2.0.1 CLI: the median wall time of 31 alternating runs and the peak RSS, with files in the page cache.
+
+| Query | `wvc run` | `duckdb -c` |
+| --- | ---: | ---: |
+| `select 1 as x` | 68 ms, 83 MB | 40 ms, 42 MB |
+| Count the rows of SF1 `lineitem` (6M) by `l_returnflag` | 101 ms, 202 MB | 52 ms, 62 MB |
+
+To compare the garbage collectors, an earlier run used Scala Native 0.5.13 on a Mac (Apple M5 Pro, 18 cores, 48 GB, 5 alternating rounds per GC). All 22 queries completed in all 220 runs. The sum of the per-query median wall times was 6.0 s with Immix and 9.9 s with Boehm. Peak RSS was 981 MB with Immix (median over queries 421 MB) and 583 MB with Boehm (196 MB). Immix's heap grows past the live data, and `GC_MAXIMUM_HEAP_SIZE` bounds it: 768M ran every query at 806 MB peak and about 10% slower, while 512M and 256M ran out of heap on 2 and 15 of 44 runs. The engine's live data grows with the input, so `wvc` ships with no cap. Set `GC_MAXIMUM_HEAP_SIZE` to bound its memory.
+
+## Columnar engine in the browser
+
+The [Playground](https://wvlet.org/wvlet/playground/) runs the engine compiled to JavaScript. `wvlet-ui-playground/scripts/time-to-first-row.mjs` opens it in headless Chrome from a local server and measures the time from navigation to the frame that shows the first result row:
+
+```bash
+./sbt playground/fullLinkJS
+pnpm run build-playground    # prints the bundle's sizes
+node wvlet-ui-playground/scripts/time-to-first-row.mjs 9
+```
+
+The JavaScript bundle holds the compiler, the engine, the Parquet and Iceberg readers, and the UI. It is 8.16 MB, or 2.23 MB with `gzip -9`; the page's CSS and HTML add 15 KB.
+
+Median (and range) of 9 runs, each with a new browser profile, on Chrome 159 and an Apple M5 Pro, commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. The second visit has the bundle in the HTTP cache:
+
+| Query | First visit | Second visit |
+| --- | ---: | ---: |
+| Aggregate `lineitem`, generated in the page at SF0.01 | 581 ms (571–628) | 639 ms (621–711) |
+| Aggregate a 0.6 MB Parquet file by its URL | 631 ms (609–774) | 684 ms (655–725) |
+| Aggregate an Iceberg table by its URL | 756 ms (690–803) | 810 ms (758–936) |
+
+The server runs on the same machine, so the times leave out the network. The second visit is therefore no faster. On a first visit over a network, add the time to download the 2.26 MB page.
 
 ## Manual recipe: `EXPLAIN ANALYZE` on the duckdb CLI
 

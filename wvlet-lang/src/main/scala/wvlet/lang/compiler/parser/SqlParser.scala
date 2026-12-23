@@ -7,6 +7,8 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.codegen.QualifyRewrite
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlToken.EOF
 import wvlet.lang.compiler.parser.SqlToken.ROW
 import wvlet.lang.compiler.parser.SqlToken.STAR
@@ -256,11 +258,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             stmt :: statementList()
           case SqlToken.EOF =>
             List(stmt)
-          case SqlToken.QUALIFY =>
-            unexpected(
-              scanner.lookAhead(),
-              "QUALIFY is not supported. Compute the window function in a subquery and filter it with WHERE"
-            )
           case _ =>
             // Ignoring the rest would run a different query, e.g., without a misspelled WHERE
             unexpected(scanner.lookAhead())
@@ -1812,10 +1809,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         r = having(g)
 
         val p = Project(r, items, spanFrom(t))
-        if isDistinct then
-          r = Distinct(p, spanFrom(t))
-        else
-          r = p
+        qualify(p) match
+          case Some(q) if isDistinct =>
+            val w = SingleColumn(NameExpr.EmptyName, Wildcard(q.span), q.span)
+            r = Distinct(Project(q, List(w), spanFrom(t)), spanFrom(t))
+          case Some(q) =>
+            r = q
+          case None if isDistinct =>
+            r = Distinct(p, spanFrom(t))
+          case None =>
+            r = p
 
 //        g match
 //            case g: GroupBy =>
@@ -2206,6 +2209,18 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         input
 
+  private def qualify(select: Project): Option[Qualify] =
+    val t = scanner.lookAhead()
+    t.token match
+      case SqlToken.QUALIFY =>
+        consume(SqlToken.QUALIFY)
+        val cond = booleanExpression()
+        if !(cond :: select.selectItems).exists(SqlGenerator.hasWindow) then
+          unexpected(t, "QUALIFY needs a window function in it or in the SELECT list. Use WHERE")
+        Some(Qualify(select, cond, spanFrom(t)))
+      case _ =>
+        None
+
   /**
     * The clauses ending a query: ORDER BY, LIMIT / OFFSET / FETCH, and Hive's CLUSTER / DISTRIBUTE
     * / SORT BY, which come before LIMIT
@@ -2239,12 +2254,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     r match
       case p: Project if p.selectItems.forall(single) =>
         Some(p.selectItems.size)
+      case Project(q: Qualify, _, _) =>
+        // SELECT DISTINCT ... QUALIFY
+        outputColumns(q)
+      case q: Qualify =>
+        outputColumns(q.child)
       case d: Distinct =>
         outputColumns(d.child)
       case s: SetOperation =>
         s.children.headOption.flatMap(outputColumns)
       case _ =>
         None
+
+  end outputColumns
 
   def orderBy(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -2263,7 +2285,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             }
             .foreach(l => unexpected(l, s"ORDER term out of range - should be between 1 and ${n}"))
         }
-        Sort(input, items, spanFrom(t), readsInput = true)
+        val keys =
+          input match
+            case Distinct(Project(q: Qualify, _, _), _) =>
+              items.map(k => k.copy(sortKey = QualifyRewrite.distinctSortKey(k.sortKey, q)))
+            case _ =>
+              items
+        Sort(input, keys, spanFrom(t), readsInput = true)
       case _ =>
         input
 

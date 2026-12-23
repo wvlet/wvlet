@@ -143,7 +143,7 @@ WVLET_GPU_POOL_FRACTION=0.7 WVLET_GPU_CACHE_FRACTION=0.6 \
 | q22 | 106 | 1,265 | 127 |
 | **total** | **9.17 s** | 99.3 s | 5.10 s |
 
-To run it on a Spark (JDK 17+ and this repository checked out there):
+To run it on a Spark (JDK 24+ and this repository checked out there):
 
 ```sh
 ln -s ~/wvlet-gpu-bench/tpch-sf10 target/tpch-sf10     # or let the bench generate it

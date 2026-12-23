@@ -47,6 +47,8 @@ enum DBType(
     val supportStarRename: Boolean = false,
     // `* exclude (t.a)` and `* rename (t.a as b)` are supported
     val supportQualifiedStarModifiers: Boolean = false,
+    // The QUALIFY clause is supported
+    val supportQualify: Boolean = false,
     // `* replace (a + 1 as a)` is supported
     val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
@@ -114,6 +116,7 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
+        supportQualify = true,
         supportStarRename = true,
         supportQualifiedStarModifiers = true,
         supportStarReplace = true
@@ -152,6 +155,7 @@ enum DBType(
   case BigQuery
       extends DBType(
         starExcludeKeyword = Some("except"),
+        supportQualify = true,
         supportStarReplace = true,
         supportNaturalJoin = false,
         identifierQuote = IdentifierQuote.BackQuoteWithEscapes
@@ -160,7 +164,7 @@ enum DBType(
   case MySQL      extends DBType
   case PostgreSQL extends DBType
   case SQLite     extends DBType
-  case Redshift   extends DBType
+  case Redshift   extends DBType(supportQualify = true)
   case Snowflake
       extends DBType(
         supportCreateOrReplace = true,
@@ -170,6 +174,7 @@ enum DBType(
         requireParenForValues = true,
         supportRLike = true,
         starExcludeKeyword = Some("exclude"),
+        supportQualify = true,
         supportStarRename = true,
         supportStarReplace = true
       )
@@ -187,6 +192,7 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
+        supportQualify = true,
         supportStarRename = true,
         supportStarReplace = true
       )
@@ -194,7 +200,11 @@ enum DBType(
   // The in-process wvlet columnar engine (wvlet-engine), which executes typed plans directly.
   // Its function semantics follow DuckDB, against which the engine is conformance-tested
   case Wvlet
-      extends DBType(supportStructExpr = true, mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue)
+      extends DBType(
+        supportStructExpr = true,
+        supportQualify = true,
+        mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue
+      )
 
   case Generic extends DBType
 
