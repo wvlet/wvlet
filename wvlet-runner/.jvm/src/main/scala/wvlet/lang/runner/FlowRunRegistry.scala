@@ -23,6 +23,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -172,7 +173,8 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
     s"${runId.toLowerCase}.cancel"
   )
 
-  override def save(record: FlowRunRecord): Unit =
+  // Synchronized with refreshLease, which reads a record and writes it back
+  override def save(record: FlowRunRecord): Unit = synchronized {
     Files.createDirectories(registryDir)
     // Write to a temp file first so that concurrent readers never observe a truncated record
     val tmp = Files.createTempFile(registryDir, record.runId.toLowerCase, ".tmp")
@@ -186,6 +188,11 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
       )
     finally
       Files.deleteIfExists(tmp)
+  }
+
+  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = synchronized {
+    get(runId).foreach(r => save(r.copy(leaseExpiresAtMillis = Some(leaseExpiresAtMillis))))
+  }
 
   override def get(runId: String): Option[FlowRunRecord] =
     val f = fileFor(runId)
@@ -198,14 +205,16 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
     if !Files.isDirectory(registryDir) then
       Nil
     else
-      Files
-        .list(registryDir)
-        .iterator()
-        .asScala
-        .filter(_.getFileName.toString.endsWith(".json"))
-        .flatMap(readRecord)
-        .toList
-        .sortBy(-_.startedAtMillis)
+      Using.resource(Files.list(registryDir)) { files =>
+        files
+          .iterator()
+          .asScala
+          .filter(_.getFileName.toString.endsWith(".json"))
+          .flatMap(readRecord)
+          .toList
+          .sortBy(r => (r.startedAtMillis, r.runId.toLowerCase))
+          .reverse
+      }
 
   override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean =
     // File-based claims cannot be made atomic across processes without lock files; this
@@ -233,9 +242,10 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
     cancelMarkerFor(runId)
   )
 
-  override def delete(runId: String): Unit =
+  override def delete(runId: String): Unit = synchronized {
     Files.deleteIfExists(fileFor(runId))
     Files.deleteIfExists(cancelMarkerFor(runId))
+  }
 
   private def readRecord(f: Path): Option[FlowRunRecord] =
     try
