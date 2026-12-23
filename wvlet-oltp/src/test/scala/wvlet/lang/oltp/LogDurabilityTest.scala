@@ -13,6 +13,8 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.sim.SimCrash
 import wvlet.lang.oltp.sim.SimFileSystem
 import wvlet.uni.io.IOPath
@@ -46,6 +48,38 @@ class LogDurabilityTest extends UniTest:
     SegmentCommitLog(dir, fs = fs).append(records(1 to 5))
     fs.crash()
     SegmentCommitLog(dir, fs = fs).lastVersion shouldBe 5L
+  }
+
+  test("should cut a group whose sync failed, and keep later ones through a power loss") {
+    // The failed group is in the last segment, or in a new one of its own
+    Seq(64L << 20, 1L).foreach { segmentBytes =>
+      val fs                           = disk()
+      def open(cutAfter: Option[Long]) = SegmentCommitLog(
+        IOPath.parse("/store/log"),
+        segmentBytes = segmentBytes,
+        fs = fs,
+        cutAfter = cutAfter
+      )
+      val log = open(None)
+      log.append(records(1 to 2))
+      fs.failSyncs = true
+      intercept[Exception](log.append(records(3 to 4)))
+      log.close()
+      // A cut that can't be synced fails the open
+      intercept[Exception](open(Some(2L)))
+      fs.failSyncs = false
+
+      // Never cuts below what was acknowledged
+      intercept[WvletLangException](open(Some(5L))).statusCode shouldBe
+        StatusCode.CORRUPTED_LOG_RECORD
+
+      val reopened = open(Some(2L))
+      reopened.lastVersion shouldBe 2L
+      reopened.append(records(3 to 3))
+      reopened.close()
+      fs.crash()
+      open(None).readFrom(1).toList shouldBe records(1 to 3).toList
+    }
   }
 
   test("should keep every acknowledged group of a segment log through crashes in any write") {

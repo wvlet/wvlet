@@ -62,6 +62,8 @@ Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't crea
 Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
 :::
 
+If a write to the folder fails, for example because the disk is full, the commit fails. The next transaction opens the store again, so you don't need to reconnect after you fix the cause.
+
 ## Read by key
 
 A filter on the primary key reads only the matching rows:
