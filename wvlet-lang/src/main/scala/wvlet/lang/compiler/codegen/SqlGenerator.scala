@@ -2955,7 +2955,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     !s.readsInput &&
     s.orderBy
       .map(_.sortKey)
-      .exists(k => !isColumnName(k) && !isInputColumn(k) && referencedNames(k).nonEmpty)
+      .exists(k =>
+        !hasWindow(k) && !isColumnName(k) && !isInputColumn(k) && referencedNames(k).nonEmpty
+      )
 
   /**
     * True if a sort key has window functions that `s` computes itself. A key that repeats a select
