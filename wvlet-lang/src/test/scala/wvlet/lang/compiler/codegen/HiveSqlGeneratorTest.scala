@@ -2,7 +2,10 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 
@@ -96,6 +99,24 @@ class HiveSqlGeneratorTest extends UniTest:
     printSQL(
       "select * from (select 1 as \"a b\") as t natural join (select 1 as \"a b\") as u"
     ) shouldContain "using (`a b`)"
+  }
+
+  test("should quote identifiers with backquotes and escapes for BigQuery") {
+    printSQL("select a as \"order count\", \"order\" from t", DBType.BigQuery) shouldBe
+      "select a as `order count`, `order` from t"
+    printSQL("select \"a`b\", \"c\\d\" from t", DBType.BigQuery) shouldBe
+      "select `a\\`b`, `c\\\\d` from t"
+  }
+
+  test("should quote the catalog column of show schemas in the dialect's quote") {
+    def showSchemas(dbType: DBType): String =
+      val unit   = CompilationUnit.fromWvletString("show schemas")
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context)
+    for t <- Seq(DBType.Hive, DBType.BigQuery) do
+      showSchemas(t) shouldContain "catalog_name as `catalog`"
+    showSchemas(DBType.Trino) shouldContain "catalog_name as \"catalog\""
   }
 
   test("should print an aliased subquery in one pair of parentheses") {
