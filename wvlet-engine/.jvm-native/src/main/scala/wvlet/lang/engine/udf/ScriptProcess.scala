@@ -27,6 +27,7 @@ import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
@@ -128,6 +129,9 @@ private[udf] final class ScriptProcess private (
       "closed its output"
 
   private def failure(msg: String): WvletLangException =
+    // Its last words may still be in the pipe. A child of the script can keep the pipe open
+    if !proc.isAlive then
+      stderr.awaitEnd(1000)
     val tail = stderr.last
     val hint =
       if tail.isEmpty then
@@ -158,7 +162,12 @@ private[udf] object ScriptProcess extends LogSupport:
     @volatile
     private var lastLine = ""
 
+    private val ended = CountDownLatch(1)
+
     def last: String = lastLine
+
+    /** Waits until all of stderr is read, at most `millis` */
+    def awaitEnd(millis: Long): Unit = ended.await(millis, TimeUnit.MILLISECONDS)
 
     def drain(in: InputStream): Unit =
       try
@@ -170,6 +179,8 @@ private[udf] object ScriptProcess extends LogSupport:
           l = r.readLine()
       catch
         case NonFatal(_) =>
+      finally
+        ended.countDown()
 
   private def daemon(name: String)(body: => Unit): Unit =
     val t = Thread(() => body, name)

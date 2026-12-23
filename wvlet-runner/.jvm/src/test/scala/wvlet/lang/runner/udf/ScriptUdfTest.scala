@@ -66,6 +66,14 @@ class ScriptUdfTest extends UniTest:
   script("env_of.py", perLine("os.environ.get(row['name'])"))
   script("not_json.py", perLine("'x'").replace("json.dumps('x')", "'not json'"))
   script("crash.py", "sys.stderr.write('boom: bad input\\n')\nsys.exit(3)\n")
+  // Its stderr ends after the script does, as when a busy host reads it late
+  script(
+    "late_error.py",
+    "import subprocess\n" +
+      "subprocess.Popen(['sh', '-c', 'sleep 0.3; echo late: bad input >&2'], " +
+      "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\nsys.exit(3)\n"
+  )
+
   script("slow.py", perLine("(time.sleep(5), 1)[1]"))
 
   private val outside = Files.createDirectories(dir.resolve("outside"))
@@ -78,6 +86,7 @@ class ScriptUdfTest extends UniTest:
       |def env_of(name: string): string = native 'udf/env_of.py'
       |def not_json(text: string): long = native 'udf/not_json.py'
       |def crash(text: string): long = native 'udf/crash.py'
+      |def late_error(text: string): long = native 'udf/late_error.py'
       |def slow(text: string): long = native 'udf/slow.py'
       |def via_link(text: string): long = native 'udf/link.py'
       |""".stripMargin
@@ -213,6 +222,12 @@ class ScriptUdfTest extends UniTest:
       slow.statusCode shouldBe StatusCode.UDF_ERROR
       slow.getMessage shouldContain "udf timeout"
     }
+  }
+
+  test("should report the last stderr line of a script that is read after its exit") {
+    val e = failure(s"${texts} select late_error(text)")
+    e.getMessage shouldContain "exited with code 3"
+    e.getMessage shouldContain "late: bad input"
   }
 
 end ScriptUdfTest
