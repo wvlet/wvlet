@@ -120,6 +120,18 @@ class IcebergRestWriterTest extends UniTest:
     }
   }
 
+  test("should give a replaced table the columns of the new rows") {
+    fresh()
+    withCatalog() { c =>
+      c.writer.replace("sales", "t", columns, rows(1L -> "a"))
+      val ids = Schema(columns.fields.take(1))
+      c.writer
+        .replace("sales", "t", ids, rows(2L -> "b").map(b => Batch(b.columns.take(1), b.size)))
+      c.columns("sales", "t").get.names shouldBe Seq("id")
+      idsOf(c) shouldBe Seq(2L)
+    }
+  }
+
   test("should not replace a table that another writer creates first") {
     fresh()
     withCatalog() { c =>

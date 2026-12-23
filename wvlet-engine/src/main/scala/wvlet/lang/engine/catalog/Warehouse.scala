@@ -62,6 +62,9 @@ trait Warehouse:
       properties: Map[String, String] = Map.empty
   ): WarehouseTable
 
+  /** Removes every row, keeping the columns */
+  def removeRows(key: String, schema: Schema): WarehouseTable = replace(key, schema, Nil)
+
   /** Adds rows already cast to the table schema */
   def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable
 

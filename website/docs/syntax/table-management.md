@@ -33,7 +33,7 @@ Running the script again gives the same three rows: `save to` replaces the table
 
 A write is a query whose last line says where its rows go. Two statements cover most work:
 
-- `save to t` replaces the table `t` with the query's rows, creating it if it is missing.
+- `save to t` replaces the table `t` with the query's rows and columns, creating it if it is missing. A column that the query doesn't have is gone from the table.
 - `append to t` adds the query's rows to `t`, creating it if it is missing.
 
 Because `save to` replaces, re-running a script gives the same table. Use `append to` when each run brings new rows, such as one day's events.

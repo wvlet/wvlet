@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -235,23 +236,36 @@ class ClusterIcebergWriteTest extends UniTest:
     withSession(
       { s =>
         Seq(
-          copy,
-          grouped,
-          s"from '${source}' select id::string as id, id as n",
-          s"${copy}\nwhere id < 0",
-          copy
-        ).foreach { query =>
+          copy                                                 -> Seq("id", "k", "name"),
+          grouped                                              -> Seq("id", "k"),
+          s"from '${source}' select id::string as id, id as n" -> Seq("id", "n"),
+          s"${copy}\nwhere id < 0"                             -> Seq("id", "k", "name"),
+          s"from '${source}' select name, id"                  -> Seq("name", "id"),
+          copy                                                 -> Seq("id", "k", "name")
+        ).foreach { (query, columns) =>
           s.save(query)
           val (q, ctx) = relation(query)
           writer.saveTo("t", q)(using ctx)
           def sorted(w: IcebergWarehouse) = unsorted(w).sortBy(_.mkString(","))
           sorted(s.w) shouldBe sorted(w)
           s.w.table("t").schema shouldBe w.table("t").schema
+          w.table("t").schema.names shouldBe columns
         }
         s.cluster.stats.resultRows.get() shouldBe 0L
       },
       optimizer = keepBuckets
     )
+  }
+
+  test("should keep a column that another writer added when removing every row") {
+    val w        = newWarehouse()
+    val writer   = TableWriter(WvletEngine(), _ => Some(w))
+    val (q, ctx) = relation(copy)
+    writer.saveTo("t", q)(using ctx)
+    w.alter("t", Seq(TableAlteration.AddColumn(Field("added", PType.Int64))), () => Nil, false)
+    writer.truncate("t")
+    unsorted(w).size shouldBe 0
+    w.table("t").schema.names shouldBe Seq("id", "k", "name", "added")
   }
 
   test("should append to a table by column name, cast to its types, and create a missing one") {

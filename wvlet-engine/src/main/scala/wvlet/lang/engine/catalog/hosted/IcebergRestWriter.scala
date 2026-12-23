@@ -24,7 +24,6 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
-import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.util.ULID
 
@@ -209,7 +208,7 @@ private[hosted] class IcebergRestWriter(
         val writer  = client.newDatasetBatchWriter(
           idOf(schema, table),
           pschema,
-          ParquetDatasetWriteOptions.default.withMode(mode)
+          IcebergWriter.optionsOf(mode)
         )
         // The writer creates a missing table, in a folder that nobody checked. It looked the table
         // up when it opened, so it has the checked one if that is there before and after

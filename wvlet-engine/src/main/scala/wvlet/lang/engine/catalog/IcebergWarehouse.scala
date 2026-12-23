@@ -251,6 +251,17 @@ class IcebergWarehouse(
     )
     committed(key)
 
+  // `schema` may lack a column that another writer added since
+  override def removeRows(key: String, schema: Schema): ManagedTable =
+    IcebergWriter.write(
+      pathOf(key),
+      schema,
+      Nil,
+      ParquetWriteMode.Overwrite,
+      overwriteSchema = false
+    )
+    committed(key)
+
   /** Adds rows already cast to the table schema */
   override def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable =
     IcebergWriter.write(pathOf(key), schema, batches, ParquetWriteMode.Append)

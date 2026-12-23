@@ -24,7 +24,6 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
-import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.io.FileSystem
@@ -91,7 +90,7 @@ class IcebergTableTarget(
       Iceberg.newFileCommit(
         path,
         DataFileWriter.parquetSchemaOf(schema),
-        ParquetDatasetWriteOptions.default.withMode(mode).withTableProperties(properties)
+        IcebergWriter.optionsOf(mode).withTableProperties(properties)
       )
     catch
       case e: ParquetException =>
