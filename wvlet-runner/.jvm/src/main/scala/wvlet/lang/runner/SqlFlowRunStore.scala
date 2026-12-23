@@ -200,15 +200,19 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
       owner: Option[String],
       leaseExpiresAtMillis: Long
   ): Boolean = synchronized {
-    Using.resource(
-      conn.prepareStatement(
-        "update runs set lease_expires_at = ? where run_id = ? and coalesce(owner, '') = ?"
-      )
-    ) { ps =>
-      ps.setLong(1, leaseExpiresAtMillis)
-      ps.setString(2, runId.toLowerCase)
-      ps.setString(3, owner.getOrElse(""))
-      ps.executeUpdate() == 1
+    inTransaction {
+      // Between the check and the write of a takeover, a live run would be taken
+      lockRun(runId)
+      Using.resource(
+        conn.prepareStatement(
+          "update runs set lease_expires_at = ? where run_id = ? and coalesce(owner, '') = ?"
+        )
+      ) { ps =>
+        ps.setLong(1, leaseExpiresAtMillis)
+        ps.setString(2, runId.toLowerCase)
+        ps.setString(3, owner.getOrElse(""))
+        ps.executeUpdate() == 1
+      }
     }
   }
 

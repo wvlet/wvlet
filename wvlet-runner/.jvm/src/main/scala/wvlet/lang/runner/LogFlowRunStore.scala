@@ -280,9 +280,8 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
     claim()
   }
 
-  // A lease is an object of its own: refreshes of many runs in the log would make their
-  // commits wait for each other. A refresh that lands after a takeover names an older save, so it
-  // means nothing
+  // A lease is an object of its own: refreshes of many runs in the log would make their commits
+  // wait for each other
   override def refreshLease(
       runId: String,
       owner: Option[String],

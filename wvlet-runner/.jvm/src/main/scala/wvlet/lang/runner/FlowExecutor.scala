@@ -540,6 +540,9 @@ class FlowExecutor(
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
 
+    def inFlightAttempts: Set[(String, Int)] =
+      (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala).toSet
+
     def clearAttempt(key: (String, Int)): Unit =
       activeStatements.remove(key)
       activeFutures.remove(key)
@@ -928,9 +931,7 @@ class FlowExecutor(
     // Another execution took the run over, or it was deleted. Its stages write the same run tables
     // as the ones here, so stop at once and leave the record, hooks, and jumps to the new owner
     def stopLostRun(): Nothing =
-      (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala)
-        .toSet
-        .foreach(cancelAttempt)
+      inFlightAttempts.foreach(cancelAttempt)
       stopPools()
       val e = FlowExecutor.runLost(runId)
       workEnv.warn(e.getMessage)
@@ -1151,7 +1152,7 @@ class FlowExecutor(
         cancellationDone = true
         // Stop in-flight attempts before marking the remaining stages cancelled. An activity
         // attempt drains its batch instead, so its stage stays running until the attempt returns
-        val inFlight = (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala).toSet
+        val inFlight = inFlightAttempts
         val draining = inFlight.filter(requestBatchCancel)
         (inFlight -- draining).foreach(cancelAttempt)
         flowStages.foreach { ls =>
@@ -1170,9 +1171,7 @@ class FlowExecutor(
         flowTimeoutDone = true
         val message = s"Flow ${flow.name.name} timed out after ${timeoutMillis}ms (run: ${runId})"
         workEnv.error(message)
-        (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala)
-          .toSet
-          .foreach(cancelAttempt)
+        inFlightAttempts.foreach(cancelAttempt)
         flowStages.foreach { ls =>
           if !states(ls.name).isTerminal then
             errors(ls.name) = StatusCode.OPERATION_TIMED_OUT.newException(message)

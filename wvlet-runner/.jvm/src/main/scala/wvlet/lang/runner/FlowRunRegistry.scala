@@ -182,12 +182,17 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
   )
 
   override def save(record: FlowRunRecord): Boolean = synchronized {
-    writeIf(FlowRunStore.maySave(get(record.runId), record))(record)
+    writeIf(FlowRunStore.maySave(stored(record.runId), record))(record)
   }
 
   override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean = synchronized {
-    writeIf(FlowRunStore.mayStart(get(record.runId), seen, record))(record)
+    writeIf(FlowRunStore.mayStart(stored(record.runId), seen, record))(record)
   }
+
+  /** The record to check a change against. Fails when it can't be read: that isn't a deleted run */
+  private def stored(runId: String): Option[FlowRunRecord] =
+    val f = fileFor(runId)
+    Option.when(Files.exists(f))(weaver.fromJson(Files.readString(f, StandardCharsets.UTF_8)))
 
   private def writeIf(accepted: Boolean)(record: FlowRunRecord): Boolean =
     if accepted then
@@ -214,7 +219,7 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
       owner: Option[String],
       leaseExpiresAtMillis: Long
   ): Boolean = synchronized {
-    val owned = get(runId).filter(_.owner == owner)
+    val owned = stored(runId).filter(_.owner == owner)
     owned.foreach(r => write(r.copy(leaseExpiresAtMillis = Some(leaseExpiresAtMillis))))
     owned.isDefined
   }

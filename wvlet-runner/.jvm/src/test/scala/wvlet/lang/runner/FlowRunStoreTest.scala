@@ -34,6 +34,17 @@ class FlowRunRegistryTest extends FlowRunStoreSuite:
     old.owner shouldBe None
   }
 
+  test("fail a change of a run whose file can't be read, as it isn't a deleted run") {
+    val dir   = Files.createTempDirectory("wv-flow-store-unreadable")
+    val store = FlowRunRegistry(dir)
+    val run   = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(owner = Some("a"))
+    store.start(run, seen = None) shouldBe true
+    Files.writeString(dir.resolve("run1.json"), "{")
+    intercept[Exception](store.save(run))
+    intercept[Exception](store.refreshLease("run1", run.owner, 1000L))
+    Files.readString(dir.resolve("run1.json")) shouldBe "{"
+  }
+
 end FlowRunRegistryTest
 
 /** The run store contract on SQLite, plus migrations of older databases */
