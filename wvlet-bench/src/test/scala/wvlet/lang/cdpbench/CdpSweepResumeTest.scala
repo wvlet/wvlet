@@ -111,6 +111,32 @@ class CdpSweepResumeTest extends UniTest:
     CdpJobReport.markdown(Seq("L0", "L1"), costs, Nil) shouldContain "| overhead | 100 | 100 |"
   }
 
+  test("take segment scaling times from the steady epochs, not from epoch 1") {
+    // Epoch 1 backfills, and here it is the only epoch that doesn't follow a restart
+    def segmentation(epochs: Int): Double =
+      val steps = (1 to epochs).map(e =>
+        CdpStepMetric("L1", e, "prep", "executed", 0, 0, "", 0, afterRestart = e > 1)
+      )
+      val flows = (1 to epochs).map(e =>
+        CdpFlowMetric(
+          "L1",
+          e,
+          "prep",
+          "cdp_audiences_evaluate",
+          if e == 1 then
+            900
+          else
+            100
+          ,
+          Nil
+        )
+      )
+      val run = CdpBenchArm.tinyRun.withEpochs(epochs)
+      CdpSegmentScaling.rows("f", CdpSweepCell(run, 1, steps, flows, Nil)).head.segmentationMs
+    segmentation(3) shouldBe 100.0
+    segmentation(1) shouldBe 900.0
+  }
+
   test("refuse to continue a cell with other parameters, strategies, or build") {
     val dir  = Files.createTempDirectory("cdp-cell")
     val id   = CdpCellIdentity.of(CdpBenchArm.tinyRun, Seq(CdpStrategy.L0, CdpStrategy.L1))

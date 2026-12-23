@@ -20,9 +20,9 @@ import scala.jdk.CollectionConverters.*
 /**
   * Segmentation and insert-statistics cost of one strategy in one sweep cell (a number of audiences
   * at one segment complexity): the median per epoch of the segmentation time and of the
-  * `statistics` step, and for `B` the compile time per epoch and the total text length and plan
-  * nodes of its segment queries at the last epoch. Segmentation is the time of the audience flows
-  * and of `B`'s segment queries
+  * `statistics` step over the steady epochs ([[CdpSweepCell.steadyEpochs]]), and for `B` the
+  * compile time per epoch and the total text length and plan nodes of its segment queries at the
+  * last epoch. Segmentation is the time of the audience flows and of `B`'s segment queries
   */
 case class CdpSegmentScalingRow(
     fixtureId: String,
@@ -61,9 +61,14 @@ object CdpSegmentScaling:
 
   /** The rows of one sweep cell, one per strategy */
   def rows(fixtureId: String, cell: CdpSweepCell): Seq[CdpSegmentScalingRow] =
-    val run                             = cell.run
-    val epochs                          = run.clock.map(_.epoch)
-    val timed                           = CdpBenchSweep.steadyEpochs(epochs, cell.restartEpochs)
+    val run    = cell.run
+    val epochs = run.clock.map(_.epoch)
+    // Epoch 1 only when there is no other: it backfills, and it may be the only warm one
+    val timed =
+      if epochs.size > 1 then
+        cell.steadyEpochs
+      else
+        epochs
     def median(xs: Seq[Double]): Double = CdpBenchSweep.median(xs).getOrElse(0.0)
     cell
       .steps
@@ -175,9 +180,9 @@ object CdpSegmentScaling:
     val md                             = StringBuilder()
     md ++= "# cdp-bench segment scaling\n\n"
     md ++=
-      "Median ms per epoch of segmentation (the audience flows; for B also its segment queries) " +
-        "and of the statistics step, by number of audiences. The exponent is the slope of log " +
-        "time over log audiences: 1 is linear growth, 2 quadratic.\n"
+      "Median ms per steady epoch of segmentation (the audience flows; for B also its segment " +
+        "queries) and of the statistics step, by number of audiences. The exponent is the slope " +
+        "of log time over log audiences: 1 is linear growth, 2 quadratic.\n"
     rows
       .groupBy(r => (r.fixtureId, r.intervalSec))
       .toSeq
