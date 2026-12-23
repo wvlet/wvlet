@@ -336,6 +336,7 @@ The `wvlet-bench` module (sbt project `bench`), under [`wvlet-bench/src/main/sca
 | `CdpGen.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, the Parquet dataset and manifest, and its entry point |
 | `CdpGenTest.scala`, `CdpGenStats.scala` | Generator determinism, calibration targets, and a generated run through every strategy |
 | `CdpBenchSweep.scala`, `CdpCapacity.scala` | The interval sweep and its reports |
+| `CdpJobReport.scala`, `CdpJobCells.scala` | The cost of each job in a run, and over the cells of sweeps |
 | `CdpSweepCellRun.scala`, `CdpSweepCheckpoint.scala` | One cell of a sweep, and its stored progress |
 | `CdpGraphBench.scala`, `CdpUnifyReport.scala` | The unification benchmarks (`cdp-bench graph`, `cdp-bench unify-report`) |
 | `CdpOracle.scala` | The DuckDB oracle over [`oracle/`](oracle) |

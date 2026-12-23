@@ -168,6 +168,10 @@ object CdpBenchSweep:
       ran.foreach { cell =>
         cells += cell
         prior = cell.progress
+        CdpJobCells.write(
+          Paths.get("target", "cdp-bench", sweepId),
+          cells.result().flatMap(CdpJobCells.rows(params, _))
+        )
         val churnPath =
           Option.when(churn)(
             CdpChurnReport.write(
@@ -201,9 +205,9 @@ object CdpBenchSweep:
   end run
 
   /**
-    * Merge the `sweep.tsv` of finished sweeps into one report, their `segment_cells.tsv` into
-    * `segment_scaling.tsv` next to it, and their `churn_cells.tsv` into one; returns the report's
-    * path
+    * Merge the `sweep.tsv` and `job_cells.tsv` of sweeps into one report, their `segment_cells.tsv`
+    * into `segment_scaling.tsv` next to it, and their `churn_cells.tsv` into one; returns the
+    * report's path
     */
   def report(dirs: Seq[String], log: String => Unit): Path =
     val rows = dirs
@@ -212,12 +216,17 @@ object CdpBenchSweep:
       .flatMap(CdpSweepRow.read)
     val segments = dirs.flatMap(d => CdpSegmentScaling.read(Paths.get(d, "segment_cells.tsv")))
     val churn    = dirs.flatMap(d => CdpChurnReport.read(Paths.get(d, "churn_cells.tsv")))
-    val path     = writeReport(rows)
+    val jobs     = dirs.flatMap(d => CdpJobCells.read(Paths.get(d, CdpJobCells.fileName)))
+    val path     = writeReport(rows, jobs)
     if segments.nonEmpty then
       log(s"cdp-bench segment scaling: ${CdpSegmentScaling.write(path.getParent, segments)}")
     if churn.nonEmpty then
       log(s"cdp-bench churn cells: ${CdpChurnReport.write(path.getParent, churn)}")
-    log(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
+    log(
+      s"cdp-bench report of ${(rows.map(_.fixtureId) ++ jobs.map(_.fixtureId))
+          .distinct
+          .mkString(", ")}: ${path}"
+    )
     path
 
   /**
@@ -657,6 +666,7 @@ object CdpBenchSweep:
         "from L0's; read it with the columns, never alone.\n"
     val sweepRows = rows(params, strategies, ordered)
     md ++= capacityMarkdown(sweepRows, withRatios = false)
+    md ++= CdpJobCells.markdown(ordered.flatMap(CdpJobCells.rows(params, _)))
     Files.writeString(dir.resolve("summary.md"), md.result())
     Files.writeString(
       dir.resolve("sweep.tsv"),
@@ -876,10 +886,11 @@ object CdpBenchSweep:
   end capacityMarkdown
 
   /**
-    * Merge the rows of finished sweeps into `report.md` (application × strategy × interval × scale)
-    * and `report.tsv` under `target/cdp-bench/report-<time>/`
+    * Merge the rows of finished sweeps into `report.md` (application × strategy × interval × scale,
+    * and the cost per job), `report.tsv`, and `job_cells.tsv` under
+    * `target/cdp-bench/report-<time>/`
     */
-  def writeReport(rows: Seq[CdpSweepRow]): Path =
+  def writeReport(rows: Seq[CdpSweepRow], jobs: Seq[CdpJobCell] = Nil): Path =
     val dir = Paths.get(
       "target",
       "cdp-bench",
@@ -897,7 +908,11 @@ object CdpBenchSweep:
         md ++=
           s"- ${f}: intervals ${rs.map(_.intervalSec).distinct.sorted.map(label).mkString(", ")}\n"
       }
-    md ++= capacityMarkdown(rows, withRatios = true)
+    if rows.nonEmpty then
+      md ++= capacityMarkdown(rows, withRatios = true)
+    if jobs.nonEmpty then
+      md ++= CdpJobCells.markdown(jobs)
+      CdpJobCells.write(dir, jobs)
     Files.writeString(dir.resolve("report.md"), md.result())
     Files.writeString(
       dir.resolve("report.tsv"),
