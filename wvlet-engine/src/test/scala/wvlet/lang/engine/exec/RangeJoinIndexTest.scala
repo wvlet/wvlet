@@ -164,7 +164,7 @@ class RangeJoinIndexTest extends UniTest:
   private val c = ColRef(lw + 1, PType.Int64, "c")
 
   test("should use only inequalities between the inputs that no failing test precedes") {
-    def bounds(e: VExpr) = RangeJoinIndex.boundsOf(e, lw).map(_.display)
+    def bounds(e: VExpr) = RangeJoinIndex.boundsOf(e, lw).map(_.compare.display)
     val ge               = Compare(CmpOp.Ge, a, b)
     val lt               = Compare(CmpOp.Lt, a, c)
     bounds(AndExpr(ge, lt)) shouldBe Seq("(#0>=#3)", "(#0<#4)")

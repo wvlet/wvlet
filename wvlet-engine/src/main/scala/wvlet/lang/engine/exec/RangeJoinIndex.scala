@@ -23,13 +23,13 @@ import scala.collection.mutable
 /**
   * An inequality between the inputs of a nested-loop join: `build <= probe` with `buildBelow`,
   * otherwise `build >= probe`. A strict one counts as its non-strict form. `probe` reads the left
-  * input's batches and `build` the right one's; `display` is the conjunct it comes from
+  * input's batches and `build` the right one's; `compare` is the comparison it comes from
   */
 private[engine] case class RangeBound(
     probe: VExpr,
     build: VExpr,
     buildBelow: Boolean,
-    display: String
+    compare: VExpr
 )
 
 /**
@@ -250,18 +250,18 @@ private[engine] object RangeJoinIndex:
         None
     // The build batch holds the columns from leftWidth on
     def overBuild(e: VExpr): VExpr = VExprs.mapRefs(e, c => c.copy(index = c.index - leftWidth))
-    def boundOf(op: CmpOp, l: VExpr, r: VExpr, display: String): Option[RangeBound] =
+    def boundOf(op: CmpOp, l: VExpr, r: VExpr, compare: VExpr): Option[RangeBound] =
       (side(l), side(r)) match
         case (Some(true), Some(false)) if l.ptype == r.ptype && isIndexed(l.ptype) =>
           op match
             case CmpOp.Ge | CmpOp.Gt =>
-              Some(RangeBound(l, overBuild(r), buildBelow = true, display))
+              Some(RangeBound(l, overBuild(r), buildBelow = true, compare))
             case CmpOp.Le | CmpOp.Lt =>
-              Some(RangeBound(l, overBuild(r), buildBelow = false, display))
+              Some(RangeBound(l, overBuild(r), buildBelow = false, compare))
             case _ =>
               None
         case (Some(false), Some(true)) =>
-          boundOf(op.flip, r, l, display)
+          boundOf(op.flip, r, l, compare)
         case _ =>
           None
     def isSafe(e: VExpr): Boolean =
@@ -274,7 +274,7 @@ private[engine] object RangeJoinIndex:
       for
         (e, i) <- conjuncts.zipWithIndex.takeWhile((e, _) => isSafe(e))
         c      <- comparisons(e)
-        b      <- boundOf(c.op, c.left, c.right, c.display)
+        b      <- boundOf(c.op, c.left, c.right, c)
       yield i -> b
     bounds match
       case first :: rest =>

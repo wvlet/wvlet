@@ -37,7 +37,7 @@ class NestedLoopJoinOp(
       if bounds.isEmpty then
         ""
       else
-        s" range_index=[${bounds.map(_.display).mkString(", ")}]"
+        s" range_index=[${bounds.map(_.compare.display).mkString(", ")}]"
     cond.map(c => s"(${c.display})").getOrElse("") + index
 
   private var build: Batch                 = null
