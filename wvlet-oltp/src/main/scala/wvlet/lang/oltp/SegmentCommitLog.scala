@@ -38,12 +38,16 @@ import wvlet.uni.log.LogSupport
   *
   * @param fs
   *   where the segment files are; a simulation passes a faulty one
+  * @param cutAfter
+  *   the last acknowledged version of a log that failed in this process: opening cuts the records
+  *   after it. After a failed sync, the OS may return data that never reached the disk
   */
 class SegmentCommitLog(
     val dir: IOPath,
     segmentBytes: Long = 64L << 20,
     fs: FileSystemBase = FileSystem,
-    preallocateBytes: Long = 4L << 20
+    preallocateBytes: Long = 4L << 20,
+    cutAfter: Option[Long] = None
 ) extends CommitLog
     with LogSupport:
   import SegmentCommitLog.*
@@ -71,7 +75,7 @@ class SegmentCommitLog(
       .zipWithIndex
       .map { case ((first, path), i) =>
         val bytes   = fs.readBytes(path)
-        val (rs, n) = decodePrefix(bytes, bytes.length)
+        val (rs, n) = decodePrefix(bytes, bytes.length, cutAfter.getOrElse(Long.MaxValue))
         val tail    = endOfData(bytes)
         if n < tail then
           if i < found.size - 1 then
@@ -85,12 +89,24 @@ class SegmentCommitLog(
             .CORRUPTED_LOG_RECORD
             .newException(s"${path} starts at version ${rs.head.version}")
         if i == found.size - 1 then
+          cutAfter
+            .filter(_ != last)
+            .foreach { v =>
+              throw StatusCode
+                .CORRUPTED_LOG_RECORD
+                .newException(s"${path} ends at version ${last}, but ${v} was acknowledged")
+            }
           handle = fs.openFile(path, OpenOptions.default)
-          if n < tail then
+          if cutAfter.nonEmpty then
+            // Truncated, since the failed sync may have lost the file's size too
+            handle.truncate(n)
+            handle.sync()
+            fs.syncDirectory(dir)
+          else if n < tail then
             // Zeroed rather than truncated, so the zero-filled region stays
             writeZeros(handle, n, tail)
             handle.datasync()
-          zeroEnd = bytes.length
+          zeroEnd = handle.size
         Segment(first, path, n)
       }
 
@@ -244,14 +260,21 @@ object SegmentCommitLog:
     .toVector
     .sortBy(_._1)
 
-  /** The whole records at the start of `bytes(0 until limit)`, and the number of bytes they take */
-  private def decodePrefix(bytes: Array[Byte], limit: Int): (IndexedSeq[TxnRecord], Int) =
+  /**
+    * The whole records at the start of `bytes(0 until limit)` with versions up to `through`, and
+    * the number of bytes they take
+    */
+  private def decodePrefix(
+      bytes: Array[Byte],
+      limit: Int,
+      through: Long = Long.MaxValue
+  ): (IndexedSeq[TxnRecord], Int) =
     val out = IndexedSeq.newBuilder[TxnRecord]
     var pos = 0
     var end = false
     while !end && pos < limit do
       TxnRecordCodec.decode(bytes, pos, limit) match
-        case TxnRecordCodec.Decoded.Record(r, size) =>
+        case TxnRecordCodec.Decoded.Record(r, size) if r.version <= through =>
           out += r
           pos += size
         case _ =>

@@ -43,9 +43,11 @@ import wvlet.lang.oltp.table.OltpTable
 import wvlet.lang.oltp.table.ColumnType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.log.LogSupport
 
 import java.nio.file.Path
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /** Registers the `oltp` connector type */
 class OltpConnectorFactories extends ConnectorFactoryProvider:
@@ -94,10 +96,10 @@ object OltpConnectorFactory extends ConnectorFactory:
     property("path") match
       case Some(path) =>
         val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig))
-        OltpConnector(config.name, shared.store, tables, () => shared.release())
+        OltpConnector(config.name, () => shared.store, tables, () => shared.release())
       case None =>
         val store = OltpStore.inMemory(storeConfig)
-        OltpConnector(config.name, store, tables, () => store.close())
+        OltpConnector(config.name, () => store, tables, () => store.close())
 
   end create
 
@@ -105,13 +107,23 @@ end OltpConnectorFactory
 
 /**
   * The store folders open in this process. Connectors of one folder, such as those of several JDBC
-  * connections, share its store and its lock; the last one to close closes them
+  * connections, share its store and its lock; the last one to close closes them. A store that
+  * failed is opened again for all of them.
+  *
+  * @param open
+  *   opens the store in a folder; the last argument is `cutAfter` of [[OltpStore.open]]
   */
-private[connector] object OpenStores:
-  /** What the connectors of one folder must agree on, since it decides how rows are written */
-  case class Setup(tables: Seq[OltpTable], config: OltpConfig)
+private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => OltpStore)
+    extends LogSupport:
+  import OpenStores.Setup
 
-  private class Entry(val setup: Setup, val store: OltpStore, val lock: StoreLock):
+  private class Entry(
+      val path: String,
+      val setup: Setup,
+      @volatile
+      var store: OltpStore,
+      val lock: StoreLock
+  ):
     var users: Int = 0
 
   private val entries = mutable.HashMap.empty[String, Entry]
@@ -120,17 +132,54 @@ private[connector] object OpenStores:
   class Use private[OpenStores] (key: String, entry: Entry):
     private var released = false
 
-    def store: OltpStore = entry.store
+    /**
+      * The folder's store, opened again when it failed; a transaction stays on the one it began on
+      */
+    def store: OltpStore =
+      if entry.store.hasFailed then
+        OpenStores.this.synchronized {
+          if !released then
+            reopenIfFailed(entry)
+        }
+      entry.store
 
-    def release(): Unit = OpenStores.synchronized {
+    def release(): Unit = OpenStores.this.synchronized {
       if !released then
         released = true
         entry.users -= 1
         if entry.users == 0 then
           entries.remove(key)
-          try entry.store.close()
-          finally entry.lock.release()
+          try
+            // Cuts the failed commits while the folder is locked, so that no later open replays them
+            try
+              reopenIfFailed(entry)
+            catch
+              case NonFatal(e) =>
+                warn(s"Could not repair the failed OLTP store at ${entry.path}: ${e.getMessage}")
+            entry.store.close()
+          finally
+            entry.lock.release()
     }
+
+  end Use
+
+  // The folder stays locked meanwhile. When this fails, the next use tries again
+  private def reopenIfFailed(entry: Entry): Unit =
+    val failed = entry.store
+    if failed.hasFailed then
+      try
+        failed.close()
+      catch
+        case NonFatal(e) =>
+          warn(s"Could not close the failed OLTP store at ${entry.path}: ${e.getMessage}")
+      if !failed.hasStopped then
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(
+            s"The failed OLTP store at ${entry.path} is still writing its files: try again later"
+          )
+      entry.store = open(IOPath.of(entry.path), entry.setup.config, Some(failed.currentVersion))
+      warn(s"Reopened the failed OLTP store at ${entry.path}")
 
   /**
     * The store at `path`, opened unless this process has it open
@@ -142,8 +191,8 @@ private[connector] object OpenStores:
     val key   = Path.of(path).toAbsolutePath.normalize.toString
     val entry = entries.getOrElseUpdate(
       key, {
-        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path), setup.config))
-        Entry(setup, store, lock)
+        val (store, lock) = StoreLock.openWith(path)(open(IOPath.of(path), setup.config, None))
+        Entry(path, setup, store, lock)
       }
     )
     if entry.setup != setup then
@@ -153,19 +202,28 @@ private[connector] object OpenStores:
           s"The OLTP store at ${path} is already open in this process with other tables or " +
             "another isolation: use the same schema and isolation, or close it first"
         )
+    reopenIfFailed(entry)
     entry.users += 1
     Use(key, entry)
   }
 
 end OpenStores
 
+private[connector] object OpenStores
+    extends OpenStores((dir, config, cutAfter) => OltpStore.open(dir, config, cutAfter = cutAfter)):
+  /** What the connectors of one folder must agree on, since it decides how rows are written */
+  case class Setup(tables: Seq[OltpTable], config: OltpConfig)
+
 /**
   * A connector over an OLTP store opened in this process: its tables are typed for the compiler,
   * readable by the engine, and read and written in transactions through [[keyedTables]]
+  *
+  * @param store
+  *   the store of the next transaction, which changes when a shared store is reopened
   */
 class OltpConnector(
     val name: String,
-    store: OltpStore,
+    store: () => OltpStore,
     oltpTables: Seq[OltpTable],
     closeStore: () => Unit
 ) extends Connector:
@@ -192,7 +250,7 @@ class OltpConnector(
   override val keyedTables: Option[KeyedTableStore] = Some(
     new KeyedTableStore:
       override def tables: Seq[KeyedTable]   = keyed
-      override def begin(): KeyedTransaction = OltpTransaction(store.begin())
+      override def begin(): KeyedTransaction = OltpTransaction(store().begin())
   )
 
   override val catalog: Option[CatalogProvider] = Some(
@@ -213,7 +271,7 @@ class OltpConnector(
 
       override def scan(table: String): Seq[String] =
         val t   = oltpTable(table)
-        val txn = OltpTransaction(store.begin())
+        val txn = OltpTransaction(store().begin())
         try
           txn
             .scan(table)

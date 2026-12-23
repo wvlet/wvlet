@@ -67,6 +67,11 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   /** Whether writes through file handles fail with an I/O error */
   var failWrites: Boolean = false
 
+  /**
+    * Whether syncs of file handles fail with an I/O error, leaving the data readable but unsynced
+    */
+  var failSyncs: Boolean = false
+
   /** The number of file handles opened and not yet closed */
   var openHandles: Int = 0
 
@@ -355,6 +360,8 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
 
     override def datasync(): Unit =
       check(false)
+      if failSyncs then
+        throw wvlet.uni.io.IOOperationException(s"${path}: injected sync failure")
       if writable then
         mutate(s"sync ${path}")(f.synced = f.data)
 
