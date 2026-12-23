@@ -83,6 +83,27 @@ class EngineAmbiguousColumnTest extends UniTest:
     ) shouldContain "(1, 3)"
   }
 
+  test("should reject shift and rename of a name that two columns have") {
+    val join = "from [[1, 2]] as t(a, b) join [[3]] as u(a) on t.a < u.a"
+    for op <- List("rename a as x", "add 1 as c shift A") do
+      flow(s"${join} ${op}").toLowerCase shouldContain "ambiguous column reference: a"
+    flow(s"${join} shift a") shouldContain "Ambiguous column reference: a. Qualify it"
+    flow(s"${join} shift u.a") shouldContain "(3, 1, 2)"
+    flow(s"${join} add 1 as c shift u.a") shouldContain "(3, 1, 2, 1)"
+    flow(s"${join} rename c.b as x") shouldContain "Column not found: c.b"
+    val using =
+      "from [[1, 2]] as t(a, b) left join [[1, 3]] as u(A, c) on a " +
+        "join [[5, 2]] as v(a, d) on t.b = v.d"
+    flow(s"${using} shift u.a") shouldContain "(1, 2, 3, 5, 2)"
+    flow(s"${using} shift v.a shift to right t.a shift u.a") shouldContain "(1, 5, 2, 3, 2)"
+    for (first, second) <- List("right" -> "right", "full" -> "left") do
+      flow(
+        s"from [[1, 2]] as t(a, b) ${first} join [[1, 3]] as u(a, c) on a " +
+          s"${second} join [[1, 4]] as v(a, d) on a shift to right u.a shift t.a"
+      ) shouldContain "(1, 2, 3, 4)"
+    flow(s"${join} shift t.zz") shouldContain "Column not found: t.zz"
+  }
+
   test("should read a key of an inner or left join's equality in flow as one column") {
     flow("from [[1, 2]] as t(a, b) join [[1]] as u(a) on t.a = u.a select a, b") shouldContain
       "(1, 2)"

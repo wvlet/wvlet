@@ -1737,34 +1737,61 @@ class Planner(
     val drops = e.columnNames.map(_.leafName.toLowerCase).toSet
     input.fields.indices.filter(i => !drops.contains(input(i).name.toLowerCase))
 
+  // (name, own, merged) in lower case: the USING key `name` of the input `own`, which a column of the
+  // input `merged` stands for
+  private val mergedKeys = mutable.HashSet.empty[(String, String, String)]
+
+  private[plan] def recordMergedKey(name: String, own: String, merged: String): Unit =
+    mergedKeys += ((name.toLowerCase, own.toLowerCase, merged.toLowerCase))
+
+  /** The other inputs whose USING keys the column at `i` of `input` stands for */
+  private[plan] def ownersOf(input: Schema, i: Int): Seq[String] =
+    val f                                              = input(i)
+    def isMerged(own: String, merged: String): Boolean = mergedKeys.contains(
+      (f.name.toLowerCase, own.toLowerCase, merged.toLowerCase)
+    )
+    input
+      .fields
+      .filter(_.name.equalsIgnoreCase(s"${BindScope.UsingKeyPrefix}${f.name}"))
+      .flatMap(_.qualifiers)
+      .filter(own => f.qualifiers.isEmpty || f.qualifiers.exists(isMerged(own, _)))
+
+  /**
+    * The columns of `input` that rename and shift can name, once each of `items` is known to name
+    * at most one. Hidden columns have no name
+    */
+  private def inputColumns(input: Schema, items: List[NameExpr]): List[InputColumn] =
+    val hasOwnKeys = input.fields.exists(f => isUsingKey(f.name))
+    val columns    =
+      input
+        .fields
+        .zipWithIndex
+        .map { (f, i) =>
+          if isHidden(f) then
+            InputColumn("")
+          else if hasOwnKeys then
+            InputColumn(f.name, f.qualifiers ++ ownersOf(input, i))
+          else
+            InputColumn(f.name, f.qualifiers)
+        }
+        .toList
+    InputColumn.checkAmbiguity(items, columns)
+    InputColumn.checkQualifiedNames(items, columns)
+    columns
+
   /** The input columns of `r` under their new names */
   private[engine] def renameSchema(input: Schema, r: RenameColumnsFromRelation): Schema =
-    val renames =
-      r.columnAliases
-        .map { a =>
-          val from =
-            a.expr match
-              case i: Identifier =>
-                i.leafName
-              case d: DotRef =>
-                d.name.leafName
-              case other =>
-                other.toString
-          from.toLowerCase -> a.nameExpr.leafName
-        }
-        .toMap
-    input.mapFields(f => renames.get(f.name.toLowerCase).map(f.withName).getOrElse(f))
+    val newNames = r.newNames(inputColumns(input, r.renames.map(_._1)))
+    Schema(
+      input
+        .fields
+        .zipWithIndex
+        .map((f, i) => newNames.get(i).map(n => f.withName(n.leafName)).getOrElse(f))
+    )
 
   /** The positions of the input columns in the order `s` shifts them to */
   private[engine] def shiftIndexes(input: Schema, s: ShiftColumns): IndexedSeq[Int] =
-    val names         = s.shiftItems.map(_.leafName.toLowerCase)
-    val idx           = input.fields.indices
-    val (moved, rest) = idx.partition(i => names.contains(input(i).name.toLowerCase))
-    val ordered       = names.flatMap(n => moved.find(i => input(i).name.toLowerCase == n))
-    if s.isLeftShift then
-      ordered.toIndexedSeq ++ rest
-    else
-      rest ++ ordered
+    s.shift(inputColumns(input, s.shiftItems)).toIndexedSeq
 
   /** The rows of DESCRIBE over a relation of schema `input`: the name and type of each column */
   private[engine] def describeRows(input: Schema): (Schema, Batch) =

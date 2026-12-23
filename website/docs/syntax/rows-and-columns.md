@@ -207,6 +207,16 @@ from nation
 shift to right n_comment
 ```
 
+After a join, two columns can have the same name. `rename` and `shift` need to know which one you mean, so `rename id as x` is an error if both `a` and `b` have an `id`. Name the table too:
+
+```wvlet run
+from [[1, 'x']] as a(id, name)
+join [[2, 'y']] as b(id, item)
+  on a.id < b.id
+rename b.id as item_id
+shift item_id
+```
+
 These operators combine freely. A `where` after `rename` uses the new name:
 
 ```wvlet run

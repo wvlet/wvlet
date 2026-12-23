@@ -444,6 +444,16 @@ trait PlannerJoins:
         do
           equateLike(f.name, own, merged)
       }
+    keyFields
+      .zip(ownKeys)
+      .zip(keyIdx)
+      .foreach { case ((f, (lq, rq)), (li, ri)) =>
+        for
+          own    <- lq ++ rq ++ ownersOf(left.schema, li) ++ ownersOf(right.schema, ri)
+          merged <- f.qualifiers
+        do
+          recordMergedKey(f.name, own, merged)
+      }
     builder.project(join, columns.map(_._1).toIndexedSeq, Schema(columns.map(_._2).toIndexedSeq))
 
   end usingJoin

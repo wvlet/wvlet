@@ -66,6 +66,85 @@ class UnknownColumnOperatorsTest extends UniTest:
     sql(s"${join} exclude id", DBType.Trino) shouldContain "select k, v from"
   }
 
+  test("reject shift and rename of a name that two columns have") {
+    val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v)"
+    for
+      on     <- List("on a.id < b.id", "on a.id = b.id")
+      op     <- List("shift ID", "shift to right v, id", "rename id as x", "rename v as w, id as x")
+      dbType <- List(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Wvlet)
+    do
+      val e = intercept[WvletLangException](generateSQL(s"${join} ${on} ${op}", dbType))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage.toLowerCase shouldContain
+        "ambiguous column reference: id. qualify it: a.id or b.id"
+    // The relations can't be named here
+    intercept[WvletLangException] {
+      generateSQL(s"${join} on a.id < b.id select a.id, b.id shift id")
+    }.getMessage shouldContain "Give the inputs different names"
+    // A join on the name has one such column
+    sql(s"${join} on id shift v, id") shouldContain "select v, id, k from"
+  }
+
+  test("shift and rename a column by its qualified name") {
+    val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id"
+    sql(s"${join} shift b.id") shouldContain "select b.id, * exclude (b.id) from"
+    sql(s"${join} rename a.id as x, b.id as y") shouldContain
+      "select * rename (a.id as x, b.id as y) from"
+    // DuckDB ignores a name in `* rename` that a subquery hides
+    sql(s"${join} dedup rename b.id as x") shouldContain "select a.id, k, b.id as x, v from"
+    // Another name is enough where only one column has it
+    sql(s"${join} shift b.v") shouldContain "select v, * exclude (v) from"
+    sql(s"${join} rename a.id as x rename b.id as y") shouldContain "select x, k, id as y, v from"
+    for dbType <- List(DBType.Trino, DBType.Snowflake) do
+      sql(s"${join} shift b.id", dbType) shouldContain "select b.id, a.id, k, v from"
+      sql(s"${join} rename b.id as x", dbType) shouldContain "select a.id, k, b.id as x, v from"
+    // b.id is the key that the join merged, so b's own column isn't enough
+    def merged(joinType: String) =
+      s"from [[1, 10]] as a(id, k) ${joinType} join [[1, 30]] as b(id, v) on id " +
+        "join [[5, 10]] as c(id, k2) on a.k = c.k2"
+    sql(s"${merged("left")} shift b.id") shouldContain "select a.id, k, v, c.id, k2 from"
+    sql(s"${merged("right")} rename a.id as x") shouldContain
+      "select b.id as x, k, v, c.id, k2 from"
+    sql(s"${merged("full")} rename b.id as x") shouldContain "select id as x, k, v, c.id, k2 from"
+    intercept[WvletLangException](
+      generateSQL(s"${join} select a.id, b.id join [[5]] as c(id) on true dedup rename c.id as x")
+    ).getMessage shouldContain "Give them different names"
+    val braced = "from {from [[1, 10]] as a(id, k) where k > 0}"
+    sql(s"${braced} join [[7, 20]] as b(id, v) on k < v rename b.id as x") shouldContain
+      "select * rename (b.id as x) from"
+    sql(
+      s"${braced} left join [[1, 30]] as b(id, v) on id join [[5, 10]] as c(id, k2) on k = c.k2 shift b.id"
+    ) shouldContain "select id, k, v, c.id, k2 from"
+    // An input keeps its name through the operators before the join
+    val projected =
+      "from [[1, 10]] as a(id, k) add k + 1 as m join [[7, 20]] as b(id, v) on a.id < b.id"
+    sql(s"${projected} rename a.id as x") shouldContain "select * rename (a.id as x) from"
+    intercept[WvletLangException](generateSQL(s"${projected} shift id")).getMessage shouldContain
+      "Qualify it: a.id or b.id"
+    // DuckDB would ignore these names in `* rename`
+    for
+      op <- List("rename c.v as x", "rename a.v as x", "add 1 as c rename b.id as x", "shift c.v")
+      dbType <- List(DBType.DuckDB, DBType.Trino)
+    do
+      val e = intercept[WvletLangException](generateSQL(s"${join} ${op}", dbType))
+      e.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+  }
+
+  test("edit the columns of a join with a table that has no schema") {
+    for right <- List("orders as o", "[[1, 2]] as o(k, v)") do
+      val join = s"from lineitem as l join ${right} on l.k = o.k"
+      sql(s"${join} exclude c") shouldContain "select * exclude (c) from"
+      sql(s"${join} rename c as x") shouldContain "select * rename (c as x) from"
+      sql(s"${join} rename o.k as x") shouldContain "select * rename (o.k as x) from"
+      sql(s"${join} shift o.k") shouldContain "select o.k, * exclude (o.k) from"
+      val e = intercept[WvletLangException](generateSQL(s"${join} exclude c", DBType.Trino))
+      e.getMessage shouldContain "exclude needs the columns of lineitem"
+      // Only DuckDB reads qualified names in star modifiers
+      for op <- List("shift o.k", "rename o.k as x") do
+        intercept[WvletLangException](generateSQL(s"${join} ${op}", DBType.Snowflake))
+          .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("keep the unknown columns after add") {
     sql("from lineitem add 1 as r exclude l_comment") shouldBe
       "select * exclude (l_comment) from ( select *, 1 as r from lineitem )"

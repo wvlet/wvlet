@@ -23,9 +23,33 @@ test _.rows should be [[1, 10, 7, 20]]
 from [[1, 10]] as a(id, k)
 join [[7, 20]] as b(id, v)
   on a.id < b.id
-rename id as x
-test _.columns should be ['x', 'k', 'x', 'v']
+rename a.id as x, b.id as y
+test _.columns should be ['x', 'k', 'y', 'v']
 test _.rows should be [[1, 10, 7, 20]]
+
+from [[1, 10]] as a(id, k)
+join [[7, 20]] as b(id, v)
+  on a.id < b.id
+rename b.id as x
+where x > 1
+test _.columns should be ['id', 'k', 'x', 'v']
+test _.rows should be [[1, 10, 7, 20]]
+
+from [[1, 10]] as a(id, k)
+join [[7, 20]] as b(id, v)
+  on a.id < b.id
+shift v, b.id
+test _.columns should be ['v', 'id', 'id', 'k']
+test _.rows should be [[20, 7, 1, 10]]
+
+-- A key that the join merges is a column of both inputs
+from [[1, 10], [2, 20]] as a(id, k)
+left join [[1, 30]] as b(id, v)
+  on id
+shift to right b.id
+order by id
+test _.columns should be ['k', 'v', 'id']
+test _.rows should be [[10, 30, 1], [20, null, 2]]
 
 from [[1, 10]] as a(id, k)
 join [[7, 20]] as b(id, v)
@@ -71,3 +95,42 @@ test _.rows should be [[5, 1]]
 from [[1, 10]] as t(id, k)
 rename id as a, id as b
 test _.columns should be ['b', 'k']
+
+-- Another input can have a column named like the key that the join merges
+from [[1, 10]] as a(id, k)
+left join [[1, 30]] as b(ID, v)
+  on id
+join [[5, 10]] as c(id, k2)
+  on a.k = c.k2
+rename c.id as cid
+rename b.id as bid
+test _.columns should be ['bid', 'k', 'v', 'cid', 'k2']
+test _.rows should be [[1, 10, 30, 5, 10]]
+
+from [[1, 10]] as a(id, k)
+right join [[2, 30]] as b(id, v)
+  on id
+join [[5, 30]] as c(id, k2)
+  on b.v = c.k2
+shift to right a.id
+test _.columns should be ['k', 'v', 'id', 'k2', 'id']
+test _.rows should be [[null, 30, 5, 30, 2]]
+
+from [[1, 10]] as a(id, k)
+full join [[2, 30]] as b(id, v)
+  on id
+join [[5, 6]] as c(id, k2)
+  on true
+rename b.id as x
+order by x
+test _.columns should be ['x', 'k', 'v', 'id', 'k2']
+test _.rows should be [[1, 10, null, 5, 6], [2, null, 30, 5, 6]]
+
+from [[1, 10]] as a(id, k)
+add k + 1 as m
+join [[7, 20]] as b(id, v)
+  on a.id < b.id
+rename a.id as x
+shift b.id
+test _.columns should be ['id', 'x', 'k', 'm', 'v']
+test _.rows should be [[7, 1, 10, 11, 20]]

@@ -129,6 +129,9 @@ object RelationType:
     // ULID.newULIDString
     s"_t${typeCount}"
 
+  /** Whether `name` is one of [[newRelationTypeName]], which queries can't refer to */
+  def isGeneratedName(name: String): Boolean = name.matches("_t[0-9]+")
+
   /**
     * The type of a column-preserving operator (add, exclude, rename, ...) that outputs `columns`
     * from `input`. Stays open when the input columns are unknown
@@ -448,6 +451,10 @@ object DataType extends LogSupport:
 
     override def fields: List[NamedType] = mergedColumns.getOrElse(inputTypes.flatMap(_.fields))
     override def isResolved: Boolean     = inputTypes.forall(_.isResolved)
+
+    override def hasUnknownColumns: Boolean          = inputTypes.exists(_.hasUnknownColumns)
+    override def unknownColumnSource: Option[String] =
+      inputTypes.flatMap(_.unknownColumnSource).headOption
 
 //  /**
 //    * Type extension

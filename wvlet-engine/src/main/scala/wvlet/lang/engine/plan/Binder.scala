@@ -28,6 +28,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.InputColumn
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Relation
 
@@ -1047,7 +1048,9 @@ class Binder(
       case Some((idx, f)) =>
         val inputs = scope.ambiguousInputs(qualifier, name, planner.equatedKeys(name))
         if inputs.nonEmpty then
-          throw StatusCode.INVALID_ARGUMENT.newException(ambiguous(qualifier, name, inputs))
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(InputColumn.ambiguous(qualifier, name, inputs))
         ColRef(idx, f.ptype, f.name)
       case None =>
         throw ColumnNotFound(
@@ -1056,15 +1059,6 @@ class Binder(
               .getOrElse("")}${name} (available: ${scope.schema.names.mkString(", ")})",
           stackTrace = !planner.enabled(Optimization.PlanningMemo)
         )
-
-  private def ambiguous(qualifier: Option[String], name: String, inputs: Seq[Set[String]]): String =
-    val ref  = s"${qualifier.map(q => s"${q}.").getOrElse("")}${name}"
-    val hint =
-      if qualifier.isEmpty && inputs.forall(_.nonEmpty) then
-        s". Qualify it: ${inputs.map(q => s"${q.min}.${name}").mkString(" or ")}"
-      else
-        ". Give the inputs different names"
-    s"Ambiguous column reference: ${ref}${hint}"
 
   // `e` in the type PType.compared gave: a boolean beside a number is an integer first
   private def comparedIn(e: VExpr, t: PType): VExpr =

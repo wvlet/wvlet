@@ -23,6 +23,7 @@ import wvlet.uni.test.UniTest
 import java.io.File
 import java.math.BigDecimal as JBigDecimal
 import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 
@@ -272,6 +273,27 @@ class BenchContentsTest extends UniTest:
       ResultOrder(ordered = true, Some(Seq(4, 3)))
     withQuery("q6", 1)((q, sql) => orderOf(q, sql, Seq("revenue"))) shouldBe
       ResultOrder(ordered = false)
+  }
+
+  test("read the sort keys that name renamed columns by their source") {
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
+    )
+    def order(sql: String, columns: String*): ResultOrder =
+      val unit = CompilationUnit.fromSqlString(sql)
+      compiler.compileSingleUnit(unit)
+      orderOf(EngineBench.queryOf(unit).get, sql, columns)
+    val t                           = "from (values (1, 2)) as t(a, b)"
+    def keys(ks: Int*): ResultOrder = ResultOrder(ordered = true, Some(ks))
+    val q71                         = Files.readString(Path.of("spec/sql/tpc-ds/71.sql"))
+    order(q71, "brand_id", "brand", "t_hour", "t_minute", "ext_price") shouldBe keys(4, 0, 2)
+    order(s"select a x, sum(b) b ${t} group by a order by b desc, a", "x", "b") shouldBe keys(1, 0)
+    order(s"select a x, b y ${t} order by B, x", "x", "y") shouldBe keys(1, 0)
+    // The output column a, not the input column
+    order(s"select a x, b a ${t} order by a", "x", "a") shouldBe keys(1)
+    val unknown = ResultOrder(ordered = true, None)
+    order(s"select a + 1 x, b ${t} order by a", "x", "b") shouldBe unknown
+    order(s"select a ${t} order by b", "a") shouldBe unknown
   }
 
   test("scale the q11 fraction by 1 / SF, in the benchmarks only") {

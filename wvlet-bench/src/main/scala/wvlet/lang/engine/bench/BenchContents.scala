@@ -64,7 +64,7 @@ case class ContentsCheck(status: ContentsStatus, detail: String = "", maxRelDiff
 
 /**
   * The row order a query asks for: `keys` are the output columns of the sort keys, or None when a
-  * sort key is not an output column
+  * sort key is neither an output column nor the source of one
   */
 case class ResultOrder(ordered: Boolean, keys: Option[Seq[Int]] = None)
 
@@ -444,7 +444,7 @@ object BenchContents:
           None
     outerSort(q) match
       case Some(s) =>
-        // The select items' names, when they list the output columns one by one
+        // The names that the select items read, when they list the output columns one by one
         val items =
           s.child match
             case a: AggSelect if a.selectItems.size == columns.size =>
@@ -464,7 +464,11 @@ object BenchContents:
               case l: LongLiteral if l.value >= 1 && l.value <= columns.size =>
                 Some(l.value.toInt - 1)
               case i: Identifier =>
-                unique(columns, i.unquotedValue)
+                // An output column's name hides an input column's, as in SQL
+                if columns.exists(_.equalsIgnoreCase(i.unquotedValue)) then
+                  unique(columns, i.unquotedValue)
+                else
+                  unique(items, i.unquotedValue)
               case n: QualifiedName =>
                 unique(items, n.fullName)
               case _ =>

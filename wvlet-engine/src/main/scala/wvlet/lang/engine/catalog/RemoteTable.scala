@@ -181,6 +181,9 @@ private[catalog] final class RemoteTable(
     */
   def file(name: String): RemoteFile = scope(opened._1.pin(name))
 
+  /** Where data file `name` is read from. Its name isn't always a URL: it may need encoding */
+  def locationOf(name: String): RemoteLocation = opened._1.locationOf(name)
+
   /**
     * Record each file's size as the listing or the manifests give it: a file pinned later must have
     * it, so that a file replaced after the listing fails the query
@@ -201,12 +204,7 @@ private[catalog] final class RemoteTable(
       case Some(b) =>
         b
       case None =>
-        val b =
-          try
-            scope(ds.readsAsPlainFile(f))
-          catch
-            case e: Exception =>
-              throw RemoteFiles.datasetError(path, e)
+        val b = RemoteFiles.guarded(path)(scope(ds.readsAsPlainFile(f)))
         plain.synchronized(plain.getOrElseUpdate(f.path, b))
 
 end RemoteTable
@@ -322,6 +320,9 @@ private[catalog] object RemoteTable:
   private[catalog] trait PinningStore extends ReadOnlyStore:
     /** Data file `name`, pinned to one version for the query */
     def pin(name: String): RemoteFile
+
+    /** Where data file `name` is read from */
+    def locationOf(name: String): RemoteLocation
 
     /** The Iceberg metadata file that the table was opened from */
     def metadataFile: Option[String]
@@ -448,6 +449,8 @@ private[catalog] object RemoteTable:
       // uni asks for the files by the names it parses
       metadataUrl = ObjectUri.parse(url).toString
       folder = IcebergUrls.rootOf(metadataUrl)
+
+    override def locationOf(name: String): RemoteLocation = urlOf(name)
 
     private def urlOf(name: String): RemoteLocation = RemoteAccess.check(
       RemoteAccess.check(IcebergUrls.urlOf(name, metadataUrl, folder, encoded)),
@@ -613,6 +616,8 @@ private[catalog] object RemoteTable:
     override def pin(name: String): RemoteFile = pins
       .getOrElse(throw IllegalStateException(s"Data files of ${name}'s table aren't pinned"))
       .pin(name)
+
+    override def locationOf(name: String): RemoteLocation = RemoteLocation.parse(name)
 
     override def get(uri: ObjectUri): Array[Byte] =
       val at = RemoteAccess.check(RemoteAccess.check(uri.toString), within)
