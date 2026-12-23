@@ -23,6 +23,7 @@ import wvlet.lang.model.plan.SamplingSize.Rows
 import wvlet.uni.log.LogSupport
 import SyntaxContext.*
 import wvlet.lang.compiler.DBType.Trino
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatter.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
@@ -642,52 +643,6 @@ object SqlGenerator:
         None
 
   /**
-    * The name that the columns of a join input keep in a flow query, `a` of
-    * `from x as a where ...`, but lose in the subquery that the input is printed as
-    */
-  private def hiddenName(x: Relation): Option[NameExpr] =
-    // The operators that print a subquery without an alias
-    def subqueryInput(r: Relation): Option[Relation] =
-      r match
-        case a: Agg if a.child.isPivot =>
-          None
-        case _: Filter | _: Sort | _: Limit | _: Offset | _: Dedup | _: Distinct | _: GroupBy |
-            _: Selection =>
-          r.children
-            .collectFirst { case c: Relation =>
-              c
-            }
-        case _ =>
-          None
-
-    @scala.annotation.tailrec
-    def source(r: Relation): Option[NameExpr] =
-      r match
-        case a: AliasedRelation =>
-          Some(a.alias)
-        case t: TableRef =>
-          Some(Expression.newIdentifier(t.name.leafName))
-        case v: Values =>
-          tableNameOf(v)
-        case _ =>
-          subqueryInput(r) match
-            case Some(c) =>
-              source(c)
-            case None =>
-              None
-
-    subqueryInput(x).flatMap(source)
-  end hiddenName
-
-  /** The name of a table val, which its rows are printed with */
-  private def tableNameOf(v: Values): Option[NameExpr] =
-    v.relationType match
-      case s: SchemaType if s.isFullyNamed =>
-        Some(NameExpr.fromString(s.typeName.name))
-      case _ =>
-        None
-
-  /**
     * `j` with the filters between its joins moved to where the names of their inputs stay visible:
     * `from a join b where p left join c` would print `a join b where p` as a subquery, which hides
     * the names a and b. A filter moves above a join that keeps or drops each left row as a whole,
@@ -820,9 +775,9 @@ object SqlGenerator:
       case t: TableRef =>
         Set(t.name.leafName.toLowerCase)
       case v: Values =>
-        tableNameOf(v).map(_.leafName.toLowerCase).toSet
+        JoinInput.tableNameOf(v).map(_.leafName.toLowerCase).toSet
       case other =>
-        hiddenName(other).map(_.leafName.toLowerCase).toSet
+        JoinInput.hiddenName(other).map(_.leafName.toLowerCase).toSet
 
   /** The alias of the first branch of a set operation, `a` of `from x as a concat {...}` */
   @scala.annotation.tailrec
@@ -1188,15 +1143,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           ctx.sourceLocationAt(a.span)
         )
 
+    def checkQualified(names: List[Expression], modifier: String): Unit =
+      if !dbType.supportQualifiedStarModifiers && names.exists(_.isInstanceOf[DotRef]) then
+        unknownColumns(s"${modifier} (t.column)")
+
     val excludes: Option[Doc] =
       if a.excludes.isEmpty then
         None
       else
+        checkQualified(a.excludes, "exclude")
         dbType.starExcludeKeyword match
           case Some(keyword) =>
             Some(wl(keyword, paren(cl(a.excludes.map(expr(_))))))
           case None =>
             unknownColumns("exclude")
+    checkQualified(a.renames.map(_.expr), "rename")
     val renames: Option[Doc] =
       if a.renames.isEmpty then
         None
@@ -2609,7 +2570,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         }
       case s @ (_: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns) =>
         groupColumns(s.children.head.asInstanceOf[Relation]).map(names =>
-          editedColumns(s, names).map((n, to) => to.fold(n)(_.leafName))
+          editedColumns(s, names.map(InputColumn(_))).map((c, to) => to.fold(c.name)(_.leafName))
         )
       case _ =>
         None
@@ -2631,84 +2592,158 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               false
           }
 
-  /** The columns that exclude, rename, or shift keeps of `names`, in order, with their new names */
-  private def editedColumns(s: Relation, names: List[String]): List[(String, Option[NameExpr])] =
+  /** The columns that exclude, rename, or shift keeps of `columns`, in order, with new names */
+  private def editedColumns(
+      s: Relation,
+      columns: List[InputColumn]
+  ): List[(InputColumn, Option[NameExpr])] =
     s match
       case e: ExcludeColumnsFromRelation =>
-        e.keep(names)(identity).map(_ -> None)
+        e.keep(columns)(_.name).map(_ -> None)
       case r: RenameColumnsFromRelation =>
-        names.map(n => n -> r.newNameOf(n))
+        val newNames = r.newNames(columns)
+        columns.zipWithIndex.map((c, i) => c -> newNames.get(i))
       case m: ShiftColumns =>
-        m.shift(names)(identity).map(_ -> None)
+        m.shift(columns).map(columns(_) -> None)
       case _ =>
-        names.map(_ -> None)
+        columns.map(_ -> None)
 
   /**
-    * The items of exclude, rename, or shift written with star modifiers, when a column it keeps
-    * can't be read by its name: another one has the same name, or only the target names it, such as
-    * a value of a pivot. None if all can be, or the dialect has no such modifier
+    * The items of exclude, rename, or shift, when a column it keeps can't be read by its name:
+    * another one has the same name, or only the target names it, such as a value of a pivot. They
+    * use star modifiers, or qualified names if the dialect has no such modifier. None if all
+    * columns can be read by name, or neither form works
     */
   private def starItems(
       s: Selection,
       child: Relation,
-      names: List[String],
-      kept: List[String]
+      columns: List[InputColumn],
+      kept: List[(InputColumn, Option[NameExpr])]
   ): Option[List[Attribute]] =
     val isPivoted = AddedColumns.isPivoted(child)
-    val hasNames  = !isPivoted && !names.exists(AddedColumns.isPlaceholder)
-    val listable  = hasNames && kept.distinctBy(_.toLowerCase).size == kept.size
+    val hasNames  = !isPivoted && !columns.exists(c => AddedColumns.isPlaceholder(c.name))
+    val items     =
+      s match
+        case r: RenameColumnsFromRelation =>
+          r.renames.map(_._1)
+        case m: ShiftColumns =>
+          m.shiftItems
+        case _ =>
+          Nil
+    // DuckDB ignores a name in `* rename` that isn't there, or that a subquery hides
+    if hasNames then
+      InputColumn.checkQualifiedNames(items, columns, ctx.sourceLocationAt(_))
+    val listable = hasNames && kept.map(_._1.name.toLowerCase).distinct.size == kept.size
     // The target rejects a modifier for a column that isn't there
-    def known(items: List[NameExpr]) = items
-      .distinctBy(_.leafName.toLowerCase)
-      .filter(i => !hasNames || names.exists(_.equalsIgnoreCase(i.leafName)))
+    def isKnown(i: NameExpr) = !hasNames || columns.exists(_.hasName(i.leafName))
+    // A qualified name is only needed, and may only be visible, when another column has the name
+    def reference(i: NameExpr): NameExpr =
+      i match
+        case d @ DotRef(_, name: NameExpr, _, _) if columns.count(_.hasName(d.leafName)) == 1 =>
+          name
+        case _ =>
+          i
+    def isQualified = items.exists(i => InputColumn.qualifierOf(reference(i)).isDefined)
+    // For the target, the qualified name of a key that a join merged is the column of one input
+    def readsMergedKey = items.exists(i =>
+      InputColumn.qualifierOf(reference(i)).isDefined &&
+        InputColumn.positionsOf(i, columns).exists(columns(_).isMerged)
+    )
+    def hasQualifiedModifier = dbType.supportQualifiedStarModifiers && !readsMergedKey
     def star(operator: String, excludes: List[NameExpr], renames: List[Alias]) =
       AllColumnsWithModifiers(operator, "the input", excludes, renames, s.span)
     s match
       case _ if listable =>
         None
       case e: ExcludeColumnsFromRelation if dbType.starExcludeKeyword.isDefined =>
-        Some(List(star("exclude", known(e.columnNames), Nil)))
-      case r: RenameColumnsFromRelation if dbType.supportStarRename =>
+        val excluded = e.columnNames.distinctBy(_.leafName.toLowerCase).filter(isKnown)
+        Some(List(star("exclude", excluded, Nil)))
+      case r: RenameColumnsFromRelation
+          if dbType.supportStarRename &&
+            (!hasNames || !isQualified || (hasQualifiedModifier && child.isInstanceOf[Join])) =>
         val renames = r
-          .columnAliases
-          .filter {
-            case Alias(_, from: Identifier, _) =>
-              known(List(from)).nonEmpty
-            case _ =>
-              false
+          .renames
+          .collect {
+            case (from, to) if isKnown(from) =>
+              Alias(to, reference(from), s.span)
           }
         Some(List(star("rename", Nil, renames)))
-      case m: ShiftColumns if dbType.starExcludeKeyword.isDefined =>
-        val shifted = known(m.shiftItems)
-        val items   = shifted.map(SingleColumn(NameExpr.EmptyName, _, s.span))
+      case m: ShiftColumns
+          if dbType.starExcludeKeyword.isDefined && (!isQualified || hasQualifiedModifier) =>
+        val shifted = m.shiftItems.filter(isKnown).map(reference).distinctBy(_.fullName.toLowerCase)
+        val moved   = shifted.map(SingleColumn(NameExpr.EmptyName, _, s.span))
         val others  = star("shift", shifted, Nil)
         Some(
           if m.isLeftShift then
-            items :+ others
+            moved :+ others
           else
-            others :: items
+            others :: moved
         )
       case _ =>
-        None
+        val listed = Option.when(hasNames)(qualifiedItems(s, columns, kept)).flatten
+        if listed.isEmpty && hasNames && isQualified then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "Several columns share a name, and not all of them can be qualified. " +
+                "Give them different names before the join",
+              ctx.sourceLocationAt(s.span)
+            )
+        listed
+    end match
 
   end starItems
+
+  /** `kept` with a qualified name for each column that shares its name, if all have one */
+  private def qualifiedItems(
+      s: Selection,
+      columns: List[InputColumn],
+      kept: List[(InputColumn, Option[NameExpr])]
+  ): Option[List[Attribute]] =
+    val items = kept.map { (c, to) =>
+      val sameNames = columns.filter(_.hasName(c.name))
+      val name      = NameExpr.fromString(Name.termName(c.name).toSQLAttributeName, s.span)
+      val reference =
+        // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
+        if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then
+          Some(name)
+        else
+          c.source
+            .filter(r => sameNames.count(_.isColumnOf(r)) == 1)
+            .map(r =>
+              DotRef(
+                NameExpr.fromString(Name.termName(r).toSQLAttributeName, s.span),
+                name,
+                DataType.UnknownType,
+                s.span
+              )
+            )
+      reference.map(SingleColumn(to.getOrElse(NameExpr.EmptyName), _, s.span))
+    }
+    Option.when(items.forall(_.isDefined))(items.flatten)
 
   /** The select list of `s`, with the columns of a `group by` below it listed by name */
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     // The items of exclude, rename, and shift
     def edited(child: Relation): List[Attribute] =
       val group = groupColumns(child)
+      val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
+      s match
+        case r: RenameColumnsFromRelation =>
+          InputColumn.checkAmbiguity(r.renames.map(_._1), input, ctx.sourceLocationAt(_))
+        case m: ShiftColumns =>
+          InputColumn.checkAmbiguity(m.shiftItems, input, ctx.sourceLocationAt(_))
+        case _ =>
       if group.isEmpty && child.relationType.hasUnknownColumns then
         s.selectItems
       else
-        val names   = group.getOrElse(child.relationType.fields.map(_.name.name))
-        val columns = editedColumns(s, names)
-        starItems(s, child, names, columns.map(_._1)).getOrElse {
+        val columns = editedColumns(s, input)
+        starItems(s, child, input, columns).getOrElse {
           if group.isEmpty then
             s.selectItems
           else
-            columns.map((n, to) =>
-              SingleColumn(to.getOrElse(NameExpr.EmptyName), NameExpr.quotedName(n), s.span)
+            columns.map((c, to) =>
+              SingleColumn(to.getOrElse(NameExpr.EmptyName), NameExpr.quotedName(c.name), s.span)
             )
         }
     def placed(child: Relation, newColumns: List[Attribute]) = AddedColumns.selectItems(
@@ -3150,7 +3185,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
         case _ =>
           val d = relation(side, SQLBlock())(using InFromClause)
-          SqlGenerator
+          JoinInput
             .hiddenName(side)
             .filterNot(n => names.contains(n.leafName.toLowerCase))
             .fold(d)(n => group(wl(d, "as", expr(n))))

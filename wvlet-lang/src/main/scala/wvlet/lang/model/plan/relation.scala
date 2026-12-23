@@ -861,13 +861,17 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     with LogSupport:
   override def toString: String = s"Rename[${columnAliases.mkString(", ")}](${child})"
 
-  /** The new name of the input column `column`, if it gets one. The last of several wins */
-  private[lang] def newNameOf(column: String): Option[NameExpr] = columnAliases
-    .reverseIterator
-    .collectFirst {
-      case Alias(to, from: Identifier, _) if from.leafName.equalsIgnoreCase(column) =>
-        to
-    }
+  /** The columns to rename, with their new names */
+  private[lang] def renames: List[(NameExpr, NameExpr)] = columnAliases.collect {
+    case Alias(to, from: NameExpr, _) =>
+      from -> to
+  }
+
+  /** The new names of the input columns `columns` by position. The last of several wins */
+  private[lang] def newNames(columns: List[InputColumn]): Map[Int, NameExpr] =
+    renames.flatMap((from, to) => InputColumn.positionsOf(from, columns).map(_ -> to)).toMap
+
+  private lazy val inputNewNames: Map[Int, NameExpr] = newNames(InputColumn.of(child))
 
   override def selectItems: List[Attribute] =
     if inputRelationType.hasUnknownColumns then
@@ -877,10 +881,11 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
 
   private def knownSelectItems: List[Attribute] = inputRelationType
     .fields
-    .map { f =>
-      val alias = newNameOf(f.name.name).map(n =>
-        NameExpr.fromString(Name.termName(n.leafName).toSQLAttributeName, span)
-      )
+    .zipWithIndex
+    .map { (f, i) =>
+      val alias = inputNewNames
+        .get(i)
+        .map(n => NameExpr.fromString(Name.termName(n.leafName).toSQLAttributeName, span))
       SingleColumn(
         alias.getOrElse(NameExpr.EmptyName),
         NameExpr.fromString(f.toSQLAttributeName, span),
@@ -891,8 +896,9 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
   override lazy val relationType: RelationType = RelationType.projectColumns(
     inputRelationType
       .fields
-      .map(f =>
-        newNameOf(f.name.name).fold(f)(n => NamedType(Name.termName(n.leafName), f.dataType))
+      .zipWithIndex
+      .map((f, i) =>
+        inputNewNames.get(i).fold(f)(n => NamedType(Name.termName(n.leafName), f.dataType))
       ),
     child.relationType
   )
@@ -922,11 +928,11 @@ case class ShiftColumns(
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
-  /** The input columns `columns` in their new order */
-  private[lang] def shift[A](columns: List[A])(nameOf: A => String): List[A] =
-    val names           = shiftItems.map(_.leafName).distinctBy(_.toLowerCase)
-    val (moved, others) = columns.partition(c => names.exists(_.equalsIgnoreCase(nameOf(c))))
-    val shifted         = names.flatMap(n => moved.find(c => nameOf(c).equalsIgnoreCase(n)))
+  /** The positions of the input columns `columns` in their new order */
+  private[lang] def shift(columns: List[InputColumn]): List[Int] =
+    val shifted = shiftItems.flatMap(InputColumn.positionsOf(_, columns)).distinct
+    val moved   = shifted.toSet
+    val others  = columns.indices.filterNot(moved.contains).toList
     if isLeftShift then
       shifted ++ others
     else
@@ -942,7 +948,9 @@ case class ShiftColumns(
           .map(n => NamedType(Name.termName(n), DataType.UnknownType))
       else
         Nil
-    shift(known ++ unknown)(_.name.name)
+    val all     = known ++ unknown
+    val columns = InputColumn.of(child) ++ unknown.map(c => InputColumn(c.name.name))
+    shift(columns).map(all(_))
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
     outputColumns,

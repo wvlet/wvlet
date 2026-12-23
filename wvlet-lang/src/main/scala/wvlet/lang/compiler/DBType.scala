@@ -45,6 +45,8 @@ enum DBType(
     val starExcludeKeyword: Option[String] = None,
     // `* rename (a as b)` is supported
     val supportStarRename: Boolean = false,
+    // `* exclude (t.a)` and `* rename (t.a as b)` are supported
+    val supportQualifiedStarModifiers: Boolean = false,
     // `* replace (a + 1 as a)` is supported
     val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
@@ -113,6 +115,7 @@ enum DBType(
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
         supportStarRename = true,
+        supportQualifiedStarModifiers = true,
         supportStarReplace = true
       )
 
