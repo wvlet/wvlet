@@ -15,8 +15,6 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.oltp.LsmStore

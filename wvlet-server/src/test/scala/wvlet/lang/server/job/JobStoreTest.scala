@@ -498,6 +498,30 @@ class JobStoreTest extends UniTest:
     withStore(config)(_.movedAside shouldBe None)
   }
 
+  test("should start a new mirror when the store was replaced by an older copy") {
+    val config = newConfig()
+    val older  =
+      withStore(config) { s =>
+        s.write(Seq(JobWrite.Create(job("kept"))))
+        val image = crashImage(config)
+        s.write(Seq(JobWrite.Create(job("undone"))))
+        s.write(Seq(JobWrite.Start("undone", "undone-a1", t0)))
+        image
+      }
+    val dir = IOPath.parse(config.dir)
+    FileSystem.move(dir / "store", dir / "gone")
+    FileSystem.move(IOPath.parse(older.dir) / "store", dir / "store")
+    withStore(config) { s =>
+      s.movedAside shouldBe None
+      // Past the version of the replaced store's mirror
+      (1 to 4).foreach(i => s.write(Seq(JobWrite.Create(job(s"new${i}")))))
+    }
+    withStore(config) { s =>
+      storedJobs(s).map(_._1) shouldBe Seq("kept", "new1", "new2", "new3", "new4")
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+    }
+  }
+
   test("should delete expired jobs from the mirror too") {
     withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
       s.write(
