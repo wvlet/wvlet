@@ -124,6 +124,35 @@ class FlowRunRetentionTest extends UniTest:
     store.get("liverun").map(_.state) shouldBe Some(FlowRunRecord.STATE_RUNNING)
   }
 
+  test("take a stale run from its paused process, but not one that woke up") {
+    val store                  = newStore()
+    def running(runId: String) = FlowRunRecord(
+      runId,
+      "F",
+      FlowRunRecord.STATE_RUNNING,
+      startedAtMillis = 100L,
+      leaseExpiresAtMillis = Some(200L),
+      owner = Some(s"${runId}-exec")
+    )
+    val paused = running("pausedrun")
+    val awake  = running("awakerun")
+    List(paused, awake).foreach(r => store.start(r, seen = None) shouldBe true)
+    // `awake` refreshes its lease after the sweep has listed the runs
+    val sweeping =
+      new FlowRunStore:
+        export store.{list as _, close as _, latestRunOf as _, *}
+        override def list(): List[FlowRunRecord] =
+          val runs = store.list()
+          store.refreshLease(awake.runId, awake.owner, Long.MaxValue) shouldBe true
+          runs
+    FlowRunRetention.sweep(sweeping, connector).finalizedStale shouldBe 1
+
+    store.save(paused) shouldBe false
+    store.refreshLease(paused.runId, paused.owner, Long.MaxValue) shouldBe false
+    store.get(paused.runId).map(_.state) shouldBe Some(FlowRunRecord.STATE_FAILED)
+    store.save(awake) shouldBe true
+  }
+
   test("retention applies to runs finalized in the same sweep") {
     val store = newStore()
     val now   = 100_000L

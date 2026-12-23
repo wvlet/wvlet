@@ -110,7 +110,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     val store   = LogFlowRunStore(storage)
     store.save(running("run0").copy(leaseExpiresAtMillis = Some(500L)))
     store.requestCancel("run0")
-    store.refreshLease("run0", 1000L)
+    store.refreshLease("run0", None, 1000L)
     (1 to LogFlowRunStore.RootInterval).foreach(i => store.save(running(s"run${i % 7 + 1}")))
     objects.keys.count(_.contains("/roots/")) shouldBe 2
     val expected = store.list()
@@ -138,7 +138,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     val lease = running("run1").copy(leaseExpiresAtMillis = Some(Long.MaxValue))
     requests(store.claimRunSlot(lease, 2)) shouldBe Map("get" -> 2L, "putIfAbsent" -> 1L)
     requests(store.save(lease)) shouldBe Map("get" -> 1L, "putIfAbsent" -> 1L)
-    requests(store.refreshLease("run1", 1L)) shouldBe Map("get" -> 1L, "put" -> 1L)
+    requests(store.refreshLease("run1", None, 1L)) shouldBe Map("get" -> 1L, "put" -> 1L)
     requests(store.cancelRequested("run1")) shouldBe Map("get" -> 1L)
     // No commit when there is nothing to clear
     requests(store.clearCancelRequest("run1")) shouldBe Map("get" -> 1L)

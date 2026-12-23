@@ -88,6 +88,9 @@ case class StageRunRecord(
   *   for runs of a work folder (`wvlet flow run`, the server's own `-w` folder) and older records
   * @param revision
   *   The project revision the run compiled, so resuming it reruns the same code
+  * @param owner
+  *   The execution that may change the record: each start or resume of a run has an id of its own.
+  *   None for a run that never executed, and in records written by older versions
   */
 case class FlowRunRecord(
     runId: String,
@@ -100,13 +103,18 @@ case class FlowRunRecord(
     args: Map[String, String] = Map.empty,
     runTimeMillis: Option[Long] = None,
     project: Option[String] = None,
-    revision: Option[Int] = None
+    revision: Option[Int] = None,
+    owner: Option[String] = None
 ):
   def isTerminal: Boolean = state != FlowRunRecord.STATE_RUNNING
 
   /** True when the record claims to be running but its liveness lease has expired */
   def isStaleAt(nowMillis: Long): Boolean =
     !isTerminal && leaseExpiresAtMillis.exists(_ < nowMillis)
+
+  /** True when both come from the same save: a lease refresh in between changes only the lease */
+  private[runner] def isSameSaveAs(other: FlowRunRecord): Boolean =
+    copy(leaseExpiresAtMillis = None) == other.copy(leaseExpiresAtMillis = None)
 
   /** The observable state at the given time: a stale running record is treated as failed */
   def effectiveStateAt(nowMillis: Long): String =
@@ -159,9 +167,9 @@ object FlowRunRecord:
 /**
   * A file-based flow run store. Each run is stored as a single JSON file
   * (`<registryDir>/<runId>.json`) written via an atomic rename, which keeps reads and writes safe
-  * for a local, single-writer-per-run setup without a database dependency. Run-slot claims are only
-  * atomic within a single process; use [[SQLiteFlowRunStore]] when cross-process concurrency
-  * enforcement is required
+  * for a local setup without a database dependency. Run-slot claims and the check of a run's owner
+  * are only atomic with the write within a single process; use [[SQLiteFlowRunStore]] when they
+  * must be atomic across processes
   */
 class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
 
@@ -173,8 +181,20 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
     s"${runId.toLowerCase}.cancel"
   )
 
-  // Synchronized with refreshLease, which reads a record and writes it back
-  override def save(record: FlowRunRecord): Unit = synchronized {
+  override def save(record: FlowRunRecord): Boolean = synchronized {
+    writeIf(FlowRunStore.maySave(get(record.runId), record))(record)
+  }
+
+  override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean = synchronized {
+    writeIf(FlowRunStore.mayStart(get(record.runId), seen, record))(record)
+  }
+
+  private def writeIf(accepted: Boolean)(record: FlowRunRecord): Boolean =
+    if accepted then
+      write(record)
+    accepted
+
+  private def write(record: FlowRunRecord): Unit =
     Files.createDirectories(registryDir)
     // Write to a temp file first so that concurrent readers never observe a truncated record
     val tmp = Files.createTempFile(registryDir, record.runId.toLowerCase, ".tmp")
@@ -188,10 +208,15 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
       )
     finally
       Files.deleteIfExists(tmp)
-  }
 
-  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = synchronized {
-    get(runId).foreach(r => save(r.copy(leaseExpiresAtMillis = Some(leaseExpiresAtMillis))))
+  override def refreshLease(
+      runId: String,
+      owner: Option[String],
+      leaseExpiresAtMillis: Long
+  ): Boolean = synchronized {
+    val owned = get(runId).filter(_.owner == owner)
+    owned.foreach(r => write(r.copy(leaseExpiresAtMillis = Some(leaseExpiresAtMillis))))
+    owned.isDefined
   }
 
   override def get(runId: String): Option[FlowRunRecord] =
@@ -216,20 +241,20 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
           .reverse
       }
 
-  override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean =
+  override def claimRunSlot(
+      record: FlowRunRecord,
+      concurrencyLimit: Int,
+      seen: Option[FlowRunRecord]
+  ): Boolean =
     // File-based claims cannot be made atomic across processes without lock files; this
     // best-effort implementation is atomic within a single process only
     synchronized {
       val now     = System.currentTimeMillis()
       val running = list().count(r =>
-        r.flowName == record.flowName && r.project == record.project && !r.isTerminal &&
-          !r.isStaleAt(now)
+        !r.runId.equalsIgnoreCase(record.runId) && r.flowName == record.flowName &&
+          r.project == record.project && !r.isTerminal && !r.isStaleAt(now)
       )
-      if running < concurrencyLimit then
-        save(record)
-        true
-      else
-        false
+      running < concurrencyLimit && start(record, seen)
     }
 
   override def requestCancel(runId: String): Unit =

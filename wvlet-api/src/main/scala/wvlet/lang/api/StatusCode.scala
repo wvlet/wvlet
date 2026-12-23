@@ -121,6 +121,8 @@ enum StatusCode(statusType: StatusType):
   case LOG_FENCED extends StatusCode(StatusType.InternalError)
   // A server job that was queued or running when the server stopped; it is not run again
   case SERVER_RESTARTED extends StatusCode(StatusType.InternalError)
+  // An execution of a flow run that another one took over, or whose run was deleted; it stops
+  case FLOW_RUN_LOST extends StatusCode(StatusType.InternalError)
   // The server or another worker can't reach a cluster worker at its address
   case WORKER_UNREACHABLE extends StatusCode(StatusType.InternalError)
 

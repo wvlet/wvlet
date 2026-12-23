@@ -37,6 +37,7 @@ import wvlet.uni.weaver.Weaver
 
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import scala.annotation.tailrec
@@ -68,6 +69,7 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
     readAll = Some(ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i))))
   )
 
+  private val rules     = StoreRules(runs)
   private var committer = newCommitter()
 
   request {
@@ -118,16 +120,33 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
 
   end request
 
-  private def newCommitter(): Committer = Committer(storage, follower, SlotRules(runs))
+  private def newCommitter(): Committer = Committer(storage, follower, rules)
 
   /** The runs after every change that is in the log now */
   private def latest(): Runs =
     follower.catchUp()
     runs.current
 
-  /** Commits `op`; false when `conditions` reject it */
-  private def commit(op: LogOperation, conditions: LogCondition*): Boolean =
-    val tx = LogTransaction(ULID.newULIDString, Author, Map.empty, conditions, Seq(op))
+  /**
+    * Commits `op` if, at the version it commits on, `conditions` hold and `accepts` the recorded
+    * run of `record`; false when it was rejected
+    */
+  private def commitRun(record: FlowRunRecord, conditions: LogCondition*)(
+      accepts: Option[Run] => Boolean
+  ): Boolean =
+    val txId = ULID.newULIDString
+    val key  = keyOf(record.runId)
+    rules.checks.put(txId, runs => accepts(runs.get(key)))
+    try commit(putRun(record), txId, conditions)
+    finally rules.checks.remove(txId)
+
+  /** Commits `op`; false when `conditions` or the check of the transaction reject it */
+  private def commit(
+      op: LogOperation,
+      txId: String = ULID.newULIDString,
+      conditions: Seq[LogCondition] = Nil
+  ): Boolean =
+    val tx = LogTransaction(txId, Author, Map.empty, conditions, Seq(op))
     val c  = synchronized(committer)
     c.submit(tx) match
       case CommitResult.Committed(seq) =>
@@ -160,7 +179,43 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
 
   end commit
 
-  override def save(record: FlowRunRecord): Unit = request(commit(putRun(record)))
+  override def save(record: FlowRunRecord): Boolean = request {
+    commitRun(record)(stored => FlowRunStore.maySave(stored.map(_.record), record))
+  }
+
+  override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean = request {
+    @tailrec
+    def take(): Boolean =
+      val stored = latest().get(keyOf(record.runId))
+      if !mayStart(stored, seen, record) then
+        false
+      else if commitRun(record)(isSavedAs(stored)) then
+        true
+      else
+        // The run was saved since it was read
+        take()
+    take()
+  }
+
+  /** Reads the lease of a running run of another owner */
+  private def mayStart(
+      stored: Option[Run],
+      seen: Option[FlowRunRecord],
+      record: FlowRunRecord
+  ): Boolean = FlowRunStore.mayStart(
+    stored.map(r =>
+      if r.record.owner == record.owner then
+        r.record
+      else
+        withLease(r)
+    ),
+    seen,
+    record
+  )
+
+  /** The run is still the one of the save that `stored` came from */
+  private def isSavedAs(stored: Option[Run])(now: Option[Run]): Boolean =
+    now.map(_.savedSeq) == stored.map(_.savedSeq)
 
   /** The run with the lease of its latest refresh, unless a later save set another one */
   private def withLease(run: Run): FlowRunRecord =
@@ -198,36 +253,48 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
   private def newestFirst(runs: Seq[Run]): Seq[Run] =
     runs.sortBy(r => (r.record.startedAtMillis, keyOf(r.record.runId))).reverse
 
-  override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean = request {
+  override def claimRunSlot(
+      record: FlowRunRecord,
+      concurrencyLimit: Int,
+      seen: Option[FlowRunRecord]
+  ): Boolean = request {
     @tailrec
     def claim(): Boolean =
       val now     = System.currentTimeMillis()
-      val held    = holders(latest(), record)
+      val current = latest()
+      val stored  = current.get(keyOf(record.runId))
+      val held    = holders(current, record)
       val expired = held
         .zip(withLeases(held))
         .collect {
           case (run, r) if r.isStaleAt(now) =>
             run
         }
-      if held.size - expired.size >= concurrencyLimit then
+      if held.size - expired.size >= concurrencyLimit || !mayStart(stored, seen, record) then
         false
-      else if commit(putRun(record), slotCondition(concurrencyLimit, expired)) then
+      else if commitRun(record, slotCondition(concurrencyLimit, expired))(isSavedAs(stored)) then
         true
       else
-        // Another run changed the slots since they were read
+        // The slots or the run changed since they were read
         claim()
     claim()
   }
 
-  // A lease is an object of its own: refreshes of many runs in the log would make their commits
-  // wait for each other
-  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = request {
-    latest()
-      .get(keyOf(runId))
+  // A lease is an object of its own: refreshes of many runs in the log would make their
+  // commits wait for each other. A refresh that lands after a takeover names an older save, so it
+  // means nothing
+  override def refreshLease(
+      runId: String,
+      owner: Option[String],
+      leaseExpiresAtMillis: Long
+  ): Boolean = request {
+    val owned = latest().get(keyOf(runId)).filter(_.record.owner == owner)
+    owned
       .filterNot(_.record.isTerminal)
       .foreach { run =>
         storage.put(leasePath(runId), encodeLease(run.savedSeq, leaseExpiresAtMillis))
       }
+    owned.isDefined
   }
 
   override def requestCancel(runId: String): Unit = setCancelRequested(runId, requested = true)
@@ -436,15 +503,22 @@ object LogFlowRunStore:
           throw unsupported("operation", op.tag)
       }
 
-  /** Rejects a claim when the slots are taken at the version it would commit on */
-  private class SlotRules(runs: RunLog) extends CommitRules:
+  /**
+    * Rejects a claim when the slots are taken at the version it would commit on, and a change of a
+    * run that its check doesn't accept there
+    */
+  private class StoreRules(runs: RunLog) extends CommitRules:
+    /** By transaction id. Not in the log: only the process that commits decides */
+    val checks = ConcurrentHashMap[String, Runs => Boolean]()
+
     override def validate(
         baseSeq: Long,
         earlier: Seq[LogTransaction],
         tx: LogTransaction
     ): Option[String] =
-      val before = earlier.foldLeft(runs.current)(applyTo(_, _, baseSeq + 1))
-      tx.conditions
+      val before    = earlier.foldLeft(runs.current)(applyTo(_, _, baseSeq + 1))
+      def slotTaken = tx
+        .conditions
         .collectFirst {
           case LogCondition(SlotTag, Seq(LongValue(limit), ArrayValue(expired)))
               if holdersOf(tx, before).count(h => !expired.contains(expiredValue(h))) >= limit =>
@@ -452,6 +526,10 @@ object LogFlowRunStore:
           case c if c.tag != SlotTag =>
             throw unsupported("condition", c.tag)
         }
+      if Option(checks.get(tx.txId)).forall(_(before)) then
+        slotTaken
+      else
+        Some("the run has another owner or changed")
 
     private def holdersOf(tx: LogTransaction, before: Runs): Seq[Run] = tx
       .operations
@@ -460,7 +538,7 @@ object LogFlowRunStore:
       }
       .getOrElse(Nil)
 
-  end SlotRules
+  end StoreRules
 
   /** The runs replayed from the log */
   private class RunLog extends LogApplier:

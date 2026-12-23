@@ -38,7 +38,8 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
         |  args             text,
         |  run_time         integer,
         |  project          text,
-        |  revision         integer
+        |  revision         integer,
+        |  owner            text
         |)""".stripMargin)
       // Migrate databases created before these columns were introduced
       val existingColumns =
@@ -50,7 +51,8 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
         "args"             -> "text",
         "run_time"         -> "integer",
         "project"          -> "text",
-        "revision"         -> "integer"
+        "revision"         -> "integer",
+        "owner"            -> "text"
       ).foreach { (column, sqlType) =>
         if !existingColumns.contains(column) then
           stmt.execute(s"alter table runs add column ${column} ${sqlType}")
@@ -83,8 +85,11 @@ class SQLiteFlowRunStore(dbPath: Path) extends SqlFlowRunStore:
         }
     }
 
-  // A SQLite transaction whose first statement writes holds the database's write lock from its
-  // start, so claims already run one after the other
-  override protected def lockRunSlots(slotKey: String): Unit = ()
+  // A SQLite transaction holds the database's write lock from its first write, even one that
+  // changes no row. Without it, a write after a read fails when another process wrote in between
+  override protected def lock(key: String): Unit =
+    Using.resource(conn.createStatement()) { stmt =>
+      stmt.executeUpdate("update runs set run_id = run_id where run_id is null")
+    }
 
 end SQLiteFlowRunStore

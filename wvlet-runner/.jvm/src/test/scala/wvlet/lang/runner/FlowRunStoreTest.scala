@@ -31,6 +31,7 @@ class FlowRunRegistryTest extends FlowRunStoreSuite:
     old.stages.head.rows shouldBe None
     old.project shouldBe None
     old.revision shouldBe None
+    old.owner shouldBe None
   }
 
 end FlowRunRegistryTest
@@ -140,6 +141,10 @@ class SQLiteFlowRunStoreTest extends FlowRunStoreSuite:
       old.runTimeMillis shouldBe None
       old.project shouldBe None
       old.revision shouldBe None
+      old.owner shouldBe None
+      // An execution can take over a run recorded without an owner
+      store.start(old.copy(owner = Some("exec1")), seen = Some(old)) shouldBe true
+      store.save(old) shouldBe false
       // New records persist the added columns
       store.save(
         record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(

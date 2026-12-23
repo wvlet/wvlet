@@ -481,7 +481,8 @@ object FlowJobs extends LogSupport:
       )
     catch
       case NonFatal(e) =>
-        if runStore.get(runIdOf(spec)).isEmpty then
+        // A run that was deleted while it executed stays deleted
+        if !FlowExecutor.isRunLost(e) && runStore.get(runIdOf(spec)).isEmpty then
           runStore.save(endedRecord(spec, FlowRunRecord.STATE_FAILED))
         throw e
 

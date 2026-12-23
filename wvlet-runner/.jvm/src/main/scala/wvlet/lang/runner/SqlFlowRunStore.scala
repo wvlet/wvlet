@@ -35,10 +35,13 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
   protected def conn: Connection
 
   /**
-    * Called in the transaction of a slot claim, before the running runs are counted. A database
-    * that doesn't serialize writers must block here until other claims of the same key end
+    * Called in a transaction before it reads what its write depends on. Must block until other
+    * transactions that locked the same key end, and keep the read up to date until the write
     */
-  protected def lockRunSlots(slotKey: String): Unit
+  protected def lock(key: String): Unit
+
+  // Taken after the lock of the run's slots, if both are
+  private def lockRun(runId: String): Unit = lock(s"run:${runId.toLowerCase}")
 
   // Bound flow arguments are stored as a single JSON object column
   private val argsWeaver = Weaver.of[RunArgs]
@@ -56,19 +59,33 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     finally
       conn.setAutoCommit(true)
 
-  override def save(record: FlowRunRecord): Unit = synchronized {
+  override def save(record: FlowRunRecord): Boolean = synchronized {
     inTransaction {
+      writeIf(record)(FlowRunStore.maySave(_, record))
+    }
+  }
+
+  override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean = synchronized {
+    inTransaction {
+      writeIf(record)(FlowRunStore.mayStart(_, seen, record))
+    }
+  }
+
+  /** Writes the record if `accepts` holds for the stored one. Runs in the caller's transaction */
+  private def writeIf(record: FlowRunRecord)(accepts: Option[FlowRunRecord] => Boolean): Boolean =
+    lockRun(record.runId)
+    val accepted = accepts(get(record.runId))
+    if accepted then
       Using.resource(
         conn.prepareStatement(
-          s"insert into runs(${runColumns}) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${replaceRun}"
+          s"insert into runs(${runColumns}) values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${replaceRun}"
         )
       ) { ps =>
         bindRunColumns(ps, record)
         ps.executeUpdate()
       }
       saveStages(record)
-    }
-  }
+    accepted
 
   private def bindRunColumns(ps: java.sql.PreparedStatement, record: FlowRunRecord): Unit =
     ps.setString(1, record.runId.toLowerCase)
@@ -100,6 +117,7 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
         ps.setInt(10, r)
       case None =>
         ps.setNull(10, java.sql.Types.INTEGER)
+    ps.setString(11, record.owner.orNull)
 
   end bindRunColumns
 
@@ -150,38 +168,47 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     queryRuns("", _ => ())
   }
 
-  override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean = synchronized {
+  override def claimRunSlot(
+      record: FlowRunRecord,
+      concurrencyLimit: Int,
+      seen: Option[FlowRunRecord]
+  ): Boolean = synchronized {
     // Running records whose liveness lease has expired belong to dead processes and do not occupy
     // a slot
     inTransaction {
-      lockRunSlots(FlowRunRecord.slotKey(record))
-      val claimed =
-        Using.resource(conn.prepareStatement(s"""insert into runs(${runColumns})
-              |select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-              |where (select count(*) from runs
-              |       where flow_name = ? and coalesce(project, '') = ? and state = ?
-              |         and (lease_expires_at is null or lease_expires_at >= ?)) < ?
-              |${replaceRun}""".stripMargin)) { ps =>
-          bindRunColumns(ps, record)
-          ps.setString(11, record.flowName)
-          ps.setString(12, record.project.getOrElse(""))
-          ps.setString(13, FlowRunRecord.STATE_RUNNING)
-          ps.setLong(14, System.currentTimeMillis())
-          ps.setInt(15, concurrencyLimit)
-          ps.executeUpdate() == 1
+      lock(FlowRunRecord.slotKey(record))
+      val running =
+        Using.resource(conn.prepareStatement("""select count(*) from runs
+              |where flow_name = ? and coalesce(project, '') = ? and state = ? and run_id <> ?
+              |  and (lease_expires_at is null or lease_expires_at >= ?)""".stripMargin)) { ps =>
+          ps.setString(1, record.flowName)
+          ps.setString(2, record.project.getOrElse(""))
+          ps.setString(3, FlowRunRecord.STATE_RUNNING)
+          ps.setString(4, record.runId.toLowerCase)
+          ps.setLong(5, System.currentTimeMillis())
+          Using.resource(ps.executeQuery()) { rs =>
+            rs.next()
+            rs.getInt(1)
+          }
         }
-      if claimed then
-        saveStages(record)
-      claimed
+      running < concurrencyLimit && writeIf(record)(FlowRunStore.mayStart(_, seen, record))
     }
   }
 
-  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = synchronized {
-    Using.resource(conn.prepareStatement("update runs set lease_expires_at = ? where run_id = ?")) {
-      ps =>
-        ps.setLong(1, leaseExpiresAtMillis)
-        ps.setString(2, runId.toLowerCase)
-        ps.executeUpdate()
+  override def refreshLease(
+      runId: String,
+      owner: Option[String],
+      leaseExpiresAtMillis: Long
+  ): Boolean = synchronized {
+    Using.resource(
+      conn.prepareStatement(
+        "update runs set lease_expires_at = ? where run_id = ? and coalesce(owner, '') = ?"
+      )
+    ) { ps =>
+      ps.setLong(1, leaseExpiresAtMillis)
+      ps.setString(2, runId.toLowerCase)
+      ps.setString(3, owner.getOrElse(""))
+      ps.executeUpdate() == 1
     }
   }
 
@@ -218,8 +245,9 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     }
 
   override def delete(runId: String): Unit = synchronized {
-    // The run's row first, as in save, so that a concurrent save can't deadlock with it
     inTransaction {
+      // Between the check and the write of a save, a delete would be undone
+      lockRun(runId)
       List("runs", "stages").foreach { table =>
         Using.resource(conn.prepareStatement(s"delete from ${table} where run_id = ?")) { ps =>
           ps.setString(1, runId.toLowerCase)
@@ -241,7 +269,7 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     Using.resource(conn.prepareStatement(s"""select r.run_id, r.flow_name, r.state, r.started_at,
           |  r.finished_at, r.lease_expires_at, r.args, r.run_time, r.project, r.revision,
           |  s.name, s.state, s.attempts, s.error, s.table_name, s.waiting_since, s.last_poll_at,
-          |  s.started_at, s.finished_at, s.row_count
+          |  s.started_at, s.finished_at, s.row_count, r.owner
           |from runs r left join stages s on r.run_id = s.run_id
           |${where}
           |order by r.started_at desc, r.run_id desc, s.ordinal""".stripMargin)) { ps =>
@@ -275,7 +303,8 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     args = Option(rs.getString(7)).map(argsWeaver.fromJson(_).args).getOrElse(Map.empty),
     runTimeMillis = longOpt(rs, 8),
     project = Option(rs.getString(9)),
-    revision = longOpt(rs, 10).map(_.toInt)
+    revision = longOpt(rs, 10).map(_.toInt),
+    owner = Option(rs.getString(21))
   )
 
   private def readStage(rs: ResultSet): StageRunRecord = StageRunRecord(
@@ -311,7 +340,7 @@ object SqlFlowRunStore:
   )
 
   private val runColumns =
-    "run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision"
+    "run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision, owner"
 
   // The cancellation request of a run outlives a save
   private val replaceRun =
@@ -324,7 +353,8 @@ object SqlFlowRunStore:
       |  args = excluded.args,
       |  run_time = excluded.run_time,
       |  project = excluded.project,
-      |  revision = excluded.revision""".stripMargin
+      |  revision = excluded.revision,
+      |  owner = excluded.owner""".stripMargin
 
   private def longOpt(rs: ResultSet, column: Int): Option[Long] =
     val v = rs.getLong(column)

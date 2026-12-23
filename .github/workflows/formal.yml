@@ -201,3 +201,8 @@ jobs:
           lake exe job-queue-traces
           git diff --exit-code -- ../wvlet-server/src/test/resources/wvlet/lang/server/job/ \
             || (echo "::error::The job queue conformance fixture is stale. Run 'cd formal && lake exe job-queue-traces' and commit the result." && exit 1)
+      - name: Check flow run ownership conformance fixture freshness
+        run: |
+          lake exe flow-run-traces
+          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/flow-run-traces.json \
+            || (echo "::error::The flow run ownership conformance fixture is stale. Run 'cd formal && lake exe flow-run-traces' and commit the result." && exit 1)

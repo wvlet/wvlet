@@ -34,7 +34,7 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 ## Flow state stores
 
-Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test extends `ItemStoreSuite` (`wvlet-runner`, JVM). The suites hold the contract: atomic saves, run-slot claims across processes, attempt fencing, leases, and cancellation requests. A test class of its own holds only a backend's schema and migrations, so put a rule all backends keep in the suite.
+Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test extends `ItemStoreSuite` (`wvlet-runner`, JVM). The suites hold the contract: atomic saves, run-slot claims across processes, attempt fencing, run ownership, leases, and cancellation requests. A test class of its own holds only a backend's schema and migrations, so put a rule all backends keep in the suite.
 
 - A new `ItemStore` also joins `withStores` of `ActivityModelConformanceTest`, which replays the [Lean model](formal-verification.md).
 - The file run store keeps slot limits and lease refreshes atomic only within one store object (`claimsAcrossStores = false`).
