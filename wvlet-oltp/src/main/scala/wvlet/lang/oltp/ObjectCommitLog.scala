@@ -20,18 +20,28 @@ import wvlet.lang.lstore.CommitRules
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
 import wvlet.lang.lstore.LogOperation
+import wvlet.lang.lstore.LogRoot
+import wvlet.lang.lstore.LogRoots
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue
+import wvlet.lang.lstore.LogValue.ArrayValue
 import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.lang.lstore.LogValue.StringValue
 import wvlet.lang.lstore.ParallelCalls
+import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 import wvlet.uni.weaver.Weaver
 
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.util.control.NonFatal
 
 /**
   * What `format.json` says of a log on an object store
@@ -56,34 +66,58 @@ case class ObjectLogFormat(version: Int, id: String, content: String)
   * which stops its store. An append whose result stays unknown stops the store too; the next open
   * reads whether it landed.
   *
-  * The log is replayed whole into memory, and its objects are never deleted: [[truncateBefore]]
-  * drops records from memory only.
+  * Every `checkpointInterval` objects it writes a checkpoint, a root that holds the live rows, in
+  * the background. Opening starts from the latest one, and [[LogRoots]] deletes the objects that
+  * the two latest cover after the grace period. [[truncateBefore]] drops records from memory only.
   */
 class ObjectCommitLog private (
     storage: LogStorage,
     val format: ObjectLogFormat,
     val writerId: String,
-    parallel: ParallelCalls
-) extends CommitLog:
+    parallel: ParallelCalls,
+    checkpointInterval: Int,
+    clock: () => Long
+) extends CommitLog
+    with LogSupport:
   import ObjectCommitLog.*
 
-  private val records = MemoryCommitLog()
+  private val readAll: Seq[String] => Seq[Option[Array[Byte]]] =
+    paths => parallel(paths.size)(i => storage.read(paths(i)))
+
+  private val roots = LogRoots(storage, decodeCheckpoint, Some(readAll), clock)
+
+  // The checkpoint this log opened from, until the first append: its rows are a copy of the store's
+  @volatile
+  private var opened = roots.latest()
+
+  override def checkpoint: Option[TxnRecord] = opened.map(_.state.toRecord)
+
+  // The records after the checkpoint this log opened from
+  private val records = MemoryCommitLog(opened.fold(0L)(_.state.version))
+
+  // What a checkpoint of the last batch applied would hold
+  @volatile
+  private var current = opened.fold(Snapshot("", 0, Map.empty))(_.state)
 
   // The writer of the newest claim
-  @volatile
-  private var holder = ""
+  private def holder: String = current.holder
 
-  private val follower = Follower(
-    storage,
-    LogState { (tx, _) =>
-      changeOf(tx) match
-        case Change.Claim(w) =>
-          holder = w
-        case Change.Append(_, rs) =>
-          records.append(rs)
-    },
-    Some(paths => parallel(paths.size)(i => storage.read(paths(i))))
-  )
+  private val state = LogState { (tx, _) =>
+    changeOf(tx) match
+      case Change.Claim(w) =>
+        current = current.copy(holder = w)
+      case Change.Append(_, rs) =>
+        records.append(rs)
+        current = current.append(rs)
+  }
+
+  private val follower = Follower(storage, state, Some(readAll), clock = clock)
+
+  private var checkpointedSeq = opened.fold(0L)(_.seq)
+  private val checkpointing   = AtomicBoolean(false)
+  // Started with the first checkpoint
+  @volatile
+  private var checkpointer = Option.empty[ExecutorService]
 
   private val rules: CommitRules =
     new CommitRules:
@@ -106,20 +140,38 @@ class ObjectCommitLog private (
       override def defers(earlier: Seq[LogTransaction], tx: LogTransaction): Boolean =
         earlier.nonEmpty
 
-  private val committer = Committer(storage, follower, rules, writerId)
+  private val committer = Committer(storage, follower, rules, writerId, clock = clock)
 
   private def open(): Unit =
+    opened.foreach(o => state.adopt(o.seq, o.timeMillis)(()))
     follower.catchUpProbing()
     commit(claimOf(writerId), "the claim")
 
   private def commit(op: LogOperation, what: String): Unit =
     committer.submit(LogTransaction(ULID.newULIDString, writerId, Map.empty, Nil, Seq(op))) match
-      case CommitResult.Committed(_) =>
-        ()
+      case CommitResult.Committed(seq) =>
+        if seq - checkpointedSeq >= checkpointInterval && checkpointing.compareAndSet(false, true)
+        then
+          checkpointedSeq = seq
+          val root = currentCheckpoint()
+          if checkpointer.isEmpty then
+            checkpointer = Some(
+              Executors.newSingleThreadExecutor { r =>
+                val t = Thread(r, "oltp-log-checkpoint")
+                t.setDaemon(true)
+                t
+              }
+            )
+          checkpointer.foreach(_.execute(() => writeCheckpoint(root)))
       case CommitResult.Conflict(reason) if holder != writerId =>
         throw StatusCode.LOG_FENCED.newException(s"Cannot commit ${what}: ${reason}")
       case CommitResult.Conflict(reason) =>
         throw StatusCode.INTERNAL_ERROR.newException(s"Cannot commit ${what}: ${reason}")
+      case CommitResult.Unknown(_) if isTruncated =>
+        // Only the log's owner truncates it
+        throw StatusCode
+          .LOG_FENCED
+          .newException(s"Cannot commit ${what}: another writer took over the log and truncated it")
       case CommitResult.Unknown(_) =>
         val cause = committer.stoppedBy
         val code  = cause
@@ -133,8 +185,59 @@ class ObjectCommitLog private (
           cause.orNull
         )
 
+  /** Whether a truncation passed this writer, which was idle or suspended for days */
+  private def isTruncated: Boolean =
+    committer
+      .stoppedBy
+      .exists {
+        case e: WvletLangException =>
+          e.statusCode == StatusCode.UNEXPECTED_STATE
+        case _ =>
+          false
+      } && {
+      try
+        LogTruncationMarks
+          .readAfter(storage, LogTruncationMarks.Empty, Some(readAll))
+          .deleted(state.appliedSeq + 1)
+      catch
+        case NonFatal(_) =>
+          false
+    }
+
+  // Only the committing thread applies batches, so on it all of these are of one seq
+  private def currentCheckpoint(): () => LogRoot = encodeCheckpoint(
+    state.appliedSeq,
+    state.appliedTimeMillis,
+    current
+  )
+
+  /** Whether a checkpoint is being written, for tests */
+  private[oltp] def isCheckpointing: Boolean = checkpointing.get()
+
+  /** Writes a checkpoint of the last commit before it returns, for tests */
+  private[oltp] def checkpointNow(): Boolean = roots.put(currentCheckpoint()())
+
+  // The log is whole without it, so a failure only leaves more to read and to store
+  private def writeCheckpoint(root: () => LogRoot): Unit =
+    try
+      roots.put(root())
+      val deleted = roots.cleanUp()
+      debug(s"Wrote a checkpoint of the log, and deleted ${deleted} objects")
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to write a checkpoint of the log or to delete old objects: ${e.getMessage}")
+    finally
+      checkpointing.set(false)
+
+  /** Waits for a checkpoint under way */
+  override def close(): Unit = checkpointer.foreach { e =>
+    e.shutdown()
+    e.awaitTermination(CloseWaitMillis, TimeUnit.MILLISECONDS)
+  }
+
   override def append(rs: IndexedSeq[TxnRecord]): Unit =
     if rs.nonEmpty then
+      opened = None
       commit(appendOf(writerId, rs), s"versions ${rs.head.version} to ${rs.last.version}")
 
   override def readFrom(version: Long): Iterator[TxnRecord] = records.readFrom(version)
@@ -147,6 +250,15 @@ object ObjectCommitLog:
   /** The version of the layout: `format.json`, and the operations in `log/` */
   val LayoutVersion: Int = 1
 
+  /**
+    * How many objects follow a checkpoint before the next: opening reads at most about this many,
+    * and each checkpoint writes every live row
+    */
+  val DefaultCheckpointInterval: Int = 1000
+
+  private val CheckpointVersion = 1
+  private val CloseWaitMillis   = 10000L
+
   private val FormatPath   = "format.json"
   private val formatWeaver = Weaver.of[ObjectLogFormat]
 
@@ -157,6 +269,59 @@ object ObjectCommitLog:
   private enum Change:
     case Claim(writer: String)
     case Append(writer: String, records: IndexedSeq[TxnRecord])
+
+  /** The log's state: the writer of the newest claim, the last version, and the live rows */
+  private case class Snapshot(holder: String, version: Long, rows: Map[Bytes, Bytes]):
+    def toRecord: TxnRecord = TxnRecord(version, rows.map((k, v) => Write(k, Some(v))).toIndexedSeq)
+
+    def append(rs: IndexedSeq[TxnRecord]): Snapshot =
+      val next =
+        rs.iterator
+          .flatMap(_.writes)
+          .foldLeft(rows) {
+            case (m, Write(k, Some(v))) =>
+              m.updated(k, v)
+            case (m, Write(k, None)) =>
+              m.removed(k)
+          }
+      copy(version = rs.last.version, rows = next)
+
+  // Encoded when called, off the commit path
+  private def encodeCheckpoint(seq: Long, timeMillis: Long, s: Snapshot): () => LogRoot =
+    () =>
+      LogRoot(
+        seq,
+        CheckpointVersion,
+        ArrayValue(Seq(LongValue(timeMillis), StringValue(s.holder), recordsValue(Seq(s.toRecord))))
+      )
+
+  private def decodeCheckpoint(root: LogRoot): (Long, Snapshot) =
+    root.payload match
+      case ArrayValue(Seq(LongValue(time), StringValue(holder), StringValue(data)))
+          if root.version == CheckpointVersion =>
+        decodeRecords(data, s"checkpoint ${root.seq}") match
+          case IndexedSeq(r) if r.writes.forall(!_.isDelete) =>
+            time -> Snapshot(holder, r.version, r.writes.map(w => w.key -> w.value.get).toMap)
+          case _ =>
+            throw StatusCode
+              .CORRUPTED_LOG_RECORD
+              .newException(s"Checkpoint ${root.seq} doesn't hold the rows of one version")
+      case _ =>
+        throw StatusCode
+          .UNSUPPORTED_LOG_FORMAT
+          .newException(s"This build doesn't know the format of checkpoint ${root.seq}")
+
+  // Log values have no binary type
+  private def recordsValue(rs: Seq[TxnRecord]): LogValue = StringValue(
+    Base64.getEncoder.encodeToString(TxnRecordCodec.encode(rs))
+  )
+
+  private def decodeRecords(data: String, what: String): IndexedSeq[TxnRecord] =
+    try
+      TxnRecordCodec.decodeAll(Base64.getDecoder.decode(data))
+    catch
+      case e: IllegalArgumentException =>
+        throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Invalid ${what}", e)
 
   private def claimOf(writer: String): LogOperation = LogOperation(
     ClaimTag,
@@ -169,8 +334,7 @@ object ObjectCommitLog:
       StringValue(writer),
       LongValue(rs.head.version),
       LongValue(rs.size.toLong),
-      // Log values have no binary type
-      StringValue(Base64.getEncoder.encodeToString(TxnRecordCodec.encode(rs)))
+      recordsValue(rs)
     )
   )
 
@@ -184,12 +348,7 @@ object ObjectCommitLog:
               Seq(StringValue(w), LongValue(first), LongValue(count), StringValue(data))
             )
           ) =>
-        val rs =
-          try
-            TxnRecordCodec.decodeAll(Base64.getDecoder.decode(data))
-          catch
-            case e: IllegalArgumentException =>
-              throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Invalid append ${tx.txId}", e)
+        val rs = decodeRecords(data, s"append ${tx.txId}")
         if rs.isEmpty || rs.size != count || rs.zipWithIndex.exists(_.version != first + _) then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
@@ -208,6 +367,8 @@ object ObjectCommitLog:
     *   the consumer and its row format; a log of another content is refused
     * @param parallel
     *   reads the batches of a long log
+    * @param checkpointInterval
+    *   how many objects follow a checkpoint before the next
     * @throws wvlet.lang.api.WvletLangException
     *   UNSUPPORTED_LOG_FORMAT for a log of another layout or content. Nothing is changed then
     */
@@ -215,7 +376,9 @@ object ObjectCommitLog:
       storage: LogStorage,
       content: String,
       writerId: String = ULID.newULIDString,
-      parallel: ParallelCalls = ParallelCalls.sequential
+      parallel: ParallelCalls = ParallelCalls.sequential,
+      checkpointInterval: Int = DefaultCheckpointInterval,
+      clock: () => Long = () => System.currentTimeMillis()
   ): ObjectCommitLog =
     val format = readFormat(storage).getOrElse {
       val mine  = ObjectLogFormat(LayoutVersion, ULID.newULIDString, content)
@@ -235,7 +398,7 @@ object ObjectCommitLog:
           s"The log holds ${format.content} in layout ${format.version}, but this build reads " +
             s"${content} in layout ${LayoutVersion}"
         )
-    val log = ObjectCommitLog(storage, format, writerId, parallel)
+    val log = ObjectCommitLog(storage, format, writerId, parallel, checkpointInterval, clock)
     log.open()
     log
 

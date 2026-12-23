@@ -174,20 +174,182 @@ class ObjectCommitLogTest extends UniTest:
     e.getMessage shouldContain "no PutObject"
   }
 
+  private val day = 24L * 3600 * 1000
+
+  private def logSeqs(storage: LogStorage): Seq[Long] = storage
+    .list("log/", limit = Int.MaxValue)
+    .map(LogStorage.seqOf)
+
+  private def openAt(storage: LogStorage, interval: Int, offset: Long = 0): ObjectCommitLog =
+    ObjectCommitLog.open(
+      storage,
+      content,
+      checkpointInterval = interval,
+      clock = () => System.currentTimeMillis() + offset
+    )
+
+  private def storeAt(storage: LogStorage, interval: Int, offset: Long = 0): OltpStore = OltpStore(
+    OltpConfig(),
+    openAt(storage, interval, offset),
+    LsmStore.inMemory()
+  )
+
+  // Puts and deletes over 7 keys
+  private def change(s: OltpStore, i: Int): Unit =
+    val tx = s.begin()
+    if i % 5 == 0 then
+      tx.delete(Bytes(s"k${i % 7}"))
+    else
+      tx.put(Bytes(s"k${i % 7}"), Bytes(s"v${i}"))
+    tx.commit()
+
+  // A log of 60 versions with several checkpoints, truncated by a writer five days later
+  private def truncated(storage: LogStorage): Map[String, String] =
+    val a = storeAt(storage, 10)
+    // One at a time, as a checkpoint isn't started while another is written
+    (1 to 50).foreach(change(a, _))
+    a.close()
+    logSeqs(storage).head shouldBe 1L
+    // Opening for each few versions writes each checkpoint before the next is due
+    (0 to 4).foreach { n =>
+      val b = storeAt(storage, 1, 5 * day)
+      (51 + n * 2 to 52 + n * 2).foreach(change(b, _))
+      b.close()
+    }
+    (logSeqs(storage).head > 40L) shouldBe true
+    val c = storeAt(storage, 1000, 5 * day)
+    try all(c)
+    finally c.close()
+
+  test("should open from a checkpoint with the same rows, versions, and fencing") {
+    val whole = objectStorage()
+    val short = objectStorage()
+    val end   = Seq(whole -> 1000, short -> 7).map { (storage, interval) =>
+      val a = storeAt(storage, interval)
+      (1 to 40).foreach(change(a, _))
+      a.close()
+      val b = storeAt(storage, interval)
+      // The writer before is fenced also when its claim is older than the checkpoint
+      intercept[WvletLangException](change(a, 41))
+      try
+        change(b, 41)
+        b.currentVersion shouldBe 41L
+        all(b)
+      finally
+        b.close()
+    }
+    whole.list("roots/") shouldBe Nil
+    short.list("roots/").nonEmpty shouldBe true
+    end(1) shouldBe end(0)
+    // The log is whole without its checkpoints
+    short.list("roots/").foreach(short.delete)
+    val again = storeOn(short)
+    try all(again) shouldBe end(0)
+    finally again.close()
+  }
+
+  test("should tell a reader of changes before the checkpoint that they expired") {
+    val storage = objectStorage()
+    val a       = storeAt(storage, 10)
+    (1 to 20).foreach(change(a, _))
+    a.close()
+    val b = storeAt(storage, 1000)
+    try
+      codeOf(b.changes(0, 20)) shouldBe StatusCode.VERSION_EXPIRED
+      codeOf(b.beginAt(1)) shouldBe StatusCode.VERSION_EXPIRED
+      change(b, 21)
+      b.changes(20, 21).map(_.version) shouldBe Seq(21L)
+    finally
+      b.close()
+  }
+
+  test("should delete covered objects after the grace period and keep every row") {
+    val storage  = MemoryLogStorage()
+    val expected = truncated(storage)
+    val replayed = (1 to 60).foldLeft(Map.empty[String, String]) { (m, i) =>
+      if i % 5 == 0 then
+        m - s"k${i % 7}"
+      else
+        m.updated(s"k${i % 7}", s"v${i}")
+    }
+    expected shouldBe replayed
+    storage.list("roots/0").size shouldBe 2
+  }
+
+  test("should tell an idle writer that another one took over the log and truncated it") {
+    val storage = MemoryLogStorage()
+    var offset  = 0L
+    val idle    = ObjectCommitLog.open(
+      storage,
+      content,
+      clock = () => System.currentTimeMillis() + offset
+    )
+    truncated(storage)
+    offset = 5 * day
+    codeOf(idle.append(IndexedSeq(record(1)))) shouldBe StatusCode.LOG_FENCED
+  }
+
+  test("should open a truncated log from the older checkpoint, or fail without any") {
+    val storage  = MemoryLogStorage()
+    val expected = truncated(storage)
+    val roots    = storage.list("roots/0")
+    storage.put(roots.last, Array[Byte](1, 2, 3))
+    val a = storeAt(storage, 1000, 5 * day)
+    try all(a) shouldBe expected
+    finally a.close()
+    storage.put(roots.head, Array[Byte](1, 2, 3))
+    val before = logSeqs(storage)
+    codeOf(openAt(storage, 1000, 5 * day)) shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    logSeqs(storage) shouldBe before
+  }
+
+  test("should read a bounded number of objects at open") {
+    // 5,000 jobs that change state three times, one commit per change, with a checkpoint almost due
+    val changes                                        = 14998
+    def reads(interval: Int): (Map[String, Long], Int) =
+      val objects = MemoryObjectStore()
+      val storage = ObjectLogStorage(objects, "s3://b/log/v1")
+      val log     = openAt(storage, interval)
+      (1 to changes).foreach { v =>
+        val write = Write(Bytes(s"j/${v % 5000}"), Some(Bytes(s"state ${v}")))
+        log.append(IndexedSeq(TxnRecord(v.toLong, IndexedSeq(write))))
+        while log.isCheckpointing do
+          Thread.sleep(1)
+      }
+      log.close()
+      objects.resetRequests()
+      val again = openAt(storage, 1000000)
+      again.lastVersion shouldBe changes.toLong
+      (objects.requests, again.checkpoint.fold(0)(_.writes.size))
+    val (before, _)   = reads(1000000)
+    val (after, rows) = reads(ObjectCommitLog.DefaultCheckpointInterval)
+    info(s"Requests to open ${changes} versions without checkpoints: ${before}, with: ${after}")
+    rows shouldBe 5000
+    (before("get") > changes) shouldBe true
+    (after("get") < 1500) shouldBe true
+    after.getOrElse("list", 0L) shouldBe 0L
+  }
+
   test("should lose no acknowledged version under faults, crashes, and takeovers") {
     var ackedInAll = 0
     var landedOnly = 0
     for seed <- 1 to 60 do
-      val mem                                        = MemoryLogStorage()
-      val rand                                       = scala.util.Random(seed)
-      var acked                                      = Map.empty[Long, Long]
-      var value                                      = 0L
-      var faults                                     = List.empty[FaultyLogStorage]
+      val mem    = MemoryLogStorage()
+      val rand   = scala.util.Random(seed)
+      var acked  = Map.empty[Long, Long]
+      var value  = 0L
+      var faults = List.empty[FaultyLogStorage]
+      // Half of the runs with checkpoints
+      val interval =
+        if seed % 2 == 0 then
+          3
+        else
+          1000
       def tryOpen(gen: Int): Option[ObjectCommitLog] =
         val f = FaultyLogStorage(mem, FaultPlan.random(seed * 1000L + gen, crashRate = 0.01))
         faults ::= f
         try
-          Some(ObjectCommitLog.open(f, content))
+          Some(openAt(f, interval))
         catch
           case _: Exception =>
             None
@@ -200,16 +362,28 @@ class ObjectCommitLogTest extends UniTest:
             val v = log.lastVersion + 1
             value += 1
             try
-              log.append(IndexedSeq(TxnRecord(v, IndexedSeq(Write(Bytes.ofLong(value), None)))))
+              log.append(
+                IndexedSeq(TxnRecord(v, IndexedSeq(Write(Bytes.ofLong(value), Some(Bytes("x"))))))
+              )
               (seed, v, acked.contains(v)) shouldBe (seed, v, false)
               acked += v -> value
             catch
               case _: WvletLangException =>
+                log.close()
                 logs(i) = None
           case _ =>
+            logs(i).foreach(_.close())
             logs(i) = tryOpen(step)
+      // No checkpoint is being written from here on
+      logs.flatten.foreach(_.close())
       faults.foreach(_.releaseHeld())
+      val opened = ObjectCommitLog.open(mem, content)
+      val rows   = opened.checkpoint.toSeq ++ opened.readFrom(1)
+      mem.list("roots/").foreach(mem.delete)
       val end = ObjectCommitLog.open(mem, content).readFrom(1).toIndexedSeq
+      // From a checkpoint, the same rows (each version puts its own key)
+      (seed, rows.flatMap(_.writes.map(_.key)).toSet) shouldBe
+        (seed, end.flatMap(_.writes.map(_.key)).toSet)
       (seed, end.map(_.version)) shouldBe (seed, (1L to end.size.toLong))
       acked.foreach { (v, x) =>
         (seed, v, end(v.toInt - 1).writes.head.key) shouldBe (seed, v, Bytes.ofLong(x))
