@@ -659,7 +659,7 @@ private[lang] object AddedColumns:
   )
 
   // The type of a column with no name or of several columns has a placeholder: <empty>, *, or _
-  private def isPlaceholder(name: String): Boolean =
+  def isPlaceholder(name: String): Boolean =
     name.isEmpty || name == "*" || name == "_" || name.startsWith("<")
 
   /** The kept input columns with their replacements, if any, and the columns to add */
@@ -835,9 +835,12 @@ case class ExcludeColumnsFromRelation(child: Relation, columnNames: List[NameExp
     with LogSupport:
   override def toString: String = s"Drop[${columnNames.mkString(", ")}](${child})"
 
-  private def outputColumns: List[NamedType] = inputRelationType
-    .fields
-    .filterNot(f => columnNames.exists(_.leafName == f.name.name))
+  /** Those of the input columns `columns` that are left */
+  private[lang] def keep[A](columns: List[A])(nameOf: A => String): List[A] = columns.filterNot(c =>
+    columnNames.exists(_.leafName.equalsIgnoreCase(nameOf(c)))
+  )
+
+  private def outputColumns: List[NamedType] = keep(inputRelationType.fields)(_.name.name)
 
   override def selectItems: List[Attribute] =
     if inputRelationType.hasUnknownColumns then
@@ -858,18 +861,13 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     with LogSupport:
   override def toString: String = s"Rename[${columnAliases.mkString(", ")}](${child})"
 
-  // Not a val: the columns of a CTE are known only after this node is built
-  def columnMapping: ListMap[TermName, TermName] =
-    val renamedColumns = ListMap.newBuilder[TermName, TermName]
-    inputRelationType
-      .fields
-      .foreach { f =>
-        columnAliases.find(a => a.expr.asInstanceOf[Identifier].toTermName == f.name) match
-          case Some(a) =>
-            renamedColumns += f.name -> Name.termName(a.nameExpr.leafName)
-          case _ =>
-      }
-    renamedColumns.result()
+  /** The new name of the input column `column`, if it gets one. The last of several wins */
+  private[lang] def newNameOf(column: String): Option[NameExpr] = columnAliases
+    .reverseIterator
+    .collectFirst {
+      case Alias(to, from: Identifier, _) if from.leafName.equalsIgnoreCase(column) =>
+        to
+    }
 
   override def selectItems: List[Attribute] =
     if inputRelationType.hasUnknownColumns then
@@ -877,37 +875,27 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     else
       knownSelectItems
 
-  private def knownSelectItems: List[Attribute] =
-    val mapping = columnMapping
+  private def knownSelectItems: List[Attribute] = inputRelationType
+    .fields
+    .map { f =>
+      val alias = newNameOf(f.name.name).map(n =>
+        NameExpr.fromString(Name.termName(n.leafName).toSQLAttributeName, span)
+      )
+      SingleColumn(
+        alias.getOrElse(NameExpr.EmptyName),
+        NameExpr.fromString(f.toSQLAttributeName, span),
+        span
+      )
+    }
+
+  override lazy val relationType: RelationType = RelationType.projectColumns(
     inputRelationType
       .fields
-      .map { f =>
-        mapping.get(f.name) match
-          case Some(a) =>
-            SingleColumn(
-              NameExpr.fromString(a.toSQLAttributeName, span),
-              NameExpr.fromString(f.toSQLAttributeName, span),
-              span
-            )
-          case None =>
-            SingleColumn(NameExpr.EmptyName, NameExpr.fromString(f.toSQLAttributeName, span), span)
-      }
-
-  override lazy val relationType: RelationType =
-    val mapping    = columnMapping
-    val newColumns = List.newBuilder[NamedType]
-    // Detect newly added columns
-    newColumns ++=
-      inputRelationType
-        .fields
-        .map { f =>
-          mapping.get(f.name) match
-            case Some(a) =>
-              NamedType(a, f.dataType)
-            case None =>
-              f
-        }
-    RelationType.projectColumns(newColumns.result(), child.relationType)
+      .map(f =>
+        newNameOf(f.name.name).fold(f)(n => NamedType(Name.termName(n.leafName), f.dataType))
+      ),
+    child.relationType
+  )
 
 end RenameColumnsFromRelation
 
@@ -934,32 +922,27 @@ case class ShiftColumns(
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
-  private def outputColumns: List[NamedType] =
-    var inputFields: ListMap[String, NamedType] = inputRelationType
-      .fields
-      .map { f =>
-        f.name.name -> f
-      }
-      .to(ListMap)
-    val preferredColumns = List.newBuilder[NamedType]
-    shiftItems.foreach { si =>
-      inputFields.get(si.leafName) match
-        case Some(f) =>
-          preferredColumns += f
-          inputFields -= si.leafName
-        case None if inputRelationType.hasUnknownColumns =>
-          // One of the unknown input columns
-          preferredColumns += NamedType(Name.termName(si.leafName), DataType.UnknownType)
-        case None =>
-      // skip
-    }
-    val remainingColumns = inputFields.values.toList
-
-    // Shift column positions
+  /** The input columns `columns` in their new order */
+  private[lang] def shift[A](columns: List[A])(nameOf: A => String): List[A] =
+    val names           = shiftItems.map(_.leafName).distinctBy(_.toLowerCase)
+    val (moved, others) = columns.partition(c => names.exists(_.equalsIgnoreCase(nameOf(c))))
+    val shifted         = names.flatMap(n => moved.find(c => nameOf(c).equalsIgnoreCase(n)))
     if isLeftShift then
-      preferredColumns.result() ++ remainingColumns
+      shifted ++ others
     else
-      remainingColumns ++ preferredColumns.result()
+      others ++ shifted
+
+  private def outputColumns: List[NamedType] =
+    val known   = inputRelationType.fields
+    val unknown =
+      if inputRelationType.hasUnknownColumns then
+        shiftItems
+          .map(_.leafName)
+          .filterNot(n => known.exists(_.name.name.equalsIgnoreCase(n)))
+          .map(n => NamedType(Name.termName(n), DataType.UnknownType))
+      else
+        Nil
+    shift(known ++ unknown)(_.name.name)
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
     outputColumns,
