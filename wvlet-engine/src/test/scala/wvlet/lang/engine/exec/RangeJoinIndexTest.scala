@@ -178,6 +178,8 @@ class RangeJoinIndexTest extends UniTest:
     val sum = Arith(ArithOp.Add, b, c, PType.Int64)
     bounds(AndExpr(Compare(CmpOp.Lt, a, sum), ge)) shouldBe Nil
     bounds(AndExpr(ge, Compare(CmpOp.Lt, a, sum))) shouldBe Seq("(#0>=#3)")
+    // The conjuncts a filter above the join doesn't have to test again
+    RangeJoinIndex.searchedBy(List(Compare(CmpOp.Ne, a, b), ge, lt), lw) shouldBe Set(1, 2)
   }
 
   test("should find few candidates for points in intervals") {
@@ -197,7 +199,7 @@ class RangeJoinIndexTest extends UniTest:
         RangeJoinIndex.boundsOf(AndExpr(Compare(CmpOp.Ge, a, b), Compare(CmpOp.Lt, a, c)), lw)
       )
       .get
-      .newSearch()
+      .newSearch(MemoryContext.NoOp)
     // 100005 lies in [99980, 100005], [99990, 100015], and [100000, 100025]
     // The code of a bound on build rows above the probe value is its complement
     index.find(100005L, ~100005L) shouldBe 3

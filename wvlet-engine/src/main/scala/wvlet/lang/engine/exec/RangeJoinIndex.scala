@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 
@@ -54,12 +55,13 @@ private[engine] final class RangeJoinIndex private (
     buildSize: Int
 ):
   /** A search of this index by one thread; the index itself is shared by the parts of a pipeline */
-  private[exec] def newSearch(): RangeJoinSearch = RangeJoinSearch(
+  private[exec] def newSearch(memory: MemoryContext): RangeJoinSearch = RangeJoinSearch(
     codes,
     rows,
     tree,
     leaves,
-    buildSize
+    buildSize,
+    memory
   )
 
 end RangeJoinIndex
@@ -83,12 +85,21 @@ private[engine] final class LazyRangeIndex(
     probed += probeRows
     if !decided && probed >= RangeJoinIndex.MinProbeRows then
       decided = true
-      if memory.reserveIfRoom(build.size * RangeJoinIndex.BytesPerRow) then
-        index = RangeJoinIndex.of(build, bounds).orNull
+      val held   = memory.child()
+      val making = memory.child()
+      try
+        if held.reserveIfRoom(build.size * RangeJoinIndex.BytesPerRow) &&
+          making.reserveIfRoom(build.size * RangeJoinIndex.BuildBytesPerRow)
+        then
+          index = RangeJoinIndex.of(build, bounds).orNull
+      finally
+        making.release()
+        if index == null then
+          held.release()
     if index == null then
       null
     else
-      index.newSearch()
+      index.newSearch(memory)
   }
 
 end LazyRangeIndex
@@ -99,7 +110,8 @@ private[exec] final class RangeJoinSearch(
     rows: Array[Int],
     tree: Array[Long],
     leaves: Int,
-    buildSize: Int
+    buildSize: Int,
+    memory: MemoryContext
 ):
   import RangeJoinIndex.upperBound
 
@@ -158,7 +170,9 @@ private[exec] final class RangeJoinSearch(
 
   private def ensure(size: Int): Unit =
     if size > found.length then
-      found = java.util.Arrays.copyOf(found, math.min(buildSize, math.max(size, found.length * 2)))
+      val newSize = math.min(buildSize, math.max(size, found.length * 2))
+      memory.reserve(4L * (newSize - found.length))
+      found = java.util.Arrays.copyOf(found, newSize)
 
   private def sortFound(): Unit =
     if n > ((buildSize + 63) >>> 6) then
@@ -191,24 +205,37 @@ private[engine] object RangeJoinIndex:
   /** The most bytes per build row an index takes: codes, rows, and the tree at half fill */
   inline val BytesPerRow = 8L + 4L + 32L
 
+  /** The bytes per build row that making an index takes besides: codes of both bounds, positions */
+  inline val BuildBytesPerRow = 16L + 8L + 4L + 4L
+
   /**
     * The bounds an index over `cond` uses, none when it has no inequality between the inputs, whose
     * columns are those below `leftWidth` and the others. Only conjuncts before the first one that
-    * can throw count, so that no pair is skipped whose test would have failed the query. The second
-    * bound is one of the other direction if there is one: `x >= lo and x < hi`
+    * can throw count, so a pair skipped for a value out of its bounds would not have failed the
+    * query (one skipped for a NULL bound might have). The second bound is one of the other
+    * direction if there is one: `x >= lo and x < hi`
     */
-  private[exec] def boundsOf(cond: VExpr, leftWidth: Int): Seq[RangeBound] =
-    def conjuncts(e: VExpr): List[VExpr] =
+  private[exec] def boundsOf(cond: VExpr, leftWidth: Int): Seq[RangeBound] = chosen(
+    ScanFilters.conjuncts(cond),
+    leftWidth
+  ).map(_._2)
+
+  /** The positions in `conjuncts` of those whose bounds an index over them uses ([[boundsOf]]) */
+  private[engine] def searchedBy(conjuncts: List[VExpr], leftWidth: Int): Set[Int] =
+    chosen(conjuncts, leftWidth).map(_._1).toSet
+
+  private def chosen(conjuncts: List[VExpr], leftWidth: Int): List[(Int, RangeBound)] =
+    def comparisons(e: VExpr): List[Compare] =
       e match
-        case AndExpr(a, b) =>
-          conjuncts(a) ++ conjuncts(b)
+        case c: Compare =>
+          List(c)
         case b: BetweenExpr if !b.negate =>
           List(
             Compare(CmpOp.Ge, BetweenExpr.comparedIn(b.child, b.loType), b.lo),
             Compare(CmpOp.Le, BetweenExpr.comparedIn(b.child, b.hiType), b.hi)
           )
-        case other =>
-          List(other)
+        case _ =>
+          Nil
     // Whether e reads the left input only (true), the right one only (false), or neither (None)
     def side(e: VExpr): Option[Boolean] =
       val refs = mutable.BitSet()
@@ -237,24 +264,25 @@ private[engine] object RangeJoinIndex:
           boundOf(op.flip, r, l, display)
         case _ =>
           None
+    def isSafe(e: VExpr): Boolean =
+      comparisons(e) match
+        case Nil =>
+          Selection.isSafe(e)
+        case cs =>
+          cs.forall(Selection.isSafe)
     val bounds =
-      conjuncts(cond)
-        .takeWhile(Selection.isSafe)
-        .collect { case e @ Compare(op, l, r) =>
-          boundOf(op, l, r, e.display)
-        }
-        .flatten
+      for
+        (e, i) <- conjuncts.zipWithIndex.takeWhile((e, _) => isSafe(e))
+        c      <- comparisons(e)
+        b      <- boundOf(c.op, c.left, c.right, c.display)
+      yield i -> b
     bounds match
       case first :: rest =>
-        first :: rest.find(_.buildBelow != first.buildBelow).orElse(rest.headOption).toList
+        first :: rest.find(_._2.buildBelow != first._2.buildBelow).orElse(rest.headOption).toList
       case Nil =>
         Nil
 
-  end boundsOf
-
-  /** Whether an index finds the pairs that may meet `cond` ([[boundsOf]]) */
-  private[engine] def searches(cond: VExpr, leftWidth: Int): Boolean =
-    boundsOf(cond, leftWidth).nonEmpty
+  end chosen
 
   /** Types whose vectors hold an Int, a Long, or a Double per row, in the order of comparisons */
   private def isIndexed(t: PType): Boolean =
@@ -280,7 +308,9 @@ private[engine] object RangeJoinIndex:
       .filter(i => vecs.forall(v => v.nulls == null || !v.nulls(i)))
     val first = valid.map(keys(0)(_))
     val codes = first.clone()
+    QueryToken.check()
     java.util.Arrays.sort(codes)
+    QueryToken.check()
     // Each row's position is the first one of its code plus the rows of that code before it
     val rows = new Array[Int](valid.length)
     val used = new Array[Int](valid.length)
@@ -292,6 +322,7 @@ private[engine] object RangeJoinIndex:
       i += 1
     if bounds.size < 2 then
       return Some(RangeJoinIndex(codes, rows, null, 0, build.size))
+    QueryToken.check()
     // Complements, so that a code of at most the probe's is one of at least its complement
     val second = keys(1)
     val leaves = Integer.highestOneBit(math.max(1, valid.length * 2 - 1))
@@ -328,10 +359,9 @@ private[engine] object RangeJoinIndex:
       case _ =>
         null
 
-  /** NaN is above every number and equal to itself, and -0.0 equals 0.0 */
+  /** The order of [[Doubles.compare]]: NaN above every number, and -0.0 equal to 0.0 */
   private def doubleCode(d: Double): Long =
-    // Adding 0.0 turns -0.0 into 0.0
-    val bits = java.lang.Double.doubleToLongBits(d + 0.0)
+    val bits = Doubles.keyBits(d)
     bits ^ ((bits >> 63) & Long.MaxValue)
 
   /** The number of elements of the ascending `a` that are at most x */

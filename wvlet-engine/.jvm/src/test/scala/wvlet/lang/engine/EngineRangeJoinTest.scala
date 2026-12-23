@@ -66,6 +66,8 @@ class EngineRangeJoinTest extends UniTest:
       "points in intervals"   -> "select id, sid from events join spans on ts >= lo and ts < hi",
       "intervals over points" -> "select id, sid from spans join events on ts >= lo and ts < hi",
       "between"               -> "select id, sid from events join spans on ts between lo and hi",
+      "more conditions"       ->
+        "select id, sid from events join spans on ts >= lo and (id + sid) % 3 = 0 and ts < hi",
       "a left join"    -> "select id, sid from events left join spans on ts >= lo and ts < hi",
       "a full join"    -> "select id, sid from events full join spans on ts >= lo and ts < hi",
       "one inequality" -> "select id, sid from events join spans on ts < lo - 950",
@@ -86,8 +88,12 @@ class EngineRangeJoinTest extends UniTest:
 
   test("should show the inequalities the join searches by") {
     val plan = explain("select id, sid from many_events join many_spans on ts >= lo and ts < hi")
-    info(plan)
     plan shouldContain "range_index=["
+    plan.contains("Filter") shouldBe false
+    // The filter keeps what the join doesn't search by
+    explain(
+      "select id, sid from events join spans on ts >= lo and ts < hi and (id + sid) % 3 = 0"
+    ) shouldContain "Filter"
   }
 
   test("should join 100K points with 100K intervals without testing every pair") {
