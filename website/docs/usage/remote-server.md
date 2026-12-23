@@ -178,11 +178,11 @@ wvlet server --job-log s3://my-private-bucket/wvlet-jobs
 A server started on another host with the same `--job-log` has the whole job history, and flow runs that were waiting run there.
 
 - The server uses its default credentials for the object store, and needs to read, list, and create objects in the folder.
-- Make the bucket private. The log holds the statements of all users. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix overlaps it.
+- Make the bucket private. The log holds the statements of all users. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix overlaps it or with `--duckdb-external-access`.
 - Run one server per log. A server that starts takes the log over: the one before records no more jobs and starts no more waiting flow runs, but doesn't stop the queries it is running. Stop it first. It is not a queue that several servers share.
 - The server starts with an empty job history. Jobs already in `--jobs-dir` stay there and are not copied.
 - Each recorded change is a write request to the object store. A flow run, or a change of a queue's limits, waits for that write.
-- The log only grows: `--job-retention` removes jobs from the history, not from the objects. The server reads the whole log when it starts and keeps the history in memory.
+- The log only grows: `--job-retention` removes jobs from the history, not from the objects. A job takes up to three objects, about 4 KB together. The server reads the whole log when it starts, one request per object, and keeps the history in memory.
 - The server doesn't start when it can't reach the object store, or when a release with another job format wrote the log. If a write fails and the server can't tell whether it arrived, it stops recording jobs until you restart it.
 - `<jobs-dir>/object-log-v1/<log id>/wvlet_server` is the [history database](#job-history) in this case. The server makes it again from the log when it is missing.
 

@@ -69,8 +69,8 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
   - A local `store/` beside it is neither read nor changed, and nothing is migrated. A log of another version or content stops the server: nothing on the object store is moved aside or deleted.
   - The newest server to open the log owns it. The one before gets `LOG_FENCED` at its next commit and records nothing more, so a run that waited there can't start (`Start` must commit first), but queries and runs already going on it continue, and its jobs are `FAILED` or `LOST` in the new server's store.
   - Admission stays in one server's memory. This is durable job records on an object store, not a queue that servers share.
-  - The log is never truncated, and opening replays all of it into memory.
-  - It holds every user's statements, so queries must not reach it: the server writes it outside `RemoteAccess`, whose policy still denies it to queries, and an overlap with `--allow-remote` stops the server (`WvletServerConfig.checkJobLog`).
+  - The log is never truncated, and opening replays all of it into memory: 5,000 jobs with a commit per change were 15,001 objects, 20 MB, and one GET each at open. A checkpoint is the next step before heavy use.
+  - It holds every user's statements, so queries must not reach it: the server writes it outside `RemoteAccess`, whose policy still denies it to queries, and an overlap with `--allow-remote`, or `--duckdb-external-access`, stops the server (`WvletServerConfig.checkJobLog`).
   - Gate: `./sbt "server/testOnly *JobLogTest *ServerRemoteAccessTest"`.
 - Retention: a sweep (at start, then hourly) deletes finished jobs created before `--job-retention` (default 90 days) with their events and stages; the mirror carries the deletes. Unfinished jobs are kept.
 

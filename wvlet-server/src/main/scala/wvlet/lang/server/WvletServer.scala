@@ -344,7 +344,7 @@ case class WvletServerConfig(
     val c = JobStoreConfig(resolvedJobsDir)
     val r = jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
     jobLog.fold(r) { uri =>
-      WvletServerConfig.checkJobLog(uri, allowRemote)
+      WvletServerConfig.checkJobLog(uri, allowRemote, duckdbExternalAccess)
       r.withLog(uri)
     }
 
@@ -422,9 +422,21 @@ end WvletServerConfig
 object WvletServerConfig:
   /**
     * Checks that no query can read the job log at `uri`, which holds every user's statements: no
-    * `--allow-remote` prefix may cover it or be inside it
+    * `--allow-remote` prefix may cover it or be inside it, and DuckDB may not open files with the
+    * server's access
     */
-  private[server] def checkJobLog(uri: String, allowRemote: Seq[String]): Unit =
+  private[server] def checkJobLog(
+      uri: String,
+      allowRemote: Seq[String],
+      duckdbExternalAccess: Boolean
+  ): Unit =
+    if duckdbExternalAccess then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--job-log can't be used with --duckdb-external-access: every user's queries could " +
+            "read the jobs of all users"
+        )
     // `azure://` and `az://` name the same store
     def location(path: String) =
       val l = RemoteLocation.parse(s"${path.stripSuffix("/")}/")
@@ -433,7 +445,8 @@ object WvletServerConfig:
           "az"
         else
           l.scheme
-      (s, l.host, l.path)
+      // The log's storage drops extra slashes at the ends of its folder
+      (s, l.host, l.path.replaceAll("/+", "/"))
     val (scheme, bucket, folder) = location(uri)
     allowRemote
       .find { p =>
@@ -448,6 +461,8 @@ object WvletServerConfig:
               "jobs of all users. Use another folder for one of them"
           )
       }
+
+  end checkJobLog
 
   /** A positive retention such as `90d` or `12h` */
   def parseRetention(s: String): java.time.Duration =

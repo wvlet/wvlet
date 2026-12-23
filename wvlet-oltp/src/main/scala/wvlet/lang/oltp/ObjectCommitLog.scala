@@ -14,6 +14,7 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.CommitRules
 import wvlet.lang.lstore.Committer
@@ -120,9 +121,17 @@ class ObjectCommitLog private (
       case CommitResult.Conflict(reason) =>
         throw StatusCode.INTERNAL_ERROR.newException(s"Cannot commit ${what}: ${reason}")
       case CommitResult.Unknown(_) =>
-        throw StatusCode
-          .INTERNAL_ERROR
-          .newException(s"${what} may not have reached the log; open the log again to see")
+        val cause = committer.stoppedBy
+        val code  = cause
+          .collect { case e: WvletLangException =>
+            e.statusCode
+          }
+          .getOrElse(StatusCode.INTERNAL_ERROR)
+        throw code.newException(
+          s"${what} may not have reached the log; open the log again to see" +
+            cause.map(e => s" (${e.getMessage})").getOrElse(""),
+          cause.orNull
+        )
 
   override def append(rs: IndexedSeq[TxnRecord]): Unit =
     if rs.nonEmpty then

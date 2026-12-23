@@ -203,11 +203,15 @@ class JobLogTest extends UniTest:
         "s3://b/jobs/" -> "s3://b/jobs/",
         "s3://b/jobs"  -> "s3://b/jobs/v1/",
         "azure://b/x"  -> "az://b/",
-        "s3://b"       -> "s3://b/x/"
+        "s3://b"       -> "s3://b/x/",
+        "s3://b//jobs" -> "s3://b/jobs/"
       )
     do
       intercept[WvletLangException](config(log, "s3://ok/", allow)).statusCode shouldBe
         StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException] {
+      WvletServerConfig(jobLog = Some("s3://b/jobs"), duckdbExternalAccess = true).jobStoreConfig
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
 end JobLogTest

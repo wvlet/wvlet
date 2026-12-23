@@ -161,6 +161,19 @@ class ObjectCommitLogTest extends UniTest:
     finally b.close()
   }
 
+  test("should tell why the object store refused an append") {
+    val objects = MemoryObjectStore()
+    val storage = ObjectLogStorage(objects, "s3://b/log/v1")
+    val log     = ObjectCommitLog.open(storage, content)
+    objects.beforeRequest =
+      (_, uri) =>
+        if uri.key.contains("/log/") then
+          throw StatusCode.PERMISSION_DENIED.newException("no PutObject")
+    val e = intercept[WvletLangException](log.append(IndexedSeq(record(1))))
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "no PutObject"
+  }
+
   test("should lose no acknowledged version under faults, crashes, and takeovers") {
     var ackedInAll = 0
     var landedOnly = 0
