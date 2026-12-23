@@ -8,13 +8,10 @@ select map {
 -- test _.rows should be [
 --   [map {"a":1, "b":2, "c":3}]
 -- ]
-test _.output should be """
-┌─────────────────┐
-│        m        │
-│ map(string,int) │
-├─────────────────┤
-│ {a=1, b=2, c=3} │
-├─────────────────┤
-│ 1 rows          │
-└─────────────────┘
-"""
+-- The printed text of a map is each engine's own: {a => 1} or {a=1}
+test _.size should be 1
+test _.columns should be ['m']
+
+select map { "a": 1, "b": 2, "c": 3 } as m
+select m.size as n, m.get('b') as b
+test _.rows should be [[3, 2]]
