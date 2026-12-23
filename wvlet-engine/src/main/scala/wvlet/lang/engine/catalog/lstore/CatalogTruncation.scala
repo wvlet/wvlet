@@ -117,11 +117,13 @@ object CatalogTruncation:
       b.commit(Seq(SetHorizon(h)), author = "wvlet-expire")
     val horizon = b.latest.horizon
     val gone    = deletable(horizon)
-    if gone.isEmpty || !hasRoot(b, horizon) || readers.exists((r, _) => !hasRoot(r, horizon - 1))
-    then
+    // The roots that stand in for the batches, None when one is missing
+    lazy val roots =
+      rootFrom(b, horizon).toSeq ++ readers.flatMap((r, _) => rootFrom(r, horizon - 1))
+    if gone.isEmpty || roots.size <= readers.size then
       0
     else
-      if (b +: readers.map(_._1)).exists(_.root.exists(_.columnar)) then
+      if roots.exists(_.columnar) then
         b.requireColumnarRoots()
       // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
       (b +: readers.map(_._1)).foreach(r => LogTruncationMarks.put(r.storage, horizon))
@@ -130,12 +132,13 @@ object CatalogTruncation:
 
   end truncateBranch
 
-  // Whether a valid root at or above `seq` covers branch `b`, writing one at its head if not
-  private def hasRoot(b: LogCatalog, seq: Long): Boolean =
+  // The latest valid root of branch `b`, when at or above `seq`, writing one at its head if not
+  private def rootFrom(b: LogCatalog, seq: Long): Option[CatalogRoot] =
     def found = CatalogRoots
       .load(b.storage, b.database, Long.MaxValue)
-      .exists((r, _) => r.seq >= seq)
-    found || {
+      .map(_._1)
+      .filter(_.seq >= seq)
+    found.orElse {
       b.compact()
       found
     }

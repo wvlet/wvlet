@@ -513,8 +513,6 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
   private val roots   = RowCache[RootFile](maxCached, _.row.file, StoredPartitionSets.maxRootRows)
   private val indexes = FileIndexes(storage)
   private val chunks  = CommitChunks(storage)
-  // The number of small files by set path and size, for the check after each write
-  private val small = mutable.LinkedHashMap.empty[(String, Long), Int]
   // Opened files, so a filtered read parses no footer and decodes only the row groups it needs
   private val opened = mutable.LinkedHashMap.empty[String, ParquetFile]
 
@@ -560,20 +558,6 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
     rootBytes(set)
   )
 
-  override def smallFiles(set: PartitionSet, bytes: Long): Int =
-    val key = (set.path, bytes)
-    small
-      .synchronized(small.get(key))
-      .getOrElse {
-        val n = super.smallFiles(set, bytes)
-        small.synchronized {
-          if small.size >= StoredPartitionSets.maxSmallCounts then
-            small.remove(small.head._1)
-          small(key) = n
-        }
-        n
-      }
-
   override def index(ref: SegmentRef): FileIndex = indexes.of(ref)
 
   override def commitRows(chunk: CommitChunk): IndexedSeq[(String, CommitRow)] = chunks.rows(chunk)
@@ -586,9 +570,6 @@ end StoredPartitionSets
 object StoredPartitionSets:
   /** The rows of root partition sets kept decoded: a table's live files may be many */
   val maxRootRows: Int = 256 * 1024
-
-  /** The number of root partition sets whose count of small files is kept */
-  val maxSmallCounts: Int = 4096
 
 // The decoded rows of recently read partition sets by path, most recently read last
 private class RowCache[R](maxCached: Int, fileOf: R => DataFile, maxRows: Int = Int.MaxValue):

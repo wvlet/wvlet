@@ -70,6 +70,7 @@ class CatalogRootsTest extends UniTest:
       FileId(2, 0, 0, 0),
       FileId(3, 0, 0, 0),
       200,
+      2,
       2
     )
     val gone = i.copy(removedFrom = Some(3), removedTo = Some(3))
@@ -184,6 +185,56 @@ class CatalogRootsTest extends UniTest:
     val reopened = LogCatalog.open(c.database)
     reopened.root.map(_.seq) shouldBe Some(first.seq)
     reads(reopened, t) shouldBe before
+  }
+
+  test("should keep a small partition set retired that an older build retired by its pointer") {
+    val storage = newStorage()
+    val c       = appended(storage)
+    val fs      = (0 until 3).map(i => file(s"s${i}", 500 + i, 500 + i))
+    val bytes   = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), fs)
+    val path    = "partition_sets/1.0.0/set.parquet"
+    storage.put(path, bytes)
+    committed(c, AttachPartitionSet(t, 1, PartitionSets.pointer(path, bytes, Seq(0), fs)))
+    committed(c, RetireAll(t))
+    committed(c, AddFiles(t, 1, Seq(file("new", 1, 2))))
+    // The marker format 3 roots persist, which a root of an older build doesn't have
+    c.relations.retiredAll.retainVersions((_, _) => false)
+    val before = reads(c, t)
+    before.last.size shouldBe 1
+    c.compact()
+    reads(c, t) shouldBe before
+    reads(LogCatalog.open(storage), t) shouldBe before
+  }
+
+  test("should keep a file retired in a batch being validated when a root is adopted meanwhile") {
+    val c       = appended()
+    val f       = FileId(3, 0, 0, 0)
+    val overlay = Overlay(CatalogView(c.relations, c.head))
+    CatalogSemantics.applyTx(
+      overlay,
+      c.head + 1,
+      0,
+      c.transaction(Seq(RetireFiles(t, Seq(f)))),
+      0L
+    ) shouldBe None
+    c.compact()
+    c.latest.liveFile(t, f) shouldBe Some(FileHold.Covered)
+    overlay.liveFile(t, f) shouldBe None
+    overlay.files(t).exists(_._1 == f) shouldBe false
+  }
+
+  test("should count the small files of a table without reading its root sets") {
+    val c = appended()
+    c.latest.smallFiles(t) shouldBe 10
+    val r = c.compact().get
+    r.sets.foreach(s => c.database.delete(s.set.path))
+    val opened = LogCatalog.open(c.database)
+    opened.latest.smallFiles(t) shouldBe 10
+    committed(opened, RetireFiles(t, Seq(FileId(3, 0, 0, 0), FileId(4, 0, 0, 0))))
+    committed(opened, AddFiles(t, 1, Seq(file("x", 1, 2))))
+    opened.latest.smallFiles(t) shouldBe 9
+    committed(opened, RetireAll(t))
+    opened.latest.smallFiles(t) shouldBe 0
   }
 
   test("should fail the reads that need a damaged set or index, and no others") {

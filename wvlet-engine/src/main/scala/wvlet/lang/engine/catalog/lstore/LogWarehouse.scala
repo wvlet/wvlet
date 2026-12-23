@@ -2354,13 +2354,7 @@ class LogWarehouse(
     else
       val latest = catalog.latest
       lookup(latest, key) match
-        case Some((id, _))
-            if FileRewrite.moreSmallFiles(
-              latest,
-              id,
-              RewriteOptions(),
-              RewriteOptions.DefaultTriggerFiles
-            ) =>
+        case Some((id, _)) if latest.smallFiles(id) > RewriteOptions.DefaultTriggerFiles =>
           Some(rewriteFiles(key, RewriteOptions().withTiered(true)))
         case _ =>
           None

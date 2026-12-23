@@ -65,15 +65,14 @@ case class RootState(
     commits: Seq[CommitChunk],
     workspaces: Map[LogId, Seq[WorkspaceChunk]] = Map.empty
 ):
-  /** Every segment the root names but the workspace chunks */
-  def sharedSegments: Seq[SegmentRef] = Seq(relations) ++ files.values ++ commits.map(_.segment)
-
   /** The segments opening the root reads: the others are read on first use */
   def openSegments: Seq[SegmentRef] =
     Seq(relations) ++ files.values ++ commits.filter(_.txIds.isEmpty).map(_.segment)
 
   /** Every segment the root names */
-  def segments: Seq[SegmentRef] = sharedSegments ++ workspaces.values.flatten.map(_.segment)
+  def segments: Seq[SegmentRef] =
+    Seq(relations) ++ files.values ++ commits.map(_.segment) ++
+      workspaces.values.flatten.map(_.segment)
 
 /**
   * Relation rows decoded from the segments of a root, which replace the relations' rows. With
@@ -692,8 +691,9 @@ object CatalogSegments:
       else
         (Nil, old)
     val retained = below.map { c =>
-      val kept = rowsOf(c).filter((_, r) => pruning.keepCommit(r.seq))
-      if kept.size == c.segment.keys then
+      val rows = rowsOf(c)
+      val kept = rows.filter((_, r) => pruning.keepCommit(r.seq))
+      if kept.size == rows.size then
         Left(c)
       else
         Right(kept)

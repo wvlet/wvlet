@@ -209,6 +209,20 @@ class CatalogTruncationTest extends UniTest:
     LogCatalog.open(storage).latest.files(a).size shouldBe 6
   }
 
+  test("should add the feature for a root another process wrote") {
+    val storage = newStorage()
+    val a       = LogCatalog.create(storage)
+    a.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val t = a.latest.tableId("a").get
+    for n <- 1 to 6 do
+      a.commit(Seq(AddFiles(t, 1, Seq(file(storage, s"f${n}", n)))))
+    val b = LogCatalog.open(storage)
+    b.root shouldBe None
+    a.compact()
+    b.expire(keepLast(2), later).logBatches > 0 shouldBe true
+    LogProtocol.read(storage).readerFeatures.keySet shouldBe Set("columnar_roots")
+  }
+
   test("should not truncate behind a root whose partition set or index is damaged") {
     for damage <- Seq((s: RootSet) => s.set.path, (s: RootSet) => s.index.get.segment.path) do
       val storage = newStorage()

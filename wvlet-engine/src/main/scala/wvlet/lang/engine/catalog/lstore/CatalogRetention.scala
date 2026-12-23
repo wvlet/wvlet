@@ -625,7 +625,7 @@ object CatalogExpiry:
             )
             .foreach((v, _) => readAt(c.at(v.addedSeq), id, setPaths, out))
           // Every file and partition set added after the floor
-          relations.foreachFile(Some(id))((_, _, v) =>
+          relations.foreachFile(Some(id), after = ft)((_, _, v) =>
             if v.addedSeq > ft then
               out += v.row.file.path
           )

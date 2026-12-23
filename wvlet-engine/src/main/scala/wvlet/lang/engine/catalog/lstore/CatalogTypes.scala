@@ -388,9 +388,6 @@ case class PartitionRow(
     since: Option[Long] = None,
     keys: Seq[Int] = Seq.empty
 ):
-  /** The row with its file's statistics left to a root */
-  def withoutStats: PartitionRow = copy(file = file.copy(stats = Seq.empty))
-
   /** Whether the file is a delete file (`AddDeletes`) of the key columns `keys` */
   def isDelete: Boolean = keys.nonEmpty
 

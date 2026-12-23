@@ -327,7 +327,9 @@ private class Overlay(base: CatalogView) extends CatalogStore:
         (kept ++ added).toSeq.sortBy(_._1).iterator
 
   override def tombstoned(id: LogId, file: FileId): Boolean =
-    tombs.contains((id, file)) || base.tombstoned(id, file)
+    // An inline file retired here may since have moved into a root adopted on another thread
+    tombs.contains((id, file)) || files.get(id).flatMap(_.get(file)).contains(None) ||
+      base.tombstoned(id, file)
 
   override def setRetired(id: LogId, pointer: LogId): Boolean = base.setRetired(id, pointer)
 
@@ -1544,7 +1546,17 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   // leaves the batch to apply again, one that fails while applying doesn't
   override def prepare(batch: LogBatch, seq: Long): Unit =
     if relations.root.exists(_.columnar) then
-      val before = CatalogView(relations, seq - 1)
+      val before                                   = CatalogView(relations, seq - 1)
+      def preload(t: LogId, fs: Seq[FileId]): Unit =
+        fs.filter(_.seq > 0).foreach(before.liveFile(t, _))
+        // Retiring a delete file checks the dates of the files it may hide rows of
+        val named = fs.toSet
+        before
+          .deleteFiles(t)
+          .map(_._1)
+          .filter(named.contains)
+          .maxOption
+          .foreach(d => before.preloadBefore(t, d.seq))
       batch
         .transactions
         .flatMap(_.operations)
@@ -1552,9 +1564,9 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
         .map(CatalogCodec.decode)
         .foreach {
           case RetireFiles(t, fs) if !t.isRelative =>
-            fs.filter(_.seq > 0).foreach(before.liveFile(t, _))
+            preload(t, fs)
           case RewriteFiles(t, fs, _, _) if !t.isRelative =>
-            fs.filter(_.seq > 0).foreach(before.liveFile(t, _))
+            preload(t, fs)
           case _ =>
         }
     if relations.workspaceFiles.unloadedRanges.hasNext then

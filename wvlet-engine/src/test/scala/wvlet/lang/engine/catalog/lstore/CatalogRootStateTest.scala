@@ -223,7 +223,13 @@ class CatalogRootStateTest extends UniTest:
     val other = LogCatalog.open(storage)
     commit(other, ids.last) match
       case CommitResult.Conflict(reason) =>
-        reason shouldContain "missing"
+        // Without lazy chunks, the open falls back to an earlier root and replays the commit
+        reason shouldContain (
+          if other.root.exists(_.seq == root.seq) then
+            "missing"
+          else
+            "already committed"
+        )
       case x =>
         fail(s"Expected a rejection: ${x}")
     // An id after every chunk's range reads none

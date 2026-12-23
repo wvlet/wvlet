@@ -36,11 +36,6 @@ trait PartitionSetSource:
   /** Every file of a root partition set, for a pass over many sets: nothing is cached */
   def scanRoot(set: PartitionSet): IndexedSeq[RootFile]
 
-  /** The number of files of a root partition set under `bytes` */
-  def smallFiles(set: PartitionSet, bytes: Long): Int = scanRoot(set).count(
-    _.row.file.bytes < bytes
-  )
-
   /** The file ids of a root partition set. Replay and commit validation may call it */
   def index(ref: SegmentRef): FileIndex
 
@@ -226,12 +221,12 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   /**
     * Every data file version of table `only` (every table's when None): its row, the seq that added
     * it, and the seq that removed it. Files of the partition sets the root doesn't hold are left
-    * out. Reads each root partition set once, and may pass a file twice when a root is adopted
-    * meanwhile
+    * out, and those added at or before `after` may be. Reads each root partition set once, and may
+    * pass a file twice when a root is adopted meanwhile
     */
-  private[lstore] def foreachFile(
-      only: Option[LogId] = None
-  )(f: (LogId, FileId, wvlet.lang.lstore.RowVersion[PartitionRow]) => Unit): Unit = stable {
+  private[lstore] def foreachFile(only: Option[LogId] = None, after: Long = 0L)(
+      f: (LogId, FileId, wvlet.lang.lstore.RowVersion[PartitionRow]) => Unit
+  ): Unit = stable {
     val r = adopted.filter(_.columnar)
     partitions
       .entriesFrom((only.getOrElse(LogId.min), FileId.min))
@@ -244,7 +239,8 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
       root    <- r.toSeq
       (t, tr) <- only.fold(root.tables.toSeq)(t => root.tables.get(t).map(t -> _).toSeq)
       s       <- tr.sets
-      file    <- setSource.scanRoot(s.set)
+      if s.index.forall(_.last.seq > after)
+      file <- setSource.scanRoot(s.set)
     do
       f(t, file.id, wvlet.lang.lstore.RowVersion(file.id.seq, removalOf(t, file), file.row))
   }
@@ -387,6 +383,9 @@ trait CatalogReader:
       if i.first.seq <= seq && (s.live || seq < r.seq && i.removedTo.exists(_ > seq))
     yield s -> i
 
+  protected def rootSmallFiles(r: CatalogRoot, id: LogId): Long =
+    rootSets(r, id).filter(_._1.live).map(_._2.small).sum
+
   // Whether a file of a root partition set that is live at the root's seq was retired after it
   private def retiredAfterRoot(id: LogId): FileId => Boolean =
     val all = retiredAll(id)
@@ -467,6 +466,9 @@ trait CatalogReader:
   /** The table's live data files whose rows date from before `at`, from the catalog only */
   def liveBefore(id: LogId, at: Long): Option[FileId] = stable(filesBefore(id, at).nextOption())
 
+  /** Loads the file indexes [[liveBefore]] may read */
+  def preloadBefore(id: LogId, at: Long): Unit = stable(filesBefore(id, at).foreach(_ => ()))
+
   private def filesBefore(id: LogId, at: Long): Iterator[FileId] =
     if table(id).isEmpty then
       Iterator.empty
@@ -527,26 +529,6 @@ trait CatalogReader:
           .map((s, i) => i.bytes / s.set.count.max(1))
       )
       .getOrElse(CatalogApplier.retiredFileBytes)
-  }
-
-  /** Whether more than `n` of the table's own files outside partition sets are under `bytes` */
-  def hasSmallFiles(id: LogId, bytes: Long, n: Int): Boolean = stable {
-    val held    = ownFiles(id).count((_, p) => !p.isDelete && p.file.bytes < bytes)
-    val r       = root
-    val retired = retiredAfterRoot(id)
-    // The sets' own counts, which include files retired since, usually rule it out unread
-    lazy val sets = r.toSeq.flatMap(rootSets(_, id))
-    held > n ||
-    sets.iterator.map((s, _) => setSource.smallFiles(s.set, bytes).toLong).sum + held > n &&
-    sets
-      .iterator
-      .flatMap((s, _) => setSource.rootRows(s.set, Nil))
-      .filter(f =>
-        f.row.file.bytes < bytes && !r.exists(_.absorbs(id, f.id.opId)) && f.visibleAt(seq) &&
-          !retired(f.id)
-      )
-      .take(n + 1 - held)
-      .size + held > n
   }
 
   def snapshot(name: String): Option[SnapshotRow]
@@ -879,6 +861,28 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     .at(seq)
     .lookup(CatalogRelations.horizonKey)
     .getOrElse(0L)
+
+  /**
+    * At least how many of the table's own files a rewrite would merge ([[RootSetIndex.small]]),
+    * from the catalog only: every covered file retired after the root counts as one of them
+    */
+  def smallFiles(id: LogId): Long = stable {
+    val held = ownFiles(id).count((_, p) =>
+      !p.isDelete && p.file.bytes < RewriteOptions.DefaultSmallBytes
+    )
+    val r       = root.filter(_.columnar)
+    val covered =
+      r.filter(r => !retiredAll(id).exists(_.seq > r.seq)).fold(0L)(rootSmallFiles(_, id))
+    val retired =
+      r.fold(0)(r =>
+        relations
+          .tombstones
+          .at(seq)
+          .scanWhile((id, FileId.min))(_._1 == id)
+          .count((k, _) => relations.foldsRemoval(r, id, k._2))
+      )
+    held + (covered - retired).max(0L)
+  }
 
   /** The `system.commits` row of transaction `txId` */
   def commit(txId: String): Option[CommitRow] = stable(

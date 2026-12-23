@@ -27,8 +27,9 @@ import scala.util.control.NonFatal
 
 /**
   * What a root records of the files of one of its partition sets: the segment with their
-  * [[FileIndex]], the least and greatest id, their bytes, the oldest seq their rows date from, and
-  * in a history set the least and greatest seq that removed one
+  * [[FileIndex]], the least and greatest id, their bytes, the oldest seq their rows date from, how
+  * many a rewrite would merge (under 32 MiB, and in none of the table's own partition sets), and in
+  * a history set the least and greatest seq that removed one
   */
 case class RootSetIndex(
     segment: SegmentRef,
@@ -36,6 +37,7 @@ case class RootSetIndex(
     last: FileId,
     bytes: Long,
     oldest: Long,
+    small: Long,
     removedFrom: Option[Long] = None,
     removedTo: Option[Long] = None
 ):
@@ -124,6 +126,7 @@ object CatalogRoots extends LogSupport:
       CatalogCodec.fileId(i.last),
       LongValue(i.bytes),
       LongValue(i.oldest),
+      LongValue(i.small),
       opt(i.removedFrom)(LongValue(_)),
       opt(i.removedTo)(LongValue(_))
     )
@@ -197,6 +200,7 @@ object CatalogRoots extends LogSupport:
                 last,
                 LongValue(bytes),
                 LongValue(oldest),
+                LongValue(small),
                 from,
                 to
               )
@@ -207,6 +211,7 @@ object CatalogRoots extends LogSupport:
             CatalogCodec.toFileId(last),
             bytes,
             oldest,
+            small,
             toOpt(from),
             toOpt(to)
           )
@@ -539,6 +544,9 @@ object CatalogRoots extends LogSupport:
 
     private var written = 0
 
+    // The table's partition sets whose files the root holds
+    private var absorbedIds = Set.empty[LogId]
+
     // The seq that removed file `f` of a partition set or of the previous root's live sets
     private def removalOf(f: FileId): Long =
       (alone.get(f) ++ all.find((op, _) => opOrder.lt(f.opId, op)).map(_._2))
@@ -567,17 +575,20 @@ object CatalogRoots extends LogSupport:
             case ((_, ptr), vs)
                 if ptr.seq <= seq && !previous.exists(_.absorbs(ptr)) &&
                   vs.last.row.set.count < maxAbsorbedFiles =>
-              ptr -> vs.last.row
+              ptr -> RootPruning.asOf(vs.last, seq)
           }
           .toSeq
-      val absorbedFiles = absorbed.flatMap((ptr, e) =>
+      val absorbedFiles = absorbed.flatMap { (ptr, v) =>
+        val e = v.row
         source
           .rows(e, Nil)
           .map { (n, p) =>
             val f = FileId(ptr.seq, ptr.tx, ptr.ord, n)
-            RootFile(f, p.copy(since = e.since), removalOf(f))
+            // Older builds retired a whole set by its pointer alone
+            RootFile(f, p.copy(since = e.since), removalOf(f).min(v.removedSeq))
           }
-      )
+      }
+      absorbedIds = (previous.toSeq.flatMap(_.absorbed) ++ absorbed.map(_._1)).toSet
       val prevLive = previous.toSeq.flatMap(_.sets).filter(_.live)
       val prevHist = previous.toSeq.flatMap(_.sets).filterNot(_.live)
       // The previous live sets, read only when a file of theirs was removed
@@ -603,7 +614,7 @@ object CatalogRoots extends LogSupport:
         pack(prevHist.map(pruned) :+ Right(gone.filter(retained)), live = false)(
           _.sortBy(f => (f.removed, f.id))
         )
-      TableRoot(live ++ history, previous.toSeq.flatMap(_.absorbed) ++ absorbed.map(_._1))
+      TableRoot(live ++ history, absorbedIds.toSeq.sorted)
 
     end write
 
@@ -692,6 +703,10 @@ object CatalogRoots extends LogSupport:
             byId.last.id,
             files.map(_.row.file.bytes).sum,
             files.map(f => f.row.sinceOf(f.id)).min,
+            files.count(f =>
+              f.row.file.bytes < RewriteOptions.DefaultSmallBytes &&
+                !absorbedIds.contains(f.id.opId)
+            ),
             Option.when(!live)(files.map(_.removed).min),
             Option.when(!live)(files.map(_.removed).max)
           )
