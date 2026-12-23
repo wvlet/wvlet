@@ -223,8 +223,7 @@ object CatalogOrphans extends LogSupport:
   end remove
 
   // The partition sets and segments a root names
-  private def setsOf(r: CatalogRoot): Set[String] =
-    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet ++ r.state.segments.map(_.path)
+  private def setsOf(r: CatalogRoot): Set[String] = r.partitionSetPaths ++ r.segments.map(_.path)
 
   // A workspace object an open transaction uploaded: `workspaces/.../<tx_id>-<k>`
   private def isStagedObject(path: String, openTx: Set[String]): Boolean = openTx.contains(

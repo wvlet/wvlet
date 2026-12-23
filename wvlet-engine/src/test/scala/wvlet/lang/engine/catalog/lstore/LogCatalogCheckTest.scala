@@ -86,10 +86,18 @@ class LogCatalogCheckTest extends UniTest:
 
   test("should keep the golden bytes of a root") {
     val set   = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
+    val index = RootSetIndex(
+      SegmentRef("segments/3-e", 5L, 2),
+      FileId(2, 0, 0, 0),
+      FileId(3, 0, 0, 0),
+      200,
+      2,
+      2
+    )
     val files = SegmentRef("segments/3-b", 2L, 4)
     val r     = CatalogRoot(
       3,
-      Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      Map(t -> TableRoot(Seq(RootSet(set, true, Some(index))), Nil)),
       RootState(
         timeMillis = 1000,
         revision = 1,
@@ -97,7 +105,7 @@ class LogCatalogCheckTest extends UniTest:
         retiredFiles = 2,
         SegmentRef("segments/3-a", 1L, 5),
         Map(t -> files),
-        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3))),
+        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3), Some(("t1", "t3")))),
         Map(
           LogId(2, 0, 0) -> Seq(WorkspaceChunk("a.md", "b/c.md", SegmentRef("segments/3-d", 4L, 4)))
         )
@@ -106,9 +114,16 @@ class LogCatalogCheckTest extends UniTest:
     )
     hex(CatalogRoots.encode(r)) shouldBe goldenRoot
     CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
+    // Before format 3, the sets have no file index
+    val format2 = r.copy(
+      tables = Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      state = r.state.copy(commits = r.state.commits.map(_.copy(txIds = None))),
+      format = 2
+    )
+    CatalogRoots.decode(unhex(goldenRootFormat2)) shouldBe format2
     // A format 1 root has no workspace chunks: its `relations` segment holds every workspace row
     CatalogRoots.decode(unhex(goldenRootFormat1)) shouldBe
-      r.copy(state = r.state.copy(workspaces = Map.empty))
+      format2.copy(state = format2.state.copy(workspaces = Map.empty), format = 1)
   }
 
   test("should read a partition set's checksum column, null when unknown") {
@@ -266,6 +281,14 @@ class LogCatalogCheckTest extends UniTest:
   }
 
   private val goldenRoot =
+    "575652540303939193930100009197d927706172746974696f6e5f736574732f312e302e302f72" +
+      "6f6f742d332d782d302e706172717565740214cd04d290c39aac7365676d656e74732f332d6505" +
+      "0294020000009403000000ccc80202c0c090b03031323334353637383961626364656698cd03e8" +
+      "010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e74732f332d62" +
+      "02049195000393ac7365676d656e74732f332d630303a27431a274339192930200009195a4612e" +
+      "6d64a6622f632e6d64ac7365676d656e74732f332d640404c16e7393"
+
+  private val goldenRootFormat2 =
     "575652540302939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +
       "6f742d332d782d302e706172717565740214cd04d290c390b0303132333435363738396162636465" +
       "6698cd03e8010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e7473" +

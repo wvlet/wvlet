@@ -123,8 +123,7 @@ class LogCatalog private (
   // The first batches after the adopted root, read together with its files
   private val tailWindow = CatalogRoots.TailWindow(Follower.FirstWindow)
 
-  // Adopt the latest root before replaying, so replay keeps no statistics the root holds and only
-  // later batches are replayed
+  // Adopt the latest root before replaying, so only later batches are replayed
   CatalogRoots
     .load(
       storage,
@@ -147,6 +146,12 @@ class LogCatalog private (
   /** The number of paths per workspace chunk the roots this catalog writes hold */
   @volatile
   private[lstore] var rootChunkPaths: Int = CatalogSegments.chunkPaths
+
+  /**
+    * The number of files per root partition set, and of commits per chunk, in the roots it writes
+    */
+  @volatile
+  private[lstore] var rootSetFiles: Int = CatalogRoots.setFiles
 
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
@@ -245,6 +250,15 @@ class LogCatalog private (
     checked = LogProtocol.addFeatures(database, features, support)
     checked
   }
+
+  /**
+    * Stops builds that can't read format 3 roots from opening the database, before its truncated
+    * log depends on one
+    */
+  private[lstore] def requireColumnarRoots(): Unit =
+    val f = Set(LogProtocol.ColumnarRoots)
+    if !checked.lists(f) then
+      enableFeatures(f)
 
   // Fails unless this build may commit to the database, adds the features `tx` needs, and records
   // the protocol revision the commit was checked under
@@ -353,11 +367,14 @@ class LogCatalog private (
         retiredFiles,
         database,
         pruning,
-        rootChunkPaths
+        rootChunkPaths,
+        rootSetFiles
       )
       val built = CatalogRoots
-        .build(relations, relations.root, seq, content, database, pruning)
+        .build(relations, relations.root, seq, content, database, pruning, rootSetFiles)
         .copy(stateHash = hash)
+      if pruning.horizon > 0 then
+        requireColumnarRoots()
       val root =
         if storage.putOwnIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
           // Only soon after reading the log up to `seq`: a hint that lands later could point
@@ -366,7 +383,8 @@ class LogCatalog private (
             LogRootCodec.putHint(storage, seq)
           Some(built)
         else
-          CatalogRoots.read(storage, database, seq).filter(_.seq == seq)
+          // An older build's root would bring the rows of its files back into memory
+          CatalogRoots.read(storage, database, seq).filter(r => r.seq == seq && r.columnar)
       root.foreach(r => state.exclusive(relations.adopt(r, covered)))
       relations.root
     end if

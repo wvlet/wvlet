@@ -388,14 +388,16 @@ case class PartitionRow(
     since: Option[Long] = None,
     keys: Seq[Int] = Seq.empty
 ):
-  /** The row with its file's statistics left to a root */
-  def withoutStats: PartitionRow = copy(file = file.copy(stats = Seq.empty))
-
   /** Whether the file is a delete file (`AddDeletes`) of the key columns `keys` */
   def isDelete: Boolean = keys.nonEmpty
 
   /** The seq the rows of data file `f` (this row's id) date from */
   def sinceOf(f: FileId): Long = since.getOrElse(f.seq)
+
+/** A data file of a root partition set, and the seq that removed it (`Long.MaxValue`: live) */
+case class RootFile(id: FileId, row: PartitionRow, removed: Long = Long.MaxValue):
+  /** Whether the file is live at `seq`, before removals after the root */
+  def visibleAt(seq: Long): Boolean = id.seq <= seq && seq < removed
 
 /**
   * A row of `system.partition_sets`: a pointer to a partition set of the table, with `since` as in

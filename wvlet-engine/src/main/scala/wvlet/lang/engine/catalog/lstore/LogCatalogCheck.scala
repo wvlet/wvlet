@@ -446,10 +446,7 @@ object LogCatalogCheck:
             val from = c.root.filter(_ => start > 1).fold(0L)(_.seq)
             // Files that deleted batches named: every version the replay holds
             if start > 1 then
-              c.relations
-                .partitions
-                .entries
-                .foreach((_, vs) => vs.foreach(v => files(v.row.file.path) = v.row.file))
+              c.relations.foreachFile()((_, _, v) => files(v.row.file.path) = v.row.file)
               c.relations
                 .partitionSets
                 .entries
@@ -515,27 +512,27 @@ object LogCatalogCheck:
       val root = CatalogRoots.decode(
         storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
       )
-      val broken =
-        root
-          .tables
-          .values
-          .flatMap(_.sets)
-          .map(_.set)
-          .flatMap { s =>
-            database.read(s.path) match
-              case None =>
-                Some(s"its partition set ${s.path} is missing")
-              case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
-                Some(s"its partition set ${s.path} fails its checksum")
-              case _ =>
-                None
-          } ++ root.state.sharedSegments.flatMap(segmentIssue(database, _))
-      val chunks = root
-        .state
-        .workspaces
+      val sets = root
+        .tables
         .values
-        .flatten
-        .flatMap(c => segmentIssue(database, c.segment))
+        .flatMap(_.sets)
+        .map(_.set)
+        .flatMap { s =>
+          database.read(s.path) match
+            case None =>
+              Some(s"its partition set ${s.path} is missing")
+            case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+              Some(s"its partition set ${s.path} fails its checksum")
+            case _ =>
+              None
+        }
+      val atOpen = root.state.openSegments
+      // A root of format 3 opens without its sets, indexes, and commit chunks
+      val broken =
+        atOpen.flatMap(segmentIssue(database, _)) ++ Option.when(!root.columnar)(sets).toSeq.flatten
+      val chunks =
+        root.segments.diff(atOpen).flatMap(segmentIssue(database, _)) ++
+          Option.when(root.columnar)(sets).toSeq.flatten
       val lazyChunks = OptimizerOptions
         .fromSystem()
         .isEnabled(Optimization.LStoreLazyWorkspaceChunks)
@@ -543,8 +540,8 @@ object LogCatalogCheck:
         (broken ++ chunks).foreach(why => issue(s"is ignored by readers: ${why}"))
         false
       else if chunks.nonEmpty then
-        // Readers adopt it and read a chunk only when a read or write reaches its paths
-        chunks.foreach(why => issue(s"fails the reads and writes of a workspace chunk: ${why}"))
+        // Readers adopt it and read these only when a read or commit first needs them
+        chunks.foreach(why => issue(s"fails the reads and commits that need it: ${why}"))
         true
       else
         // An older root opens on the log up to its seq, so it replays nothing
@@ -563,6 +560,21 @@ object LogCatalogCheck:
           issue("is ignored by readers")
           false
         else
+          // The index alone tells commits which files are live
+          root
+            .sets
+            .foreach(s =>
+              s.index
+                .foreach { i =>
+                  val source = withRoot.relations.setSource
+                  val files  = source
+                    .scanRoot(s.set)
+                    .map(f => IndexedFile(f.id, f.row.since, f.removed))
+                    .sortBy(_.id)
+                  if source.index(i.segment).files.toSeq != files then
+                    issue(s"has an index of other files than its partition set ${s.set.path}")
+                }
+            )
           val expected = stateHash(replay.at(seq), path, issues)
           // The latest root reads the head, which the branch check covers
           if !latest then

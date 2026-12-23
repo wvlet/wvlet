@@ -463,16 +463,10 @@ object CatalogExpiry:
     def nameKey: (Option[LogId], String) = (schema, name.toLowerCase)
 
   /** The time of each version of `c` up to `head`, in version order */
-  private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = c
-    .relations
-    .commits
-    .at(head)
-    .scan()
-    .map(_._2)
-    .toSeq
-    .groupMapReduce(_.seq)(_.timeMillis)(_ max _)
-    .toSeq
-    .sortBy(_._1)
+  private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = CatalogView(
+    c.relations,
+    head
+  ).commits.map(_._2).toSeq.groupMapReduce(_.seq)(_.timeMillis)(_ max _).toSeq.sortBy(_._1)
 
   /**
     * The tables and workspaces of branch `c` dropped at or before `head` and not restored since, by
@@ -555,26 +549,17 @@ object CatalogExpiry:
       .floor
       .max(timeFloor(policy).min(head - policy.versions + 1).max(0L).min(capOf(None)))
     // A table's or workspace's own policy counts its own versions: each seq at which it changed
-    def ownFloor(id: LogId, properties: Map[String, String]): Option[(LogId, Long)] =
-      RetentionPolicy
-        .ofTable(properties, policy)
-        .map { p =>
-          val changes = relations.changes.versions(id).map(_.addedSeq).distinct.sorted
-          val kth     =
-            if changes.size >= p.versions then
-              changes(changes.size - p.versions)
-            else
-              0L
-          // Kept forever: every version from its first change, so the log before it can go
-          if p.days.isPosInfinity then
-            id -> changes.headOption.getOrElse(0L)
-          else
-            id -> timeFloor(p).min(kth)
-        }
-    val overridden = (
-      relations.tables.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties)) ++
-        relations.workspaces.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties))
-    ).toMap
+    val own = (
+      relations.tables.entries.map((id, vs) => id -> vs.last.row.properties) ++
+        relations.workspaces.entries.map((id, vs) => id -> vs.last.row.properties)
+    ).flatMap((id, ps) => RetentionPolicy.ofTable(ps, policy).map(id -> _)).toMap
+    val (forever, limited) = own.partition(_._2.days.isPosInfinity)
+    val kth                = relations.kthLastChanges(limited.view.mapValues(_.versions).toMap)
+    // Kept forever: every version from its first change, so the log before it can go
+    val first      = relations.firstChanges(forever.keys.toSeq)
+    val overridden =
+      forever.map((id, _) => id -> first.getOrElse(id, 0L)) ++
+        limited.map((id, p) => id -> timeFloor(p).min(kth.getOrElse(id, 0L)))
     val protect =
       protectedDrops(dropped(c, head), policy, now)
         .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))
@@ -603,7 +588,7 @@ object CatalogExpiry:
     if view.table(id).isDefined then
       view.files(id).foreach((_, p) => out += p.file.path)
       view.deleteFiles(id).foreach((_, p) => out += p.file.path)
-      view.liveItems(id)._2.foreach(p => setPaths.get(p).foreach(out += _))
+      view.liveSets(id).foreach(p => setPaths.get(p).foreach(out += _))
 
   /**
     * Paths of the files and partition sets a retained version of branch `c` up to `head` reads,
@@ -631,11 +616,10 @@ object CatalogExpiry:
             )
             .foreach((v, _) => readAt(c.at(v.addedSeq), id, setPaths, out))
           // Every file and partition set added after the floor
-          relations
-            .partitions
-            .entriesFrom((id, FileId.min))
-            .takeWhile(_._1._1 == id)
-            .foreach((_, vs) => vs.filter(_.addedSeq > ft).foreach(v => out += v.row.file.path))
+          relations.foreachFile(Some(id), after = ft)((_, _, v) =>
+            if v.addedSeq > ft then
+              out += v.row.file.path
+          )
           relations
             .partitionSets
             .entriesFrom((id, LogId.min))
@@ -681,13 +665,10 @@ object CatalogExpiry:
   private[lstore] def referenced(c: LogCatalog, head: Long): Map[String, Ref] =
     val relations = c.relations
     val out       = collection.mutable.LinkedHashMap.empty[String, Ref]
-    relations
-      .partitions
-      .entries
-      .foreach { (k, vs) =>
-        vs.filter(_.addedSeq <= head)
-          .foreach(v => out(v.row.file.path) = Ref(v.row.file.path, k._1, v.row.file.bytes, false))
-      }
+    relations.foreachFile()((t, _, v) =>
+      if v.addedSeq <= head then
+        out(v.row.file.path) = Ref(v.row.file.path, t, v.row.file.bytes, false)
+    )
     val sets =
       relations
         .partitionSets
@@ -824,12 +805,12 @@ object CatalogExpiry:
     val now_    = record.floorOf(c.branchId)
     val names   = c.relations.tables.entries.map((id, vs) => id -> vs.last.row.name).toMap
     val byTable = files.groupBy(_.table)
+    val changed = c.relations.changeCounts(prev.of, now_.of)
     val tables  = (names.keySet ++ byTable.keySet)
       .toSeq
       .sorted
       .flatMap { id =>
-        val changes = c.relations.changes.versions(id).map(_.addedSeq).distinct
-        val expired = changes.count(s => s >= prev.of(id) && s < now_.of(id))
+        val expired = changed.getOrElse(id, 0)
         val fs      = byTable.getOrElse(id, Nil)
         Option.when(expired > 0 || fs.nonEmpty)(
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)

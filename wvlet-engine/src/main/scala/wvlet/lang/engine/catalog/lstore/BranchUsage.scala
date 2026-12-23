@@ -65,13 +65,6 @@ object BranchUsage:
     if fork.exists(_.forkSeq >= head) then
       fork.map(f => ULID(f.id).epochMillis)
     else
-      b.relations
-        .commits
-        .at(head)
-        .scan()
-        .map(_._2)
-        .filter(_.seq == head)
-        .map(_.timeMillis)
-        .maxOption
+      CatalogView(b.relations, head).commitsAt(head).map(_.timeMillis).maxOption
 
 end BranchUsage

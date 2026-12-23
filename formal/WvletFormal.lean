@@ -67,6 +67,7 @@ import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
 import WvletFormal.LogCatalog.Schema
+import WvletFormal.LogCatalog.ColumnarRoots
 import WvletFormal.LogCatalog.FullRoots
 import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.Horizon

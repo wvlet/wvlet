@@ -38,8 +38,8 @@ private[lstore] trait CatalogStore extends CatalogReader:
   def setChange(id: LogId, change: TableChange): Unit
   def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit
   def addTombstone(id: LogId, file: FileId): Unit
+  def setRetiredAll(id: LogId, op: LogId): Unit
   def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit
-  def retireSet(id: LogId, pointer: LogId): Unit
   def setSnapshot(name: String, row: SnapshotRow): Unit
   def addCommit(txId: String, row: CommitRow): Unit
   def setHorizon(h: Long): Unit
@@ -81,8 +81,6 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
 
   override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
     row match
-      case Some(r) if relations.root.exists(_.covers(file)) =>
-        relations.partitions.upsert((id, file), r.withoutStats, seq)
       case Some(r) =>
         relations.partitions.upsert((id, file), r, seq)
       case None =>
@@ -92,16 +90,14 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
     .tombstones
     .upsert((id, file), true, seq)
 
+  override def setRetiredAll(id: LogId, op: LogId): Unit = relations.retiredAll.upsert(id, op, seq)
+
   override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
     row match
       case Some(r) =>
         relations.partitionSets.upsert((id, pointer), r, seq)
       case None =>
         relations.partitionSets.remove((id, pointer), seq)
-
-  override def retireSet(id: LogId, pointer: LogId): Unit = relations
-    .setTombstones
-    .upsert((id, pointer), true, seq)
 
   override def setSnapshot(name: String, row: SnapshotRow): Unit = relations
     .snapshots
@@ -173,7 +169,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var files     = Map.empty[LogId, Map[FileId, Option[PartitionRow]]]
   private var tombs     = Set.empty[(LogId, FileId)]
   private var sets      = Map.empty[LogId, Map[LogId, Option[PartitionSetRow]]]
-  private var retired   = Set.empty[(LogId, LogId)]
+  private var allGone   = Map.empty[LogId, LogId]
   private var snapshots = Map.empty[String, SnapshotRow]
   private var txIds     = Set.empty[String]
   private var horizon_  = Option.empty[Long]
@@ -193,7 +189,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.files = files
     o.tombs = tombs
     o.sets = sets
-    o.retired = retired
+    o.allGone = allGone
     o.snapshots = snapshots
     o.txIds = txIds
     o.horizon_ = horizon_
@@ -302,7 +298,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def change(id: LogId): Option[TableChange] = changes.get(id).orElse(base.change(id))
 
-  override def ownFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
+  protected override def heldFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
     files.get(id) match
       case None =>
         base.ownFiles(id, from)
@@ -331,10 +327,15 @@ private class Overlay(base: CatalogView) extends CatalogStore:
         (kept ++ added).toSeq.sortBy(_._1).iterator
 
   override def tombstoned(id: LogId, file: FileId): Boolean =
-    tombs.contains((id, file)) || base.tombstoned(id, file)
+    // An inline file retired here may since have moved into a root adopted on another thread
+    tombs.contains((id, file)) || files.get(id).flatMap(_.get(file)).contains(None) ||
+      base.tombstoned(id, file)
 
-  override def setRetired(id: LogId, pointer: LogId): Boolean =
-    retired.contains((id, pointer)) || base.setRetired(id, pointer)
+  override def setRetired(id: LogId, pointer: LogId): Boolean = base.setRetired(id, pointer)
+
+  override def retiredAll(id: LogId): Option[LogId] = allGone.get(id).orElse(base.retiredAll(id))
+
+  private[lstore] override def stable[A](read: => A): A = base.stable(read)
 
   override def setSource: PartitionSetSource = base.setSource
   override def root: Option[CatalogRoot]     = base.root
@@ -358,6 +359,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setTable(id: LogId, row: Option[TableRow]): Unit  = tables += id      -> row
   override def setChange(id: LogId, change: TableChange): Unit   = changes += id     -> change
   override def addTombstone(id: LogId, file: FileId): Unit       = tombs += ((id, file))
+  override def setRetiredAll(id: LogId, op: LogId): Unit         = allGone += id     -> op
   override def setSnapshot(name: String, row: SnapshotRow): Unit = snapshots += name -> row
   override def addCommit(txId: String, row: CommitRow): Unit     = txIds += txId
   override def setColumns(id: LogId, v: Int, cs: Seq[(Int, ColumnRow)]) = columns += (id, v) -> cs
@@ -367,8 +369,6 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
     sets += id -> (sets.getOrElse(id, Map.empty) + (pointer -> row))
-
-  override def retireSet(id: LogId, pointer: LogId): Unit = retired += ((id, pointer))
 
   override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit = wss += id -> row
 
@@ -616,9 +616,16 @@ object CatalogSemantics:
               .ownFiles(t, FileId.after(base))
               .toSeq
               .partition(_._2.isDelete)
-            added
-              .find((f, p) => !p.since.exists(_ <= base) && fileMayMatch(store, t, f, p, predicate))
-              .map((f, _) =>
+            // A file the root covers is checked by its root partition set's merged statistics:
+            // never fewer conflicts than its own would give (`Roots.lean`, `delete_after_root`)
+            store
+              .coveredMayMatch(t, base, predicate)
+              .orElse(
+                added
+                  .find((_, p) => !p.since.exists(_ <= base) && mayMatch(p.file, predicate))
+                  .map(_._1)
+              )
+              .map(f =>
                 s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
               )
               .orElse(deleteMayHide(store, t, base, deletes, predicate, tx))
@@ -626,8 +633,9 @@ object CatalogSemantics:
                 // A partition set is checked by its merged statistics, without reading it
                 store
                   .ownSets(t, LogId.after(base))
-                  .find((_, e) =>
-                    !e.since.exists(_ <= base) && mayMatch(e.set.asDataFile, predicate)
+                  .find((p, e) =>
+                    !store.root.exists(_.absorbs(t, p)) && !e.since.exists(_ <= base) &&
+                      mayMatch(e.set.asDataFile, predicate)
                   )
                   .map((p, e) =>
                     s"partition set ${e.set.path} added to table ${t} at seq ${p.seq}, after " +
@@ -660,10 +668,7 @@ object CatalogSemantics:
           }
           .flatten
           .toSet
-      if ids.isEmpty then
-        Seq.empty
-      else
-        store.files(t).filter((f, _) => ids.contains(f)).map(_._2.file)
+      store.filesOf(t, ids).map(_._2.file)
     deletes
       .find((_, d) => mayMatch(d.file, predicate) || retired.exists(mayHide(d, _)))
       .map((f, _) =>
@@ -678,24 +683,6 @@ object CatalogSemantics:
       .flatMap(k => f.stats.find(_.columnId == k))
       .map(s => ColumnRange(s.columnId, s.min, s.max))
   )
-
-  /**
-    * Whether a file may match: by its own statistics, or for one a root covers, by the merged
-    * statistics of the table's root partition sets, which hold it. Never fewer conflicts than its
-    * own statistics would give (`Roots.lean`, `delete_after_root`)
-    */
-  private def fileMayMatch(
-      store: CatalogReader,
-      t: LogId,
-      f: FileId,
-      p: PartitionRow,
-      predicate: Seq[ColumnRange]
-  ): Boolean =
-    store.root.filter(_.covers(f)) match
-      case Some(r) =>
-        r.tables.get(t).forall(_.sets.exists(s => mayMatch(s.set.asDataFile, predicate)))
-      case None =>
-        mayMatch(p.file, predicate)
 
   private def lost(store: CatalogReader, t: LogId): Option[String] =
     if t.isRelative || store.table(t).isEmpty then
@@ -924,7 +911,7 @@ object CatalogSemantics:
                 store.setFile(id, fid, None)
                 Right(())
               case Some(_) =>
-                // A file of a partition set, or inherited: a removal row
+                // A file of a partition set, of the root, or inherited: a removal row
                 retired += fid
                 store.addTombstone(id, fid)
                 Right(())
@@ -948,13 +935,7 @@ object CatalogSemantics:
 
     // The newest seq the rows of a live file date from: a rewritten file's `since`, else its seq.
     // An inherited file counts its seq, which is never older than its rows
-    def sinceOf(id: LogId, f: FileId): Long = store
-      .ownFiles(id, f)
-      .nextOption()
-      .filter(_._1 == f)
-      .flatMap(_._2.since)
-      .orElse(store.ownSets(id, f.opId).nextOption().filter(_._1 == f.opId).flatMap(_._2.since))
-      .getOrElse(f.seq)
+    def sinceOf(id: LogId, f: FileId): Long = store.sinceOf(id, f).getOrElse(f.seq)
 
     // Retired delete files must hide nothing a live data file holds: every one is dated from them
     // or later (`Mirror.lean`, `appliedB` and `retire_view`)
@@ -964,9 +945,8 @@ object CatalogSemantics:
       else
         val newest = deletes.maxBy(_.seq)
         store
-          .files(id)
-          .find((f, p) => p.sinceOf(f) < newest.seq)
-          .map((f, _) => s"delete file ${newest} still applies to file ${f}")
+          .liveBefore(id, newest.seq)
+          .map(f => s"delete file ${newest} still applies to file ${f}")
           .toLeft(())
 
     // The horizon commit rule (`WvletFormal/LogCatalog/Horizon.lean`, `pastOk`)
@@ -1276,9 +1256,7 @@ object CatalogSemantics:
             touch(id, files = true)
         case RetireAll(t) =>
           live(t).map { (id, _) =>
-            val (files, pointers) = store.inheritedItems(id)
-            files.foreach(store.addTombstone(id, _))
-            pointers.foreach(store.retireSet(id, _))
+            store.setRetiredAll(id, LogId(seq, tx, ord))
             store.ownFiles(id).toSeq.foreach((f, _) => store.setFile(id, f, None))
             store.ownSets(id).toSeq.foreach((p, _) => store.setPartitionSet(id, p, None))
             touch(id, files = true)
@@ -1564,8 +1542,33 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   override def apply(tx: LogTransaction, seq: Long): Unit =
     throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
 
-  // Loads the unread workspace chunks the batch's puts, deletes, and path conditions read
+  // Loads the unread workspace chunks and file indexes the batch reads: a read that fails here
+  // leaves the batch to apply again, one that fails while applying doesn't
   override def prepare(batch: LogBatch, seq: Long): Unit =
+    if relations.root.exists(_.columnar) then
+      val before                                   = CatalogView(relations, seq - 1)
+      def preload(t: LogId, fs: Seq[FileId]): Unit =
+        fs.filter(_.seq > 0).foreach(before.liveFile(t, _))
+        // Retiring a delete file checks the dates of the files it may hide rows of
+        val named = fs.toSet
+        before
+          .deleteFiles(t)
+          .map(_._1)
+          .filter(named.contains)
+          .maxOption
+          .foreach(d => before.preloadBefore(t, d.seq))
+      batch
+        .transactions
+        .flatMap(_.operations)
+        .filter(CatalogCodec.isRetire)
+        .map(CatalogCodec.decode)
+        .foreach {
+          case RetireFiles(t, fs) if !t.isRelative =>
+            preload(t, fs)
+          case RewriteFiles(t, fs, _, _) if !t.isRelative =>
+            preload(t, fs)
+          case _ =>
+        }
     if relations.workspaceFiles.unloadedRanges.hasNext then
       batch
         .transactions
@@ -1588,6 +1591,8 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
               case _ =>
             }
         }
+
+  end prepare
 
   override def applyBatch(batch: LogBatch, seq: Long): Unit =
     val store          = RelationStore(relations, seq)
@@ -1614,13 +1619,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   // The bytes and number of the data files that the batch's retires and drops make unreadable at
   // `seq`; a file of a partition set or an inherited one counts as `retiredFileBytes`
   private def retired(batch: LogBatch, seq: Long): (Long, Long) =
-    lazy val before                    = CatalogView(relations, seq - 1)
-    def allOf(id: LogId): (Long, Long) =
-      val (inherited, sets) = before.inheritedItems(id)
-      val own               = before.ownFiles(id).map(_._2.file.bytes).toSeq
-      val inSets            = before.ownSets(id).map(_._2.set.count.toLong).sum
-      val others            = inSets + inherited.size + sets.size
-      (own.sum + others * CatalogApplier.retiredFileBytes, own.size + others)
+    lazy val before = CatalogView(relations, seq - 1)
     batch
       .transactions
       .iterator
@@ -1629,9 +1628,9 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
       .map(CatalogCodec.decode)
       .map {
         case RetireAll(t) if !t.isRelative =>
-          allOf(t)
+          before.fileEstimate(t).swap
         case DropTable(t) if !t.isRelative =>
-          allOf(t)
+          before.fileEstimate(t).swap
         case RetireFiles(t, fs) if !t.isRelative =>
           (retiredFileBytes(before, t, fs), fs.size.toLong)
         case RewriteFiles(t, fs, _, _) if !t.isRelative =>
@@ -1644,14 +1643,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   end retired
 
   private def retiredFileBytes(before: CatalogView, t: LogId, fs: Seq[FileId]): Long =
-    fs.map(f =>
-        before
-          .ownFiles(t, f)
-          .nextOption()
-          .filter(_._1 == f)
-          .fold(CatalogApplier.retiredFileBytes)(_._2.file.bytes)
-      )
-      .sum
+    fs.map(before.bytesOf(t, _)).sum
 
 end CatalogApplier
 

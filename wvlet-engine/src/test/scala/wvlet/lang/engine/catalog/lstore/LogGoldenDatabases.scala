@@ -43,7 +43,9 @@ object LogGoldenDatabases:
     "1.0-forever-truncated",
     "1.0-git",
     "1.0-chunks",
-    "1.0-binary"
+    "1.0-binary",
+    "1.0-columnar",
+    "1.0-columnar-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -101,7 +103,9 @@ object LogGoldenDatabases:
     * merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks among them. Then git
     * sync: a source workspace's sync table (`repo$git`) on main and on branch github_main, an
     * import there, and its merge into main, which leaves the table out. Then a table with a binary
-    * column
+    * column. Then a table of one-file commits under roots whose partition sets hold 4 files each,
+    * with files retired after each root, a clone, a drop of every file, and a write after the last
+    * root
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -754,6 +758,35 @@ object LogGoldenDatabases:
         )
       )
     )
+
+    m.refresh()
+    val last = m.catalog
+    last.rootSetFiles = 4
+    val ticks                      = Schema(IndexedSeq(Field("n", PType.Int64)))
+    def tick(name: String, n: Int) =
+      m.append(name, ticks, batch(ticks, Seq(Seq(n.toLong))))
+      m.refresh()
+    def retire(name: String, k: Int) =
+      val v = last.latest
+      val t = v.tableId(name).get
+      committed(last, Seq(CatalogOp.RetireFiles(t, Seq(v.files(t)(k)._1))))
+    m.replace("ticks", ticks, batch(ticks, Seq(Seq(0L))))
+    m.refresh()
+    (1 to 10).foreach(tick("ticks", _))
+    last.compact(stateHash = true)
+    retire("ticks", 5)
+    val source = last.latest.tableId("ticks").get
+    committed(last, Seq(CatalogOp.CloneTable("ticks_copy", source, last.head)))
+    retire("ticks_copy", 0)
+    retire("ticks", 1)
+    last.compact(stateHash = true)
+    tick("ticks", 11)
+    committed(last, Seq(CatalogOp.RetireAll(last.latest.tableId("ticks_copy").get)))
+    m.refresh()
+    tick("ticks_copy", 12)
+    last.compact(stateHash = true)
+    retire("ticks", 2)
+    tick("ticks", 13)
 
   end write
 
