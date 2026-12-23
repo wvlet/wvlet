@@ -272,7 +272,7 @@ private[distributed] class FragmentReader(
     seq(int()),
     opt(str()),
     opt(DatabaseSink(str(), opt(database()), seq(int()), long())),
-    opt(IcebergSink(str(), str(), seq(int()), long()))
+    opt(IcebergSink(str(), str(), seq(int()), long(), opt(database())))
   )
 
   def writtenFiles(): Seq[WrittenFile] = seq {

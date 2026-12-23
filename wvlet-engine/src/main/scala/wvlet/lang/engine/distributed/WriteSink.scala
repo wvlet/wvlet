@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
@@ -29,6 +31,8 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+
+import java.io.OutputStream
 
 /**
   * How each task of a write turns its rows into data files: Parquet files in the folder `dir`, with
@@ -133,6 +137,16 @@ object WriteSink:
         suppressing(e)(delete(paths))
         throw e
 
+  /**
+    * Run `write` for a file that is held in memory until it is put. It is given whether the file
+    * may grow past a size: up to `fileBytes`, while the task's memory lasts
+    */
+  private[distributed] def whileInMemory[A](fileBytes: Long)(write: (Long => Boolean) => A): A =
+    val memory = MemoryContext.current.child()
+    // The buffer's spare room, and its copy when it is put
+    try write(size => size < fileBytes && memory.tryReserve(3 * size - memory.reservedBytes))
+    finally memory.release()
+
   // Clean up after `e`, which the caller throws whether this works or not
   private[distributed] def suppressing(e: Throwable)(cleanup: => Unit): Unit =
     try
@@ -173,11 +187,7 @@ final case class DatabaseSink(
       schema: Schema,
       rows: Iterator[Batch]
   ): WrittenFile =
-    val memory = MemoryContext.current.child()
-    // The buffer's spare room, and its copy when it is put
-    def fits(size: Long): Boolean =
-      size < fileBytes && (store.isEmpty || memory.tryReserve(3 * size - memory.reservedBytes))
-    try
+    def write(hasRoom: Long => Boolean) =
       DatabaseSink.writeFile(
         storage,
         path,
@@ -185,8 +195,11 @@ final case class DatabaseSink(
         columnIds.map(Some(_)),
         columnIds.map(LogTable.fieldIdOf),
         rows
-      )(fits)
-    finally memory.release()
+      )(hasRoom)
+    if store.isEmpty then
+      write(_ < fileBytes)
+    else
+      WriteSink.whileInMemory(fileBytes)(write)
 
   end writeOne
 
@@ -229,20 +242,31 @@ object DatabaseSink:
 end DatabaseSink
 
 /**
-  * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to. Only the
-  * coordinator creates the file `marker` in it, so that a worker with another folder at that path
-  * writes nothing. `fieldIds` are the table's ids of the sink's columns. A task starts another file
-  * once one has `fileBytes`
+  * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to, on the object store
+  * `store` unless it is a local folder. Only the coordinator creates the file `marker` in it, so
+  * that a worker with another folder at that path, or without access to it, writes nothing.
+  * `fieldIds` are the table's ids of the sink's columns. A task starts another file once one has
+  * `fileBytes`
   */
 final case class IcebergSink(
     root: String,
     marker: String,
     fieldIds: IndexedSeq[Int],
-    fileBytes: Long = IcebergSink.DefaultFileBytes
+    fileBytes: Long = IcebergSink.DefaultFileBytes,
+    store: Option[ObjectDatabase] = None
 ):
   private def at(path: String): IOPath = IOPath.parse(s"${root}/${path}")
 
-  private[distributed] def isVisible: Boolean = FileSystem.exists(at(marker))
+  private[distributed] def isVisible: Boolean =
+    store match
+      case Some(d) =>
+        try
+          LogDatabases.unregistered(d).read(marker).isDefined
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.PERMISSION_DENIED =>
+            false
+      case None =>
+        FileSystem.exists(at(marker))
 
   /** Write `rows`, which aren't empty, to files whose paths in the table start with `prefix` */
   private[distributed] def write(
@@ -250,19 +274,37 @@ final case class IcebergSink(
       schema: Schema,
       rows: Iterator[Batch]
   ): Seq[WrittenFile] =
-    WriteSink.writeParts(prefix, rows, _.foreach(p => FileSystem.deleteIfExists(at(p)))) { path =>
-      val out   = LogFiles.ChecksumStream(FileSystem.writeStream(at(path)))
-      var first = true
-      val part  =
-        new Iterator[Batch]:
-          def hasNext: Boolean = (first || out.size < fileBytes) && rows.hasNext
-          def next(): Batch    =
-            first = false
-            rows.next()
-      val writer = DataFileWriter.writeParquet(out, schema, part, fieldIds)
-      val file   = IcebergDataFile.of(path, writer)
-      WrittenFile(path, file.numRows, file.sizeInBytes, iceberg = Some(file))
-    }
+    store match
+      case Some(d) =>
+        val storage = LogDatabases.unregistered(d)
+        WriteSink.writeParts(prefix, rows, storage.deleteAll) { path =>
+          WriteSink.whileInMemory(fileBytes) { hasRoom =>
+            var file: WrittenFile = null
+            storage.putStream(path)(out => file = writeOne(out, path, schema, rows)(hasRoom))
+            file
+          }
+        }
+      case None =>
+        WriteSink.writeParts(prefix, rows, _.foreach(p => FileSystem.deleteIfExists(at(p)))) {
+          path =>
+            writeOne(FileSystem.writeStream(at(path)), path, schema, rows)(_ < fileBytes)
+        }
+
+  // Writes at least one batch to `to`, then more while `hasRoom` of the bytes written so far
+  private def writeOne(to: OutputStream, path: String, schema: Schema, rows: Iterator[Batch])(
+      hasRoom: Long => Boolean
+  ): WrittenFile =
+    val out   = LogFiles.ChecksumStream(to)
+    var first = true
+    val part  =
+      new Iterator[Batch]:
+        def hasNext: Boolean = (first || hasRoom(out.size)) && rows.hasNext
+        def next(): Batch    =
+          first = false
+          rows.next()
+    val writer = DataFileWriter.writeParquet(out, schema, part, fieldIds)
+    val file   = IcebergDataFile.of(path, writer)
+    WrittenFile(path, file.numRows, file.sizeInBytes, iceberg = Some(file))
 
 end IcebergSink
 

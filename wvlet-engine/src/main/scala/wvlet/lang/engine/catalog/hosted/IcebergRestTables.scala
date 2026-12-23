@@ -19,6 +19,10 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.RemoteS3
+import wvlet.lang.engine.catalog.StoreAccess
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Credentials
 import wvlet.lang.engine.catalog.S3Settings
@@ -45,6 +49,10 @@ import java.util.concurrent.ConcurrentHashMap
   *   the S3 settings of the connector, which win over those that the catalog sends
   * @param signingRegion
   *   the region of the catalog itself: that of its tables when nothing tells another
+  * @param serverWrites
+  *   whether a server, whose queries come from others, may write the tables too
+  * @param whyNoOwnWrites
+  *   why the user's own credentials can't write
   * @param requests
   *   sends the requests of `client`
   * @param withoutKeys
@@ -62,7 +70,9 @@ private[engine] class IcebergRestTables(
     withoutKeys: String =
       "Allow the principal to read its data in the catalog, or set " +
         "storageCredentials: aws in the connector to read with your own AWS credentials",
-    clock: () => Long = () => System.currentTimeMillis()
+    clock: () => Long = () => System.currentTimeMillis(),
+    serverWrites: Boolean = false,
+    whyNoOwnWrites: Option[String] = None
 ) extends HostedCatalog:
   import IcebergRestTables.*
 
@@ -145,11 +155,7 @@ private[engine] class IcebergRestTables(
 
   private def settingsOf(t: IcebergLoadedTable, full: String, location: String): S3Settings =
     val sent   = settings ++ t.storageConfigFor(location)
-    val region = s3
-      .region
-      .orElse(sent.get("s3.region"))
-      .orElse(sent.get("client.region"))
-      .orElse(signingRegion)
+    val region = regionOf(sent)
     if !vended then
       // Signed with the process's own credentials, so an endpoint that the catalog sends, which
       // would receive them, is not used
@@ -180,6 +186,12 @@ private[engine] class IcebergRestTables(
 
   end settingsOf
 
+  private def regionOf(sent: Map[String, String]): Option[String] = s3
+    .region
+    .orElse(sent.get("s3.region"))
+    .orElse(sent.get("client.region"))
+    .orElse(signingRegion)
+
   private def use(id: String, p: AwsCredentialsProvider): String =
     credentialIds.add(id)
     S3Credentials.register(id, p)
@@ -193,17 +205,19 @@ private[engine] class IcebergRestTables(
 
   override def writer: HostedTableWriter =
     // --allow-remote lists what queries may read
-    if RemoteAccess.policy ne RemoteAccessPolicy.Open then
+    if (RemoteAccess.policy ne RemoteAccessPolicy.Open) && (vended || !serverWrites) then
       throw StatusCode
         .PERMISSION_DENIED
-        .newException(s"A server doesn't write to the ${kind} ${name}, only reads its tables")
-    if !vended then
-      throw StatusCode
-        .NOT_IMPLEMENTED
         .newException(
-          s"Writing to the ${kind} ${name} needs the credentials that the catalog gives for a " +
-            "table: remove storageCredentials: aws from the connector"
+          s"A server doesn't write to the ${kind} ${name}, only reads its tables, unless its " +
+            "connector sets serverWrites: true and storageCredentials: aws"
         )
+    if !vended then
+      whyNoOwnWrites.foreach(why =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"Can't write to the ${kind} ${name} with your own credentials: ${why}")
+      )
     IcebergRestWriter(
       name,
       client,
@@ -213,9 +227,50 @@ private[engine] class IcebergRestTables(
       // Writes go by the rules of reads: S3 only, and no endpoint that isn't https
       current =
         (schema, table) =>
-          settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
-          find(schema, table, table).isDefined
+          if vended then
+            settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
+            find(schema, table, table).isDefined
+          else
+            writable(schema, table).isDefined
+      ,
+      files =
+        Option.when(!vended)(
+          IcebergRestFiles(
+            writable,
+            root =>
+              LogDatabases.resolved(
+                ObjectDatabase(root, StoreAccess(s3 = s3.copy(region = regionOf(settings))))
+              )
+          )
+        )
     )
+
+  end writer
+
+  // The table, which the user's own credentials may write; None when it doesn't exist
+  private def writable(schema: String, table: String): Option[IcebergLoadedTable] =
+    val full = s"${name}.${schema}.${table}"
+    val sent = settings
+    val t    =
+      try
+        Some(
+          call(s"load table ${full}")(client.loadTable(IcebergTableId(namespaceOf(schema), table)))
+        )
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+          None
+    // uni would commit with these keys, at the endpoint that came with them
+    if credentialsOf(t.fold(sent)(t => sent ++ t.storageConfigFor(IcebergRestFiles.locationOf(t))))
+        .exists(k => !testKeys.contains(k))
+    then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Can't write ${full} with your own credentials, since the catalog gives storage " +
+            "credentials for it: remove storageCredentials: aws from the connector"
+        )
+    t.foreach(t => IcebergRestFiles.checkRoot(full, IcebergRestFiles.locationOf(t)))
+    t
 
   override def close(): Unit =
     credentialIds.forEach(S3Credentials.remove(_))
@@ -225,6 +280,10 @@ private[engine] class IcebergRestTables(
 end IcebergRestTables
 
 private[engine] object IcebergRestTables:
+  /** What uni commits with instead of the AWS default chain: for tests, never the user's keys */
+  @volatile
+  private[engine] var testKeys = Option.empty[AwsCredentials]
+
   // How many tables' columns a catalog keeps
   private val MaxSchemas: Int = 1024
 
@@ -268,7 +327,8 @@ private[engine] object IcebergRestTables:
         "s3Region",
         "s3Endpoint",
         "s3PathStyle",
-        "s3Anonymous"
+        "s3Anonymous",
+        "serverWrites"
       )
     )
     val base   = IcebergRestConfig().withUri(p.uri)
@@ -295,12 +355,30 @@ private[engine] object IcebergRestTables:
     val s3     = p.s3Settings
     if vended && s3.anonymous then
       throw p.invalid("s3Anonymous needs storageCredentials: aws")
-    // For uni's writer: what the catalog sends for a table wins over these. The writer never falls
-    // back to the user's own keys
+    val serverWrites = p.boolean("serverWrites")
+    if vended && serverWrites then
+      throw p.invalid("serverWrites needs storageCredentials: aws")
+    // uni signs a commit's metadata files with the AWS default chain
+    val whyNoOwnWrites =
+      if s3.anonymous then
+        Some("s3Anonymous sends none")
+      else
+        Seq("awsProfile", "roleArn")
+          .find(p.string(_).isDefined)
+          .map(k => s"writes don't support ${k} yet. Set AWS_PROFILE instead")
+    // For uni's writer: what the catalog sends for a table wins over these, but its endpoint only
+    // with its own keys
     val forWrites = Seq(
-      "client.region"        -> p.string("region"),
-      "s3.region"            -> s3.region,
-      "s3.endpoint"          -> s3.endpoint,
+      "client.region" -> p.string("region"),
+      "s3.region"     -> s3.region,
+      "s3.endpoint"   ->
+        s3.endpoint
+          .orElse(
+            if vended then
+              None
+            else
+              RemoteS3.environmentEndpoint
+          ),
       "s3.path-style-access" -> Option.when(s3.pathStyle)("true")
     ).collect { case (k, Some(v)) =>
       k -> v
@@ -313,14 +391,24 @@ private[engine] object IcebergRestTables:
           if vended then
             signed.withVendedCredentials.withVendedWritesOnly.withProperties(forWrites.toMap)
           else
-            signed
+            val keys = testKeys
+              .toSeq
+              .flatMap(k =>
+                Seq(
+                  "s3.access-key-id"     -> k.accessKeyId,
+                  "s3.secret-access-key" -> k.secretAccessKey
+                )
+              )
+            signed.withProperties(forWrites.toMap ++ keys)
         )
       ),
       vended,
       aws,
       s3,
       signingRegion = p.string("region"),
-      requests = CatalogRequests("Iceberg REST catalog", p.secrets)
+      requests = CatalogRequests("Iceberg REST catalog", p.secrets),
+      serverWrites = serverWrites,
+      whyNoOwnWrites = whyNoOwnWrites
     )
 
   end of

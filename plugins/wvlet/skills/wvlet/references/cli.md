@@ -95,7 +95,8 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
   `oauth2`, `sigv4`). Explore it with `show schemas in lake` and `show tables in lake.sales`. See
   https://wvlet.org/wvlet/docs/connectors/iceberg-rest
 - `save to lake.<schema>.<table>`, `append to` (without keys), and `drop table` write an Iceberg REST
-  catalog, each as one commit, with vended credentials only and not on a server.
+  catalog, each as one commit. On a server they need `"storageCredentials": "aws"` and
+  `"serverWrites": true` in the connector, and `--allow-remote` for the tables' S3 folders.
 - A Unity Catalog works the same way, read-only: `{ "name": "uc", "type": "unity", "catalog": "main",
   "properties": { "uri": "https://...", "auth": "token", "token": "${DATABRICKS_TOKEN}" } }`
   (`auth`: `none`, `token`, `oauth2`; `"icebergPath": "iceberg"` for the open-source server). Only

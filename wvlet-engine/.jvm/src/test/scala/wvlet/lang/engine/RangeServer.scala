@@ -49,6 +49,9 @@ class RangeServer extends AutoCloseable:
   var failureStatus = 503
 
   @volatile
+  var failureCode = "SlowDown"
+
+  @volatile
   var delayMillis = 0L
 
   @volatile
@@ -143,6 +146,7 @@ class RangeServer extends AutoCloseable:
     redirects.clear()
     failures.set(0)
     failureStatus = 503
+    failureCode = "SlowDown"
     delayMillis = 0
     stalled = false
     stallBody = false
@@ -204,7 +208,7 @@ class RangeServer extends AutoCloseable:
     if failures.getAndUpdate(n => math.max(0, n - 1)) > 0 then
       send(
         failureStatus,
-        "<Error><Code>SlowDown</Code><Message>secret-token</Message></Error>".getBytes
+        s"<Error><Code>${failureCode}</Code><Message>secret-token</Message></Error>".getBytes
       )
     else if head && rejectHead then
       send(403)

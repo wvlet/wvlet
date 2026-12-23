@@ -105,6 +105,14 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var commitStatus = Option.empty[Int]
 
+  /** The folder of new tables, and how their metadata files get there */
+  @volatile
+  var warehouse = "s3://bucket/wh"
+
+  @volatile
+  var putFile: (String, Array[Byte]) => Unit =
+    (uri, bytes) => s3.put(uri.stripPrefix("s3:/"), bytes, Some(s"\"${uri.hashCode}\""))
+
   val loads = AtomicInteger(0)
   val keys  = AtomicInteger(0)
 
@@ -255,7 +263,7 @@ class FakeIcebergRest extends AutoCloseable:
     val folder = FakeTableMetadata.str(metadata, "location").get
     val file   = s"${folder}/metadata/${java.util.UUID.randomUUID()}.metadata.json"
     val bytes  = metadata.toJSON.getBytes("UTF-8")
-    s3.put(file.stripPrefix("s3:/"), bytes, Some(s"\"${file.hashCode}\""))
+    putFile(file, bytes)
     stored(name) = (file, metadata)
     stored(name)
 
@@ -267,7 +275,7 @@ class FakeIcebergRest extends AutoCloseable:
     else
       val m = FakeTableMetadata.create(
         o,
-        s"s3://bucket/wh/${name}",
+        s"${warehouse}/${name}",
         java.util.UUID.randomUUID().toString
       )
       if o.get("stage-create").exists(_.toJSON == "true") then

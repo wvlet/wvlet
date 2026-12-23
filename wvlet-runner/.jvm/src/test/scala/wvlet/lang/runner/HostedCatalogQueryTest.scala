@@ -27,6 +27,12 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.RemoteS3TestConfig
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.distributed.ClusterAccelerator
+import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.LocalCluster
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
 import wvlet.lang.runner.connector.ConnectorCatalogs
@@ -54,10 +60,11 @@ class HostedCatalogQueryTest extends UniTest:
 
   private val wvletEngine = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
 
-  private class Runner(connectors: ConnectorConfig*) extends AutoCloseable:
+  private class Runner(connectors: ConnectorConfig*)(cluster: Option[LocalCluster] = None)
+      extends AutoCloseable:
     val profile  = Profile("test", connectors).withHostedCatalogs().checkConnectorNames()
     val engine   = profile.defaultEngine
-    val provider = ConnectorProvider(workEnv)
+    val provider = ConnectorProvider(workEnv, cluster = cluster.map(ClusterAccelerator(_)))
     val executor = QueryExecutor(provider, profile, workEnv)
     val compiler = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
@@ -100,7 +107,7 @@ class HostedCatalogQueryTest extends UniTest:
 
   end Runner
 
-  private val runner = Runner(wvletEngine, lake)
+  private val runner = Runner(wvletEngine, lake)()
 
   override def afterAll: Unit =
     runner.close()
@@ -175,7 +182,7 @@ class HostedCatalogQueryTest extends UniTest:
       host = Some("localhost"),
       port = Some(1)
     )
-    val r = Runner(trino, lake)
+    val r = Runner(trino, lake)()
     try
       r.profile.defaultEngine.name shouldBe "trino"
       long(r.rows("from lake.sales.orders agg _.count as c")) shouldBe 55
@@ -210,6 +217,65 @@ class HostedCatalogQueryTest extends UniTest:
     fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("from lake.sales.t"))
     fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("drop table lake.sales.t")) shouldContain "t"
     runner.rows("drop table lake.sales.t if exists")
+  }
+
+  test("should write with own credentials, on this process and on a cluster") {
+    val s3  = S3Settings().withRegion("us-east-1").withEndpoint(fake.s3.url).withPathStyle(true)
+    val own = lake.copy(properties =
+      lake.properties ++
+        Map(
+          "storageCredentials" -> "aws",
+          "s3Region"           -> "us-east-1",
+          "s3Endpoint"         -> fake.s3.url,
+          "s3PathStyle"        -> true
+        )
+    )
+    val source = Files.createTempDirectory("wvlet-hosted-source").resolve("rows")
+    runner.rows(
+      s"from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)\nsave to '${source}/' with format: 'parquet'"
+    )
+    Seq(false, true).foreach { clustered =>
+      fresh()
+      fake.vend = false
+      RemoteS3TestConfig.withFakeWrites(s3) {
+        val cluster =
+          Option.when(clustered)(
+            LocalCluster(WvletEngine(), ClusterOptions().withWorkers(2).withSlots(1).withTasks(2))
+          )
+        val r = Runner(wvletEngine, own)(cluster)
+        try
+          r.rows(s"from '${source}' where id < 3 select id, name\nsave to lake.sales.t")
+          r.rows("from lake.sales.t order by id") shouldBe Seq(Seq(1, "a"), Seq(2, "b"))
+          // By name, in another order, and cast to the table's types
+          r.rows(
+            s"from '${source}' where id = 3 select name, id::string as id\nappend to lake.sales.t"
+          )
+          r.rows(s"from '${source}' where id = 1 select id + 3 as x\nappend to lake.t(id)")
+          r.rows("from lake.sales.t order by id") shouldBe
+            Seq(Seq(1, "a"), Seq(2, "b"), Seq(3, "c"), Seq(4, null))
+          r.rows(s"from '${source}' select id\nsave to lake.sales.t if not exists")
+          long(r.rows("from lake.sales.t agg _.count as c")) shouldBe 4
+          // Another writer creates the table while the query runs
+          r.rows("drop table lake.sales.t")
+          fake.beforeCommit =
+            () =>
+              fake.vend = true
+              runner.rows("from [[9]] as t(id)\nsave to lake.sales.t")
+              fake.vend = false
+          r.rows(s"from '${source}' select id\nsave to lake.sales.t if not exists")
+          r.rows("from lake.sales.t") shouldBe Seq(Seq(9))
+          r.rows("from lake.sales.t select id, id * 2 as twice\nsave to lake.sales.t")
+          r.rows("from lake.sales.t") shouldBe Seq(Seq(9, 18))
+          r.rows("table u in lake.sales = { id: long }\ncreate table lake.sales.u")
+          r.rows("from lake.sales.u") shouldBe Nil
+          cluster.foreach(_.stats.queries.get() > 0 shouldBe true)
+          fake.s3.objects.keySet.asScala.exists(_.contains(".writing")) shouldBe false
+        finally
+          r.close()
+          cluster.foreach(_.close())
+        end try
+      }
+    }
   }
 
   test("should create a declared table") {
@@ -284,7 +350,7 @@ class HostedCatalogQueryTest extends UniTest:
       host = Some("localhost"),
       port = Some(1)
     )
-    val r = Runner(trino, lake)
+    val r = Runner(trino, lake)()
     try Seq(
         "from lake.sales.orders\nsave to lake.sales.t",
         "for x in ['t'] {\n  from [[1]] as t(id)\n  append to `lake.sales.${x}`\n}",
@@ -382,7 +448,7 @@ class HostedCatalogQueryTest extends UniTest:
       schema = Some("sales"),
       properties = Map("uri" -> fake.unityUri)
     )
-    val r = Runner(wvletEngine, lake, uc)
+    val r = Runner(wvletEngine, lake, uc)()
     try
       long(r.rows("from uc.sales.orders agg _.count as c")) shouldBe 55
       r.rows("show tables in uc.sales").flatten.contains("plain") shouldBe true

@@ -45,7 +45,8 @@ private[engine] class CatalogRequests(val kind: String, secrets: Seq[String] = N
       body
     }
 
-  private def explained[A](what: String)(body: => A): A =
+  /** `body`, a step of a commit that a cancel no longer stops */
+  private[hosted] def explained[A](what: String)(body: => A): A =
     try
       body
     catch

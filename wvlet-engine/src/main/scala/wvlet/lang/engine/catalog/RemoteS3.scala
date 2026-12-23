@@ -37,6 +37,11 @@ private[engine] object RemoteS3:
   // The region of a bucket that isn't in the configured one
   private val regions = scala.collection.mutable.HashMap.empty[String, String]
 
+  /** The endpoint that the AWS environment names, which uni doesn't look for */
+  def environmentEndpoint: Option[String] = Seq("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
+    .flatMap(sys.env.get)
+    .find(_.nonEmpty)
+
   /** uni's S3 config of `s`, with what is unset from the AWS environment and profile */
   def config(s: S3Settings): S3Config = configs.synchronized {
     configs.getOrElseUpdate(
@@ -46,9 +51,7 @@ private[engine] object RemoteS3:
           if s.resolved then
             s.endpoint
           else
-            s.endpoint
-              .orElse(sys.env.get("AWS_ENDPOINT_URL_S3").filter(_.nonEmpty))
-              .orElse(sys.env.get("AWS_ENDPOINT_URL").filter(_.nonEmpty))
+            s.endpoint.orElse(environmentEndpoint)
         val withEndpoint = endpoint.fold(base)(base.withEndpoint)
         // Resolved once: it reads ~/.aws/config
         val region = s.region.getOrElse(withEndpoint.resolvedRegion)

@@ -223,8 +223,9 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - Files go to `data/`. Those of a new table go to `data/_<write id>/`: uni refuses to create a table in a folder with Parquet files, unless a name in their path starts with `_`, so the files of a dead coordinator would block every later create.
 - The coordinator puts a hidden marker file into the folder. A worker that doesn't see it fails its task with `NoWriteFolder`, and the coordinator writes, as for a Parquet folder. Dropping a table deletes the files of a running write with it, so a commit that doesn't find the marker is a `COMMIT_CONFLICT`, even when the table was created again with the same columns.
 - A coordinator that dies leaves its files behind. No snapshot names them, and Wvlet doesn't delete them: another Iceberg engine's orphan cleanup does, but it may skip names that start with `_`.
-- The coordinator writes partitioned tables, tables with constraints or column defaults for an append, and `save to '<folder>' with format: 'iceberg'`. It also writes the tables of a REST catalog: the storage keys that the catalog gives for a table stay on the coordinator.
-- Gate: `ClusterIcebergWriteTest`, and `MultiProcessClusterTest` with a worker killed while it writes.
+- The coordinator writes partitioned tables, tables with constraints or column defaults for an append, and `save to '<folder>' with format: 'iceberg'`. It also writes the tables of a REST catalog with `storageCredentials: vended`: the storage keys that the catalog gives for a table stay on the coordinator.
+- `IcebergRestTarget` is a table of a REST catalog with `storageCredentials: aws`. Workers write to S3 with the credentials of their own process: the lease names the region and endpoint, never credentials. The coordinator learns the folder of a new table by staging its create, and checks it against the remote-access policy before it stores the marker there. A worker that may not read the marker counts as one that doesn't see the folder. Files end at 128 MiB or when the task's memory runs short, as for L-Store. An existing table must keep its UUID, folder, columns, and field ids until the commit.
+- Gate: `ClusterIcebergWriteTest`, `ClusterIcebergRestWriteTest`, `S3CompatibleClusterTest`, and `MultiProcessClusterTest` with a worker killed while it writes.
 
 ## Leases and retry
 

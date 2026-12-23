@@ -242,6 +242,18 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     if garbage.nonEmpty then
       target.delete(garbage)
 
+  /** The end of the write, whether or not it is in the target: clean up and close the target */
+  def finish(): Unit =
+    fail()
+    // The commit decided already, and a late attempt may still write there
+    try
+      cleanup()
+      if phase != Phase.Unknown then
+        target.close()
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to clean up after write ${writeId}: ${e}")
+
 end WriteCommit
 
 object WriteCommit:
