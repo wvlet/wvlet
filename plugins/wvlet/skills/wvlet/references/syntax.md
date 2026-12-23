@@ -309,6 +309,7 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `x like 'a%'`, `x not like ...`, `x like 'a\_%' escape '\'` | Pattern match |
 | `exists { from t where ... }`, `not exists { ... }` | Subquery test; also a boolean select item (`select exists { ... } as e`) |
 | `x::int`, `'2026-01-01'::date` | Cast |
+| `x::array[int]` | Cast to a list (SQL's `x::INT[]`; `int[]` is a syntax error) |
 | `'7 days':duration` | Duration literal (SQL's `interval`) |
 | `+`, `-`, `*`, `/`, `//`, `%` | Arithmetic; `//` is integer division |
 | `'a' + x`, `s"id-${x}"` | String concatenation; NULL counts as `''` |

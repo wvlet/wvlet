@@ -106,6 +106,7 @@ limit 5
 | `q1 UNION ALL q2` | `q1 concat { q2 }` |
 | `WITH x AS (q) SELECT ... FROM x` | `with x as { q } from x ...` |
 | `CAST(x AS INT)` | `x::int` |
+| `x::INT[]` | `x::array[int]` |
 | `CASE WHEN c THEN a ELSE b END` | `if c then a else b` |
 | `VALUES (1, 'a'), (2, 'b')` | `val t(id, name) = [[1, 'a'], [2, 'b']]` then `from t` |
 
