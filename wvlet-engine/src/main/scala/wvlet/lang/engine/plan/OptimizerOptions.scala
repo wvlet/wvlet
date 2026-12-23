@@ -504,6 +504,14 @@ enum Optimization(val name: String):
   case OuterCountPushdown extends Optimization("outer_count_pushdown")
 
   /**
+    * Under an aggregation, the build of an inner join that only that join reads is grouped by its
+    * keys with the rows of each, and sums and counts multiply by them, instead of joining every
+    * duplicate ([[wvlet.lang.engine.runtime.CountJoinDuplicates]]): TPC-DS q23 joins its sales with
+    * the items that sold often, one row per item and date, and reads no column of them
+    */
+  case CountJoinDuplicates extends Optimization("count_join_duplicates")
+
+  /**
     * The join search also joins inputs by the equalities that follow from the written ones: column
     * equalities of inner joins form equivalence classes, and every two columns of a class on
     * different inputs may be a join key ([[wvlet.lang.engine.plan.JoinEdge.eqClass]]). A join keys
