@@ -807,9 +807,14 @@ class FlowExecutor(
       timer.scheduleAtFixedRate(
         new Runnable:
           override def run(): Unit =
-            if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
-              workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
-              cancel()
+            // Keep the periodic task alive on transient store failures
+            try
+              if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
+                workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
+                cancel()
+            catch
+              case NonFatal(e) =>
+                warn(s"Failed to check for a cancellation of run ${runId}: ${e.getMessage}")
         ,
         interval,
         interval,

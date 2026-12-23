@@ -730,11 +730,33 @@ Triggers evaluate based on terminal states:
 
 ### Run stores
 
-Every flow run is recorded in a run store, updated live as stages change state. Three store backends are available and can be selected with `--run-store <type>` (or the `WVLET_FLOW_STORE` environment variable):
+Every flow run is recorded in a run store, updated live as stages change state. Four store backends are available and can be selected with `--run-store <type>` (or the `WVLET_FLOW_STORE` environment variable):
 
 - `file` (default): one JSON file per run (`target/flow-runs/<run_id>.json`), no dependencies
 - `sqlite`: a single SQLite database (`target/flow-runs/registry.db`) in WAL mode. Records are transactional across processes, which a scheduler daemon needs for enforcing flow-level `concurrency:` limits
 - `postgres`: a shared PostgreSQL database, so `concurrency:` enforcement, scheduler catch-up, `session` commands, and the web UI observe runs recorded on **any machine** pointing at the same database. The connection comes from environment variables only, never CLI flags, keeping credentials out of the process list: `WVLET_FLOW_STORE_PG_URL` (e.g. `jdbc:postgresql://host:5432/wvlet`), and optionally `WVLET_FLOW_STORE_PG_USER` (default `postgres`) and `WVLET_FLOW_STORE_PG_PASSWORD`. Concurrent slot claims are serialized with a per-flow advisory lock, so a `concurrency:` limit holds across hosts
+- `lstore`: a location in an object store that every machine can write, with the same sharing as `postgres` and no database server to run. See [Run records in an object store](#run-records-in-an-object-store)
+
+### Run records in an object store
+
+Point every machine at the same empty prefix with `WVLET_FLOW_STORE_URL`, and select the `lstore` store:
+
+```bash
+export WVLET_FLOW_STORE=lstore
+export WVLET_FLOW_STORE_URL=s3://my-bucket/wvlet/flow-runs
+wvlet flow run MyFlow
+wvlet flow session list
+```
+
+- `s3://`, `gs://`, and `az://<container>/<path>` work, with the credentials of the environment (such as `AWS_PROFILE`), and so does a folder. The bucket must support conditional writes, as Amazon S3 does.
+- `concurrency:` limits, `session cancel`, and `resume` work across machines, and scheduler catch-up sees the runs of every machine. Run one scheduler: two would each start every scheduled run. Flows with the same name share their slots, so give unrelated projects separate prefixes.
+- Every state change is a request to the object store, and a running flow checks for a cancellation twice a second: about 7,200 `GET` requests per hour of run time, besides about 180 `PUT` requests for its [lease](#run-liveness-leases).
+- Records of the other stores aren't copied. `session clean` removes a run from the list, but its old versions stay in the bucket, including the flow's arguments: don't put secrets in arguments, and restrict who can read the prefix.
+- `wvlet server` opens the location only when `--allow-remote` covers it, which also lets queries read files there.
+
+:::warning
+Keep the prefix for run records only. Don't put an L-Store database there, and don't expire its objects with a lifecycle rule: a missing object makes the store unreadable.
+:::
 
 ### Run liveness leases
 

@@ -22,11 +22,12 @@ import java.nio.file.Path
   * Persistent store of flow run records, observable across processes so that `wvlet flow session`
   * commands and schedulers can inspect, cancel, and resume runs.
   *
-  * Three implementations exist: [[FlowRunRegistry]] (one JSON file per run, no dependencies),
+  * Four implementations exist: [[FlowRunRegistry]] (one JSON file per run, no dependencies),
   * [[SQLiteFlowRunStore]] (a single SQLite database, transactional across processes on one
-  * machine), and [[PostgresFlowRunStore]] (a shared PostgreSQL database, observable across
-  * machines). The file store is the default; select another with `--run-store sqlite|postgres` or
-  * the `WVLET_FLOW_STORE` environment variable
+  * machine), [[PostgresFlowRunStore]] (a shared PostgreSQL database, observable across machines),
+  * and [[LogFlowRunStore]] (a log on an object store, observable across machines without a server).
+  * The file store is the default; select another with `--run-store sqlite|postgres|lstore` or the
+  * `WVLET_FLOW_STORE` environment variable
   */
 trait FlowRunStore extends AutoCloseable:
   /**
@@ -92,6 +93,7 @@ object FlowRunStore:
   val STORE_TYPE_FILE     = "file"
   val STORE_TYPE_SQLITE   = "sqlite"
   val STORE_TYPE_POSTGRES = "postgres"
+  val STORE_TYPE_LSTORE   = "lstore"
 
   /** The environment variable overriding the default run store type */
   val STORE_TYPE_ENV = "WVLET_FLOW_STORE"
@@ -105,22 +107,27 @@ object FlowRunStore:
     workEnv
   )
 
-  /** Create a run store of the given type (file, sqlite, or postgres) under the work environment */
+  /**
+    * Create a run store of the given type (file, sqlite, postgres, or lstore) under the work
+    * environment
+    */
   def ofType(storeType: String, workEnv: WorkEnv): FlowRunStore = ofType(
     storeType,
     Path.of(workEnv.targetFolder, "flow-runs")
   )
 
   /**
-    * The run store in the given folder, of the type WVLET_FLOW_STORE selects. A Postgres store is
-    * one shared database wherever it is opened
+    * The run store in the given folder, of the type WVLET_FLOW_STORE selects. A Postgres or lstore
+    * store is the shared one its environment variables name, wherever it is opened
     */
   def inFolder(dir: Path): FlowRunStore = ofType(
     sys.env.getOrElse(STORE_TYPE_ENV, STORE_TYPE_FILE),
     dir
   )
 
-  /** Create a run store of the given type (file, sqlite, or postgres) in the given folder */
+  /**
+    * Create a run store of the given type (file, sqlite, postgres, or lstore) in the given folder
+    */
   def ofType(storeType: String, dir: Path): FlowRunStore =
     storeType match
       case STORE_TYPE_FILE =>
@@ -131,9 +138,13 @@ object FlowRunStore:
         // Connection settings come from WVLET_FLOW_STORE_PG_* environment variables only, so
         // that credentials never appear in the process list
         PostgresFlowRunStore.fromEnv()
+      case STORE_TYPE_LSTORE =>
+        LogFlowRunStore.fromEnv()
       case other =>
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"Unknown flow run store type: ${other}. Use file, sqlite, or postgres")
+          .newException(
+            s"Unknown flow run store type: ${other}. Use file, sqlite, postgres, or lstore"
+          )
 
 end FlowRunStore
