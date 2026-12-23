@@ -1090,13 +1090,12 @@ class Planner(
       }
     val rows: List[List[VExpr]] = items.map(_.map(binder.bind))
     // Without rows, the columns are the declared ones
-    val declared = columnNames.getOrElse {
+    val declared =
       v.schema match
-        case s: wvlet.lang.model.DataType.SchemaType =>
+        case s: wvlet.lang.model.DataType.SchemaType if s.columnTypes.nonEmpty =>
           s.columnTypes
         case _ =>
-          Nil
-    }
+          columnNames.getOrElse(Nil)
     val width                     = rows.headOption.map(_.size).getOrElse(declared.size)
     val names: IndexedSeq[String] = (0 until width).map { i =>
       columnNames

@@ -28,8 +28,16 @@ class EmptyTableValueSqlTest extends UniTest:
       "(select null, null where 1 = 0) as t(id, name)"
   }
 
+  test("keep the declared columns and types under an alias") {
+    val e     = "val e(id:long, d:date) = []\n"
+    val nulls = "(select cast(null as bigint), cast(null as date) where 1 = 0)"
+    generateSQL(s"${e}from e as u", DBType.Trino) shouldContain s"${nulls} as u(id, d)"
+    generateSQL(s"${e}from e as u(a, b)", DBType.Trino) shouldContain s"${nulls} as u(a, b)"
+    generateSQL(s"${e}from e as u(a)", DBType.DuckDB) shouldContain ", cast(null as date) where"
+  }
+
   test("keep the declared column types") {
-    val sql = generateSQL("val t(id:long, at:date) = []\nfrom t", DBType.Trino)
+    val sql = generateSQL("val t(id:long, d:date) = []\nfrom t", DBType.Trino)
     sql shouldContain "cast(null as bigint), cast(null as date)"
   }
 

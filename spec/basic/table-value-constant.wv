@@ -66,6 +66,19 @@ select id + 1 as id, name.length as len
 test _.columns should be ["id", "len"]
 test _.size should be 0
 
+-- An alias renames its columns and keeps their types
+from typed_empty as u(a, b)
+select a + 1 as a, b.length as len
+test _.columns should be ["a", "len"]
+
+from typed_empty as u
+test _.columns should be ["id", "name"]
+
+from [[1]] as t(x)
+left join typed_empty as u on u.id = t.x
+select t.x, u.name
+test _.rows should be [[1, null]]
+
 -- Table value constant with single row
 val single_row(x, y, z) = [[1, 2, 3]]
 

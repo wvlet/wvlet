@@ -1731,12 +1731,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               NameExpr.fromString(s.typeName.name),
               Some(s.columnTypes)
             )
-            val rows =
-              if v.rows.isEmpty then
-                noRows(s.columnTypes)
-              else
-                values(v)
-            selectAll(group(wl(paren(rows), "as", tableAlias)), block)
+            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
           case _ =>
             selectAll(paren(values(v)), block)
       case a: AliasedRelation =>
@@ -1752,14 +1747,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case u: Unnest =>
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
-            val rows =
-              a.columnNames match
-                case Some(columns) if v.rows.isEmpty && columns.nonEmpty =>
-                  noRows(columns)
-                case _ =>
-                  values(v)
             // VALUES with alias needs parentheses
-            selectAll(group(wl(paren(rows), "as", tableAlias)), block)
+            selectAll(group(wl(paren(values(v, a.columnNames)), "as", tableAlias)), block)
           case child =>
             selectAll(
               group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
@@ -3376,6 +3365,29 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
+  /** The rows of a table value, whose alias has the column names `aliased` */
+  private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
+      sc: SyntaxContext
+  ): Doc =
+    val columns =
+      values.schema match
+        case s: SchemaType if s.columnTypes.nonEmpty =>
+          s.columnTypes
+        case _ =>
+          aliased.getOrElse(Nil)
+    if values.rows.isEmpty && columns.nonEmpty then
+      noRows(columns)
+    else
+      val rows: List[Doc] = values
+        .rows
+        .map {
+          case a: ArrayConstructor =>
+            paren(cl(a.values.map(expr)))
+          case other =>
+            expr(other)
+        }
+      text("values") + nest(wsOrNL + cl(rows))
+
   // SQL has no VALUES without rows
   private def noRows(columns: List[NamedType])(using sc: SyntaxContext): Doc =
     val nulls = columns.map { c =>
@@ -3388,17 +3400,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       )
     }
     wl("select", cl(nulls), "where", "1 = 0")
-
-  private def values(values: Values)(using sc: SyntaxContext): Doc =
-    val rows: List[Doc] = values
-      .rows
-      .map {
-        case a: ArrayConstructor =>
-          paren(cl(a.values.map(expr)))
-        case other =>
-          expr(other)
-      }
-    text("values") + nest(wsOrNL + cl(rows))
 
   /**
     * `pivotExpr` with the grouping keys of `p`. The GROUP BY of a DuckDB pivot takes no aliases, so
