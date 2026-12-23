@@ -51,3 +51,12 @@ add k + m as k, m + 1 as m
 order by id
 test _.columns should be ['id', 'k', 'm']
 test _.rows should be [[1, 11, 2], [2, 21, 2]]
+
+-- A pivot's values name its columns
+from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)
+pivot on s
+group by id
+agg k.sum as total
+select *, 1 as m
+add m + 1 as m
+test _.rows should be [[1, 10, 20, 2]]

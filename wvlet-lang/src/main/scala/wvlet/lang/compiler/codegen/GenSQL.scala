@@ -370,8 +370,12 @@ object GenSQL extends Phase("generate-sql"):
         joinColumnNamesOf(j)
       case w: WithQuery =>
         outputColumnNamesOf(w.queryBody)
-      case AliasedRelation(_, _, Some(columns), _) =>
-        Some(columns.map(_.name.name))
+      case a @ AliasedRelation(_, _, Some(columns), _) =>
+        // The columns after a shorter list of aliases keep their names
+        val aliases = columns.map(_.name.name)
+        Some(aliases ++ outputColumnNamesOf(a.child).getOrElse(Nil).drop(aliases.size))
+      case a: Agg if AddedColumns.isPivoted(a) =>
+        None
       case a: AliasedRelation =>
         outputColumnNamesOf(a.child)
       case n: NamedRelation =>

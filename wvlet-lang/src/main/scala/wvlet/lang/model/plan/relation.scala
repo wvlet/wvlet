@@ -613,7 +613,13 @@ case class AddColumnsToRelation(child: Relation, newColumns: List[Attribute], sp
   override def toString: String = s"Add[${newColumns.mkString(", ")}](${child})"
 
   override def selectItems: List[Attribute] =
-    val (existing, added) = AddedColumns.selectItems(child, newColumns, None, span)
+    val (existing, added) = AddedColumns.selectItems(
+      child,
+      newColumns,
+      columnNames = None,
+      listsNames = false,
+      span
+    )
     existing ++ added
 
   override lazy val relationType: RelationType =
@@ -626,7 +632,13 @@ case class PrependColumnsToRelation(child: Relation, newColumns: List[Attribute]
     with LogSupport:
   override def toString: String             = s"Prepend[${newColumns.mkString(", ")}](${child})"
   override def selectItems: List[Attribute] =
-    val (existing, added) = AddedColumns.selectItems(child, newColumns, None, span)
+    val (existing, added) = AddedColumns.selectItems(
+      child,
+      newColumns,
+      columnNames = None,
+      listsNames = false,
+      span
+    )
     added ++ existing
 
   override lazy val relationType: RelationType =
@@ -682,38 +694,35 @@ private[lang] object AddedColumns:
     * The select items over `child`: those for its columns, and those to add
     *
     * @param columnNames
-    *   the names of all columns of `child` when the caller knows them better than the type of
-    *   `child` does
+    *   the names of all columns of `child`, if known
+    * @param listsNames
+    *   select the columns by name where `columnNames` allows it, for SQL without `* replace`
     */
   def selectItems(
       child: Relation,
       newColumns: List[Attribute],
       columnNames: Option[List[String]],
+      listsNames: Boolean,
       span: Span
   ): (List[Attribute], List[Attribute]) =
-    val input      = child.relationType
-    val cols       = named(input, newColumns)
-    val fieldNames = input.fields.map(_.name.name)
-    val pivoted    = isPivoted(child)
-    val knownNames = columnNames
-      .orElse(Some(fieldNames).filterNot(n => input.hasUnknownColumns || n.exists(isPlaceholder)))
-      .filterNot(_ => pivoted)
-    val someNames =
-      if pivoted then
+    val input = child.relationType
+    // Without all names, some columns are still known to exist
+    val names = columnNames.getOrElse {
+      if isPivoted(child) then
         Nil
       else
-        fieldNames
-    val (existing, notFound)     = place(knownNames.getOrElse(someNames), cols)(identity)
+        input.fields.map(_.name.name)
+    }
+    val (existing, notFound)     = place(names, named(input, newColumns))(identity)
     val (replacesUnknown, added) = notFound.partition { (name, c) =>
-      knownNames.isEmpty && !isPlaceholder(name) && readsColumn(c, name)
+      columnNames.isEmpty && !isPlaceholder(name) && readsColumn(c, name, input)
     }
     val replacements = existing.flatMap(_._2) ++ replacesUnknown
     val items        =
       if replacements.isEmpty then
         List(AllColumns(Wildcard(NoSpan), None, NoSpan))
-      else if knownNames.exists(n =>
-          !n.exists(isPlaceholder) && n.distinctBy(_.toLowerCase).size == n.size
-        )
+      else if listsNames && columnNames.isDefined && !names.exists(isPlaceholder) &&
+        names.distinctBy(_.toLowerCase).size == names.size
       then
         existing.map { (n, r) =>
           r.map(_._2).getOrElse(SingleColumn(NameExpr.EmptyName, NameExpr.quotedName(n), span))
@@ -734,34 +743,45 @@ private[lang] object AddedColumns:
   end selectItems
 
   /** Whether the columns of `r` are named by the values of a pivot, which its type doesn't list */
-  private def isPivoted(r: Relation): Boolean =
+  def isPivoted(r: Relation): Boolean =
     r match
       case _: Pivot =>
         true
-      case _: Project | _: Join =>
+      case Agg(_: Pivot | Filter(_: Pivot, _, _), _, _, _) =>
+        true
+      case _: Project | _: Agg =>
         false
-      case u: UnaryRelation =>
-        isPivoted(u.child)
       case _ =>
-        false
+        r.children
+          .exists {
+            case c: Relation =>
+              isPivoted(c)
+            case _ =>
+              false
+          }
 
-  /** Whether `e` surely reads an input column `name`, as `k + 1` reads `k` */
-  private def readsColumn(e: Expression, name: String): Boolean =
-    e match
-      case c: SingleColumn =>
-        readsColumn(c.expr, name)
-      case i: Identifier =>
-        i.leafName.equalsIgnoreCase(name)
-      case d: DotRef =>
-        readsColumn(d.qualifier, name)
-      case f: FunctionApply =>
-        // The base of `f(x)` is the function's name
-        (f.args.map(_.value) ++ f.window ++ f.filter).exists(readsColumn(_, name)) ||
-        (f.base.isInstanceOf[DotRef] && readsColumn(f.base, name))
-      case _: LambdaExpr | _: SubQueryExpression =>
-        false
-      case other =>
-        other.children.exists(readsColumn(_, name))
+  /** Whether `e` surely reads an input column `name`, as `k + 1` and `t.k` read `k` */
+  private def readsColumn(e: Expression, name: String, input: RelationType): Boolean =
+    def reads(e: Expression): Boolean =
+      e match
+        case c: SingleColumn =>
+          reads(c.expr)
+        case i: Identifier =>
+          i.leafName.equalsIgnoreCase(name)
+        case DotRef(q: Identifier, n, _, _)
+            if RelationType.findRelation(input, q.leafName).isDefined =>
+          n.leafName.equalsIgnoreCase(name)
+        case d: DotRef =>
+          reads(d.qualifier)
+        case f: FunctionApply =>
+          // The base of `f(x)` is the function's name
+          (f.args.map(_.value) ++ f.window ++ f.filter).exists(reads) ||
+          (f.base.isInstanceOf[DotRef] && reads(f.base))
+        case _: LambdaExpr | _: SubQueryExpression =>
+          false
+        case other =>
+          other.children.exists(reads)
+    reads(e)
 
 end AddedColumns
 

@@ -2614,7 +2614,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     def placed(child: Relation, newColumns: List[Attribute]) = AddedColumns.selectItems(
       child,
       newColumns,
-      groupColumns(child).orElse(GenSQL.outputColumnNamesOf(child)(using ctx)),
+      columnNames = groupColumns(child).orElse(GenSQL.outputColumnNamesOf(child)(using ctx)),
+      // `* replace` can't lose a column that the compiler doesn't know
+      listsNames = !dbType.supportStarReplace,
       s.span
     )
     s match
