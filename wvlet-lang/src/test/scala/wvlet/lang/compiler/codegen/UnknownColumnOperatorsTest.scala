@@ -53,6 +53,19 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_orderkey), l_orderkey from lineitem"
   }
 
+  test("use a star modifier for known columns that share a name") {
+    val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id"
+    sql(s"${join} exclude k, nope") shouldContain "select * exclude (k) from"
+    sql(s"${join} rename k as kk, nope as x") shouldContain "select * rename (k as kk) from"
+    sql(s"${join} shift v") shouldContain "select v, * exclude (v) from"
+    // `select id, id` over a subquery would read the first id twice
+    sql(s"${join} select a.id, b.id, v exclude v") shouldContain
+      "select * exclude (v) from ( select a.id, b.id, v from"
+    // The columns that are left have different names
+    sql(s"${join} exclude id") shouldContain "select k, v from"
+    sql(s"${join} exclude id", DBType.Trino) shouldContain "select k, v from"
+  }
+
   test("keep the unknown columns after add") {
     sql("from lineitem add 1 as r exclude l_comment") shouldBe
       "select * exclude (l_comment) from ( select *, 1 as r from lineitem )"

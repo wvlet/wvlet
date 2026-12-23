@@ -2616,8 +2616,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           added ++ existing
         }
       case s @ (_: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns) =>
-        groupColumns(s.children.head.asInstanceOf[Relation]).map(_ =>
-          selectItemsOf(s.asInstanceOf[Selection]).flatMap(SqlGenerator.outputName)
+        groupColumns(s.children.head.asInstanceOf[Relation]).map(names =>
+          editedColumns(s, names).map((n, to) => to.fold(n)(_.leafName))
         )
       case _ =>
         None
@@ -2639,12 +2639,86 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               false
           }
 
+  /** The columns that exclude, rename, or shift keeps of `names`, in order, with their new names */
+  private def editedColumns(s: Relation, names: List[String]): List[(String, Option[NameExpr])] =
+    s match
+      case e: ExcludeColumnsFromRelation =>
+        e.keep(names)(identity).map(_ -> None)
+      case r: RenameColumnsFromRelation =>
+        names.map(n => n -> r.newNameOf(n))
+      case m: ShiftColumns =>
+        m.shift(names)(identity).map(_ -> None)
+      case _ =>
+        names.map(_ -> None)
+
+  /**
+    * The items of exclude, rename, or shift written with star modifiers, when a column it keeps
+    * can't be read by its name: another one has the same name, or only the target names it, such as
+    * a value of a pivot. None if all can be, or the dialect has no such modifier
+    */
+  private def starItems(
+      s: Selection,
+      child: Relation,
+      names: List[String],
+      kept: List[String]
+  ): Option[List[Attribute]] =
+    val isPivoted = AddedColumns.isPivoted(child)
+    val hasNames  = !isPivoted && !names.exists(AddedColumns.isPlaceholder)
+    val listable  = hasNames && kept.distinctBy(_.toLowerCase).size == kept.size
+    // The target rejects a modifier for a column that isn't there
+    def known(items: List[NameExpr]) = items
+      .distinctBy(_.leafName.toLowerCase)
+      .filter(i => !hasNames || names.exists(_.equalsIgnoreCase(i.leafName)))
+    def star(operator: String, excludes: List[NameExpr], renames: List[Alias]) =
+      AllColumnsWithModifiers(operator, "the input", excludes, renames, s.span)
+    s match
+      case _ if listable =>
+        None
+      case e: ExcludeColumnsFromRelation if dbType.starExcludeKeyword.isDefined =>
+        Some(List(star("exclude", known(e.columnNames), Nil)))
+      case r: RenameColumnsFromRelation if dbType.supportStarRename =>
+        val renames = r
+          .columnAliases
+          .filter {
+            case Alias(_, from: Identifier, _) =>
+              known(List(from)).nonEmpty
+            case _ =>
+              false
+          }
+        Some(List(star("rename", Nil, renames)))
+      case m: ShiftColumns if dbType.starExcludeKeyword.isDefined =>
+        val shifted = known(m.shiftItems)
+        val items   = shifted.map(SingleColumn(NameExpr.EmptyName, _, s.span))
+        val others  = star("shift", shifted, Nil)
+        Some(
+          if m.isLeftShift then
+            items :+ others
+          else
+            others :: items
+        )
+      case _ =>
+        None
+
+  end starItems
+
   /** The select list of `s`, with the columns of a `group by` below it listed by name */
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
-    def listed(names: List[String], renamed: Map[String, NameExpr] = Map.empty): List[Attribute] =
-      names.map { n =>
-        SingleColumn(renamed.getOrElse(n, NameExpr.EmptyName), NameExpr.quotedName(n), s.span)
-      }
+    // The items of exclude, rename, and shift
+    def edited(child: Relation): List[Attribute] =
+      val group = groupColumns(child)
+      if group.isEmpty && child.relationType.hasUnknownColumns then
+        s.selectItems
+      else
+        val names   = group.getOrElse(child.relationType.fields.map(_.name.name))
+        val columns = editedColumns(s, names)
+        starItems(s, child, names, columns.map(_._1)).getOrElse {
+          if group.isEmpty then
+            s.selectItems
+          else
+            columns.map((n, to) =>
+              SingleColumn(to.getOrElse(NameExpr.EmptyName), NameExpr.quotedName(n), s.span)
+            )
+        }
     def placed(child: Relation, newColumns: List[Attribute]) = AddedColumns.selectItems(
       child,
       newColumns,
@@ -2663,29 +2737,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val (existing, added) = placed(p.child, p.newColumns)
         added ++ existing
       case e: ExcludeColumnsFromRelation =>
-        groupColumns(e.child).fold(s.selectItems) { names =>
-          listed(names.filterNot(n => e.columnNames.exists(_.leafName == n)))
-        }
+        edited(e.child)
       case r: RenameColumnsFromRelation =>
-        groupColumns(r.child).fold(s.selectItems) { names =>
-          val renamed = r
-            .columnAliases
-            .collect { case Alias(to, from: Identifier, _) =>
-              from.leafName -> to
-            }
-          listed(names, renamed.toMap)
-        }
+        edited(r.child)
       case m: ShiftColumns =>
-        groupColumns(m.child).fold(s.selectItems) { names =>
-          val shifted = m.shiftItems.map(_.leafName).filter(names.contains)
-          val others  = names.filterNot(shifted.contains)
-          listed(
-            if m.isLeftShift then
-              shifted ++ others
-            else
-              others ++ shifted
-          )
-        }
+        edited(m.child)
       case _ =>
         s.selectItems
     end match
