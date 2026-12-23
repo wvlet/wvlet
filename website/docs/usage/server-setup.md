@@ -210,12 +210,19 @@ Check it with a user's key as well as the admin's, since the admin passes every 
 | What you see | What to do |
 | --- | --- |
 | `Missing or invalid bearer token` | Check `WVLET_TOKEN`, and that the key's hash is in `api-keys.json` |
-| `TABLE_NOT_FOUND` for a user, but not for the admin | Grant the user `read` on the table, its schema, or its catalog |
+| `TABLE_NOT_FOUND` for a user, but not for the admin | Grant the user `read` on the catalog, or on a schema or table in it with `usage` on what contains it |
 | `PERMISSION_DENIED ... may not read local file` | Query the table by name; only admins read files by path |
 
 ## Keep it running
 
-- **Change access** as an admin, without a restart: `wvlet run -p company "revoke read on catalog company from org acme"`, then `"grant read on table company.main.orders to user 'alice'"` to narrow it to one table.
+- **Change access** as an admin, without a restart. For example, this opens one table to a user who has no other access to `company`; `usage` makes the catalog and schema around it visible:
+
+  ```bash
+  wvlet run -p company "grant usage on catalog company to user 'bob'"
+  wvlet run -p company "grant usage on schema company.main to user 'bob'"
+  wvlet run -p company "grant read on table company.main.orders to user 'bob'"
+  ```
+
 - **Add or remove a key** in `/etc/wvlet/api-keys.json`, then run `sudo systemctl restart wvlet-server`. The server reads keys only when it starts, and queries that are running then fail.
 - **Back up** `/etc/wvlet` and `/var/lib/wvlet`, which hold the settings, grants, deployed projects, and job history.
 - **Monitor** `/ready`, which needs no key, and scrape [`/metrics`](remote-server.md#metrics-and-health-checks).
