@@ -390,9 +390,17 @@ class QueryExecutor(
                           t.schema.fields
                         )
                       )
-            workEnv.info(
-              SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
+            val staged = SourceTableStaging.stagedMessage(
+              s"${sourceName}.${t.name.name}",
+              staging,
+              rowCount
             )
+            // Every log line takes the log file's lock, which the statements of concurrent
+            // transaction blocks would queue for
+            if keyedBlock.isDefined then
+              workEnv.debug(staged)
+            else
+              workEnv.info(staged)
             staging
           }
         )
@@ -818,7 +826,7 @@ class QueryExecutor(
       case Some(block) =>
         val database = activeEngineSession.flatMap(_.writesDatabase)
         val n = writeKeyed(save, connector, block.writeTxnOf(connector, store, database), table)
-        workEnv.info(s"Staged ${n} rows for ${connector}.${table.name} in the transaction block")
+        workEnv.debug(s"Staged ${n} rows for ${connector}.${table.name} in the transaction block")
       case None =>
         val txn   = store.begin()
         val saved = keyedWriteTxns
