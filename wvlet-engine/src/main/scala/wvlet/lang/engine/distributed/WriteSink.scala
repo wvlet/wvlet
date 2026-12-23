@@ -115,7 +115,7 @@ object WriteSink:
     * Write `rows`, which aren't empty, to files named `<prefix><n>.parquet`. `writeOne` writes the
     * first rows left to a file at a path; an error takes every file back with `delete`
     */
-  private[distributed] def writeParts(
+  private[engine] def writeParts(
       prefix: String,
       rows: Iterator[Batch],
       delete: Seq[String] => Unit

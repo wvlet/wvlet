@@ -31,7 +31,10 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.distributed.DatabaseSink
 import wvlet.lang.engine.distributed.TableTarget
+import wvlet.lang.engine.distributed.WriteSink
+import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.TextLines
@@ -113,6 +116,10 @@ class MappedLogPart(name: String, location: String, file: DataFile, columns: Seq
   * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
   * files, or more than `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the
   * files no retained version reads ([[LogCatalog.expire]]).
+  *
+  * A write starts another data file once one has `dataFileBytes`: by default
+  * [[DatabaseSink.DefaultFileBytes]] on an object store, where a file is held in memory until it is
+  * put, and no limit in a local folder, where it is streamed.
   */
 class LogWarehouse(
     val root: String,
@@ -124,9 +131,17 @@ class LogWarehouse(
     val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
-    val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles
+    val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
+    dataFileBytes: Option[Long] = None
 ) extends Warehouse
     with LogSupport:
+  private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
+    if LogDatabases.isObjectStore(root) then
+      DatabaseSink.DefaultFileBytes
+    else
+      Long.MaxValue
+  )
+
   private var onBranch: LogCatalog = opened
 
   /** The catalog of the branch this warehouse reads and writes */
@@ -154,7 +169,8 @@ class LogWarehouse(
         maxInlineFileBytes,
         compactionBytes,
         expiryBytes,
-        expiryFiles
+        expiryFiles,
+        dataFileBytes
       )
     w.blockTables = blockTables
     w
@@ -1922,38 +1938,40 @@ class LogWarehouse(
     .map(f => ColumnDef(f.name, LogWarehouse.catalogName(f.ptype)))
 
   /**
-    * Writes the rows as one data file of the table `t` (a reference of `tx`), or none without rows.
-    * The file goes through the database's storage, which makes it durable (synced, with its folder)
-    * before the commit that names it, and its entry records its size and CRC32
+    * Writes the rows as data files of the table `t` (a reference of `tx`), or none without rows.
+    * The files go through the database's storage, which makes them durable (synced, with their
+    * folder) before the commit that names them, and their entries record their size and CRC32
     */
   private def writeFiles(
       tx: StagedChanges,
       t: LogId,
       schema: Schema,
       batches: Seq[Batch]
-  ): Seq[DataFile] =
-    val written = batches.filter(_.size > 0)
-    writeFile(tx, t, schema, written, written.iterator)
+  ): Seq[DataFile] = writeChunks(tx, t, schema, batches.iterator, maxDataFileBytes)
 
   /**
-    * Writes one data file of the rows `chunks` yields, whose statistics and row count are those of
-    * `rows` (the same rows in any order), as [[writeFiles]] does. Each chunk is encoded as it comes
-    * and streamed to storage, so only `rows`, one chunk, and the encoder's buffers are in memory
+    * [[writeFiles]] of the rows `chunks` yields, starting another file once one has `fileBytes`.
+    * Each chunk is encoded as it comes, so only one chunk, the encoder's buffers, and on an object
+    * store the file being written are in memory
     */
-  private def writeFile(
+  private def writeChunks(
       tx: StagedChanges,
       t: LogId,
       schema: Schema,
-      rows: Seq[Batch],
-      chunks: Iterator[Batch]
+      chunks: Iterator[Batch],
+      fileBytes: Long
   ): Seq[DataFile] =
-    val count = rows.map(_.size.toLong).sum
-    if count == 0 then
+    val nonEmpty = chunks.filter(_.size > 0)
+    // A file ends only between batches, and a query's result may be one large batch
+    val rows =
+      if fileBytes == Long.MaxValue then
+        nonEmpty
+      else
+        nonEmpty.flatMap(LogWarehouse.sliced)
+    if !rows.hasNext then
       Nil
     else
-      val folder = tx.tableFolder(t)
-      val rel    = s"data/${folder}/${tx.txId}-${tx.operations.size}.parquet"
-      val ids    = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
+      val ids = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
       // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
       val fieldIds = ids
         .zip(schema.fields)
@@ -1964,20 +1982,35 @@ class LogWarehouse(
             )
           )
         )
-      val stats   = ColumnStatistics.of(schema, ids, rows)
-      var written = Option.empty[LogFiles.ChecksumStream]
-      catalog
-        .database
-        .putStream(rel) { out =>
-          val sum = LogFiles.ChecksumStream(out)
-          written = Some(sum)
-          // The writer closes `sum`, which closes `out`
-          DataFileWriter.writeParquet(sum, schema, chunks, fieldIds)
+      val storage = catalog.database
+      WriteSink
+        .writeParts(
+          s"data/${tx.tableFolder(t)}/${tx.txId}-${tx.operations.size}-",
+          rows,
+          storage.deleteAll
+        ) { path =>
+          val stats                          = ColumnStatistics.Collector(schema, ids)
+          var written                        = 0L
+          var bytes: LogFiles.ChecksumStream = null
+          storage.putStream(path) { out =>
+            bytes = LogFiles.ChecksumStream(out)
+            val part =
+              new Iterator[Batch]:
+                def hasNext: Boolean = (written == 0 || bytes.size < fileBytes) && rows.hasNext
+                def next(): Batch    =
+                  val b = rows.next()
+                  stats.add(b)
+                  written += b.size
+                  b
+            // The writer closes `bytes`, which closes `out`
+            DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
+          }
+          WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
         }
-      val sum = written.get
-      Seq(DataFile(rel, count, sum.size, stats, Some(sum.checksum)))
+        .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
+    end if
 
-  end writeFile
+  end writeChunks
 
   /**
     * The operation adding `files` to table `t` (a reference of `tx`) at schema version `version`:
@@ -2257,7 +2290,9 @@ class LogWarehouse(
     val added = tx.operations.size
     val since =
       deletes.filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq)).map(_._1.seq).maxOption
-    val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, sortBy))
+    // One file, unless the group is too large to hold in memory for an object store
+    val fileBytes = maxDataFileBytes.max(LogWarehouse.MaxRewrittenFileBytes)
+    val files     = writeChunks(tx, t, schema, FileRewrite.ordered(all, sortBy), fileBytes)
     if files.isEmpty then
       tx.stage(Seq(RewriteFiles(t, group.map(_._1), -1)))
       None
@@ -2274,13 +2309,14 @@ class LogWarehouse(
 
   /**
     * Compacts exactly the data files `files` of table `key` as read at version `base`, at or before
-    * the latest, into one file in a commit on the latest version, which also retires the delete
-    * files `retire`: [[rewriteFiles]] for a caller that picks the files itself, or that built the
-    * compaction from an older version. The merged file's rows are those the delete files at `base`
-    * leave, dated as [[rewriteFiles]] dates them, so delete files committed after `base` still hide
-    * them. Files not live at `base` are skipped. Fails with `COMMIT_CONFLICT` when a file is no
-    * longer live, or a retired delete file still hides a row a live file holds. Returns the
-    * commit's version, or None when there is nothing to commit
+    * the latest, into one file (more than one on an object store, past
+    * [[LogWarehouse.MaxRewrittenFileBytes]]) in a commit on the latest version, which also retires
+    * the delete files `retire`: [[rewriteFiles]] for a caller that picks the files itself, or that
+    * built the compaction from an older version. The merged file's rows are those the delete files
+    * at `base` leave, dated as [[rewriteFiles]] dates them, so delete files committed after `base`
+    * still hide them. Files not live at `base` are skipped. Fails with `COMMIT_CONFLICT` when a
+    * file is no longer live, or a retired delete file still hides a row a live file holds. Returns
+    * the commit's version, or None when there is nothing to commit
     */
   def rewriteFilesAt(
       key: String,
@@ -3159,6 +3195,18 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** A compaction on an object store starts another file once one has this many bytes */
+  private val MaxRewrittenFileBytes: Long = 1L << 30
+
+  private val SliceRows = 64 * 1024
+
+  // The rows of `b` in batches of at most SliceRows rows, each made as the iterator reaches it
+  private def sliced(b: Batch): Iterator[Batch] =
+    if b.size <= SliceRows then
+      Iterator.single(b)
+    else
+      (0 until b.size by SliceRows).iterator.map(from => b.slice(from, from + SliceRows))
+
   // A table as of the version of `catalog` that last changed it
   private case class BlockTable(catalog: LogCatalog, changedAt: Long, table: WarehouseTable)
 
