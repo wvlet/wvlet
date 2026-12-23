@@ -389,7 +389,7 @@ All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s
 
 - SF10 (60M rows, 2.18 GB) to a database in a local folder, on one host: 5.0 s by the workers, 37.3 s by the coordinator's own engine, which encodes one file on one thread.
 - SF100 (600M rows, 22.4 GB in 90 to 100 files) to a database on an S3 server (`versitygw`, on the first host's disk): 50.5 s on one host and 26.0 s on two (1.94x; 442 and 859 MB/s), run one after the other. Two one-host runs earlier that day took 50.4 and 51.3 s. The S3 server shares the first host with a worker in both cases.
-- The coordinator's own engine can't write SF100 `lineitem` with a 40 GB heap, because it holds the query's result in memory. On S3 it can't write SF10 either, because it builds the file in one array of at most 2 GB.
+- The coordinator's own engine can't write SF100 `lineitem` with a 40 GB heap, because it holds the query's result in memory.
 
 ## Comparison with Trino and Spark
 
