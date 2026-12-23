@@ -28,29 +28,30 @@ import wvlet.lang.lstore.LogValue.*
   */
 object CatalogCodec:
   private object OpTag:
-    val CreateTable        = 1
-    val DropTable          = 2
-    val RenameTable        = 3
-    val SetSchema          = 4
-    val AddFiles           = 5
-    val RetireFiles        = 6
-    val RetireAll          = 7
-    val CreateSnapshot     = 8
-    val CloneTable         = 9
-    val AttachPartitionSet = 10
-    val SetProperties      = 11
-    val RestoreTable       = 12
-    val RewriteFiles       = 13
-    val SetHorizon         = 14
-    val CreateSchema       = 15
-    val DropSchema         = 16
-    val RenameSchema       = 17
-    val AddDeletes         = 18
-    val CreateWorkspace    = 19
-    val PutFiles           = 20
-    val DeleteFiles        = 21
-    val CommitMessage      = 22
-    val MergeFrom          = 23
+    val CreateTable         = 1
+    val DropTable           = 2
+    val RenameTable         = 3
+    val SetSchema           = 4
+    val AddFiles            = 5
+    val RetireFiles         = 6
+    val RetireAll           = 7
+    val CreateSnapshot      = 8
+    val CloneTable          = 9
+    val AttachPartitionSet  = 10
+    val SetProperties       = 11
+    val RestoreTable        = 12
+    val RewriteFiles        = 13
+    val SetHorizon          = 14
+    val CreateSchema        = 15
+    val DropSchema          = 16
+    val RenameSchema        = 17
+    val AddDeletes          = 18
+    val CreateWorkspace     = 19
+    val PutFiles            = 20
+    val DeleteFiles         = 21
+    val CommitMessage       = 22
+    val MergeFrom           = 23
+    val TransactionMetadata = 24
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -97,9 +98,15 @@ object CatalogCodec:
       }
       .toSet
 
-  /** Whether `op` is a `PutFiles` or a `CommitMessage`, which the transaction-wide rules check */
-  def isWorkspaceOp(op: LogOperation): Boolean =
-    op.tag == OpTag.PutFiles || op.tag == OpTag.CommitMessage
+  /**
+    * Whether `op` is a `PutFiles`, a `CommitMessage`, or a `TransactionMetadata`, which the
+    * transaction-wide rules check
+    */
+  def isTransactionRuleOp(op: LogOperation): Boolean =
+    op.tag == OpTag.PutFiles || op.tag == OpTag.CommitMessage || isMetadata(op)
+
+  /** Whether `op` is a `TransactionMetadata` */
+  def isMetadata(op: LogOperation): Boolean = op.tag == OpTag.TransactionMetadata
 
   /** Whether `op` changes a workspace's entries */
   def changesPaths(op: LogOperation): Boolean =
@@ -227,6 +234,8 @@ object CatalogCodec:
         LogOperation(OpTag.DeleteFiles, Seq(id(ws), ArrayValue(paths.map(StringValue(_)))))
       case CommitMessage(message) =>
         LogOperation(OpTag.CommitMessage, Seq(StringValue(message)))
+      case TransactionMetadata(entries) =>
+        LogOperation(OpTag.TransactionMetadata, Seq(pairs(entries.toSeq)))
       case MergeFrom(name, branch, seq, base, relations, ancestors, targetSeq) =>
         LogOperation(
           OpTag.MergeFrom,
@@ -333,6 +342,8 @@ object CatalogCodec:
         DeleteFiles(toId(ws), strings(paths))
       case (OpTag.CommitMessage, Seq(StringValue(message))) =>
         CommitMessage(message)
+      case (OpTag.TransactionMetadata, Seq(ArrayValue(entries))) =>
+        TransactionMetadata(toPairs(entries).toMap)
       case (OpTag.MergeFrom, fields :+ LongValue(targetSeq)) =>
         val m = toMerge(fields)
         MergeFrom(m.name, m.branch, m.seq, m.base, m.relations, m.ancestors, targetSeq)

@@ -56,6 +56,9 @@ class ObjectStoreLogCatalogTest extends LogCatalogTest:
 class ObjectStoreLogProtocolTest extends LogProtocolTest:
   override protected def newStorage(): LogStorage = objectStorage()
 
+class ObjectStoreLogRequestsTest extends LogRequestsTest:
+  override protected def newStorage(): LogStorage = objectStorage()
+
 class ObjectStoreStagedChangesTest extends StagedChangesTest:
   override protected def newStorage(): LogStorage = objectStorage()
 

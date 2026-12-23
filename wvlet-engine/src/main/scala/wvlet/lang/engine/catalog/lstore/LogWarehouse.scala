@@ -1983,7 +1983,7 @@ class LogWarehouse(
       val storage = catalog.database
       WriteSink
         .writeParts(
-          s"data/${tx.tableFolder(t)}/${tx.txId}-${tx.operations.size}-",
+          s"data/${tx.tableFolder(t)}/${tx.attemptId}-${tx.operations.size}-",
           rows,
           storage.deleteAll
         )(DatabaseSink.writeFile(storage, _, schema, ids, fieldIds, rows)(_ < fileBytes))
@@ -2005,7 +2005,7 @@ class LogWarehouse(
       inlined
     else
       val folder  = tx.tableFolder(t)
-      val rel     = s"partition_sets/${folder}/${tx.txId}-${tx.operations.size}.parquet"
+      val rel     = s"partition_sets/${folder}/${tx.attemptId}-${tx.operations.size}.parquet"
       val columns = tx
         .overlay
         .columns(tx.overlayId(t), version)
@@ -2092,8 +2092,12 @@ class LogWarehouse(
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
-            s"The commit of ${what} (transaction ${txId}) may not have landed; " +
-              "read the tables to see whether it did"
+            s"The commit of ${what} (transaction ${txId}) may not have landed; " + (
+              if tx.isRequest then
+                "run it again with the same request id"
+              else
+                "read the tables to see whether it did"
+            )
           )
 
   // Marks table `key` for re-registering when the transaction block ends
@@ -2604,14 +2608,36 @@ class LogWarehouse(
   /**
     * Starts staging every write in one changeset on the latest version, until [[endTransaction]]
     */
-  def beginTransaction(): Unit = synchronized {
+  def beginTransaction(): Unit = open(None, Map.empty)
+
+  /**
+    * Starts a transaction block as [[beginTransaction]] does, whose changes commit under
+    * `requestId`, a ULID or UUIDv7 that every attempt of the same work passes, with `metadata`
+    * about them. At most one attempt commits while the request is remembered
+    * ([[LogCatalog.committedRequest]]); [[endTransaction]] of the others adds nothing and returns
+    * the version of the one that did. Returns that version, and starts nothing, when the request
+    * has committed already
+    */
+  def beginRequest(requestId: String, metadata: Map[String, String] = Map.empty): Option[Long] =
+    synchronized {
+      checkNoTransaction()
+      val committed = catalog.committedRequest(requestId)
+      if committed.isEmpty then
+        open(Some(requestId), metadata)
+      committed
+    }
+
+  private def open(requestId: Option[String], metadata: Map[String, String]): Unit = synchronized {
+    checkNoTransaction()
+    staged = Some(catalog.begin(requestId = requestId, metadata = metadata))
+    touched = Set.empty
+  }
+
+  private def checkNoTransaction(): Unit =
     if staged.isDefined then
       throw StatusCode
         .UNEXPECTED_STATE
         .newException(s"A transaction of ${alias.getOrElse(root)} is open already")
-    staged = Some(catalog.begin())
-    touched = Set.empty
-  }
 
   /**
     * Starts a transaction block as [[beginTransaction]] does, and returns every table at the
@@ -2658,9 +2684,10 @@ class LogWarehouse(
 
   /**
     * Ends the transaction block: commits the staged changes at one version when `publish`, or
-    * discards them. Returns the committed version, or None when there was nothing to commit. A
-    * conflict discards the changes and throws `COMMIT_CONFLICT`. The next [[refresh]] re-registers
-    * the tables the block changed either way.
+    * discards them. Returns the committed version, which for a [[beginRequest]] may be that of
+    * another attempt, or None when there was nothing to commit. A conflict discards the changes and
+    * throws `COMMIT_CONFLICT`. The next [[refresh]] re-registers the tables the block changed
+    * either way.
     */
   def endTransaction(publish: Boolean): Option[Long] =
     val tx = synchronized {

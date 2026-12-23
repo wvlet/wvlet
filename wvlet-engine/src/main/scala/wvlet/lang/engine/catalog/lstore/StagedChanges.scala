@@ -28,18 +28,26 @@ import wvlet.uni.util.ULID
   * all (plan: "Multi-table commits: stage, then commit").
   *
   * Each [[stage]] validates its operations against the [[overlay]] (the base plus what is staged)
-  * and rewrites `staging/<txId>`, so another process can [[StagedChanges.resume]] the changeset.
-  * Nothing in the log points at staged changes, so readers never see them before [[commit]].
+  * and rewrites `staging/<attemptId>`, so another process can [[StagedChanges.resume]] the
+  * changeset. Nothing in the log points at staged changes, so readers never see them before
+  * [[commit]].
   *
   * Tables a changeset creates have no id until it commits: the overlay shows them with a
   * provisional id, and [[ref]] turns that into the reference staged operations use.
+  *
+  * `attemptId` is unique to this changeset and names its files. `txId` is the transaction id it
+  * commits under: the same id, or the caller's request id ([[RequestId]]), which every attempt of
+  * one request shares, so that at most one of them commits. `metadata` commits with the staged
+  * operations, if there are any.
   */
 class StagedChanges private (
     catalog: LogCatalog,
+    val attemptId: String,
     val txId: String,
     val branch: String,
     val base: Long,
     val author: String,
+    val metadata: Map[String, String] = Map.empty,
     trial: Boolean = false
 ):
   private var overlayState       = Overlay(catalog.at(base))
@@ -48,8 +56,11 @@ class StagedChanges private (
   private var recorded           = Map.empty[String, Long]
   private var closed             = false
   private def provisionalSeq     = base + 1
-  private def stagingPath        = StagedChanges.stagingPath(txId)
+  private def stagingPath        = StagedChanges.stagingPath(attemptId)
   def operations: Seq[CatalogOp] = ops
+
+  /** Whether the changeset commits under a caller's request id */
+  def isRequest: Boolean = txId != attemptId
 
   /** The base version plus the staged operations: reads and audits inside the changeset see this */
   def overlay: CatalogReader = overlayState
@@ -89,6 +100,12 @@ class StagedChanges private (
     */
   def stage(newOps: Seq[CatalogOp], newConditions: Seq[CatalogCondition] = Seq.empty): Int =
     checkOpen()
+    // Their names must start with the transaction id, and garbage collection finds the objects of
+    // open changesets by it
+    if isRequest && newOps.exists(_.isInstanceOf[PutFiles]) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("Putting workspace files in a transaction with a request id isn't supported")
     val from   = ops.size
     val staged = newOps.map(refs)
     val trial  = overlayState.fork()
@@ -136,7 +153,7 @@ class StagedChanges private (
         RewriteFiles(ref(t), files.map(ref), added, since)
       case AddDeletes(t, v, keys, file) =>
         AddDeletes(ref(t), v, keys, file)
-      case SetHorizon(_) | CreateSchema(_) | CommitMessage(_) =>
+      case SetHorizon(_) | CreateSchema(_) | CommitMessage(_) | TransactionMetadata(_) =>
         op
       case CreateWorkspace(name, props, schema) =>
         CreateWorkspace(name, props, schema.map(ref))
@@ -153,11 +170,11 @@ class StagedChanges private (
 
   /**
     * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a
-    * partition set also records: its id, or `<tx_id>.<op>` for a table this changeset creates
+    * partition set also records: its id, or `<attempt id>.<op>` for a table this changeset creates
     */
   def tableFolder(t: LogId): String =
     if t.isRelative then
-      s"${txId}.${t.ord}"
+      s"${attemptId}.${t.ord}"
     else
       t.toString
 
@@ -239,7 +256,14 @@ class StagedChanges private (
   def toTransaction: LogTransaction = transactionOf(ops, conditions)
 
   private def transactionOf(o: Seq[CatalogOp], c: Seq[CatalogCondition]): LogTransaction = catalog
-    .transaction(o, c, author, txId, recorded)
+    .transaction(
+      // Last, so it doesn't shift the ordinals staged operations refer to
+      o ++ Option.when(metadata.nonEmpty)(TransactionMetadata(metadata)),
+      c,
+      author,
+      txId,
+      recorded
+    )
 
   /** The `reads` entries the transaction records, such as an OLTP source's version */
   def reads: Map[String, Long] = recorded
@@ -253,13 +277,14 @@ class StagedChanges private (
   /**
     * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
     * returns Conflict. The changeset commits at most once: if it is already in the log, as after a
-    * crash between the commit and removing `staging/<txId>`, this returns its version. Unknown
-    * keeps the staged file, so a later [[StagedChanges.resume]] can finish.
+    * crash between the commit and removing its staged file, this returns its version. When another
+    * attempt of the same request committed, this adds nothing and returns that attempt's version.
+    * Unknown keeps the staged file, so a later [[StagedChanges.resume]] can finish.
     */
   def commit(): CommitResult =
     checkOpen()
     if trial then
-      throw StatusCode.UNEXPECTED_STATE.newException(s"Trial changes ${txId} can't commit")
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Trial changes ${attemptId} can't commit")
     val result = committedSeq
       .map(CommitResult.Committed(_))
       .getOrElse {
@@ -292,7 +317,7 @@ class StagedChanges private (
   private def restore(staged: Seq[CatalogOp], conds: Seq[CatalogCondition]): Unit =
     def broken(reason: String) = StatusCode
       .UNEXPECTED_STATE
-      .newException(s"Staged changes ${txId} fail: ${reason}")
+      .newException(s"Staged changes ${attemptId} fail: ${reason}")
     try
       applyChecked(overlayState, staged, 0).foreach(reason => throw broken(reason))
     catch
@@ -301,7 +326,11 @@ class StagedChanges private (
     ops = staged.toVector
     conditions = conds.toVector
 
-  private def committedSeq: Option[Long] = catalog.latest.commit(txId).map(_.seq)
+  private def committedSeq: Option[Long] =
+    if isRequest then
+      catalog.committedRequest(txId)
+    else
+      catalog.latest.commit(txId).map(_.seq)
 
   private def close(): Unit =
     closed = true
@@ -315,13 +344,13 @@ class StagedChanges private (
       throw StatusCode
         .UNEXPECTED_STATE
         .newException(
-          s"Staged changes ${txId} were discarded: they were left open longer than " +
+          s"Staged changes ${attemptId} were discarded: they were left open longer than " +
             "the garbage collection grace period"
         )
 
   private def checkOpen(): Unit =
     if closed then
-      throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${txId} are closed")
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Staged changes ${attemptId} are closed")
 
   private def isRelative(c: CatalogCondition): Boolean =
     c match
@@ -342,25 +371,47 @@ class StagedChanges private (
         .storage
         .put(
           stagingPath,
-          LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(transactionOf(o, c))))
+          LogBatchCodec.encode(LogBatch(branch, attemptId, base, Seq(transactionOf(o, c))))
         )
 
 end StagedChanges
 
 object StagedChanges:
-  def stagingPath(txId: String): String = s"staging/${txId}"
+  def stagingPath(attemptId: String): String = s"staging/${attemptId}"
 
-  /** New staged changes on the latest version of `branch`, the catalog's own */
-  def begin(catalog: LogCatalog, branch: String, author: String = "wvlet"): StagedChanges =
+  /**
+    * New staged changes on the latest version of `branch`, the catalog's own, which commit under
+    * `requestId` ([[RequestId]]) when given
+    */
+  def begin(
+      catalog: LogCatalog,
+      branch: String,
+      author: String = "wvlet",
+      requestId: Option[String] = None,
+      metadata: Map[String, String] = Map.empty
+  ): StagedChanges =
     if branch != catalog.branch then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Stage changes of branch ${branch} on that branch, not ${catalog.branch}")
-    StagedChanges(catalog, ULID.newULIDString, branch, catalog.head, author)
+    CatalogSemantics
+      .checkMetadata(metadata)
+      .foreach(reason => throw StatusCode.INVALID_ARGUMENT.newException(reason))
+    val txId      = requestId.map(RequestId.txIdOf)
+    val attemptId = ULID.newULIDString
+    StagedChanges(
+      catalog,
+      attemptId,
+      txId.getOrElse(attemptId),
+      branch,
+      catalog.head,
+      author,
+      metadata
+    )
 
   /** New staged changes of transaction `txId` on version `base`, which the catalog has applied */
   private[lstore] def at(catalog: LogCatalog, txId: String, base: Long): StagedChanges =
-    StagedChanges(catalog, txId, catalog.branch, base, "wvlet")
+    StagedChanges(catalog, txId, txId, catalog.branch, base, "wvlet")
 
   /**
     * Changes that only show what transaction `txId` would do to the latest version: they are never
@@ -369,35 +420,52 @@ object StagedChanges:
   private[lstore] def trial(catalog: LogCatalog, txId: String): StagedChanges = StagedChanges(
     catalog,
     txId,
+    txId,
     catalog.branch,
     catalog.head,
     "wvlet",
     trial = true
   )
 
-  /** The transaction ids of changesets staged and neither committed nor discarded */
+  /** The attempt ids of changesets staged and neither committed nor discarded */
   def pending(catalog: LogCatalog): Seq[String] = catalog
     .storage
     .list("staging/", limit = Int.MaxValue)
     .map(_.stripPrefix("staging/"))
 
-  /** Re-opens the changeset `txId` staged by this or another process */
-  def resume(catalog: LogCatalog, txId: String): StagedChanges =
+  /** Re-opens the changeset `attemptId` staged by this or another process */
+  def resume(catalog: LogCatalog, attemptId: String): StagedChanges =
     val bytes = catalog
       .storage
-      .read(stagingPath(txId))
-      .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No staged changes ${txId}"))
+      .read(stagingPath(attemptId))
+      .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No staged changes ${attemptId}"))
     val batch = LogBatchCodec.decode(bytes)
     if batch.batchId != catalog.branch then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Staged changes ${txId} are for branch ${batch.batchId}; resume them on that branch"
+          s"Staged changes ${attemptId} are for branch ${batch.batchId}; resume them on that branch"
         )
-    val tx = batch.transactions.head
-    val s  = StagedChanges(catalog, txId, batch.batchId, batch.timeMillis, tx.author)
+    val tx              = batch.transactions.head
+    val (metadata, ops) = tx.operations.partition(CatalogCodec.isMetadata)
+    val s               = StagedChanges(
+      catalog,
+      attemptId,
+      tx.txId,
+      batch.batchId,
+      batch.timeMillis,
+      tx.author,
+      metadata
+        .map(CatalogCodec.decode)
+        .collectFirst { case TransactionMetadata(m) =>
+          m
+        }
+        .getOrElse(Map.empty)
+    )
     s.recorded = tx.reads
-    s.restore(tx.operations.map(CatalogCodec.decode), tx.conditions.map(CatalogCodec.decode))
+    s.restore(ops.map(CatalogCodec.decode), tx.conditions.map(CatalogCodec.decode))
     s
+
+  end resume
 
 end StagedChanges

@@ -297,12 +297,26 @@ class LogCatalog private (
       }
       support.cannotWrite(p).map(r => s"This build can't commit to the database: ${r}")
 
-  /** New staged changes on the latest version, committed by [[StagedChanges.commit]] */
-  def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(
-    this,
-    branch,
-    author = author
-  )
+  /**
+    * New staged changes on the latest version, committed by [[StagedChanges.commit]]. With a
+    * `requestId` ([[RequestId]]), at most one changeset of that request commits: check
+    * [[committedRequest]] before doing its work
+    */
+  def begin(
+      author: String = "wvlet",
+      requestId: Option[String] = None,
+      metadata: Map[String, String] = Map.empty
+  ): StagedChanges = StagedChanges.begin(this, branch, author, requestId, metadata)
+
+  /**
+    * The version the transaction of request `requestId` committed at in this branch's log, or None.
+    * A request is remembered while its commit is at or above the horizon, as the commit rule counts
+    * it: for the retention period at least, and possibly not after it
+    */
+  def committedRequest(requestId: String): Option[Long] =
+    val txId = RequestId.txIdOf(requestId)
+    val view = latest
+    view.commit(txId).map(_.seq).filter(_ >= view.horizon)
 
   /**
     * Runs `body` on new staged changes and commits them when it returns; an exception discards them
