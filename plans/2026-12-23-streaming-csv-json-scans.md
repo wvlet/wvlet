@@ -15,7 +15,8 @@ Lane: Express under the goal's pre-approval (engine internals, no new syntax or 
 - A part guesses its start from the next line break. When the part before ends elsewhere, the guess was inside a quoted value, and that part is read again. The result never depends on the guess.
 - Both passes read one version of the file, or the query fails and says that the file changed.
 - Files of up to 4 MB, gzipped files, pipes, and downloaded files are still read whole and kept for the query.
-- JSON follows in a second PR: JSON Lines in parts the same way.
+- JSON Lines files follow in a second PR, the same way. Every line break ends a record, so no part is read again. A text that is one array or object is still read whole.
+- Compile-time JSON types still come from the first 20,480 records, but only the start of the file that holds them is read.
 
 ## Alternatives and Why Not?
 - Types from a sample: a value after the sample would fail the query or change its result.

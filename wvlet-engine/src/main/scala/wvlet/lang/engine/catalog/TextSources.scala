@@ -48,6 +48,20 @@ private[catalog] object TypeInference:
       case _ =>
         PType.AnyT
 
+  /** The type of the value that `v` is read as */
+  def typeOfJson(v: JSONValue): PType =
+    v match
+      case _: JSONLong =>
+        PType.Int64
+      case _: JSONString =>
+        PType.Str
+      case _: JSONDouble =>
+        PType.Float64
+      case _: JSONArray =>
+        PType.AnyT
+      case other =>
+        typeOf(JsonRows.toValue(other))
+
   private def structOf(fields: List[(String, PType)]): PType =
     if fields.sizeIs > MaxStructFields then
       PType.AnyT
@@ -76,7 +90,7 @@ private[catalog] object TypeInference:
   /**
     * The type of a column whose values have the merged type `t`: no struct is empty, or only null
     */
-  private def columnType(t: PType): PType =
+  def columnType(t: PType): PType =
     t match
       case PType.StructT(Nil) =>
         PType.AnyT
@@ -99,7 +113,7 @@ private[catalog] object TypeInference:
         other
 
   /** The value `v` of a column or field of type `t`: a struct has all its fields, in order */
-  private def valueAs(v: Any, t: PType): Any =
+  def valueAs(v: Any, t: PType): Any =
     (v, t) match
       case (null, _) =>
         null
@@ -183,6 +197,8 @@ end TypeInference
 
 /** Rows given as JSON objects, e.g. the rows a source connector streams */
 object JsonRows:
+  /** The column of the values of lines that aren't objects */
+  private[catalog] val ValueColumn = "value"
 
   /**
     * An in-memory table of JSON object `lines`. Columns follow `schema` when given (values are
@@ -224,9 +240,9 @@ object JsonRows:
       case o: JSONObject =>
         ListMap.from(o.v.map((k, x) => k -> toValue(x)))
       case other =>
-        ListMap("value" -> toValue(other))
+        ListMap(ValueColumn -> toValue(other))
 
-  private def toValue(v: JSONValue): Any =
+  private[catalog] def toValue(v: JSONValue): Any =
     v match
       case _: JSONNull =>
         null
@@ -316,23 +332,72 @@ sealed abstract class TextSource extends TableSource:
 
 end TextSource
 
-/** JSON array, JSON object, or JSON Lines file (optionally gzipped) */
+/**
+  * JSON array, JSON object, or JSON Lines file (optionally gzipped).
+  *
+  * A local JSON Lines file larger than `partBytes` is read as a large CSV file is ([[CsvSource]]):
+  * once for its [[JsonLayout]], and then for the rows, a part at a time. Other text is parsed once
+  * and kept
+  */
 class JsonSource(
     val name: String,
     val path: String,
     held: Option[Array[Byte]] = None,
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
-    val version: Option[FileVersion] = None
+    val version: Option[FileVersion] = None,
+    val parallel: Boolean = true,
+    partBytes: Int = CsvLayout.PartBytes
 ) extends TextSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
-    Option.when(isLocalFile)(SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version))
+    Option.when(isLocalFile)(
+      SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version, parallel)
+    )
 
   protected def isLocalFile: Boolean =
     held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path)
 
-  protected def withVersion(v: FileVersion): TextSource = JsonSource(name, path, version = Some(v))
+  protected def withVersion(v: FileVersion): TextSource = JsonSource(
+    name,
+    path,
+    version = Some(v),
+    parallel = parallel,
+    partBytes = partBytes
+  )
+
+  override private[engine] def isReadInParts: Boolean =
+    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
+
+  // The parts of a large JSON Lines file
+  private case class Parts(layout: JsonLayout, input: TextInput):
+    val schema: Schema = Schema(layout.columns.map((c, t) => Field(c, t, List(name))))
+
+    def read(k: Int, spec: ScanSpec): Batch = layout.read(input, k, positions(schema, spec))
+
+  private lazy val parts: Option[Parts] =
+    val fileVersion =
+      if isLocalFile && !path.endsWith(".gz") then
+        version.orElse(FileVersion.of(path))
+      else
+        None
+    fileVersion
+      .filter(_.size > partBytes)
+      .flatMap { v =>
+        val layout =
+          if partBytes == CsvLayout.PartBytes then
+            JsonLayoutCache.getOrElseUpdate(path, v, parallel)
+          else
+            JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes)
+        layout.map(Parts(_, TextInput.ofFile(path, v)))
+      }
+
+  private def positions(s: Schema, spec: ScanSpec): IndexedSeq[Int] =
+    spec.columns match
+      case None =>
+        s.fields.indices
+      case Some(cols) =>
+        cols.map(c => s.names.indexOf(c)).toIndexedSeq
 
   private lazy val loaded: (Schema, Batch) =
     val bytes = held.getOrElse(
@@ -359,17 +424,42 @@ class JsonSource(
     beforeRows(rows.size, columns.size)
     TypeInference.build(name, rows, columns.toSeq, structs = true)
 
-  def schema: Schema = loaded._1
+  def schema: Schema = parts.fold(loaded._1)(_.schema)
 
-  override def estimatedRows: Option[Long] = Some(loaded._2.size.toLong)
+  override def estimatedRows: Option[Long] = Some(parts.fold(loaded._2.size.toLong)(_.layout.rows))
 
   def scan(spec: ScanSpec): Iterator[Batch] =
-    val (s, b) = loaded
-    spec.columns match
+    parts match
+      case Some(p) if p.layout.parts.nonEmpty =>
+        p.layout.parts.indices.iterator.map(p.read(_, spec))
+      case Some(p) =>
+        val read = positions(p.schema, spec)
+        Iterator.single(Batch(read.map(i => VecBuilder(p.schema(i).ptype).result()).toArray, 0))
       case None =>
-        Iterator(b)
-      case Some(cols) =>
-        Iterator(b.select(cols.map(c => s.names.indexOf(c)).toArray))
+        val (s, b) = loaded
+        if spec.columns.isEmpty then
+          Iterator(b)
+        else
+          Iterator(b.select(positions(s, spec).toArray))
+
+  override def canSplit: Boolean = parallel
+
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    if parallel then
+      parts
+        .filter(_.layout.parts.size > 1)
+        .map { p =>
+          val layout  = p.layout
+          val columns = positions(p.schema, spec).size
+          ScanSplits(
+            layout.parts.indices.map(k => () => Iterator.single(p.read(k, spec))),
+            () => (),
+            layout.parts.map(_.rows.toLong),
+            layout.parts.indices.map(layout.partMemory(_, columns))
+          )
+        }
+    else
+      None
 
 end JsonSource
 
