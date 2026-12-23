@@ -5,7 +5,7 @@ description: "Run a Wvlet cluster as systemd services, in containers, or on Kube
 
 # Deploying a Cluster
 
-[Running on a Cluster](wvlet-engine-cluster.md) starts a server and its workers by hand. To keep them running, use one of these:
+[Running on a Cluster](wvlet-engine-cluster.md) starts a server and its workers by hand. To keep them running, use one of these (for a server without workers, see [Set Up a Server](../usage/server-setup.md)):
 
 - [systemd](#systemd), on Linux hosts you manage
 - [The container image](#container-image), with any container tool

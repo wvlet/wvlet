@@ -9,7 +9,7 @@ The `wvlet` CLI can run queries on a central wvlet server instead of a local eng
 wvlet server --port 9090 --profile your-profile
 ```
 
-The server compiles and executes queries with its own profile (`~/.wvlet/profiles.json` on the server host), so clients never need direct access to the underlying database.
+The server compiles and executes queries with its own profile (`~/.wvlet/profiles.json` on the server host), so clients never need direct access to the underlying database. It accepts connections only from its own host until you add users and HTTPS: [Set Up a Server](server-setup.md) goes through that step by step.
 
 ## Running queries remotely
 
@@ -399,7 +399,7 @@ Clients supply the token through the profile's `token` property. Environment var
 }
 ```
 
-The token is sent as an `Authorization: Bearer` header on every request. Requests without a valid token are rejected with an authentication error; the static Web UI assets remain reachable without a token. Always combine token authentication with HTTPS (for example, behind a TLS-terminating reverse proxy) so the token is not sent in clear text.
+The token is sent as an `Authorization: Bearer` header on every request. Requests without a valid token are rejected with an authentication error; the static Web UI assets remain reachable without a token. Always combine token authentication with HTTPS (for example, behind a [TLS-terminating reverse proxy](server-setup.md#5-add-https)) so the token is not sent in clear text.
 
 ### Users and sign-in
 
