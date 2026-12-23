@@ -188,7 +188,8 @@ private[engine] class IcebergRestTables(
 
   private def regionOf(sent: Map[String, String]): Option[String] = s3
     .region
-    .orElse(sent.get("s3.region"))
+    // Not the signing region, which is among the settings for uni's writer
+    .orElse(sent.get("s3.region").filter(r => vended || !signingRegion.contains(r)))
     .orElse(sent.get("client.region"))
     .orElse(signingRegion)
 
@@ -237,9 +238,9 @@ private[engine] class IcebergRestTables(
         Option.when(!vended)(
           IcebergRestFiles(
             writable,
-            root =>
+            (root, table) =>
               LogDatabases.resolved(
-                ObjectDatabase(root, StoreAccess(s3 = s3.copy(region = regionOf(settings))))
+                ObjectDatabase(root, StoreAccess(s3 = commitSettings(sentFor(table))))
               )
           )
         )
@@ -247,11 +248,25 @@ private[engine] class IcebergRestTables(
 
   end writer
 
+  // What the catalog sends for the files that uni writes, by the path that uni looks it up with
+  private def sentFor(table: Option[IcebergLoadedTable]): Map[String, String] =
+    settings ++
+      table
+        .map(t => t.storageConfigFor(s"${IcebergRestFiles.locationOf(t)}/metadata/"))
+        .getOrElse(Map.empty)
+
+  // How uni reaches S3 when it commits with the user's own keys: what the catalog sends wins,
+  // except for the endpoint
+  private def commitSettings(sent: Map[String, String]): S3Settings = s3.copy(
+    region = sent.get("s3.region").orElse(s3.region).orElse(signingRegion),
+    pathStyle = s3.pathStyle || sent.get("s3.path-style-access").exists(_.equalsIgnoreCase("true"))
+  )
+
   // The table, which the user's own credentials may write; None when it doesn't exist
   private def writable(schema: String, table: String): Option[IcebergLoadedTable] =
     val full = s"${name}.${schema}.${table}"
-    val sent = settings
-    val t    =
+    settings
+    val t =
       try
         Some(
           call(s"load table ${full}")(client.loadTable(IcebergTableId(namespaceOf(schema), table)))
@@ -259,18 +274,31 @@ private[engine] class IcebergRestTables(
       catch
         case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
           None
+    val sent = sentFor(t)
     // uni would commit with these keys, at the endpoint that came with them
-    if credentialsOf(t.fold(sent)(t => sent ++ t.storageConfigFor(IcebergRestFiles.locationOf(t))))
-        .exists(k => !testKeys.contains(k))
-    then
+    if credentialsOf(sent).exists(k => !testKeys.contains(k)) then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
           s"Can't write ${full} with your own credentials, since the catalog gives storage " +
             "credentials for it: remove storageCredentials: aws from the connector"
         )
+    // uni commits in s3.region, or else in the region of the AWS environment
+    sent
+      .get("client.region")
+      .filter(r => s3.endpoint.isEmpty && !commitSettings(sent).region.contains(r))
+      .foreach(r =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Can't write ${full}: the catalog says that its files are in ${r}. Set s3Region: ${r} " +
+              "in the connector"
+          )
+      )
     t.foreach(t => IcebergRestFiles.checkRoot(full, IcebergRestFiles.locationOf(t)))
     t
+
+  end writable
 
   override def close(): Unit =
     credentialIds.forEach(S3Credentials.remove(_))
@@ -280,7 +308,7 @@ private[engine] class IcebergRestTables(
 end IcebergRestTables
 
 private[engine] object IcebergRestTables:
-  /** What uni commits with instead of the AWS default chain: for tests, never the user's keys */
+  /** What signs instead of the AWS default chain: for tests, never the user's keys */
   @volatile
   private[engine] var testKeys = Option.empty[AwsCredentials]
 
@@ -338,7 +366,10 @@ private[engine] object IcebergRestTables:
     p.onlyWith("auth", auth, "oauth2", "clientId", "clientSecret", "scope", "oauth2ServerUri")
     p.onlyWith("auth", auth, "sigv4", "region", "service", "awsProfile", "roleArn", "externalId")
     // What signs the catalog's requests also signs reads of files with storageCredentials: aws
-    val aws    = Option.when(auth == "sigv4")(p.awsCredentials)
+    val aws =
+      Option.when(auth == "sigv4")(
+        testKeys.fold(p.awsCredentials)(AwsCredentialsProvider.static(_))
+      )
     val signed =
       auth match
         case "token" =>
@@ -369,9 +400,16 @@ private[engine] object IcebergRestTables:
     // For uni's writer: what the catalog sends for a table wins over these, but its endpoint only
     // with its own keys
     val forWrites = Seq(
-      "client.region" -> p.string("region"),
-      "s3.region"     -> s3.region,
-      "s3.endpoint"   ->
+      "client.region" -> p.string("region").filter(_ => vended),
+      "s3.region"     ->
+        s3.region
+          .orElse(
+            if vended then
+              None
+            else
+              p.string("region")
+          ),
+      "s3.endpoint" ->
         s3.endpoint
           .orElse(
             if vended then

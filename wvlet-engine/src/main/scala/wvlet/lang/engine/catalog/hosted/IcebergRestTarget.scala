@@ -43,18 +43,21 @@ import wvlet.uni.json.JSON.*
   * @param load
   *   the table as the catalog has it now, which this process may write
   * @param storeOf
-  *   how to reach the folder of a table, without credentials
+  *   how to reach the folder of a table, which may not exist yet, without credentials
   */
 private[hosted] class IcebergRestFiles(
     val load: (String, String) => Option[IcebergLoadedTable],
-    val storeOf: String => ObjectDatabase
+    val storeOf: (String, Option[IcebergLoadedTable]) => ObjectDatabase
 ):
   def whyNot(schema: String, table: String): Option[String] = load(schema, table)
     .filter(IcebergRestFiles.isPartitioned)
     .map(_ => s"${table} is partitioned")
 
 private[hosted] object IcebergRestFiles:
-  def text(t: IcebergLoadedTable, key: String): Option[String] = t
+  /** What tells the table from another one of the same name */
+  def uuidOf(t: IcebergLoadedTable): Option[String] = text(t, "table-uuid")
+
+  private def text(t: IcebergLoadedTable, key: String): Option[String] = t
     .metadata
     .get(key)
     .collect { case JSONString(s) =>
@@ -147,8 +150,8 @@ private[hosted] class IcebergRestTarget(
           schema,
           commit,
           before.isDefined,
-          before.flatMap(text(_, "table-uuid")),
-          tables.storeOf(root)
+          before.flatMap(uuidOf),
+          tables.storeOf(root, before)
         )
         plan.storage.put(marker, Array.emptyByteArray)
         planned = Some(plan)
@@ -246,9 +249,7 @@ private[hosted] class IcebergRestTarget(
     else
       // A drop may have deleted the files of this write too, even if there is a new table by now
       val before = current()
-      if before.isEmpty || before.flatMap(text(_, "table-uuid")) != p.uuid ||
-        p.storage.read(marker).isEmpty
-      then
+      if before.isEmpty || before.flatMap(uuidOf) != p.uuid || p.storage.read(marker).isEmpty then
         throw conflict("was dropped or replaced")
       val now = open(p.schema, e => conflict(s"doesn't take the rows anymore (${e.getMessage})"))
       if now.schema != p.commit.schema || now.root != p.commit.root then

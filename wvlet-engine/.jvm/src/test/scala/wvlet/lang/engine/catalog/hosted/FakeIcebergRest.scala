@@ -82,6 +82,10 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var unityTables = Map.empty[String, (String, Option[String], Map[String, String])]
 
+  /** The settings sent with each table, besides vended credentials */
+  @volatile
+  var tableConfig = Map.empty[String, String]
+
   /** The S3 region sent with vended credentials */
   @volatile
   var region = "us-east-1"
@@ -184,6 +188,7 @@ class FakeIcebergRest extends AutoCloseable:
     expiresAt = None
     endpoint = s3.url
     region = "us-east-1"
+    tableConfig = Map.empty
     errors = Map.empty
     versionOf = _ => 3
     otherTables = Map.empty
@@ -396,9 +401,10 @@ class FakeIcebergRest extends AutoCloseable:
   )
 
   private def answerOf(location: Option[String], metadata: String): String =
-    val at = location.map(l => s""""metadata-location": ${q(l)}, """).mkString
+    val at     = location.map(l => s""""metadata-location": ${q(l)}, """).mkString
+    val config = tableConfig.map((k, v) => s"${q(k)}: ${q(v)}").mkString(", ")
     s"""{${at}"metadata": ${metadata},
-       |"config": {}, "storage-credentials": [${credential.mkString}]}""".stripMargin
+       |"config": {${config}}, "storage-credentials": [${credential.mkString}]}""".stripMargin
 
   private def credential: Option[String] =
     Option.when(vend) {

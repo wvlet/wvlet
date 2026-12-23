@@ -94,12 +94,14 @@ class ClusterIcebergRestWriteTest extends UniTest:
   )
 
   private def withCatalog[A](properties: (String, Any)*)(body: HostedCatalog => A): A =
-    RemoteS3TestConfig.withFakeWrites(s3) {
+    RemoteS3TestConfig.withFakeWrites(s3, s3.withRegion("us-west-2"), s3.withRegion("eu-west-1")) {
       val c = HostedCatalog.of(
         ConnectorConfig(
           name = "lake",
           `type` = "iceberg_rest",
-          properties = Map[String, Any]("uri" -> fake.uri) ++ own ++ properties
+          properties = (Map[String, Any]("uri" -> fake.uri) ++ own ++ properties).filter(
+            _._2 != None
+          )
         )
       )
       try body(c)
@@ -328,6 +330,10 @@ class ClusterIcebergRestWriteTest extends UniTest:
       fake.s3.failureCode = "AccessDenied"
       fake.s3.failures.set(1)
       sink.isVisible shouldBe false
+      fake.s3.failureStatus = 400
+      fake.s3.failureCode = "ExpiredToken"
+      fake.s3.failures.set(1)
+      sink.isVisible shouldBe false
     }
   }
 
@@ -406,6 +412,29 @@ class ClusterIcebergRestWriteTest extends UniTest:
         failure(s.c.writer.drop("sales", "t")).statusCode shouldBe StatusCode.PERMISSION_DENIED
       }
       ids(s.c) shouldBe Seq(7L)
+    }
+  }
+
+  test("should write data files in the region that uni commits in") {
+    def regionOf(s: Session): Option[String] =
+      val t = s.c.writer.fileTarget("sales", "t", "01REGION", append = true, ifNotExists = false)
+      val region = t.sink(longs, IndexedSeq(0)).iceberg.get.store.get.access.s3.region
+      t.close()
+      region
+    // Only the region that signs the catalog's requests is known
+    withSession("s3Region" -> None, "auth" -> "sigv4", "region" -> "us-west-2") { s =>
+      s.write(copy)
+      ids(s.c) shouldBe (0L until Rows.toLong)
+      regionOf(s) shouldBe Some("us-west-2")
+      // The catalog knows better
+      fake.tableConfig = Map("s3.region" -> "eu-west-1")
+      regionOf(s) shouldBe Some("eu-west-1")
+    }
+    withSession("s3Region" -> None, "s3Endpoint" -> None) { s =>
+      other(append = false, longs, rows(1))
+      // uni wouldn't use it
+      fake.tableConfig = Map("client.region" -> "eu-west-1")
+      failure(s.c.writer.whyNotInTasks("sales", "t")).getMessage shouldContain "s3Region: eu-west-1"
     }
   }
 

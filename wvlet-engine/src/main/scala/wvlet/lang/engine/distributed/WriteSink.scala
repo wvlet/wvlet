@@ -28,6 +28,8 @@ import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogStorage
+import wvlet.uni.cloud.CloudErrorCode
+import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -263,7 +265,7 @@ final case class IcebergSink(
         try
           LogDatabases.unregistered(d).read(marker).isDefined
         catch
-          case e: WvletLangException if e.statusCode == StatusCode.PERMISSION_DENIED =>
+          case e: Exception if IcebergSink.isDenied(e) =>
             false
       case None =>
         FileSystem.exists(at(marker))
@@ -309,6 +311,18 @@ final case class IcebergSink(
 end IcebergSink
 
 object IcebergSink:
+  // Whether this process has no valid credentials, or they don't allow the request
+  private def isDenied(e: Throwable): Boolean =
+    e match
+      case w: WvletLangException if w.statusCode == StatusCode.PERMISSION_DENIED =>
+        true
+      case c: CloudException =>
+        noAccess.contains(c.code)
+      case _ =>
+        Option(e.getCause).exists(c => (c ne e) && isDenied(c))
+
+  private val noAccess = Set(CloudErrorCode.NoCredentials, "ExpiredToken", "InvalidToken")
+
   /** Iceberg's default target size of a data file */
   val DefaultFileBytes: Long = 512L << 20
 

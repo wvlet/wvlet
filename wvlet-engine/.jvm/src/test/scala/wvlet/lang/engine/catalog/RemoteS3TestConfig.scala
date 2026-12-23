@@ -18,12 +18,14 @@ import wvlet.uni.cloud.AwsCredentials
 
 object RemoteS3TestConfig:
   /**
-    * Write the tables of `storageCredentials: aws` catalogs under the settings `s` with made-up
-    * keys during `body`
+    * Write the tables of `storageCredentials: aws` catalogs under `settings` with made-up keys
+    * during `body`
     */
-  def withFakeWrites[A](s: S3Settings)(body: => A): A =
-    useFakeKeys(s)
-    useFakeKeys(s.withResolved(true))
+  def withFakeWrites[A](settings: S3Settings*)(body: => A): A =
+    settings.foreach { s =>
+      useFakeKeys(s)
+      useFakeKeys(s.withResolved(true))
+    }
     IcebergRestTables.testKeys = Some(AwsCredentials("FAKEKEY", "FAKESECRET"))
     try body
     finally IcebergRestTables.testKeys = None

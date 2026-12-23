@@ -200,16 +200,30 @@ private[hosted] class IcebergRestWriter(
       batches: Seq[Batch],
       mode: ParquetWriteMode
   ): Unit =
-    current(schema, table)
+    val before = files.flatMap(_.load(schema, table)).flatMap(IcebergRestFiles.uuidOf)
+    if files.isEmpty then
+      current(schema, table)
     inSchema(schema) {
       requests.change(s"write table ${name}.${schema}.${table}") {
         val pschema = DataFileWriter.parquetSchemaOf(columns)
+        val writer  = client.newDatasetBatchWriter(
+          idOf(schema, table),
+          pschema,
+          ParquetDatasetWriteOptions.default.withMode(mode)
+        )
+        // The writer creates a missing table, in a folder that nobody checked. It looked the table
+        // up when it opened, so it has the checked one if that is there before and after
+        files.foreach { f =>
+          if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
+            writer.abort()
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(
+                s"Cannot write table ${name}.${schema}.${table}: it was dropped or replaced meanwhile"
+              )
+        }
         IcebergWriter.commit(
-          client.newDatasetBatchWriter(
-            idOf(schema, table),
-            pschema,
-            ParquetDatasetWriteOptions.default.withMode(mode)
-          ),
+          writer,
           pschema,
           columns,
           batches,
@@ -217,6 +231,8 @@ private[hosted] class IcebergRestWriter(
         )
       }
     }
+
+  end writeBatches
 
 end IcebergRestWriter
 
