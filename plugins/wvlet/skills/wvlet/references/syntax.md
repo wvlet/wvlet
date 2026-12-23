@@ -253,6 +253,8 @@ A `{ ... }` block is a subquery wherever a relation is expected: `from { from t 
 
 ## Pivot and unpivot
 
+`pivot on month` without `in (...)` finds the values itself, except on Trino, where it fails at compile time: list them there.
+
 ```wvlet run
 val sales(region, month, amount) = [
   ['us', 'jan', 1], ['us', 'feb', 2], ['eu', 'jan', 3],
