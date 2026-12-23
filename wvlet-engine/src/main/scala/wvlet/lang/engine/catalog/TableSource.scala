@@ -941,7 +941,7 @@ class ParquetSource(
         case p: ParquetField.Primitive =>
           (p.name, (p.physicalType, p.logicalType, p.isRepeated))
         case f =>
-          (f.name, ParquetSource.ptypeOf(f))
+          (f.name, ParquetSource.columnPtypeOf(f))
       }
       .toIndexedSeq
 
@@ -2516,7 +2516,7 @@ object ParquetSource:
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
         b.result()
-      case (_, _: PType.StructT | _: PType.MapT) =>
+      case (_, _: PType.ListT | _: PType.StructT | _: PType.MapT) =>
         val b = VecBuilder(ptype, c.size)
         var i = 0
         while i < c.size do
@@ -2655,21 +2655,13 @@ object ParquetSource:
       i += 1
     StrVec.ofEntries(entries, codes, nulls, n)
 
-  /** Nested Parquet values into engine values (Seq / Map / numbers / strings) */
-  /**
-    * The type of a column: a struct or map group has the type of its schema, and other groups
-    * (lists) are `any`, as [[ptypeOf]] gives them
-    */
+  /** The type of a column. Nested columns are `any` when [[untypedNested]] */
   def columnPtypeOf(f: ParquetField): PType =
-    f match
-      case g: ParquetField.Group if !g.isRepeated && !untypedNested(g) =>
-        PType.fromDataType(ParquetTypes.dataTypeOf(g)) match
-          case t: (PType.StructT | PType.MapT) =>
-            t
-          case _ =>
-            PType.AnyT
-      case _ =>
-        ptypeOf(f)
+    val isNested = f.isRepeated || f.isInstanceOf[ParquetField.Group]
+    if isNested && !untypedNested(f) then
+      PType.fromDataType(ParquetTypes.dataTypeOf(f))
+    else
+      ptypeOf(f)
 
   // The reader decodes a VARIANT group into its value, and UBIGINT may not fit in a long
   private[catalog] def untypedNested(f: ParquetField): Boolean =
@@ -2886,17 +2878,22 @@ object EngineCatalog:
   /**
     * An empty compile-time catalog named `catalogName` that also resolves the built-in benchmark
     * tables (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]]), so the typer knows their columns, and
-    * those of data files through `fileSchema` (see [[WvletEngine.fileSchema]])
+    * those of data files through `fileSchema` and `remoteFileSchema` (see
+    * [[WvletEngine.fileSchema]])
     */
   def compileCatalog(
       catalogName: String,
       dbType: wvlet.lang.compiler.DBType = wvlet.lang.compiler.DBType.Wvlet,
       fileSchema: String => Option[DataType.SchemaType] = _ => None,
-      extra: CompileTables = CompileTables.none
+      extra: CompileTables = CompileTables.none,
+      remoteFileSchema: String => Option[DataType.SchemaType] = _ => None
   ): wvlet.lang.catalog.InMemoryCatalog =
     import wvlet.lang.catalog.Catalog
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
+
+      override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] =
+        remoteFileSchema(path)
 
       override def builtInCatalogNames: Seq[String] = BenchmarkCatalogs.catalogNames
 

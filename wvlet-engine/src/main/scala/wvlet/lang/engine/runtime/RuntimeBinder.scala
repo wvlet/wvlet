@@ -21,6 +21,9 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.FilterOp
@@ -123,6 +126,25 @@ class RuntimeBinder(planner: Planner):
         // E.g., a missing file
         throw SourceLocator.errorNode(r).map(TracedError.attach(x, _)).getOrElse(x)
 
+  /**
+    * A query typed with the columns of a remote file must run on the same columns, though it may
+    * read a later version of the file than the compiler did
+    */
+  private def checkColumns(f: FileScan, source: TableSource): Unit =
+    (f.schema, source) match
+      case (s: DataType.SchemaType, p: ParquetSource) if p.isRemote =>
+        val compiled = s.columnTypes.map(c => c.name.name -> c.dataType.typeDescription)
+        val current  = p.columnDataTypes.map((name, t) => name -> t.typeDescription)
+        if compiled != current then
+          throw StatusCode
+            .QUERY_EXECUTION_FAILURE
+            .newException(
+              s"The columns of ${UrlRedaction.redactUrl(f.filePath)} changed after the query was " +
+                "compiled. Run the query again"
+            )
+      case _ =>
+        ()
+
   private def bindRelation(r: Relation): RuntimePlan =
     // The case order decides which path a relation takes (e.g., Count over an aggregation input)
     r match
@@ -167,7 +189,9 @@ class RuntimeBinder(planner: Planner):
       case t: TableRef =>
         table(t.name.leafName, t.name.fullName)
       case f: FileScan =>
-        scan(planner.fileSource(f.filePath), None)
+        val source = planner.fileSource(f.filePath)
+        checkColumns(f, source)
+        scan(source, None)
       case f: FileRef =>
         scan(planner.fileSource(f.filePath), None)
       case r: RawSQL =>
@@ -1544,6 +1568,15 @@ class RuntimeBinder(planner: Planner):
       kept.map(c => newColumn(c.toField))
     )
 
+  private def shadowedKeys(keys: List[SortItem], select: Project): Map[SortItem, Expression] =
+    val isSingleRow =
+      !planner.isAggregationInput(select.child) &&
+        planner.isAggregation(select.child, select.selectItems)
+    if isSingleRow then
+      Map.empty
+    else
+      keys.flatMap(k => QualifyRewrite.shadowedSortKey(k.sortKey, select).map(k -> _)).toMap
+
   /**
     * A sort. Subqueries in sort keys bind as plan-time constants through the same `Binder`, as in
     * select items
@@ -1552,9 +1585,20 @@ class RuntimeBinder(planner: Planner):
     val in      = bindWithKeys(s.child)
     val schema  = in.schema
     val orderBy = planner.resolveSortItems(s)
+    // SQL's keys that read a column of the SELECT's input which an alias hides
+    val shadowed: Map[SortItem, Expression] =
+      s.child match
+        case p: Project if s.readsInput =>
+          shadowedKeys(orderBy, p)
+        case q: Qualify if s.readsInput =>
+          shadowedKeys(orderBy, q.child)
+        case _ =>
+          Map.empty
     // Keys over the input's positions
     val outKeys = orderBy.map { k =>
       try
+        if shadowed.contains(k) then
+          throw ColumnNotFound(k.sortKey.toString)
         Right(planner.sortKeys(Binder(planner, BindScope(schema)), List(k), schema).head)
       catch
         // A position out of range is an error, not a hidden sort key
@@ -1586,12 +1630,12 @@ class RuntimeBinder(planner: Planner):
             // A flow `order by` reads the columns the projection computes
             def key(k: SortItem): Expression =
               if s.readsInput then
-                k.sortKey
+                shadowed.getOrElse(k, k.sortKey)
               else
                 SqlGenerator.readComputedColumns(k.sortKey, p.selectItems)
             Some(p.copy(selectItems = p.selectItems ++ hiddenItems(key)))
           case q: Qualify =>
-            val items = q.child.selectItems ++ hiddenItems(_.sortKey)
+            val items = q.child.selectItems ++ hiddenItems(k => shadowed.getOrElse(k, k.sortKey))
             Some(q.copy(child = q.child.copy(selectItems = items)))
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>

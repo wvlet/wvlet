@@ -208,7 +208,8 @@ class WvletEngineSession private (
     catalogName,
     DBType.Wvlet,
     engine.fileSchema,
-    compileTables
+    compileTables,
+    engine.remoteFileSchema
   )
 
   catalog.createSchema(

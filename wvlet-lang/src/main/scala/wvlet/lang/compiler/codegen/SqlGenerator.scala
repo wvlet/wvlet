@@ -495,6 +495,22 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
+  private[codegen] def isAggregateCall(e: Expression): Boolean =
+    e match
+      case i: InterpolatedString =>
+        i.parts
+          .exists {
+            case s: StringPart =>
+              calledName
+                .findAllMatchIn(s.stringValue)
+                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
+            case _ =>
+              false
+          }
+      case other =>
+        AggregationFunctions.operandsOf(other).isDefined
+
   /**
     * The sort key `e` of a flow `order by` with the columns that the select list `items` computes
     * or renames written out, so that it reads them where SQL would read the input columns: SQL
@@ -540,6 +556,8 @@ object SqlGenerator:
           own(x)
         case d: DotRef =>
           own(d.name)
+        case FunctionApply(name: Identifier, _, _, _, _, _) =>
+          own(name)
         case l: LambdaExpr =>
           val vars = l.args.map(_.leafName.toLowerCase).toSet
           l.args.foreach(owned.put(_, ()))
@@ -922,6 +940,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   def print(e: Expression): String =
     val doc = expr(e)
     formatter.render(0, doc)
+
+  /** The WITH clause of `q`, without its body */
+  def printWithClause(q: WithQuery): String = formatter.render(0, withClause(q)(using InStatement))
 
   override def render(l: LogicalPlan): Doc =
     def iter(plan: LogicalPlan): Doc =
@@ -1572,6 +1593,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         unsupportedNode(s"Update ${u.nodeName}", u.span)
 
+  private def withClause(q: WithQuery)(using sc: SyntaxContext): Doc =
+    val subQueries: List[Doc] = q
+      .queryDefs
+      .map { w =>
+        val subQuery = query(w.child, SQLBlock())(using InStatement)
+        wl(tableAliasOf(w), "as", indentedParen(subQuery))
+      }
+    wl("with", concat(subQueries, text(",") + linebreak))
+
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
@@ -1599,15 +1629,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case e: EmptyRelation =>
         selectAll(empty, block)
       case q: WithQuery =>
-        val subQueries: List[Doc] = q
-          .queryDefs
-          .map { w =>
-            val subQuery = query(w.child, SQLBlock())(using InStatement)
-            wl(tableAliasOf(w), "as", indentedParen(subQuery))
-          }
-        val body     = query(q.queryBody, SQLBlock())
-        val withStmt = wl("with", concat(subQueries, text(",") + linebreak))
-        selectExpr(withStmt + linebreak + body)
+        val body = query(q.queryBody, SQLBlock())
+        selectExpr(withClause(q) + linebreak + body)
       // A node whose clause cannot join the block falls through to the nested-relation case below
       case o: Offset if block.accepts(FoldOp.Offset) =>
         relation(o.child, block.copy(offset = Some(o.rows)))
@@ -2791,22 +2814,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     end match
 
   end selectItemsOf
-
-  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
-  private def isAggregateCall(e: Expression): Boolean =
-    e match
-      case i: InterpolatedString =>
-        i.parts
-          .exists {
-            case s: StringPart =>
-              calledName
-                .findAllMatchIn(s.stringValue)
-                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
-            case _ =>
-              false
-          }
-      case other =>
-        AggregationFunctions.operandsOf(other).isDefined
 
   private def readGroupingKeys(item: Attribute, g: GroupBy): Attribute =
     item match

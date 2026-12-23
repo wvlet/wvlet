@@ -16,6 +16,7 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -28,29 +29,67 @@ object QualifyRewrite:
   private val SortKey   = "__wv_sort"
 
   /** The condition of `q` over the input of its SELECT */
-  def conditionOverInput(q: Qualify): Expression = overInput(q.cond, q)
+  def conditionOverInput(q: Qualify): Expression = overInput(q.cond, q.child)
 
-  /**
-    * `e` over the input of the SELECT of `q`: a name reads the input's column, or else the select
-    * item with that alias
-    */
-  private def overInput(e: Expression, q: Qualify): Expression =
+  // The columns that a name over the input of `select` can read: over groups, only the keys
+  private def inputColumns(select: Project): Set[String] =
     def columns(r: Relation): Set[String] =
       r match
         case g: GroupBy =>
-          columns(g.child)
+          g.groupingKeys
+            .flatMap { k =>
+              (k.name, k.child) match
+                case (n, _) if !n.isEmpty =>
+                  Some(n.leafName.toLowerCase)
+                case (_, n: NameExpr) =>
+                  Some(n.leafName.toLowerCase)
+                case _ =>
+                  None
+            }
+            .toSet
         case f: FilteringRelation =>
           columns(f.child)
         case other =>
           other.relationType.fields.map(_.name.name.toLowerCase).toSet
-    val input = columns(q.child.child)
+    columns(select.child)
+
+  /**
+    * `e` over the input of `select`: a name reads the input's column, or else the select item with
+    * that alias
+    */
+  private def overInput(e: Expression, select: Project): Expression =
+    val input                              = inputColumns(select)
+    def readsInput(x: Expression): Boolean =
+      x match
+        case DotRef(q: Identifier, _, _, _) =>
+          RelationType.findRelation(select.child.relationType, q.leafName).nonEmpty
+        case _ =>
+          SqlGenerator.isAggregateCall(x)
     SqlGenerator.readComputedColumns(
       e,
-      q.child
+      select
         .selectItems
         .filterNot(i => SqlGenerator.outputName(i).exists(n => input.contains(n.toLowerCase))),
+      isOwned = readsInput,
       readsWindows = true
     )
+
+  /**
+    * The key of SQL's ORDER BY after `select`, over its input, when the key is an expression that
+    * reads an input column of the same name as an alias. A bare name means the alias
+    */
+  def shadowedSortKey(key: Expression, select: Project): Option[Expression] =
+    def isName(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          isName(p.child)
+        case _ =>
+          e.isInstanceOf[Identifier]
+    lazy val input     = inputColumns(select)
+    lazy val alsoInput = select
+      .selectItems
+      .filter(i => SqlGenerator.outputName(i).exists(n => input.contains(n.toLowerCase)))
+    Option.when(!isName(key) && !SqlGenerator.scopeSafe(key, alsoInput))(overInput(key, select))
 
   /**
     * A key of the ORDER BY after SELECT DISTINCT ... QUALIFY, as the position of the select item
@@ -112,7 +151,7 @@ object QualifyRewrite:
             (k, None)
           case e =>
             val name = s"${SortKey}${i + 1}"
-            (k.copy(sortKey = ref(name)), Some(hidden(name, overInput(e, q))))
+            (k.copy(sortKey = ref(name)), Some(hidden(name, overInput(e, q.child))))
       }
     val select = q
       .child
