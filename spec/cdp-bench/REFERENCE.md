@@ -284,6 +284,20 @@ On a shared host, run a sweep in chunks: `cdp-bench sweep --name sf1-24h --budge
 - A cell continues only with the same build, Flow and model files, run parameters, and strategies.
 - The epoch that a continued process begins with includes JIT compilation. The steady medians and `k*` leave it out for every strategy, unless no other epoch after the first is left; `summary.md` names these epochs. Totals and the replay clock keep it.
 
+`wvlet-bench/scripts/cdp-bench-chunks <name> <sweep options>` runs such a sweep to its end on a host with a bench lock:
+
+```bash
+./sbt bench/pack
+flock ~/wvlet-bench.lock timeout 29m wvlet-bench/target/pack/bin/cdp-bench generate --sf 1
+JAVA_OPTS=-Xmx64g nohup wvlet-bench/scripts/cdp-bench-chunks sf1-24h --sf 1 --intervals 24h --strategies L1,L2-auto,B > sf1-24h.log 2>&1 &
+```
+
+- The script needs `flock` and `timeout`, as on Linux.
+- Each chunk takes the lock (`CDP_BENCH_LOCK`, default `~/wvlet-bench.lock`), runs with a 25-minute budget (`CDP_BENCH_BUDGET`), and releases the lock. The next chunk waits 60 seconds first (`CDP_BENCH_PAUSE`), so a session that waits for the lock gets it.
+- A chunk that still runs after 29 minutes (`CDP_BENCH_LIMIT`) is killed, and the next one continues from its last finished unit. A chunk that is killed before it finishes one unit ends the script with an error, because the next one would do the same.
+- Generate a large dataset first, as above: a chunk can't continue a half-written one.
+- The lock stays held until the benchmark process ends, even if the script is killed first. Run the same command again to continue after an interruption.
+
 ## Segment scaling
 
 Production insert statistics run each segment's full query, so their cost grows with each segment's rules, not only with the number of segments. A segment sweep measures both: `B` compiles and runs one query per segment (references inlined), and the `L*` strategies interpret every rule in one set-at-a-time pass per reference level.
