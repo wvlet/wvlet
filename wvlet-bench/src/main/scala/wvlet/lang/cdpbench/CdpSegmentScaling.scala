@@ -20,9 +20,9 @@ import scala.jdk.CollectionConverters.*
 /**
   * Segmentation and insert-statistics cost of one strategy in one sweep cell (a number of audiences
   * at one segment complexity): the median per epoch of the segmentation time and of the
-  * `statistics` step, and for `B` the compile time per epoch and the total text length and plan
-  * nodes of its segment queries at the last epoch. Segmentation is the time of the audience flows
-  * and of `B`'s segment queries
+  * `statistics` step over the steady epochs ([[CdpSweepCell.timedEpochs]]), and for `B` the compile
+  * time per epoch and the total text length and plan nodes of its segment queries at the last
+  * epoch. Segmentation is the time of the audience flows and of `B`'s segment queries
   */
 case class CdpSegmentScalingRow(
     fixtureId: String,
@@ -63,7 +63,7 @@ object CdpSegmentScaling:
   def rows(fixtureId: String, cell: CdpSweepCell): Seq[CdpSegmentScalingRow] =
     val run                             = cell.run
     val epochs                          = run.clock.map(_.epoch)
-    val timed                           = CdpBenchSweep.steadyEpochs(epochs, cell.restartEpochs)
+    val timed                           = cell.timedEpochs
     def median(xs: Seq[Double]): Double = CdpBenchSweep.median(xs).getOrElse(0.0)
     cell
       .steps
@@ -175,9 +175,10 @@ object CdpSegmentScaling:
     val md                             = StringBuilder()
     md ++= "# cdp-bench segment scaling\n\n"
     md ++=
-      "Median ms per epoch of segmentation (the audience flows; for B also its segment queries) " +
-        "and of the statistics step, by number of audiences. The exponent is the slope of log " +
-        "time over log audiences: 1 is linear growth, 2 quadratic.\n"
+      "Median ms per steady epoch of segmentation (the audience flows; for B also its segment " +
+        "queries) and of the statistics step, by number of audiences. The exponent is the slope " +
+        "of log time over log audiences: 1 is linear growth, 2 quadratic. The times of a sweep " +
+        "whose every epoch follows a restart contain JIT compilation.\n"
     rows
       .groupBy(r => (r.fixtureId, r.intervalSec))
       .toSeq
