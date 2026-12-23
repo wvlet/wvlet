@@ -187,6 +187,7 @@ object SqlGenerator:
       groupByDistinct: Boolean = false,
       aggregated: Boolean = false,
       having: List[Filter] = Nil,
+      qualify: Option[Expression] = None,
       orderBy: List[SortItem] = Nil,
       inputOrder: Boolean = false,
       orderReadsInput: Boolean = false,
@@ -203,7 +204,12 @@ object SqlGenerator:
     private def hasLimit: Boolean   = limit.nonEmpty
 
     /** True if the select list has window functions, which read every row of their input */
-    lazy val windowed: Boolean = selectItems.exists(hasWindow)
+    lazy val windowed: Boolean = qualify.nonEmpty || selectItems.exists(hasWindow)
+
+    /** Whether a QUALIFY and the select list that it filters can join this block */
+    def acceptsQualify: Boolean =
+      !hasWhere && !hasGroup && !hasHaving && !hasSelect && !isDistinct && qualify.isEmpty &&
+        (!hasOrderBy || orderReadsInput)
 
     /**
       * Whether an operator applied before every clause of this block can join it. It can when no
@@ -271,7 +277,7 @@ object SqlGenerator:
         false
 
   /** Whether `e` has window functions, not counting those of its subqueries */
-  private[codegen] def hasWindow(e: Expression): Boolean =
+  private[compiler] def hasWindow(e: Expression): Boolean =
     isWindow(e) || operands(e).exists(hasWindow)
 
   /** The expressions `e` evaluates on each row, without those of its subqueries */
@@ -496,11 +502,14 @@ object SqlGenerator:
     * SELECT
     * @param isOwned
     *   the parts of `e` whose names already mean the input columns
+    * @param readsWindows
+    *   whether `e` may read window columns, which a window can't
     */
   def readComputedColumns(
       e: Expression,
       items: List[Attribute],
-      isOwned: Expression => Boolean = _ => false
+      isOwned: Expression => Boolean = _ => false,
+      readsWindows: Boolean = false
   ): Expression =
     val computed: Map[String, Expression] =
       items
@@ -555,7 +564,7 @@ object SqlGenerator:
         case id: Identifier
             if !owned.containsKey(id) && computed.contains(id.leafName.toLowerCase) =>
           val value = computed(id.leafName.toLowerCase)
-          if hasWindow(value) then
+          if !readsWindows && hasWindow(value) then
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(
@@ -596,7 +605,7 @@ object SqlGenerator:
     * The column name a select item outputs: its alias, or the field of an unaliased reference such
     * as `s.y`
     */
-  private def outputName(item: Attribute): Option[String] =
+  private[codegen] def outputName(item: Attribute): Option[String] =
     item match
       case SingleColumn(name, q: QualifiedName, _) if name.isEmpty =>
         Some(q.leafName)
@@ -1604,6 +1613,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         relation(o.child, block.copy(offset = Some(o.rows)))
       case l: Limit if block.accepts(FoldOp.Limit) =>
         relation(l.child, block.copy(limit = Some(l.limit)))
+      case s @ Sort(q: Qualify, _, _, _) if !dbType.supportQualify =>
+        relation(QualifyRewrite(q, Some(s), sortsInside = false), block)
       case s: Sort if block.accepts(sortOp(s, block)) =>
         relation(
           s.child,
@@ -1613,6 +1624,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             orderReadsInput = s.readsInput
           )
         )
+      case q: Qualify if !dbType.supportQualify =>
+        relation(QualifyRewrite(q, None, sortsInside = false), block)
+      case q: Qualify if block.acceptsQualify =>
+        relation(q.child, block.copy(qualify = Some(q.cond)))
+      case q: Qualify =>
+        nestedSelect(q, block)
       case h: PartitioningHint =>
         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
         if dbType == DBType.Hive then
@@ -3264,6 +3281,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       if block.having.nonEmpty then
         val cond = Expression.concatWithAnd(block.having.map(_.filterExpr))
         s += group(wl("having", indented(expr(cond))))
+      block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(cl(block.orderBy.map(x => expr(x))))))
       if block.limit.nonEmpty then

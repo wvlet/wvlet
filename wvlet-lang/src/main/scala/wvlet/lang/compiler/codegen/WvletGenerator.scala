@@ -520,6 +520,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             }
           lines(defs) + linebreak + relation(w.queryBody)
         }
+      case s @ Sort(q: Qualify, _, _, _) =>
+        relation(QualifyRewrite(q, Some(s), sortsInside = true))
+      case q: Qualify =>
+        relation(QualifyRewrite(q, None, sortsInside = false))
       case s: Sort =>
         s.child match
           case p: Project

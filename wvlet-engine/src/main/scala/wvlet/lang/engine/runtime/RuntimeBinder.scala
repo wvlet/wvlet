@@ -60,6 +60,7 @@ import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.codegen.QualifyRewrite
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -195,6 +196,8 @@ class RuntimeBinder(planner: Planner):
             RuntimePlan.Limit(bindWithKeys(child), limit.value, o.rows.value)
           case child =>
             RuntimePlan.Limit(bindWithKeys(child), Long.MaxValue, o.rows.value)
+      case q: Qualify =>
+        qualify(q)
       case d: Distinct =>
         RuntimePlan.Distinct(bind(d.child))
       case d: Dedup =>
@@ -1529,6 +1532,18 @@ class RuntimeBinder(planner: Planner):
               throw e
         f(current.plan, rewritten)
 
+  /** The rows of a SELECT where the condition holds, evaluated as a hidden select item */
+  private def qualify(q: Qualify): RuntimePlan =
+    val name = planner.hiddenName("qualify")
+    val item = SingleColumn(NameExpr.fromString(name), QualifyRewrite.conditionOverInput(q), NoSpan)
+    val proj = bind(q.child.copy(selectItems = q.child.selectItems :+ item))
+    val (cond, kept) = proj.output.partition(_.name == name)
+    RuntimePlan.Project(
+      RuntimePlan.Filter(proj, BExpr.ref(cond.head)),
+      kept.map(BExpr.ref),
+      kept.map(c => newColumn(c.toField))
+    )
+
   /**
     * A sort. Subqueries in sort keys bind as plan-time constants through the same `Binder`, as in
     * select items
@@ -1575,6 +1590,9 @@ class RuntimeBinder(planner: Planner):
               else
                 SqlGenerator.readComputedColumns(k.sortKey, p.selectItems)
             Some(p.copy(selectItems = p.selectItems ++ hiddenItems(key)))
+          case q: Qualify =>
+            val items = q.child.selectItems ++ hiddenItems(_.sortKey)
+            Some(q.copy(child = q.child.copy(selectItems = items)))
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>
             Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems(_.sortKey)))

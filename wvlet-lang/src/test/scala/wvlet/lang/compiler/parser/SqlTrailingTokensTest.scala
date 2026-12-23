@@ -20,9 +20,10 @@ class SqlTrailingTokensTest extends UniTest:
     syntaxError("delete from t whree id = 1") shouldContain "whree"
   }
 
-  test("should reject QUALIFY with a workaround") {
-    syntaxError("select id from t a qualify row_number() over (order by id) = 1") shouldContain
-      "QUALIFY is not supported"
+  test("should reject QUALIFY without a window function") {
+    syntaxError("select id from t a qualify id = 1") shouldContain "QUALIFY needs a window function"
+    parse("select id from t a qualify row_number() over (order by id) = 1")
+    parse("select id, row_number() over (order by id) as rn from t qualify rn = 1 order by id")
   }
 
   test("should reject a CTE name defined twice in one WITH") {

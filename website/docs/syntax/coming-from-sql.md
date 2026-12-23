@@ -99,6 +99,7 @@ limit 5
 | `SELECT COUNT(*) FROM t` | `from t count` |
 | `SELECT k, COUNT(*) AS n FROM t GROUP BY k` | `from t group by k agg _.count as n` |
 | `... GROUP BY k HAVING SUM(v) > 10` | `group by k agg v.sum as s where s > 10` |
+| `... QUALIFY row_number() OVER (...) = 1` | `select ..., row_number() over (...) as rn`, then `where rn = 1` |
 | `SELECT COUNT(DISTINCT u) FROM t` | `from t agg u.count_distinct as users` |
 | `... ORDER BY n DESC LIMIT 10` | `order by n desc limit 10` |
 | `FROM a JOIN b ON a.id = b.a_id` | `from a join b on a.id = b.a_id` |

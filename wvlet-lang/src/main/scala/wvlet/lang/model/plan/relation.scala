@@ -405,6 +405,14 @@ case class Filter(child: Relation, filterExpr: Expression, span: Span) extends F
   override def toString: String = s"Filter[${filterExpr}](${child})"
 
 /**
+  * SQL's QUALIFY: the rows of a SELECT where `cond` holds, after its window functions and before
+  * DISTINCT and ORDER BY. A name in `cond` reads a column of the SELECT's input, or else the select
+  * item with that alias
+  */
+case class Qualify(child: Project, cond: Expression, span: Span) extends FilteringRelation:
+  override def toString: String = s"Qualify[${cond}](${child})"
+
+/**
   * Partition write strategies for ETL operations
   */
 enum PartitionWriteMode:
