@@ -73,7 +73,7 @@ case class CdpJobWorkload(
         ""
       else
         s", probes ${probes}"
-    s"sf${scale}, ${eventsPerDay} events/day, ${audiences} ${complexity} audiences${rules}${probed}"
+    s"sf${scale}, ${eventsPerDay} events/day, ${audiences} ${complexity} audiences${rules}${probed} (${fixtureId})"
 
 /** The per-job costs of a sweep's cells, in `job_cells.tsv`, and their report over many sweeps */
 object CdpJobCells:
@@ -99,6 +99,13 @@ object CdpJobCells:
   /** The jobs and the [[CdpJobReport.overhead]], in report order */
   private val jobs: Seq[String] = CdpJobReport.jobs :+ CdpJobReport.overhead
 
+  /** The name of a preset, with every value after it when options changed one */
+  private def presetName[A <: Product](name: String, value: A, presets: Seq[A]): String =
+    if presets.contains(value) then
+      name
+    else
+      s"${name}[${value.productIterator.drop(1).mkString(" ")}]"
+
   /** The rows of one sweep cell, one per strategy and job */
   def rows(params: CdpGenParams, cell: CdpSweepCell): Seq[CdpJobCell] =
     val run    = cell.run
@@ -119,8 +126,10 @@ object CdpJobCells:
       params.eventsPerDay,
       run.intervalSec,
       run.audiences,
-      run.segmentComplexity.name,
-      run.ruleStream.fold(run.ruleChurn.name)(_ => "replay"),
+      presetName(run.segmentComplexity.name, run.segmentComplexity, CdpSegmentComplexity.presets),
+      run
+        .ruleStream
+        .fold(presetName(run.ruleChurn.name, run.ruleChurn, CdpRuleChurn.presets))(_ => "replay"),
       if run.probes then
         run.probeTarget
       else
@@ -198,10 +207,12 @@ object CdpJobCells:
   end read
 
   /**
-    * The report's section: per workload, each job's steady time by interval and strategy with its
-    * ratio to the reference, and the change-set fraction where that ratio reaches 1
+    * The report's section over the rows of each sweep: per workload, each job's steady time by
+    * interval and strategy with its ratio to the reference, and the change-set fraction where that
+    * ratio reaches 1. A strategy that several sweeps measured in a cell counts once, from the last
+    * one, and its ratio is always to the reference of the same sweep
     */
-  def markdown(rows: Seq[CdpJobCell]): String =
+  def markdown(sweeps: Seq[Seq[CdpJobCell]]): String =
     val ref = CdpStrategy.reference.name
     val md  = StringBuilder()
     md ++= "\n## Cost per job\n\n"
@@ -209,30 +220,44 @@ object CdpJobCells:
       s"Steady median ms per epoch of each job, with its ratio to ${ref}. `total` is the sum of " +
         "the medians. Crossover: the change-set fraction where the ratio reaches 1, interpolated " +
         "on log fraction; `> f` when the strategy costs less at every fraction run, `<= f` when " +
-        s"at none. ${CdpStrategy.baseline.name}'s outputs may differ from ${ref}'s. `*`: every " +
+        s"at none. A ratio is to the ${ref} of the same sweep. ${CdpStrategy
+            .baseline
+            .name}'s outputs may differ from ${ref}'s. `*`: every " +
         "epoch follows a restart, so the time contains JIT compilation.\n"
-    rows
-      .groupBy(_.workload)
+    sweeps
+      .zipWithIndex
+      .flatMap((rows, sweep) => rows.map(_ -> sweep))
+      .groupBy(_._1.workload)
       .toSeq
       .sortBy((w, _) => (w.scaleFactor, w.eventsPerDay, w.audiences, w.label))
-      .foreach { (w, cells) =>
+      .foreach { (w, measured) =>
+        val cells      = measured.map(_._1)
         val strategies = CdpStrategy
           .selectable
           .map(_.name)
           .filter(s => cells.exists(_.strategy == s))
         val others = strategies.filterNot(_ == ref)
-        // A cell measured by several of the merged sweeps counts once, from the last one
-        val byKey = cells.map(c => (c.intervalSec, c.strategy, c.job) -> c).toMap
-        val total = "total"
-        def ms(i: Long, s: String, j: String): Option[Double] =
+        val byKey  = measured.map((c, n) => (n, c.intervalSec, c.strategy, c.job) -> c).toMap
+        // The last sweep that measured strategy `s` at interval `i`
+        val lastSweep: Map[(Long, String), Int] =
+          measured.sortBy(_._2).map((c, n) => (c.intervalSec, c.strategy) -> n).toMap
+        def cellOf(i: Long, s: String): Option[CdpJobCell] = lastSweep
+          .get((i, s))
+          .flatMap(n => byKey.get((n, i, s, jobs.head)))
+        val total                                                       = "total"
+        def msIn(n: Int, i: Long, s: String, j: String): Option[Double] =
           if j == total then
-            Some(jobs.flatMap(ms(i, s, _))).filter(_.nonEmpty).map(_.sum)
+            Some(jobs.flatMap(msIn(n, i, s, _))).filter(_.nonEmpty).map(_.sum)
           else
-            byKey.get((i, s, j)).map(_.ms)
+            byKey.get((n, i, s, j)).map(_.ms)
+        def ms(i: Long, s: String, j: String): Option[Double] = lastSweep
+          .get((i, s))
+          .flatMap(msIn(_, i, s, j))
         def ratio(i: Long, s: String, j: String): Option[Double] =
           for
-            x <- ms(i, s, j)
-            y <- ms(i, ref, j)
+            n <- lastSweep.get((i, s))
+            x <- msIn(n, i, s, j)
+            y <- msIn(n, i, ref, j)
             if y > 0
           yield x / y
         val intervals = cells.map(_.intervalSec).distinct.sorted
@@ -240,11 +265,11 @@ object CdpJobCells:
         md ++= s"| interval | change set | job | ${strategies.mkString(" | ")} |\n"
         md ++= s"|---|---:|---|${strategies.map(_ => "---:").mkString("|")}|\n"
         intervals.foreach { i =>
-          val cell = cells.find(_.intervalSec == i).get
+          val fraction = (ref +: others).flatMap(cellOf(i, _)).head.changeFraction
           (jobs :+ total).foreach { j =>
             val values = strategies.map { s =>
               val mark =
-                if byKey.get((i, s, jobs.head)).exists(!_.warm) then
+                if cellOf(i, s).exists(!_.warm) then
                   "*"
                 else
                   ""
@@ -252,9 +277,8 @@ object CdpJobCells:
               ms(i, s, j).fold("")(v => f"${v}%.0f${mark}${x}")
             }
             md ++=
-              s"| ${CdpBenchSweep.label(i)} | ${CdpCapacity.percent(
-                  cell.changeFraction
-                )} | ${j} | ${values.mkString(" | ")} |\n"
+              s"| ${CdpBenchSweep.label(i)} | ${CdpCapacity.percent(fraction)} | ${j} | ${values
+                  .mkString(" | ")} |\n"
           }
         }
         if others.nonEmpty then
@@ -263,7 +287,7 @@ object CdpJobCells:
           (jobs :+ total).foreach { j =>
             val points = others.map { s =>
               val ps = intervals.flatMap(i =>
-                ratio(i, s, j).map(cells.find(_.intervalSec == i).get.changeFraction -> _)
+                ratio(i, s, j).flatMap(r => cellOf(i, s).map(_.changeFraction -> r))
               )
               CdpCapacity.crossover(ps).getOrElse("n/a")
             }

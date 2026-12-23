@@ -185,7 +185,30 @@ class CdpReportMarkdownTest extends UniTest:
     md.shouldContain("| 24h | 10% | unification | 9000* | 900* (0.10) |")
     // A column only for the strategies a scale ran
     md.shouldContain("| interval | change set | job | L0 | L1 |\n")
-    CdpJobCells.read(report.resolveSibling(CdpJobCells.fileName)).size shouldBe 8 * 7
+
+    // Two sweeps of the same cell: each ratio is to the L0 of its own sweep, and the last one's L0
+    // is shown
+    val again = CdpJobCells.markdown(
+      Seq(
+        cell(1, 86400, Map("L0" -> 100L, "L1" -> 50L), Set.empty),
+        cell(1, 86400, Map("L0" -> 400L, "B" -> 200L), Set.empty)
+      )
+    )
+    again.shouldContain("| 24h | 10% | unification | 400 | 50 (0.50) | 200 (0.50) |")
+
+    // Changed preset values are another workload
+    val run     = tinyRun.withIntervalSec(86400).withEpochs(1)
+    val changed = CdpJobCells.rows(
+      CdpGenParams(1),
+      CdpSweepCell(
+        run.withSegmentComplexity(CdpSegmentComplexity.of("simple", conditions = Some(8))),
+        1,
+        Seq(metric("L0", 1, "prep", 1)),
+        Nil,
+        Nil
+      )
+    )
+    changed.head.complexity shouldBe "simple[8 2 0.0 1]"
   }
 
   test("assign every flow a strategy runs to a job") {

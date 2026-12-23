@@ -216,14 +216,14 @@ object CdpBenchSweep:
       .flatMap(CdpSweepRow.read)
     val segments = dirs.flatMap(d => CdpSegmentScaling.read(Paths.get(d, "segment_cells.tsv")))
     val churn    = dirs.flatMap(d => CdpChurnReport.read(Paths.get(d, "churn_cells.tsv")))
-    val jobs     = dirs.flatMap(d => CdpJobCells.read(Paths.get(d, CdpJobCells.fileName)))
+    val jobs     = dirs.map(d => CdpJobCells.read(Paths.get(d, CdpJobCells.fileName)))
     val path     = writeReport(rows, jobs)
     if segments.nonEmpty then
       log(s"cdp-bench segment scaling: ${CdpSegmentScaling.write(path.getParent, segments)}")
     if churn.nonEmpty then
       log(s"cdp-bench churn cells: ${CdpChurnReport.write(path.getParent, churn)}")
     log(
-      s"cdp-bench report of ${(rows.map(_.fixtureId) ++ jobs.map(_.fixtureId))
+      s"cdp-bench report of ${(rows.map(_.fixtureId) ++ jobs.flatten.map(_.fixtureId))
           .distinct
           .mkString(", ")}: ${path}"
     )
@@ -666,7 +666,7 @@ object CdpBenchSweep:
         "from L0's; read it with the columns, never alone.\n"
     val sweepRows = rows(params, strategies, ordered)
     md ++= capacityMarkdown(sweepRows, withRatios = false)
-    md ++= CdpJobCells.markdown(ordered.flatMap(CdpJobCells.rows(params, _)))
+    md ++= CdpJobCells.markdown(Seq(ordered.flatMap(CdpJobCells.rows(params, _))))
     Files.writeString(dir.resolve("summary.md"), md.result())
     Files.writeString(
       dir.resolve("sweep.tsv"),
@@ -887,10 +887,9 @@ object CdpBenchSweep:
 
   /**
     * Merge the rows of finished sweeps into `report.md` (application × strategy × interval × scale,
-    * and the cost per job), `report.tsv`, and `job_cells.tsv` under
-    * `target/cdp-bench/report-<time>/`
+    * and the cost per job), and `report.tsv` under `target/cdp-bench/report-<time>/`
     */
-  def writeReport(rows: Seq[CdpSweepRow], jobs: Seq[CdpJobCell] = Nil): Path =
+  def writeReport(rows: Seq[CdpSweepRow], jobs: Seq[Seq[CdpJobCell]] = Nil): Path =
     val dir = Paths.get(
       "target",
       "cdp-bench",
@@ -910,9 +909,8 @@ object CdpBenchSweep:
       }
     if rows.nonEmpty then
       md ++= capacityMarkdown(rows, withRatios = true)
-    if jobs.nonEmpty then
+    if jobs.exists(_.nonEmpty) then
       md ++= CdpJobCells.markdown(jobs)
-      CdpJobCells.write(dir, jobs)
     Files.writeString(dir.resolve("report.md"), md.result())
     Files.writeString(
       dir.resolve("report.tsv"),
