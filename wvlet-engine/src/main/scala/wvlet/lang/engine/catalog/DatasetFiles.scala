@@ -182,6 +182,13 @@ private[catalog] final class DatasetFiles(
 
   end fileRanges
 
+  /** `batches` of file `f`, opened and read with query errors: a remote file's name the file */
+  private def guarded[A](f: DatasetFile, batches: => Iterator[A]): Iterator[A] =
+    if rowGroups.isDefined then
+      RemoteFiles.guardedIterator(f.path, batches)
+    else
+      LocalSnapshot.guardedIterator(batches)
+
   /**
     * Column `column` of up to `samples` files spread over the table, each read until its share of
     * [[ParquetSource.ValueSampleRows]] rows, string pages as dictionary codes: data is often
@@ -198,7 +205,7 @@ private[catalog] final class DatasetFiles(
     picked.foreach { i =>
       val ds = dataset.withFiles(Seq(files(i)))
       try
-        val it   = LocalSnapshot.guardedIterator(ds.readBatches(options))
+        val it   = guarded(files(i), ds.readBatches(options))
         var rows = 0L
         while rows < share && it.hasNext do
           val b = ParquetSource.toBatch(it.next(), cols, types, dictionaryCodes = true)
@@ -245,18 +252,16 @@ private[catalog] final class DatasetFiles(
       () =>
         val ds = dataset.withFiles(Seq(f))
         ParquetSource.closing(
-          LocalSnapshot
-            .guardedIterator(ds.readBatches(options))
-            .map(
-              ParquetSource.toBatch(
-                _,
-                cols,
-                types,
-                spec.dictionaryCodes,
-                spec.lazyStrings,
-                spec.plainStringBytes
-              )
-            ),
+          guarded(f, ds.readBatches(options)).map(
+            ParquetSource.toBatch(
+              _,
+              cols,
+              types,
+              spec.dictionaryCodes,
+              spec.lazyStrings,
+              spec.plainStringBytes
+            )
+          ),
           () => ds.close()
         )
     val plain = rowGroups.fold(selected.map(_ => Option.empty[ParquetSource]))(_.sources(selected))

@@ -1011,7 +1011,11 @@ class ParquetSource(
     * What `body` reads of the single file. Every read of its data goes through here, so that a
     * [[pinned]] source never returns rows of another version
     */
-  private def reading[A](body: => A): A = local.fold(body)(_.checked(filePath)(body))
+  private def reading[A](body: => A): A =
+    if isRemote then
+      RemoteFiles.guarded(path)(body)
+    else
+      local.fold(body)(_.checked(filePath)(body))
 
   // The single file as its snapshot names it
   private lazy val filePath: String = LocalSnapshot.absolute(path)
@@ -1724,9 +1728,13 @@ class ParquetSource(
                 .iterator
                 .map(g => batch(rowGroup(f, g, options)))
             case None =>
-              local
-                .fold(f.readBatches(options))(_.checkedIterator(filePath, f.readBatches(options)))
-                .map(batch)
+              def batches = f.readBatches(options)
+              val read    =
+                if isRemote then
+                  RemoteFiles.guardedIterator(path, batches)
+                else
+                  local.fold(batches)(_.checkedIterator(filePath, batches))
+              read.map(batch)
         catch
           case e: Throwable =>
             f.close()
@@ -1746,7 +1754,7 @@ class ParquetSource(
           def batches = ds.readBatches(options).map(batch)
           ParquetSource.closing(
             if isRemote then
-              RemoteFiles.guarded(path, batches)
+              RemoteFiles.guardedIterator(path, batches)
             else if local.isDefined then
               LocalSnapshot.guardedIterator(batches)
             else

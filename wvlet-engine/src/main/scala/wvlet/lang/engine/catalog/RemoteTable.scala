@@ -201,12 +201,7 @@ private[catalog] final class RemoteTable(
       case Some(b) =>
         b
       case None =>
-        val b =
-          try
-            scope(ds.readsAsPlainFile(f))
-          catch
-            case e: Exception =>
-              throw RemoteFiles.datasetError(path, e)
+        val b = RemoteFiles.guarded(path)(scope(ds.readsAsPlainFile(f)))
         plain.synchronized(plain.getOrElseUpdate(f.path, b))
 
 end RemoteTable

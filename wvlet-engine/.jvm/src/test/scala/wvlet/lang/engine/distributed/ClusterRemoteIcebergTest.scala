@@ -37,6 +37,8 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -229,6 +231,38 @@ class ClusterRemoteIcebergTest extends UniTest:
         val e = intercept[WvletLangException](read())
         e.statusCode shouldBe StatusCode.QUERY_EXECUTION_FAILURE
         e.getMessage shouldContain "changed"
+        e.getMessage shouldContain name
+      }
+  }
+
+  test("should name a corrupt data file in the query error, with or without deleted rows") {
+    // The first file has deleted rows, and the second has none
+    val dataFiles = table.filter((n, _) => n.startsWith("data/") && !n.contains("deletes"))
+    dataFiles.size shouldBe 2
+    for
+      (root, path)  <- Seq("/t" -> web, "/bucket/t" -> s3Url)
+      (name, bytes) <- dataFiles
+    do
+      fresh()
+      // The pages are damaged, and the footer is not
+      val footer  = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(bytes.length - 8)
+      val corrupt = bytes.clone()
+      java.util.Arrays.fill(corrupt, 4, bytes.length - 8 - footer, 0xff.toByte)
+      server.put(s"${root}/${name}", corrupt, Some(s"\"${name.hashCode}\""))
+      val d         = descriptorOf(path)
+      def splitRows =
+        SourceDescriptor.open(d).scanSplits(ScanSpec()).get.parts.map(_().map(_.size).sum).sum
+      def fileRows =
+        ParquetSource("t", s"${path}/${name}", s3 = s3).scan(ScanSpec()).map(_.size).sum
+      Seq(
+        () => rows(d),
+        () => splitRows,
+        () => withPlan(path)((_, run) => run()),
+        // The data file by its own URL
+        () => fileRows
+      ).foreach { read =>
+        val e = intercept[WvletLangException](read())
+        e.statusCode shouldBe StatusCode.QUERY_EXECUTION_FAILURE
         e.getMessage shouldContain name
       }
   }

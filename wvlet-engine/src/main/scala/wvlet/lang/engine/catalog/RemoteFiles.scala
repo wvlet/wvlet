@@ -480,18 +480,20 @@ object RemoteFiles:
       case _ =>
         e
 
-  /** `batches` of the dataset at `path`, opened and read with the errors of [[datasetError]] */
-  private[catalog] def guarded[A](path: String, batches: => Iterator[A]): Iterator[A] =
-    def errors[B](body: => B): B =
-      try
-        body
-      catch
-        case e: Exception =>
-          throw datasetError(path, e)
-    val it = errors(batches)
+  /** `body`, a read of the file or dataset at `path`, with the errors of [[datasetError]] */
+  private[catalog] def guarded[A](path: String)(body: => A): A =
+    try
+      body
+    catch
+      case e: Exception =>
+        throw datasetError(path, e)
+
+  /** `batches` of the file or dataset at `path`, opened and read with the errors of [[guarded]] */
+  private[catalog] def guardedIterator[A](path: String, batches: => Iterator[A]): Iterator[A] =
+    val it = guarded(path)(batches)
     new Iterator[A]:
-      def hasNext: Boolean = errors(it.hasNext)
-      def next(): A        = errors(it.next())
+      def hasNext: Boolean = guarded(path)(it.hasNext)
+      def next(): A        = guarded(path)(it.next())
 
   /** A read-only store that checks each object it is asked for against the policy */
   private[catalog] class GuardedStore(store: ObjectStore) extends ReadOnlyStore:
