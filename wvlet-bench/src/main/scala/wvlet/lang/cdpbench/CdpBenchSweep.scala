@@ -43,6 +43,13 @@ case class CdpSweepCell(
   /** The epochs of the steady medians: see [[CdpBenchSweep.steadyEpochs]] */
   def steadyEpochs: Seq[Int] = CdpBenchSweep.steadyEpochs(2 to run.epochs, restartEpochs)
 
+  /** The [[steadyEpochs]], or epoch 1 when it is the only one */
+  def timedEpochs: Seq[Int] =
+    if run.epochs > 1 then
+      steadyEpochs
+    else
+      Seq(1)
+
 /**
   * What [[CdpBenchSweep.run]] left: the path of its report, and whether every cell is finished or
   * the budget ended first

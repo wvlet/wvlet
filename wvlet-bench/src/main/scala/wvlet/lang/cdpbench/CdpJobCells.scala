@@ -108,13 +108,9 @@ object CdpJobCells:
 
   /** The rows of one sweep cell, one per strategy and job */
   def rows(params: CdpGenParams, cell: CdpSweepCell): Seq[CdpJobCell] =
-    val run    = cell.run
-    val costs  = CdpJobReport.costs(cell.steps, cell.flows)
-    val epochs =
-      if run.epochs > 1 then
-        cell.steadyEpochs
-      else
-        Seq(1)
+    val run      = cell.run
+    val costs    = CdpJobReport.costs(cell.steps, cell.flows)
+    val epochs   = cell.timedEpochs
     val warm     = !epochs.exists(cell.restartEpochs.contains)
     val fraction = CdpBenchSweep.changeFraction(cell)
     for
