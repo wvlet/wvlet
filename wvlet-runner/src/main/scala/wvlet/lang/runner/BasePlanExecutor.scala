@@ -748,7 +748,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case s: SubQueryExpression =>
           executeQueryAllRows(s.query) match
             case t: TableRows =>
-              t.rows.map(row => LoopValue.fromRow(row, t.schema.fields, s.span)).toList
+              t.valueRows.map(row => LoopValue.fromRow(row, t.schema.fields, s.span)).toList
             case other =>
               other.getError.foreach(e => throw e)
               throw invalid(s"for-loop query returned no table result")

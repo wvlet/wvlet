@@ -134,6 +134,7 @@ case class TableRows(
           ""
       } rows"
 
+  /** One JSON object per row, keyed by name: a repeated column name keeps one of its values */
   def toJsonLines: String =
     val codec     = summon[Weaver[ListMap[String, Any]]]
     val jsonLines = rows
