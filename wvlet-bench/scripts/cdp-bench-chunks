@@ -9,7 +9,8 @@ Usage: wvlet-bench/scripts/cdp-bench-chunks <name> <cdp-bench sweep options>...
 
 Runs `cdp-bench sweep --name <name>` until every cell is finished. Each chunk takes the
 bench lock, stops by itself after the budget, and releases the lock before the next one.
-Run ./sbt bench/pack first. Run it again to continue after an interruption.
+Run ./sbt bench/pack first, and generate a large dataset with `cdp-bench generate`, because
+a chunk can't continue a half-written one. Run it again to continue after an interruption.
 
 CDP_BENCH_LOCK    lock file (default: ~/wvlet-bench.lock)
 CDP_BENCH_BUDGET  time after which a chunk starts no more work (default: 25m)
@@ -27,6 +28,9 @@ shift
 cd "$(dirname "$0")/../.."
 bench=wvlet-bench/target/pack/bin/cdp-bench
 [ -x "$bench" ] || { echo "$bench not found: run ./sbt bench/pack first" >&2; exit 2; }
+for c in flock timeout; do
+  command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 2; }
+done
 lock="${CDP_BENCH_LOCK:-$HOME/wvlet-bench.lock}"
 budget="${CDP_BENCH_BUDGET:-25m}"
 limit="${CDP_BENCH_LIMIT:-29m}"
@@ -43,10 +47,12 @@ while true; do
   before="$(units)"
   status=0
   (
-    flock 9
+    # set -e is off here, because the subshell is part of a || list
+    flock 9 || { echo "Can't lock $lock" >&2; exit 1; }
     echo "$(date '+%F %T') chunk $chunk of $name holds the lock"
-    # 9>&-: a process that outlives the chunk must not keep the lock
-    timeout --kill-after=30s "$limit" "$bench" sweep --name "$name" --budget "$budget" "$@" 9>&-
+    # The bench inherits the lock, so it stays held until the bench ends even if this script is
+    # killed. --foreground: Ctrl-C reaches the bench
+    timeout --foreground --kill-after=30s "$limit" "$bench" sweep --name "$name" --budget "$budget" "$@"
   ) 9>>"$lock" || status=$?
   echo "$(date '+%F %T') chunk $chunk of $name released the lock (status $status)"
   case $status in
@@ -54,7 +60,7 @@ while true; do
     75) ;; # the budget is over and cells are left
     124 | 137) # killed at the limit
       if [ "$(units)" = "$before" ]; then
-        echo "A chunk of $limit doesn't finish one unit: raise CDP_BENCH_LIMIT or use a smaller sweep" >&2
+        echo "A chunk of $limit didn't finish one unit: generate the dataset first, or use a smaller sweep" >&2
         exit 1
       fi
       ;;
