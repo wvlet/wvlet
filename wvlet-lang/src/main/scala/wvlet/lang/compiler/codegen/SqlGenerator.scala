@@ -563,7 +563,9 @@ object SqlGenerator:
         .flatMap {
           case a: AllColumnsWithModifiers =>
             // `* rename (a as b)` outputs the new names
-            a.renames.map(_.nameExpr.leafName.toLowerCase)
+            (
+              a.renames ++ a.replaces
+            ).map(_.nameExpr.leafName.toLowerCase)
           case item =>
             if passesThrough(item) then
               None
@@ -1154,8 +1156,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         create
 
   /**
-    * Render `* exclude (...) rename (...)` for a column operator over an input with unknown
-    * columns, or report that the target SQL has no such star modifier
+    * Render `* exclude (...) replace (...) rename (...)` for a column operator that can't list its
+    * input columns, or report that the target SQL has no such star modifier
     */
   private def allColumnsWithModifiers(a: AllColumnsWithModifiers)(using sc: SyntaxContext): Doc =
     def unknownColumns(modifier: String): Nothing =
@@ -1186,7 +1188,30 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
       else
         unknownColumns("rename")
-    wl(text("*"), excludes, renames)
+    val replaces: Option[Doc] =
+      if a.replaces.isEmpty then
+        None
+      else if dbType.supportStarReplace then
+        val items = a
+          .replaces
+          .map {
+            case c: SingleColumn =>
+              wl(expr(c.expr), "as", sqlName(c.nameExpr))
+            case other =>
+              expr(other)
+          }
+        Some(wl("replace", paren(cl(items))))
+      else
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${a.operatorName} replaces ${a.replaces.map(_.nameExpr.leafName).mkString(", ")}, " +
+              s"but the columns of ${a
+                  .sourceName} are unknown or share a name, and ${dbType} has " +
+              "no `* replace` syntax. Select the columns explicitly",
+            ctx.sourceLocationAt(a.span)
+          )
+    wl(text("*"), excludes, replaces, renames)
 
   end allColumnsWithModifiers
 
@@ -2564,9 +2589,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case f: FilteringRelation if !f.isInstanceOf[Selection] =>
         groupColumns(f.child)
       case a: AddColumnsToRelation =>
-        groupColumns(a.child).map(_ ++ a.newColumns.map(_.nameExpr.leafName))
+        groupColumns(a.child).map { names =>
+          val (existing, added) = AddedColumns.names(a.child.relationType, names, a.newColumns)
+          existing ++ added
+        }
       case p: PrependColumnsToRelation =>
-        groupColumns(p.child).map(p.newColumns.map(_.nameExpr.leafName) ++ _)
+        groupColumns(p.child).map { names =>
+          val (existing, added) = AddedColumns.names(p.child.relationType, names, p.newColumns)
+          added ++ existing
+        }
       case s @ (_: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns) =>
         groupColumns(s.children.head.asInstanceOf[Relation]).map(_ =>
           selectItemsOf(s.asInstanceOf[Selection]).flatMap(SqlGenerator.outputName)
@@ -2580,7 +2611,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       names.map { n =>
         SingleColumn(renamed.getOrElse(n, NameExpr.EmptyName), NameExpr.quotedName(n), s.span)
       }
+    def placed(child: Relation, newColumns: List[Attribute]) = AddedColumns.selectItems(
+      child,
+      newColumns,
+      groupColumns(child).orElse(GenSQL.outputColumnNamesOf(child)(using ctx)),
+      s.span
+    )
     s match
+      case a: AddColumnsToRelation =>
+        val (existing, added) = placed(a.child, a.newColumns)
+        existing ++ added
+      case p: PrependColumnsToRelation =>
+        val (existing, added) = placed(p.child, p.newColumns)
+        added ++ existing
       case e: ExcludeColumnsFromRelation =>
         groupColumns(e.child).fold(s.selectItems) { names =>
           listed(names.filterNot(n => e.columnNames.exists(_.leafName == n)))
@@ -2607,6 +2650,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         }
       case _ =>
         s.selectItems
+    end match
 
   end selectItemsOf
 

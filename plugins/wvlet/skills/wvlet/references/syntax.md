@@ -71,6 +71,8 @@ shift full_name                        -- move to the left
 test _.columns should be ['full_name', 'key', 'id', 'given_name', 'family']
 ```
 
+`add` with the name of an existing column replaces that column in place: `add price * 2 as price`.
+
 `shift to right c` moves columns to the right end. Separate the columns of `exclude`, `shift`, and `group by` with commas: `exclude a, b`.
 
 ## Aggregation

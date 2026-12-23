@@ -613,16 +613,12 @@ case class AddColumnsToRelation(child: Relation, newColumns: List[Attribute], sp
   override def toString: String = s"Add[${newColumns.mkString(", ")}](${child})"
 
   override def selectItems: List[Attribute] =
-    List(AllColumns(Wildcard(NoSpan), None, NoSpan)) ++ newColumns
+    val (existing, added) = AddedColumns.selectItems(child, newColumns, None, span)
+    existing ++ added
 
   override lazy val relationType: RelationType =
-    val cols = List.newBuilder[NamedType]
-    cols ++= inputRelationType.fields
-    cols ++=
-      newColumns.map { x =>
-        NamedType(Name.termName(x.nameExpr.leafName), x.dataType)
-      }
-    RelationType.projectColumns(cols.result(), child.relationType)
+    val (existing, added) = AddedColumns.fields(inputRelationType, newColumns)
+    RelationType.projectColumns(existing ++ added, child.relationType)
 
 case class PrependColumnsToRelation(child: Relation, newColumns: List[Attribute], span: Span)
     extends UnaryRelation
@@ -630,19 +626,147 @@ case class PrependColumnsToRelation(child: Relation, newColumns: List[Attribute]
     with LogSupport:
   override def toString: String             = s"Prepend[${newColumns.mkString(", ")}](${child})"
   override def selectItems: List[Attribute] =
-    newColumns ++ List(AllColumns(Wildcard(NoSpan), None, NoSpan))
+    val (existing, added) = AddedColumns.selectItems(child, newColumns, None, span)
+    added ++ existing
 
   override lazy val relationType: RelationType =
-    val cols = List.newBuilder[NamedType]
-    cols ++=
-      newColumns.map { x =>
-        NamedType(Name.termName(x.nameExpr.leafName), x.dataType)
-      }
-    cols ++= inputRelationType.fields
-    RelationType.projectColumns(cols.result(), child.relationType)
+    val (existing, added) = AddedColumns.fields(inputRelationType, newColumns)
+    RelationType.projectColumns(added ++ existing, child.relationType)
 
 /**
-  * `*` with the given star modifiers, used by column operators whose input columns are unknown
+  * The output of `add` and `add to left`: a new column with the name of an input column, ignoring
+  * case, takes its place (the first one's, and the others of the name are dropped). The other new
+  * columns are added
+  */
+private[lang] object AddedColumns:
+  private type Named = (String, Attribute)
+
+  private def named(input: RelationType, newColumns: List[Attribute]): List[Named] = newColumns.map(
+    c => Project.columnName(c, input) -> c
+  )
+
+  // The type of a column with no name or of several columns has a placeholder: <empty>, *, or _
+  private def isPlaceholder(name: String): Boolean =
+    name.isEmpty || name == "*" || name == "_" || name.startsWith("<")
+
+  /** The kept input columns with their replacements, if any, and the columns to add */
+  private def place[A](input: List[A], newColumns: List[Named])(
+      nameOf: A => String
+  ): (List[(A, Option[Named])], List[Named]) =
+    def replaces(c: Named, a: A) = !isPlaceholder(c._1) && c._1.equalsIgnoreCase(nameOf(a))
+    val replaced                 = scala.collection.mutable.Set.empty[String]
+    val existing                 = input.flatMap { a =>
+      newColumns.find(replaces(_, a)) match
+        case None =>
+          Some(a -> None)
+        case r =>
+          Option.when(replaced.add(nameOf(a).toLowerCase))(a -> r)
+    }
+    (existing, newColumns.filterNot(c => input.exists(replaces(c, _))))
+
+  /** The names of the kept input columns `inputNames` after the replacement, and the added ones */
+  def names(
+      input: RelationType,
+      inputNames: List[String],
+      newColumns: List[Attribute]
+  ): (List[String], List[String]) =
+    val (existing, added) = place(inputNames, named(input, newColumns))(identity)
+    (existing.map((n, r) => r.fold(n)(_._1)), added.map(_._1))
+
+  def fields(input: RelationType, newColumns: List[Attribute]): (List[NamedType], List[NamedType]) =
+    def field(c: Named)   = NamedType(Name.termName(c._1), c._2.dataType)
+    val (existing, added) = place(input.fields, named(input, newColumns))(_.name.name)
+    (existing.map((f, r) => r.map(field).getOrElse(f)), added.map(field))
+
+  /**
+    * The select items over `child`: those for its columns, and those to add
+    *
+    * @param columnNames
+    *   the names of all columns of `child` when the caller knows them better than the type of
+    *   `child` does
+    */
+  def selectItems(
+      child: Relation,
+      newColumns: List[Attribute],
+      columnNames: Option[List[String]],
+      span: Span
+  ): (List[Attribute], List[Attribute]) =
+    val input      = child.relationType
+    val cols       = named(input, newColumns)
+    val fieldNames = input.fields.map(_.name.name)
+    val pivoted    = isPivoted(child)
+    val knownNames = columnNames
+      .orElse(Some(fieldNames).filterNot(n => input.hasUnknownColumns || n.exists(isPlaceholder)))
+      .filterNot(_ => pivoted)
+    val someNames =
+      if pivoted then
+        Nil
+      else
+        fieldNames
+    val (existing, notFound)     = place(knownNames.getOrElse(someNames), cols)(identity)
+    val (replacesUnknown, added) = notFound.partition { (name, c) =>
+      knownNames.isEmpty && !isPlaceholder(name) && readsColumn(c, name)
+    }
+    val replacements = existing.flatMap(_._2) ++ replacesUnknown
+    val items        =
+      if replacements.isEmpty then
+        List(AllColumns(Wildcard(NoSpan), None, NoSpan))
+      else if knownNames.exists(n =>
+          !n.exists(isPlaceholder) && n.distinctBy(_.toLowerCase).size == n.size
+        )
+      then
+        existing.map { (n, r) =>
+          r.map(_._2).getOrElse(SingleColumn(NameExpr.EmptyName, NameExpr.quotedName(n), span))
+        }
+      else
+        List(
+          allColumnsWithModifiers("add", input, Nil, Nil, span).copy(replaces =
+            replacements.map {
+              case (name, c: SingleColumn) if c.nameExpr.isEmpty =>
+                c.copy(nameExpr = NameExpr.quotedName(name))
+              case (_, c) =>
+                c
+            }
+          )
+        )
+    (items, added.map(_._2))
+
+  end selectItems
+
+  /** Whether the columns of `r` are named by the values of a pivot, which its type doesn't list */
+  private def isPivoted(r: Relation): Boolean =
+    r match
+      case _: Pivot =>
+        true
+      case _: Project | _: Join =>
+        false
+      case u: UnaryRelation =>
+        isPivoted(u.child)
+      case _ =>
+        false
+
+  /** Whether `e` surely reads an input column `name`, as `k + 1` reads `k` */
+  private def readsColumn(e: Expression, name: String): Boolean =
+    e match
+      case c: SingleColumn =>
+        readsColumn(c.expr, name)
+      case i: Identifier =>
+        i.leafName.equalsIgnoreCase(name)
+      case d: DotRef =>
+        readsColumn(d.qualifier, name)
+      case f: FunctionApply =>
+        // The base of `f(x)` is the function's name
+        (f.args.map(_.value) ++ f.window ++ f.filter).exists(readsColumn(_, name)) ||
+        (f.base.isInstanceOf[DotRef] && readsColumn(f.base, name))
+      case _: LambdaExpr | _: SubQueryExpression =>
+        false
+      case other =>
+        other.children.exists(readsColumn(_, name))
+
+end AddedColumns
+
+/**
+  * `*` with the given star modifiers, used by column operators that can't list their input columns
   */
 private def allColumnsWithModifiers(
     operatorName: String,

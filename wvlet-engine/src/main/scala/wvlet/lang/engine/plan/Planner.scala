@@ -1695,8 +1695,9 @@ class Planner(
 
   /**
     * The output of adding (or, with `prepend`, prepending) the bound new columns `exprs` / `fields`
-    * to an input of schema `input`: a new column with an existing name replaces it in place, and
-    * input columns are read at their positions (which a window evaluation keeps)
+    * to an input of schema `input`: a new column with an existing name replaces it in place (see
+    * `AddedColumns`), and input columns are read at their positions (which a window evaluation
+    * keeps)
     */
   private[engine] def columnEditItems(
       input: Schema,
@@ -1707,13 +1708,15 @@ class Planner(
     val existing = input
       .fields
       .indices
-      .map { i =>
+      .flatMap { i =>
         val f = input(i)
         val k = fields.indexWhere(_.name.equalsIgnoreCase(f.name))
-        if k >= 0 then
-          (exprs(k), fields(k))
+        if k < 0 then
+          Some((ColRef(i, f.ptype, f.name), f))
         else
-          (ColRef(i, f.ptype, f.name), f)
+          Option.when(input.fields.indexWhere(_.name.equalsIgnoreCase(f.name)) == i) {
+            (exprs(k), fields(k))
+          }
       }
     val added = fields
       .indices
