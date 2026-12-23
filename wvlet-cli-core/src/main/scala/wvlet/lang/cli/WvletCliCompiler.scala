@@ -44,7 +44,11 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     else
       val compiler = Compiler(options)
       if WvletEngineSession.isInProcess(engine) then
-        WvletEngineSession.typeFilesWithEngine(compiler, opt.workFolder)
+        WvletEngineSession.typeFilesWithEngine(
+          compiler,
+          opt.workFolder,
+          WvletEngineSession.readsBinaryAsString(engine)
+        )
         WvletEngineSession.registerHostedCatalogs(compiler, engine)
       compiler
 

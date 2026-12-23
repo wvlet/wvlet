@@ -107,7 +107,8 @@ class WvletEngine(
     val queryMemoryLimit: Option[Long] = None,
     val spillThreshold: Option[Long] = None,
     val spillDirectory: Option[String] = None,
-    val s3: S3Settings = S3Settings.default
+    val s3: S3Settings = S3Settings.default,
+    val binaryAsString: Boolean = false
 ) extends LogSupport:
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
@@ -158,7 +159,8 @@ class WvletEngine(
           resolved,
           optimizer.isEnabled(Optimization.ParquetFooterCache),
           s3 = s3,
-          parallelFooters = optimizer.isEnabled(Optimization.ParallelFolderFooters)
+          parallelFooters = optimizer.isEnabled(Optimization.ParallelFolderFooters),
+          binaryAsString = binaryAsString
         )
       )
     else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
@@ -322,7 +324,8 @@ class WvletEngine(
       queryMemoryLimit: Option[Long] = queryMemoryLimit,
       spillThreshold: Option[Long] = spillThreshold,
       spillDirectory: Option[String] = spillDirectory,
-      s3: S3Settings = s3
+      s3: S3Settings = s3,
+      binaryAsString: Boolean = binaryAsString
   ): WvletEngine = WvletEngine(
     catalog,
     baseDir,
@@ -332,7 +335,8 @@ class WvletEngine(
     queryMemoryLimit,
     spillThreshold,
     spillDirectory,
-    s3
+    s3,
+    binaryAsString
   )
 
   /** An engine running only the given planner optimizations, over the same catalog and folder */
@@ -367,6 +371,11 @@ class WvletEngine(
 
   /** An engine reading `s3://` paths with these settings */
   def withS3Settings(s: S3Settings): WvletEngine = copy(s3 = s)
+
+  /**
+    * An engine reading the binary columns of Parquet files that have no string annotation as text
+    */
+  def withBinaryAsString(b: Boolean): WvletEngine = copy(binaryAsString = b)
 
   /** An engine whose queries spill under the system temp folder */
   def noSpillDirectory(): WvletEngine = copy(spillDirectory = None)

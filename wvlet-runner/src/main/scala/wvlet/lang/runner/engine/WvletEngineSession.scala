@@ -124,6 +124,8 @@ import scala.util.control.NonFatal
   *     without extension)
   *   - `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous`: how to reach S3 ([[S3Settings]]).
   *     Credentials come from the AWS default chain, never from the profile
+  *   - `binaryAsString`: `true` reads the binary columns of Parquet files that have no string
+  *     annotation as text
   *   - `prepareTPCH`: `true` registers the eight TPC-H tables at scale factor `tpchScaleFactor`
   *     (default 0.01), generated while they're scanned ([[TpchGen]]), as the DuckDB connector's
   *     properties of the same names do. `prepareTPCDS` registers the 24 TPC-DS tables at
@@ -169,9 +171,13 @@ class WvletEngineSession private (
     )
 
   val engine: WvletEngine =
-    owner.fold(WvletEngine(baseDir = baseDir, s3 = s3Settings))(o =>
-      o.engine.withCatalog(o.engine.catalog.snapshot())
-    )
+    owner.fold(
+      WvletEngine(
+        baseDir = baseDir,
+        s3 = s3Settings,
+        binaryAsString = booleanProperty("binaryAsString")
+      )
+    )(o => o.engine.withCatalog(o.engine.catalog.snapshot()))
 
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
@@ -619,7 +625,12 @@ class WvletEngineSession private (
           .filterNot(_.name.startsWith("."))
           .foreach { f =>
             WvletEngineSession
-              .sourceOf(WvletEngineSession.tableNameOf(f.name), f.path, f.isDirectory)
+              .sourceOf(
+                WvletEngineSession.tableNameOf(f.name),
+                f.path,
+                f.isDirectory,
+                binaryAsString = engine.binaryAsString
+              )
               .foreach(register)
           }
       }
@@ -631,7 +642,13 @@ class WvletEngineSession private (
           m.foreach { case (name, path) =>
             val resolved = resolvePath(path.toString)
             val src      = WvletEngineSession
-              .sourceOf(name.toString, resolved, SourceIO.isDirectory(resolved), s3Settings)
+              .sourceOf(
+                name.toString,
+                resolved,
+                SourceIO.isDirectory(resolved),
+                s3Settings,
+                engine.binaryAsString
+              )
               .getOrElse(
                 throw StatusCode
                   .INVALID_ARGUMENT
@@ -4279,13 +4296,24 @@ object WvletEngineSession:
     engine.hostedCatalogs.map(HostedCatalog.of)
   )
 
+  /** Whether connector `config` reads Parquet columns of bytes as text (`binaryAsString`) */
+  def readsBinaryAsString(config: ConnectorConfig): Boolean = config
+    .properties
+    .get("binaryAsString")
+    .exists(_.toString.toBooleanOption.contains(true))
+
   /**
     * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as
     * a session's own catalog does. For builds and flows, whose compilation knows no tables of a
-    * session and may target another dialect: the catalog is otherwise the compiler's default one
+    * session and may target another dialect: the catalog is otherwise the compiler's default one.
+    * `binaryAsString` is the connector's ([[readsBinaryAsString]])
     */
-  def typeFilesWithEngine(compiler: Compiler, baseDir: String): Unit =
-    val engine  = WvletEngine(baseDir = baseDir)
+  def typeFilesWithEngine(
+      compiler: Compiler,
+      baseDir: String,
+      binaryAsString: Boolean = false
+  ): Unit =
+    val engine  = WvletEngine(baseDir = baseDir, binaryAsString = binaryAsString)
     val default = compiler.getDefaultCatalog
     compiler.setDefaultCatalog(
       new InMemoryCatalog(default.catalogName, Nil, default.dbType):
@@ -4302,14 +4330,15 @@ object WvletEngineSession:
       name: String,
       path: String,
       isDirectory: Boolean,
-      s3: S3Settings = S3Settings.default
+      s3: S3Settings = S3Settings.default,
+      binaryAsString: Boolean = false
   ): Option[TableSource] =
     if RemoteAccess.isRemote(path) then
       RemoteFiles.validate(path)
     val lower                                   = path.toLowerCase
     def endsWithAny(suffixes: String*): Boolean = suffixes.exists(lower.endsWith)
     if isDirectory || endsWithAny(".parquet", ".metadata.json") || lower.contains("*.parquet") then
-      Some(ParquetSource(name, path, s3 = s3))
+      Some(ParquetSource(name, path, s3 = s3, binaryAsString = binaryAsString))
     else if RemoteAccess.isRemote(path) && RemoteText.isTextFile(path) then
       Some(RemoteText.source(name, path, s3))
     else if endsWithAny(".json", ".jsonl", ".ndjson", ".json.gz", ".jsonl.gz", ".ndjson.gz") then

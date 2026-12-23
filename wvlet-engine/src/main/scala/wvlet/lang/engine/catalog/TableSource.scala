@@ -356,7 +356,8 @@ end MemTable
   * each file's values (`partition_row_filters`). With `files` ([[ParquetSource.ofFiles]]), the
   * source reads that fixed list of local files instead of what `path` lists. With `local`
   * ([[ParquetSource.pinned]]), it is one query's own source, which reads the versions of the local
-  * files that the snapshot holds, or fails
+  * files that the snapshot holds, or fails. With `binaryAsString`, a binary column without a string
+  * annotation, as some older writers leave text, is read as text
   */
 class ParquetSource(
     val name: String,
@@ -372,7 +373,8 @@ class ParquetSource(
     val files: Option[IndexedSeq[String]] = None,
     val remoteFileScans: Boolean = true,
     val parallelFooters: Boolean = false,
-    private[catalog] val local: Option[LocalSnapshot] = None
+    private[catalog] val local: Option[LocalSnapshot] = None,
+    val binaryAsString: Boolean = false
 ) extends TableSource:
   /**
     * Whether `path` is on https or an object store, read as [[RemoteFiles]] allows. A fixed list of
@@ -434,7 +436,8 @@ class ParquetSource(
       declaredKeys,
       s3 = s3,
       perQuery = true,
-      remoteFileScans = other.remoteFileScans
+      remoteFileScans = other.remoteFileScans,
+      binaryAsString = binaryAsString
     )
     s.pinnedBy = other
     s
@@ -491,7 +494,8 @@ class ParquetSource(
           case _ =>
             None
         ,
-        table
+        table,
+        binaryAsString
       )
       if isSingleFile then
         Option.when(remoteFile.version.isPinned)(of(Some(remoteFile.version), Nil, None))
@@ -519,7 +523,8 @@ class ParquetSource(
         datasetFiles,
         partitionRowFilters,
         icebergRowGroups,
-        local.flatMap(_.described)
+        local.flatMap(_.described),
+        binaryAsString
       )
     }
 
@@ -591,7 +596,8 @@ class ParquetSource(
     s3,
     files = files,
     parallelFooters = parallelFooters,
-    local = local
+    local = local,
+    binaryAsString = binaryAsString
   )
 
   /**
@@ -607,7 +613,8 @@ class ParquetSource(
         declaredKeys,
         s3 = s3,
         perQuery = true,
-        remoteFileScans = fileScans
+        remoteFileScans = fileScans,
+        binaryAsString = binaryAsString
       )
     else
       this
@@ -750,14 +757,21 @@ class ParquetSource(
               l,
               ds,
               schema,
-              Some(RemoteRowGroups(queryTable, ds, name, columnTypes, footerCache))
+              Some(RemoteRowGroups(queryTable, ds, name, columnTypes, footerCache, binaryAsString)),
+              binaryAsString
             )
           else if ds.tableProperties.isEmpty && l.files.nonEmpty &&
             l.files.forall((p, _) => RemoteFiles.isSingleFile(p))
           then
             val sources =
               RemoteCall.inParallel(l.files.map(_._1), RemoteTable.FooterParallelism) { p =>
-                val s = ParquetSource.ofRemoteFile(name, p, queryTable.file(p), footerCache)
+                val s = ParquetSource.ofRemoteFile(
+                  name,
+                  p,
+                  queryTable.file(p),
+                  footerCache,
+                  binaryAsString
+                )
                 // Its footer, read here in parallel rather than one by one when the folder opens
                 s.columnTypes
                 s
@@ -889,14 +903,15 @@ class ParquetSource(
                 table = true,
                 reuse,
                 parallelFooters,
-                local = local
+                local = local,
+                binaryAsString = binaryAsString
               )
             catch
               case _: Exception =>
                 None
           else
             None
-        plain.orElse(DatasetFiles.open(l, ds, schema))
+        plain.orElse(DatasetFiles.open(l, ds, schema, None, binaryAsString))
     else if folderFiles && ds.tableProperties.isEmpty then
       // Files lacking some of the folder's columns only with dataset_file_scans
       ParquetFolder.open(
@@ -908,7 +923,8 @@ class ParquetSource(
         columnTypes,
         evolved = datasetFiles,
         parallelFooters = parallelFooters,
-        local = local
+        local = local,
+        binaryAsString = binaryAsString
       )
     else
       None
@@ -941,7 +957,8 @@ class ParquetSource(
     s3,
     perQuery,
     files,
-    parallelFooters = parallelFooters
+    parallelFooters = parallelFooters,
+    binaryAsString = binaryAsString
   )
 
   /** This source without `folderFiles`: a folder is read through uni's dataset reader */
@@ -1012,12 +1029,18 @@ class ParquetSource(
       Map.empty
 
   private[catalog] lazy val parquetSchema: ParquetSchema =
+    if binaryAsString then
+      ParquetSource.withStringBinaries(fileSchema)
+    else
+      fileSchema
+
+  private lazy val fileSchema: ParquetSchema =
     if isSingleFile then
       val f = openFile(footerCache).file
       try f.schema
       finally f.close()
     else if isRemote && pinnedBy != null then
-      pinnedBy.parquetSchema
+      pinnedBy.fileSchema
     else
       val ds =
         if isRemote then
@@ -1084,13 +1107,14 @@ class ParquetSource(
   /**
     * UINT64 columns are read as decimals, while uni compares their statistics as signed longs, so a
     * filter on them could skip row groups holding matching rows. UUID columns are read as their
-    * text while their statistics hold the 16 bytes
+    * text while their statistics hold the 16 bytes. uni has no predicate on bytes
     */
   override def canFilterOn(column: String): Boolean = parquetSchema
     .field(column)
     .forall {
       case p: ParquetField.Primitive =>
-        !ParquetSource.isUnsignedLong(p) && !ParquetSource.isUuid(p) && !ParquetSource.isInterval(p)
+        !ParquetSource.isUnsignedLong(p) && !ParquetSource.isUuid(p) &&
+        !ParquetSource.isInterval(p) && ParquetSource.ptypeOf(p) != PType.BinaryT
       case _ =>
         true
     }
@@ -1136,7 +1160,7 @@ class ParquetSource(
             true
           case (PhysicalType.INT64, Some(LogicalType.Timestamp(_, unit))) =>
             unit == TimeUnit.MILLIS || unit == TimeUnit.MICROS
-          case (PhysicalType.BYTE_ARRAY, None | Some(LogicalType.String | LogicalType.Enum)) =>
+          case (PhysicalType.BYTE_ARRAY, Some(LogicalType.String | LogicalType.Enum)) =>
             true
           case _ =>
             false
@@ -1577,7 +1601,7 @@ class ParquetSource(
         None
 
   private def readOptions(spec: ScanSpec): (Seq[String], Seq[PType], ParquetReadOptions) =
-    ParquetSource.readOptions(schema, spec)
+    ParquetSource.readOptions(schema, spec, binaryAsString)
 
   override def canSplit: Boolean = isSingleFile || folder.isDefined
 
@@ -2055,14 +2079,18 @@ object ParquetSource:
       OperatorStats.recordRowGroups(groups.size, meta.size, bytes.sum)
 
   /** The columns, their engine types, and uni read options of a scan over `schema` */
-  def readOptions(schema: Schema, spec: ScanSpec): (Seq[String], Seq[PType], ParquetReadOptions) =
+  def readOptions(
+      schema: Schema,
+      spec: ScanSpec,
+      binaryAsString: Boolean
+  ): (Seq[String], Seq[PType], ParquetReadOptions) =
     val cols  = spec.columns.getOrElse(schema.names)
     val types = cols.map(c => schema.fields.find(_.name == c).map(_.ptype).getOrElse(PType.AnyT))
     // Decimals are unscaled Long values in the engine: INT32 decimals are read as such directly
     var options = ParquetReadOptions
       .default
       .withColumns(cols*)
-      .withBinaryAsString(true)
+      .withBinaryAsString(binaryAsString)
       .withInt32DecimalAsLong(true)
     spec.filter.foreach(f => options = options.withRowGroupFilter(f))
     spec.rowFilter.foreach(f => options = options.withFilter(f))
@@ -2086,15 +2114,24 @@ object ParquetSource:
       name: String,
       path: String,
       file: RemoteFile,
-      footerCache: Boolean
+      footerCache: Boolean,
+      binaryAsString: Boolean
   ): ParquetSource =
-    val s = ParquetSource(name, path, footerCache, perQuery = true)
+    val s = ParquetSource(name, path, footerCache, perQuery = true, binaryAsString = binaryAsString)
     s.pinnedFile = file
     s
 
   /** The remote file, glob, or Iceberg table that `d` describes, at the versions it holds */
   private[catalog] def ofRemote(d: SourceDescriptor.RemoteParquet): ParquetSource =
-    val s = ParquetSource(d.name, d.path, d.footerCache, d.declaredKeys, s3 = d.s3, perQuery = true)
+    val s = ParquetSource(
+      d.name,
+      d.path,
+      d.footerCache,
+      d.declaredKeys,
+      s3 = d.s3,
+      perQuery = true,
+      binaryAsString = d.binaryAsString
+    )
     s.within = d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes)
     d.file match
       case Some(v) =>
@@ -2282,6 +2319,23 @@ object ParquetSource:
         h
       def next(): A = it.next()
 
+  /** `schema` with its binary columns and fields without an annotation as strings */
+  private def withStringBinaries(schema: ParquetSchema): ParquetSchema =
+    def annotated(f: ParquetField): ParquetField =
+      f match
+        case p: ParquetField.Primitive
+            if p.physicalType == PhysicalType.BYTE_ARRAY && p.logicalType.isEmpty =>
+          p.copy(logicalType = Some(LogicalType.String))
+        case g: ParquetField.Group =>
+          g.copy(children = g.children.map(annotated))
+        case other =>
+          other
+    annotated(schema.root) match
+      case g: ParquetField.Group =>
+        ParquetSchema(g)
+      case _ =>
+        schema
+
   def ptypeOf(f: ParquetField): PType =
     f match
       case p: ParquetField.Primitive =>
@@ -2326,7 +2380,7 @@ object ParquetSource:
               ) =>
             PType.Str
           case (PhysicalType.BYTE_ARRAY, None) =>
-            PType.Str
+            PType.BinaryT
           case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Uuid)) =>
             PType.Str
           case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Interval)) =>
@@ -2412,6 +2466,16 @@ object ParquetSource:
         uuidStrings(x, nulls)
       case (x: ColumnVector.BinaryColumn, PType.IntervalT) =>
         intervals(x, nulls)
+      case (x: ColumnVector.BinaryColumn, PType.BinaryT) if x.dictionarySize == 0 =>
+        ObjVec.ofBinaryBytes(x.data, x.offsets, nulls, x.size)
+      case (x: ColumnVector.BinaryColumn, PType.BinaryT) =>
+        val out = new Array[AnyRef](x.size)
+        var i   = 0
+        while i < x.size do
+          if nulls == null || !nulls(i) then
+            out(i) = Blob.wrap(x.getBytes(i))
+          i += 1
+        ObjVec(PType.BinaryT, out, nulls)
       case (x: ColumnVector.BinaryColumn, PType.Str) if dictionaryCodes && x.dictionarySize > 0 =>
         // A dictionary larger than the batch would cost more to hold than the rows' strings
         if lazyStrings && x.dictionarySize <= x.size then
@@ -2636,6 +2700,8 @@ object ParquetSource:
         java.math.BigDecimal(b.bigInteger)
       case (b: Array[Byte], PType.IntervalT) =>
         interval(b)
+      case (b: Array[Byte], PType.Str) =>
+        String(b, "UTF-8")
       case (x, _: PType.Decimal) =>
         ValueOps.toBigDecimal(normalize(x))
       case _ =>
@@ -2659,7 +2725,7 @@ object ParquetSource:
       case t: java.time.Instant =>
         ValueOps.formatTimestamp(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
       case b: Array[Byte] =>
-        String(b, "UTF-8")
+        Blob.wrap(b)
       case u: java.util.UUID =>
         u.toString
       case other =>

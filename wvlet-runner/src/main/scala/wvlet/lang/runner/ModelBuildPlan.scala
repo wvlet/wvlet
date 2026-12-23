@@ -218,21 +218,23 @@ object ModelBuildPlan:
 
   /**
     * Compile the work folder and plan a build of the selected models. The wvlet engine types the
-    * data files they read when it runs `inProcess`, rather than on a remote server
+    * data files they read when it runs `inProcess`, rather than on a remote server, with its
+    * `binaryAsString`
     */
   def plan(
       workFolder: String,
       workEnv: WorkEnv,
       selectors: List[String],
       dbType: DBType,
-      inProcess: Boolean = true
+      inProcess: Boolean = true,
+      binaryAsString: Boolean = false
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
     )
     if inProcess && dbType == DBType.Wvlet then
-      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
+      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
     val compileResult = compiler.compile()
     // Surface compile errors (e.g. an invalid model config) with their own status code
     compileResult.failureReport.toList match

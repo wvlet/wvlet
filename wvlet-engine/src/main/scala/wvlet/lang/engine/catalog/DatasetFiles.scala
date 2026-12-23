@@ -98,7 +98,8 @@ private[catalog] final class DatasetFiles(
     val listing: FolderListing,
     dataset: ParquetDataset,
     schema: Schema,
-    rowGroups: Option[RemoteRowGroups] = None
+    rowGroups: Option[RemoteRowGroups],
+    binaryAsString: Boolean
 ) extends FolderFiles:
   private def files: IndexedSeq[DatasetFile] = dataset.files
 
@@ -192,7 +193,7 @@ private[catalog] final class DatasetFiles(
     val picked = (0 until k).map(i => (i.toLong * n / k).toInt).distinct
     val share  = math.max(1L, ParquetSource.ValueSampleRows / math.max(1, picked.size))
     val spec   = ScanSpec(Some(Seq(column)), dictionaryCodes = true)
-    val (cols, types, options) = ParquetSource.readOptions(schema, spec)
+    val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString)
     val sampled                = Vector.newBuilder[Batch]
     picked.foreach { i =>
       val ds = dataset.withFiles(Seq(files(i)))
@@ -213,7 +214,7 @@ private[catalog] final class DatasetFiles(
     * per row group of such a file that reads as a plain file
     */
   def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-    val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec)._3)
+    val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec, binaryAsString)._3)
     if rowGroups.isEmpty then
       Option.when(selected.size > 1)(splitsOf(spec, selected, None))
     else
@@ -230,7 +231,7 @@ private[catalog] final class DatasetFiles(
     .bucketCounts
     .get(column)
     .map { _ =>
-      val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec)._3)
+      val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec, binaryAsString)._3)
       splitsOf(spec, selected, Some(column))
     }
 
@@ -239,7 +240,7 @@ private[catalog] final class DatasetFiles(
       selected: IndexedSeq[DatasetFile],
       bucketColumn: Option[String]
   ): ScanSplits =
-    val (cols, types, options)                            = ParquetSource.readOptions(schema, spec)
+    val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString)
     def throughUni(f: DatasetFile): () => Iterator[Batch] =
       () =>
         val ds = dataset.withFiles(Seq(f))
@@ -304,9 +305,12 @@ private[catalog] object DatasetFiles:
       listing: FolderListing,
       dataset: ParquetDataset,
       schema: Schema,
-      rowGroups: Option[RemoteRowGroups] = None
+      rowGroups: Option[RemoteRowGroups],
+      binaryAsString: Boolean
   ): Option[DatasetFiles] =
-    Option.when(listing.files.nonEmpty)(DatasetFiles(listing, dataset, schema, rowGroups))
+    Option.when(listing.files.nonEmpty)(
+      DatasetFiles(listing, dataset, schema, rowGroups, binaryAsString)
+    )
 
 end DatasetFiles
 
@@ -324,7 +328,8 @@ private[catalog] final class RemoteRowGroups(
     dataset: ParquetDataset,
     name: String,
     columns: IndexedSeq[(String, Any)],
-    footerCache: Boolean
+    footerCache: Boolean,
+    binaryAsString: Boolean
 ):
   private val known = scala.collection.mutable.Map.empty[String, Option[ParquetSource]]
 
@@ -335,7 +340,13 @@ private[catalog] final class RemoteRowGroups(
       case None =>
         val s =
           if table.readsAsPlainFile(dataset, f) then
-            val s = ParquetSource.ofRemoteFile(name, f.path, table.file(f.path), footerCache)
+            val s = ParquetSource.ofRemoteFile(
+              name,
+              f.path,
+              table.file(f.path),
+              footerCache,
+              binaryAsString
+            )
             Option.when(s.columnTypes == columns)(s)
           else
             None

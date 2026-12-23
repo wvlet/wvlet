@@ -43,7 +43,8 @@ enum SourceDescriptor:
       datasetFiles: Boolean,
       partitionRowFilters: Boolean,
       icebergRowGroups: Boolean,
-      versions: Option[LocalVersions] = None
+      versions: Option[LocalVersions] = None,
+      binaryAsString: Boolean = false
   )
 
   /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped */
@@ -96,7 +97,8 @@ enum SourceDescriptor:
       file: Option[ObjectVersion],
       listings: Seq[RemoteListing],
       allowed: Option[Seq[String]] = None,
-      table: Option[RemoteTableVersion] = None
+      table: Option[RemoteTableVersion] = None,
+      binaryAsString: Boolean = false
   )
 
 end SourceDescriptor
@@ -129,7 +131,8 @@ object SourceDescriptor:
           p.icebergRowGroups,
           files = p.files,
           parallelFooters = parallelFooters,
-          local = p.versions.map(LocalSnapshot.at(p.path, p.files, _))
+          local = p.versions.map(LocalSnapshot.at(p.path, p.files, _)),
+          binaryAsString = p.binaryAsString
         )
       case r: RemoteParquet =>
         ParquetSource.ofRemote(r)

@@ -180,6 +180,7 @@ private[distributed] class FragmentWriter(
         bool(p.partitionRowFilters)
         bool(p.icebergRowGroups)
         opt(p.versions)(localVersions)
+        bool(p.binaryAsString)
       case SourceDescriptor.Json(name, path, version) =>
         str(name)
         str(path)
@@ -260,6 +261,7 @@ private[distributed] class FragmentWriter(
             objectVersion(version)
           }
         }
+        bool(r.binaryAsString)
     end match
 
   end descriptor

@@ -354,6 +354,8 @@ object DataFileWriter extends LogSupport:
         ParquetType.DOUBLE
       case PType.Str | PType.Null =>
         ParquetType.STRING
+      case PType.BinaryT =>
+        ParquetType.Primitive(PhysicalType.BYTE_ARRAY, None, 0)
       case PType.Date =>
         ParquetType.DATE
       case PType.Timestamp =>
@@ -445,6 +447,21 @@ object DataFileWriter extends LogSupport:
         )
       case (PType.Str, _) if ascii != null =>
         asciiColumn(field, ascii, nulls, n)
+      case (PType.BinaryT, _) =>
+        binaryColumn(
+          field,
+          Array.tabulate(n)(i =>
+            v.get(i) match
+              case b: Blob =>
+                b.array
+              case null =>
+                null
+              case other =>
+                throw IllegalStateException(s"Not a binary value: ${other.getClass.getName}")
+          ),
+          nulls,
+          asString = false
+        )
       case _ =>
         binaryColumn(
           field,

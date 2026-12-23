@@ -31,12 +31,14 @@ class SourceDescriptorTest extends UniTest:
       footerCache = true,
       declaredKeys = Seq(Seq("id")),
       folderFiles = false,
-      partitionRowFilters = false
+      partitionRowFilters = false,
+      binaryAsString = true
     )
     val o = reopened(s).asInstanceOf[ParquetSource]
     o.footerCache shouldBe true
     o.folderFiles shouldBe false
     o.partitionRowFilters shouldBe false
+    o.binaryAsString shouldBe true
     o.declaredKeys shouldBe Seq(Seq("id"))
     reopened(ParquetSource.ofFiles("t", "data/t", IndexedSeq("data/t/a.parquet")))
   }
