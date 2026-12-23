@@ -118,6 +118,30 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  test("should list unfinished jobs in the order and pages of the whole list") {
+    withStore() { s =>
+      s.write((0 until 6).map(i => JobWrite.Create(job(s"q${i}", t0.plusSeconds(i)))))
+      s.write(
+        Seq(
+          JobWrite.Start("q3", "q3-a1", t0.plusSeconds(9)),
+          JobWrite.Start("q4", "q4-a1", t0.plusSeconds(9)),
+          JobWrite.Finish("q4", "q4-a1", JobState.FINISHED, t0.plusSeconds(10))
+        )
+      )
+      val open = JobListRequest(states = Seq(JobState.QUEUED, JobState.RUNNING), limit = 3)
+      def ids(r: JobListRequest) = s.list(r, _.jobId != "q1").jobs.map(_.jobId)
+      val p1                     = s.list(open, _.jobId != "q1")
+      p1.jobs.map(_.jobId) shouldBe Seq("q5", "q3", "q2")
+      val p2 = s.list(open.copy(pageToken = p1.nextPageToken), _.jobId != "q1")
+      p2.jobs.map(_.jobId) shouldBe Seq("q0")
+      p2.nextPageToken shouldBe None
+      ids(open.copy(states = Seq(JobState.RUNNING))) shouldBe Seq("q3")
+      ids(open.copy(createdAfter = Some(t0.plusSeconds(2)))) shouldBe
+        ids(JobListRequest(createdAfter = Some(t0.plusSeconds(2)))).filter(_ != "q4")
+      ids(open.copy(createdBefore = Some(t0.plusSeconds(3)))) shouldBe Seq("q2", "q0")
+    }
+  }
+
   test("should show callers their own jobs only, and all to an admin") {
     withStore() { s =>
       s.write(

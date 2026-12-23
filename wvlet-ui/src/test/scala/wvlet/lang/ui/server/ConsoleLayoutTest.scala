@@ -138,6 +138,8 @@ class ConsoleLayoutTest extends UniTest:
     Page.parse("#/agents/growth%20bot") shouldBe Page.Agents(Some("growth bot"))
     Page.parse("#/explore") shouldBe Page.Explore
     Page.parse("#/runs") shouldBe Page.Runs
+    Page.parse("#/queues") shouldBe Page.Queues(None)
+    Page.parse(Page.Queues(Some("20261222_1")).hash) shouldBe Page.Queues(Some("20261222_1"))
     Page.parse("#/queries") shouldBe Page.Console(None)
     Page.parse("#/q/20261127_1") shouldBe Page.Console(Some("20261127_1"))
     // Links from the first UI

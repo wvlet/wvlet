@@ -43,6 +43,9 @@ enum Page:
   /** Recorded flow runs */
   case Runs
 
+  /** What waits, runs, and just left in each job queue, with the job `selected` open */
+  case Queues(selected: Option[String] = None)
+
   /** What the cluster's slots did while the query `selected`, or the newest one, ran */
   case Cluster(selected: Option[String] = None)
 
@@ -71,6 +74,10 @@ enum Page:
         s"#/q/${URIUtils.encodeURIComponent(id)}"
       case Runs =>
         "#/runs"
+      case Queues(None) =>
+        "#/queues"
+      case Queues(Some(id)) =>
+        s"#/queues/${URIUtils.encodeURIComponent(id)}"
       case Cluster(None) =>
         "#/cluster"
       case Cluster(Some(id)) =>
@@ -106,6 +113,10 @@ object Page:
         Explore
       case "runs" :: _ =>
         Runs
+      case "queues" :: id :: _ =>
+        Queues(Some(URIUtils.decodeURIComponent(id)))
+      case "queues" :: Nil =>
+        Queues(None)
       case "cluster" :: id :: _ =>
         Cluster(Some(URIUtils.decodeURIComponent(id)))
       case "cluster" :: Nil =>
@@ -142,7 +153,8 @@ object Page:
     */
   def go(r: Page): Unit =
     (current.get, r) match
-      case (Console(_), Console(_)) | (Agents(_), Agents(_)) | (Access(_), Access(_)) =>
+      case (Console(_), Console(_)) | (Agents(_), Agents(_)) | (Access(_), Access(_)) |
+          (Queues(_), Queues(_)) =>
         if dom.window.location.hash != r.hash then
           dom.window.history.replaceState(null, "", r.hash)
       case _ =>
