@@ -184,10 +184,15 @@ class DuckDBConnector(
         body(c)
       }
     catch
-      case e: SQLException if e.getMessage.contains("403") =>
-        throw StatusCode.PERMISSION_DENIED.newException(e.getMessage, e)
       case e: SQLException =>
-        throw DuckDBFileAccess.deniedError(e).getOrElse(e)
+        throw DuckDBFileAccess
+          .deniedError(e)
+          .getOrElse {
+            if DuckDBConnector.isHttpForbidden(e.getMessage) then
+              StatusCode.PERMISSION_DENIED.newException(e.getMessage, e)
+            else
+              e
+          }
 
   override private[lang] def newSession: DBConnection =
     // duplicate() opens a new session over the same (in-memory) database instance, so that
@@ -247,3 +252,9 @@ end DuckDBConnector
 object DuckDBConnector:
   /** Default scale factor of the generated TPC-H/TPC-DS demo data (small enough for tests) */
   val defaultScaleFactor: Double = 0.01
+
+  /**
+    * Whether a DuckDB error message reports that a server answered 403. Messages also quote paths
+    * and values, which can have a 403 of their own
+    */
+  private[lang] def isHttpForbidden(message: String): Boolean = message.contains("(HTTP 403")

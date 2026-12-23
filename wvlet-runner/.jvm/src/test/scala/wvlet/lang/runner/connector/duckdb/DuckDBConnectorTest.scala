@@ -15,6 +15,8 @@ package wvlet.lang.runner.connector.duckdb
 
 import wvlet.lang.connector.duckdb.DuckDBConnector
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.connector.QueryState
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -23,9 +25,22 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.control.Control.withResource
 
+import java.sql.SQLException
+
 class DuckDBConnectorTest extends WvletDITest:
   initDesign:
     _.bindSingleton[DuckDBConnector]
+
+  test("report an HTTP 403 as a denied permission, but not other errors with 403 in them"):
+    val duckdb                 = dep[DuckDBConnector]
+    def run(sql: String): Unit = duckdb.withConnection(_.createStatement().execute(sql))
+    // The message of DuckDB's httpfs extension, which would need a download
+    val forbidden =
+      "HTTP Error: HTTP GET error on ''http://localhost/x.parquet'' (HTTP 403 Forbidden)"
+    intercept[WvletLangException](run(s"select error('${forbidden}')")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    intercept[SQLException](run("select error('order 4035 is missing')"))
+    intercept[SQLException](run("from read_csv('/no/such/403.csv')"))
 
   test("Create an in-memory schema and table"):
     val duckdb = dep[DuckDBConnector]
