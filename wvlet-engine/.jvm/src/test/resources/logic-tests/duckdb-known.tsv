@@ -1,5 +1,6 @@
 # Approved differences of the engine from DuckDB's files, see SltKnown
 # cause	file	line	outcome	key	count
+a JSON column of only nulls is text	copy/parquet/parquet_json_varchar_mismatch.test	33	rows differ	e68c39f89446	1
 BLOB is kept as text	cast/cast_error_location.test	95	the engine accepts what must fail	9f6dd853406f	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f3797466cc8	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
@@ -80,6 +81,7 @@ JSON functions and casts	json/test_json_cast.test	133	same values, other class	e
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
+JSON is kept as text	json/issues/issue16968.test	7	same values, other class	b7d99c203885	1
 JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
 JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other class	cb45c1c6483d	1
@@ -129,6 +131,7 @@ JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	19	same values,
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	24	same values, other class	658992b47e02	1
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	8	same values, other class	6f97ad1c43f9	1
 JSON is kept as text	json/test_json_cast.test	256	rows differ	33e7a68bcacd	1
+JSON is kept as text	json/test_json_empty_object.test	23	rows differ	617b17a62374	1
 JSON is kept as text	optimizer/remove_unused_columns_nested_struct_cast.test	20	same values, other class	aebbe8a59330	1
 JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f73cd70be16d	1
 JSON is kept as text	types/variant/json_cast.test	113	same values, other class	aacddb45a5c0	1
@@ -170,6 +173,7 @@ UBIGINT is read as a signed number	function/numeric/test_round_integers.test	73	
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
+UUID is kept as text	json/issues/issue16684.test	20	rows differ	80cdf36b241d	1
 UUID is kept as text	json/test_json_cast.test	200	same values, other class	4bc600937d80	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	12	rows differ	c5bb7632b945	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	18	rows differ	81b070b77973	1
@@ -182,6 +186,7 @@ UUID is kept as text	types/uuid/test_uuid_cast.test	6	same values, other class	d
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	5068ee2ed98c	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	rows differ	1138a644d89a	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
+VARIANT is an unknown type	collate/collate_distinct_aggregate.test	62	rows differ	49733496afb8	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
