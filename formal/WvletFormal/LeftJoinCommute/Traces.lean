@@ -77,6 +77,7 @@ def jfiltered (on q f : Cond) : String :=
     else innerJoin (LA ++ LB) (q.and f) (leftJoin LA on ls rs) ts
   jobj [ ("on", jstr (condWv on))
        , ("where", jstr (condWv (q.and f)))
+       , ("filtered", "true")
        , ("commutes", if moves then "true" else "false")
        , ("rows", jarr (rows.map jrow)) ]
 

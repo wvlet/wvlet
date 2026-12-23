@@ -118,6 +118,8 @@ object EagerJoinOrder:
     p match
       case j: Join =>
         j.kind == JoinKind.Left
+      case Filter(j: Join, _, _) =>
+        j.kind == JoinKind.Left
       case _ =>
         false
 

@@ -341,10 +341,10 @@ enum Optimization(val name: String):
   case CommuteLeftJoins extends Optimization("commute_left_joins")
 
   /**
-    * With `commute_left_joins`, also move a LEFT join whose right input is read by conditions over
-    * the LEFT join alone, and filter its rows by them above the inner joins: TPC-DS q78's sales
-    * without a return (`sr_ticket_number is null`) join date_dim before store_returns, so that a
-    * cluster exchanges only one year's sales
+    * Also move a LEFT join whose right input is read by conditions over the LEFT join alone, and
+    * filter its rows by them above the inner joins, when those joins add no rows: TPC-DS q78's
+    * sales without a return (`sr_ticket_number is null`) join date_dim before store_returns, so
+    * that a cluster exchanges only one year's sales. Needs `commute_left_joins`
     */
   case CommuteFilteredLeftJoins extends Optimization("commute_filtered_left_joins")
 
