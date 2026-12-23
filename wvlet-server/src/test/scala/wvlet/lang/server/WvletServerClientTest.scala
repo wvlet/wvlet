@@ -13,11 +13,15 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.query.QueryError
 import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
+import wvlet.uni.weaver.Weaver
 
 /**
   * End-to-end tests for [[WvletServerClient]] — the remote wvlet-server execution backend used by
@@ -89,6 +93,13 @@ class WvletServerClientTest extends WvletDITest:
         case other =>
           fail(s"Expected ErrorResult, got: ${other}")
     }
+  }
+
+  test("should read the error of a server that sends an empty stack trace") {
+    val e    = QueryError(StatusCode.SYNTAX_ERROR, "bad", SourceLocation.NoSourceLocation)
+    val w    = Weaver.of[QueryError]
+    val json = w.toJson(e)
+    w.fromJson(s"""${json.stripSuffix("}")},"stackTrace":{}}""") shouldBe e
   }
 
 end WvletServerClientTest

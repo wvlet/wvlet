@@ -934,15 +934,13 @@ class QueryService(
           QueryError(
             e.statusCode,
             UrlRedaction.redact(e.getMessage),
-            e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt)),
-            Some(e).filterNot(UrlRedaction.quotesSecret)
+            e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt))
           )
         case other: Throwable =>
           QueryError(
             StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
             UrlRedaction.redact(other.getMessage),
-            SourceLocation.NoSourceLocation,
-            Some(other).filterNot(UrlRedaction.quotesSecret)
+            SourceLocation.NoSourceLocation
           )
       }
       .toList

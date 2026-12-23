@@ -19,6 +19,8 @@ vendor/bundle
 .idea
 atlassian-ide-plugin.xml
 target
+# The job store of a server or test run from the repository root
+/.wvlet/
 result
 log-test.properties
 .DS_Store

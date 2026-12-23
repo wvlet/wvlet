@@ -185,10 +185,11 @@ private[distributed] class FragmentWriter(
         str(name)
         str(path)
         opt(version)(fileVersion)
-      case SourceDescriptor.Csv(name, path, version) =>
+      case SourceDescriptor.Csv(name, path, version, parallel) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
+        bool(parallel)
       case SourceDescriptor.Generated(catalog, sf, table) =>
         str(catalog)
         double(sf)
@@ -414,6 +415,13 @@ private[distributed] class FragmentWriter(
         int(T.FOr)
         filter(a)
         filter(b)
+      case ParquetFilter.OneOf(c, values) =>
+        int(T.FOneOf)
+        str(c)
+        seq(values)(filterValue)
+      case ParquetFilter.Not(x) =>
+        int(T.FNot)
+        filter(x)
       case in: ParquetFilter.In =>
         int(T.FLocal)
         local("key set filter", in)

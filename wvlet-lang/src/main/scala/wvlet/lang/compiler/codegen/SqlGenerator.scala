@@ -1765,7 +1765,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
             // VALUES with alias needs parentheses
-            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
+            selectAll(group(wl(paren(values(v, a.columnNames)), "as", tableAlias)), block)
           case child =>
             selectAll(
               group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
@@ -3383,16 +3383,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
-  private def values(values: Values)(using sc: SyntaxContext): Doc =
-    val rows: List[Doc] = values
-      .rows
-      .map {
-        case a: ArrayConstructor =>
-          paren(cl(a.values.map(expr)))
-        case other =>
-          expr(other)
-      }
-    text("values") + nest(wsOrNL + cl(rows))
+  /** The rows of a table value, whose alias has the column names `aliased` */
+  private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
+      sc: SyntaxContext
+  ): Doc =
+    val columns =
+      values.schema match
+        case s: SchemaType if s.columnTypes.nonEmpty =>
+          s.columnTypes
+        case _ =>
+          aliased.getOrElse(Nil)
+    if values.rows.isEmpty && columns.nonEmpty then
+      noRows(columns)
+    else
+      val rows: List[Doc] = values
+        .rows
+        .map {
+          case a: ArrayConstructor =>
+            paren(cl(a.values.map(expr)))
+          case other =>
+            expr(other)
+        }
+      text("values") + nest(wsOrNL + cl(rows))
+
+  // SQL has no VALUES without rows
+  private def noRows(columns: List[NamedType])(using sc: SyntaxContext): Doc =
+    val nulls = columns.map { c =>
+      val n = NullLiteral(NoSpan)
+      expr(
+        if c.dataType.isResolved then
+          Cast(n, c.dataType, span = NoSpan)
+        else
+          n
+      )
+    }
+    wl("select", cl(nulls), "where", "1 = 0")
 
   /**
     * `pivotExpr` with the grouping keys of `p`. The GROUP BY of a DuckDB pivot takes no aliases, so
