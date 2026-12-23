@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -254,6 +255,17 @@ class ClusterIcebergWriteTest extends UniTest:
       },
       optimizer = keepBuckets
     )
+  }
+
+  test("should keep a column that another writer added when removing every row") {
+    val w        = newWarehouse()
+    val writer   = TableWriter(WvletEngine(), _ => Some(w))
+    val (q, ctx) = relation(copy)
+    writer.saveTo("t", q)(using ctx)
+    w.alter("t", Seq(TableAlteration.AddColumn(Field("added", PType.Int64))), () => Nil, false)
+    writer.truncate("t")
+    unsorted(w).size shouldBe 0
+    w.table("t").schema.names shouldBe Seq("id", "k", "name", "added")
   }
 
   test("should append to a table by column name, cast to its types, and create a missing one") {
