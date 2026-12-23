@@ -390,17 +390,9 @@ class QueryExecutor(
                           t.schema.fields
                         )
                       )
-            val staged = SourceTableStaging.stagedMessage(
-              s"${sourceName}.${t.name.name}",
-              staging,
-              rowCount
+            logStatement(
+              SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
             )
-            // Every log line takes the log file's lock, which the statements of concurrent
-            // transaction blocks would queue for
-            if keyedBlock.isDefined then
-              workEnv.debug(staged)
-            else
-              workEnv.info(staged)
             staging
           }
         )
@@ -594,6 +586,14 @@ class QueryExecutor(
             s"this one runs ${what}: write other tables in a block on the in-process wvlet " +
             "engine with an L-Store database, or in SQL (BEGIN TRANSACTION ... COMMIT)"
         )
+
+  // Every log line takes the log file's lock, which the statements of concurrent transaction
+  // blocks would queue for
+  private def logStatement(message: => String): Unit =
+    if keyedBlock.isDefined then
+      workEnv.debug(message)
+    else
+      workEnv.info(message)
 
   /**
     * The OLTP transactions of a running `transaction { … }` block, one per store, begun when the
@@ -2279,7 +2279,7 @@ class QueryExecutor(
         )
       case Placement.Whole(site) =>
         val (plan, ctx) = forDialect(plan0, dialectOf(site))
-        workEnv.info(s"Running on ${site}, which holds every table of the statement")
+        logStatement(s"Running on ${site}, which holds every table of the statement")
         onSite(site)(
           executeOnActive(shipPinnedInputs(inlinedFor(plan)(using ctx))(using ctx))(using ctx)
         )
@@ -2359,7 +2359,7 @@ class QueryExecutor(
           other
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        logStatement(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         val spool = finalSpool
         val sink  = finalSink
         finalSpool = None
@@ -2402,7 +2402,7 @@ class QueryExecutor(
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
           return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        logStatement(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
