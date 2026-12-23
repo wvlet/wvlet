@@ -637,7 +637,9 @@ end CdpStrategy
 /**
   * One measured step of a cdp-bench run. `status` is `executed`, `failed`, or `rejected` (a
   * transaction that published nothing); `dbVersion` is the database's head version after the step
-  * on branch `main`; `cpuSec` and `peakHeapBytes` are the process CPU and peak heap of the step
+  * on branch `main`; `cpuSec` and `peakHeapBytes` are the process CPU and peak heap of the step.
+  * `afterRestart` marks the steps of the epoch that a restarted process of a sweep began with:
+  * their times include JIT compilation
   */
 /**
   * The cost of one segment's queries in strategy `B` after one epoch: the segment query's text
@@ -667,7 +669,8 @@ case class CdpStepMetric(
     dbPath: String,
     dbVersion: Long,
     cpuSec: Double = 0,
-    peakHeapBytes: Long = 0
+    peakHeapBytes: Long = 0,
+    afterRestart: Boolean = false
 ):
   /** Seconds the step took: compilation and execution */
   def durationSec: Double = (compileMs + executeMs) / 1000
@@ -890,6 +893,9 @@ class CdpBenchArm(
     c.setDefaultCatalog(catalog)
     c
 
+  /** The epoch this process began with, when it continues a sweep that another process stored */
+  var restartEpoch: Option[Int] = None
+
   /** Metrics of the steps run so far, in order */
   val metrics: ListBuffer[CdpStepMetric] = ListBuffer.empty
 
@@ -968,7 +974,20 @@ class CdpBenchArm(
   ): Seq[QueryResult] =
     try
       val ((results, c, e), cpu, heap) = CdpResources.measure(body)
-      metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head, cpu, heap)
+      metrics +=
+        CdpStepMetric(
+          arm,
+          epoch,
+          name,
+          "executed",
+          c,
+          e,
+          dbPath,
+          head,
+          cpu,
+          heap,
+          restartEpoch.contains(epoch)
+        )
       results
     catch
       case e: WvletLangException =>
@@ -1086,24 +1105,42 @@ class CdpBenchArm(
 
   end referenceEpoch
 
-  // Each identifier's canonical and persistent id after the previous recorded epoch
-  private var lastIds: Map[(String, String), (String, String)] = Map.empty
+  // Each identifier's canonical and persistent id after the previous recorded epoch: a Parquet
+  // file in idsDir, because a large run has tens of millions of identifiers
+  private val idsDir: Path            = Paths.get(s"${dbPath}-ids").toAbsolutePath
+  private var idsFile: Option[String] = None
+
+  // Save the ids after epoch `e`; returns how many identifiers kept since the previous epoch
+  // changed their canonical id, and how many their persistent id
+  private def saveIds(e: CdpEpoch): (Long, Long) =
+    val name                       = s"${e.epoch}.parquet"
+    def scan(file: String): String = s"from '${idsDir.resolve(file)}'"
+    Files.createDirectories(idsDir)
+    execute(s"""from cdp.main.id_lookup as l
+        |join cdp.main.persistent_id_lookup as p on l.id = p.id and l.id_type = p.id_type
+        |select l.id_type, l.id, l.canonical_id, p.persistent_id
+        |save to '${idsDir.resolve(name)}'""".stripMargin)
+    val changed =
+      idsFile match
+        case Some(last) =>
+          def count(column: String): Long =
+            rows(s"""${scan(name)} as n
+              |join ${scan(last).stripPrefix("from ")} as o on n.id = o.id and n.id_type = o.id_type
+              |where n.${column} != o.${column}
+              |agg _.count as n""".stripMargin).head.head.toString.toLong
+          (count("canonical_id"), count("persistent_id"))
+        case None =>
+          (0L, 0L)
+    idsFile.filter(_ != name).foreach(f => Files.deleteIfExists(idsDir.resolve(f)))
+    idsFile = Some(name)
+    changed
+
+  end saveIds
 
   /** The unification job's shape and cost in epoch `e` (after its prep) */
   def unifyEpoch(e: CdpEpoch): CdpUnifyEpoch =
     def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
-    val ids                    =
-      rows("""from cdp.main.id_lookup as l
-        |join cdp.main.persistent_id_lookup as p on l.id = p.id and l.id_type = p.id_type
-        |select l.id_type, l.id, l.canonical_id, p.persistent_id""".stripMargin)
-        .map(r => (r(0).toString, r(1).toString) -> (r(2).toString, r(3).toString))
-        .toMap
-    val kept                                  = ids.keySet.intersect(lastIds.keySet).toSeq
-    val (canonicalChanged, persistentChanged) = (
-      kept.count(k => ids(k)._1 != lastIds(k)._1).toLong,
-      kept.count(k => ids(k)._2 != lastIds(k)._2).toLong
-    )
-    lastIds = ids
+    val (canonicalChanged, persistentChanged) = saveIds(e)
     // Component sizes as a histogram (size, components), smallest first
     val sizes = rows("""from cdp.main.identity_map
         |group by component_id
@@ -2286,6 +2323,58 @@ class CdpBenchArm(
       p.getOrElse("exact_persons", 0L)
     )
 
+  /** What this arm keeps in memory between two epochs, for [[restore]] in a later process */
+  def state: CdpArmState =
+    require(pendingProbes.isEmpty, s"${arm} still runs probes")
+    CdpArmState(
+      metrics.toVector,
+      flowMetrics.toVector,
+      modelMetrics.toVector,
+      stateMetrics.toVector,
+      freshness.toVector,
+      maintenance.toVector,
+      segmentCosts.toVector,
+      probeRows.toVector,
+      initialRules,
+      audienceRules,
+      ruleStream,
+      ruleEpochs.toVector,
+      probeStream,
+      queuedProbes,
+      builtAudiences.toMap,
+      lastCommitSec,
+      lastJourneyEpoch,
+      idsFile,
+      tableStates.toMap,
+      tableVersions.toMap
+    )
+
+  /** Continue, in place of [[init]], from `s` over the database that [[state]] was taken with */
+  def restore(s: CdpArmState): Unit =
+    execute(s"import database '${dbDir}' as cdp")
+    metrics ++= s.metrics
+    flowMetrics ++= s.flowMetrics
+    modelMetrics ++= s.modelMetrics
+    stateMetrics ++= s.stateMetrics
+    freshness ++= s.freshness
+    maintenance ++= s.maintenance
+    segmentCosts ++= s.segmentCosts
+    probeRows ++= s.probeRows
+    initialRules = s.initialRules
+    audienceRules = s.audienceRules
+    ruleStream = s.ruleStream
+    ruleEpochs ++= s.ruleEpochs
+    probeStream = s.probeStream
+    queuedProbes = s.queuedProbes
+    builtAudiences ++= s.builtAudiences
+    lastCommitSec = s.lastCommitSec
+    lastJourneyEpoch = s.lastJourneyEpoch
+    idsFile = s.idsFile
+    tableStates ++= s.tableStates
+    tableVersions ++= s.tableVersions
+
+  end restore
+
   override def close(): Unit =
     try
       // Queued probes never started: drop their snapshot with the arm
@@ -2829,11 +2918,11 @@ object CdpBenchArm:
     )
     write(
       "metrics.tsv",
-      "strategy\tepoch\tstep\tstatus\tcompile_ms\texecute_ms\tcpu_sec\tpeak_heap_mb\tdb_path\tbranch\tdb_version",
+      "strategy\tepoch\tstep\tstatus\tcompile_ms\texecute_ms\tcpu_sec\tpeak_heap_mb\tdb_path\tbranch\tdb_version\tafter_restart",
       rows.map(m =>
         f"${m.strategy}\t${m.epoch}\t${m.step}\t${m.status}\t${m.compileMs}%.1f\t${m
             .executeMs}%.1f\t${m.cpuSec}%.3f\t${mb(m.peakHeapBytes)}\t${m.dbPath}\tmain\t${m
-            .dbVersion}"
+            .dbVersion}\t${m.afterRestart}"
       )
     )
     val levels                              = CdpPercentile.levels

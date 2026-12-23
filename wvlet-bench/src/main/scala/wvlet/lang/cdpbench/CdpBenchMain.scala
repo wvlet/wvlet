@@ -37,6 +37,9 @@ import java.nio.file.Paths
   * Or without packing: `./sbt "bench/runMain wvlet.lang.cdpbench.CdpBenchMain sweep --sf 0.01"`.
   */
 object CdpBenchMain:
+  /** The exit status of a sweep that its budget stopped (`EX_TEMPFAIL`: run it again) */
+  val unfinishedStatus: Int = 75
+
   private def launcher: Launcher = Launcher.of[CdpBenchMain]
 
   def main(args: Array[String]): Unit =
@@ -285,7 +288,19 @@ class CdpBenchMain:
         prefix = "--probe-target",
         description = "Where probes run: main (default), branch, concurrent"
       )
-      probeTarget: String = "main"
+      probeTarget: String = "main",
+      @option(
+        prefix = "--name",
+        description =
+          "Store the sweep's progress under target/cdp-bench/<name>, so the same command continues it"
+      )
+      name: Option[String] = None,
+      @option(
+        prefix = "--budget",
+        description =
+          "Stop a named sweep after this time, such as 25m, with exit status 75 when cells are left"
+      )
+      budget: Option[String] = None
   ): Unit =
     CdpProbeStream.validateTarget(probeTarget)
     requireSpecDir()
@@ -331,11 +346,14 @@ class CdpBenchMain:
               .INVALID_ARGUMENT
               .newException(s"--probes takes on, off, or off,on, not ${other}")
         },
-      probeTarget = probeTarget
+      probeTarget = probeTarget,
+      name = name,
+      budgetSec = budget.map(CdpBenchSweep.durationSec(_).toDouble)
     )
     val params  = dataset.params
     val dataDir = CdpBenchGenerate.ensureDataset(params, dataset.root, log)
-    CdpBenchSweep.run(params, dataDir, opts, log)
+    if !CdpBenchSweep.run(params, dataDir, opts, log).finished then
+      sys.exit(CdpBenchMain.unfinishedStatus)
 
   end sweep
 

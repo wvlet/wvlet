@@ -222,10 +222,10 @@ Agents explore the data before they define a segment. With `--probes` (off by de
 
 Each run writes, next to `run.tsv` under `target/cdp-bench/<run>/`:
 
-- `metrics.tsv`: per strategy, epoch, and step (init, offer, prep, journey, statistics, lazy stats), compile and execute time, status, process CPU-seconds, peak heap, and the database's version.
+- `metrics.tsv`: per strategy, epoch, and step (init, offer, prep, journey, statistics, lazy stats), compile and execute time, status, process CPU-seconds, peak heap, the database's version, and `after_restart`: whether the step ran in the epoch that a continued sweep's process began with (see [Resumable sweeps](#resumable-sweeps)).
 - `scores.tsv`: per strategy and epoch, identity precision, recall, and F1, and the partition scores: persons and components over the mapped keys, persons split across components, components merging persons, persons whose keys are exactly one component, and whether the partition is exact.
 - `flows.tsv`: every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`. `B`'s segment queries are statements, not flows; their row `segment_queries` is the time between the flows before and after them.
-- `jobs.tsv`: per strategy, epoch, and job, its time (see [Per-job report](#per-job-report)).
+- `jobs.tsv`: per strategy, epoch, and job, its time and `after_restart` (see [Per-job report](#per-job-report)).
 - `models.tsv` with `L2-auto`: per epoch and model, its application, its table, the action the engine took (`no data`, `incremental (n changes)`, or `full (reason)`), and its time.
 - `state.tsv`: per epoch, arrivals, accepted events, events in state, bytes on disk of the database and warehouse, the head version, and the files on disk of the database; and for unification, the identifiers and identity edges, the components with the largest and 99th-percentile size, the passes, whether the extraction was incremental and the source rows it read, the identifiers kept from the previous epoch whose canonical or persistent id changed, and the wall time of the unification flows against the prep step's (each pass's own time and rows are in `flows.tsv`); and for reference data, the products, campaigns, and orders with a row sealed in the epoch (`ref_products`, `ref_campaigns`, `ref_orders`, the same in every strategy), the profiles the audience step evaluated (`scope_profiles`) and those with an event accepted in the epoch (`event_profiles`), and for `L1` the profiles a reference change put in scope (`reference_profiles`) and those only it did (`reference_added`, saved by the scope flow in `reference_scope(profile_id, added)`). A recategorization of a product many profiles touched makes `reference_added` large in an epoch with few events: that fan-out is the cost of `L1`'s rule-independent scope.
 - `freshness.tsv`: per strategy, epoch, and stage (`prep`, `journey`), the accepted events, queue delay, commit time after the cutoff, the stage's maximum lag, whether it met the target, pipeline lag and end-to-end lag at p50/p95/p99, and the journey's intents with their reaction time at p50/p95/p99.
@@ -271,6 +271,18 @@ Definitions:
 - Sustainable rate: `k*` is the largest speed-up of the recorded stream at which the steady epochs (from epoch 2) take at most the interval at p95 and the backlog stays under one interval, computed on the replay clock from the measured epoch costs. Arrivals come `k*` times faster while each batch stays the same, so one run gives the answer without re-running at other rates. The report gives the maximum epochs per hour and arrivals per second at `k*`, says whether the run's own interval is sustained (`k* >= 1`), and names the bottleneck application (the lowest `k*` of its own flows). A denser stream changes the batches: sweep another dataset with `--rate`.
 - Crossover change-set fraction: a cell's change-set fraction is the median over steady epochs of the epoch's accepted events over the events in state. Per application and incremental strategy, the crossover is the fraction where the steady cost ratio to `L0` reaches 1, interpolated on log fraction between the cells around it; `> f` means the strategy wins at every fraction run.
 - Report: `cdp-bench report <sweep dir> <sweep dir>` merges the `sweep.tsv` of finished sweeps (other scales or arrival rates) into `target/cdp-bench/report-<time>/report.md` and `report.tsv`: application × strategy × interval × scale. The geometric mean of the steady ratios is shown only next to the per-application ratios.
+
+## Resumable sweeps
+
+On a shared host, run a sweep in chunks: `cdp-bench sweep --name sf1-24h --budget 25m …` stops when the budget is over, and the same command continues it.
+
+- Exit status: 75 when cells are left, 0 when all are finished, 1 on an error.
+- `--name` stores the progress under `target/cdp-bench/<name>/`. A finished cell keeps its measurements in `cell.bin` and isn't run again, so the same name with one more interval runs only the new cell.
+- The budget starts after dataset generation, so generate large datasets first with `cdp-bench generate`.
+- Where it stops: the work is a list of units, each strategy's init, each strategy's epoch, and the check after each epoch. A unit starts only when its expected time, that of the same strategy's last unit, fits in the budget, and an epoch only when all of it fits, so the strategies normally stop on the same epoch. When a whole epoch is longer than the budget, the sweep stops between strategies. Each process finishes at least one unit, so a unit longer than the budget overruns it.
+- After each unit, the strategy's state and a copy of its database go to the cell's `checkpoint/` (hard links to the data files, so a copy takes little space). A continued sweep starts from these copies. A process that is killed loses only the unit it was running, and a failed unit runs again.
+- A cell continues only with the same build, run parameters, and strategies.
+- The epoch that a continued process begins with includes JIT compilation. The steady medians and `k*` leave it out for every strategy, unless no other epoch after the first is left; `summary.md` names these epochs. Totals and the replay clock keep it.
 
 ## Segment scaling
 

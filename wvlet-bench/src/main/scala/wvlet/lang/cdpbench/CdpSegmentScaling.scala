@@ -63,6 +63,7 @@ object CdpSegmentScaling:
   def rows(fixtureId: String, cell: CdpSweepCell): Seq[CdpSegmentScalingRow] =
     val run                             = cell.run
     val epochs                          = run.clock.map(_.epoch)
+    val timed                           = CdpBenchSweep.steadyEpochs(epochs, cell.restartEpochs)
     def median(xs: Seq[Double]): Double = CdpBenchSweep.median(xs).getOrElse(0.0)
     cell
       .steps
@@ -83,8 +84,8 @@ object CdpSegmentScaling:
           run.audiences,
           run.segmentComplexity.name,
           epochs.size,
-          median(epochs.map(segmentation)),
-          median(epochs.map(stepMs("statistics", _))),
+          median(timed.map(segmentation)),
+          median(timed.map(stepMs("statistics", _))),
           if costs.isEmpty then
             0.0
           else
