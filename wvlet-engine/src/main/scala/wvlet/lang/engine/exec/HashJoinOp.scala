@@ -1059,6 +1059,8 @@ class HashJoinOp(
   // The pairs after which a batch is emitted, unless the probe batch has more rows (set by tests)
   private[exec] var outputRows: Int = HashJoinProbe.OutputRows
 
+  private val stepPairs: Int = HashJoinProbe.StepPairs
+
   // The probe batch whose pairs are being emitted, when they take several batches
   private var probing: HashJoinProbe = null
 
@@ -1378,7 +1380,10 @@ class HashJoinOp(
       return ProbeRows.unmatched(probe, build, first, lateGather)
     val maxPairs =
       if boundedOutput then
-        math.max(probe.size, outputRows)
+        if stepPairs > 0 then
+          stepPairs
+        else
+          math.max(probe.size, outputRows)
       else
         Int.MaxValue
     joinPairs(HashJoinProbe(probe, first, maxPairs))
@@ -1394,8 +1399,13 @@ class HashJoinOp(
     val first = p.first
     val n     = probe.size
     // Matching pairs, sized for one match per probe row and doubled on overflow
-    var lIdx = new Array[Int](n)
-    var rIdx = new Array[Int](n)
+    val firstSize =
+      if joinBuild.uniqueKeys then
+        n
+      else
+        math.min(n, p.maxPairs)
+    var lIdx = new Array[Int](firstSize)
+    var rIdx = new Array[Int](firstSize)
     var np   = 0
     var i    = p.row
     var more = false

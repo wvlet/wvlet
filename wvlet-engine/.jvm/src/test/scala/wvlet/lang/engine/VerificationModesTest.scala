@@ -16,6 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.Context
 import wvlet.lang.engine.catalog.BenchmarkKeys
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.JoinSteps
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.StrVec
 import wvlet.lang.model.expr.Attribute
@@ -46,7 +47,8 @@ class VerificationModesTest extends UniTest:
       val minCompared: Int,
       val minDecomposed: Int,
       val minSpilled: Int,
-      val minSpilledPastSize: Int
+      val minSpilledPastSize: Int,
+      val minStepped: Int
   ):
     private var opened                      = false
     lazy val conformance: EngineConformance =
@@ -116,7 +118,8 @@ class VerificationModesTest extends UniTest:
     minCompared = 203,
     minDecomposed = 54,
     minSpilled = 40,
-    minSpilledPastSize = 0
+    minSpilledPastSize = 0,
+    minStepped = 5
   )
 
   private val tpch = Suite(
@@ -133,7 +136,8 @@ class VerificationModesTest extends UniTest:
     minCompared = 24,
     minDecomposed = 17,
     minSpilled = 20,
-    minSpilledPastSize = 5
+    minSpilledPastSize = 5,
+    minStepped = 5
   )
 
   // DuckDB's dsdgen data, generated once: not for PR runs
@@ -153,7 +157,8 @@ class VerificationModesTest extends UniTest:
       minCompared = 85,
       minDecomposed = 6,
       minSpilled = 1,
-      minSpilledPastSize = 1
+      minSpilledPastSize = 1,
+      minStepped = 1
     )
 
   private val suites = Seq(basic, tpch) ++ Option.when(VerificationMode.runAll)(tpcds)
@@ -171,16 +176,22 @@ class VerificationModesTest extends UniTest:
     test(s"${s.name}: ${m.name}") {
       debug(m.describe)
       var spilled = 0
+      var stepped = 0
       s.check(m.describe) { (q, ctx) =>
-        given Context = ctx
-        m.run(s.conformance.engine) { engine =>
-          engine.runQuery(q.relation) { (op, memory) =>
-            val r = EngineResult(op.schema, memory.drain(op))
-            if memory.spilledBytes > 0 then
-              spilled += 1
-            r
+        given Context   = ctx
+        val stepsBefore = JoinSteps.taken
+        val result      =
+          m.run(s.conformance.engine) { engine =>
+            engine.runQuery(q.relation) { (op, memory) =>
+              val r = EngineResult(op.schema, memory.drain(op))
+              if memory.spilledBytes > 0 then
+                spilled += 1
+              r
+            }
           }
-        }
+        if JoinSteps.taken > stepsBefore then
+          stepped += 1
+        result
       }
       // The mode takes effect
       if m.spillThreshold.nonEmpty then
@@ -192,6 +203,10 @@ class VerificationModesTest extends UniTest:
             s.minSpilledPastSize
         if spilled < min then
           fail(s"Only ${spilled} queries spilled, expected at least ${min}")
+      if m == VerificationMode.smallJoinSteps then
+        info(s"${stepped} queries joined in several steps")
+        if stepped < s.minStepped then
+          fail(s"Only ${stepped} queries joined in several steps, expected ${s.minStepped}")
     }
 
   end for

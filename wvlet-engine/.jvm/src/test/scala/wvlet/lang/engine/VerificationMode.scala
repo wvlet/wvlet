@@ -47,7 +47,7 @@ case class VerificationMode(
     properties.foreach((k, v) => sys.props(k) = v)
     try
       if properties.nonEmpty then
-        VerificationMode.requireAnySize()
+        VerificationMode.requireRead(properties)
       body(engine)
     finally
       saved.foreach {
@@ -92,15 +92,19 @@ object VerificationMode:
     exec.WindowOp.MinParallelRows
   )
 
-  private def requireAnySize(): Unit = require(
-    minRows.forall(_ == 1),
-    s"The operators don't run in parallel at any size: ${minRows}"
-  )
+  private def requireRead(properties: Map[String, String]): Unit =
+    require(minRows.forall(_ == 1), s"The operators don't run in parallel at any size: ${minRows}")
+    require(
+      exec.JoinSteps.pairs == properties.get(joinStepPairs).map(_.toInt).getOrElse(0),
+      s"Joins take steps of ${exec.JoinSteps.pairs} pairs"
+    )
+
+  private val joinStepPairs = "wvlet.engine.joinStepPairs"
 
   /** Fails when a property is set already: the default mode's results would be another mode's */
-  def requireNoneSet(): Unit = anySize
-    .keys
-    .foreach(k => require(!sys.props.contains(k), s"${k} is set outside of a mode"))
+  def requireNoneSet(): Unit = (anySize.keys ++ Seq(joinStepPairs)).foreach(k =>
+    require(!sys.props.contains(k), s"${k} is set outside of a mode")
+  )
 
   /** The same run again: what differs here is nondeterministic, not a mode's fault */
   val again: VerificationMode = VerificationMode("again")
@@ -109,6 +113,13 @@ object VerificationMode:
     "parallel at any size",
     Set.empty,
     anySize
+  )
+
+  /** A hash join stops after every 2 pairs and continues within its probe batch */
+  val smallJoinSteps: VerificationMode = VerificationMode(
+    "joins in steps of 2 pairs",
+    Set.empty,
+    anySize + (joinStepPairs -> "2")
   )
 
   val sequential: VerificationMode = VerificationMode("sequential", Set(Parallelize))
@@ -171,7 +182,16 @@ object VerificationMode:
     VerificationMode(s"random toggles ${seed}", toggles.filter(_ => r.nextBoolean()).toSet, anySize)
 
   def all: Seq[VerificationMode] =
-    Seq(again, parallelAnySize, sequential, spill, spillFirstBatch, noPruning, unoptimized) ++ (
+    Seq(
+      again,
+      parallelAnySize,
+      smallJoinSteps,
+      sequential,
+      spill,
+      spillFirstBatch,
+      noPruning,
+      unoptimized
+    ) ++ (
       1 to (
         if runAll then
           20
