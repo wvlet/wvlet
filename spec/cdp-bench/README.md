@@ -270,6 +270,8 @@ With `WVLET_CDP_BENCH_FULL=1`, the tests that take minutes each also run: every 
 WVLET_CDP_BENCH_FULL=1 ./sbt "bench/testOnly *CdpBenchTest"
 ```
 
+They also run weekly outside CI, see [Test tiers](../../design/testing.md#test-tiers).
+
 `cdp-bench run` uses the same driver and the same check against `L0`, but not the oracle or the expected files.
 
 ## How a run works
