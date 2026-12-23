@@ -119,20 +119,20 @@ sealed trait NameExpr extends Expression:
     else
       Some(f(this))
 
-  def toSQLAttributeName: String = toSQLAttributeName('"')
+  def toSQLAttributeName: String = toSQLAttributeName(IdentifierQuote.DoubleQuote)
 
   /**
     * The name in SQL, with the parts that need it in `quote`, the identifier quote of the dialect
     */
-  def toSQLAttributeName(quote: Char): String = nameParts
+  def toSQLAttributeName(quote: IdentifierQuote): String = nameParts
     .map { s =>
       if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
-        if quote == '"' then
+        if quote == IdentifierQuote.DoubleQuote then
           s
         else
-          NameExpr.quoteIdentifier(s.substring(1, s.length - 1).replace("\"\"", "\""), quote)
+          quote(s.substring(1, s.length - 1).replace("\"\"", "\""))
       else if requiresQuotation(s) then
-        NameExpr.quoteIdentifier(s, quote)
+        quote(s)
       else
         s
     }
@@ -151,6 +151,29 @@ sealed trait NameExpr extends Expression:
 
 end NameExpr
 
+/** How a SQL dialect quotes identifiers */
+enum IdentifierQuote:
+  /** `my"col` as "my""col" */
+  case DoubleQuote
+
+  /** Backquotes, doubling those in the name */
+  case BackQuote
+
+  /** Backquotes, with the escape sequences of string literals in them */
+  case BackQuoteWithEscapes
+
+  /** `name` in quotes */
+  def apply(name: String): String =
+    this match
+      case DoubleQuote =>
+        s"\"${name.replace("\"", "\"\"")}\""
+      case BackQuote =>
+        s"`${name.replace("`", "``")}`"
+      case BackQuoteWithEscapes =>
+        s"`${name.replace("\\", "\\\\").replace("`", "\\`")}`"
+
+end IdentifierQuote
+
 object NameExpr:
   val EmptyName: Identifier                                = UnquotedIdentifier("<empty>", NoSpan)
   def fromString(s: String, span: Span = NoSpan): NameExpr = UnquotedIdentifier(s, span)
@@ -162,11 +185,6 @@ object NameExpr:
   // `table`)
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
-
-  /** `s` in `quote`, doubling the quotes in it, as in `my"col` -> "my""col" (#1697) */
-  def quoteIdentifier(s: String, quote: Char): String =
-    val q = quote.toString
-    s"${q}${s.replace(q, q + q)}${q}"
 
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
@@ -286,11 +304,11 @@ case class BackQuotedIdentifier(
   )
 
   // `a.b` in quotes is one name, not the field b of a
-  override def toSQLAttributeName(quote: Char): String =
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
     if NameExpr.isPlainName(unquotedValue) then
       super.toSQLAttributeName(quote)
     else
-      NameExpr.quoteIdentifier(unquotedValue, quote)
+      quote(unquotedValue)
 
   override def toWvletAttributeName: String =
     if NameExpr.isPlainName(unquotedValue) then

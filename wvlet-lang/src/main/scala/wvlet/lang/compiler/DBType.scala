@@ -14,6 +14,7 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.compiler.SQLDialect.MapSyntax.KeyValue
+import wvlet.lang.model.expr.IdentifierQuote
 
 enum DBType(
     // CREATE OR REPLACE is supported
@@ -44,8 +45,8 @@ enum DBType(
     val starExcludeKeyword: Option[String] = None,
     // `* rename (a as b)` is supported
     val supportStarRename: Boolean = false,
-    // The quote of identifiers. Hive reads "x" as a string
-    val identifierQuote: Char = '"'
+    // Hive and BigQuery read "x" as a string
+    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote
 ):
 
   /**
@@ -139,10 +140,16 @@ enum DBType(
         requireParenForValues = false,
         supportRLike = true,
         supportNaturalJoin = false,
-        identifierQuote = '`'
+        identifierQuote = IdentifierQuote.BackQuote
       )
 
-  case BigQuery   extends DBType(starExcludeKeyword = Some("except"), supportNaturalJoin = false)
+  case BigQuery
+      extends DBType(
+        starExcludeKeyword = Some("except"),
+        supportNaturalJoin = false,
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes
+      )
+
   case MySQL      extends DBType
   case PostgreSQL extends DBType
   case SQLite     extends DBType

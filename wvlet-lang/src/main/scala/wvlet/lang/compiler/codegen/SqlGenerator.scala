@@ -81,12 +81,12 @@ object SqlGenerator:
     "extract"
   )
 
-  private val identifierPattern                                = "^[_a-zA-Z][_a-zA-Z0-9]*$".r
-  private def quoteIfNecessary(s: String, quote: Char): String =
+  private val identifierPattern = "^[_a-zA-Z][_a-zA-Z0-9]*$".r
+  private def quoteIfNecessary(s: String, quote: IdentifierQuote): String =
     if identifierPattern.matches(s) then
       s
     else
-      NameExpr.quoteIdentifier(s, quote)
+      quote(s)
 
   /**
     * What the SELECT-block folding decision observes of a plan node. Mirrors `Kind` in
@@ -2058,7 +2058,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Show if s.showType == ShowType.schemas =>
         val baseSql: Doc = wl(
           "select",
-          cl("catalog_name as \"catalog\"", "schema_name as name"),
+          cl(s"catalog_name as ${dbType.identifierQuote("catalog")}", "schema_name as name"),
           "from",
           "information_schema.schemata"
         )
@@ -3543,7 +3543,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case l: Literal =>
         text(l.sqlExpr)
       case bq: BackQuotedIdentifier =>
-        text(NameExpr.quoteIdentifier(bq.unquotedValue, dbType.identifierQuote))
+        text(dbType.identifierQuote(bq.unquotedValue))
       case i: Identifier =>
         text(sqlName(i))
       case s: SortItem =>
