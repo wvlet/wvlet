@@ -178,6 +178,13 @@ class WvletEngine(
 
   end sourceOf
 
+  private def schemaType(columns: Seq[(String, wvlet.lang.model.DataType)]): SchemaType =
+    SchemaType(
+      None,
+      Name.typeName(RelationType.newRelationTypeName),
+      columns.map((name, t) => NamedType(Name.termName(name), t)).toList
+    )
+
   /**
     * The schema of the local Parquet file, folder, or glob, or Iceberg table that a query's `path`
     * reads, from footers and table metadata only, that of a local CSV or TSV file, from a scan of
@@ -185,32 +192,52 @@ class WvletEngine(
     * other remote paths, and what can't be read, which fails when a query scans it
     */
   def fileSchema(path: String): Option[SchemaType] =
-    def schemaType(columns: Seq[(String, wvlet.lang.model.DataType)]): SchemaType = SchemaType(
-      None,
-      Name.typeName(RelationType.newRelationTypeName),
-      columns.map((name, t) => NamedType(Name.termName(name), t)).toList
-    )
     val isRemote = RemoteAccess.isRemote(path)
     if isRemote && (!HeldFiles.isKnown(path) || HeldFiles.isFailed(path)) then
       None
     else
-      try
-        engineFileSource(path)
-          .collect {
-            case p: ParquetSource =>
-              schemaType(p.columnDataTypes)
-            case s if isRemote =>
-              schemaType(s.schema.fields.map(f => f.name -> f.ptype.toDataType))
-            case c: CsvSource =>
-              schemaType(CsvTypes.ofFile(c.path, c.parallel).map((name, t) => name -> t.toDataType))
-          }
-          .filter(_.fields.nonEmpty)
-      catch
-        case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
-          throw e
-        case NonFatal(e) =>
-          debug(UrlRedaction.redact(s"Can't read the schema of '${path}': ${e.getMessage}"))
-          None
+      readSchema(path) {
+        case p: ParquetSource =>
+          p.columnDataTypes
+        case s if isRemote =>
+          s.schema.fields.map(f => f.name -> f.ptype.toDataType)
+        case c: CsvSource =>
+          CsvTypes.ofFile(c.path, c.parallel).map((name, t) => name -> t.toDataType)
+      } { e =>
+        debug(UrlRedaction.redact(s"Can't read the schema of '${path}': ${e.getMessage}"))
+      }
+
+  /**
+    * The schema of the Parquet file, glob, or Iceberg table at the remote `path`, which this reads
+    * the footers and table metadata of, as part of the current thread's query. None for other
+    * formats, whose types only their rows tell, and for what can't be read
+    */
+  def remoteFileSchema(path: String): Option[SchemaType] =
+    if !RemoteAccess.isRemote(path) then
+      None
+    else
+      readSchema(path) { case p: ParquetSource =>
+        p.forQuery(
+            optimizer.isEnabled(Optimization.ParquetFooterCache),
+            optimizer.isEnabled(Optimization.RemoteFileScans)
+          )
+          .columnDataTypes
+      } { e =>
+        // Without its types, a method on the file's columns fails with an error of its own
+        warn(UrlRedaction.redact(s"Can't read the columns of '${path}': ${e.getMessage}"))
+      }
+
+  private def readSchema(path: String)(
+      columnsOf: PartialFunction[TableSource, Seq[(String, wvlet.lang.model.DataType)]]
+  )(onError: Throwable => Unit): Option[SchemaType] =
+    try
+      engineFileSource(path).collect(columnsOf).filter(_.nonEmpty).map(schemaType)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
+        throw e
+      case NonFatal(e) =>
+        onError(e)
+        None
 
   private def parseSqlText(text: String): Relation =
     val unit                = CompilationUnit.fromSqlString(text)

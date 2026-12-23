@@ -529,14 +529,21 @@ object RelationRefResolver extends ContextLogSupport:
   /**
     * The path is kept as asked, so that the engine that told its schema also looks it up again. The
     * schema is not kept in the FileSchemaCache: it depends on the catalog, and the engine keeps
-    * footers on its own. Compiling opens no remote path: a catalog tells the schema only of a
-    * remote file that its host already downloaded
+    * footers on its own. Compiling opens a remote path only for a host that runs what it compiles
+    * (`typeRemoteFiles`); otherwise a catalog tells the schema only of a remote file that its host
+    * already downloaded
     */
   private def scanOfCatalogFile(path: String, span: Span)(using
       context: Context
   ): Option[FileScan] = context
     .catalog
     .findFileSchema(path)
+    .orElse(
+      if DataFilePath.isRemote(path) && context.global.compilerOptions.typeRemoteFiles then
+        context.catalog.findRemoteFileSchema(path)
+      else
+        None
+    )
     .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
 
   private def analyzeDataFile(f: FileRef, dataFile: DataFilePath)(using
