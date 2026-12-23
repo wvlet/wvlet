@@ -489,11 +489,11 @@ The model proves today's behavior. These are left for follow-ups:
   that a window doesn't follow the order of its input (`hasInputOrderedWindow`). The last one is
   checked only on DuckDB: elsewhere `order by x | select row_number() over ()` stays in one block,
   since a nested ORDER BY would give the window no order either.
-- A window in a sort key reorders the rows before SELECT, as SQL reads its names from the input,
-  so a projection that computes a name it reads opens a nested block. A windowed select list has no
-  column map in the model, so `accepts` refuses it under such a sort key on the generator's flag. An aggregation's select list
-  is opaque, so `agg v.sum as v | order by sum(v) over ()` still folds, and DuckDB rejects the SQL.
-  SQL's own ORDER BY (a Sort that `SqlParser` marks `readsInput`) means the input and folds.
+- An expression or a window in a sort key orders the rows before SELECT, as SQL reads its names from
+  the input, so a projection or grouping that computes a name it reads opens a nested block. A
+  qualified key such as `t.k` means the input in a flow too, and folds. A windowed select list has no
+  column map in the model, so `accepts` refuses it under such a sort key on the generator's flag. SQL's
+  own ORDER BY (a Sort that `SqlParser` marks `readsInput`) means the input and folds.
 - Operators outside the model (joins, set operations, pivot, sampling) always
   start a SELECT block of their own.
 

@@ -96,14 +96,18 @@ object SqlGenerator:
     /** A filter, rendered as WHERE */
     case Filter
 
-    /** A filter directly over a bare GroupBy, rendered as HAVING */
-    case Having
+    /**
+      * A filter directly over a bare GroupBy, rendered as HAVING
+      * @param scopeSafe
+      *   As for the [[Group]] below it, which must join the same block
+      */
+    case Having(scopeSafe: Boolean)
 
     /**
       * A projection (`select` and other column-level operators)
       * @param scopeSafe
       *   No WHERE conjunct of the block names a column this projection computes or renames, nor
-      *   does a window in a sort key of a flow `order by`, which SQL would read from the input
+      *   does a sort key of a flow `order by` that SQL would read from the input
       */
     case Project(scopeSafe: Boolean)
 
@@ -114,10 +118,11 @@ object SqlGenerator:
       * A projection whose select list has window functions
       * @param partitioned
       *   Every WHERE conjunct of the block keeps or drops whole partitions of every window
-      * @param windowOrderSafe
-      *   No window in a sort key of a flow `order by` names a column the select list computes
+      * @param inputOrderSafe
+      *   No sort key of a flow `order by` that SQL reads from the input names a column the select
+      *   list computes
       */
-    case Window(partitioned: Boolean, windowOrderSafe: Boolean = true)
+    case Window(partitioned: Boolean, inputOrderSafe: Boolean)
 
     /** `select distinct` whose select list has window functions, as [[Window]] */
     case DistinctWindow(partitioned: Boolean)
@@ -125,11 +130,19 @@ object SqlGenerator:
     /** Duplicate elimination over whole rows */
     case Dedup
 
-    /** A GroupBy without its own select list */
-    case Group
+    /**
+      * A GroupBy without its own select list
+      * @param scopeSafe
+      *   No sort key of a flow `order by` that SQL reads from the input names a column computed
+      *   here
+      */
+    case Group(scopeSafe: Boolean)
 
-    /** An aggregation with its select list: Agg, Count, or a selection over a GroupBy */
-    case Agg
+    /**
+      * An aggregation with its select list: Agg, Count, or a selection over a GroupBy. It has the
+      * same scope condition as [[Group]]
+      */
+    case Agg(scopeSafe: Boolean)
 
     /**
       * ORDER BY
@@ -157,8 +170,9 @@ object SqlGenerator:
     *   The select list aggregates without grouping keys (a global Agg or Count)
     * @param having
     * @param orderBy
-    * @param windowOrder
-    *   A sort key has window functions, which SQL computes before DISTINCT
+    * @param inputOrder
+    *   SQL evaluates a sort key over the input of the select list, before DISTINCT: it has window
+    *   functions, or is an expression over the columns in a flow `order by`
     * @param limit
     * @param offset
     */
@@ -173,7 +187,7 @@ object SqlGenerator:
       aggregated: Boolean = false,
       having: List[Filter] = Nil,
       orderBy: List[SortItem] = Nil,
-      windowOrder: Boolean = false,
+      inputOrder: Boolean = false,
       orderReadsInput: Boolean = false,
       limit: Option[Expression] = None,
       offset: Option[Expression] = None,
@@ -203,23 +217,25 @@ object SqlGenerator:
       op match
         case FoldOp.Filter =>
           true
-        case FoldOp.Having | FoldOp.Group =>
-          !hasWhere && !hasGroup
-        case FoldOp.Agg =>
-          !hasWhere && !hasGroup && !hasSelect
+        case FoldOp.Having(scopeSafe) =>
+          !hasWhere && !hasGroup && scopeSafe
+        case FoldOp.Group(scopeSafe) =>
+          !hasWhere && !hasGroup && scopeSafe
+        case FoldOp.Agg(scopeSafe) =>
+          !hasWhere && !hasGroup && !hasSelect && scopeSafe
         case FoldOp.Project(scopeSafe) =>
           !hasSelect && !hasGroup && !hasHaving && scopeSafe
         case FoldOp.Distinct(scopeSafe) =>
-          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder && scopeSafe
-        case FoldOp.Window(partitioned, windowOrderSafe) =>
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !inputOrder && scopeSafe
+        case FoldOp.Window(partitioned, inputOrderSafe) =>
           !hasSelect && !hasGroup && !hasHaving &&
           (!hasWhere || partitioned) &&
-          (!windowOrder || windowOrderSafe)
+          (!inputOrder || inputOrderSafe)
         case FoldOp.DistinctWindow(partitioned) =>
-          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder &&
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !inputOrder &&
           (!hasWhere || partitioned)
         case FoldOp.Dedup =>
-          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder
+          !hasSelect && !isDistinct && !hasGroup && !hasHaving && !inputOrder
         case FoldOp.Sort(scopeSafe) =>
           !hasOrderBy && !hasGroup && !isDistinct && (!hasSelect || scopeSafe)
         case FoldOp.SortWindow(scopeSafe) =>
@@ -592,6 +608,8 @@ object SqlGenerator:
         true
       case SingleColumn(name, id: Identifier, _) =>
         name.isEmpty || name.leafName.equalsIgnoreCase(id.leafName)
+      case SingleColumn(name, k: GroupingKey, span) =>
+        passesThrough(SingleColumn(name, k.child, span))
       case _ =>
         false
 
@@ -1630,7 +1648,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.child,
           block.copy(
             orderBy = s.orderBy,
-            windowOrder = computesWindows(s),
+            inputOrder = readsInputOrder(s),
             orderReadsInput = s.readsInput
           )
         )
@@ -1648,7 +1666,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           block.copy(isDistinct = true),
           d,
           block,
-          accepted = block.accepts(FoldOp.Agg) && block.accepts(FoldOp.Dedup)
+          accepted = block.accepts(aggOp(block, d.child)) && block.accepts(FoldOp.Dedup)
         )
       case d: Distinct =>
         val op =
@@ -1662,7 +1680,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           nestedSelect(d, block)
       case f: Filter =>
         def addHaving(in: Relation): Doc =
-          if block.accepts(FoldOp.Having) then
+          val scopeSafe =
+            in match
+              case g: GroupBy =>
+                inputOrderScopeSafe(block, groupItems(g, block))
+              case _ =>
+                true
+          if block.accepts(FoldOp.Having(scopeSafe)) then
             val having =
               in match
                 case g: GroupBy =>
@@ -1703,12 +1727,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         groupBy(g, block)
       case c: Count =>
         // A count over a GroupBy counts the groups, so the GroupBy stays nested
-        if block.accepts(FoldOp.Agg) then
+        if block.accepts(aggOp(block, c)) then
           relation(c.child, block.copy(selectItems = c.selectItems, aggregated = true))
         else
           nestedSelect(c, block)
       case s: Selection if isAggregation(s) =>
-        aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
+        aggregation(s, block, s, block, accepted = block.accepts(aggOp(block, s)))
       case s: Selection
           if !(
             sortedWindows(s) eq s
@@ -1718,9 +1742,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val items = selectItemsOf(s)
         val op    =
           if items.exists(hasWindow) then
-            FoldOp.Window(whereOnPartitions(block, items), windowOrderScopeSafe(block, items))
+            FoldOp.Window(whereOnPartitions(block, items), inputOrderScopeSafe(block, items))
           else
-            FoldOp.Project(whereScopeSafe(block, items) && windowOrderScopeSafe(block, items))
+            FoldOp.Project(whereScopeSafe(block, items) && inputOrderScopeSafe(block, items))
         if block.accepts(op) then
           s.child match
             case g @ (_: GroupBy | Filter(_: GroupBy, _, _)) =>
@@ -2474,21 +2498,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       block: SQLBlock,
       accepted: Boolean
   )(using sc: SyntaxContext): Doc =
-    def itemsOver(g: GroupBy): List[Attribute] =
-      s match
-        case p: Project =>
-          p.selectItems.map(readGroupingKeys(_, g))
-        case a: Agg =>
-          a.keys ++ a.aggExprs.map(readGroupingKeys(_, g))
-        case _ =>
-          s.selectItems
     if accepted then
+      val items = aggregationItems(s)
       s.child match
         case g: GroupBy =>
           relation(
             g.child,
             merged.copy(
-              selectItems = itemsOver(g),
+              selectItems = items,
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct
             )
@@ -2498,14 +2515,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           relation(
             g.child,
             merged.copy(
-              selectItems = itemsOver(g),
+              selectItems = items,
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct,
               having = h :: merged.having
             )
           )
         case child =>
-          relation(child, merged.copy(selectItems = s.selectItems, aggregated = true))
+          relation(child, merged.copy(selectItems = items, aggregated = true))
     else
       nestedSelect(node, block)
 
@@ -2808,13 +2825,35 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     .forall(f => scopeSafe(f.filterExpr, items))
 
   /**
-    * Whether a projection with `items` may join `block` under its flow `order by`: SQL reads the
-    * names inside a window of a sort key from the input of the SELECT, while the flow reads the
-    * projection's output. SQL's own ORDER BY means the input
+    * Whether a select list with `items` may join `block` under its flow `order by`: SQL reads the
+    * names inside an expression or a window of a sort key from the input of the SELECT, while the
+    * flow reads the output of the select list. SQL's own ORDER BY means the input
     */
-  private def windowOrderScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean =
-    block.orderReadsInput || !block.windowOrder ||
-      block.orderBy.forall(k => !hasWindow(k.sortKey) || scopeSafe(k.sortKey, items))
+  private def inputOrderScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean =
+    block.orderReadsInput || !block.inputOrder ||
+      block.orderBy.forall(k => isColumnName(k.sortKey) || scopeSafe(k.sortKey, items))
+
+  private def aggOp(block: SQLBlock, s: Selection): FoldOp = FoldOp.Agg(
+    inputOrderScopeSafe(block, aggregationItems(s))
+  )
+
+  /** The select list of the aggregation `s`, with the named keys of its GroupBy written out */
+  private def aggregationItems(s: Selection): List[Attribute] =
+    def itemsOver(g: GroupBy): List[Attribute] =
+      s match
+        case p: Project =>
+          p.selectItems.map(readGroupingKeys(_, g))
+        case a: Agg =>
+          a.keys ++ a.aggExprs.map(readGroupingKeys(_, g))
+        case _ =>
+          s.selectItems
+    s.child match
+      case g: GroupBy =>
+        itemsOver(g)
+      case Filter(g: GroupBy, _, _) =>
+        itemsOver(g)
+      case _ =>
+        s.selectItems
 
   /**
     * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it
@@ -2892,6 +2931,33 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       FoldOp.SortWindow(safe)
     else
       FoldOp.Sort(safe)
+
+  /** Whether `e` is a bare column name, which ORDER BY reads from the output of the select list */
+  private def isColumnName(e: Expression): Boolean =
+    e match
+      case p: ParenthesizedExpression =>
+        isColumnName(p.child)
+      case _ =>
+        e.isInstanceOf[Identifier]
+
+  /** Whether SQL evaluates a sort key of `s` over the input of the select list */
+  private def readsInputOrder(s: Sort)(using SyntaxContext): Boolean =
+    // `t.k` means the input's column in a flow too, unless `t` is a column with a field `k`
+    def isInputColumn(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          isInputColumn(p.child)
+        case DotRef(t: Identifier, _, _, _) =>
+          !s.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(t.leafName))
+        case _ =>
+          false
+    computesWindows(s) ||
+    !s.readsInput &&
+    s.orderBy
+      .map(_.sortKey)
+      .exists(k =>
+        !hasWindow(k) && !isColumnName(k) && !isInputColumn(k) && referencedNames(k).nonEmpty
+      )
 
   /**
     * True if a sort key has window functions that `s` computes itself. A key that repeats a select
@@ -3193,17 +3259,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end defaultGroupItems
 
+  private def groupItems(g: GroupBy, block: SQLBlock)(using SyntaxContext): List[Attribute] =
+    if block.selectItems.isEmpty then
+      defaultGroupItems(g)
+    else
+      block.selectItems
+
   private def groupBy(g: GroupBy, block: SQLBlock)(using sc: SyntaxContext): Doc =
     // Translate GroupBy node without any projection (select) to Agg node
-    def selectItems: List[Attribute] =
-      if block.selectItems.isEmpty then
-        defaultGroupItems(g)
-      else
-        block.selectItems
-
-    if block.accepts(FoldOp.Group) then
+    val items = groupItems(g, block)
+    if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items))) then
       val newBlock = block.copy(
-        selectItems = selectItems,
+        selectItems = items,
         groupingKeys = g.groupingKeys,
         groupByDistinct = g.distinct
       )
