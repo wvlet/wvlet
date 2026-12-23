@@ -58,6 +58,9 @@ class SourceFile(val file: VirtualFile):
   def toCompileUnit: CompilationUnit = CompilationUnit(this)
   def lastUpdatedAt: Long            = file.lastUpdatedAt
 
+  /** Whether the text was given by a host, such as a REPL's statement, rather than by a file */
+  def isInMemory: Boolean = file.isInstanceOf[MemoryFile]
+
   private val isLoaded                = AtomicBoolean(false)
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray

@@ -77,6 +77,13 @@ trait Catalog extends LogSupport:
   def findFileSchema(path: String): Option[SchemaType] = None
 
   /**
+    * The schema of the remote file or table at `path`, which this sends requests for. Only a
+    * compiler with [[wvlet.lang.compiler.CompilerOptions.typeRemoteFiles]] asks. The default knows
+    * none
+    */
+  def findRemoteFileSchema(path: String): Option[SchemaType] = None
+
+  /**
     * Names of other catalogs whose tables this catalog also resolves, e.g. the wvlet engine's
     * built-in `tpch` and `tpcds`. None by default
     */

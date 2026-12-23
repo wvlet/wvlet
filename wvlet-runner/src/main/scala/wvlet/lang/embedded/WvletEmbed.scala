@@ -91,7 +91,10 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
 
   // Compiles against the session's catalog, so saved tables are typed at compile time
   private val compiler =
-    val c = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet))
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
+        .withTypeRemoteFiles(true)
+    )
     c.setDefaultCatalog(session.catalog)
     c.setDefaultSchema(WvletEmbed.schemaName)
     c

@@ -110,6 +110,26 @@ case class CompilationUnit(
         cachedDefinitions = Some((plan, found))
         found
 
+  // The last names of this unit, with the plan they are of
+  private var cachedNames: Option[(LogicalPlan, UnitNames)] = None
+
+  /** The names in the text of this parsed unit, kept until the unit has another plan */
+  private[compiler] def names: UnitNames =
+    val plan = unresolvedPlan
+    cachedNames match
+      case Some((p, n)) if p eq plan =>
+        n
+      case _ =>
+        val n = UnitNames.of(sourceFile.fileName, sourceFile.getContentAsString)
+        cachedNames = Some((plan, n))
+        n
+
+  /**
+    * Whether the types of this unit may come from remote files, which change without the source
+    * file: such a unit is compiled again for each query
+    */
+  private[compiler] var isTypedWithRemoteFiles: Boolean = false
+
   // Columns of the tables this unit's earlier statements save, set by the typer
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
@@ -159,6 +179,8 @@ case class CompilationUnit(
     // The unit will be re-parsed, so the package declaration may change
     cachedPackageName = null
     cachedDefinitions = None
+    cachedNames = None
+    isTypedWithRemoteFiles = false
     this
 
   def text(span: Span): String =
