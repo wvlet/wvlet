@@ -607,10 +607,12 @@ val packQuick = taskKey[Unit]("Run pack task quickly for faster development")
 val bundledRuntimeLauncherSnippet =
   """# Prefer the Java runtime bundled in the per-platform packages (runtime/)
     |WVLET_CLASSPATH=""
+    |BUNDLED_JAVA_VERSION=""
     |if [ -x "$PROG_HOME/runtime/bin/java" ] ; then
     |  JAVA_HOME="$PROG_HOME/runtime"
     |  JAVACMD="$JAVA_HOME/bin/java"
     |  export JAVA_HOME
+    |  BUNDLED_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$JAVA_HOME/release")
     |  WVLET_CLASSPATH=$(printf '%s\n' "$PROG_HOME"/lib/*.jar | LC_ALL=C sort | paste -sd: -)
     |  # The JVM runs without the cache when it doesn't match, e.g. under -Xmx over 32g; quietly
     |  if [ -f "$PROG_HOME/runtime/wvlet.aot" ] ; then
@@ -624,6 +626,10 @@ val bundledRuntimeLauncherSnippet =
 val launcherClasspath    = "-cp \"'${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}'\""
 val launcherClasspathFix = "-cp \"'${WVLET_CLASSPATH:-${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}}'\""
 
+// Starting the bundled java only to ask for its version costs about 30 ms
+val launcherJavaVersion    = "JAVA_VERSION=$(getJavaVersion \"$JAVACMD\")"
+val launcherJavaVersionFix = "JAVA_VERSION=${BUNDLED_JAVA_VERSION:-$(getJavaVersion \"$JAVACMD\")}"
+
 def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launchers.foreach {
   name =>
     val script = packDir / "bin" / name
@@ -631,7 +637,7 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
     val marker = "\nif [ ! -x \"$JAVACMD\" ] ; then\n"
     if !text.contains(bundledRuntimeLauncherSnippet) then
       require(
-        text.contains(marker) && text.contains(launcherClasspath),
+        Seq(marker, launcherClasspath, launcherJavaVersion).forall(text.contains(_)),
         s"sbt-pack launcher layout changed: ${script}"
       )
       IO.write(
@@ -639,6 +645,7 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
         text
           .replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}")
           .replace(launcherClasspath, launcherClasspathFix)
+          .replace(launcherJavaVersion, launcherJavaVersionFix)
       )
 }
 
