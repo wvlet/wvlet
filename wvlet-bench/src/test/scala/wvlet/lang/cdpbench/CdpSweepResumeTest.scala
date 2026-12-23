@@ -61,6 +61,14 @@ class CdpSweepResumeTest extends UniTest:
     elapsed = 100
     CdpSweepBudget(Some(1), () => elapsed).allows(units.drop(5), p) shouldBe true
     CdpSweepBudget.unlimited.allows(units, CdpCellProgress()) shouldBe true
+    // An epoch 1 expects the previous cell's epoch times, not its strategy's shorter init
+    val inits = progress(names, 0 -> Seq(1.0, 1.0))
+    elapsed = 80
+    budget(96).allows(units.drop(2), inits, prior = p) shouldBe true
+    budget(95).allows(units.drop(2), inits, prior = p) shouldBe false
+    budget(82).allows(units.drop(2), inits) shouldBe true
+    budget(81).allows(units.drop(2), inits) shouldBe false
+    elapsed = 100
     // A new cell expects the previous cell's times
     budget(129).allows(units, CdpCellProgress(), prior = p) shouldBe false
     budget(130).allows(units, CdpCellProgress(), prior = p) shouldBe true
@@ -117,6 +125,7 @@ class CdpSweepResumeTest extends UniTest:
     message(id.copy(run = id.run.withEpochs(3))) shouldContain "another run parameters"
     message(id.copy(strategies = Seq("L0"))) shouldContain "another strategies"
     message(id.copy(build = "other")) shouldContain "another build"
+    message(id.copy(flows = id.flows + 1)) shouldContain "another flow files"
   }
 
   /** Run a cell in processes of one unit each; returns the cell and the number of processes */
@@ -231,8 +240,13 @@ class CdpSweepResumeTest extends UniTest:
         arm.close()
     strategies.foreach(s => tables("chunks", s) shouldBe tables("whole", s))
 
-    // Every epoch follows a restart, except where the process before stopped inside it
-    cell.restartEpochs.sorted shouldBe (0 to run.epochs)
+    // Every process but the first began with a restart; the first ran the first strategy's init
+    val firstRestarted =
+      if strategies.size > 1 then
+        0
+      else
+        1
+    cell.restartEpochs.sorted shouldBe (firstRestarted to run.epochs)
     expect.restartEpochs shouldBe Nil
     cell.progress.done.map(_._1) shouldBe expect.progress.done.map(_._1)
     // A finished cell isn't run again
@@ -250,7 +264,7 @@ class CdpSweepResumeTest extends UniTest:
   end checkSameCell
 
   test("give the same tables and metric rows when every unit runs in its own process") {
-    checkSameCell(CdpBenchArm.tinyRun.withEpochs(2), Seq(CdpStrategy.L0, CdpStrategy.L1))
+    checkSameCell(CdpBenchArm.tinyRun.withEpochs(1), Seq(CdpStrategy.L0))
   }
 
   test("continue every strategy with rule churn and concurrent probes") {

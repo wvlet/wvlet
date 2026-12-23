@@ -44,7 +44,8 @@ object CdpSweepCellRun:
     store.flatMap(_.finished) match
       case Some(cell) =>
         log(s"${runId}: finished before")
-        // In case the process that finished it was killed before it deleted them
+        // In case the process that finished it was killed before it deleted these
+        store.foreach(_.dropCheckpoint())
         deleteDatabases()
         return Some(cell)
       case None =>

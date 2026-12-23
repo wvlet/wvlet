@@ -85,14 +85,21 @@ case class CdpCellProgress(done: Seq[(CdpSweepUnit, Double)] = Nil):
       .lastOption
 
   /**
-    * The expected seconds of `unit`: those of the same strategy's (or the check's) last unit, for
-    * an init the longest init so far; None when nothing tells
+    * The seconds of the last epoch of the same strategy (or check) as `unit`, or for an init, of
+    * the longest init; None when none is done
     */
   def estimateSec(unit: CdpSweepUnit): Option[Double] =
     if unit.epoch == 0 then
       done.filter(_._1.epoch == 0).map(_._2).maxOption
     else
-      done.findLast(_._1.strategy == unit.strategy).map(_._2)
+      done.findLast((u, _) => u.epoch > 0 && u.strategy == unit.strategy).map(_._2)
+
+  /** The seconds of `strategy`'s init */
+  def initSec(strategy: String): Option[Double] = done
+    .find(_._1 == CdpSweepUnit(0, Some(strategy)))
+    .map(_._2)
+
+end CdpCellProgress
 
 /**
   * The time a sweep process may take: `limitSec` (None: no limit) against `elapsedSec`, the seconds
@@ -118,6 +125,8 @@ class CdpSweepBudget(limitSec: Option[Double], elapsedSec: () => Double):
     def estimate(u: CdpSweepUnit): Double = progress
       .estimateSec(u)
       .orElse(prior.estimateSec(u))
+      // A first epoch builds about as much as the init
+      .orElse(u.strategy.flatMap(progress.initSec))
       .getOrElse(0.0)
     limitSec.forall { limit =>
       val unit       = remaining.head
@@ -143,14 +152,16 @@ object CdpSweepBudget:
     CdpSweepBudget(limitSec, () => (System.nanoTime() - t0) / 1e9)
 
 /**
-  * What a cell's stored files belong to. A cell continues only with the same one: measurements of
-  * two builds or parameter sets don't mix
+  * What a cell's stored files belong to: the build, a hash of the Flow and model files, which are
+  * read when the process starts, the run parameters, and the strategies. A cell continues only with
+  * the same one: measurements of two builds or parameter sets don't mix
   */
-case class CdpCellIdentity(build: String, run: CdpRun, strategies: Seq[String])
+case class CdpCellIdentity(build: String, flows: Int, run: CdpRun, strategies: Seq[String])
 
 object CdpCellIdentity:
   def of(run: CdpRun, strategies: Seq[CdpStrategy]): CdpCellIdentity = CdpCellIdentity(
     BuildInfo.version,
+    (CdpBenchArm.flowSources ++ CdpAutoModels.sources).hashCode,
     run,
     strategies.map(_.name)
   )
@@ -209,7 +220,10 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
   /** Store the finished cell and drop its checkpoint */
   def finish(cell: CdpSweepCell): Unit =
     write(cellFile, (identity, cell))
-    deleteTree(checkpoint)
+    dropCheckpoint()
+
+  /** Delete the stored state of the running cell */
+  def dropCheckpoint(): Unit = deleteTree(checkpoint)
 
   private def armFolder(strategy: String, epoch: Int): Path = checkpoint
     .resolve(strategy)
@@ -221,6 +235,7 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
       if stored != identity then
         val differs = Seq(
           "build"          -> (stored.build != identity.build),
+          "flow files"     -> (stored.flows != identity.flows),
           "run parameters" -> (stored.run != identity.run),
           "strategies"     -> (stored.strategies != identity.strategies)
         ).filter(_._2).map(_._1)

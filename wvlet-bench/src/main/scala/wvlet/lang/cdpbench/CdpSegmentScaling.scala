@@ -89,7 +89,10 @@ object CdpSegmentScaling:
           if costs.isEmpty then
             0.0
           else
-            costs.map(c => c.compileMs + c.countCompileMs).sum / epochs.size
+            costs
+              .filter(c => timed.contains(c.epoch))
+              .map(c => c.compileMs + c.countCompileMs)
+              .sum / timed.size
           ,
           last.map(_.queryChars.toLong).sum,
           last.map(_.planNodes.toLong).sum

@@ -281,7 +281,7 @@ On a shared host, run a sweep in chunks: `cdp-bench sweep --name sf1-24h --budge
 - The budget starts after dataset generation, so generate large datasets first with `cdp-bench generate`.
 - Where it stops: the work is a list of units, each strategy's init, each strategy's epoch, and the check after each epoch. A unit starts only when its expected time, that of the same strategy's last unit, fits in the budget, and an epoch only when all of it fits, so the strategies normally stop on the same epoch. When a whole epoch is longer than the budget, the sweep stops between strategies. Each process finishes at least one unit, so a unit longer than the budget overruns it.
 - After each unit, the strategy's state and a copy of its database go to the cell's `checkpoint/` (hard links to the data files, so a copy takes little space). A continued sweep starts from these copies. A process that is killed loses only the unit it was running, and a failed unit runs again.
-- A cell continues only with the same build, run parameters, and strategies.
+- A cell continues only with the same build, Flow and model files, run parameters, and strategies.
 - The epoch that a continued process begins with includes JIT compilation. The steady medians and `k*` leave it out for every strategy, unless no other epoch after the first is left; `summary.md` names these epochs. Totals and the replay clock keep it.
 
 ## Segment scaling

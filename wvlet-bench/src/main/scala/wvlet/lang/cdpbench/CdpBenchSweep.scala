@@ -667,6 +667,17 @@ object CdpBenchSweep:
   end writeSummary
 
   /**
+    * The change-set fraction of a cell: the median over its steady epochs of the epoch's accepted
+    * events over the events in state (of all epochs when there is no steady one)
+    */
+  def changeFraction(cell: CdpSweepCell): Double =
+    val states = cell.states.filter(m => m.strategy == CdpStrategy.reference.name && m.events > 0)
+    def fractions(ms: Seq[CdpStateMetric]) = ms.map(m => m.accepted.toDouble / m.events)
+    median(fractions(states.filter(m => cell.steadyEpochs.contains(m.epoch))))
+      .orElse(median(fractions(states)))
+      .getOrElse(0.0)
+
+  /**
     * The rows of `sweep.tsv` for the cells run so far: per strategy and application (and step
     * total), the costs, the cell's change-set fraction, and the sustainable speed-up of the steady
     * epochs (epoch 2 on; epoch 1 when it is the only one)
@@ -677,12 +688,9 @@ object CdpBenchSweep:
       cells: Seq[CdpSweepCell]
   ): Seq[CdpSweepRow] = cells.flatMap { c =>
     val refStates = c.states.filter(m => m.strategy == CdpStrategy.reference.name && m.events > 0)
-    def fractions(ms: Seq[CdpStateMetric]) = ms.map(m => m.accepted.toDouble / m.events)
-    val fraction                           = median(fractions(refStates.filter(_.epoch > 1)))
-      .orElse(median(fractions(refStates)))
-      .getOrElse(0.0)
-    val horizon  = c.run.intervalSec * c.run.epochs
-    val arrivals = refStates.map(_.arrivals).sum.toDouble / horizon
+    val fraction  = changeFraction(c)
+    val horizon   = c.run.intervalSec * c.run.epochs
+    val arrivals  = refStates.map(_.arrivals).sum.toDouble / horizon
     strategies.flatMap { s =>
       val cost = costs(c, s.name)
       (applications ++ stepTotals).map { a =>
