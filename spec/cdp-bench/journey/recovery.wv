@@ -1,6 +1,7 @@
 -- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences.
 -- Customers enter once. A customer's goal, exit, and consent are those of its current profile, so
--- they follow identity merges. In any epoch, a customer whose profile is in the goal audience at a
+-- they follow identity merges. Of two active customers whose profiles merged, the one that entered
+-- first stays (the smaller id on a tie) and the other exits as `merged`. In any epoch, a customer whose profile is in the goal audience at a
 -- cutoff after its entry exits as `purchased`, else one in the exit audience exits as `opted_out`.
 -- When the first wait ends, a customer whose profile has push consent gets a `push` intent and the
 -- others an `email` intent, and waits again; when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
@@ -23,6 +24,11 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
   stage active_profiles = from active as a
     | join cdp.main.identity_map as m on m.node = 'c:' + a.customer_id
     | select a.customer_id, a.entered_sec, m.component_id as profile_id
+  stage merged_ids = from active_profiles as a
+    | join active_profiles as o on a.profile_id = o.profile_id
+    | where o.entered_sec < a.entered_sec
+      or (o.entered_sec = a.entered_sec and o.customer_id < a.customer_id)
+    | select distinct a.customer_id
   stage purchased_ids = from active_profiles as a
     | join cdp_journey_goals('recovery') as g on a.profile_id = g.profile_id
     | select distinct a.customer_id
@@ -30,11 +36,13 @@ flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_c
     | join cdp_journey_exits('recovery') as x on a.profile_id = x.profile_id
     | select distinct a.customer_id
   stage exits = from active as a
+    | left join merged_ids as g on a.customer_id = g.customer_id
     | left join purchased_ids as p on a.customer_id = p.customer_id
     | left join unsubscribed_ids as u on a.customer_id = u.customer_id
-    | where p.customer_id is not null or u.customer_id is not null
+    | where g.customer_id is not null or p.customer_id is not null or u.customer_id is not null
     | select a.customer_id,
-        if p.customer_id is null then 'opted_out' else 'purchased' as state,
+        if g.customer_id is not null then 'merged'
+          else if p.customer_id is null then 'opted_out' else 'purchased' as state,
         a.entered_sec, a.next_sec, cutoff as exited_sec
   stage due = from active as a
     | left join exits as x on a.customer_id = x.customer_id
