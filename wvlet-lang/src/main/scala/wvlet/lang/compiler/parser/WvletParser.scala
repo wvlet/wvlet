@@ -3627,6 +3627,17 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   private def columnList(): List[Identifier] =
     commaSeparated(_.tokenType != TokenType.Keyword)(() => identifierSingle())
 
+  /** The rest of a column name that starts with `name`: `id`, or `t.id` */
+  private def qualifiedColumn(name: QualifiedName): QualifiedName =
+    val t = scanner.lookAhead()
+    t.token match
+      case WvletToken.DOT =>
+        consume(WvletToken.DOT)
+        val column = identifierSingle()
+        qualifiedColumn(DotRef(name, column, DataType.UnknownType, spanFrom(name.span)))
+      case _ =>
+        name
+
   /**
     * `rename` after a query is both the column-rename operator (`rename col as alias`) and the head
     * of the rename statements (`rename table t to u`, `rename schema s to u`). Disambiguate after
@@ -3655,10 +3666,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           )
           input
         else
+          val column = qualifiedColumn(name)
           consume(WvletToken.AS)
           val alias = identifierSingle()
           val items = List.newBuilder[Alias]
-          items += Alias(alias, name, spanFrom(first))
+          items += Alias(alias, column, spanFrom(first))
 
           def nextItem(): Unit =
             val tk = scanner.lookAhead()
@@ -3666,7 +3678,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case WvletToken.COMMA =>
                 consume(WvletToken.COMMA)
                 val it = scanner.lookAhead()
-                val n  = identifierSingle()
+                val n  = qualifiedColumn(identifierSingle())
                 consume(WvletToken.AS)
                 val a = identifierSingle()
                 items += Alias(a, n, spanFrom(it))
@@ -3689,7 +3701,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       val t = scanner.lookAhead()
       t.token match
         case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
-          val name = identifierSingle()
+          val name = qualifiedColumn(identifierSingle())
           consume(WvletToken.AS)
           val alias = identifierSingle()
           Alias(alias, name, spanFrom(t))
@@ -3719,7 +3731,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
     val isLeftShift = toLeftOrRight(defaultLeft = true)
 
-    val items = columnList()
+    val items =
+      commaSeparated(_.tokenType != TokenType.Keyword)(() => qualifiedColumn(identifierSingle()))
     ShiftColumns(input, isLeftShift, items, spanFrom(t))
   }
 
