@@ -59,6 +59,19 @@ Options of `save to '<path>' with`:
 
 `append to '<path>'` matches columns by position and creates the file when it doesn't exist. Appending to a Parquet file rewrites the file, so prefer an Iceberg table for frequent appends. Files are written to local paths only.
 
+### Lists, structs, and maps
+
+Parquet files and folders of them keep columns of type `array`, struct, and `map`, nested to any depth, with the types of their values:
+
+```wvlet
+from 'orders.parquet'
+select id, [id, null] as ids, {city: 'Tokyo', since: '2024-01-02'::date} as address
+save to 'nested.parquet'
+```
+
+- A column of type `any`, such as an array read from a JSON file, has no Parquet type, so saving it to Parquet is an error. Save such data as JSON instead.
+- L-Store and Iceberg tables don't store nested columns yet.
+
 ## Folders of Parquet files
 
 `save to '<dir>/' with format: 'parquet'` writes a folder of Parquet files. The slash at the end makes it a folder instead of a single file. On a [cluster](wvlet-engine-cluster.md), workers that share the folder's file system write the files in parallel.
