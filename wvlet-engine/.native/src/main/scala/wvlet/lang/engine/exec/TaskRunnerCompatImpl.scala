@@ -238,25 +238,33 @@ private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boole
 
   private def work(): Unit =
     try
-      awaitTask()
-      var p = next(null, 0L)
       while true do
-        // FutureTask keeps the task's exception for Handle.get
-        TaskGroup.withGroup(p.group)(p.task.run())
-        val nanos = System.nanoTime() - p.startNanos
-        // A task's interrupt must not end the worker, as ThreadPoolExecutor clears it too
-        if !shutDown then
-          Thread.interrupted()
-        // One lock round per task while tasks are queued
-        if permits.tryAcquire() then
-          p = next(p, nanos)
-        else
-          queue.synchronized(queue.finished(p, nanos))
-          awaitTask()
-          p = next(null, 0L)
+        awaitTask()
+        runTasks()
     catch
       case _: InterruptedException =>
         ()
+
+  /**
+    * Run tasks until none is queued. The caller holds a permit. Not a part of [[work]], whose frame
+    * would keep the last task's result, e.g. a large partial aggregation, while the worker is idle
+    */
+  @noinline
+  private def runTasks(): Unit =
+    var p = next(null, 0L)
+    while p != null do
+      // FutureTask keeps the task's exception for Handle.get
+      TaskGroup.withGroup(p.group)(p.task.run())
+      val nanos = System.nanoTime() - p.startNanos
+      // A task's interrupt must not end the worker, as ThreadPoolExecutor clears it too
+      if !shutDown then
+        Thread.interrupted()
+      // One lock round per task while tasks are queued
+      if permits.tryAcquire() then
+        p = next(p, nanos)
+      else
+        queue.synchronized(queue.finished(p, nanos))
+        p = null
 
   def shutdown(): Unit =
     shutDown = true
