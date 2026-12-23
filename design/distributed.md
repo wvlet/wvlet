@@ -334,7 +334,7 @@ All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s
 - Rows: every query returns DuckDB's rows on one and on two hosts (floating-point values within the benchmark's small relative tolerance). 94 match in the order the query asks for. In q18, q44, q65, q71, and q73, only rows that tie on the ORDER BY keys are in another order. The benchmark reports q71 as `order_unverified`, because it doesn't match the key `i_brand_id` to its output column `brand_id`; a separate check found the same 209,234 rows, sorted by the query's keys.
 - q78's reference: DuckDB ran out of memory on q78 as written, so its rows were computed in 8 partitions of the item key, which every join of the query includes. At SF1 that gives the same rows as the whole query.
 - Slower on two hosts: q01 (12.3 s to 14.5 s), the first query of the suite, probably because it includes the workers' warm-up; and q12, q20, q21, q32, q41, and q91, each by less than 0.2 s on a query under 2.5 s.
-- Longer queries that gain little: q74 (1.06x), q04 (1.10x), and q11 (1.14x). In q04 and q11, a join broadcasts filtered reads of a large shared CTE to every task, on a guess of the CTE's rows, so a second host doubles the copies. #3576 is the proposed fix.
+- Longer queries that gain little: q74 (1.06x), q04 (1.10x), and q11 (1.14x). In all three, a join stage broadcasts filtered reads of a large shared CTE to every task, on a guess of the CTE's rows, so a second host doubles the copies. #3576 is the proposed fix.
 
 | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) |
 | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: |
