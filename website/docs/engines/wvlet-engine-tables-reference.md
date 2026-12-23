@@ -36,11 +36,11 @@ Relative paths resolve against the working folder. The S3 properties override th
 | --- | --- | --- | --- |
 | `.parquet` | Parquet | Yes | Yes |
 | `.csv` | CSV with a header row | Yes, also `.csv.gz` | Yes |
-| `.tsv` | TSV with a header row | Yes | Yes |
+| `.tsv` | TSV with a header row | Yes, also `.tsv.gz` | Yes |
 | `.json`, `.jsonl` | JSON; written as JSON lines | Yes, also `.gz` | Yes |
-| `.ndjson` | JSON lines | Yes | Yes |
+| `.ndjson` | JSON lines | Yes, also `.ndjson.gz` | Yes |
 
-Tables of `dataDir` and `tables` may also be `.tsv.gz` or `.ndjson.gz` files.
+The type of a CSV column comes from all its values, not from a sample. A CSV file of more than 4 MB is read in parts, in parallel, so it doesn't have to fit in memory. If the file changes while a query reads it, the query fails. A `.gz` file is read whole.
 
 A Parquet column of bytes that isn't marked as text is `binary`, as in DuckDB. To read such columns as text, set the connector property `binaryAsString`, or cast one column with `b.to_string` if its bytes are printable ASCII.
 
