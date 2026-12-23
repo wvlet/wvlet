@@ -152,6 +152,7 @@ class EngineStructMapTypeTest extends UniTest:
       folderQuery("bigint-int", "[3000000000]::bigint[]", "[2]::int[]"),
       folderQuery("map", "MAP {'k': 1.5::double}", "MAP {'k': 2::int}"),
       folderQuery("struct", "{'n': 1::bigint}", "{'n': 2::int}"),
+      folderQuery("null", "[NULL]", "[NULL, NULL]").replace("id, v,", "id, typeof(v),"),
       folderQuery("same", "[date '2020-01-01']", "[date '2020-01-02']")
     )
   }

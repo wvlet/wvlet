@@ -202,7 +202,6 @@ VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, othe
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	26fb909ffd46	1
 a cast to a narrow DECIMAL is not checked	function/list/lambdas/reduce_initial.test	499	the engine accepts what must fail	588ec28f6f20	1
-a cast to a narrow DECIMAL is not checked	function/list/list_contains.test	118	the engine accepts what must fail	f9a2f678f148	1
 a cast to a narrow DECIMAL is not checked	function/list/list_position.test	169	the engine accepts what must fail	9d8f15d6a2a9	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	54	the engine accepts what must fail	0ccc00d91c5f	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	59	the engine accepts what must fail	9fdda9fb8939	1
@@ -355,7 +354,6 @@ text positions: negative, past the end, code points, graphemes	function/string/t
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	64	rows differ	e54849787193	1
-text positions: negative, past the end, code points, graphemes	join/hash_join/hash_join_dict_surviving.test	302	same values, other class	c434d43a94c3	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	215	rows differ	b1805d4ebc55	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	51	rows differ	4afad68d7df9	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	56	rows differ	a6b1c2441361	1

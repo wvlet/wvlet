@@ -43,6 +43,9 @@ private[catalog] object ParquetTypes:
   private def nestedValueType(f: ParquetField, typed: Boolean): DataType =
     if ParquetSource.isUnsignedLong(f) then
       DataType.LongType
+    // A column of only NULLs
+    else if f.logicalType.contains(LogicalType.Unknown) then
+      DataType.NullType
     // INTERVAL values that the scan doesn't convert stay `any`
     else if ParquetSource.isInterval(f) && !typed then
       DataType.AnyType
