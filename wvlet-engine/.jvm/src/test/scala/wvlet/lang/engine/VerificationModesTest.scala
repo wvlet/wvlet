@@ -155,10 +155,10 @@ class VerificationModesTest extends UniTest:
       ),
       Set.empty,
       minCompared = 85,
-      minDecomposed = 6,
+      minDecomposed = 43,
       minSpilled = 1,
       minSpilledPastSize = 1,
-      minStepped = 1
+      minStepped = 40
     )
 
   private val suites = Seq(basic, tpch) ++ Option.when(VerificationMode.runAll)(tpcds)
