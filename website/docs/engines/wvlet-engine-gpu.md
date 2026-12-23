@@ -77,7 +77,7 @@ use device gpu   -- and on the GPU again
 
 ### From the repository
 
-With JDK 17+ and the repository checked out, the GPU tests run with sbt, and the benchmark is the `engine-bench` command built with cudf on its class path:
+With JDK 24+ and the repository checked out, the GPU tests run with sbt, and the benchmark is the `engine-bench` command built with cudf on its class path:
 
 ```sh
 ./sbt "engineGpu/testOnly *GpuTPCHTest"     # conformance against DuckDB, printing the GPU subtrees per query

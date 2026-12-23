@@ -329,6 +329,10 @@ private[distributed] class FragmentReader(
         ParquetFilter.And(filter(), filter())
       case T.FOr =>
         ParquetFilter.Or(filter(), filter())
+      case T.FOneOf =>
+        ParquetFilter.OneOf(str(), seq(filterValue()))
+      case T.FNot =>
+        ParquetFilter.Not(filter())
       case T.FLocal =>
         local()
       case tag =>
