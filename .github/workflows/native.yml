@@ -221,7 +221,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
-          distribution: 'temurin'
+          # Temurin has no JDK 25 for Windows on arm64
+          distribution: 'zulu'
           java-version: '25'
           cache: sbt
       - name: Install sbt
