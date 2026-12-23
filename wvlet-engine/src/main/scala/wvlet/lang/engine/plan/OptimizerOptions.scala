@@ -2170,6 +2170,14 @@ enum Optimization(val name: String):
   case DistributedSharedSubplans extends Optimization("distributed_shared_subplans")
 
   /**
+    * With `distributed_shared_stages`, plan the body of a shared stage for its readers, as the
+    * local engine plans a shared CTE: keep only the rows that every reader's filter agrees on
+    * (TPC-DS q75's `d_year in (2001, 2002)`), and only distinct rows where no reader counts
+    * duplicates (q95's self join of web_sales)
+    */
+  case DistributedCTEReaderFilters extends Optimization("distributed_cte_reader_filters")
+
+  /**
     * With `distributed_stage_order_leases`, a distributed query's coordinator leases probe stages
     * held for a join filter and their builds before its other stages, those of the largest probe
     * first, and never defers the builds, so that the largest probe starts as soon as its filter is

@@ -56,6 +56,9 @@ import StageCutter.*
   * a build that fits even when its filters keep all of its table's rows broadcasts at the cut,
   * unchecked.
   *
+  * With `readerFilters` (the optimizer options to plan with; `distributed_cte_reader_filters`), the
+  * body of a shared stage is planned for its readers.
+  *
   * With `mergeJoins`, a partitioned join whose inputs are sorted sources and whose build is
   * estimated at least `mergeMinBuildRows` rows runs as a merge join: each producer stream is sorted
   * by the key, and each consumer task merges its streams. With `sortMergeJoins`, so does one whose
@@ -78,6 +81,7 @@ final case class CutOptions(
     broadcastBytes: Long = 1L << 30,
     sharedStages: Boolean = false,
     sharedSubplans: Boolean = false,
+    readerFilters: Option[OptimizerOptions] = None,
     mergeJoins: Boolean = false,
     mergeAnyKey: Boolean = true,
     mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
@@ -116,6 +120,8 @@ final case class CutOptions(
   def withAggregatePruning(b: Boolean): CutOptions           = copy(aggregatePruning = b)
   def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
   def withSharedSubplans(b: Boolean): CutOptions             = copy(sharedSubplans = b)
+  def withReaderFilters(o: OptimizerOptions): CutOptions     = copy(readerFilters = Some(o))
+  def noReaderFilters(): CutOptions                          = copy(readerFilters = None)
   def withMergeJoins(b: Boolean): CutOptions                 = copy(mergeJoins = b)
   def withMergeMinBuildRows(rows: Double): CutOptions        = copy(mergeMinBuildRows = rows)
   def withSortMergeJoins(b: Boolean): CutOptions             = copy(sortMergeJoins = b)
@@ -154,6 +160,7 @@ object CutOptions:
     filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
     sharedStages = o.isEnabled(Optimization.DistributedSharedStages),
     sharedSubplans = o.isEnabled(Optimization.DistributedSharedSubplans),
+    readerFilters = Option.when(o.isEnabled(Optimization.DistributedCTEReaderFilters))(o),
     // A consumer task merges only when its engine merges joins
     mergeJoins =
       o.isEnabled(Optimization.DistributedMergeJoin) && o.isEnabled(Optimization.MergeJoin),
@@ -220,6 +227,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
   private val sharedNeeds = java.util.IdentityHashMap[SharedCTE, mutable.BitSet]()
   private var recording   = true
   private var cteReads    = Map.empty[SharedCTE, Int]
+  // The bodies of the computed-once CTEs planned for their readers ([[planSharedBodies]])
+  private val sharedBodies = java.util.IdentityHashMap[SharedCTE, RuntimePlan]()
 
   /**
     * The stage of a shared CTE: hashed by `keys` (positions) when its rows are spread over tasks,
@@ -245,7 +254,11 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     nextId = maxColumnId(plan) + 1
     val prepared = prepare(plan)
     // Every reader's columns are known before a shared body is cut: readers in bodies too
-    cteReads.keys.filter(computedOnce).foreach(c => prepare(c.body))
+    options.readerFilters match
+      case Some(o) =>
+        planSharedBodies(plan, prepared, o)
+      case None =>
+        cteReads.keys.filter(computedOnce).foreach(c => prepare(c.body))
     recording = false
     val (fragment, dist) = cutNode(prepared)
     close(fragment, dist, ExchangePartitioning.Gather)
@@ -260,6 +273,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       out
     else
       StageCutter(options, broadcastAtCut ++ stuck).cut(input)
+
+  end cut
 
   private def newColumn(name: String, ptype: PType): Column =
     val c = Column(ColumnId(nextId), name, ptype)
@@ -983,15 +998,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     * its output with `columnPruning` (union inputs and join outputs narrowed)
     */
   private def prepare(p: RuntimePlan, needed: Option[Set[ColumnId]] = None): RuntimePlan =
-    def inlineAll(x: RuntimePlan): RuntimePlan =
-      x match
-        case r: CTERef if !computedOnce(r.cte) =>
-          inlineAll(inlineCTE(r))
-        case r: CTERef =>
-          r
-        case other =>
-          other.withChildren(other.children.map(inlineAll))
-    val inlined = inlineAll(p)
+    val inlined = inlineCTEs(p)
     if options.columnPruning then
       PruneColumns.prune(
         inlined,
@@ -1002,6 +1009,16 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       )
     else
       inlined
+
+  /** `p` with the shared CTEs that aren't computed once inlined */
+  private def inlineCTEs(p: RuntimePlan): RuntimePlan =
+    p match
+      case r: CTERef if !computedOnce(r.cte) =>
+        inlineCTEs(inlineCTE(r))
+      case r: CTERef =>
+        r
+      case other =>
+        other.withChildren(other.children.map(inlineCTEs))
 
   private lazy val pruneOptions: OptimizerOptions =
     if options.aggregatePruning then
@@ -1020,6 +1037,99 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         else
           positions
       )
+
+  /**
+    * Plan the body of each shared CTE computed once for its readers, as the local engine does when
+    * it lowers one ([[SharedResults]]): keep the rows that the readers' filters agree on, and only
+    * the distinct rows where no reader counts duplicates. A body is planned after every body that
+    * reads it, whose own readers' filters may reach the filters above that read
+    */
+  private def planSharedBodies(
+      plan: RuntimePlan,
+      prepared: RuntimePlan,
+      o: OptimizerOptions
+  ): Unit =
+    val optimizer = Optimizer.default(o, newColumnId = Some(() => newColumn("", PType.Int64).id))
+    val filters = java.util.IdentityHashMap[SharedCTE, mutable.ArrayBuffer[Option[JoinCondition]]]()
+    val counted = mutable.Set.empty[SharedCTE]
+    def read(cte: SharedCTE, filter: Option[JoinCondition], inSet: Boolean): Unit =
+      filters.computeIfAbsent(cte, _ => mutable.ArrayBuffer.empty) += filter
+      if !inSet then
+        counted += cte
+    def readers(p: RuntimePlan, inSet: Boolean): Unit =
+      p match
+        case Filter(CTERef(cte, columns), cond, counts) =>
+          val e = cte.overBody(columns, cond.expr)
+          read(
+            cte,
+            Some(JoinCondition(BExpr(e), PushDownFilters.remapCounts(cond.expr, e, counts))),
+            ReduceSemiJoins.childContexts(p, inSet).head
+          )
+        case CTERef(cte, _) =>
+          read(cte, None, inSet)
+        case _ =>
+          p.children.zip(ReduceSemiJoins.childContexts(p, inSet)).foreach(readers(_, _))
+
+    readers(prepared, inSet = false)
+    readersFirst(plan)
+      .filter(computedOnce)
+      .foreach { cte =>
+        // A body may only read another CTE (`distributed_shared_subplans`), planned through it
+        val body        = inlineCTEs(cte.body)
+        val readFilters = Option(filters.get(cte)).map(_.toSeq).getOrElse(Nil)
+        val agreed      =
+          if readFilters.nonEmpty && readFilters.forall(_.nonEmpty) &&
+            o.isEnabled(Optimization.PushDownFilters) &&
+            o.isEnabled(Optimization.PushDownCTEFilters)
+          then
+            PushDownFilters.shared(readFilters.flatten)
+          else
+            Nil
+        val filtered =
+          if agreed.isEmpty then
+            body
+          else
+            optimizer.pushFilters(body, agreed)
+        val needed = Option(sharedNeeds.get(cte))
+          .map(_.toSet[Int].map(body.output(_).id))
+          .getOrElse(body.output.map(_.id).toSet)
+        val inSet =
+          readFilters.nonEmpty && !counted.contains(cte) &&
+            o.isEnabled(Optimization.ReduceSemiJoins)
+        val reduced =
+          if inSet then
+            optimizer.reduceSemiJoins(optimizer.pruneColumns(filtered, needed), needed)
+          else
+            filtered
+        val planned = optimizer.pushScanFilters(
+          if agreed.isEmpty then
+            reduced
+          else
+            optimizer.afterReaderFilters(reduced)
+        )
+        sharedBodies.put(cte, planned)
+        readers(prepare(planned, Some(needed)), inSet)
+      }
+
+  end planSharedBodies
+
+  /**
+    * The shared CTEs read in `plan` and in their bodies, each after the ones whose bodies read it
+    */
+  private def readersFirst(plan: RuntimePlan): Seq[SharedCTE] =
+    val visited                    = java.util.IdentityHashMap[SharedCTE, Unit]()
+    var order                      = List.empty[SharedCTE]
+    def walk(p: RuntimePlan): Unit =
+      p match
+        case CTERef(cte, _) =>
+          if !visited.containsKey(cte) then
+            visited.put(cte, ())
+            walk(cte.body)
+            order = cte :: order
+        case other =>
+          other.children.foreach(walk)
+    walk(plan)
+    order
 
   /** A read of a shared CTE as the CTE's body, which this reader computes again */
   private def inlineCTE(r: CTERef): RuntimePlan =
@@ -1053,11 +1163,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
   // A read of `r.cte`'s stage, cut once: hashed reads spread over tasks, gathered ones in task 0
   private def readShared(r: CTERef): (RuntimePlan, Dist) =
     val s = Option(sharedStages.get(r.cte)).getOrElse {
-      val body      = r.cte.body
+      val body      = sharedBodies.getOrDefault(r.cte, r.cte.body)
       val positions = Option(sharedNeeds.get(r.cte))
         .map(_.toIndexedSeq)
-        .getOrElse(body.output.indices)
-      val wanted   = positions.map(body.output(_))
+        .getOrElse(r.cte.body.output.indices)
+      // A body planned for its readers may output only the columns they read
+      val wanted   = positions.map(r.cte.body.output(_))
       val pruned   = prepare(body, Some(wanted.map(_.id).toSet))
       val narrowed =
         if pruned.output.map(_.id) == wanted.map(_.id) then

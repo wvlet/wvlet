@@ -310,6 +310,7 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_worker_shared_blooms",
         "distributed_scalar_subquery_joins",
         "distributed_shared_subplans",
+        "distributed_cte_reader_filters",
         "distributed_build_first_leases",
         "distributed_fair_leases",
         "distributed_having_build_filters",

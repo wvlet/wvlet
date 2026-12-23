@@ -688,6 +688,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only a planner with a cluster accelerator reads it, not the local plan",
     Optimization.DistributedSharedSubplans ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    Optimization.DistributedCTEReaderFilters ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedBuildFirstLeases ->
       "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedFairLeases ->
