@@ -743,6 +743,9 @@ class QueryExecutor(
     save match
       case _: UpdateColumns | _: Delete =>
         false
+      // Nothing to save, so nothing to ship or estimate
+      case s: SaveTo if s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName)) =>
+        false
       case _ =>
         // Remote parts are registered on the profile's engine session
         activeEngineSession.exists(_ eq engineSession) &&
@@ -754,14 +757,32 @@ class QueryExecutor(
     * may copy a whole table, so `maxRemoteRows` doesn't apply
     */
   private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
-    val mark = copies.size
+    val mark    = copies.size
+    val limited = limitsRemoteRows
+    limitsRemoteRows = false
     try
-      withRegisteredParts(shipPinnedInputs(save.child), Some(runShipper), limitRows = false) {
-        (cut, parts) =>
-          logParts(parts)
-          saveWithStagedSources(withSaveInputs(save)(_ => cut))
+      withRegisteredParts(shipPinnedInputs(save.child), Some(runShipper)) { (cut, parts) =>
+        logParts(parts)
+        saveWithStagedSources(withSaveInputs(save)(_ => withColumnNamesOf(save.child, cut)))
       }
-    finally dropCopies(mark)
+    finally
+      limitsRemoteRows = limited
+      dropCopies(mark)
+
+  // A join that runs in one part returns the columns of the same name under distinct names, which
+  // must not become the names of the saved columns
+  private def withColumnNamesOf(query: Relation, cut: LogicalPlan): LogicalPlan =
+    val names = query.relationType.fields.map(_.name)
+    cut match
+      case r: Relation if names.distinct.size < names.size =>
+        AliasedRelation(
+          r,
+          UnquotedIdentifier("_wv_saved", query.span),
+          Some(names.map(NamedType(_, DataType.UnknownType)).toList),
+          query.span
+        )
+      case _ =>
+        cut
 
   /** A view keeps its query, not rows, so it can't read tables staged for one statement */
   private def checkViewInputs(view: CreateView)(using context: Context): Unit =
@@ -2008,6 +2029,9 @@ class QueryExecutor(
 
   end forDialect
 
+  // Off while a save runs, also for the inputs it ships
+  private var limitsRemoteRows = true
+
   /** The row budget of a statement's remote parts on a connector, from `maxRemoteRows` */
   private def rowBudgetOf(config: ConnectorConfig): Option[RemoteRowBudget] =
     val limit: Option[Long] =
@@ -2076,14 +2100,12 @@ class QueryExecutor(
     * a table read from its connector when the engine scans it, and run `body` over the cut
     * statement. The parts are dropped afterwards. Each part's estimate is fetched from its
     * connector while the statement is cut, once per (connector, sql), except for parts holding
-    * `explain`'s placeholder rows. With `limitRows`, the parts count against their connector's
-    * `maxRemoteRows`
+    * `explain`'s placeholder rows
     */
   private def withRegisteredParts[A](
       plan: LogicalPlan,
       shipper: Option[FederationShipping.Shipper],
-      placeholders: Boolean = false,
-      limitRows: Boolean = true
+      placeholders: Boolean = false
   )(body: (LogicalPlan, Seq[RegisteredPart]) => A)(using Context): A =
     val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
     val parts      = List.newBuilder[RegisteredPart]
@@ -2105,7 +2127,7 @@ class QueryExecutor(
             else
               () => RemoteEstimate.unknown
           val budget =
-            if limitRows then
+            if limitsRemoteRows then
               budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
             else
               None
