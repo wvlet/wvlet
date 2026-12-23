@@ -73,11 +73,7 @@ object ClusterHttp:
       }
       .toMap
 
-  /**
-    * Send a reply's last bytes without waiting for the client to acknowledge the ones before: a
-    * reply of about 8 to 64 KB takes two writes, and the second one waited for a delayed ACK (40 ms
-    * on Linux). The JDK reads this property once, at the first server of the process
-    */
+  // Set before the first JDK server of the process, which reads it once
   private def noDelay(): Unit =
     val name = "sun.net.httpserver.nodelay"
     if System.getProperty(name) == null then
