@@ -25,7 +25,7 @@ save to products
 
 - `create database` makes a database in the folder `data/mydb` and names it `mydb`, after the folder. With `if not exists`, the same script also works on later runs: it opens the database that is already there.
 - `use mydb` makes it the current database, so `products` means `mydb.products`.
-- `save to products` creates the table, or replaces its rows if it exists.
+- `save to products` creates the table, or replaces its rows and columns if it exists.
 
 ## Add and delete rows
 

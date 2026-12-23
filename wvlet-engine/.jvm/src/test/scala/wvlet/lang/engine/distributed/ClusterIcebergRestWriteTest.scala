@@ -219,6 +219,9 @@ class ClusterIcebergRestWriteTest extends UniTest:
       stored.size > 2 shouldBe true
       s.write(s"${copy}\nwhere id < 10")
       ids(s.c) shouldBe (0L until 10L)
+      s.write(s"from '${source}' where id < 5 select id")
+      ids(s.c) shouldBe (0L until 5L)
+      s.c.columns("sales", "t").get.names shouldBe Seq("id")
       s.write(s"${copy}\nwhere id < 0")
       ids(s.c) shouldBe Nil
       s.cluster.stats.resultRows.get() shouldBe 0L

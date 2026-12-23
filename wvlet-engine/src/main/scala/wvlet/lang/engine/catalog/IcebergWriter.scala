@@ -120,7 +120,8 @@ object IcebergWriter:
   /**
     * Commit `batches` to the Iceberg table at `path` with uni's `mode`. With `replacedFiles`
     * (Overwrite only), the commit removes just those data files, as [[ParquetSource.dataFiles]]
-    * lists them; `properties` are table properties the commit sets
+    * lists them; `properties` are table properties the commit sets. Without `overwriteSchema`, an
+    * overwrite keeps the columns that `schema` lacks
     */
   private[engine] def write(
       path: String,
@@ -130,16 +131,17 @@ object IcebergWriter:
       partitionBy: Seq[String] = Nil,
       writeOptions: wvlet.uni.cloud.parquet.ParquetWriteOptions = ParquetWriteOptions.default,
       replacedFiles: Seq[String] = Nil,
-      properties: Map[String, String] = Map.empty
+      properties: Map[String, String] = Map.empty,
+      overwriteSchema: Boolean = true
   ): Unit =
     val pschema = DataFileWriter.parquetSchemaOf(schema)
-    var options = ParquetDatasetWriteOptions
-      .default
+    var options = optionsOf(mode)
       .withTableFormat(ParquetTableFormat.Iceberg)
-      .withMode(mode)
       .withPartitionBy(partitionBy*)
       .withWriteOptions(writeOptions)
       .withTableProperties(properties)
+    if !overwriteSchema || replacedFiles.nonEmpty then
+      options = options.withOverwriteSchema(false)
     if replacedFiles.nonEmpty then
       options = options.withReplacedFiles(replacedFiles)
     try
@@ -149,6 +151,13 @@ object IcebergWriter:
         throw failed(path, e)
 
   end write
+
+  /** Options of `mode`, whose overwrite gives the table exactly the columns of the rows */
+  private[catalog] def optionsOf(mode: ParquetWriteMode): ParquetDatasetWriteOptions =
+    ParquetDatasetWriteOptions
+      .default
+      .withMode(mode)
+      .withOverwriteSchema(mode == ParquetWriteMode.Overwrite)
 
   private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
     .NOT_IMPLEMENTED

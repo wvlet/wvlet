@@ -118,6 +118,20 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
       case other =>
         other
 
+  test("DuckDB reads only the columns of the last save to") {
+    run("""from [[1, 'a', 10], [2, 'b', 20]] as t(id, name, n)
+save to narrowed""")
+    run("""from [[3, 30], [4, 40]] as t(id, n)
+save to narrowed""")
+    check("main/narrowed", Seq(Seq(3L, 30L), Seq(4L, 40L)))
+    // A column that comes back has none of its old values
+    run("""from [['c', 5]] as t(name, id)
+save to narrowed""")
+    run("""from [[6]] as t(id)
+append to narrowed""")
+    check("main/narrowed", Seq(Seq("c", 5L), Seq(null, 6L)))
+  }
+
   test("DuckDB reads saved and appended tables") {
     run("""from [[1, 'a'], [2, 'b']] as t(id, name)
           |save to items

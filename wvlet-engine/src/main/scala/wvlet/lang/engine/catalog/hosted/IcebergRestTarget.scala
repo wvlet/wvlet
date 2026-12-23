@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.DatabaseSink
@@ -31,7 +32,6 @@ import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergLoadedTable
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
-import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.json.JSON.*
@@ -195,7 +195,7 @@ private[hosted] class IcebergRestTarget(
           client.newFileCommit(
             id,
             DataFileWriter.parquetSchemaOf(schema),
-            ParquetDatasetWriteOptions.default.withMode(mode)
+            IcebergWriter.optionsOf(mode)
           )
         catch
           case e: ParquetException =>

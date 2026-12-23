@@ -181,7 +181,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   def truncate(name: String): TableSource =
     writable(catalog.get(name), "truncate") match
       case m: WarehouseTable =>
-        register(wh(name).replace(name, unqualified(m.schema), Nil))
+        register(wh(name).removeRows(name, unqualified(m.schema)))
       case table =>
         register(MemTable(table.name, table.schema, Nil))
 
@@ -631,7 +631,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val (scan, conds) = deleteInput(input)
     table match
       case m: WarehouseTable if conds.isEmpty =>
-        register(wh(name).replace(name, unqualified(m.schema), Nil))
+        register(wh(name).removeRows(name, unqualified(m.schema)))
       case m: WarehouseTable =>
         deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan)))
       case _ =>

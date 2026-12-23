@@ -99,7 +99,7 @@ The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or
 | Writing | Local tables with `metadata/vN.metadata.json`, as the Wvlet engine and Hadoop catalogs create them |
 | Catalog-owned tables (such as those of pyiceberg) | Read-only, or [written through their REST catalog](../connectors/iceberg-rest.md#write-tables) |
 
-- `save to '<dir>' with format: 'iceberg'` creates a table in a new or empty folder, or replaces the rows of an existing Iceberg table. It keeps the table's partitioning unless you give `partition_by` or the result drops a partition column. Any other non-empty folder is an error.
+- `save to '<dir>' with format: 'iceberg'` creates a table in a new or empty folder, or replaces the rows and columns of an existing Iceberg table. It keeps the table's partitioning unless you give `partition_by` or the result drops a partition column. Any other non-empty folder is an error.
 - `append to` needs an existing table, matches columns by position, and checks the constraints of a table made by `create table`.
 - Other engines don't see the defaults and constraints of a `create table` declaration, so they can write rows that break them.
 - A table with Iceberg branches or tags other than `main` can't be renamed.
