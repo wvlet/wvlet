@@ -126,6 +126,8 @@ final class JoinBuild(
         flat = null
         matched = null
         excluded = null
+        if hasLargeBloom then
+          filters.foreach(_.dropRowFilter())
       }
       memory.release()
 
@@ -198,6 +200,12 @@ final class JoinBuild(
     * when its key range fits one (`large_build_row_filter`)
     */
   var largeRowFilters: Boolean = true
+
+  /**
+    * Whether a build with more than [[RowKeyFilter.MaxKeys]] rows whose key range fits no bitmap
+    * sets a Bloom filter, filled in tasks (`large_build_bloom_filter`)
+    */
+  var largeBloomFilters: Boolean = true
 
   /**
     * Whether a spilled build past [[RowKeyFilter.MaxKeys]] rows sets the bitmap an in-memory one
@@ -402,7 +410,20 @@ final class JoinBuild(
     if spilled == null then
       filters
         .groupBy(_.key)
-        .foreach((k, fs) => RuntimeFilter.setAll(fs, rawKeys(k), valid, nv, steps, largeRowFilters))
+        .foreach((k, fs) =>
+          RuntimeFilter.setAll(
+            fs,
+            rawKeys(k),
+            valid,
+            nv,
+            steps,
+            largeRowFilters,
+            if largeBloomFilters then
+              reserveBloom
+            else
+              null
+          )
+        )
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
@@ -460,6 +481,16 @@ final class JoinBuild(
       memory.reserve(structure - rows * JoinBuild.IndexBytesPerRow)
 
   end buildTable
+
+  // Counts a large Bloom filter until the build is freed. False past the spill threshold or a limit:
+  // the query can do without the filter
+  private def reserveBloom(bytes: Long): Boolean =
+    val fits = memory.spillHeadroom >= bytes && memory.reserveIfRoom(bytes)
+    if fits then
+      hasLargeBloom = true
+    fits
+
+  private var hasLargeBloom = false
 
   /** The bytes of the build's chains, tables or direct index, and match marks */
   private def structureBytes: Long =
@@ -1082,6 +1113,11 @@ class HashJoinOp(
   /** Whether tasks fill a spilled build's Bloom filter (`spill_bloom_parallel_fill`) */
   def withParallelBloomFill(enabled: Boolean): this.type =
     joinBuild.parallelBloomFill = enabled
+    this
+
+  /** Whether builds past `RowKeyFilter.MaxKeys` rows may set Bloom filters */
+  def withLargeBloomFilters(enabled: Boolean): this.type =
+    joinBuild.largeBloomFilters = enabled
     this
 
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */
