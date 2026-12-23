@@ -20,11 +20,13 @@ Extract a [release package](install.md#release-packages) with a bundled runtime 
 
 ```bash
 sudo mkdir -p /opt/wvlet /etc/wvlet
-sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
 sudo useradd --system --home-dir /var/lib/wvlet wvlet
-sudo install -d -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet
+sudo install -d -m 700 -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet
 /opt/wvlet/bin/wvlet version
 ```
+
+Only the service's user can read `/var/lib/wvlet`, which will hold credentials, everyone's queries, and results.
 
 ## 2. Choose the data
 
@@ -124,6 +126,7 @@ After=network-online.target
 User=wvlet
 EnvironmentFile=/etc/wvlet/wvlet.env
 StateDirectory=wvlet
+StateDirectoryMode=0700
 ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet $WVLET_SERVER_OPTS
 # The JVM's exit code after SIGTERM
 SuccessExitStatus=143
@@ -141,10 +144,13 @@ Start it, and check that it answers `ok`:
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now wvlet-server
-curl http://localhost:9090/ready
+curl --retry 30 --retry-delay 1 --retry-connrefused http://localhost:9090/ready
+sudo journalctl -u wvlet-server | grep 'Web UI'
 ```
 
-If it doesn't, `journalctl -u wvlet-server` shows why.
+The second command must show port 9090. If another program holds that port, the server moves to the next free one, and the proxy of the next step would send your users' keys to that program. Then choose another port with `--port` in `WVLET_SERVER_OPTS`, and use it in the proxy too.
+
+If the server doesn't answer, `sudo journalctl -u wvlet-server` shows why.
 
 ## 5. Add HTTPS
 
@@ -209,7 +215,7 @@ Check it with a user's key as well as the admin's, since the admin passes every 
 
 ## Keep it running
 
-- **Change access** as an admin, without a restart: `wvlet run -p company "grant read on catalog company to user 'bob'"`.
+- **Change access** as an admin, without a restart: `wvlet run -p company "revoke read on catalog company from org acme"`, then `"grant read on table company.main.orders to user 'alice'"` to narrow it to one table.
 - **Add or remove a key** in `/etc/wvlet/api-keys.json`, then run `sudo systemctl restart wvlet-server`. The server reads keys only when it starts, and queries that are running then fail.
 - **Back up** `/etc/wvlet` and `/var/lib/wvlet`, which hold the settings, grants, deployed projects, and job history.
 - **Monitor** `/ready`, which needs no key, and scrape [`/metrics`](remote-server.md#metrics-and-health-checks).
@@ -219,7 +225,7 @@ Check it with a user's key as well as the admin's, since the admin passes every 
   ```bash
   sudo systemctl stop wvlet-server
   sudo rm -rf /opt/wvlet && sudo mkdir /opt/wvlet
-  sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+  sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
   sudo systemctl start wvlet-server
   ```
 

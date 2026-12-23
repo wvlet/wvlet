@@ -37,7 +37,7 @@ On each host:
 
    ```bash
    sudo mkdir -p /opt/wvlet /etc/wvlet
-   sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+   sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
    sudo useradd --system --home-dir /var/lib/wvlet wvlet
    ```
 
@@ -133,7 +133,7 @@ With systemd, replace the package while the service is stopped. Remove the old o
 ```bash
 sudo systemctl stop wvlet-worker   # wvlet-server on the server's host
 sudo rm -rf /opt/wvlet && sudo mkdir /opt/wvlet
-sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
 sudo systemctl start wvlet-worker
 ```
 
