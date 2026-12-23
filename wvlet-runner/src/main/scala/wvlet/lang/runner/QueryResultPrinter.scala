@@ -151,16 +151,7 @@ object TSVFormat extends QueryResultFormat:
   def printTableRows(tableRows: TableRows): String =
     val fieldNames = tableRows.schema.fields.map(_.name.name).toIndexedSeq
     val header     = fieldNames.mkString("\t")
-    val data       = tableRows
-      .rows
-      .map { row =>
-        fieldNames
-          .map { fieldName =>
-            row.get(fieldName).map(x => printElem(x)).getOrElse("")
-          }
-          .mkString("\t")
-      }
-      .mkString("\n")
+    val data       = tableRows.valueRows.map(_.map(printElem).mkString("\t")).mkString("\n")
     s"${header}\n${data}"
 
 end TSVFormat
@@ -234,16 +225,7 @@ class PrettyBoxFormat(maxWidth: Option[Int], maxColWidth: Int)
             _.dataType.typeDescription
           }
 
-      var rowCount = 0
-      tableRows
-        .rows
-        .foreach { row =>
-          val sanitizedRow = row.map { (k, v) =>
-            Option(v).map(v => printElem(v)).getOrElse("")
-          }
-          rowCount += 1
-          rows += sanitizedRow.toSeq
-        }
+      tableRows.valueRows.foreach(row => rows += row.map(printElem))
       rows.result()
 
     val maxColSize: IndexedSeq[Int] =

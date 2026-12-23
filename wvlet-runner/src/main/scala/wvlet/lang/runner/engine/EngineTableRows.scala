@@ -20,8 +20,6 @@ import wvlet.lang.model.DataType
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ValueSource
 
-import scala.collection.immutable.ListMap
-
 /**
   * Converts an engine result into the runner's [[TableRows]], so `test` assertions, printers, and
   * the web UI read engine results like any connector's
@@ -33,10 +31,13 @@ object EngineTableRows:
     val schema = schemaOf(result.schema)
     val names  = result.schema.names
     if names.distinct.size < names.size then
-      // Duplicate column names collapse in a row map: keep the positional rows too
-      val rows = result.toExternalRows(rowLimit)
-      val maps = rows.map(r => ListMap.from(names.indices.map(i => names(i) -> r(i))))
-      TableRows(schema, maps, result.numRows, Some(rows), result.hasMoreRows, ValueSource.Engine)
+      TableRows.ofPositional(
+        schema,
+        result.toExternalRows(rowLimit),
+        result.numRows,
+        result.hasMoreRows,
+        ValueSource.Engine
+      )
     else
       TableRows(
         schema,

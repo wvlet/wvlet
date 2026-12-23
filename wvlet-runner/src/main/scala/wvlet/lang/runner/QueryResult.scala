@@ -91,7 +91,8 @@ enum ValueSource:
 
 /**
   * Rows of a query, keyed by column name. `positionalRows` holds the same rows by column position
-  * when column names repeat (e.g. `select a, b as a`), where the maps keep only one of the values
+  * when column names repeat (e.g. `select a.name, b.name`), where the maps keep only one of the
+  * values. Build one with [[TableRows.ofPositional]] and read every column with [[valueRows]]
   */
 case class TableRows(
     schema: RelationType,
@@ -104,6 +105,18 @@ case class TableRows(
     valueSource: ValueSource = ValueSource.Text
 ) extends QueryResult:
   def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
+
+  /** The rows as one value per column of the schema, in its order */
+  def valueRows: Seq[IndexedSeq[Any]] = positionalRows.getOrElse {
+    val names = schema.fields.map(_.name.name).toIndexedSeq
+    // Looking a name up scans the ListMap, so rows in the schema's order are read as they are
+    rows.map { row =>
+      if row.keysIterator.sameElements(names) then
+        row.valuesIterator.toIndexedSeq
+      else
+        names.map(row.getOrElse(_, null))
+    }
+  }
 
   /** The same result with only its first n rows */
   def take(n: Int): TableRows =
@@ -133,35 +146,38 @@ case class TableRows(
 end TableRows
 
 object TableRows:
+  /** A result of rows by column position, which are kept when the schema repeats a column name */
+  def ofPositional(
+      schema: RelationType,
+      rows: Seq[IndexedSeq[Any]],
+      totalRows: Int,
+      hasMoreRows: Boolean = false,
+      valueSource: ValueSource = ValueSource.Text
+  ): TableRows =
+    val names = schema.fields.map(_.name.name)
+    TableRows(
+      schema,
+      rows.map(row => ListMap.from(names.iterator.zip(row.iterator))),
+      totalRows,
+      positionalRows = Option.when(names.distinct.size < names.size)(rows),
+      hasMoreRows = hasMoreRows,
+      valueSource = valueSource
+    )
+
   /**
     * Adapt a cross-platform [[wvlet.lang.compiler.connector.QueryResult]] (from
     * `SqlConnector.execute`) into the runner's [[TableRows]]. Rows come back as
-    * `Seq[Option[String]]`; we zip with the declared column names to build the
-    * `ListMap[String, Any]` shape downstream renderers (web UI, REPL printer) already expect.
-    * `None` cells map to `null` to match the JDBC path, where `rs.getString` + `wasNull()` produces
-    * the same effective representation.
+    * `Seq[Option[String]]`, one value per declared column. `None` cells map to `null` to match the
+    * JDBC path, where `rs.getString` + `wasNull()` produces the same effective representation.
     */
   def fromCrossPlatformResult(
       r: wvlet.lang.compiler.connector.QueryResult,
       rowLimit: Int
   ): TableRows =
-    val outputType    = DataType.SchemaType(None, Name.NoTypeName, r.columns.toList)
-    val columnNames   = r.columns.map(_.name.name)
-    val truncatedRows =
-      r.rows
-        .iterator
-        .take(rowLimit)
-        .map { row =>
-          val pairs = columnNames
-            .iterator
-            .zip(row.values.iterator)
-            .map { case (name, value) =>
-              name -> value.orNull.asInstanceOf[Any]
-            }
-          ListMap.from(pairs)
-        }
-        .toList
-    TableRows(outputType, truncatedRows, r.rowCount)
+    val outputType = DataType.SchemaType(None, Name.NoTypeName, r.columns.toList)
+    val rows       =
+      r.rows.iterator.take(rowLimit).map(_.values.map(v => v.orNull: Any).toIndexedSeq).toList
+    ofPositional(outputType, rows, r.rowCount)
 
 end TableRows
 

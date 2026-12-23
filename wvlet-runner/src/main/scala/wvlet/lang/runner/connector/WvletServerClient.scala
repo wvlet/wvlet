@@ -33,7 +33,6 @@ import wvlet.uni.http.Http
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
-import scala.collection.immutable.ListMap
 import scala.util.Try
 
 /**
@@ -108,9 +107,8 @@ class WvletServerClient(
                   )
                 }
                 .toList
-            val names = fields.map(_.name.name)
-            val rows  = r.rows.map(row => ListMap.from(names.zip(row))).toList
-            TableRows(
+            val rows = r.rows.map(_.toIndexedSeq).toList
+            TableRows.ofPositional(
               SchemaType(None, Name.NoTypeName, fields),
               rows,
               r.actualTotalRows.getOrElse(rows.size),

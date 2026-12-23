@@ -461,7 +461,6 @@ object EditorOutput:
   def of(result: QueryResult): Option[EditorOutput] =
     result match
       case t: TableRows =>
-        val rows = t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq))
         Some(
           EditorOutput(
             kind = "table",
@@ -470,7 +469,7 @@ object EditorOutput:
                 .fields
                 .map(f => EditorColumn(f.name.name, f.dataType.typeDescription, f.isNumeric))
                 .toList,
-            rows = rows.map(_.map(display).toList).toList,
+            rows = t.valueRows.map(_.map(display).toList).toList,
             rowCount = t.rowCountText,
             truncated = t.isTruncated
           )

@@ -1002,14 +1002,12 @@ class QueryService(
       case _ =>
         None
 
-  private def toApiResult(t: TableRows): ApiQueryResult =
-    val fields = t.schema.fields
-    ApiQueryResult(
-      schema = fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
-      rows = t.rows.map(row => fields.map(f => row.getOrElse(f.name.name, null)).toSeq).toSeq,
-      actualTotalRows = Some(t.totalRows),
-      hasMoreRows = t.hasMoreRows
-    )
+  private def toApiResult(t: TableRows): ApiQueryResult = ApiQueryResult(
+    schema = t.schema.fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
+    rows = t.valueRows,
+    actualTotalRows = Some(t.totalRows),
+    hasMoreRows = t.hasMoreRows
+  )
 
 end QueryService
 

@@ -253,6 +253,10 @@ class OltpSourceQueryTest extends UniTest:
       """from app.accounts as a join app.accounts as b on a.id = b.id + 1
         |where a.id >= 3 and b.id <= 2
         |select a.name as a_name, b.name as b_name""".stripMargin -> Seq("carol\tbob"),
+      // Two output columns of the same name keep their own values
+      """from app.accounts as a join app.accounts as b on a.id = b.id + 1
+        |where a.id >= 3 and b.id <= 2
+        |select a.name, b.name""".stripMargin -> Seq("carol\tbob"),
       // Point gets of an int and a text key column
       """from app.stock join app.accounts on stock.w_id = accounts.id
         |where stock.w_id in (1, 2) and stock.item = 'a'

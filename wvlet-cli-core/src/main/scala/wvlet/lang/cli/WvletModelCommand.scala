@@ -107,11 +107,7 @@ object WvletModelCommand:
     WvletCliCommands
       .lastTableRows(r)
       .map { t =>
-        t.positionalRows
-          .getOrElse(t.rows.map(_.values.toIndexedSeq))
-          .map(_.map(v => String.valueOf(v)).mkString("\u0001"))
-          .toList
-          .sorted
+        t.valueRows.map(_.map(v => String.valueOf(v)).mkString("\u0001")).toList.sorted
       }
       .getOrElse(Nil)
 
