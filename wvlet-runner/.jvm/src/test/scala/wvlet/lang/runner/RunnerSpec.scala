@@ -111,6 +111,9 @@ trait RunnerSpec(
           handleError(e)
     }
 
+  protected def specFileNames: Set[String] =
+    compiler.localCompilationUnits.map(_.sourceFile.fileName).toSet
+
   protected def runSpec(unit: CompilationUnit): QueryResult =
     trace(s"compiling: ${unit.sourceFile}")
     val compileResult = compiler.compileSingleUnit(unit)
@@ -140,11 +143,7 @@ trait RunnerSpec(
 
 end RunnerSpec
 
-class RunnerSpecBasic
-    extends RunnerSpec(
-      "spec/basic",
-      ignoredSpec = Map("table-value-constant.wv" -> "Need to support table value constant")
-    )
+class RunnerSpecBasic extends RunnerSpec("spec/basic")
 
 class RunnerSpecTPCH extends RunnerSpec("spec/tpch", prepareTPCH = true)
 

@@ -99,6 +99,7 @@ limit 5
 | `SELECT COUNT(*) FROM t` | `from t count` |
 | `SELECT k, COUNT(*) AS n FROM t GROUP BY k` | `from t group by k agg _.count as n` |
 | `... GROUP BY k HAVING SUM(v) > 10` | `group by k agg v.sum as s where s > 10` |
+| `... QUALIFY row_number() OVER (...) = 1` | `select ..., row_number() over (...) as rn`, then `where rn = 1` |
 | `SELECT COUNT(DISTINCT u) FROM t` | `from t agg u.count_distinct as users` |
 | `... ORDER BY n DESC LIMIT 10` | `order by n desc limit 10` |
 | `FROM a JOIN b ON a.id = b.a_id` | `from a join b on a.id = b.a_id` |
@@ -106,6 +107,7 @@ limit 5
 | `q1 UNION ALL q2` | `q1 concat { q2 }` |
 | `WITH x AS (q) SELECT ... FROM x` | `with x as { q } from x ...` |
 | `CAST(x AS INT)` | `x::int` |
+| `x::INT[]` | `x::array[int]` |
 | `CASE WHEN c THEN a ELSE b END` | `if c then a else b` |
 | `VALUES (1, 'a'), (2, 'b')` | `val t(id, name) = [[1, 'a'], [2, 'b']]` then `from t` |
 

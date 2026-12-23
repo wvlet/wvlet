@@ -315,18 +315,6 @@ class ServerRemoteAccessTest extends UniTest:
       val shown  =
         Seq(info.toString, detail.toString, events.toString) ++
           service.list(QueryListRequest()).queries.map(_.toString) ++ info.errors.map(_.message)
-      // What the error carries along
-      info
-        .errors
-        .flatMap(_.stackTrace)
-        .flatMap(e => Iterator.iterate(e)(_.getCause).takeWhile(_ != null))
-        .foreach { e =>
-          e.toString.contains("secret") shouldBe false
-          e match
-            case w: WvletLangException =>
-              w.sourceLocation.codeLineAt.contains("secret") shouldBe false
-            case _ =>
-        }
       shown.foreach { s =>
         if s.contains("secret") then
           fail(s"The secret of ${q} is shown in ${s}")

@@ -438,6 +438,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes whether queries count their memory against a limit, not the plan",
     // ParquetFooterCacheTest checks that the flag reuses parsed footers
     Optimization.ParquetFooterCache -> "Changes how often Parquet footers are parsed, not the plan",
+    // CsvSourceTest checks that a file reads the same rows with the flag off
+    Optimization.ParallelTextScans ->
+      "Changes how a CSV file is read, not the plan of the golden queries",
     // Folder scans and estimates read the same footers, only on more threads
     Optimization.ParallelFolderFooters ->
       "Changes how many threads parse a folder's footers, not the plan",
@@ -580,6 +583,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.BreakerBuildsFirst -> "Changes the order in which join builds run, not the plan",
     // RowKeyFilterTest checks the bitmap past MaxKeys
     Optimization.LargeBuildRowFilter ->
+      "Changes which per-row filter a large join build sets, not the plan",
+    // RowKeyFilterTest and LargeBuildBloomTest check the Bloom filter past MaxKeys
+    Optimization.LargeBuildBloomFilter ->
       "Changes which per-row filter a large join build sets, not the plan",
     // JoinSpillTest checks spilled joins with and without the Bloom filter
     Optimization.SpillJoinProbeBloom ->

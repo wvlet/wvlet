@@ -515,6 +515,24 @@ class ClusterLocalFilesTest extends UniTest:
     }
   }
 
+  test("should read a folder through a symbolic link, and a link to that link") {
+    Seq(folder(), partitions()).foreach { d =>
+      val link  = Files.createSymbolicLink(newDir().resolve("link"), d)
+      val chain = Files.createSymbolicLink(newDir().resolve("chain"), link)
+      Seq(link, chain).foreach { path =>
+        rowsOf(ParquetSource("t", path.toString)) shouldBe 4 * PerFile
+        withPlan(path.toString) { (plan, run) =>
+          plan.processBound shouldBe Map.empty
+          run().size shouldBe 4 * PerFile
+        }
+      }
+      withPlan(link.toString) { (_, run) =>
+        replace(filesUnder(d).last)
+        shouldFailAsChanged("file of a linked folder")(run())
+      }
+    }
+  }
+
   test("should keep an Iceberg table with files outside its location on the server") {
     val t        = iceberg(deletes = false)
     val metadata = metadataFile(t)

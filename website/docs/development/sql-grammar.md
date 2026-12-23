@@ -20,7 +20,7 @@ Reserved keywords have special meaning and cannot be used as unquoted identifier
 
 `ALTER`, `AND`, `ARRAY`, `AS`, `ASOF`, `BETWEEN`, `BY`, `CASE`, `CAST`, `CREATE`, `CROSS`, `DEALLOCATE`, `DELETE`, `DISTINCT`, `DROP`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXCLUDING`, `EXECUTE`, `EXISTS`, `EXTRACT`, `FALSE`, `FOR`, `FROM`, `FULL`, `GROUP`, `HAVING`, `IGNORE`, `IN`, `INCLUDING`, `INNER`, `INSERT`, `INTERSECT`, `INTO`, `IS`, `JOIN`, `LATERAL`, `LEFT`, `LIKE`, `LIMIT`, `MATCHED`, `NATURAL`, `NOT`, `NULL`, `NULLABLE`, `ON`, `ONLY`, `OR`, `ORDER`, `OUTER`, `OVER`, `OVERWRITE`, `PIVOT`, `PREPARE`, `QUALIFY`, `RECURSIVE`, `RESPECT`, `RIGHT`, `RLIKE`, `SELECT`, `SPECIFIC`, `TABLESAMPLE`, `THEN`, `TO`, `TRUE`, `TRY_CAST`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `UNPIVOT`, `UPSERT`, `USING`, `VALUES`, `WHEN`, `WHERE`, `WINDOW`, `WITH`.
 
-Some of them, such as `PIVOT`, `UNPIVOT`, `WINDOW`, and `QUALIFY`, have no grammar rule yet, but they are still reserved.
+Some of them, such as `PIVOT`, `UNPIVOT`, and `WINDOW`, have no grammar rule yet, but they are still reserved.
 
 Where the grammar needs a name, such as an alias after `AS`, the parser also accepts a reserved keyword: `select 1 as select` parses.
 
@@ -257,6 +257,7 @@ select:
       [ WHERE booleanExpression ]
       [ GROUP BY [ DISTINCT ] groupItem [, groupItem ]* ]
       [ HAVING booleanExpression ]
+      [ QUALIFY booleanExpression ]
 
 projectItem:
       expression [ [ AS ] columnAlias ]

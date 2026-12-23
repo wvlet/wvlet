@@ -152,6 +152,8 @@ trait PhysicalSteps:
       j.withSpill(true)
     if !enabled(Optimization.LargeBuildRowFilter) then
       j.withLargeRowFilters(false)
+    if !enabled(Optimization.LargeBuildBloomFilter) then
+      j.withLargeBloomFilters(false)
     if !enabled(Optimization.SpillJoinProbeBloom) then
       j.withSpillProbeBloom(false)
     if !enabled(Optimization.SpillTailLocalBuilds) then

@@ -175,7 +175,7 @@ private[distributed] class FragmentReader(
       case 1 =>
         SourceDescriptor.Json(str(), str(), opt(fileVersion()))
       case 2 =>
-        SourceDescriptor.Csv(str(), str(), opt(fileVersion()))
+        SourceDescriptor.Csv(str(), str(), opt(fileVersion()), bool())
       case 3 =>
         SourceDescriptor.Generated(str(), double(), str())
       case 4 =>
@@ -329,6 +329,10 @@ private[distributed] class FragmentReader(
         ParquetFilter.And(filter(), filter())
       case T.FOr =>
         ParquetFilter.Or(filter(), filter())
+      case T.FOneOf =>
+        ParquetFilter.OneOf(str(), seq(filterValue()))
+      case T.FNot =>
+        ParquetFilter.Not(filter())
       case T.FLocal =>
         local()
       case tag =>

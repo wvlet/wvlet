@@ -330,6 +330,13 @@ final class MemoryContext private[exec] (
   /** The most estimated bytes of scan parts the query had in flight at once */
   def peakScanBytes: Long = root.scanPeak.get()
 
+  /** The bytes the query can still reserve below its limit and the pool's capacity */
+  private[exec] def room: Long =
+    if pool == null then
+      Long.MaxValue
+    else
+      math.min(root.limitBytes - root.reserved.get(), pool.capacityBytes - pool.reservedBytes)
+
   /**
     * Reserve `bytes` unless the query would pass its limit or the pool its capacity: false then,
     * reserving nothing and failing nothing. Past the spill threshold it still reserves: for what a

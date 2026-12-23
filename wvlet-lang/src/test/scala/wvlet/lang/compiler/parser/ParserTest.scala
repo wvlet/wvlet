@@ -49,6 +49,28 @@ class ParserTest extends UniTest:
     e.getMessage shouldContain "is not supported"
   }
 
+  test("should reject empty brackets after a type and name the array type") {
+    def error(query: String): String =
+      val e = intercept[WvletLangException](
+        WvletParser(CompilationUnit.fromWvletString(query)).parse()
+      )
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      e.getMessage
+
+    error("from t select a::int[] as x") shouldContain "array[int]"
+    error("from t select cast(a as string[]) as x") shouldContain "array[string]"
+    error("from t select a::int[][] as x") shouldContain "array[int]"
+    error("from t select a::array[] as x") shouldContain "array[] has no element type"
+    error("type p = { ids: long[] }") shouldContain "array[long]"
+    error("def f(x: long): long[] = [x]") shouldContain "array[long]"
+    error("val t(xs: long[]) = [[[1]]]") shouldContain "array[long]"
+
+    Seq("a::array[int]", "a::array[int][0]", "a::decimal[10,2]", "a::map[string,int]").foreach {
+      e =>
+        WvletParser(CompilationUnit.fromWvletString(s"from t select ${e} as x")).parse()
+    }
+  }
+
   test("should parse a from query on the line after an import") {
     val p = WvletParser(CompilationUnit.fromWvletString("""import example.*
         |from adults
