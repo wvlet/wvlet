@@ -60,6 +60,93 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_comment) from ( select 1 as r, * from lineitem )"
   }
 
+  test("replace a column of a table with no schema when the new column reads it") {
+    sql("from lineitem add l_tax * 2 as l_tax, 1 as r") shouldBe
+      "select * replace (l_tax * 2 as l_tax), 1 as r from lineitem"
+    sql("from lineitem add to left 1 as r, abs(l_tax) as l_tax") shouldBe
+      "select 1 as r, * replace (abs(l_tax) as l_tax) from lineitem"
+    sql("from lineitem add l_tax * 2 as l_tax", DBType.BigQuery) shouldContain
+      "* replace (l_tax * 2 as l_tax)"
+    sql("from lineitem add l_tax * 2 as l_tax where l_tax > 1") shouldBe
+      "select * from ( select * replace (l_tax * 2 as l_tax) from lineitem ) where l_tax > 1"
+    // The name of a function or a lambda's argument isn't a column
+    sql("from lineitem add abs(l_tax) as abs") shouldBe "select *, abs(l_tax) as abs from lineitem"
+  }
+
+  test("write the name of each replaced column of a table with no schema") {
+    sql("from lineitem add l_tax") shouldBe "select * replace (l_tax as l_tax) from lineitem"
+    sql("from lineitem add row_number() over (order by l_tax) as l_tax") shouldBe
+      "select * replace (row_number() over (order by l_tax) as l_tax) from lineitem"
+  }
+
+  test("replace a column that a star or an unnamed column hides") {
+    val t = "from [[1, 10, 'a']] as t(id, k, s)"
+    sql(s"${t} select * add k + 1 as k") shouldContain "select * replace (k + 1 as k) from"
+    sql(s"${t} select * add k + 1 as k", DBType.Trino) shouldContain "select id, k + 1 as k, s from"
+    sql(s"${t} select *, 1 as m add m + 1 as m", DBType.Trino) shouldContain
+      "select id, k, s, m + 1 as m from"
+    sql(s"${t} select * add k + 1 as k add k + 1 as k", DBType.Trino) shouldContain
+      "select id, k + 1 as k, s from ( select id, k + 1 as k, s from"
+    sql(s"${t} select id, upper(s) add id + 1 as id") shouldContain
+      "select * replace (id + 1 as id) from"
+    sql("from lineitem select *, 1 as m add m + 1 as m") shouldContain
+      "select * replace (m + 1 as m) from"
+    sql("from lineitem group by l_tax add 'x' as l_tax") shouldContain
+      "select * replace ('x' as l_tax) from"
+  }
+
+  test("keep the columns that the compiler doesn't know") {
+    // One input of the join has no schema
+    val join = "from lineitem as l join [[1, 20]] as b(id, v) on l.l_orderkey = b.id"
+    sql(s"${join} add v + 1 as v") shouldContain "select * replace (v + 1 as v) from"
+    sql(s"${join} add 1 as r add r + 1 as r") shouldContain "select * replace (r + 1 as r) from"
+    intercept[WvletLangException](generateSQL(s"${join} add v + 1 as v", DBType.Trino))
+    // Two names for three columns
+    sql("from [[1, 10, 'a']] as t(id, k) add k + 1 as k") shouldContain
+      "select * replace (k + 1 as k) from"
+    intercept[WvletLangException] {
+      generateSQL("from lineitem as l(a) add a + 1 as a", DBType.PostgreSQL)
+    }
+    sql("from sql\"select 1, 2\" as t(a, b) add a + 1 as a", DBType.Trino) shouldContain
+      "select a + 1 as a, b from"
+    // Qualified by the table
+    sql("from lineitem as l add l.l_tax * 2 as l_tax") shouldContain
+      "* replace (l.l_tax * 2 as l_tax)"
+    sql("from lineitem as l add l.l_tax as l") shouldContain "select *, l.l_tax as l from"
+  }
+
+  test("not take a unit of time or a hidden column for a column of the table") {
+    sql("from events add date_trunc(ts, month) as month", DBType.Snowflake) shouldContain
+      "select *, "
+    sql("from events add rowid as rowid") shouldContain "select *, "
+    sql("from events add month + 1 as month") shouldContain "* replace (month + 1 as month)"
+  }
+
+  test("not list the columns of a pivot, which its values name") {
+    val q =
+      """from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)
+        |pivot on s
+        |group by id
+        |agg k.sum as total
+        |add id + 1 as id""".stripMargin
+    sql(q) shouldContain "* replace (id + 1 as id)"
+    val star = q.linesIterator.toSeq.init.mkString("\n") + "\nselect *, 1 as m\nadd m + 1 as m"
+    sql(star) shouldContain "select * replace (m + 1 as m) from"
+  }
+
+  test("replace a column of a join, or report it when the dialect has no star modifier") {
+    val q =
+      """from [[1, 10]] as a(id, k)
+        |join [[1, 20]] as b(id, v) on a.id = b.id
+        |add k + 1 as k""".stripMargin
+    sql(q) shouldContain "select * replace (k + 1 as k) from"
+    val e = intercept[WvletLangException](generateSQL(q, DBType.Trino))
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "add replaces k"
+    sql("from [[1, 10]] as t(id, k) add k + 1 as k", DBType.Trino) shouldContain
+      "select id, k + 1 as k from"
+  }
+
   test("compile the introduction's chained column operators") {
     sql("""from lineitem
         |add l_quantity * l_extendedprice as revenue

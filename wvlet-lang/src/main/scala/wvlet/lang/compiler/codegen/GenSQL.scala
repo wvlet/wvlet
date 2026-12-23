@@ -364,14 +364,16 @@ object GenSQL extends Phase("generate-sql"):
         Some(names)
 
   /** The output column names of a query, with the stars over known columns expanded */
-  private def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
+  private[codegen] def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
     r match
       case j: Join =>
         joinColumnNamesOf(j)
       case w: WithQuery =>
         outputColumnNamesOf(w.queryBody)
-      case AliasedRelation(_, _, Some(columns), _) =>
-        Some(columns.map(_.name.name))
+      case a @ AliasedRelation(_, _, Some(columns), _) =>
+        // The columns after a shorter list of aliases keep their names
+        val aliases = columns.map(_.name.name)
+        Some(aliases ++ outputColumnNamesOf(a.child).getOrElse(Nil).drop(aliases.size))
       case a: AliasedRelation =>
         outputColumnNamesOf(a.child)
       case n: NamedRelation =>
@@ -389,9 +391,21 @@ object GenSQL extends Phase("generate-sql"):
               Some(List(field.name.name)).filterNot(_.contains("*"))
           }
         Option.when(names.forall(_.isDefined))(names.flatten.flatten)
+      case a: AddColumnsToRelation =>
+        outputColumnNamesOf(a.child).map { names =>
+          val (existing, added) = AddedColumns.names(a.child.relationType, names, a.newColumns)
+          existing ++ added
+        }
+      case p: PrependColumnsToRelation =>
+        outputColumnNamesOf(p.child).map { names =>
+          val (existing, added) = AddedColumns.names(p.child.relationType, names, p.newColumns)
+          added ++ existing
+        }
       // Operators that keep the columns, such as where and limit
       case u: UnaryRelation if u.relationType eq u.child.relationType =>
         outputColumnNamesOf(u.child)
+      case _ if AddedColumns.isPivoted(r) =>
+        None
       case _ =>
         columnNamesOf(r.relationType)
 
