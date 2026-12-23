@@ -43,30 +43,31 @@ object KeyAccess:
 
   /**
     * How an access compares with another over `table`, fewer rows first: whole keys, then key
-    * prefixes (longer ones first), index lookups, and a range of the leading key column
+    * prefixes and index lookups, the fewest first (at the same number, longer prefixes, then
+    * shorter ones, then lookups), and a range of the leading key column
     */
-  private def rank(a: KeyAccess, table: KeyedTable): (Int, Int) =
+  private def rank(a: KeyAccess, table: KeyedTable): (Int, Int, Int) =
     a match
       case Keys(keys) =>
-        (0, keys.size)
+        (0, keys.size, 0)
       case Range(b) if b.prefix.size == table.key.size =>
-        (0, 1)
+        (0, 1, 0)
       case Range(b) if b.prefix.nonEmpty =>
-        (1, -b.prefix.size)
+        (1, 1, -b.prefix.size)
       case Ranges(bs) =>
-        (1, -bs.head.prefix.size)
+        (1, bs.size, -bs.head.prefix.size)
       case Index(_, _) =>
-        (2, 1)
+        (1, 1, 0)
       case IndexKeys(_, values) =>
-        (2, values.size)
+        (1, values.size, 0)
       case Range(b) if !b.isAll =>
-        (3, 0)
+        (2, 0, 0)
       case _ =>
-        (4, 0)
+        (3, 0, 0)
 
   /** The access of the two that reads fewer rows by [[rank]]; `a` when they are equal */
   def narrower(a: KeyAccess, b: KeyAccess, table: KeyedTable): KeyAccess =
-    if summon[Ordering[(Int, Int)]].lteq(rank(a, table), rank(b, table)) then
+    if summon[Ordering[(Int, Int, Int)]].lteq(rank(a, table), rank(b, table)) then
       a
     else
       b
@@ -118,8 +119,9 @@ object KeyFilters:
   /**
     * The access that the build keys of joins above the scan (`keyed_join_filters`) and its filter
     * imply together, or None without build keys: point gets when they fix every key column, else
-    * the ranges of the key prefixes they fix, else index lookups, else a range of the leading key
-    * column. Each value is read once, as `JoinKeyFilter/Keyed.lean` requires (`readKeys_perm`)
+    * the ranges of the key prefixes they fix or index lookups, whichever are fewer, else a range of
+    * the leading key column. Each value is read once, as `JoinKeyFilter/Keyed.lean` requires
+    * (`readKeys_perm`)
     */
   def joinAccessOf(spec: ScanSpec, table: KeyedTable): Option[KeyAccess] =
     if spec.keyFilters.isEmpty && spec.stringKeyFilters.isEmpty then
@@ -129,18 +131,7 @@ object KeyFilters:
         spec.keyFilters.flatMap(termsOf(_, table)) ++
           spec.stringKeyFilters.map(f => Term.In(f.column, f.keys)) ++
           spec.filter.toList.flatMap(termsOf(_, table))
-      // The distinct values the terms leave for a column: those in every equality and `in`
-      def valuesOf(column: String): Option[Seq[Any]] = terms
-        .collect {
-          case Term.In(c, values) if c.equalsIgnoreCase(column) =>
-            values.distinct
-          case Term.Cmp(c, "=", v) if c.equalsIgnoreCase(column) =>
-            Seq(v)
-        }
-        .reduceOption { (a, b) =>
-          val in = b.toSet
-          a.filter(in.contains)
-        }
+      def longOf(v: Any): Long = v.asInstanceOf[Number].longValue
       // The tightest range of an integer column
       def rangeOf(column: String): (Option[KeyBound], Option[KeyBound]) =
         def bounds(op: String): Seq[KeyBound] = terms.collect {
@@ -148,9 +139,31 @@ object KeyFilters:
             KeyBound(v, o.endsWith("="))
         }
         // An exclusive bound is tighter than an inclusive one at the same value
-        def order(sign: Int)(b: KeyBound): (Long, Boolean) =
-          (sign * b.value.asInstanceOf[Number].longValue, !b.inclusive)
+        def order(sign: Int)(b: KeyBound): (Long, Boolean) = (sign * longOf(b.value), !b.inclusive)
         (bounds(">").maxByOption(order(1)), bounds("<").maxByOption(order(-1)))
+      // The distinct values the terms leave for a column: those in every equality, `in`, and range
+      def valuesOf(column: String): Option[Seq[Any]] =
+        val (lower, upper)                = rangeOf(column)
+        def cmp(b: KeyBound, v: Any): Int = longOf(v).compare(longOf(b.value))
+        def inRange(v: Any): Boolean      =
+          v match
+            case n: (Int | Long) =>
+              lower.forall(b => cmp(b, n) > 0 || b.inclusive && cmp(b, n) == 0) &&
+              upper.forall(b => cmp(b, n) < 0 || b.inclusive && cmp(b, n) == 0)
+            case _ =>
+              true
+        terms
+          .collect {
+            case Term.In(c, values) if c.equalsIgnoreCase(column) =>
+              values.distinct
+            case Term.Cmp(c, "=", v) if c.equalsIgnoreCase(column) =>
+              Seq(v)
+          }
+          .reduceOption { (a, b) =>
+            val in = b.toSet
+            a.filter(in.contains)
+          }
+          .map(_.filter(inRange))
       // The values of the longest key prefix the terms fix with few enough combinations
       val prefixes =
         table
@@ -176,15 +189,15 @@ object KeyFilters:
         Some(KeyAccess.Keys(fixed))
       else
         val (lower, upper) = rangeOf(table.key(n))
-        if n > 0 then
-          Some(KeyAccess.Ranges(fixed.map(KeyBounds(_, lower, upper))))
-        else
-          table
-            .indexes
-            .flatMap(c => valuesOf(c).filter(_.size <= maxIndexKeys).map(c -> _))
-            .minByOption(_._2.size)
-            .map(KeyAccess.IndexKeys(_, _))
-            .orElse(Some(KeyAccess.Range(KeyBounds(Nil, lower, upper))))
+        val byKey          =
+          if n > 0 then
+            KeyAccess.Ranges(fixed.map(KeyBounds(_, lower, upper)))
+          else
+            KeyAccess.Range(KeyBounds(Nil, lower, upper))
+        val byIndex = table
+          .indexes
+          .flatMap(c => valuesOf(c).filter(_.size <= maxIndexKeys).map(KeyAccess.IndexKeys(c, _)))
+        Some(byIndex.foldLeft(byKey)(KeyAccess.narrower(_, _, table)))
 
   end joinAccessOf
 

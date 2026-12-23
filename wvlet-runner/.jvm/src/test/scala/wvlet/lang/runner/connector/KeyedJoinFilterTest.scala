@@ -258,8 +258,18 @@ class KeyedJoinFilterTest extends UniTest:
           "k"
         )} join stock on d.k = stock.w where stock.item = 'item-é2' and stock.w >= 5 select w",
       Seq("5", "7"),
-      3,
+      2,
       stock.count(_.w >= 5)
+    )
+  }
+
+  test("should keep an index lookup when the build has many key prefixes") {
+    val all = (0 until warehouses).map(Seq(_))
+    check(
+      s"${dims(all, "k")} join stock on d.k = stock.w where stock.sku = 7 select w, item",
+      stock.filter(_.sku == 7).map(s => s"${s.w}|${s.item}"),
+      8,
+      8
     )
   }
 
@@ -327,6 +337,16 @@ class KeyedJoinFilterTest extends UniTest:
       Some(KeyAccess.Range(KeyBounds(Nil, Some(KeyBound(4, true)), Some(KeyBound(9, true)))))
     // A text key alone fixes no key prefix
     access(ScanSpec(stringKeyFilters = Seq(items))) shouldBe Some(KeyAccess.all)
+    // One index lookup beats many key prefixes, but not as many
+    val sku7 = Some(ParquetFilter.col("sku") === 7L)
+    access(ScanSpec(keyFilters = Seq(w(1, 2)), filter = sku7)) shouldBe
+      Some(KeyAccess.IndexKeys("sku", Seq(7L)))
+    access(ScanSpec(keyFilters = Seq(w(1)), filter = sku7)) shouldBe
+      Some(KeyAccess.Ranges(Seq(KeyBounds(Seq(1)))))
+    // A range drops the build keys outside it
+    access(
+      ScanSpec(keyFilters = Seq(w(1, 2, 3)), filter = Some(ParquetFilter.col("w") > 2L))
+    ) shouldBe Some(KeyAccess.Ranges(Seq(KeyBounds(Seq(3)))))
     // Too many index lookups
     access(
       ScanSpec(keyFilters = Seq(KeyFilter("sku", 0, 200, Some((0L to 200L).toIndexedSeq))))
