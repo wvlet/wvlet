@@ -2118,6 +2118,14 @@ enum Optimization(val name: String):
   case DistributedSmallSourceBroadcast extends Optimization("distributed_small_source_broadcast")
 
   /**
+    * Partition a distributed join whose build reads a large shared CTE, instead of broadcasting the
+    * build on a guess of the CTE's rows: at SF1000, each task of TPC-DS q04 read 3.4 GB of builds.
+    * The coordinator can still broadcast one that turns out small
+    * (`distributed_adaptive_broadcast`)
+    */
+  case DistributedPartitionedCTEBuilds extends Optimization("distributed_partitioned_cte_builds")
+
+  /**
     * A worker reads spilled exchange pages from its local spool at their offsets of one shared file
     * channel, so many consumers' fetches read at once, instead of taking turns on one file
     */

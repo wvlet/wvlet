@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -426,6 +427,77 @@ class StageCutterTest extends UniTest:
     debug(on.explain)
     scans(on, "lineitem") shouldBe 1
     scans(off, "lineitem") shouldBe 2
+  }
+
+  // A customer's totals, as in TPC-DS q04: the reader's filters are guessed to keep few rows
+  private val totals =
+    """with t as (
+      |  select o_custkey as k, o_orderstatus as s, o_orderpriority as p,
+      |    sum(o_totalprice) as v, count(*) as c, max(o_totalprice) as m
+      |  from orders group by o_custkey, o_orderstatus, o_orderpriority
+      |), f as (select * from t where v > 1000 and v < 90000 and c > 1 and c < 5 and m > 1000
+      |  and m < 90000)
+      |""".stripMargin
+
+  // Under the limit of the filtered guess, and past the estimate of the CTE's body
+  private val cteBuilds = CutOptions.of(OptimizerOptions()).withBroadcastRows(5_000)
+
+  private def broadcasts(p: StagePlan): Int = p
+    .stages
+    .flatMap(_.inputs)
+    .count(_.mode == ExchangeMode.Broadcast)
+
+  test("should not broadcast a build read from a large shared CTE on a guess of its rows") {
+    val plan = sqlPlan(s"${totals} select a.k, a.v, f.v from t a join f on a.k = f.k")
+    val off  = StageCutter(cteBuilds.withPartitionUnknownBuilds(false)).cut(plan)
+    broadcasts(off) shouldBe 1
+    val on = StageCutter(cteBuilds).cut(plan)
+    debug(on.explain)
+    broadcasts(on) shouldBe 0
+    // The coordinator may still broadcast it from its actual size
+    on.stages.count(_.broadcastCandidate) shouldBe 1
+    // A small CTE's builds still broadcast
+    broadcasts(StageCutter(cteBuilds.withBroadcastRows(1e6)).cut(plan)) shouldBe 1
+  }
+
+  test("should check the size of a left build read from a large shared CTE") {
+    // A RIGHT join with the CTE's read on the left, as the build: only the left may broadcast
+    def readsCTE(p: RuntimePlan): Boolean =
+      p.isInstanceOf[RuntimePlan.CTERef] || p.children.exists(readsCTE)
+    def buildOnCTE(p: RuntimePlan): RuntimePlan =
+      p match
+        case j: RuntimePlan.Join if readsCTE(j.right) =>
+          j.copy(
+            left = j.right,
+            right = j.left,
+            leftKeys = j.rightKeys,
+            rightKeys = j.leftKeys,
+            kind = JoinKind.Right,
+            buildLeft = true
+          )
+        case j: RuntimePlan.Join =>
+          j.copy(kind = JoinKind.Right, buildLeft = true)
+        case other =>
+          other.withChildren(other.children.map(buildOnCTE))
+    val plan = buildOnCTE(
+      sqlPlan(
+        s"""${totals} select sum(l_quantity), max(f.v) from lineitem join f on l_orderkey = f.k
+        |union all select sum(c), max(v) from t""".stripMargin
+      )
+    )
+    val off = StageCutter(cteBuilds.withPartitionUnknownBuilds(false)).cut(plan)
+    broadcasts(off) shouldBe 1
+    val on = StageCutter(cteBuilds).cut(plan)
+    debug(on.explain)
+    broadcasts(on) shouldBe 0
+    on.stages.count(s => s.broadcastCandidate && s.verifyBroadcast) shouldBe 1
+  }
+
+  test("should broadcast a build of the first few rows of a large shared CTE") {
+    val plan = sqlPlan(s"""${totals} select a.k, b.v from t a join (
+        |  select k, v from f order by v desc limit 100
+        |) b on a.k = b.k""".stripMargin)
+    broadcasts(StageCutter(cteBuilds).cut(plan)) shouldBe 1
   }
 
   test("should compute grouping-set partials once with distributed_shared_stages") {

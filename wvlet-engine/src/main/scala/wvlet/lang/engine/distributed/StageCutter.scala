@@ -54,7 +54,8 @@ import StageCutter.*
   * candidates stay the same as workers are added. A candidate the coordinator can't switch still
   * broadcasts at the cut only within `broadcastBytes` over every task. With `smallSourceBroadcast`,
   * a build that fits even when its filters keep all of its table's rows broadcasts at the cut,
-  * unchecked.
+  * unchecked. With `partitionUnknownBuilds`, a build read from a large shared CTE is partitioned,
+  * however few rows its filters are guessed to keep.
   *
   * With `readerFilters` (the optimizer options to plan with; `distributed_cte_reader_filters`), the
   * body of a shared stage is planned for its readers.
@@ -92,7 +93,8 @@ final case class CutOptions(
     broadcastLeft: Boolean = true,
     workerSizedBroadcast: Boolean = false,
     workerCopies: Option[Int] = None,
-    smallSourceBroadcast: Boolean = false
+    smallSourceBroadcast: Boolean = false,
+    partitionUnknownBuilds: Boolean = false
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -134,6 +136,7 @@ final case class CutOptions(
   def withWorkerSizedBroadcast(b: Boolean): CutOptions       = copy(workerSizedBroadcast = b)
   def withWorkerCopies(n: Int): CutOptions                   = copy(workerCopies = Some(n))
   def withSmallSourceBroadcast(b: Boolean): CutOptions       = copy(smallSourceBroadcast = b)
+  def withPartitionUnknownBuilds(b: Boolean): CutOptions     = copy(partitionUnknownBuilds = b)
 
 end CutOptions
 
@@ -153,6 +156,7 @@ object CutOptions:
         o.isEnabled(Optimization.DistributedVerifiedBroadcastLeft),
     workerSizedBroadcast = o.isEnabled(Optimization.DistributedWorkerSizedBroadcast),
     smallSourceBroadcast = o.isEnabled(Optimization.DistributedSmallSourceBroadcast),
+    partitionUnknownBuilds = o.isEnabled(Optimization.DistributedPartitionedCTEBuilds),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -451,7 +455,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         checkLeft && verifyLeft < 0 && broadcastable(j.left, leftRows)
       else
         broadcastable(j.left, leftRows)
-    lazy val bucketed =
+    def broadcastsLeft = broadcastableLeft && !unknownBuild(j, j.left)
+    lazy val bucketed  =
       if keyed && options.bucketJoins && ld == Dist.Spread && rd == Dist.Spread &&
         !sharedReads.containsKey(l) && !sharedReads.containsKey(r)
       then
@@ -466,13 +471,13 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     else if perLeftRow(j.kind) && ld != Dist.Single && (
         !keyed ||
           options.broadcastJoins && verify < 0 &&
-          (broadcastable(j.right, rows) || smallRight(j))
+          (broadcastable(j.right, rows) || smallRight(j)) && !unknownBuild(j, j.right)
       )
     then
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
     else if keyed && options.broadcastLeft && options.broadcastJoins && j.buildLeft &&
-      perRightRow(j.kind) && rd != Dist.Single && broadcastableLeft
+      perRightRow(j.kind) && rd != Dist.Single && broadcastsLeft
     then
       // Each right row meets every left row (the build) in the task that reads it
       (j.copy(left = broadcast(l, ld), right = r), rd)
@@ -674,7 +679,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     options.verifiedBroadcastLeft && options.verifiedBroadcast && options.adaptiveBroadcast &&
       options.broadcastLeft && options.broadcastJoins && j.buildLeft && perRightRow(j.kind) &&
       rd != Dist.Single && j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) &&
-      mergeKey(j).isEmpty && rows > options.broadcastRows && verifiableSize(j.left, rows) &&
+      mergeKey(j).isEmpty &&
+      (rows > options.broadcastRows || unknownBuild(j, j.left)) && verifiableSize(j.left, rows) &&
       !smallLeft(j)
 
   // Whether the build of a keyed join, its right input, is a `smallSource`
@@ -697,6 +703,35 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         workerBytes(input, n, options.workerCopies.getOrElse(options.tasks)) <=
           options.broadcastBytes
       )
+
+  // Whether to partition a keyed join, not knowing the rows of its build input
+  private def unknownBuild(j: Join, build: RuntimePlan): Boolean =
+    options.partitionUnknownBuilds && sameTypes(j.leftKeys, j.rightKeys) && unknownRows(build)
+
+  /**
+    * Whether the estimated rows of `p` rest on a shared CTE computed once, whose rows
+    * [[Stats.rows]] can only guess before it is computed, and which is estimated too large to
+    * broadcast from its body
+    */
+  private def unknownRows(p: RuntimePlan): Boolean =
+    p match
+      case r: CTERef =>
+        r.cte.rows.isEmpty && computedOnce(r.cte) && {
+          val body = sharedBodies.getOrDefault(r.cte, r.cte.body)
+          inputRows(body) > options.broadcastRows || unknownRows(body)
+        }
+      case a: Aggregate if a.keys.isEmpty =>
+        false
+      case l: Limit if l.limit <= options.broadcastRows =>
+        false
+      case s: Sort if s.limit.exists(_ <= options.broadcastRows) =>
+        false
+      case j: Join if j.kind == JoinKind.Semi || j.kind == JoinKind.Anti =>
+        unknownRows(j.left)
+      case j: Join if j.kind == JoinKind.RightSemi || j.kind == JoinKind.RightAnti =>
+        unknownRows(j.right)
+      case _ =>
+        p.children.exists(unknownRows)
 
   // Whether a type's values take the bytes [[MemoryContext.valueBytes]] estimates
   private def fixedWidth(t: PType): Boolean =
