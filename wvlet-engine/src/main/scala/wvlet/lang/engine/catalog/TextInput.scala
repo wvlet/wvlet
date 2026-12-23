@@ -1,0 +1,72 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.uni.io.FileHandle
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenOptions
+
+/** The bytes of a text file, which several threads read, each through a [[TextInput.Reader]] */
+private[catalog] trait TextInput:
+  def size: Long
+
+  /** `body` with a reader for one thread */
+  def reading[A](body: TextInput.Reader => A): A
+
+private[catalog] object TextInput:
+  trait Reader:
+    /**
+      * Read up to `length` bytes at `position` into `buffer` at `offset`: fewer only at the end of
+      * the input, and none past it
+      */
+    def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int
+
+  def ofBytes(bytes: Array[Byte]): TextInput =
+    new TextInput with Reader:
+      def size: Long                                                               = bytes.length
+      def reading[A](body: Reader => A): A                                         = body(this)
+      def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
+        val n = math.max(0L, math.min(length.toLong, bytes.length - position)).toInt
+        if n > 0 then
+          System.arraycopy(bytes, position.toInt, buffer, offset, n)
+        n
+
+  /**
+    * The local file at `path` while it has `version`: what `reading` returns was read of that
+    * version, or it fails
+    */
+  def ofFile(path: String, version: FileVersion): TextInput =
+    new TextInput:
+      def size: Long                       = version.size
+      def reading[A](body: Reader => A): A =
+        LocalSnapshot.checked(path, Some(version)) {
+          val f = FileSystem.openFile(IOPath.parse(path), OpenOptions.readOnly)
+          try body(FileReader(f))
+          finally f.close()
+        }
+
+  private final class FileReader(f: FileHandle) extends Reader:
+    def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
+      var total = 0
+      var eof   = false
+      while total < length && !eof do
+        val n = f.read(position + total, buffer, offset + total, length - total)
+        if n <= 0 then
+          eof = true
+        else
+          total += n
+      total
+
+end TextInput

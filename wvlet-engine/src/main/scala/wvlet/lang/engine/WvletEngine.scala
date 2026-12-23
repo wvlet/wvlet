@@ -164,13 +164,19 @@ class WvletEngine(
         )
       )
     else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
-      lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz")
+      lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz") || lower.endsWith(".ndjson.gz")
     then
       Some(JsonSource(name, resolved))
-    else if lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".csv.gz") then
-      Some(CsvSource(name, resolved))
+    else if lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".csv.gz") ||
+      lower.endsWith(".tsv.gz")
+    then
+      Some(
+        CsvSource(name, resolved, parallel = optimizer.isEnabled(Optimization.ParallelTextScans))
+      )
     else
       None
+
+  end sourceOf
 
   /**
     * The schema of the local Parquet file, folder, or glob, or Iceberg table that a query's `path`

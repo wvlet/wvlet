@@ -17,12 +17,8 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
-import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
-import wvlet.uni.text.csv.CSV
-import wvlet.uni.text.csv.CSVReader
-import wvlet.uni.text.csv.TSV
 
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
@@ -253,9 +249,16 @@ private[catalog] object TextSource:
   /** Called with the numbers of rows and columns before the rows of a file are built */
   val anySize: (Int, Int) => Unit = (_, _) => ()
 
+  /** The bytes of the local file or pipe at `path`, gunzipped */
+  private[catalog] def readFile(path: String): Array[Byte] =
+    if path.endsWith(".gz") then
+      SourceIO.readGzipAsBytes(path)
+    else
+      SourceIO.readAsBytes(path)
+
 /**
-  * A CSV or JSON file, read whole. With `version` ([[pinned]]), it is one query's own source, which
-  * reads that version of the file or fails
+  * A CSV or JSON file. With `version` ([[pinned]]), it is one query's own source, which reads that
+  * version of the file or fails
   */
 sealed abstract class TextSource extends TableSource:
   def path: String
@@ -331,10 +334,7 @@ class JsonSource(
   private lazy val loaded: (Schema, Batch) =
     val bytes = held.getOrElse(
       reading {
-        if path.endsWith(".gz") then
-          SourceIO.readGzipAsBytes(path)
-        else
-          SourceIO.readAsBytes(path)
+        TextSource.readFile(path)
       }
     )
     val text                   = String(bytes, "UTF-8").trim
@@ -370,13 +370,24 @@ class JsonSource(
 
 end JsonSource
 
-/** CSV / TSV file with a header row; column types are inferred from the values */
+/**
+  * CSV / TSV file with a header row; column types are inferred from all the values. TSV is quoted
+  * as CSV is, as DuckDB reads it. No file fails to parse ([[CsvRecords]]), and a short row has
+  * nulls for its missing values.
+  *
+  * A local file larger than `partBytes` is read twice, a part at a time: once for its
+  * [[CsvLayout]], and then for the rows, as parts that tasks read on their own with `parallel`
+  * (`parallel_text_scans`). Both reads see one version of the file, or the query fails. Other text
+  * (a small or gzipped file, a pipe, or `held` bytes) is parsed once and kept
+  */
 class CsvSource(
     val name: String,
     val path: String,
     held: Option[Array[Byte]] = None,
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
-    val version: Option[FileVersion] = None
+    val version: Option[FileVersion] = None,
+    parallel: Boolean = true,
+    partBytes: Int = CsvLayout.PartBytes
 ) extends TextSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
 
@@ -386,175 +397,90 @@ class CsvSource(
   protected def isLocalFile: Boolean =
     held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path)
 
-  protected def withVersion(v: FileVersion): TextSource = CsvSource(name, path, version = Some(v))
+  protected def withVersion(v: FileVersion): TextSource = CsvSource(
+    name,
+    path,
+    version = Some(v),
+    parallel = parallel,
+    partBytes = partBytes
+  )
 
-  private lazy val loaded: (Schema, Batch) =
-    val records = reading(CsvSource.withRecords(path, held)(_.toIndexedSeq))
-    if records.isEmpty then
-      (Schema.empty, Batch.ofRows(0))
-    else
-      val header = records.head
-      val rows   = records.tail
-      beforeRows(rows.size, header.size)
-      val types   = CsvTypes.typesOf(records.iterator)
-      val schema  = Schema(types.map((c, t) => Field(c, t, List(name))).toIndexedSeq)
-      val columns =
-        types
-          .map { (c, t) =>
-            // A row keeps one value per name, that of the last such column
-            val i = header.lastIndexOf(c)
-            val b = VecBuilder(t, rows.size)
-            var n = 0
-            rows.foreach { r =>
-              if (n & 4095) == 0 then
-                QueryToken.check()
-              n += 1
-              val v = r.lift(i).orNull
-              if v == null || v.isEmpty then
-                b.addNull()
-              else
-                // Values of the column's type, which typesOf has checked
-                t match
-                  case PType.Str =>
-                    b.add(v)
-                  case PType.Int64 if CsvSource.isLong(v) =>
-                    b.add(v.toLong)
-                  case PType.Float64 =>
-                    b.add(v.toDouble)
-                  case PType.Bool =>
-                    b.add(v.equalsIgnoreCase("true"))
-                  case _ =>
-                    b.add(CsvSource.typed(v))
-            }
-            b.result()
-          }
-          .toArray
-      (schema, Batch(columns, rows.size))
-    end if
+  // The parts of a large file, or the batches of any other text
+  private case class Loaded(layout: CsvLayout, input: Option[TextInput], batches: IndexedSeq[Batch])
 
-  end loaded
+  private lazy val loaded: Loaded =
+    val fileVersion =
+      if held.isEmpty && !path.endsWith(".gz") then
+        version.orElse(FileVersion.of(path))
+      else
+        None
+    fileVersion match
+      case Some(v) if v.size > partBytes =>
+        val layout =
+          if partBytes == CsvLayout.PartBytes then
+            CsvLayoutCache.getOrElseUpdate(path, v, parallel)
+          else
+            CsvLayout.of(
+              TextInput.ofFile(path, v),
+              CsvLayout.delimiterOf(path),
+              parallel,
+              partBytes
+            )
+        Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
+      case _ =>
+        val input  = TextInput.ofBytes(held.getOrElse(reading(TextSource.readFile(path))))
+        val layout = CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
+        beforeRows(math.min(layout.rows, Int.MaxValue.toLong).toInt, layout.header.size)
+        val all     = layout.header.indices
+        val batches =
+          CsvLayout.each(layout.parts.size, parallel)(
+            layout.read(input, _, all, stringBytes = false)
+          )
+        Loaded(layout, None, batches)
 
-  def schema: Schema = loaded._1
+  lazy val schema: Schema = Schema(
+    loaded.layout.columns.map((c, t) => Field(c, t, List(name))).toIndexedSeq
+  )
 
-  override def estimatedRows: Option[Long] = Some(loaded._2.size.toLong)
+  override def estimatedRows: Option[Long] = Some(loaded.layout.rows)
 
-  def scan(spec: ScanSpec): Iterator[Batch] =
-    val (s, b) = loaded
+  private def positions(spec: ScanSpec): IndexedSeq[Int] =
     spec.columns match
       case None =>
-        Iterator(b)
+        schema.fields.indices
       case Some(cols) =>
-        Iterator(b.select(cols.map(c => s.names.indexOf(c)).toArray))
+        cols.map(c => schema.names.indexOf(c)).toIndexedSeq
 
-end CsvSource
+  private def readPart(k: Int, read: IndexedSeq[Int], spec: ScanSpec): Batch =
+    loaded.input match
+      case Some(input) =>
+        loaded.layout.read(input, k, read, spec.plainStringBytes)
+      case None =>
+        val b = loaded.batches(k)
+        if spec.columns.isEmpty then
+          b
+        else
+          b.select(read.toArray)
 
-object CsvSource:
-  /**
-    * The header and the rows of the file at `path` (or of its `held` bytes), read by uni's CSV
-    * parser. TSV is quoted as CSV is, as DuckDB reads it. Malformed quoting reads as text (`1"2"3`
-    * is `1"2"3`, and an unclosed quote ends at the line break), a short row has nulls for its
-    * missing values, and a row of one empty value is skipped, so that no file fails to parse
-    */
-  def withRecords[A](path: String, held: Option[Array[Byte]])(
-      body: Iterator[IndexedSeq[String]] => A
-  ): A =
-    val format =
-      if path.toLowerCase.contains(".tsv") then
-        TSV.quoted
-      else
-        CSV
-    val lenient = format.withLenient().withRaggedRows()
-    val reader  =
-      held.orElse(Option.when(path.endsWith(".gz"))(SourceIO.readGzipAsBytes(path))) match
-        case Some(bytes) =>
-          lenient.recordReader(CSVReader.decodeUTF8(Iterator.single(bytes)))
-        case None =>
-          lenient.readFileRecords(IOPath.parse(path))
-    try
-      var n = 0
-      body(
-        reader.filter { r =>
-          if (n & 4095) == 0 then
-            QueryToken.check()
-          n += 1
-          !(r.size == 1 && r.head.isEmpty)
-        }
+  def scan(spec: ScanSpec): Iterator[Batch] =
+    val read = positions(spec)
+    if loaded.layout.parts.isEmpty then
+      Iterator.single(Batch(read.map(i => VecBuilder(schema(i).ptype).result()).toArray, 0))
+    else
+      loaded.layout.parts.indices.iterator.map(readPart(_, read, spec))
+
+  override def canSplit: Boolean = parallel
+
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    val layout = loaded.layout
+    Option.when(parallel && layout.parts.size > 1) {
+      val read = positions(spec)
+      ScanSplits(
+        layout.parts.indices.map(k => () => Iterator.single(readPart(k, read, spec))),
+        () => (),
+        layout.parts.map(_.rows.toLong),
+        layout.parts.indices.map(layout.partMemory(_, read.size))
       )
-    finally
-      reader.close()
-
-  end withRecords
-
-  /** Interpret a CSV cell: empty as NULL, then integer, double, boolean, or string */
-  def typed(s: String): Any =
-    if s == null || s.isEmpty then
-      null
-    else if !mayBeValue(s.charAt(0)) then
-      s
-    else if isLong(s) then
-      s.toLong
-    else if isDouble(s) then
-      s.toDouble
-    else if s.equalsIgnoreCase("true") then
-      true
-    else if s.equalsIgnoreCase("false") then
-      false
-    else
-      s
-
-  // Whether a cell starting with `c` can be a number or a boolean
-  private def mayBeValue(c: Char): Boolean =
-    (c >= '0' && c <= '9') || c == '-' || c == '.' || c == 't' || c == 'T' || c == 'f' || c == 'F'
-
-  // -?(\d+\.\d*|\.\d+)([eE][-+]?\d+)?
-  private def isDouble(s: String): Boolean =
-    def digitsFrom(i: Int): Int =
-      var j = i
-      while j < s.length && s.charAt(j) >= '0' && s.charAt(j) <= '9' do
-        j += 1
-      j
-    val start =
-      if s.charAt(0) == '-' then
-        1
-      else
-        0
-    val intEnd = digitsFrom(start)
-    if intEnd >= s.length || s.charAt(intEnd) != '.' then
-      false
-    else
-      val fracEnd = digitsFrom(intEnd + 1)
-      if intEnd == start && fracEnd == intEnd + 1 then
-        false
-      else if fracEnd == s.length then
-        true
-      else if s.charAt(fracEnd) != 'e' && s.charAt(fracEnd) != 'E' then
-        false
-      else
-        val sign =
-          if fracEnd + 1 < s.length &&
-            (s.charAt(fracEnd + 1) == '-' || s.charAt(fracEnd + 1) == '+')
-          then
-            fracEnd + 2
-          else
-            fracEnd + 1
-        val expEnd = digitsFrom(sign)
-        expEnd > sign && expEnd == s.length
-
-  end isDouble
-
-  // -?\d{1,18}
-  private[catalog] def isLong(s: String): Boolean =
-    val start =
-      if s.charAt(0) == '-' then
-        1
-      else
-        0
-    val digits = s.length - start
-    digits >= 1 && digits <= 18 && {
-      var i = start
-      while i < s.length && s.charAt(i) >= '0' && s.charAt(i) <= '9' do
-        i += 1
-      i == s.length
     }
 
 end CsvSource
