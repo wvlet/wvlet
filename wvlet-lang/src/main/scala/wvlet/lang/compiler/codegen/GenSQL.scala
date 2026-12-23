@@ -373,7 +373,7 @@ object GenSQL extends Phase("generate-sql"):
       case a @ AliasedRelation(_, _, Some(columns), _) =>
         // The columns after a shorter list of aliases keep their names
         val aliases = columns.map(_.name.name)
-        outputColumnNamesOf(a.child).map(names => aliases ++ names.drop(aliases.size))
+        Some(aliases ++ outputColumnNamesOf(a.child).getOrElse(Nil).drop(aliases.size))
       case a: AliasedRelation =>
         outputColumnNamesOf(a.child)
       case n: NamedRelation =>

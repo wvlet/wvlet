@@ -2605,6 +2605,23 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         None
 
+  /**
+    * Whether `r` may have more columns than its list of aliases, as its input's are unknown. Trino
+    * takes only a full list
+    */
+  private def hasOpenAliases(r: Relation): Boolean =
+    r match
+      case AliasedRelation(child, _, Some(_), _) =>
+        dbType != DBType.Trino && GenSQL.outputColumnNamesOf(child)(using ctx).isEmpty
+      case _ =>
+        r.children
+          .exists {
+            case c: Relation =>
+              hasOpenAliases(c)
+            case _ =>
+              false
+          }
+
   /** The select list of `s`, with the columns of a `group by` below it listed by name */
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     def listed(names: List[String], renamed: Map[String, NameExpr] = Map.empty): List[Attribute] =
@@ -2614,7 +2631,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     def placed(child: Relation, newColumns: List[Attribute]) = AddedColumns.selectItems(
       child,
       newColumns,
-      columnNames = groupColumns(child).orElse(GenSQL.outputColumnNamesOf(child)(using ctx)),
+      columnNames = groupColumns(child).orElse(
+        GenSQL.outputColumnNamesOf(child)(using ctx).filterNot(_ => hasOpenAliases(child))
+      ),
       // `* replace` can't lose a column that the compiler doesn't know
       listsNames = !dbType.supportStarReplace,
       s.span

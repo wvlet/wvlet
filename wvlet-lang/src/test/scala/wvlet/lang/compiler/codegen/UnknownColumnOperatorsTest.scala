@@ -104,6 +104,11 @@ class UnknownColumnOperatorsTest extends UniTest:
     // Two names for three columns
     sql("from [[1, 10, 'a']] as t(id, k) add k + 1 as k") shouldContain
       "select * replace (k + 1 as k) from"
+    intercept[WvletLangException] {
+      generateSQL("from lineitem as l(a) add a + 1 as a", DBType.PostgreSQL)
+    }
+    sql("from sql\"select 1, 2\" as t(a, b) add a + 1 as a", DBType.Trino) shouldContain
+      "select a + 1 as a, b from"
     // Qualified by the table
     sql("from lineitem as l add l.l_tax * 2 as l_tax") shouldContain
       "* replace (l.l_tax * 2 as l_tax)"
