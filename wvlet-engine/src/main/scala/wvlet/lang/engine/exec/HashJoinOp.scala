@@ -418,8 +418,8 @@ final class JoinBuild(
             nv,
             steps,
             largeRowFilters,
-            if largeBloomFilters then
-              reserveBloom
+            if largeBloomFilters && largeRowFilters then
+              reserveBloom(rows)
             else
               null
           )
@@ -482,10 +482,13 @@ final class JoinBuild(
 
   end buildTable
 
-  // Counts a large Bloom filter until the build is freed. False past the spill threshold or a limit:
-  // the query can do without the filter
-  private def reserveBloom(bytes: Long): Boolean =
-    val fits = memory.spillHeadroom >= bytes && memory.reserveIfRoom(bytes)
+  // Counts a large Bloom filter until the build is freed. False past the spill threshold or a limit,
+  // with the table over the `rows` rows still to come: the query can do without the filter, but not
+  // without the table
+  private def reserveBloom(rows: Long)(bytes: Long): Boolean =
+    val fits =
+      memory.spillHeadroom >= bytes && memory.room >= bytes + rows * JoinBuild.HashedBytesPerRow &&
+        memory.reserveIfRoom(bytes)
     if fits then
       hasLargeBloom = true
     fits

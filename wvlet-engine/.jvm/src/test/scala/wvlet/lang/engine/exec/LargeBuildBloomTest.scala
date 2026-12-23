@@ -136,4 +136,26 @@ class LargeBuildBloomTest extends UniTest:
     left shouldBe 0L
   }
 
+  test("should leave a query that can't spill the room its join table needs") {
+    def run(limit: Long): (RowKeyFilter.Kind, Long) =
+      val memory = MemoryPool().newQuery(limit)
+      MemoryContext.withCurrent(memory) {
+        val f = RuntimeFilter(0, "k", (_, _) => None, rows = true)
+        val b = JoinBuild(
+          IteratorOp(schema, () => Iterator(Batch(Array[Vec](vec(longs)), n)), "build"),
+          IndexedSeq(ColRef(0, PType.Int64, "k")),
+          runner = runner,
+          filters = Seq(f)
+        )
+        b.ensureBuilt()
+        val r = (f.rowFilter.kind, memory.peakBytes)
+        memory.close()
+        r
+      }
+    val (kind, peak) = run(Long.MaxValue)
+    kind shouldBe RowKeyFilter.Kind.Bloom
+    // Without the 16 MB of the filter the build just fits, and must not fail for it
+    run(peak - (16L << 20))._1 shouldBe RowKeyFilter.Kind.Range
+  }
+
 end LargeBuildBloomTest
