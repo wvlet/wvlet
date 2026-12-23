@@ -44,6 +44,12 @@ where k < -10
 order by k + 0
 test _.rows should be [[-30, 3, 30, 2], [-20, 2, 20, 2]]
 
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+group by -k as k, k as raw
+select k, raw
+order by k + 0
+test _.rows should be [[-30, 30], [-20, 20], [-10, 10]]
+
 -- The values that a SQL order by can't read through an alias
 from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
 select id, {x: -k} as v
@@ -61,6 +67,16 @@ from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
 select id, -k as k
 order by t.k + 0
 test _.rows should be [[1, -10], [2, -20], [3, -30]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+select distinct t.k
+order by t.k desc
+test _.rows should be [[30], [20], [10]]
+
+from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)
+dedup
+order by t.k desc
+test _.rows should be [[3, 30, 2], [2, 20, 2], [1, 10, 1]]
 
 -- A bare name, and an expression over a column that stays the same
 from [[1, 10, 1], [2, 20, 2], [3, 30, 2]] as t(id, k, s)

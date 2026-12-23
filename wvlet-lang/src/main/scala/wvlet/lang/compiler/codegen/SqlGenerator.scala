@@ -608,6 +608,8 @@ object SqlGenerator:
         true
       case SingleColumn(name, id: Identifier, _) =>
         name.isEmpty || name.leafName.equalsIgnoreCase(id.leafName)
+      case SingleColumn(name, k: GroupingKey, span) =>
+        passesThrough(SingleColumn(name, k.child, span))
       case _ =>
         false
 
@@ -2496,21 +2498,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       block: SQLBlock,
       accepted: Boolean
   )(using sc: SyntaxContext): Doc =
-    def itemsOver(g: GroupBy): List[Attribute] =
-      s match
-        case p: Project =>
-          p.selectItems.map(readGroupingKeys(_, g))
-        case a: Agg =>
-          a.keys ++ a.aggExprs.map(readGroupingKeys(_, g))
-        case _ =>
-          s.selectItems
     if accepted then
+      val items = aggregationItems(s)
       s.child match
         case g: GroupBy =>
           relation(
             g.child,
             merged.copy(
-              selectItems = itemsOver(g),
+              selectItems = items,
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct
             )
@@ -2520,14 +2515,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           relation(
             g.child,
             merged.copy(
-              selectItems = itemsOver(g),
+              selectItems = items,
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct,
               having = h :: merged.having
             )
           )
         case child =>
-          relation(child, merged.copy(selectItems = s.selectItems, aggregated = true))
+          relation(child, merged.copy(selectItems = items, aggregated = true))
     else
       nestedSelect(node, block)
 
@@ -2839,8 +2834,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       block.orderBy.forall(k => isColumnName(k.sortKey) || scopeSafe(k.sortKey, items))
 
   private def aggOp(block: SQLBlock, s: Selection): FoldOp = FoldOp.Agg(
-    inputOrderScopeSafe(block, s.selectItems)
+    inputOrderScopeSafe(block, aggregationItems(s))
   )
+
+  /** The select list of the aggregation `s`, with the named keys of its GroupBy written out */
+  private def aggregationItems(s: Selection): List[Attribute] =
+    def itemsOver(g: GroupBy): List[Attribute] =
+      s match
+        case p: Project =>
+          p.selectItems.map(readGroupingKeys(_, g))
+        case a: Agg =>
+          a.keys ++ a.aggExprs.map(readGroupingKeys(_, g))
+        case _ =>
+          s.selectItems
+    s.child match
+      case g: GroupBy =>
+        itemsOver(g)
+      case Filter(g: GroupBy, _, _) =>
+        itemsOver(g)
+      case _ =>
+        s.selectItems
 
   /**
     * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it
@@ -2929,9 +2942,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   /** Whether SQL evaluates a sort key of `s` over the input of the select list */
   private def readsInputOrder(s: Sort)(using SyntaxContext): Boolean =
+    // `t.k` means the input's column in a flow too, unless `t` is a column with a field `k`
+    def isInputColumn(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          isInputColumn(p.child)
+        case DotRef(t: Identifier, _, _, _) =>
+          !s.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(t.leafName))
+        case _ =>
+          false
     computesWindows(s) ||
-      !s.readsInput &&
-      s.orderBy.exists(k => !isColumnName(k.sortKey) && referencedNames(k.sortKey).nonEmpty)
+    !s.readsInput &&
+    s.orderBy
+      .map(_.sortKey)
+      .exists(k => !isColumnName(k) && !isInputColumn(k) && referencedNames(k).nonEmpty)
 
   /**
     * True if a sort key has window functions that `s` computes itself. A key that repeats a select
