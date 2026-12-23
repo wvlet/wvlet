@@ -160,19 +160,18 @@ case class QueueConfig(
     * of the nearest one above it that sets one. None leaves the choice to the session and the
     * server
     */
-  def placementOf(path: QueuePath): Option[QueryPlacement] = definitionOf(path)
-    .toSeq
+  def placementOf(path: QueuePath): Option[QueryPlacement] = path
+    .names
+    .inits
+    .takeWhile(_.nonEmpty)
+    .map(QueuePath(_))
+    .flatMap(definitionOf)
     .flatMap { d =>
-      // The settings of one user or org change its limits only
-      val placeholders =
-        if d.isRoot then
-          Nil
-        else
-          Seq(UserQueue, OrgQueue).map(QueuePath(d.names.init) / _)
-      (d +: placeholders) ++ d.names.inits.drop(1).map(QueuePath(_))
+      // A user's or org's own queue without a target takes that of its placeholder
+      d +: Seq(UserQueue, OrgQueue).map(QueuePath(d.names.init) / _)
     }
     .flatMap(targets.get)
-    .headOption
+    .nextOption()
     .filter(_ != QueryPlacement.Auto)
 
   /**

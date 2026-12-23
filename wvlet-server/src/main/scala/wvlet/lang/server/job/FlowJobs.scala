@@ -51,6 +51,18 @@ import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /**
+  * The cluster that the stages of flow runs may use
+  *
+  * @param isUsable
+  *   whether some connector of the server's profile runs its queries on a cluster
+  */
+class StageCluster(val isUsable: Boolean, val accelerator: () => Option[PlanAccelerator])
+
+object StageCluster:
+  /** Stages run on the server */
+  val none: StageCluster = StageCluster(false, () => None)
+
+/**
   * Runs the server's flow runs as jobs. With a queues file they wait in its queues like queries,
   * and a run over its flow's `concurrency:` limit waits for its turn; without one they start at
   * once and take no slot.
@@ -66,7 +78,7 @@ class FlowJobs(
     admission: JobAdmission,
     access: AccessControl,
     threadManager: ThreadManager,
-    cluster: () => Option[PlanAccelerator] = () => None
+    cluster: StageCluster = StageCluster.none
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -250,10 +262,8 @@ class FlowJobs(
     else
       StageSlots.unlimited
 
-  private def sendsToCluster(queue: QueuePath): Boolean = admission
-    .config
-    .placementOf(queue)
-    .contains(QueryPlacement.Cluster)
+  private def sendsToCluster(queue: QueuePath): Boolean =
+    cluster.isUsable && admission.config.placementOf(queue).contains(QueryPlacement.Cluster)
 
   private def targetOf(queue: QueuePath): String =
     if sendsToCluster(queue) then
@@ -264,7 +274,7 @@ class FlowJobs(
   // Stages stay on the server unless their queue sends them to the cluster
   private def clusterOf(job: JobInfo): Option[PlanAccelerator] =
     if sendsToCluster(QueuePath.parse(job.queue)) then
-      cluster()
+      cluster.accelerator()
     else
       None
 

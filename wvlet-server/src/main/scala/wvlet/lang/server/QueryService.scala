@@ -9,6 +9,8 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
@@ -195,11 +197,11 @@ class QueryService(
   )
 
   // Without a queues file every query waits for the machine's memory, wherever it runs
-  private def engineOf(profile: Option[String], principal: Principal): JobEngine =
+  private def connectorOf(profile: Option[String], principal: Principal): Option[ConnectorConfig] =
     if queueConfig.isConfigured then
-      sessions.engineOf(profile, principal)
+      sessions.connectorOf(profile, principal)
     else
-      JobEngine.Local
+      None
 
   private def shortage: Option[String] =
     if memoryPool.isOverCapacity then
@@ -319,8 +321,9 @@ class QueryService(
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
-    val engine        = engineOf(request.profile, principal)
-    val onWvletEngine = sessions.startsOnWvletEngine(request.profile, principal)
+    val connector     = connectorOf(request.profile, principal)
+    val engine        = connector.fold(JobEngine.Local)(JobEngine.of)
+    val onWvletEngine = connector.exists(WvletEngineSession.isInProcess)
     val admitted      = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match

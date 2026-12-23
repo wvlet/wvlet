@@ -46,6 +46,7 @@ import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.QueueLimitStore
+import wvlet.lang.server.job.StageCluster
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.design.{Design, Session}
@@ -817,6 +818,12 @@ object WvletServer extends LogSupport:
   private def flowJobDesign: Design = Design
     .newSilentDesign
     .bindProvider((queries: QueryService) => queries.admission)
+    .bindProvider { (cluster: ServerCluster, profile: Profile) =>
+      StageCluster(
+        profile.connectors.exists(WvletEngineSession.isInProcess),
+        () => cluster.accelerator
+      )
+    }
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
     .bindProvider {
       (
@@ -824,9 +831,9 @@ object WvletServer extends LogSupport:
           admission: JobAdmission,
           access: AccessControl,
           threads: ThreadManager,
-          cluster: ServerCluster
+          cluster: StageCluster
       ) =>
-        FlowJobs(store, admission, access, threads, () => cluster.accelerator)
+        FlowJobs(store, admission, access, threads, cluster)
     }
     .onShutdown(_.close())
     .bindSingleton[QueueLimitStore]

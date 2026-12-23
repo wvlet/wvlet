@@ -26,7 +26,6 @@ import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.server.job.JobEngine
 import wvlet.uni.log.LogSupport
 
@@ -113,21 +112,11 @@ class ScriptRunnerSessions(
 
   end runnerFor
 
-  /** The engine that queries of `principal` choosing `profileName` start on */
-  def engineOf(profileName: Option[String], principal: Principal): JobEngine =
-    connectorOf(profileName, principal).fold(JobEngine.Local)(JobEngine.of)
-
-  /** Whether those queries start on the in-process wvlet engine, which a cluster may help */
-  def startsOnWvletEngine(profileName: Option[String], principal: Principal): Boolean = connectorOf(
-    profileName,
-    principal
-  ).exists(WvletEngineSession.isInProcess)
-
-  // None for a profile that `runnerFor` will refuse
-  private def connectorOf(
-      profileName: Option[String],
-      principal: Principal
-  ): Option[ConnectorConfig] =
+  /**
+    * The connector that queries of `principal` choosing `profileName` start on, or None for a
+    * profile that `runnerFor` will refuse
+    */
+  def connectorOf(profileName: Option[String], principal: Principal): Option[ConnectorConfig] =
     profileName.filter(_ != config.profile.name) match
       case None =>
         Some(config.profile.defaultEngine)

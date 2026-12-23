@@ -190,6 +190,21 @@ class QueueConfigTest extends UniTest:
       .map(at) shouldBe
       Seq(None, Some("local"), Some("cluster"), None, Some("local"), Some("local"))
     QueueConfig.default.placementOf(QueuePath.default) shouldBe None
+
+    // The queues inside an org's queue are defined by the placeholder, but follow the org's target
+    val orgs = QueueConfig.parse("""{
+        |  "queues": {
+        |    "orgs": {
+        |      "queues": {
+        |        "${org}": {"target": "cluster", "queues": {"etl": {}, "ui": {"target": "local"}}},
+        |        "acme": {"target": "local"}
+        |      }
+        |    }
+        |  }
+        |}""".stripMargin)
+    Seq("orgs/acme/etl", "orgs/beta/etl", "orgs/beta/ui").map(q =>
+      orgs.placementOf(QueuePath.parse(q)).map(_.label)
+    ) shouldBe Seq(Some("local"), Some("cluster"), Some("local"))
   }
 
   test("should tell the engines in the server's process from remote ones") {
