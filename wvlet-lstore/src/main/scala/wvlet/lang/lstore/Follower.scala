@@ -48,7 +48,7 @@ class Follower(
     * after the applied one is no older than it. So when the applied batch is younger than
     * `gapCheckMillis`, or a check that recent showed no next batch, a missing batch is the head.
     * Otherwise the truncation marks tell, since a truncation puts one before deleting: a horizon
-    * above the missing batch fails the catch-up instead of letting a writer take a deleted seq.
+    * above the next batch fails the catch-up instead of letting a writer take a deleted seq.
     */
   def catchUp(): Long =
     var next  = state.appliedSeq + 1
@@ -61,18 +61,17 @@ class Follower(
 
   private def readNext(next: Long): Option[Array[Byte]] =
     val batch = storage.read(LogStorage.logPath(next))
-    if batch.isEmpty then
-      checkHead(next)
+    // Also for a batch that is there: a writer suspended for days may have put it under the name
+    // of a deleted one
+    checkNotDeleted(next)
     batch
 
   // Commit times may run ahead of the clock in a burst, so a time after `now` is recent too
   private def recent(time: Long, now: Long): Boolean =
     gapCheckMillis > 0 && time != Long.MinValue && now - time < gapCheckMillis
 
-  /**
-    * Fails when `next`, which a read just found missing, was truncated rather than not yet written
-    */
-  private def checkHead(next: Long): Unit =
+  /** Fails when a truncation may have deleted `next`, which was just read */
+  private def checkNotDeleted(next: Long): Unit =
     val now = clock()
     if !recent(state.appliedTimeMillis, now) && !checkedAt.exists(recent(_, now)) then
       marks = LogTruncationMarks.readAfter(storage, marks, readAll)
@@ -140,7 +139,7 @@ class Follower(
       else
         window = (window * 2).min(maxWindow)
     end while
-    checkHead(state.appliedSeq + 1)
+    checkNotDeleted(state.appliedSeq + 1)
     state.appliedSeq
 
   end catchUpProbing

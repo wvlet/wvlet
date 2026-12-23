@@ -284,7 +284,9 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
     root.put(shared(path), bytes)
 
   override def delete(path: String): Unit =
-    if ownSeq(path).isDefined then
+    if isLog(path) && ownSeq(path).exists(_ > forkSeq) then
+      root.delete(own(path))
+    else if ownSeq(path).isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Log and root files can't be deleted: ${path}")

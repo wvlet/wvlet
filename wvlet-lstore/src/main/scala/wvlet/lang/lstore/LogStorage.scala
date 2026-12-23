@@ -103,7 +103,8 @@ trait LogStorage:
 
   /**
     * Removes `path` when it exists. Like [[put]], never for `log/` or `roots/`, except for the
-    * garbage collection of a dropped branch's log and of superseded roots, and log truncation
+    * garbage collection of a dropped branch's log and of superseded roots, log truncation, and a
+    * batch put under a name that a truncation deleted
     */
   def delete(path: String): Unit
 
