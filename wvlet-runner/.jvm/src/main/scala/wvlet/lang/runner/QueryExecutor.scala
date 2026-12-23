@@ -708,22 +708,104 @@ class QueryExecutor(
   private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
     save0 match
-      // A view would keep referring to staged tables, which are dropped after the statement
       case v: CreateView =>
+        // The in-process engine has no views, and says so itself
+        if activeEngineSession.isEmpty then
+          checkViewInputs(v)
         saveOnActive(v)
       case _ =>
-        saveWithStagedSources(save0)
+        remoteQueries.clear()
+        val inlined = withSaveInputs(save0)(withModelsInlined)
+        if savesRemoteParts(inlined) then
+          saveWithRemoteParts(inlined)
+        else
+          saveWithStagedSources(
+            if readsOtherConnectors(inlined) then
+              inlined
+            else
+              save0
+          )
 
-  private def saveWithStagedSources(save0: Save)(using context: Context): QueryResult =
-    val inlined = save0.transformChildren { case r: Relation =>
-      withModelsInlined(r)
+  private def withSaveInputs(save: Save)(f: LogicalPlan => LogicalPlan): Save = save
+    .transformChildren { case r: Relation =>
+      f(r)
     }
-    withStagedSources(
-      if readsOtherConnectors(inlined) then
-        inlined
-      else
-        save0
-    )(staged => saveOnActive(staged.asInstanceOf[Save]))
+    .asInstanceOf[Save]
+
+  private def saveWithStagedSources(save: Save)(using context: Context): QueryResult =
+    withStagedSources(save)(staged => saveOnActive(staged.asInstanceOf[Save]))
+
+  /**
+    * Whether the rows of `save` come from SQL connectors other than the active in-process engine.
+    * An update or delete names its rows by filters over the target table, so its plan stays whole
+    */
+  private def savesRemoteParts(save: Save)(using Context): Boolean =
+    save match
+      case _: UpdateColumns | _: Delete =>
+        false
+      // Nothing to save, so nothing to ship or estimate
+      case s: SaveTo if s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName)) =>
+        false
+      case _ =>
+        // Remote parts are registered on the profile's engine session
+        activeEngineSession.exists(_ eq engineSession) &&
+        placementOf(save.child) != Placement.Active
+
+  /**
+    * Save a query whose tables are on other connectors to the active engine: its parts run on their
+    * connectors as in a federated query, and the engine writes the rows. Like flow stages, a save
+    * may copy a whole table, so `maxRemoteRows` doesn't apply
+    */
+  private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
+    val mark    = copies.size
+    val limited = limitsRemoteRows
+    limitsRemoteRows = false
+    try
+      withRegisteredParts(shipPinnedInputs(save.child), Some(runShipper)) { (cut, parts) =>
+        logParts(parts)
+        saveWithStagedSources(withSaveInputs(save)(_ => withColumnNamesOf(save.child, cut)))
+      }
+    finally
+      limitsRemoteRows = limited
+      dropCopies(mark)
+
+  // A join that runs in one part returns the columns of the same name under distinct names, which
+  // must not become the names of the saved columns
+  private def withColumnNamesOf(query: Relation, cut: LogicalPlan): LogicalPlan =
+    val names = query.relationType.fields.map(_.name)
+    cut match
+      case r: Relation if names.distinct.size < names.size =>
+        AliasedRelation(
+          r,
+          UnquotedIdentifier("_wv_saved", query.span),
+          Some(names.map(NamedType(_, DataType.UnknownType)).toList),
+          query.span
+        )
+      case _ =>
+        cut
+
+  /** A view keeps its query, not rows, so it can't read tables staged for one statement */
+  private def checkViewInputs(view: CreateView)(using context: Context): Unit =
+    val site                        = leafSiteOf(sourcesOnActive = false)
+    def isOwn(r: Relation): Boolean =
+      r match
+        case t: TableScan if t.connectorName.isDefined =>
+          t.connectorName.contains(activeEngine.name)
+        case _ =>
+          site(r) == activeSite
+    FederationSplit
+      .connectorReads(withModelsInlined(view.child))
+      .find(!isOwn(_))
+      .foreach { r =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"View ${view.targetName} can't read ${inputName(r)}: a view on ${activeEngine
+                .name} reads only that connector's tables. Use `save to ${view
+                .targetName}` to store the rows, or a model to read them each time",
+            view.sourceLocation
+          )
+      }
 
   private def saveOnActive(save: Save)(using context: Context): QueryResult =
     (save, activeEngineSession) match
@@ -1947,6 +2029,9 @@ class QueryExecutor(
 
   end forDialect
 
+  // Off while a save runs, also for the inputs it ships
+  private var limitsRemoteRows = true
+
   /** The row budget of a statement's remote parts on a connector, from `maxRemoteRows` */
   private def rowBudgetOf(config: ConnectorConfig): Option[RemoteRowBudget] =
     val limit: Option[Long] =
@@ -2041,7 +2126,11 @@ class QueryExecutor(
               stats.of(db, p.sql)
             else
               () => RemoteEstimate.unknown
-          val budget = budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+          val budget =
+            if limitsRemoteRows then
+              budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+            else
+              None
           val source = RemoteFragmentSource.ofSQL(
             db,
             name,
@@ -2150,15 +2239,15 @@ class QueryExecutor(
   private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
     withRegisteredParts(plan, Some(runShipper)) { (cut, parts) =>
       checkEstimatedRows(parts)
-      parts.foreach { p =>
-        workEnv.info(
-          s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(
-              p.part.sql
-            )}"
-        )
-      }
+      logParts(parts)
       onSite(FederationSplit.engine)(executeOnActive(cut))
     }
+
+  private def logParts(parts: Seq[RegisteredPart]): Unit = parts.foreach { p =>
+    workEnv.info(
+      s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(p.part.sql)}"
+    )
+  }
 
   /** The `explain` lines of a statement's federation, if it leaves the active connector */
   private def explainFederation(plan0: LogicalPlan)(using Context): Option[String] =

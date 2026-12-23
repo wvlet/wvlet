@@ -126,6 +126,22 @@ class OltpDuckDBQueryTest extends UniTest:
     run(statement)
   )
 
+  test("should reject views over another connector's tables") {
+    def rejected(statement: String): Unit =
+      val e = error(statement)
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.getMessage shouldContain "View v can't read app.accounts"
+    rejected("from app.accounts where id = 1 save as view v")
+    rejected("""model rich = {
+        |  from app.accounts where balance >= 300
+        |}
+        |from rich save as view v""".stripMargin)
+    rejected("from [[1]] as t(id) where id in (from app.accounts select id) save as view v")
+    run("from [[1], [2]] as t(id) save to view_base")
+    run("from view_base where id = 2 save as view own_view")
+    rows("from own_view") shouldBe Seq("2")
+  }
+
   test("should read OLTP tables through a model and save them to DuckDB tables") {
     rows("""model rich = {
         |  from app.accounts where balance >= 300 select id, name

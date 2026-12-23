@@ -167,6 +167,14 @@ object FederationSplit:
     }
     b.result()
 
+  /** Every leaf of a plan that reads a connector's data, also in its subqueries */
+  def connectorReads(p: LogicalPlan): List[Relation] =
+    p match
+      case r: Relation if readsConnector(r) =>
+        List(r)
+      case other =>
+        inputs(other).flatMap(connectorReads)
+
   private def pushableKind(t: JoinType): Boolean =
     t match
       case JoinType.InnerJoin | JoinType.LeftOuterJoin =>

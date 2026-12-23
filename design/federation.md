@@ -87,6 +87,13 @@ Changing which way a conjunct moves, or when a partial aggregation is pushed, up
 
 Everything else stays on the engine: floating-point comparisons (NaN), `char` columns (padding), `timestamp with time zone`, `/` and `%`, other casts (`long` has no Trino or Snowflake spelling, and narrowing casts may round differently), `avg` (its result type differs between dialects), `order by`, and every stdlib function call.
 
+## Saves
+
+- A save or append on the in-process engine whose query `placementOf` puts on another site cuts that query like a federated statement (`QueryExecutor.saveWithRemoteParts`), and the engine writes the rows. A query with one other site is cut too, since the engine must read its rows to write them. Parts have no `maxRemoteRows` budget, as in flow stages: a save may copy a whole table.
+- An update or delete names its rows by filters over the target table, so its plan isn't cut: tables of other connectors in its subqueries are staged whole.
+- On an active DuckDB, tables of other connectors are staged whole (`SourceTableStaging.stageTable`), OLTP tables by their key filters.
+- `save as view` over another connector's table fails (`QueryExecutor.checkViewInputs`): a view keeps its query, and staged tables are dropped after the statement.
+
 ## Flow stages
 
 - A flow stage on the wvlet engine cuts its body like a federated statement (`FlowExecutor.readRemoteParts` over `FederationParts.split`, the same `FragmentPortability` rules and `FederationOptions` toggles): each part on a SQL connector is registered as a run-scoped staging table (`FlowStageEngine.stageRemotePart`, a `RemoteFragmentSource`) and dropped after the stage. Source-connector tables (Slack) are staged whole through `stageTableOnEngine`.
