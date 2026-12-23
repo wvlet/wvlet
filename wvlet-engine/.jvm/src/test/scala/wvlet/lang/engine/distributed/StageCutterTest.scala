@@ -428,6 +428,28 @@ class StageCutterTest extends UniTest:
     scans(off, "lineitem") shouldBe 2
   }
 
+  test("should not broadcast a build read from a large shared CTE on a guess of its rows") {
+    // TPC-DS q04's join of a customer's totals per year
+    val plan = sqlPlan("""with t as (
+        |  select o_custkey as k, o_orderstatus as s, o_orderpriority as p,
+        |    sum(o_totalprice) as v, count(*) as c, max(o_totalprice) as m
+        |  from orders group by o_custkey, o_orderstatus, o_orderpriority
+        |)
+        |select a.k, a.v, b.v from t a join t b on a.k = b.k
+        |where b.v > 1000 and b.v < 90000 and b.c > 1 and b.c < 5 and b.m > 1000 and b.m < 90000
+        |""".stripMargin)
+    // The guess keeps fewer rows than the limit, and the CTE's body is estimated past it
+    val base                           = CutOptions.of(OptimizerOptions()).withBroadcastRows(5_000)
+    def broadcasts(o: CutOptions): Int =
+      val p = StageCutter(o).cut(plan)
+      debug(p.explain)
+      p.stages.flatMap(_.inputs).count(_.mode == ExchangeMode.Broadcast)
+    broadcasts(base.withPartitionUnknownBuilds(false)) shouldBe 1
+    broadcasts(base) shouldBe 0
+    // A small CTE's builds still broadcast
+    broadcasts(base.withBroadcastRows(1e6)) shouldBe 1
+  }
+
   test("should compute grouping-set partials once with distributed_shared_stages") {
     val plan = sqlPlan("""select l_returnflag, l_linestatus, sum(l_quantity) as q from lineitem
         |group by rollup(l_returnflag, l_linestatus)""".stripMargin)
