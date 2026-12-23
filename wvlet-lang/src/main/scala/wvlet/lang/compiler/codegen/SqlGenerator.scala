@@ -1716,13 +1716,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             group(text("pivot") + wsOrNL + child) + nest(wsOrNL + wl(text("on"), onExpr)) +
               nest(wsOrNL + wl(text("using"), aggItems))
           )
-        val sql =
-          if p.groupingKeys.isEmpty then
-            pivotExpr
-          else
-            val groupByItems = cl(p.groupingKeys.map(x => expr(x)))
-            pivotExpr + wsOrNL + group(text("group by") + nest(wsOrNL + groupByItems))
-        selectExpr(sql)
+        selectExpr(groupedPivot(pivotExpr, p))
       case g: GroupBy =>
         groupBy(g, block)
       case c: Count =>
@@ -1876,12 +1870,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           selectExpr(sql)
       case p: Pivot => // pivot without explicit aggregations
-        selectExpr(
-          group(
-            text("pivot") + wsOrNL +
-              wl(relation(p.child, SQLBlock())(using InFromClause), "on", pivotOnExpr(p))
-          )
+        val pivotExpr = group(
+          text("pivot") + wsOrNL +
+            wl(relation(p.child, SQLBlock())(using InFromClause), "on", pivotOnExpr(p))
         )
+        selectExpr(groupedPivot(pivotExpr, p))
       case u: Unpivot =>
         // TODO This is a DuckDB unpivot syntax. Support other DBMS syntax
         def unpivotExpr(): Doc =
@@ -2538,13 +2531,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       isReadable: SingleColumn => Boolean = _ => false
   ): Expression = readComputedColumns(
     e,
-    namedKeys(g).filterNot(isReadable),
+    namedKeys(g.groupingKeys).filterNot(isReadable),
     isOwned = isAggregateCall
   )
 
-  /** The keys of `g` whose names are not those of the columns they read */
-  private def namedKeys(g: GroupBy): List[SingleColumn] = g
-    .groupingKeys
+  /** The keys whose names are not those of the columns they read */
+  private def namedKeys(groupingKeys: List[GroupingKey]): List[SingleColumn] = groupingKeys
     .collect {
       case k: UnresolvedGroupingKey if k.name.nonEmpty =>
         SingleColumn(k.name, k.child, k.span)
@@ -2579,7 +2571,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       val aliases =
         items.filterNot(passesThrough).flatMap(SqlGenerator.outputName).map(_.toLowerCase).toSet
       val read = referencedNames(cond)
-      namedKeys(g)
+      namedKeys(g.groupingKeys)
         .filter(k => read.contains(k.nameExpr.leafName.toLowerCase) && !isOutput(k))
         .flatMap(k => referencedNames(k.expr).intersect(aliases))
         .headOption
@@ -3348,6 +3340,22 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           expr(other)
       }
     text("values") + nest(wsOrNL + cl(rows))
+
+  /**
+    * `pivotExpr` with the grouping keys of `p`. The GROUP BY of a DuckDB pivot takes no aliases, so
+    * a select around it names the keys
+    */
+  private def groupedPivot(pivotExpr: Doc, p: Pivot)(using sc: SyntaxContext): Doc =
+    if p.groupingKeys.isEmpty then
+      pivotExpr
+    else
+      val keys    = cl(p.groupingKeys.map(x => expr(x)))
+      val grouped = pivotExpr + wsOrNL + group(text("group by") + nest(wsOrNL + keys))
+      namedKeys(p.groupingKeys).map(k => wl(expr(k.expr), "as", sqlName(k.nameExpr))) match
+        case Nil =>
+          grouped
+        case renames =>
+          group(wl("select", "*", "rename", paren(cl(renames)), "from", indentedParen(grouped)))
 
   private def pivotOnExpr(p: Pivot)(using sc: SyntaxContext): Doc = cl(
     p.pivotKeys
