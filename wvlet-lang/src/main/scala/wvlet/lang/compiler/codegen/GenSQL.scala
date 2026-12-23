@@ -531,7 +531,7 @@ object GenSQL extends Phase("generate-sql"):
       }
     )
     def assignments(a: List[UpdateAssignment]): String = a
-      .map(x => s"${x.target.leafName} = ${print(x.expr)}")
+      .map(x => s"${sqlColumn(x.target.leafName)} = ${print(x.expr)}")
       .mkString(", ")
     val clauses =
       a.mergeClauses
@@ -555,22 +555,28 @@ object GenSQL extends Phase("generate-sql"):
                 val cols = columns.filter(c =>
                   source.isEmpty || source.exists(_.equalsIgnoreCase(c))
                 )
-                s"insert (${cols.mkString(", ")}) values (${cols
+                val names = cols.map(sqlColumn)
+                s"insert (${names.mkString(", ")}) values (${names
                     .map(c => s"${src}.${c}")
                     .mkString(", ")})"
               case MergeAction.Insert(x) =>
-                s"insert (${x.map(_.target.leafName).mkString(", ")}) values (${x
+                s"insert (${x.map(e => sqlColumn(e.target.leafName)).mkString(", ")}) values (${x
                     .map(e => print(e.expr))
                     .mkString(", ")})"
           s"\nwhen ${kind}${cond} then ${action}"
         }
         .mkString
-    val on = keys.map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
+    val on = keys.map(sqlColumn).map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
     s"""merge into ${fullTableName} as ${alias} using (
        |${sourceSQL}
        |) as ${src} on ${on}${clauses}""".stripMargin
 
   end mergeSQL
+
+  /** A column name in SQL, in the dialect's quotes when it needs them */
+  private def sqlColumn(name: String)(using context: Context): String = NameExpr
+    .quotedName(name)
+    .toSQLAttributeName(context.dbType.identifierQuote)
 
   private def appendToNewTableSQL(
       a: AppendTo,
@@ -594,7 +600,7 @@ object GenSQL extends Phase("generate-sql"):
       )
       val columnNames =
         if a.columns.nonEmpty then
-          a.columns.map(_.fullName)
+          a.columns.map(_.toSQLAttributeName(context.dbType.identifierQuote))
         else
           appendColumnsByName(
             a,
@@ -895,11 +901,11 @@ object GenSQL extends Phase("generate-sql"):
                 )
             val allColumns    = t.columns.map(_.name).toList
             val updateColumns = allColumns.filterNot(keys.contains)
-            val onCond        = keys.map(k => s"t.${k} = src.${k}").mkString(" and ")
-            val updateSet     = updateColumns.map(c => s"${c} = src.${c}").mkString(", ")
-            val insertCols    = allColumns.mkString(", ")
-            val insertVals    = allColumns.map(c => s"src.${c}").mkString(", ")
-            val whenMatched   =
+            val onCond        = keys.map(sqlColumn).map(k => s"t.${k} = src.${k}").mkString(" and ")
+            val updateSet = updateColumns.map(sqlColumn).map(c => s"${c} = src.${c}").mkString(", ")
+            val insertCols  = allColumns.map(sqlColumn).mkString(", ")
+            val insertVals  = allColumns.map(c => s"src.${sqlColumn(c)}").mkString(", ")
+            val whenMatched =
               if updateColumns.isEmpty then
                 ""
               else
@@ -934,7 +940,7 @@ object GenSQL extends Phase("generate-sql"):
         val setClause = u
           .assignments
           .map { a =>
-            s"${a.target.fullName} = ${gen.print(a.expr)}"
+            s"${a.target.toSQLAttributeName(context.dbType.identifierQuote)} = ${gen.print(a.expr)}"
           }
           .mkString(", ")
         val filters = filterExpr(u.inputRelation)
@@ -950,7 +956,10 @@ object GenSQL extends Phase("generate-sql"):
           case Some(t) =>
             val columnList =
               if a.columns.nonEmpty then
-                s" (${a.columns.map(_.fullName).mkString(", ")})"
+                s" (${a
+                    .columns
+                    .map(_.toSQLAttributeName(context.dbType.identifierQuote))
+                    .mkString(", ")})"
               else
                 appendColumnsByName(
                   a,
@@ -1011,7 +1020,9 @@ object GenSQL extends Phase("generate-sql"):
           if i.columns.isEmpty then
             ""
           else
-            i.columns.map(_.fullName).mkString(" (", ", ", ")")
+            i.columns
+              .map(_.toSQLAttributeName(context.dbType.identifierQuote))
+              .mkString(" (", ", ", ")")
         val insertSQL = withHeader(
           s"insert into ${i.targetName}${columns}\n${baseSQL.sql}",
           i.sourceLocation
