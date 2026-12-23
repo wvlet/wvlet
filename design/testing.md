@@ -32,6 +32,14 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Runnable docs examples: `./sbt "docsRunner/testOnly *DocExamplesTest"` runs every ```` ```wvlet run ```` block under `website/docs` (embedded at build time by `docExamplesGen`) on `PlaygroundEngine`, the engine the site runs them on, and fails on a compile or run error, a failing `test` line, or a file it can't read. It runs in the Scala.js job, which `website/docs/**` changes trigger. Mark a block `run` only when it runs on the TPC-H tables (`nation`, `tpch.tiny.customer`) or inline values and returns rows.
 - Compiler performance: compare before and after with `WVLET_TYPER_BENCH=1 ./sbt "langJVM/testOnly *TyperBench"` (a log-only timing probe, ignored without the variable).
 
+## Flow state stores
+
+Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test extends `ItemStoreSuite` (`wvlet-runner`, JVM). The suites hold the contract: atomic saves, run-slot claims across processes, attempt fencing, leases, and cancellation requests. A test class of its own holds only a backend's schema and migrations, so put a rule all backends keep in the suite.
+
+- A new `ItemStore` also joins `withStores` of `ActivityModelConformanceTest`, which replays the [Lean model](formal-verification.md).
+- The file run store keeps slot limits and lease refreshes atomic only within one store object (`claimsAcrossStores = false`).
+- Gate: `./sbt "runnerJVM/testOnly *FlowRunStoreTest *FlowRunRegistryTest *ItemStoreTest *ActivityModelConformanceTest"`. The PostgreSQL tests skip when the embedded server can't start.
+
 ## L-Store on an S3 API
 
 `S3CompatibleStoreTest` (engine, JVM) runs L-Store against a real S3 API: conditional puts with racing writers, commits of catalogs racing on one log, open and commit without listing (from a root and after truncation), expiry, and garbage collection. It runs only when `WVLET_LSTORE_S3_TEST` (`s3://bucket/prefix`) and `WVLET_LSTORE_S3_ENDPOINT` are set, with credentials from the AWS environment, and deletes what it writes.

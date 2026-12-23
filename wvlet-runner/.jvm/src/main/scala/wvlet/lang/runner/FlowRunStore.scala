@@ -29,13 +29,19 @@ import java.nio.file.Path
   * the `WVLET_FLOW_STORE` environment variable
   */
 trait FlowRunStore extends AutoCloseable:
-  /** Persist (create or overwrite) the record of a run */
+  /**
+    * Persist (create or overwrite) the record of a run. Readers see a run and its stages from the
+    * same save, and a pending cancellation request survives it
+    */
   def save(record: FlowRunRecord): Unit
 
   /** Read the record of a specific run */
   def get(runId: String): Option[FlowRunRecord]
 
-  /** List all recorded runs, most recent first */
+  /**
+    * List all recorded runs, most recent first. Runs that started at the same time are in
+    * descending run id order
+    */
   def list(): List[FlowRunRecord]
 
   /**
@@ -56,11 +62,12 @@ trait FlowRunStore extends AutoCloseable:
   /**
     * Extend the liveness lease of a running run. The executor refreshes the lease periodically
     * while the run is in progress; a running record whose lease has expired belongs to a dead
-    * process and is treated as failed by [[claimRunSlot]] and cross-flow dependency evaluation
+    * process and is treated as failed by [[claimRunSlot]] and cross-flow dependency evaluation.
+    *
+    * Changes only the lease: the executor refreshes it on another thread than the one that saves
+    * the run, so a refresh must never bring back an earlier state or a deleted run
     */
-  def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = get(runId).foreach(r =>
-    save(r.copy(leaseExpiresAtMillis = Some(leaseExpiresAtMillis)))
-  )
+  def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit
 
   /**
     * Request cancellation of a run. The marker is polled by the executor's event loop, so a run can
