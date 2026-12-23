@@ -439,12 +439,13 @@ object Parallelizer:
               .copy(spillTails = Seq(spillTail), spilled = spilled)
           end if
         }
-      case j: NestedLoopJoinOp if j.kind == JoinKind.Cross && j.cond.isEmpty =>
-        // A cross join (e.g. with a one-row aggregate): the right rows are computed once before
-        // the parts start, and every part joins its rows with them
+      case j: NestedLoopJoinOp if sharesRight(j) =>
+        // A cross join (e.g. with a one-row aggregate) or a range join: the right rows are
+        // computed once before the parts start, and every part joins its rows with them
         pipeline(j.left, runner).map { p =>
-          val right       = rewrite(j.right, runner)
-          var rows: Batch = null
+          val right                 = rewrite(j.right, runner)
+          var rows: Batch           = null
+          var index: LazyRangeIndex = null
           // The right rows' reservation, returned once every part has joined them
           val memory = MemoryContext.current.child()
           // Not a child: parts must not close the shared right input, released once below
@@ -462,6 +463,7 @@ object Parallelizer:
                     () =>
                       j.charge {
                         rows = memory.materialize(right)
+                        index = j.indexOver(rows, memory)
                       }
                   ),
               close = p.close :+ (() => right.close()),
@@ -469,6 +471,7 @@ object Parallelizer:
                 p.done :+ { () =>
                   if memory.isTracking then
                     rows = null
+                    index = null
                     memory.release()
                 },
               buildRows = p.buildRows :+ (() => Option(rows).fold(0L)(_.size.toLong))
@@ -478,9 +481,9 @@ object Parallelizer:
             .map(
               j.copies(x =>
                 MemoryContext.withCurrent(MemoryContext.NoOp)(
-                  NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema).withBoundedOutput(
-                    j.boundedOutput
-                  )
+                  NestedLoopJoinOp(x, shared, j.cond, j.kind, j.schema)
+                    .withFlagsOf(j)
+                    .withSharedIndex(() => index)
                 )
               )
             )
@@ -605,10 +608,24 @@ object Parallelizer:
       case j: HashJoinOp =>
         startsPipeline(j.left)
       case j: NestedLoopJoinOp =>
-        j.kind == JoinKind.Cross && j.cond.isEmpty && startsPipeline(j.left)
+        sharesRight(j) && startsPipeline(j.left)
       case u: UnionAllOp =>
         breakers.unionPipelines && u.inputs.nonEmpty &&
         u.inputs.forall(i => startsPipeline(i) && (breakers.parallelOuterTail || !hasTail(i)))
+      case _ =>
+        false
+
+  /**
+    * Whether the parts of a pipeline join their rows with one copy of the right rows: a cross join,
+    * or a range join that keeps no marks on the right rows. Other conditions test every pair, on
+    * one thread
+    */
+  private def sharesRight(j: NestedLoopJoinOp): Boolean =
+    j.kind match
+      case JoinKind.Cross =>
+        j.cond.isEmpty
+      case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti =>
+        j.searchesRanges
       case _ =>
         false
 
@@ -961,9 +978,7 @@ object Parallelizer:
             ).withFlagsOf(j)
             BuildKeyMatch.bind(copy, j.prefilters)
           case j: NestedLoopJoinOp =>
-            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema).withBoundedOutput(
-              j.boundedOutput
-            )
+            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema).withFlagsOf(j)
           case s: SetOpOp if !s.all =>
             // INTERSECT / EXCEPT (without ALL) need only the distinct rows of each side: reduce
             // them in parallel first

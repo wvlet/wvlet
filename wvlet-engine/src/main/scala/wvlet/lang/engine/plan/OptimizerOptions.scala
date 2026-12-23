@@ -1939,6 +1939,14 @@ enum Optimization(val name: String):
   case BoundNestedLoops extends Optimization("bound_nested_loops")
 
   /**
+    * A nested-loop join whose condition has an inequality between its inputs (`ts >= lo and ts <
+    * hi`) sorts its build rows by one bound, keeps the largest value of a second one per subtree
+    * ([[wvlet.lang.engine.exec.RangeJoinIndex]]), and tests only the pairs a search of both finds,
+    * instead of every pair: 0.6M instead of 10 billion for 100K events in 100K intervals
+    */
+  case RangeJoinIndex extends Optimization("range_join_index")
+
+  /**
     * A spilled hash join build (`spill_join`) with more than
     * [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows gives its probe scans the bitmap filter
     * that `large_build_row_filter` gives an in-memory one, filled while the build routes its rows,

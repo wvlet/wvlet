@@ -280,6 +280,7 @@ class OptimizerOptionsTest extends UniTest:
         "spill_tail_local_builds",
         "large_flat_tables",
         "bound_nested_loops",
+        "range_join_index",
         "spilled_build_row_filter",
         "unspill_unevicted_build",
         "release_input_before_spill",

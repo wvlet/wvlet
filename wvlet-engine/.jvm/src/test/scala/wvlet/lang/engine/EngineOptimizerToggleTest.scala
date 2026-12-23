@@ -717,6 +717,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",
+    // RangeJoinIndexTest checks the rows with and without it
+    Optimization.RangeJoinIndex -> "No TPC-H or TPC-DS join has only inequalities",
     // EnginePushScanFiltersTest checks the keyed scan's filter, and OltpSourceQueryTest (runner)
     // the rows read with and without it
     Optimization.KeyRangeScans -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",
@@ -772,7 +774,8 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,
-    Optimization.PartitionProbeScanCost
+    Optimization.PartitionProbeScanCost,
+    Optimization.RangeJoinIndex
   )
 
   /** Optimizations of how operators execute, which no plan shows */
