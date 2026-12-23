@@ -2103,6 +2103,13 @@ enum Optimization(val name: String):
   case DistributedWorkerSizedBroadcast extends Optimization("distributed_worker_sized_broadcast")
 
   /**
+    * With `distributed_verified_broadcast`, a join's build of fixed-width columns that only filters
+    * and projects a table broadcasts at the cut, without waiting for the check of its size, when
+    * its copies on one worker would fit the byte limit even if the filters kept every row
+    */
+  case DistributedSmallSourceBroadcast extends Optimization("distributed_small_source_broadcast")
+
+  /**
     * A worker reads spilled exchange pages from its local spool at their offsets of one shared file
     * channel, so many consumers' fetches read at once, instead of taking turns on one file
     */
