@@ -15,7 +15,7 @@ from app.accounts where id = 42
 update balance = balance - 10
 ```
 
-OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server`).
+OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server`) and in the [JDBC driver](../bindings/jdbc.md#use-a-profile).
 
 ## Add an OLTP connector
 

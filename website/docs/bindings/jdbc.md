@@ -21,6 +21,22 @@ jdbc:wvlet:/path/to/data?init=setup.wv
 
 The models show up as views, with their columns and types. Tools query them by name: `select * from orders`. If `init` fails, the connection fails with the error and its line.
 
+## Use a profile
+
+Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` next to the folder's files:
+
+```text
+jdbc:wvlet:/path/to/data?profile=dev
+```
+
+- Name a connector's table as `<connector>.<table>`: `select balance from app.accounts where id = 42`.
+- An [OLTP connector](../connectors/oltp.md) reads and writes its tables in transactions. To write, use Wvlet statements such as `append to app.accounts on id { … }` and `update`. A `transaction { … }` block commits as one transaction.
+- The in-process engine stays the default engine. Connections of one application share an OLTP store that has a `path`. Each connection has its own store when there is no `path`.
+- Tools start in different folders, so give `schema` and `path` of an OLTP connector as absolute paths.
+- With a profile, `stream_results=true` has no effect: the first row arrives after the whole result is ready.
+- The connection fails if the profile isn't found.
+- The single jar includes the OLTP connector. The Maven artifact doesn't.
+
 ## Connect to a server
 
 To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the tool's process, use `jdbc:wvlet://host[:port]`. The port is 9090 by default.
@@ -47,7 +63,7 @@ jdbc:wvlet://wvlet.example.com?ssl=true&token=<api key>
 - Results are read-only, and you can only move forward through them.
 - A result of any size can be read. Up to 64 MB of a result is kept in memory, and the rest is written to a temporary file that only your user can read, in the system temp folder (`java.io.tmpdir`). The file is deleted when you close the `ResultSet`, its `Statement`, or the `Connection`, and at JVM exit. With `Statement.setMaxRows(n)`, the query keeps only `n` rows and writes nothing to disk.
 - Add `stream_results=true` to the URL or connection properties to stream results: `executeQuery` returns as soon as the first rows are ready, and `ResultSet.next()` reads the rest from the running query, writing nothing to disk. The first rows arrive early only when no aggregation or sort sits above the read, such as a filtered full-table read. An error can then come from `ResultSet.next()`, after some rows. While the result is open, running another statement on the same connection first finishes the query and keeps its remaining rows as without streaming. Closing or cancelling the statement stops the query.
-- Every statement commits on its own, and there are no transactions.
+- Every statement commits on its own. `setAutoCommit(false)` has no effect; a Wvlet `transaction { … }` block on [OLTP tables](#use-a-profile) is one statement.
 - Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
 
 ## Spark
