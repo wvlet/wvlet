@@ -133,15 +133,13 @@ object IcebergWriter:
       properties: Map[String, String] = Map.empty
   ): Unit =
     val pschema = DataFileWriter.parquetSchemaOf(schema)
-    var options = ParquetDatasetWriteOptions
-      .default
+    var options = optionsOf(mode)
       .withTableFormat(ParquetTableFormat.Iceberg)
-      .withMode(mode)
       .withPartitionBy(partitionBy*)
       .withWriteOptions(writeOptions)
       .withTableProperties(properties)
     if replacedFiles.nonEmpty then
-      options = options.withReplacedFiles(replacedFiles)
+      options = options.withReplacedFiles(replacedFiles).withOverwriteSchema(false)
     try
       commit(Parquet.newDatasetBatchWriter(path, pschema, options), pschema, schema, batches)
     catch
@@ -149,6 +147,13 @@ object IcebergWriter:
         throw failed(path, e)
 
   end write
+
+  /** Options of `mode`, whose overwrite gives the table exactly the columns of the rows */
+  private[catalog] def optionsOf(mode: ParquetWriteMode): ParquetDatasetWriteOptions =
+    ParquetDatasetWriteOptions
+      .default
+      .withMode(mode)
+      .withOverwriteSchema(mode == ParquetWriteMode.Overwrite)
 
   private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
     .NOT_IMPLEMENTED

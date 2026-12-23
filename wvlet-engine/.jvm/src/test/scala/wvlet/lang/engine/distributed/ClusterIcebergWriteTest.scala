@@ -235,18 +235,20 @@ class ClusterIcebergWriteTest extends UniTest:
     withSession(
       { s =>
         Seq(
-          copy,
-          grouped,
-          s"from '${source}' select id::string as id, id as n",
-          s"${copy}\nwhere id < 0",
-          copy
-        ).foreach { query =>
+          copy                                                 -> Seq("id", "k", "name"),
+          grouped                                              -> Seq("id", "k"),
+          s"from '${source}' select id::string as id, id as n" -> Seq("id", "n"),
+          s"${copy}\nwhere id < 0"                             -> Seq("id", "k", "name"),
+          s"from '${source}' select name, id"                  -> Seq("name", "id"),
+          copy                                                 -> Seq("id", "k", "name")
+        ).foreach { (query, columns) =>
           s.save(query)
           val (q, ctx) = relation(query)
           writer.saveTo("t", q)(using ctx)
           def sorted(w: IcebergWarehouse) = unsorted(w).sortBy(_.mkString(","))
           sorted(s.w) shouldBe sorted(w)
           s.w.table("t").schema shouldBe w.table("t").schema
+          w.table("t").schema.names shouldBe columns
         }
         s.cluster.stats.resultRows.get() shouldBe 0L
       },
