@@ -21,6 +21,7 @@ import wvlet.uni.cloud.parquet.ColumnBatch
 import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetBatchWriter
+import wvlet.uni.cloud.parquet.ParquetColumn
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
@@ -209,7 +210,7 @@ object DataFileWriter extends LogSupport:
       }
     if opts.contains("row_group_size") || opts.contains("row_group_size_bytes") then
       debug("row_group_size is not applied by the wvlet engine; using the default row group size")
-    val pschema = parquetSchemaOf(schema)
+    val pschema = plainFileSchemaOf(schema)
     writeBatches(
       Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts)),
       pschema,
@@ -286,7 +287,27 @@ object DataFileWriter extends LogSupport:
       case Some(c) =>
         ParquetWriteOptions.default.withCompression(compressionOf(c))
 
-  /** The Parquet schema the engine writes for `schema`: every column optional */
+  /** The Parquet schema of a plain file, which can have nested columns: every level optional */
+  private def plainFileSchemaOf(schema: Schema): ParquetSchema =
+    def typeOf(f: Field, t: PType): ParquetType =
+      t match
+        case PType.ListT(e) =>
+          ParquetType.list(typeOf(f, e), optionalElements = true)
+        case PType.StructT(fields) if fields.nonEmpty =>
+          ParquetType.struct(fields.map((n, ft) => ParquetColumn.optional(n, typeOf(f, ft)))*)
+        case PType.MapT(k, v) if !k.isNested =>
+          ParquetType.map(typeOf(f, k), typeOf(f, v), optionalValues = true)
+        case _ =>
+          primitiveTypeOf(f, t)
+    schema
+      .fields
+      .foldLeft(ParquetSchema.builder("schema"))((b, f) => b.optional(f.name, typeOf(f, f.ptype)))
+      .build()
+
+  /**
+    * The Parquet schema of a table's data files: every column optional. Tables store no nested
+    * columns, whose layout would be part of the table format
+    */
   private[catalog] def parquetSchemaOf(schema: Schema): ParquetSchema = schema
     .fields
     .foldLeft(ParquetSchema.builder("schema")) { (b, f) =>
@@ -319,7 +340,7 @@ object DataFileWriter extends LogSupport:
       schema: Schema,
       b: Batch
   ): ColumnBatch =
-    val fields = pschema.columns
+    val fields = pschema.fields
     ColumnBatch(
       b.size,
       schema.fields.indices.map(i => columnOf(fields(i), schema(i).ptype, b.column(i))).toIndexedSeq
@@ -342,8 +363,11 @@ object DataFileWriter extends LogSupport:
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported Parquet compression: ${other}")
 
-  private[catalog] def parquetTypeOf(f: Field): ParquetType =
-    f.ptype match
+  private[catalog] def parquetTypeOf(f: Field): ParquetType = primitiveTypeOf(f, f.ptype)
+
+  // The Parquet type of `t`, the type of column `f` or of a value inside it
+  private def primitiveTypeOf(f: Field, t: PType): ParquetType =
+    t match
       case PType.Bool =>
         ParquetType.BOOLEAN
       case PType.Int32 =>
@@ -376,11 +400,12 @@ object DataFileWriter extends LogSupport:
         ParquetType.Primitive(PhysicalType.INT64, Some(LogicalType.Time(false, TimeUnit.MICROS)), 0)
       case PType.Decimal(p, s) =>
         ParquetType.decimal(p, s)
-      case other =>
+      case _ =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"Column ${f.name} of type ${other} can't be written to Parquet by the wvlet engine yet"
+            s"Column ${f.name} of type ${f
+                .ptype} can't be written to Parquet by the wvlet engine yet"
           )
 
   private def nullsOf(v: Vec, n: Int): Array[Boolean] = Array.tabulate(n)(v.isNull)
@@ -406,6 +431,12 @@ object DataFileWriter extends LogSupport:
         ColumnVector.DoubleColumn(field, d.values, nulls)
       case (d: PType.Decimal, _) =>
         decimalColumn(field, d, v, nulls)
+      case (PType.ListT(element), _) =>
+        listColumn(field, element, v, nulls)
+      case (PType.StructT(fields), _) =>
+        structColumn(field, fields, v, nulls)
+      case (m: PType.MapT, _) =>
+        mapColumn(field, m, v, nulls)
       case (PType.Bool, _) =>
         ColumnVector.BooleanColumn(
           field,
@@ -477,6 +508,113 @@ object DataFileWriter extends LogSupport:
     end match
 
   end columnOf
+
+  private def childrenOf(f: ParquetField): Seq[ParquetField] =
+    f match
+      case g: ParquetField.Group =>
+        g.children
+      case p =>
+        throw IllegalStateException(s"Not a nested field: ${p.name}")
+
+  // The fields inside a LIST or MAP group, which holds one repeated group
+  private def entryFields(f: ParquetField): Seq[ParquetField] = childrenOf(childrenOf(f).head)
+
+  // An append casts no value that lacks a field of the file, or that is no list, struct, or map
+  private def notOfType(field: ParquetField, t: PType, v: Any): Nothing =
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"A value of column ${field.path.head} doesn't fit its type ${t
+            .name} in the Parquet file: ${ValueOps.toStr(v)}"
+      )
+
+  private def listColumn(
+      field: ParquetField,
+      element: PType,
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n        = v.size
+    val offsets  = new Array[Int](n + 1)
+    val elements = VecBuilder(element, n)
+    var i        = 0
+    while i < n do
+      if !nulls(i) then
+        v.get(i) match
+          case xs: Seq[?] =>
+            xs.foreach(elements.add)
+          case other =>
+            notOfType(field, v.ptype, other)
+      offsets(i + 1) = elements.size
+      i += 1
+    val values = columnOf(entryFields(field).head, element, elements.result())
+    ColumnVector.ListColumn(field, offsets, values, nulls)
+
+  private def mapColumn(
+      field: ParquetField,
+      m: PType.MapT,
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n       = v.size
+    val offsets = new Array[Int](n + 1)
+    val keys    = VecBuilder(m.key, n)
+    val values  = VecBuilder(m.value, n)
+    var i       = 0
+    while i < n do
+      if !nulls(i) then
+        v.get(i) match
+          case kvs: Map[?, ?] =>
+            kvs.foreach { (k, x) =>
+              if k == null then
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Column ${field.path.head} has a map with a NULL key")
+              keys.add(k)
+              values.add(x)
+            }
+          case other =>
+            notOfType(field, v.ptype, other)
+      offsets(i + 1) = keys.size
+      i += 1
+    val Seq(keyField, valueField) = entryFields(field): @unchecked
+    ColumnVector.MapColumn(
+      field,
+      offsets,
+      columnOf(keyField, m.key, keys.result()),
+      columnOf(valueField, m.value, values.result()),
+      nulls
+    )
+
+  end mapColumn
+
+  private def structColumn(
+      field: ParquetField,
+      fields: List[(String, PType)],
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n        = v.size
+    val builders = fields.map((name, t) => name -> VecBuilder(t, n))
+    val names    = fields.map(_._1).toSet
+    var i        = 0
+    while i < n do
+      if nulls(i) then
+        builders.foreach((_, b) => b.addNull())
+      else
+        v.get(i) match
+          case row: Map[String, Any] @unchecked if row.keysIterator.forall(names.contains) =>
+            builders.foreach((name, b) => b.add(row.getOrElse(name, null)))
+          case other =>
+            notOfType(field, v.ptype, other)
+      i += 1
+    val children = childrenOf(field)
+      .lazyZip(fields)
+      .lazyZip(builders)
+      .map { case (f, (_, t), (_, b)) =>
+        columnOf(f, t, b.result())
+      }
+    ColumnVector.StructColumn(field, n, children.toIndexedSeq, nulls)
 
   private def decimalColumn(
       field: ParquetField,
