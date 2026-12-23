@@ -480,18 +480,38 @@ object RemoteFiles:
       case _ =>
         e
 
+  /** `body`, a read of the dataset at `path`, with the errors of [[datasetError]] */
+  private[catalog] def guarded[A](path: String)(body: => A): A =
+    converting(datasetError(path, _))(body)
+
   /** `batches` of the dataset at `path`, opened and read with the errors of [[datasetError]] */
-  private[catalog] def guarded[A](path: String, batches: => Iterator[A]): Iterator[A] =
-    def errors[B](body: => B): B =
-      try
-        body
-      catch
-        case e: Exception =>
-          throw datasetError(path, e)
-    val it = errors(batches)
+  private[catalog] def guardedIterator[A](path: String, batches: => Iterator[A]): Iterator[A] =
+    convertingIterator(datasetError(path, _))(batches)
+
+  /** `body`, a read of the data file at `at`, with errors that name the file */
+  private[catalog] def guardedFile[A](at: => RemoteLocation)(body: => A): A =
+    converting(RemoteHttp.error(at, _))(body)
+
+  /** `batches` of the data file at `at`, opened and read with errors that name the file */
+  private[catalog] def guardedFileIterator[A](
+      at: => RemoteLocation,
+      batches: => Iterator[A]
+  ): Iterator[A] = convertingIterator(RemoteHttp.error(at, _))(batches)
+
+  private def converting[A](error: Exception => Throwable)(body: => A): A =
+    try
+      body
+    catch
+      case e: Exception =>
+        throw error(e)
+
+  private def convertingIterator[A](error: Exception => Throwable)(
+      batches: => Iterator[A]
+  ): Iterator[A] =
+    val it = converting(error)(batches)
     new Iterator[A]:
-      def hasNext: Boolean = errors(it.hasNext)
-      def next(): A        = errors(it.next())
+      def hasNext: Boolean = converting(error)(it.hasNext)
+      def next(): A        = converting(error)(it.next())
 
   /** A read-only store that checks each object it is asked for against the policy */
   private[catalog] class GuardedStore(store: ObjectStore) extends ReadOnlyStore:
