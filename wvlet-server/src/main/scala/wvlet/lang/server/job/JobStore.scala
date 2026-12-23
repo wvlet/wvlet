@@ -746,19 +746,20 @@ object JobStore extends LogSupport:
     val (opened, lock) =
       StoreLock.openWith(config.dir) {
         val aside =
-          readFormat(dir) match
-            case Some(v) if ReadableVersions.contains(v) =>
-              None
-            case None if !FileSystem.exists(dir / "store") =>
-              None
-            case other =>
-              Some(
-                moveAside(
-                  dir,
-                  s"format version ${other.map(_.toString).getOrElse("unknown")}, " +
-                    s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
-                )
+          if !FileSystem.exists(dir / "store") then
+            // A move aside that a crash cut short: a mirror can't follow another store
+            Option.when(FileSystem.exists(dir / MirrorDatabase))(
+              moveAside(dir, "its mirror was left without the store")
+            )
+          else
+            val version = readFormat(dir)
+            Option.when(!version.exists(ReadableVersions.contains))(
+              moveAside(
+                dir,
+                s"format version ${version.map(_.toString).getOrElse("unknown")}, " +
+                  s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
               )
+            )
         val (store, aside2) =
           try
             (OltpStore.open(dir / "store"), aside)
@@ -772,9 +773,21 @@ object JobStore extends LogSupport:
     val (store, aside) = opened
     val mirror         =
       try
-        val root = s"${config.dir}/${MirrorDatabase}"
-        val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
-        val m    = MirrorSubscriber(store, w, mirrorConfig)
+        val root         = s"${config.dir}/${MirrorDatabase}"
+        def openMirror() = MirrorSubscriber(
+          store,
+          new LogWarehouse(root, LogWarehouse.openOrCreate(root)),
+          mirrorConfig
+        )
+        val found = openMirror()
+        val m     =
+          if found.version.exists(_ > store.currentVersion) then
+            // `store/` was replaced by an older copy; the next cut seeds a new mirror from it
+            found.close()
+            moveAside(dir, "the job history is ahead of the store", Seq(MirrorDatabase))
+            openMirror()
+          else
+            found
         m.resume()
         Some(m)
       catch
@@ -796,16 +809,18 @@ object JobStore extends LogSupport:
     else
       None
 
-  // Moves the OLTP store and its mirror to unreadable-<time>/, and returns that folder
-  private def moveAside(dir: IOPath, reason: String): String =
+  // Moves `names`, by default the OLTP store and its mirror, to unreadable-<time>/, and returns that
+  // folder
+  private def moveAside(
+      dir: IOPath,
+      reason: String,
+      names: Seq[String] = Seq("store", MirrorDatabase, "format.json")
+  ): String =
     val aside = dir / s"unreadable-${asideTimestamp.format(Instant.now())}"
     FileSystem.createDirectoryIfNotExists(aside)
-    Seq("store", MirrorDatabase, "format.json").foreach { name =>
-      val p = dir / name
-      if FileSystem.exists(p) then
-        FileSystem.move(p, aside / name)
-    }
-    warn(s"Moved the job store aside to ${aside} (${reason}); starting an empty one")
+    val moved = names.filter(name => FileSystem.exists(dir / name))
+    moved.foreach(name => FileSystem.move(dir / name, aside / name))
+    warn(s"Moved ${moved.mkString(", ")} of the job store aside to ${aside} (${reason})")
     aside.toString
 
 end JobStore

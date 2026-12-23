@@ -95,9 +95,20 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       }
       .flatten
 
-  /** Re-pins the log at the mirror's version, as after a restart of the store */
+  /**
+    * Re-pins the log at the mirror's version, as after a restart of the store. Fails when the
+    * mirror is ahead of the store: it was cut from another store, or from this one before it was
+    * replaced by an older copy, and later cuts would mix the two histories
+    */
   def resume(): Option[Long] =
-    val v = version
+    val v    = version
+    val last = store.currentVersion
+    v.filter(_ > last)
+      .foreach { m =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Mirror ${pinName} is at version ${m}, ahead of its store at ${last}")
+      }
     v.foreach(store.pin(pinName, _))
     v
 
