@@ -129,8 +129,9 @@ trait TableSource:
   /**
     * Whether `scan` uses [[ScanSpec.keyFilters]] over the columns [[canRowFilterOn]] accepts to
     * read fewer rows (a remote query lists the keys in its SQL), so that hash joins above give
-    * their probe scans of this source their build keys (`remote_key_filters`). The engine still
-    * tests the rows it gets
+    * their probe scans of this source their build keys (`remote_key_filters`, or
+    * `keyed_join_filters` for a source that [[takesKeyRanges]]). The engine still tests the rows it
+    * gets
     */
   def takesKeyFilters: Boolean = false
 

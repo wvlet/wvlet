@@ -18,6 +18,7 @@ import wvlet.lang.connector.KeyBounds
 import wvlet.lang.connector.KeyedTable
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.connector.KeyedTransaction
+import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
@@ -33,9 +34,44 @@ enum KeyAccess:
   // Whole keys, each in key order
   case Keys(keys: Seq[Seq[Any]])
   case Index(column: String, value: Any)
+  // Several key ranges, or index lookups of one column: of distinct values, so no row comes twice
+  case Ranges(bounds: Seq[KeyBounds])
+  case IndexKeys(column: String, values: Seq[Any])
 
 object KeyAccess:
   val all: KeyAccess = Range(KeyBounds.all)
+
+  /**
+    * How an access compares with another over `table`, fewer rows first: whole keys, then key
+    * prefixes (longer ones first), index lookups, and a range of the leading key column
+    */
+  private def rank(a: KeyAccess, table: KeyedTable): (Int, Int) =
+    a match
+      case Keys(keys) =>
+        (0, keys.size)
+      case Range(b) if b.prefix.size == table.key.size =>
+        (0, 1)
+      case Range(b) if b.prefix.nonEmpty =>
+        (1, -b.prefix.size)
+      case Ranges(bs) =>
+        (1, -bs.head.prefix.size)
+      case Index(_, _) =>
+        (2, 1)
+      case IndexKeys(_, values) =>
+        (2, values.size)
+      case Range(b) if !b.isAll =>
+        (3, 0)
+      case _ =>
+        (4, 0)
+
+  /** The access of the two that reads fewer rows by [[rank]]; `a` when they are equal */
+  def narrower(a: KeyAccess, b: KeyAccess, table: KeyedTable): KeyAccess =
+    if summon[Ordering[(Int, Int)]].lteq(rank(a, table), rank(b, table)) then
+      a
+    else
+      b
+
+end KeyAccess
 
 /**
   * The key range a filter over a keyed table implies: equalities on the leading key columns, then a
@@ -45,6 +81,9 @@ object KeyAccess:
 object KeyFilters:
   // Point gets beyond this many keys read a key range or the table instead
   val maxPointKeys = 1000
+
+  // Beyond this many join keys, an index lookup per key may cost more than reading the table
+  val maxIndexKeys = 100
 
   /**
     * A conjunct of a filter that fixes one column: a comparison (`=`, `<`, `<=`, `>`, `>=`) with a
@@ -75,6 +114,97 @@ object KeyFilters:
   private def accessOf(terms: List[Term], table: KeyedTable): KeyAccess = keysOf(terms, table)
     .map(KeyAccess.Keys(_))
     .getOrElse(rangeOrIndexOf(terms, table))
+
+  /**
+    * The access that the build keys of joins above the scan (`keyed_join_filters`) and its filter
+    * imply together, or None without build keys: point gets when they fix every key column, else
+    * the ranges of the key prefixes they fix, else index lookups, else a range of the leading key
+    * column. Each value is read once, as `JoinKeyFilter/Keyed.lean` requires (`readKeys_perm`)
+    */
+  def joinAccessOf(spec: ScanSpec, table: KeyedTable): Option[KeyAccess] =
+    if spec.keyFilters.isEmpty && spec.stringKeyFilters.isEmpty then
+      None
+    else
+      val terms =
+        spec.keyFilters.flatMap(termsOf(_, table)) ++
+          spec.stringKeyFilters.map(f => Term.In(f.column, f.keys)) ++
+          spec.filter.toList.flatMap(termsOf(_, table))
+      // The distinct values the terms leave for a column: those in every equality and `in`
+      def valuesOf(column: String): Option[Seq[Any]] = terms
+        .collect {
+          case Term.In(c, values) if c.equalsIgnoreCase(column) =>
+            values.distinct
+          case Term.Cmp(c, "=", v) if c.equalsIgnoreCase(column) =>
+            Seq(v)
+        }
+        .reduceOption { (a, b) =>
+          val in = b.toSet
+          a.filter(in.contains)
+        }
+      // The tightest range of an integer column
+      def rangeOf(column: String): (Option[KeyBound], Option[KeyBound]) =
+        def bounds(op: String): Seq[KeyBound] = terms.collect {
+          case Term.Cmp(c, o, v: (Int | Long)) if c.equalsIgnoreCase(column) && o.startsWith(op) =>
+            KeyBound(v, o.endsWith("="))
+        }
+        // An exclusive bound is tighter than an inclusive one at the same value
+        def order(sign: Int)(b: KeyBound): (Long, Boolean) =
+          (sign * b.value.asInstanceOf[Number].longValue, !b.inclusive)
+        (bounds(">").maxByOption(order(1)), bounds("<").maxByOption(order(-1)))
+      // The values of the longest key prefix the terms fix with few enough combinations
+      val prefixes =
+        table
+          .key
+          .iterator
+          .scanLeft(Option(Seq(Seq.empty[Any]))) { (acc, k) =>
+            for
+              keys   <- acc
+              values <- valuesOf(k)
+              if keys.size.toLong * values.size <= maxPointKeys
+            yield
+              for
+                key <- keys
+                v   <- values
+              yield key :+ v
+          }
+          .takeWhile(_.isDefined)
+          .flatten
+          .toList
+      val fixed = prefixes.last
+      val n     = prefixes.size - 1
+      if n == table.key.size || fixed.isEmpty then
+        Some(KeyAccess.Keys(fixed))
+      else
+        val (lower, upper) = rangeOf(table.key(n))
+        if n > 0 then
+          Some(KeyAccess.Ranges(fixed.map(KeyBounds(_, lower, upper))))
+        else
+          table
+            .indexes
+            .flatMap(c => valuesOf(c).filter(_.size <= maxIndexKeys).map(c -> _))
+            .minByOption(_._2.size)
+            .map(KeyAccess.IndexKeys(_, _))
+            .orElse(Some(KeyAccess.Range(KeyBounds(Nil, lower, upper))))
+
+  end joinAccessOf
+
+  /** The terms of a join's integer build keys: the keys when known, and their range */
+  private def termsOf(f: KeyFilter, table: KeyedTable): Seq[Term] =
+    typeOf(table, f.column) match
+      case Some(DataType.LongType) =>
+        f.keys.map(Term.In(f.column, _)).toSeq ++
+          Seq(Term.Cmp(f.column, ">=", f.min), Term.Cmp(f.column, "<=", f.max))
+      case Some(DataType.IntType) =>
+        // No row has a key outside the column's type
+        val min = f.min.max(Int.MinValue.toLong)
+        val max = f.max.min(Int.MaxValue.toLong)
+        if min > max then
+          Seq(Term.In(f.column, Nil))
+        else
+          f.keys.map(ks => Term.In(f.column, ks.filter(_.isValidInt).map(_.toInt))).toSeq ++
+            Seq(Term.Cmp(f.column, ">=", min.toInt), Term.Cmp(f.column, "<=", max.toInt))
+      case _ =>
+        Nil
 
   /**
     * The whole keys a filter fixes when it has `in` on a key column and an equality or `in` on
@@ -344,6 +474,10 @@ class SharedKeyedTransaction(store: KeyedTableStore, outer: Option[KeyedTransact
         read(t => keys.flatMap(t.get(table.name, _)).toIndexedSeq)
       case KeyAccess.Index(column, value) =>
         read(_.lookup(table.name, column, value).toIndexedSeq)
+      case KeyAccess.Ranges(bounds) =>
+        read(t => bounds.flatMap(t.scan(table.name, _)).toIndexedSeq)
+      case KeyAccess.IndexKeys(column, values) =>
+        read(t => values.flatMap(t.lookup(table.name, column, _)).toIndexedSeq)
 
   def release(): Unit = synchronized {
     users -= 1
@@ -392,11 +526,37 @@ class KeyedFragmentSource(
     _.equalsIgnoreCase(column)
   )
 
+  override def takesKeyFilters: Boolean = true
+
+  override def canRowFilterOn(column: String): Boolean =
+    canFilterOn(column) && {
+      val t = typeOf(column)
+      t.contains(DataType.LongType) || t.contains(DataType.IntType)
+    }
+
+  override def takesStringKeys(column: String): Boolean =
+    canFilterOn(column) && typeOf(column).contains(DataType.StringType)
+
+  private def typeOf(column: String): Option[DataType] = table
+    .columns
+    .collectFirst {
+      case (n, t) if n.equalsIgnoreCase(column) =>
+        t
+    }
+
   // The rows of each access read so far: scans of a table read twice may read different ranges
   private val rowsOf = scala.collection.mutable.Map.empty[KeyAccess, IndexedSeq[Array[Any]]]
 
-  /** The access of a scan: the one staging chose, else the one its filter implies */
+  /**
+    * The access of a scan: the one staging chose, else the one its filter implies, unless the build
+    * keys of joins above it narrow it more. The engine tests the scan's filter and join keys on the
+    * rows, so either access alone is right
+    */
   private def accessOf(spec: ScanSpec): KeyAccess =
+    val filtered = filterAccessOf(spec)
+    KeyFilters.joinAccessOf(spec, table).fold(filtered)(KeyAccess.narrower(_, filtered, table))
+
+  private def filterAccessOf(spec: ScanSpec): KeyAccess =
     access match
       case KeyAccess.Range(b) if b.isAll =>
         spec.filter.map(KeyFilters.accessOf(_, table)).getOrElse(access)

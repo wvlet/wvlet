@@ -10,9 +10,14 @@ for an inner join), and the rows of the filtered join (`sound_left`, `sound_righ
 `probe` lists, for each join kind and input, whether a runtime join filter may drop that input's
 rows whose key is no key of the other input (`Probe.lean`), evaluated on the same inputs, for
 replay against the engine's `Lowering.filteredProbe`.
+
+`keyed` lists, for each list of build keys (NULLs dropped, duplicates kept), the ids of the rows of
+`right` that reading a keyed table by the distinct keys returns (`Keyed.lean`), in ascending order,
+for replay against the runner's `KeyedFragmentSource`.
 -/
 import WvletFormal.JoinKeyFilter.Findings
 import WvletFormal.JoinKeyFilter.Probe
+import WvletFormal.JoinKeyFilter.Keyed
 
 namespace Wvlet.JoinKeyFilter.Traces
 
@@ -101,6 +106,12 @@ def probeJson (k : Kind) (side : String) : String :=
   jobj [("kind", jstr (kindName k)), ("side", jstr side),
     ("sound", if probeSound k side then "true" else "false")]
 
+def keyLists : List (List Int) := [[], [1], [2], [2, 1], [1, 2, 4], [3], [2, 2, 3]]
+
+def keyedJson (ks : List Int) : String :=
+  jobj [("keys", jarr (ks.map toString)),
+    ("ids", jarr (((readKeys rs ks.eraseDups).map Row.id).mergeSort.map toString))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := kinds.flatMap fun (k, side) => preds.map fun p => caseJson k side p
@@ -110,7 +121,8 @@ def fixture : String :=
   "  \"left\": " ++ jrowsIn ls ++ ",\n" ++
   "  \"right\": " ++ jrowsIn rs ++ ",\n" ++
   "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
-  "  \"probe\": [\n" ++ ",\n".intercalate (probes.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"probe\": [\n" ++ ",\n".intercalate (probes.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"keyed\": [\n" ++ ",\n".intercalate (keyLists.map (("    " ++ ·) ∘ keyedJson)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.JoinKeyFilter.Traces

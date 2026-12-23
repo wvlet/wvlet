@@ -49,6 +49,7 @@ trait PhysicalSteps:
     buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters),
     remoteKeyFilters = enabled(Optimization.RemoteKeyFilters),
     remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
+    keyedJoinFilters = enabled(Optimization.KeyedJoinFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
     accelerator = accelerator.filter(a =>

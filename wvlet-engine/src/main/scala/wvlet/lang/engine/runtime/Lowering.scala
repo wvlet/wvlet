@@ -22,6 +22,7 @@ import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.AsciiBytesKernel
+import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
 import wvlet.lang.engine.expr.CompiledExpr
@@ -55,11 +56,13 @@ object Lowering:
     * the probe side that keep the rows of that side ([[scanColumns]]). With `remoteKeyFilters`,
     * they also reach scans of sources that take the build keys ([[TableSource.takesKeyFilters]])
     * when the build is small ([[remoteKeys]]); with `remoteStringKeyFilters`, so do string keys, to
-    * the string columns such sources take ([[TableSource.takesStringKeys]]). With `inSet`, p's
-    * consumer reads only its distinct rows ([[ReduceSemiJoins.childContexts]]). With `footerCache`,
-    * Parquet scans reuse cached footers ([[wvlet.lang.engine.catalog.ParquetFooterCache]]). With
-    * `windowTopN`, a filter bounding the rank of a window keeps only the top rows of each partition
-    * ([[WindowOp.topNOf]]). With `windowKernels`, running window aggregates fold primitive values
+    * the string columns such sources take ([[TableSource.takesStringKeys]]). With
+    * `keyedJoinFilters`, both reach scans of keyed tables ([[TableSource.takesKeyRanges]]) from a
+    * build of any size. With `inSet`, p's consumer reads only its distinct rows
+    * ([[ReduceSemiJoins.childContexts]]). With `footerCache`, Parquet scans reuse cached footers
+    * ([[wvlet.lang.engine.catalog.ParquetFooterCache]]). With `windowTopN`, a filter bounding the
+    * rank of a window keeps only the top rows of each partition ([[WindowOp.topNOf]]). With
+    * `windowKernels`, running window aggregates fold primitive values
     * ([[WindowOp.runningPrimitive]]). With `windowSortKernels`, window partitions ordered by one
     * integer or date key sort packed longs ([[WindowOp.sortByPrimitiveKey]]). With
     * `scanRowFilters`, the conjuncts of a filter over a scan that its source evaluates exactly move
@@ -102,6 +105,7 @@ object Lowering:
       buildSideJoinFilters: Boolean = false,
       remoteKeyFilters: Boolean = false,
       remoteStringKeyFilters: Boolean = false,
+      keyedJoinFilters: Boolean = false,
       presizeAggs: Boolean = false,
       inSet: Boolean = false,
       accelerator: Option[PlanAccelerator] = None,
@@ -155,6 +159,7 @@ object Lowering:
       buildSideJoinFilters,
       remoteKeyFilters,
       remoteStringKeyFilters,
+      keyedJoinFilters,
       presizeAggs,
       accelerator,
       estimates,
@@ -225,6 +230,7 @@ object Lowering:
       buildSideJoinFilters: Boolean,
       remoteKeyFilters: Boolean,
       remoteStringKeyFilters: Boolean,
+      keyedJoinFilters: Boolean,
       presizeAggs: Boolean,
       accelerator: Option[PlanAccelerator],
       // Set for a profiled query: record the expected rows of each operator
@@ -877,32 +883,57 @@ object Lowering:
             j.right
           else
             j.left
-        lazy val small  = remoteKeys(build, probe)
-        lazy val remote = remoteKeyFilters && small
+        lazy val small = remoteKeys(build, probe)
+        // Whether a source that takes build keys gets those of this join
+        def takes(remote: Boolean)(source: TableSource): Boolean =
+          if source.takesKeyRanges then
+            keyedJoinFilters
+          else
+            remote && small
+        // A row's value fits the build's wider type, so no range filter or cast of the keys
+        def ofNarrowerColumn(k: Int, id: Int): Seq[RuntimeFilter] = scanColumns(
+          probe,
+          id,
+          buildSideJoinFilters,
+          s => s.takesKeyRanges && keyedJoinFilters,
+          sourceKeysOnly = true
+        ).map { (id, column) =>
+          val f = RuntimeFilter(k, column, (_, _) => None, rows = rowJoinFilters)
+          pending(id) = f :: pending.getOrElse(id, Nil)
+          f
+        }
         probeKeys
           .indices
           .flatMap { k =>
             probeKeys(k).expr match
               case c: ColRef if c.ptype == buildKeys(k).ptype && rangeType(c.ptype) =>
-                scanColumns(probe, c.index, buildSideJoinFilters, remote).map { (id, column) =>
-                  val f = RuntimeFilter(
-                    k,
-                    column,
-                    rangeFilter(column, c.ptype),
-                    rows = rowJoinFilters
-                  )
-                  pending(id) = f :: pending.getOrElse(id, Nil)
-                  f
-                }
-              case c: ColRef
-                  if remoteStringKeyFilters && c.ptype == PType.Str &&
-                    buildKeys(k).ptype == PType.Str =>
-                // Only remote scans take string keys: no row-group filter or per-row test
-                scanColumns(probe, c.index, buildSideJoinFilters, small, strings = true).map {
+                scanColumns(probe, c.index, buildSideJoinFilters, takes(remoteKeyFilters)).map {
                   (id, column) =>
-                    val f = RuntimeFilter(k, column, (_, _) => None)
+                    val f = RuntimeFilter(
+                      k,
+                      column,
+                      rangeFilter(column, c.ptype),
+                      rows = rowJoinFilters
+                    )
                     pending(id) = f :: pending.getOrElse(id, Nil)
                     f
+                }
+              case CastExpr(c: ColRef, PType.Int64, _, _, _)
+                  if c.ptype == PType.Int32 && buildKeys(k).ptype == PType.Int64 =>
+                ofNarrowerColumn(k, c.index)
+              case c: ColRef if c.ptype == PType.Str && buildKeys(k).ptype == PType.Str =>
+                // Only sources that take build keys take strings: no row-group filter or row test
+                scanColumns(
+                  probe,
+                  c.index,
+                  buildSideJoinFilters,
+                  takes(remoteStringKeyFilters),
+                  sourceKeysOnly = true,
+                  strings = true
+                ).map { (id, column) =>
+                  val f = RuntimeFilter(k, column, (_, _) => None)
+                  pending(id) = f :: pending.getOrElse(id, Nil)
+                  f
                 }
               case _ =>
                 Nil
@@ -974,24 +1005,26 @@ object Lowering:
     * right input of RIGHT joins building on it): a row of `p` from a build row comes with that
     * row's value too. Inner joins' builds are left out: a morsel pipeline mostly prepares them
     * before the build above, so the filter came too late and only cost time (TPC-DS q04, q76). With
-    * `remote`, also the columns of sources taking key filters; with `strings`, only those string
-    * columns ([[TableSource.takesStringKeys]])
+    * `takes`, also the columns of the sources it accepts among those taking key filters; with
+    * `sourceKeysOnly`, only those, and with `strings` their string columns
+    * ([[TableSource.takesStringKeys]])
     */
   private def scanColumns(
       p: RuntimePlan,
       id: Int,
       buildSides: Boolean,
-      remote: => Boolean,
+      takes: TableSource => Boolean,
+      sourceKeysOnly: Boolean = false,
       strings: Boolean = false
   ): Seq[(Int, String)] =
     p match
-      case s @ Scan(source, columns, _, _) if source.supportsFilter && !strings =>
+      case s @ Scan(source, columns, _, _) if source.supportsFilter && !sourceKeysOnly =>
         columns.indexWhere(_.id.value == id) match
           case -1 =>
             Nil
           case i =>
             Seq(s.sourceColumnName(i)).filter(source.canFilterOn).map(id -> _)
-      case s @ Scan(source, columns, _, _) if source.takesKeyFilters && remote =>
+      case s @ Scan(source, columns, _, _) if source.takesKeyFilters && takes(source) =>
         columns.indexWhere(_.id.value == id) match
           case -1 =>
             Nil
@@ -1005,7 +1038,7 @@ object Lowering:
               )
               .map(id -> _)
       case Filter(child, _, _) =>
-        scanColumns(child, id, buildSides, remote, strings)
+        scanColumns(child, id, buildSides, takes, sourceKeysOnly, strings)
       case Project(child, exprs, columns) =>
         columns.indexWhere(_.id.value == id) match
           case -1 =>
@@ -1013,7 +1046,7 @@ object Lowering:
           case i =>
             exprs(i).expr match
               case c: ColRef =>
-                scanColumns(child, c.index, buildSides, remote, strings)
+                scanColumns(child, c.index, buildSides, takes, sourceKeysOnly, strings)
               case _ =>
                 Nil
       // Each output row is a row of one input. An input column cast to a wider type is skipped
@@ -1025,7 +1058,7 @@ object Lowering:
             inputs.flatMap { in =>
               val c = in.output(i)
               if c.ptype == columns(i).ptype then
-                scanColumns(in, c.id.value, buildSides, remote, strings)
+                scanColumns(in, c.id.value, buildSides, takes, sourceKeysOnly, strings)
               else
                 Nil
             }
@@ -1037,7 +1070,7 @@ object Lowering:
           else
             right
         if passesFilter(kind, buildLeft, fromLeft, buildSides) then
-          scanColumns(input, id, buildSides, remote, strings)
+          scanColumns(input, id, buildSides, takes, sourceKeysOnly, strings)
         else
           Nil
       case _ =>

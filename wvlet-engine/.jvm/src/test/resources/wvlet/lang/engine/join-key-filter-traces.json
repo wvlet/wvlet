@@ -51,5 +51,14 @@
     {"kind": "semi", "side": "right", "sound": true},
     {"kind": "anti", "side": "left", "sound": false},
     {"kind": "anti", "side": "right", "sound": true}
+  ],
+  "keyed": [
+    {"keys": [], "ids": []},
+    {"keys": [1], "ids": [11]},
+    {"keys": [2], "ids": [12, 13]},
+    {"keys": [2, 1], "ids": [11, 12, 13]},
+    {"keys": [1, 2, 4], "ids": [11, 12, 13, 14]},
+    {"keys": [3], "ids": []},
+    {"keys": [2, 2, 3], "ids": [12, 13]}
   ]
 }

@@ -80,6 +80,15 @@ group by accounts.name
 agg stock.qty.sum as qty
 ```
 
+A join on the key or an indexed column reads only the rows that can match when the other side is smaller. This query reads the stock of one warehouse, not the whole table:
+
+```wvlet
+from app.stock
+join app.accounts on stock.w_id = accounts.id
+where accounts.id = 1
+select stock.item, stock.qty
+```
+
 With DuckDB as the active engine, Wvlet copies only the rows these filters select into DuckDB, all read at one version.
 
 A range on a `text` key column narrows the read only by equality. The query still returns the right rows; it reads more of them.

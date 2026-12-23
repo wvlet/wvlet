@@ -717,6 +717,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // RemoteKeyFilterTest (runner) checks the rows read with and without it
     Optimization.RemoteStringKeyFilters ->
       "Only remote parts of federated statements take string build keys; no golden plan has one",
+    // KeyedJoinFilterTest (runner) checks the rows read with and without it
+    Optimization.KeyedJoinFilters -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",
     // EngineRemoteFilesTest and EngineRemoteIcebergTest check the rows with and without it
     Optimization.RemoteFileScans ->
       "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
