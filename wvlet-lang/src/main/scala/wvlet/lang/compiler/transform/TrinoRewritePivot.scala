@@ -19,6 +19,7 @@ import wvlet.lang.compiler.DBType.Trino
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.compiler.fusion.AggregateMask
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.DataType
@@ -88,10 +89,13 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
 
     val keyItems: List[Attribute] = groupingKeys.map(k => SingleColumn(k.name, k.child, NoSpan))
 
-    val aggregates: List[(Option[String], Expression)] = aggItems.map(a =>
-      (explicitName(a), aggregateOf(a))
-    )
-    val appendsName = aggregates.size > 1 || aggregates.exists(_._1.isDefined)
+    val aggregates  = aggItems.map(aggregateOf)
+    val appendsName = aggItems.size > 1 || aggItems.exists(explicitName(_).isDefined)
+    val suffixes    =
+      if appendsName then
+        aggItems.map(a => s"_${explicitName(a).getOrElse(sqlName(aggregateOf(a)))}")
+      else
+        aggItems.map(_ => "")
 
     val combinations: List[List[(PivotKey, Literal)]] =
       p.pivotKeys
@@ -108,16 +112,11 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
         .map((k, v) => Eq(k.name, v, NoSpan): Expression)
         .reduceLeft((a, b) => And(a, b, NoSpan))
       if aggregates.isEmpty then
-        List(pivotColumn(values, call("count_if", cond)))
+        List(pivotColumn(values, AggregateMask.countIf(cond)))
       else
-        aggregates.map { (name, agg) =>
-          val columnName =
-            if appendsName then
-              s"${values}_${name.getOrElse(sqlName(agg))}"
-            else
-              values
-          pivotColumn(columnName, filtered(agg, cond, isColumn))
-        }
+        aggregates
+          .zip(suffixes)
+          .map((agg, suffix) => pivotColumn(s"${values}${suffix}", filtered(agg, cond, isColumn)))
     }
     Project(GroupBy(p.child, groupingKeys, p.span), keyItems ++ pivotItems, p.span)
 
@@ -131,7 +130,7 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
   )
 
   private def columnRef(name: String): Identifier =
-    if name.matches("[A-Za-z_][A-Za-z0-9_]*") then
+    if NameExpr.isPlainName(name) then
       UnquotedIdentifier(name, NoSpan)
     else
       BackQuotedIdentifier(name, DataType.UnknownType, NoSpan)
@@ -149,23 +148,22 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
     .when(a.nameExpr.nonEmpty)(a.nameExpr.leafName)
     .filterNot(_.startsWith("<"))
 
-  /** The name of an unnamed aggregate: its SQL text in DuckDB, as the engine names it */
+  /**
+    * The name of an unnamed aggregate: its SQL text. It is the engine's name, except for a function
+    * with a definition of its own `in trino`, which is already inlined here
+    */
   private def sqlName(e: Expression): String = SqlGenerator(
     CodeFormatterConfig(sqlDBType = DBType.DuckDB, fitToLine = true, maxLineWidth = 10000)
   ).print(e).replaceAll("\\s+", " ").replace("count(*)", "count_star()")
-
-  private def call(name: String, args: Expression*): FunctionApply = FunctionApply(
-    UnquotedIdentifier(name, NoSpan),
-    args.map(a => FunctionArg(None, a, false, Nil, NoSpan)).toList,
-    None,
-    span = NoSpan
-  )
 
   /** The identifiers in `e` other than function names */
   private def columnsOf(e: Expression): List[Identifier] =
     e match
       case i: Identifier =>
         List(i)
+      case DotRef(_: Identifier, name: Identifier, _, _) =>
+        // t.k
+        List(name)
       case FunctionApply(_: Identifier, args, _, filter, _, _) =>
         (args ++ filter).flatMap(columnsOf)
       case other =>
@@ -191,21 +189,26 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
           else
             f.copy(args = args.map(a => a.copy(value = go(a.value))))
         case s: InterpolatedString =>
-          filteredTemplate(s, cond).getOrElse(s.copy(parts = s.parts.map(go)))
+          filteredTemplate(s, cond, go).getOrElse(s.copy(parts = s.parts.map(go)))
         case id: Identifier if isColumn(id) =>
-          call("if", cond, id, NullLiteral(NoSpan))
+          IfExpr(cond, id, NullLiteral(NoSpan), NoSpan)
         case other =>
           other.mapChildExpressions(go)
     go(e)
 
   private val calledName   = """(\w+)\s*$""".r
-  private val callModifier = """(?is)\s*(filter|within|over)\b.*""".r
+  private val callModifier = """^\s*(filter|within|over)\b""".r
 
   /**
     * The SQL template of an inlined function, such as `sum(${this})`, with a FILTER clause after
-    * each of its aggregate calls. None if it calls no aggregate, or one with a clause of its own
+    * each of its aggregate calls, and `outside` applied to the arguments that no aggregate call
+    * reads. None if it calls no aggregate, or one with a clause of its own
     */
-  private def filteredTemplate(s: InterpolatedString, cond: Expression): Option[Expression] =
+  private def filteredTemplate(
+      s: InterpolatedString,
+      cond: Expression,
+      outside: Expression => Expression
+  ): Option[Expression] =
     val parts = List.newBuilder[Expression]
     // Whether each open parenthesis is the one of an aggregate call
     var open        = List.empty[Boolean]
@@ -229,7 +232,7 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
               case ')' if !inLiteral && open.nonEmpty =>
                 if open.head then
                   found = true
-                  if callModifier.matches(text.substring(i + 1)) then
+                  if callModifier.findFirstIn(text.substring(i + 1).toLowerCase).isDefined then
                     unsupported = true
                   parts += p.copy(value = text.substring(start, i + 1) + " filter (where ")
                   parts += cond
@@ -238,8 +241,10 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
                 open = open.tail
               case _ =>
           parts += p.copy(value = text.substring(start))
-        case other =>
+        case other if open.contains(true) =>
           parts += other
+        case other =>
+          parts += outside(other)
       }
     Option.when(found && !unsupported)(s.copy(parts = parts.result()))
 

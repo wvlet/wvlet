@@ -93,6 +93,19 @@ class TrinoPivotTest extends UniTest:
       "sum(k) filter (where s = 'a') / count(*) filter (where s = 'a')"
   }
 
+  test("filter an aggregate passed to another one") {
+    sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(s.max)") shouldContain
+      "array_join(array_agg(k) filter (where s = 'a'),max(s) filter (where s = 'a'))"
+  }
+
+  test("filter the aggregates of an input whose columns are unknown") {
+    val s = sql(
+      s"from sql\"select 1 as id, 'a' as s, 2 as k\"\n${on}\ngroup by id\nagg k.sum, _.count"
+    )
+    s shouldContain "sum(k) filter (where s = 'a')"
+    s shouldContain "count(*) filter (where s = 'a')"
+  }
+
   test("append the names of the aggregates") {
     val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.sum as total, k.max, _.count")
     s shouldContain "sum(k) filter (where s = 'a') as a_total"
@@ -111,6 +124,7 @@ class TrinoPivotTest extends UniTest:
     s shouldContain "select id, sum(k)"
     s shouldContain "group by id"
     s shouldNotContain "group by id, k"
+    sql(s"${rows}\n${on}\nagg t.k.sum") shouldNotContain "group by id, k"
   }
 
   test("name a grouping key") {
