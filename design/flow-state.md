@@ -24,6 +24,7 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 | `format.json` | `{"format":"wvlet-flow-runs","version":1}` | put-if-absent at creation |
 | `log/<seq>` | a batch of changes, in the [L-Store batch envelope](lstore-format.md#batches-logseq) | put-if-absent |
 | `roots/<seq>`, `roots/latest` | every run at `seq`, and the seq of a recent root | put-if-absent; replaced |
+| `truncations/<n>` | a [truncation mark](lstore-format.md#log-truncation): batches below this seq may be deleted | put-if-absent, before the deletes; never deleted |
 | `leases/<run id>` | `<saved seq> <lease expiry millis>` as ASCII digits | replaced |
 
 - Operations: 1 `put run` (the JSON of `FlowRunRecord`; keeps the run's cancellation request), 2 `delete run` (id), 3 `set cancellation` (id, whether requested). Condition 1 `free slot` (limit, expired runs as `[id, saved seq]`). Run ids are lowercase in keys and paths. A reader fails on a tag it doesn't know, so a new tag, like any change to these fields, bumps `FormatVersion`. A new field of `FlowRunRecord` must be optional, as for the file store.
@@ -31,7 +32,11 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 - The owner and the record a `start` saw are checked by the committer at the version it commits on (`StoreRules`), and aren't written to the log: only the process that commits decides.
 - Lease refreshes stay out of the log: commits are one at a time, so refreshes of many runs would delay every other change. A lease object counts only while its saved seq is at least the version that last saved the run, so a late refresh can't override a newer save, and a lease left by a deleted run means nothing. All owners of a run share the object: a refresh that was checked before a takeover and written after it hides the new owner's lease until that one's next refresh. The run can look stale meanwhile, so it may be taken over again, but only its owner can save it.
 - A claim reads the leases of the runs that hold slots before it commits, and names the expired ones with their saved seq. A run saved again in between counts.
-- The writer of every 256th batch writes a root. It keeps the two latest. A root only makes opening faster: a missing or unreadable one means reading the whole log. Batches are never deleted, so keep it that way or add truncation marks first (`LogTruncationMarks`).
+- The writer of every 256th batch writes a root, then cleans up in the background (`LogRoots.cleanUp`): it keeps the two latest roots and deletes the batches before both that are older than the grace period (3 days, by modification time). The order is roots, mark, deletes, and it deletes nothing unless both roots can be read. It starts once the oldest batch is a day past the grace period, so marks, which every opening may read, grow by about one a day.
+- A store with fewer than two roots is never truncated. After a run is deleted, its record stays in old batches and roots until they are cleaned up.
+- Opening uses the hinted root and reads the later batches by name, without listing. If that root is missing, unreadable, or older than a truncation, it lists `roots/` and takes the latest usable one. Without any, it reads the whole log, or fails if a mark shows that batches were deleted. It never returns part of the runs ([Lean model](formal-verification.md)).
+- A process that was idle for 1.5 days checks the log before it commits, and opens it again if a truncation passed it. A commit that was suspended that long checks the marks after its put (`Committer`), and fails if its name had been deleted.
+- Marks and this way of deleting need no new `FormatVersion`: every version with this store fails on a marked log it can't follow, but one before truncation needs a restart then.
 - The location goes through `LogDatabases.storage`, so a server opens it only under its allowed remote prefixes.
 
 ## Gates

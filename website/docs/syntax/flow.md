@@ -751,7 +751,8 @@ wvlet flow session list
 - `s3://`, `gs://`, and `az://<container>/<path>` work, with the credentials of the environment (such as `AWS_PROFILE`), and so does a folder. The bucket must support conditional writes, as Amazon S3 does.
 - `concurrency:` limits, `session cancel`, and `resume` work across machines, and scheduler catch-up sees the runs of every machine. Run one scheduler: two would each start every scheduled run. Flows with the same name share their slots, so give unrelated projects separate prefixes.
 - Every state change is a request to the object store, and a running flow checks for a cancellation twice a second: about 7,200 `GET` requests per hour of run time, besides about 180 `PUT` requests for its [lease](#run-liveness-leases).
-- Records of the other stores aren't copied. `session clean` removes a run from the list, but its old versions stay in the bucket, including the flow's arguments: don't put secrets in arguments, and restrict who can read the prefix.
+- Records of the other stores aren't copied. `session clean` removes a run from the list, but its old versions, including the flow's arguments, stay in the bucket until they are cleaned up: don't put secrets in arguments, and restrict who can read the prefix.
+- The store deletes its own old objects: about four days after a change was written, and only once a few hundred later changes exist. The credentials need permission to delete and list objects under the prefix. Without it runs still work, but the prefix keeps growing.
 - `wvlet server` opens the location only when `--allow-remote` covers it, which also lets queries read files there.
 
 :::warning

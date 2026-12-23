@@ -6,7 +6,9 @@ import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.FaultPlan
 import wvlet.lang.lstore.FaultyLogStorage
 import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.lstore.ObjectLogStorage
@@ -101,6 +103,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     val objects = MemoryObjectStore()
     val store   = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/flow-runs"))
     (1 to LogFlowRunStore.RootInterval * 4).foreach(i => store.save(running(s"run${i % 3}")))
+    store.close()
     objects.keys.count(k => k.contains("/roots/0")) shouldBe 2
   }
 
@@ -125,6 +128,163 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     // A root is only a shortcut: the whole log gives the same runs
     storage.put(LogStorage.rootPath(LogFlowRunStore.RootInterval.toLong), Array[Byte](1, 2, 3))
     LogFlowRunStore(storage).list() shouldBe expected
+  }
+
+  private val interval = LogFlowRunStore.RootInterval
+  private val days     = 24L * 3600 * 1000
+
+  /** A process whose clock is `offset` ahead of the storage's file times */
+  private class Process(storage: LogStorage, var offset: Long = 0):
+    val store = LogFlowRunStore(storage, clock = () => System.currentTimeMillis() + offset)
+
+  private def commits(store: FlowRunStore, n: Int): Unit = (1 to n).foreach(i =>
+    store.save(running(s"run${i % 7}"))
+  )
+
+  private def logSeqs(storage: LogStorage): Seq[Long] = storage
+    .list("log/", limit = Int.MaxValue)
+    .map(LogStorage.seqOf)
+
+  /** A log of three roots, truncated to the older of the two latest */
+  private def truncated(storage: LogStorage): List[FlowRunRecord] =
+    val young = Process(storage).store
+    young.save(running("first"))
+    commits(young, interval * 3 - 1 - logSeqs(storage).size)
+    young.close()
+    logSeqs(storage).head shouldBe 1L
+    val later = Process(storage, 5 * days).store
+    commits(later, 1)
+    later.close()
+    logSeqs(storage).head shouldBe interval * 2L
+    LogFlowRunStore(storage).list()
+
+  test("delete only batches that both kept roots cover and that are past the grace period") {
+    val storage  = MemoryLogStorage()
+    val expected = truncated(storage)
+    expected.map(_.runId).toSet shouldBe (0 to 6).map(i => s"run${i}").toSet + "first"
+    logSeqs(storage) shouldBe (interval * 2L to interval * 3L)
+    LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty) shouldBe
+      LogTruncationMarks.Seen(1, interval * 2L)
+    // Within a day, a later root leaves the mark and the log as they are
+    val next = Process(storage, 3 * days + days / 2).store
+    commits(next, interval)
+    next.close()
+    logSeqs(storage).head shouldBe interval * 2L
+  }
+
+  test("open a truncated log from the older root when the latest can't be read") {
+    val storage  = MemoryLogStorage()
+    val expected = truncated(storage)
+    storage.put(LogStorage.rootPath(interval * 3L), Array[Byte](1, 2, 3))
+    LogFlowRunStore(storage).list() shouldBe expected
+    storage.delete(LogStorage.rootHintPath)
+    LogFlowRunStore(storage).list() shouldBe expected
+  }
+
+  test("fail to open a truncated log without a readable root") {
+    val storage = MemoryLogStorage()
+    truncated(storage)
+    List(2, 3).foreach(n => storage.put(LogStorage.rootPath(interval.toLong * n), Array[Byte](1)))
+    val e = intercept[WvletLangException](LogFlowRunStore(storage))
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    e.getMessage shouldContain "no readable root"
+  }
+
+  test("delete nothing while one of the two latest roots can't be read") {
+    val storage = MemoryLogStorage()
+    val young   = Process(storage).store
+    commits(young, interval * 3 - 1)
+    young.close()
+    val late = Process(storage, 5 * days).store
+    storage.put(LogStorage.rootPath(interval * 2L), Array[Byte](1))
+    commits(late, 1)
+    late.close()
+    logSeqs(storage).head shouldBe 1L
+    storage.read(LogTruncationMarks.path(1)) shouldBe None
+  }
+
+  test("open a log whose truncation stopped after its mark or between deletes") {
+    val storage = MemoryLogStorage()
+    var deletes = 0
+    val dying   =
+      new LogStorage:
+        export storage.{delete as _, deleteAll as _, info as _, *}
+        override def info(path: String): Option[LogFileInfo] = storage.info(path)
+        override def delete(path: String): Unit              =
+          if path.startsWith("log/") then
+            deletes += 1
+            if deletes > 3 then
+              throw IOException("the process died")
+          storage.delete(path)
+    val young = Process(storage).store
+    commits(young, interval * 3 - 1)
+    young.close()
+    val late = Process(dying, 5 * days).store
+    commits(late, 1)
+    late.close()
+    val expected = LogFlowRunStore(storage).list()
+    logSeqs(storage).head shouldBe 4L
+    storage.put(LogStorage.rootPath(interval * 3L), Array[Byte](1))
+    LogFlowRunStore(storage).list() shouldBe expected
+    // The rest goes once the two latest roots can be read again
+    val next = Process(storage, 5 * days).store
+    commits(next, interval * 2)
+    next.close()
+    (logSeqs(storage).head >= interval * 2L) shouldBe true
+  }
+
+  test("go on in a process that slept through a truncation, without losing a change") {
+    List[(String, FlowRunStore => Any)](
+      "read"  -> (_.list()),
+      "save"  -> (_.save(running("late"))),
+      "claim" -> (_.claimRunSlot(running("late", "FlowB"), 1))
+    ).foreach { (_, wakeUp) =>
+      val storage = MemoryLogStorage()
+      val sleeper = Process(storage)
+      sleeper.store.save(running("first"))
+      truncated(storage)
+      sleeper.offset = 5 * days
+      wakeUp(sleeper.store)
+      sleeper.store.list() shouldBe LogFlowRunStore(storage).list()
+      sleeper.store.save(running("later")) shouldBe true
+      LogFlowRunStore(storage).get("later").isDefined shouldBe true
+      logSeqs(storage).head shouldBe interval * 2L
+    }
+  }
+
+  test("report a change as failed when the process slept between its check and its write") {
+    val storage = MemoryLogStorage()
+    var onPut   = () => ()
+    val paused  =
+      new LogStorage:
+        export storage.{putIfAbsent as _, *}
+        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+          if path.startsWith("log/") then
+            val pause = onPut
+            onPut = () => ()
+            pause()
+          storage.putIfAbsent(path, bytes)
+    val sleeper = Process(paused)
+    sleeper.store.save(running("first"))
+    onPut =
+      () =>
+        truncated(storage)
+        sleeper.offset = 5 * days
+    intercept[WvletLangException](sleeper.store.save(running("late")))
+    sleeper.store.get("late") shouldBe None
+    sleeper.store.save(running("late")) shouldBe true
+    LogFlowRunStore(storage).get("late").isDefined shouldBe true
+  }
+
+  test("open without listing the log or the roots") {
+    val objects = MemoryObjectStore()
+    def storage = ObjectLogStorage(objects, "s3://bucket/flow-runs")
+    val store   = LogFlowRunStore(storage)
+    commits(store, interval * 2)
+    store.close()
+    objects.resetRequests()
+    LogFlowRunStore(storage).list().size shouldBe 7
+    objects.requests.getOrElse("list", 0L) shouldBe 0L
   }
 
   test("send a fixed number of requests per operation") {

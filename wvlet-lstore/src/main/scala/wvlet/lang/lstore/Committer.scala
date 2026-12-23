@@ -13,6 +13,7 @@
  */
 package wvlet.lang.lstore
 
+import wvlet.lang.api.StatusCode
 import wvlet.uni.util.ULID
 
 import java.io.IOException
@@ -75,6 +76,9 @@ trait CommitRules:
   *   - an I/O error is resolved by reading `log/<seq>`: our batch id means committed, another means
   *     a lost race, nothing means the same bytes are put again at the same seq. After `maxTries`
   *     unresolved tries the batch's transactions are reported Unknown
+  *   - a process suspended for days between the catch-up and the put may have reused the name of a
+  *     batch that a truncation deleted, which no reader would see: the marks tell, and the
+  *     committer stops before it applies the batch
   *
   * Any other error (a crash) stops the committer: in-flight and queued transactions are reported
   * Unknown, and so are later submissions.
@@ -191,7 +195,8 @@ class Committer(
         (System.nanoTime() - contendedAt) / 1000000 < backoff.windowMillis
       then
         sleep((scala.util.Random.nextDouble() * backoff.jitterMillis).toLong)
-      val base =
+      val startedAt = clock()
+      val base      =
         try
           follower.catchUp()
         catch
@@ -230,6 +235,8 @@ class Committer(
           val batch = LogBatch(ULID.newULIDString, committerId, time, txs)
           put(seq, batch) match
             case PutOutcome.Won =>
+              if clock() - startedAt >= Follower.DefaultGapCheckMillis then
+                checkNotTruncated(seq)
               follower.state.applyNext(batch, seq)
               known = seq
               live.foreach(_.complete(CommitResult.Committed(seq)))
@@ -245,6 +252,21 @@ class Committer(
     end while
 
   end commitGroup
+
+  private def checkNotTruncated(seq: Long): Unit =
+    val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty)
+    if marks.deleted(seq) then
+      try
+        storage.delete(LogStorage.logPath(seq))
+      catch
+        case _: IOException =>
+          // Readers don't trust it, and the next truncation deletes it
+          ()
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(
+          s"The log was truncated below ${marks.horizon} while a commit at ${seq} was suspended"
+        )
 
   private def put(seq: Long, batch: LogBatch): PutOutcome =
     val path    = LogStorage.logPath(seq)

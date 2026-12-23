@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.lstore.CommitResult
@@ -25,7 +26,7 @@ import wvlet.lang.lstore.LogBatch
 import wvlet.lang.lstore.LogCondition
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogRoot
-import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogRoots
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
@@ -40,6 +41,8 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
@@ -51,8 +54,11 @@ import scala.util.control.NonFatal
   * It uses the log of `wvlet-lstore`, but its location is not an L-Store database. The layout and
   * its rules are in `design/flow-state.md`
   */
-class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
-    extends FlowRunStore
+class LogFlowRunStore(
+    storage: LogStorage,
+    retryWaitMillis: Long = 100,
+    clock: () => Long = () => System.currentTimeMillis()
+) extends FlowRunStore
     with LogSupport:
   import LogFlowRunStore.*
 
@@ -61,22 +67,56 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
     ThreadUtil.newDaemonThreadFactory("wvlet-flow-store")
   )
 
-  private val runs     = RunLog()
-  private val state    = LogState(runs)
-  private val follower = Follower(
-    storage,
-    state,
-    readAll = Some(ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i))))
-  )
+  private val readAll: Seq[String] => Seq[Option[Array[Byte]]] =
+    ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i)))
 
-  private val rules     = StoreRules(runs)
-  private var committer = newCommitter()
+  private val roots = LogRoots(storage, decodeRoot, Some(readAll), clock)
 
-  request {
-    checkFormat(storage)
-    if state.appliedSeq == 0 then
-      adoptRoot()
+  /** The log as one opening of it replays it */
+  private class OpenLog:
+    val runs             = RunLog()
+    val rules            = StoreRules(runs)
+    private val state    = LogState(runs)
+    private val follower = Follower(storage, state, Some(readAll), clock = clock)
+
+    // When this process last saw the head of the log
+    @volatile
+    private var caughtUpAt = clock()
+
+    roots
+      .latest()
+      .foreach(r => state.adopt(r.seq, r.timeMillis)(runs.load(r.seq, r.timeMillis, r.state)))
+
     follower.catchUpProbing()
+
+    private var current = newCommitter()
+
+    private def newCommitter(): Committer = Committer(storage, follower, rules, clock = clock)
+
+    def committer: Committer = synchronized(current)
+
+    /** Replaces `c`, which an error stopped and which takes no more transactions */
+    def replace(c: Committer): Unit = synchronized {
+      if current eq c then
+        current = newCommitter()
+    }
+
+    def catchUp(): Unit =
+      val now = clock()
+      follower.catchUp()
+      caughtUpAt = now
+
+    /** Batches after the last one seen here may be deleted by now */
+    def isOld: Boolean = clock() - caughtUpAt >= Follower.DefaultGapCheckMillis
+
+  end OpenLog
+
+  private val cleaning = AtomicBoolean(false)
+
+  @volatile
+  private var log: OpenLog = request {
+    checkFormat(storage)
+    OpenLog()
   }
 
   /**
@@ -120,12 +160,22 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
 
   end request
 
-  private def newCommitter(): Committer = Committer(storage, follower, rules)
-
-  /** The runs after every change that is in the log now */
+  /**
+    * The runs after every change that is in the log now. Opens the log again when it can't be
+    * followed from here, as when a truncation passed this process while it was idle
+    */
   private def latest(): Runs =
-    follower.catchUp()
-    runs.current
+    val l = log
+    try
+      l.catchUp()
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.UNEXPECTED_STATE =>
+        debug(s"Opening the flow run log again: ${e.getMessage}")
+        synchronized {
+          if log eq l then
+            log = OpenLog()
+        }
+    log.runs.current
 
   /**
     * Commits `op` if, at the version it commits on, `conditions` hold and `accepts` the recorded
@@ -134,40 +184,37 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
   private def commitRun(record: FlowRunRecord, conditions: LogCondition*)(
       accepts: Option[Run] => Boolean
   ): Boolean =
-    val txId = ULID.newULIDString
-    val key  = keyOf(record.runId)
-    rules.checks.put(txId, runs => accepts(runs.get(key)))
-    try commit(putRun(record), txId, conditions)
-    finally rules.checks.remove(txId)
+    val key = keyOf(record.runId)
+    commit(putRun(record), conditions, runs => accepts(runs.get(key)))
 
-  /** Commits `op`; false when `conditions` or the check of the transaction reject it */
+  /** Commits `op`; false when `conditions` or `check` reject it */
   private def commit(
       op: LogOperation,
-      txId: String = ULID.newULIDString,
-      conditions: Seq[LogCondition] = Nil
+      conditions: Seq[LogCondition] = Nil,
+      check: Runs => Boolean = _ => true
   ): Boolean =
-    val tx = LogTransaction(txId, Author, Map.empty, conditions, Seq(op))
-    val c  = synchronized(committer)
-    c.submit(tx) match
+    if log.isOld then
+      latest()
+    val l    = log
+    val c    = l.committer
+    val txId = ULID.newULIDString
+    l.rules.checks.put(txId, check)
+    val result =
+      try c.submit(LogTransaction(txId, Author, Map.empty, conditions, Seq(op)))
+      finally l.rules.checks.remove(txId)
+    result match
       case CommitResult.Committed(seq) =>
         if seq % RootInterval == 0 then
-          putRoot()
+          putRoot(l.runs)
         true
       case CommitResult.Conflict(_) =>
         false
       case CommitResult.Unknown(_) =>
         // A committer that met an error other than I/O takes no more transactions
-        c.stoppedBy
-          .foreach { _ =>
-            synchronized {
-              if committer eq c then
-                committer = newCommitter()
-            }
-          }
-        latest()
+        c.stoppedBy.foreach(_ => l.replace(c))
         // It may still land later. Repeating the change is safe: a save and a claim replace the
         // run's record, and a run doesn't count against its own claim
-        if !runs.isRecent(tx.txId) then
+        if !landed(txId) then
           throw c
             .stoppedBy
             .getOrElse(
@@ -178,6 +225,10 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
         true
 
   end commit
+
+  private def landed(txId: String): Boolean =
+    latest()
+    log.runs.isRecent(txId)
 
   override def save(record: FlowRunRecord): Boolean = request {
     commitRun(record)(stored => FlowRunStore.maySave(stored.map(_.record), record))
@@ -319,31 +370,27 @@ class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
       storage.delete(leasePath(runId))
   }
 
-  override def close(): Unit = io.shutdown()
-
-  private def adoptRoot(): Unit =
+  /** Waits for a cleanup under way, so that short-lived processes get to finish one */
+  override def close(): Unit =
+    io.shutdown()
     try
-      LogRootCodec
-        .hint(storage)
-        .flatMap(seq => storage.read(LogStorage.rootPath(seq)))
-        .map(LogRootCodec.decode)
-        .foreach { root =>
-          val (time, saved) = decodeRoot(root)
-          state.adopt(root.seq, time)(runs.load(root.seq, time, saved))
-        }
+      io.awaitTermination(CloseWaitMillis, TimeUnit.MILLISECONDS)
     catch
-      case NonFatal(e) =>
-        warn(
-          s"Reading the whole flow run log, because its latest root is unreadable: ${e.getMessage}"
-        )
+      case _: InterruptedException =>
+        Thread.currentThread().interrupt()
 
-  private def putRoot(): Unit =
+  private def putRoot(runs: RunLog): Unit =
     try
-      val root = runs.root
-      if storage.putOwnIfAbsent(LogStorage.rootPath(root.seq), LogRootCodec.encode(root)) then
-        LogRootCodec.putHint(storage, root.seq)
-        // Each root holds every run. A reader whose root is gone reads the whole log
-        storage.deleteAll(LogRootCodec.seqs(storage).drop(KeptRoots).map(LogStorage.rootPath))
+      if roots.put(runs.root) && cleaning.compareAndSet(false, true) then
+        io.execute { () =>
+          try
+            roots.cleanUp()
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to clean up the flow run log: ${e.getMessage}")
+          finally
+            cleaning.set(false)
+        }
     catch
       case NonFatal(e) =>
         // A root only makes opening faster
@@ -361,8 +408,8 @@ object LogFlowRunStore:
   /** A root is written after every this many batches */
   private[runner] val RootInterval: Int = 256
 
-  private val KeptRoots = 2
-  private val MaxTries  = 5
+  private val MaxTries        = 5
+  private val CloseWaitMillis = 10000L
 
   /** Opens the store that WVLET_FLOW_STORE_URL names */
   def fromEnv(): LogFlowRunStore = open(
