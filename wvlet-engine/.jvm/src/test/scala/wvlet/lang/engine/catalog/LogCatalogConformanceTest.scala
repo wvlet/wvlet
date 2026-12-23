@@ -64,6 +64,7 @@ import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import scala.io.Source
 import scala.util.Using
@@ -582,6 +583,45 @@ class LogCatalogConformanceTest extends UniTest:
         if s >= 1
       do
         sorted(read(reader, s)) shouldBe sorted(read(catalog, s))
+  }
+
+  test("should commit the attempts of a request once, as the model does") {
+    // Requests.run_once: at most one commit of a request is at or above the horizon, on the node
+    // that commits and on one that opens from a root after every step
+    val ids = IndexedSeq.fill(3)(ULID.newULIDString)
+    for (run, index) <- section("requestRuns").zipWithIndex do
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      catalog.commit(Seq(CatalogOp.CreateTable("a", Seq(ColumnDef("id", "long")))))
+      val a     = catalog.latest.tableId("a").get
+      val steps = arr(run("steps")).map(obj)
+      for (step, i) <- steps.zipWithIndex do
+        val label = s"request run ${index}, step ${i} (${step.keys.mkString(",")})"
+        step.get("ids") match
+          case Some(ks) =>
+            val attempts = arr(ks).map { k =>
+              val tx = catalog.begin(requestId = Some(ids(num(k).toInt)))
+              tx.append(
+                CatalogOp.AddFiles(a, 1, Seq(DataFile(s"data/${tx.attemptId}-0.parquet", 1, 1)))
+              )
+              tx
+            }
+            catalog.commitAll(attempts.map(_.toTransaction))
+          case None =>
+            catalog.commit(Seq(CatalogOp.SetHorizon(num(step("horizon")))))
+        if i % 2 == 1 then
+          catalog.compact()
+        val want = arr(step("committed")).map {
+          case v: JSONLong =>
+            Some(num(v))
+          case _ =>
+            None
+        }
+        for c <- Seq(catalog, LogCatalog.open(storage)) do
+          val got = (c.head, c.latest.files(a).size.toLong, ids.map(c.committedRequest).toList)
+          if got != (num(step("head")), num(step("commits")), want) then
+            fail(s"${label}: got ${got}, but the model says ${step}")
+    end for
   }
 
   test("should compact into roots that hold every added file, and read the same, as the model") {

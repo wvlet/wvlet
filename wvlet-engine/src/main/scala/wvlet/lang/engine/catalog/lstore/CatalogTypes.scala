@@ -234,6 +234,12 @@ enum CatalogOp:
   case CommitMessage(message: String)
 
   /**
+    * What the writer says about the transaction, such as its task's name, run, and attempt. It
+    * changes no state, and no commit rule reads it ([[LogProtocol.TransactionMetadata]])
+    */
+  case TransactionMetadata(entries: Map[String, String])
+
+  /**
     * The transaction merges version `seq` of branch `branch` (its id, empty for `main`; `name` is
     * its name then): the merge is an ancestor of the commit. `base` is the merge base, None when
     * the heads share only the empty version 0. `relations` pairs each relation of the source the
@@ -305,6 +311,8 @@ enum CatalogOp:
         "delete_files"
       case _: CommitMessage =>
         "commit_message"
+      case _: TransactionMetadata =>
+        "transaction_metadata"
       case _: MergeFrom =>
         "merge_from"
 

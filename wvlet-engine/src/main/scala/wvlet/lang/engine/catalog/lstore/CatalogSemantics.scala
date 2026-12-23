@@ -446,18 +446,31 @@ object CatalogSemantics:
         .orElse(checkMergedRows(store, tx))
         .orElse(OltpMirror.check(store, tx))
 
+  /** Why `entries` can't be a transaction's metadata, if they can't */
+  def checkMetadata(entries: Map[String, String]): Option[String] =
+    if entries.exists(_._1.isEmpty) then
+      Some("a metadata key is empty")
+    else if entries.iterator.map((k, v) => utf8Bytes(k).toLong + utf8Bytes(v)).sum > maxMessageBytes
+    then
+      Some(s"the transaction metadata is over ${maxMessageBytes} bytes")
+    else
+      None
+
   /**
-    * The transaction-wide rules of workspaces: at most one `CommitMessage`, of at most
-    * [[maxMessageBytes]], and every object an entry names that the transaction didn't upload (its
-    * name doesn't start with the transaction id) listed in a `ReusesObjects`
+    * The transaction-wide rules: at most one `CommitMessage`, of at most [[maxMessageBytes]], at
+    * most one valid `TransactionMetadata`, and every object an entry names that the transaction
+    * didn't upload (its name doesn't start with the transaction id) listed in a `ReusesObjects`
     */
   private def checkWorkspaceTx(
       tx: LogTransaction,
       conditions: Seq[CatalogCondition]
   ): Option[String] =
     val merges   = tx.operations.count(CatalogCodec.isMergeFrom)
-    val ops      = tx.operations.filter(CatalogCodec.isWorkspaceOp).map(CatalogCodec.decode)
+    val ops      = tx.operations.filter(CatalogCodec.isTransactionRuleOp).map(CatalogCodec.decode)
     val messages = ops.collect { case CommitMessage(m) =>
+      m
+    }
+    val metadata = ops.collect { case TransactionMetadata(m) =>
       m
     }
     val reused =
@@ -489,6 +502,10 @@ object CatalogSemantics:
       Some("a transaction has at most one commit message")
     else if messages.exists(m => utf8Bytes(m) > maxMessageBytes) then
       Some(s"the commit message is over ${maxMessageBytes} bytes")
+    else if metadata.size > 1 then
+      Some("a transaction has at most one metadata operation")
+    else if metadata.flatMap(checkMetadata).nonEmpty then
+      metadata.flatMap(checkMetadata).headOption
     else
       ops
         .iterator
@@ -1440,7 +1457,7 @@ object CatalogSemantics:
           yield
             matched.foreach(p => store.setEntry(id, p, None, seq))
             touch(id, files = true)
-        case CommitMessage(_) =>
+        case CommitMessage(_) | TransactionMetadata(_) =>
           Right(())
         case m: MergeFrom =>
           val versions = m.ancestors
