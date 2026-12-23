@@ -20,7 +20,7 @@ import java.nio.file.Paths
 /**
   * One count of an epoch and journey in the reference (`L0`, the hand-written journeys) and the
   * baseline (`B`, the tick over definitions): `entries`, `action:<action>`, or `outcome:<outcome>`
-  * (`goal`, `exit`, or an end step)
+  * (`merged`, `goal`, `exit`, or an end step)
   */
 case class CdpJourneyFinding(epoch: Int, journey: String, metric: String, reference: Long, b: Long):
   def differs: Boolean = reference != b

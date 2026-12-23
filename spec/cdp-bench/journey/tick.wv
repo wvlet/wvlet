@@ -3,6 +3,7 @@
 -- is one row per journey, customer, and node ('journey', 'stage:<s>', 'step:<s>',
 -- 'milestone:<s>') with entered and left times (-1 while unset) and an outcome. Evaluations run in
 -- the production order: goal, milestones, re-entry, stage assignment (entry), exits, then steps.
+-- Before them, a person whose customers merged keeps one active customer per journey.
 -- Each reads the previous tick's state, so a customer moves at most one step per tick, and an
 -- earlier evaluation claims a customer from the later ones. The candidates merge keeping the
 -- earliest time per node. Re-entry and jumps move a customer's earlier rows to the history table.
@@ -43,8 +44,18 @@ flow cdp_journey_tick(epoch: int, cutoff: long, scoped: boolean) = {
     | left join scope as c on j.customer_id = c.customer_id
     | where not scoped or c.customer_id is not null
     | select j.journey, j.customer_id, j.profile_id, j.entered_sec, j.left_sec
-  stage active = from journeys
-    | where left_sec = -1
+  -- 0. Merge: of the active customers of one profile, the one that entered first stays (the smaller
+  -- id on a tie) and the others leave the journey
+  stage merged_hits = from journeys as j
+    | join journeys_all as o on j.journey = o.journey and j.profile_id = o.profile_id
+    | where j.left_sec = -1 and o.left_sec = -1
+      and (o.entered_sec < j.entered_sec
+        or (o.entered_sec = j.entered_sec and o.customer_id < j.customer_id))
+    | select distinct j.journey, j.customer_id, 'merged' as outcome
+  stage active = from journeys as j
+    | left join merged_hits as m on j.journey = m.journey and j.customer_id = m.customer_id
+    | where j.left_sec = -1 and m.customer_id is null
+    | select j.journey, j.customer_id, j.profile_id, j.entered_sec, j.left_sec
   -- Evaluated customers of each journey's entry audience, by the profile's customer id
   stage entry_customers = from cdp.main.audience_members as a
     | join cdp.main.journey_defs as d on a.audience = d.entry_audience
@@ -107,7 +118,7 @@ flow cdp_journey_tick(epoch: int, cutoff: long, scoped: boolean) = {
     | left join goal_hits as g on s.journey = g.journey and s.customer_id = g.customer_id
     | where g.customer_id is null
     | select distinct s.journey, s.customer_id, 'exit' as outcome
-  stage claimed = merge goal_hits, exit_hits
+  stage claimed = merge merged_hits, goal_hits, exit_hits
   -- 6. Steps: each unclaimed active customer's open step, if it is ready to move
   stage open_steps = from prior as o
     | join cdp.main.journey_steps as st on o.journey = st.journey and o.node = 'step:' + st.step

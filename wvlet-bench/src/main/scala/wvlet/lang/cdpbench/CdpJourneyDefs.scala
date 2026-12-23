@@ -77,6 +77,9 @@ case class CdpJourneyDef(
 
 /** The journey definitions strategy `B`'s tick evaluates. See spec/cdp-bench/REFERENCE.md */
 object CdpJourneyDefs:
+  /** The outcomes the tick gives a journey that doesn't close at an end step */
+  val reservedOutcomes: Seq[String] = Seq("merged", "goal", "exit")
+
   val stepKinds: Seq[String] = Seq(
     "wait_duration",
     "wait_date",
@@ -186,6 +189,11 @@ object CdpJourneyDefs:
         invalid(where("step names must be unique in a journey"))
       if d.stages.map(_.stage).distinct.size != d.stages.size then
         invalid(where("stage names must be unique in a journey"))
+      // An end step's name is an outcome, so it can't be one the tick gives
+      steps
+        .map(_._2)
+        .filter(s => s.kind == "end" && reservedOutcomes.contains(s.step))
+        .foreach(s => invalid(where(s"end step ${s.step} has the name of a tick outcome")))
       val stageOf = steps.map((g, s) => s.step -> g).toMap
       // Branches lead forward, so a step is entered once per run of a stage
       val order = steps.map(_._2.step).zipWithIndex.toMap

@@ -1758,6 +1758,67 @@ class CdpBenchTest extends UniTest:
     }
   }
 
+  test("keep one active customer per person and journey when customers merge") {
+    requireFullTests(ignore)
+    // Three logins on another customer's device: c003 on c001's in epoch 2, c004 on c006's in
+    // epoch 3, and c005 on c002's in epoch 5
+    val runId = newRunId("merged")
+    val run   = variant(
+      runId,
+      "tiny-merged",
+      Map(
+        "stream_events.csv" -> (
+          read("stream_events.csv") +
+            "e116,a-9d41,c003,s-0301,web,login,,,,2026-03-02 09:50:00,2026-03-02 09:51:00,\n" +
+            "e117,a-0f6b,c004,s-0401,ios,login,,,,2026-03-02 10:15:00,2026-03-02 10:16:00,\n" +
+            "e118,a-3b7e,c005,s-0501,ios,login,,,,2026-03-02 11:15:00,2026-03-02 11:16:00,\n"
+        )
+      )
+    )
+    def t(hhmm: String): String = epochSec(s"2026-03-02 ${hhmm}:00").toString
+    runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1)) { (e, ref) =>
+      if e.epoch == 5 then
+        // c001 and c003 entered together, so the smaller id stays; c006 entered before c004
+        journeyState(ref).filter(_(1) == "merged").map(r => (r(0), r(2), r(4))) shouldBe
+          Seq(("c003", t("09:30"), t("10:00")), ("c004", t("10:00"), t("10:30")))
+        // c002 entered before c005. Their profile also bought in epoch 5: one goal, not two
+        recoveryState(ref)
+          .filter(r => r(0) == "c002" || r(0) == "c005")
+          .map(r => (r(0), r(1), r(4))) shouldBe
+          Seq(("c002", "purchased", t("11:30")), ("c005", "merged", t("11:30")))
+        // No reminder for a customer that left as merged
+        intents(ref).filter(r => r(1) == "c003" || r(1) == "c004") shouldBe Nil
+    }
+    withArm(runId, CdpStrategy.B, run) { b =>
+      withArm(runId, CdpStrategy.L1Tick, run) { c =>
+        Seq(b, c).foreach(_.init())
+        run
+          .clock
+          .take(5)
+          .foreach { e =>
+            Seq(b, c).foreach { a =>
+              a.offer(e)
+              a.prep(e)
+              a.journey(e)
+            }
+            assertTickAgree(b, c, e)
+          }
+      }
+      CdpJourneyTick.positions(b).filter(_(6) == "merged").map(r => (r(0), r(1), r(7))) shouldBe
+        Seq(
+          ("recovery", "c005", t("11:30")),
+          ("reminder", "c003", t("10:00")),
+          ("reminder", "c004", t("10:30")),
+          // The tick sends c002's reminder a tick after L0, so its journey was still open
+          ("reminder", "c005", t("11:30"))
+        )
+      CdpJourneyTick
+        .positions(b)
+        .filter(r => r(0) == "recovery" && r(1) == "c002")
+        .map(_(6)) shouldBe Seq("goal")
+    }
+  }
+
   test("refuse journey definitions the tick can't evaluate") {
     def loop(next: String): CdpJourneyDef = CdpJourneyDef(
       journey = "loop",
@@ -1774,6 +1835,13 @@ class CdpBenchTest extends UniTest:
       )
     )
     CdpJourneyDefs.validate(Seq(loop("done")))
+    val named = loop("done")
+    val end   = named.copy(stages =
+      named.stages.map(g => g.copy(steps = g.steps.init :+ CdpJourneyStep("merged", "end")))
+    )
+    intercept[WvletLangException] {
+      CdpJourneyDefs.validate(Seq(end))
+    }.getMessage shouldContain "tick outcome"
     Seq(Seq(loop("wait")) -> "branch back", Seq(loop("nowhere")) -> "not a step", Nil -> "at least")
       .foreach { (defs, msg) =>
         intercept[WvletLangException] {
