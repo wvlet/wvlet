@@ -1055,6 +1055,17 @@ enum Optimization(val name: String):
   case RemoteStringKeyFilters extends Optimization("remote_string_key_filters")
 
   /**
+    * Runtime join filters also reach probe scans of keyed (OLTP) tables
+    * ([[wvlet.lang.engine.catalog.TableSource.takesKeyRanges]]) over their key and indexed columns,
+    * which then read only the keys, key ranges, or index entries of the build's distinct keys. Not
+    * bound to estimates, unlike `remote_key_filters`: the scan reads in this process, after the
+    * build either way, and picks how to read from the number of keys. An `int` column joined with a
+    * `bigint` one takes the keys too. Needs `runtime_join_filters`, and `row_join_filters` for more
+    * than the range of integer keys
+    */
+  case KeyedJoinFilters extends Optimization("keyed_join_filters")
+
+  /**
     * A glob of Parquet files on S3, or an Iceberg table on https or S3, is read by the row groups
     * of its files in parallel, as a local folder or table is, instead of as one stream through
     * uni's dataset reader. Each data file is pinned to one version for the query; a table's files
