@@ -1,0 +1,213 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.FaultPlan
+import wvlet.lang.lstore.FaultyLogStorage
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.lstore.ObjectLogStorage
+import wvlet.lang.lstore.StorageCall
+import wvlet.lang.lstore.StorageFault
+import wvlet.uni.test.UniTest
+
+class ObjectCommitLogTest extends UniTest:
+  private val content = "test/1"
+
+  private def objectStorage(): LogStorage = ObjectLogStorage(MemoryObjectStore(), "s3://b/log/v1")
+
+  private def storeOn(storage: LogStorage): OltpStore = OltpStore(
+    OltpConfig(),
+    ObjectCommitLog.open(storage, content),
+    LsmStore.inMemory()
+  )
+
+  private def put(s: OltpStore, k: String, v: String): Long =
+    val tx = s.begin()
+    tx.put(Bytes(k), Bytes(v))
+    tx.commit()
+
+  private def all(s: OltpStore): Map[String, String] =
+    val tx = s.begin()
+    try tx.scan(Bytes.empty, None, Int.MaxValue).map((k, v) => k.utf8 -> v.utf8).toMap
+    finally tx.rollback()
+
+  private def record(v: Long): TxnRecord = TxnRecord(
+    v,
+    IndexedSeq(
+      Write(Bytes(s"k${v}"), Some(Bytes(Array[Byte](0, -1, 127)))),
+      Write(Bytes("d"), None)
+    )
+  )
+
+  private def codeOf(body: => Any): StatusCode = intercept[WvletLangException](body).statusCode
+
+  test("should read back everything committed after a restart on another host") {
+    val storage = objectStorage()
+    val a       = storeOn(storage)
+    (1 to 40).foreach(i => put(a, s"k${i % 7}", s"v${i}") shouldBe i.toLong)
+    val before = all(a)
+    a.close()
+    val b = storeOn(storage)
+    try
+      b.currentVersion shouldBe 40L
+      all(b) shouldBe before
+      put(b, "k0", "new") shouldBe 41L
+    finally
+      b.close()
+  }
+
+  test("should keep binary keys, values, and deletes as they are") {
+    val storage = objectStorage()
+    val rs      = (1L to 3L).map(record)
+    val log     = ObjectCommitLog.open(storage, content)
+    log.append(rs)
+    val again = ObjectCommitLog.open(storage, content)
+    again.readFrom(1).toSeq shouldBe rs
+    again.format shouldBe log.format
+    again.truncateBefore(3)
+    again.readFrom(1).map(_.version).toSeq shouldBe Seq(3L)
+    again.lastVersion shouldBe 3L
+  }
+
+  test("should stop a store whose log another one opened, and keep what it acknowledged") {
+    val storage = objectStorage()
+    val a       = storeOn(storage)
+    put(a, "x", "a1")
+    val b = storeOn(storage)
+    try
+      all(b) shouldBe Map("x" -> "a1")
+      codeOf(put(a, "x", "a2")) shouldBe StatusCode.LOG_FENCED
+      put(b, "y", "b1") shouldBe 2L
+      // Stopped for good, not only for that commit
+      intercept[WvletLangException](put(a, "x", "a3"))
+      all(b) shouldBe Map("x" -> "a1", "y" -> "b1")
+    finally
+      a.close()
+      b.close()
+  }
+
+  test("should refuse a log of another content or layout, and leave it as it is") {
+    val storage = objectStorage()
+    ObjectCommitLog.open(storage, content).append(IndexedSeq(record(1)))
+    def files  = storage.list("").map(p => p -> storage.read(p).get.toSeq)
+    val before = files
+    codeOf(ObjectCommitLog.open(storage, "test/2")) shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
+    files shouldBe before
+    val other = objectStorage()
+    other.putIfAbsent("format.json", """{"version":2,"id":"x","content":"test/1"}""".getBytes)
+    codeOf(ObjectCommitLog.open(other, content)) shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
+  }
+
+  test("should commit once when the answer to an append is lost") {
+    val mem    = MemoryLogStorage()
+    var lose   = false
+    val faulty = FaultyLogStorage(
+      mem,
+      (call, _) =>
+        Option.when(lose && call == StorageCall.PutIfAbsent) {
+          lose = false
+          StorageFault.DropAck
+        }
+    )
+    val log = ObjectCommitLog.open(faulty, content)
+    lose = true
+    log.append(IndexedSeq(record(1)))
+    log.append(IndexedSeq(record(2)))
+    ObjectCommitLog.open(mem, content).readFrom(1).map(_.version).toSeq shouldBe Seq(1L, 2L)
+  }
+
+  test("should stop at an unknown outcome, and show at the next open that it landed") {
+    val mem    = MemoryLogStorage()
+    var down   = false
+    var landed = false
+    val faulty = FaultyLogStorage(
+      mem,
+      (call, _) =>
+        // The outage starts as the put lands
+        if !down then
+          None
+        else if landed then
+          Some(StorageFault.FailBefore)
+        else if call == StorageCall.PutIfAbsent then
+          landed = true
+          Some(StorageFault.DropAck)
+        else
+          None
+    )
+    val a = storeOn(faulty)
+    put(a, "x", "1")
+    down = true
+    codeOf(put(a, "x", "2")) shouldBe StatusCode.INTERNAL_ERROR
+    down = false
+    intercept[WvletLangException](put(a, "x", "3"))
+    a.close()
+    val b = storeOn(mem)
+    try all(b) shouldBe Map("x" -> "2")
+    finally b.close()
+  }
+
+  test("should lose no acknowledged version under faults, crashes, and takeovers") {
+    var ackedInAll = 0
+    var landedOnly = 0
+    for seed <- 1 to 60 do
+      val mem                                        = MemoryLogStorage()
+      val rand                                       = scala.util.Random(seed)
+      var acked                                      = Map.empty[Long, Long]
+      var value                                      = 0L
+      var faults                                     = List.empty[FaultyLogStorage]
+      def tryOpen(gen: Int): Option[ObjectCommitLog] =
+        val f = FaultyLogStorage(mem, FaultPlan.random(seed * 1000L + gen, crashRate = 0.01))
+        faults ::= f
+        try
+          Some(ObjectCommitLog.open(f, content))
+        catch
+          case _: Exception =>
+            None
+      // Two servers, each of which opens the log again once its store has stopped
+      val logs = Array.fill(2)(Option.empty[ObjectCommitLog])
+      for step <- 1 to 60 do
+        val i = rand.nextInt(2)
+        logs(i) match
+          case Some(log) if rand.nextInt(12) > 0 =>
+            val v = log.lastVersion + 1
+            value += 1
+            try
+              log.append(IndexedSeq(TxnRecord(v, IndexedSeq(Write(Bytes.ofLong(value), None)))))
+              (seed, v, acked.contains(v)) shouldBe (seed, v, false)
+              acked += v -> value
+            catch
+              case _: WvletLangException =>
+                logs(i) = None
+          case _ =>
+            logs(i) = tryOpen(step)
+      faults.foreach(_.releaseHeld())
+      val end = ObjectCommitLog.open(mem, content).readFrom(1).toIndexedSeq
+      (seed, end.map(_.version)) shouldBe (seed, (1L to end.size.toLong))
+      acked.foreach { (v, x) =>
+        (seed, v, end(v.toInt - 1).writes.head.key) shouldBe (seed, v, Bytes.ofLong(x))
+      }
+      ackedInAll += acked.size
+      // Versions whose writer never learned that they landed
+      landedOnly += end.size - acked.size
+    end for
+    debug(s"acknowledged: ${ackedInAll}, landed without an answer: ${landedOnly}")
+    (ackedInAll > 500) shouldBe true
+    (landedOnly > 0) shouldBe true
+  }
+
+end ObjectCommitLogTest

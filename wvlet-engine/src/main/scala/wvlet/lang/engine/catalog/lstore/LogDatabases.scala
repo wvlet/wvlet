@@ -119,6 +119,19 @@ object LogDatabases:
       )
 
   /**
+    * The storage of a log that the process's operator names at startup, such as a server's job log.
+    * Queries can't name it here: this skips the remote access policy, which limits what queries
+    * read, and registers no database, so a query on the same path is still checked
+    */
+  private[lang] def operatorStorage(root: String): LogStorage =
+    val uri = objectUri(root)
+    new ObjectLogStorage(
+      storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, S3Settings.default)),
+      uri,
+      LogCatalog.parallelCalls
+    )
+
+  /**
     * Read the files of the database `d`, as the process that described them did, without opening
     * its catalog. This process's remote access policy still applies
     */

@@ -2,7 +2,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.{StatusCode, UrlRedaction}
 import wvlet.lang.compiler.remote.DuckDBFileAccess
-import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
+import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy, RemoteLocation}
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.api.v1.access.AccessApi
 import wvlet.lang.api.v1.access.AccessApi.LoginConfig
@@ -226,6 +226,12 @@ case class WvletServerConfig(
     )
     jobRetention: Option[String] = None,
     @option(
+      prefix = "--job-log",
+      description =
+        "Record jobs in a log under this object store folder (e.g. s3://bucket/wvlet-jobs) instead of --jobs-dir. One server at a time; needs a private bucket. default: none"
+    )
+    jobLog: Option[String] = None,
+    @option(
       prefix = "--cluster-port",
       description =
         "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
@@ -336,7 +342,11 @@ case class WvletServerConfig(
   /** Where the job store lives and how long it keeps finished jobs */
   def jobStoreConfig: JobStoreConfig =
     val c = JobStoreConfig(resolvedJobsDir)
-    jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
+    val r = jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
+    jobLog.fold(r) { uri =>
+      WvletServerConfig.checkJobLog(uri, allowRemote)
+      r.withLog(uri)
+    }
 
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
@@ -410,6 +420,35 @@ case class WvletServerConfig(
 end WvletServerConfig
 
 object WvletServerConfig:
+  /**
+    * Checks that no query can read the job log at `uri`, which holds every user's statements: no
+    * `--allow-remote` prefix may cover it or be inside it
+    */
+  private[server] def checkJobLog(uri: String, allowRemote: Seq[String]): Unit =
+    // `azure://` and `az://` name the same store
+    def location(path: String) =
+      val l = RemoteLocation.parse(s"${path.stripSuffix("/")}/")
+      val s =
+        if l.scheme == "azure" then
+          "az"
+        else
+          l.scheme
+      (s, l.host, l.path)
+    val (scheme, bucket, folder) = location(uri)
+    allowRemote
+      .find { p =>
+        val (s, b, f) = location(p)
+        s == scheme && b == bucket && (f.startsWith(folder) || folder.startsWith(f))
+      }
+      .foreach { p =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"--job-log ${uri} overlaps --allow-remote ${p}: every user's queries could read the " +
+              "jobs of all users. Use another folder for one of them"
+          )
+      }
+
   /** A positive retention such as `90d` or `12h` */
   def parseRetention(s: String): java.time.Duration =
     val d =
@@ -425,6 +464,8 @@ object WvletServerConfig:
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
+
+end WvletServerConfig
 
 object WvletServer extends LogSupport:
 

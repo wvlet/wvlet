@@ -51,6 +51,7 @@ import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
+import WvletFormal.Oltp.ObjectLog
 
 namespace Wvlet.Oltp.Traces
 
@@ -597,6 +598,45 @@ def ckptGenerated : List (String × List GStep) :=
         .attach 0 v, .collect keep 100, .publish 5 [5], .collect keep 100, .attach 0 5,
         .collect keep 100, .release 0 v, .lease 0 5, .collect keep 100])
 
+/-! ### The log on an object store -/
+
+def joaction : ObjectLog.Action → String
+  | .claim w => jobj [("claim", toString w)]
+  | .append w v x => jobj [("append", jnats [w, v, x])]
+
+/-- Each step with whether it commits, and the committed values after it. -/
+def objectLogJson (name : String) (acts : List ObjectLog.Action) : String :=
+  let (results, _) := acts.foldl (fun (acc : List String × List ObjectLog.Entry) a =>
+    let (ok, log) := ObjectLog.step a acc.2
+    (acc.1 ++ [jobj [("applied", toString ok), ("versions", jnats (ObjectLog.versions log))]], log))
+    ([], [])
+  jobj [("name", jstr name), ("steps", jarr (acts.map joaction)), ("results", jarr results)]
+
+def objectLogScenarios : List (String × List ObjectLog.Action) :=
+  [("one writer appends versions in order",
+      [.claim 0, .append 0 1 10, .append 0 2 20, .append 0 3 30]),
+    ("a version that doesn't follow the last is rejected",
+      [.claim 0, .append 0 2 20, .append 0 1 10, .append 0 1 11, .append 0 3 30, .append 0 2 20]),
+    ("a second writer takes over and the first is fenced",
+      [.claim 0, .append 0 1 10, .claim 1, .append 0 2 20, .append 1 2 21, .append 0 3 30,
+        .append 1 3 31]),
+    ("a writer that lands before the takeover is read by the next",
+      [.claim 0, .append 0 1 10, .append 0 2 20, .claim 1, .append 1 2 21, .append 1 3 31]),
+    ("the newest of several claims holds the log",
+      [.claim 0, .claim 1, .claim 2, .append 0 1 10, .append 1 1 11, .append 2 1 12, .claim 3,
+        .append 2 2 22, .append 3 2 23])]
+
+/-- Every order of four appends of two writers. Writer 0 takes the log over from writer 1, which
+opens it again after two of them. -/
+def objectLogGenerated : List (String × List ObjectLog.Action) :=
+  (List.range 16).map fun n =>
+    let picks := (List.range 4).map fun i => (n / 2 ^ i) % 2
+    let (acts, _) := picks.foldl (fun (acc : List ObjectLog.Action × (Nat × Nat)) w =>
+      let (a, b) := acc.2
+      let v := if w = 0 then a else b
+      (acc.1 ++ [.append w v (10 * v + w)], if w = 0 then (a + 1, b) else (a, b + 1))) ([], (1, 1))
+    (s!"interleaving {picks}", [.claim 1, .claim 0] ++ acts.take 2 ++ [.claim 1] ++ acts.drop 2)
+
 def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
@@ -606,6 +646,7 @@ def fixture : String :=
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
     replicaJson n replicaLog f h st
   let ckpts := (ckptScenarios ++ ckptGenerated).map fun (n, st) => ckptJson n st
+  let objectLogs := (objectLogScenarios ++ objectLogGenerated).map fun (n, as) => objectLogJson n as
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe oltp-traces (do not edit by hand)\",\n" ++
   "  \"commits\": [\n" ++ ",\n".intercalate (commits.map ("    " ++ ·)) ++ "\n  ],\n" ++
@@ -614,7 +655,8 @@ def fixture : String :=
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ],\n" ++
-  "  \"checkpoints\": [\n" ++ ",\n".intercalate (ckpts.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"checkpoints\": [\n" ++ ",\n".intercalate (ckpts.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"objectLogs\": [\n" ++ ",\n".intercalate (objectLogs.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Oltp.Traces
