@@ -53,3 +53,15 @@ where status = 'archived'
 test _.size should be 3
 
 drop table ddl3_accounts
+
+-- Updated columns whose names SQL has to quote
+from [[1, 10, 5, 0], [2, 20, 6, 0]] as t(id, `a b`, `order`, `Select`)
+save to ddl3_quoted
+
+from ddl3_quoted
+where id = 2
+update `a b` = 21, `order` = `order` + 1, `Select` = 7
+
+from ddl3_quoted
+order by id
+test _.rows should be [[1, 10, 5, 0], [2, 21, 7, 7]]
