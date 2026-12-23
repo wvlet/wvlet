@@ -124,9 +124,11 @@ class FlowRunRetentionTest extends UniTest:
     store.get("liverun").map(_.state) shouldBe Some(FlowRunRecord.STATE_RUNNING)
   }
 
-  test("take a stale run from its paused process, but not one that woke up") {
-    val store                  = newStore()
-    def running(runId: String) = FlowRunRecord(
+  // A stale run whose process stays paused, and one whose process wakes up and refreshes its lease
+  // after the store listed the runs
+  private class PausedAndAwake:
+    val store                          = newStore()
+    private def running(runId: String) = FlowRunRecord(
       runId,
       "F",
       FlowRunRecord.STATE_RUNNING,
@@ -134,23 +136,41 @@ class FlowRunRetentionTest extends UniTest:
       leaseExpiresAtMillis = Some(200L),
       owner = Some(s"${runId}-exec")
     )
+
     val paused = running("pausedrun")
     val awake  = running("awakerun")
     List(paused, awake).foreach(r => store.start(r, seen = None) shouldBe true)
-    // `awake` refreshes its lease after the sweep has listed the runs
-    val sweeping =
+
+    val waking =
       new FlowRunStore:
         export store.{list as _, close as _, latestRunOf as _, *}
         override def list(): List[FlowRunRecord] =
           val runs = store.list()
           store.refreshLease(awake.runId, awake.owner, Long.MaxValue) shouldBe true
           runs
-    FlowRunRetention.sweep(sweeping, connector).finalizedStale shouldBe 1
+
+  test("take a stale run from its paused process, but not one that woke up") {
+    val f = PausedAndAwake()
+    import f.*
+    FlowRunRetention.sweep(waking, connector).finalizedStale shouldBe 1
 
     store.save(paused) shouldBe false
     store.refreshLease(paused.runId, paused.owner, Long.MaxValue) shouldBe false
     store.get(paused.runId).map(_.state) shouldBe Some(FlowRunRecord.STATE_FAILED)
     store.save(awake) shouldBe true
+  }
+
+  test("clean a stale run only when asked to, and never one that woke up") {
+    val f = PausedAndAwake()
+    import f.*
+    store.save(terminalRun("done", "F", startedAt = 1L, finishedAt = 2L))
+    FlowRunRetention.clean(store, connector, includeStale = false) shouldBe 1
+    store.list().map(_.runId).sorted shouldBe List("awakerun", "pausedrun")
+
+    FlowRunRetention.clean(waking, connector, includeStale = true) shouldBe 1
+    store.list().map(_.runId) shouldBe List("awakerun")
+    store.save(awake) shouldBe true
+    store.save(paused) shouldBe false
   }
 
   test("retention applies to runs finalized in the same sweep") {

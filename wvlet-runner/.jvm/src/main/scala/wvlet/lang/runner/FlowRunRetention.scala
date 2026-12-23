@@ -61,23 +61,7 @@ object FlowRunRetention extends LogSupport:
     val finalized =
       all
         .filter(_.isStaleAt(nowMillis))
-        .flatMap { r =>
-          val failed = r.copy(
-            state = FlowRunRecord.STATE_FAILED,
-            finishedAtMillis = Some(nowMillis),
-            leaseExpiresAtMillis = None,
-            // Takes the run from its process, which may only be paused
-            owner = Some(ULID.newULIDString)
-          )
-          if store.start(failed, seen = Some(r)) then
-            warn(s"Finalized stale run ${r.runId} of flow ${r.flowName} as failed (lease expired)")
-            Some(r.runId -> failed)
-          else
-            info(
-              s"Run ${r.runId} of flow ${r.flowName} goes on: it changed since the sweep read it"
-            )
-            None
-        }
+        .flatMap(r => finalizeStale(store, r, nowMillis).map(r.runId -> _))
         .toMap
 
     val terminal = all.map(r => finalized.getOrElse(r.runId, r)).filter(_.isTerminal)
@@ -115,5 +99,50 @@ object FlowRunRetention extends LogSupport:
     SweepSummary(finalized.size, deleted)
 
   end sweep
+
+  /**
+    * Deletes every terminal run of work folders and drops its tables; with `includeStale`, also the
+    * running ones whose lease expired. Returns the number of deleted runs
+    */
+  def clean(
+      store: FlowRunStore,
+      connector: Connector,
+      includeStale: Boolean,
+      nowMillis: Long = System.currentTimeMillis()
+  ): Int =
+    val runs = store
+      .list()
+      .filter(_.project.isEmpty)
+      .filter { r =>
+        r.isTerminal ||
+        (includeStale && r.isStaleAt(nowMillis) && finalizeStale(store, r, nowMillis).nonEmpty)
+      }
+    runs.foreach { r =>
+      FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
+      store.delete(r.runId)
+    }
+    runs.size
+
+  /**
+    * Ends the stale run `r` as failed by taking it from its process, which may only be paused. None
+    * when the run changed since it was read, such as when its process woke up
+    */
+  private def finalizeStale(
+      store: FlowRunStore,
+      r: FlowRunRecord,
+      nowMillis: Long
+  ): Option[FlowRunRecord] =
+    val failed = r.copy(
+      state = FlowRunRecord.STATE_FAILED,
+      finishedAtMillis = Some(nowMillis),
+      leaseExpiresAtMillis = None,
+      owner = Some(ULID.newULIDString)
+    )
+    if store.start(failed, seen = Some(r)) then
+      warn(s"Finalized stale run ${r.runId} of flow ${r.flowName} as failed (lease expired)")
+      Some(failed)
+    else
+      info(s"Run ${r.runId} of flow ${r.flowName} goes on: it changed since it was read")
+      None
 
 end FlowRunRetention
