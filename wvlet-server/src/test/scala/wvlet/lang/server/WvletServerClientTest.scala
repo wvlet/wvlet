@@ -48,6 +48,16 @@ class WvletServerClientTest extends WvletDITest:
     }
   }
 
+  test("return each column of a repeated name with its own values") {
+    withClient { client =>
+      client.runQuery("from [[1, 'a']] as t(id, name) select id as x, name as x") match
+        case t: TableRows =>
+          t.valueRows.map(_.map(String.valueOf)) shouldBe Seq(IndexedSeq("1", "a"))
+        case other =>
+          fail(s"Expected TableRows, got: ${other}")
+    }
+  }
+
   test("preserve session state across statements of one client") {
     withClient { client =>
       // The server runs queries on the in-process wvlet engine by default; a saved table must

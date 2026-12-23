@@ -213,10 +213,7 @@ object ResultArrow:
       targetBytes,
       emit
     )
-    val rows = t
-      .positionalRows
-      .getOrElse(t.rows.map(r => fields.map(f => r.getOrElse(f.name.name, null)).toIndexedSeq))
-    rows.grouped(RowChunk).foreach(chunk => encoder.addRows(chunk.toIndexedSeq))
+    t.valueRows.grouped(RowChunk).foreach(chunk => encoder.addRows(chunk.toIndexedSeq))
     encoder.finish()
 
   /** Write `batches` as Arrow IPC streams of about `targetBytes` ([[StreamEncoder]]) */

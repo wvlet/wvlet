@@ -75,8 +75,7 @@ object WvletEmbedResult:
   /** A result with no columns and no rows */
   val empty: WvletEmbedResult = WvletEmbedResult(IndexedSeq.empty, IndexedSeq.empty)
 
-  private[embedded] def fromTableRows(t: TableRows): WvletEmbedResult =
-    val columns = WvletEmbed.columnsOf(t.schema)
-    // Without repeated column names, each row map holds every column in order
-    val rows = t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq)).toIndexedSeq
-    WvletEmbedResult(columns, rows)
+  private[embedded] def fromTableRows(t: TableRows): WvletEmbedResult = WvletEmbedResult(
+    WvletEmbed.columnsOf(t.schema),
+    t.valueRows.toIndexedSeq
+  )

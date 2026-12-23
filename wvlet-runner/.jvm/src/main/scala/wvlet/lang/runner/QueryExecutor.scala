@@ -77,7 +77,6 @@ import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.sql.SQLException
 import java.util.IdentityHashMap
-import scala.collection.immutable.ListMap
 import scala.util.Try
 
 case class QueryExecutorConfig(
@@ -2433,23 +2432,28 @@ class QueryExecutor(
                     trace(outputType)
 
                     val codec    = JDBCCodec(rs)
-                    val rowCodec = summon[Weaver[ListMap[String, Any]]]
+                    val rowCodec = summon[Weaver[Seq[Any]]]
                     var rowCount = 0
-                    val it       = codec.mapMsgPackMapRows { msgpack =>
+                    val it       = codec.mapMsgPackArrayRows { msgpack =>
                       if rowCount <= config.rowLimit then
                         rowCodec.unweave(msgpack)
                       else
                         null
                     }
 
-                    val rows = Seq.newBuilder[ListMap[String, Any]]
+                    val rows = Seq.newBuilder[IndexedSeq[Any]]
                     while it.hasNext do
                       val row = it.next()
                       rowCount += 1
                       if row != null && rowCount <= config.rowLimit then
-                        rows += row
+                        rows += row.toIndexedSeq
 
-                    TableRows(outputType, rows.result(), rowCount, valueSource = ValueSource.Jdbc)
+                    TableRows.ofPositional(
+                      outputType,
+                      rows.result(),
+                      rowCount,
+                      valueSource = ValueSource.Jdbc
+                    )
                   }
                 }
           result

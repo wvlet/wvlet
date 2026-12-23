@@ -65,6 +65,15 @@ class ForLoopRunnerTest extends UniTest:
     lastRows(result) shouldBe List(List("20", "b"))
   }
 
+  test("bind the columns after a repeated name to their own values") {
+    val result = run("""for p in (from [[1, 'a', 10]] as t(id, x, n) select id as k, x as k, n) {
+        |  select p.n as n
+        |  save to for_loop_repeated_name
+        |}
+        |from for_loop_repeated_name""".stripMargin)
+    lastRows(result) shouldBe List(List("10"))
+  }
+
   test("read the table the previous pass saved through an interpolated expression") {
     val result = run("""from [[1]] as t(a)
         |save to for_loop_pass_0

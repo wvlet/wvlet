@@ -13,9 +13,38 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.connector.QueryResultRow
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.test.UniTest
 
 class QueryResultFormatTest extends UniTest:
+  test("print each column of a repeated name with its own values") {
+    val name   = NamedType(Name.termName("name"), DataType.StringType)
+    val result = TableRows.ofPositional(
+      DataType.SchemaType(None, Name.NoTypeName, List(name, name)),
+      Seq(IndexedSeq("carol", "bob"), IndexedSeq("dave", null)),
+      2
+    )
+    result.toTSV shouldBe "name\tname\ncarol\tbob\ndave\t\n"
+    val box = result.toPrettyBox()
+    box shouldContain "│  name  │  name  │"
+    box shouldContain "│ carol  │ bob    │"
+    box shouldContain "│ dave   │        │"
+    result.take(1).valueRows shouldBe Seq(IndexedSeq("carol", "bob"))
+  }
+
+  test("keep each column of a repeated name from a connector that returns text") {
+    val name   = NamedType(Name.termName("name"), DataType.StringType)
+    val result = wvlet
+      .lang
+      .compiler
+      .connector
+      .QueryResult(List(name, name), List(QueryResultRow(List(Some("carol"), Some("bob")))))
+    TableRows.fromCrossPlatformResult(result, 10).valueRows shouldBe Seq(IndexedSeq("carol", "bob"))
+  }
+
   test("unicode width") {
     for ch <- 'a' to 'Z' do
       QueryResultFormat.wcWidth(ch) shouldBe 1

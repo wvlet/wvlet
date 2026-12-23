@@ -403,12 +403,7 @@ object TestEvaluator:
             case "json" =>
               allRows.toJsonLines
             case "rows" =>
-              // Row maps keep one value of a repeated column name
-              allRows.positionalRows match
-                case Some(rows) =>
-                  rows.map(_.toList).toList
-                case None =>
-                  allRows.rows.map(_.values.toList).toList
+              allRows.valueRows.map(_.toList).toList
             case other =>
               throw StatusCode
                 .TEST_FAILED
