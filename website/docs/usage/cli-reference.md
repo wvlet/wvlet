@@ -511,6 +511,7 @@ wvlet server [options]
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
 | `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
 | `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
+| `--job-log <uri>` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `--jobs-dir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
 | `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |

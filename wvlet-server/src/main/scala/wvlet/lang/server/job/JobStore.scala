@@ -22,11 +22,16 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.ObjectCommitLog
+import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
@@ -59,17 +64,23 @@ import scala.util.control.NonFatal
   *   how often new job changes are mirrored into the `wvlet_server` L-Store database
   * @param sweepInterval
   *   how often expired jobs are deleted
+  * @param log
+  *   a folder on an object store (`s3://bucket/jobs`) that holds the store's commit log instead of
+  *   `dir`, which then keeps only the mirror
   */
 case class JobStoreConfig(
     dir: String,
     retention: Duration = JobStoreConfig.DefaultRetention,
     mirrorInterval: Duration = Duration.ofSeconds(5),
-    sweepInterval: Duration = Duration.ofHours(1)
+    sweepInterval: Duration = Duration.ofHours(1),
+    log: Option[String] = None
 ):
   def withDir(d: String): JobStoreConfig              = copy(dir = d)
   def withRetention(d: Duration): JobStoreConfig      = copy(retention = d)
   def withMirrorInterval(d: Duration): JobStoreConfig = copy(mirrorInterval = d)
   def withSweepInterval(d: Duration): JobStoreConfig  = copy(sweepInterval = d)
+  def withLog(uri: String): JobStoreConfig            = copy(log = Some(uri))
+  def noLog(): JobStoreConfig                         = copy(log = None)
 
 object JobStoreConfig:
   val DefaultRetention: Duration = Duration.ofDays(90)
@@ -143,12 +154,17 @@ case class JobEvent(
   *     that fails to open, moves aside with its mirror to `<dir>/unreadable-<time>/`, and an empty
   *     store starts.
   *   - One process owns the folder (`<dir>/LOCK`).
+  *   - With [[JobStoreConfig.log]], every commit is an object under `<log>/v1` instead, and the
+  *     mirror is `<dir>/object-log-v1/<log id>/wvlet_server`. A server that opens the log takes it
+  *     over from the one before, which then records nothing more.
   */
 class JobStore private (
     val config: JobStoreConfig,
     store: OltpStore,
     lock: StoreLock,
     mirror: Option[MirrorSubscriber],
+    /** The L-Store database the jobs are mirrored into */
+    val mirrorPath: String,
     val movedAside: Option[String]
 ) extends AutoCloseable
     with LogSupport:
@@ -161,9 +177,6 @@ class JobStore private (
 
   @volatile
   private var closed = false
-
-  /** The L-Store database the jobs are mirrored into */
-  def mirrorPath: String = s"${config.dir}/${MirrorDatabase}"
 
   /** Starts the mirror and retention timers */
   def start(): Unit =
@@ -501,6 +514,15 @@ object JobStore extends LogSupport:
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
 
+  /** The folder under [[JobStoreConfig.log]] and its layout version */
+  val LogFolder: String = s"v${ObjectCommitLog.LayoutVersion}"
+
+  /** The folder in [[JobStoreConfig.dir]] with the mirrors of the logs on an object store */
+  val LogMirrors: String = s"object-log-${LogFolder}"
+
+  /** What `format.json` of a log on an object store names as its content */
+  val LogContent: String = s"wvlet-jobs/${FormatVersion}"
+
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
 
@@ -747,10 +769,40 @@ object JobStore extends LogSupport:
   ).withAuthor("wvlet-server")
 
   /**
-    * Opens the store in `config.dir`, creating it when missing, and holds its lock until
-    * [[JobStore.close]]. Call [[JobStore.start]] to run the mirror and retention timers
+    * Opens the store in `config.dir`, or the one whose log is at `config.log`, creating it when
+    * missing, and holds the folder's lock until [[JobStore.close]]. Call [[JobStore.start]] to run
+    * the mirror and retention timers
     */
   def open(config: JobStoreConfig): JobStore =
+    config.log match
+      case Some(uri) =>
+        openLog(config, uri)
+      case None =>
+        openLocal(config)
+
+  // Moves or deletes nothing, on the object store or in the folder's local store
+  private def openLog(config: JobStoreConfig, uri: String): JobStore =
+    val ((log, store), lock) =
+      StoreLock.openWith(config.dir) {
+        val log = ObjectCommitLog.open(
+          LogDatabases.operatorStorage(s"${uri.stripSuffix("/")}/${LogFolder}"),
+          LogContent,
+          parallel = LogCatalog.parallelCalls
+        )
+        (log, OltpStore(OltpConfig(), log, LsmStore.inMemory()))
+      }
+    info(s"Jobs are recorded in ${uri} (log ${log.format.id}, version ${store.currentVersion})")
+    val mirrorDir = s"${config.dir}/${LogMirrors}/${log.format.id}"
+    JobStore(
+      config,
+      store,
+      lock,
+      openMirror(store, mirrorDir),
+      s"${mirrorDir}/${MirrorDatabase}",
+      None
+    )
+
+  private def openLocal(config: JobStoreConfig): JobStore =
     val dir = IOPath.parse(config.dir)
     FileSystem.createDirectoryIfNotExists(dir)
     val (opened, lock) =
@@ -781,32 +833,41 @@ object JobStore extends LogSupport:
         (store, aside2)
       }
     val (store, aside) = opened
-    val mirror         =
-      try
-        val root         = s"${config.dir}/${MirrorDatabase}"
-        def openMirror() = MirrorSubscriber(
-          store,
-          new LogWarehouse(root, LogWarehouse.openOrCreate(root)),
-          mirrorConfig
-        )
-        val found = openMirror()
-        val m     =
-          if found.version.exists(_ > store.currentVersion) then
-            // `store/` was replaced by an older copy; the next cut seeds a new mirror from it
-            found.close()
-            moveAside(dir, "the job history is ahead of the store", Seq(MirrorDatabase))
-            openMirror()
-          else
-            found
-        m.resume()
-        Some(m)
-      catch
-        case NonFatal(e) =>
-          warn(s"Job history won't be mirrored into ${MirrorDatabase}: ${e.getMessage}")
-          None
-    JobStore(config, store, lock, mirror, aside)
+    JobStore(
+      config,
+      store,
+      lock,
+      openMirror(store, config.dir),
+      s"${config.dir}/${MirrorDatabase}",
+      aside
+    )
 
-  end open
+  end openLocal
+
+  // The mirror of `store` in folder `dir`; None, with a warning, when it can't be opened
+  private def openMirror(store: OltpStore, dir: String): Option[MirrorSubscriber] =
+    try
+      val root         = s"${dir}/${MirrorDatabase}"
+      def subscriber() = MirrorSubscriber(
+        store,
+        new LogWarehouse(root, LogWarehouse.openOrCreate(root)),
+        mirrorConfig
+      )
+      val found = subscriber()
+      val m     =
+        if found.version.exists(_ > store.currentVersion) then
+          // The store was replaced by an older copy; the next cut seeds a new mirror from it
+          found.close()
+          moveAside(IOPath.parse(dir), "the job history is ahead of the store", Seq(MirrorDatabase))
+          subscriber()
+        else
+          found
+      m.resume()
+      Some(m)
+    catch
+      case NonFatal(e) =>
+        warn(s"Job history won't be mirrored into ${MirrorDatabase}: ${e.getMessage}")
+        None
 
   private def readFormat(dir: IOPath): Option[Int] =
     val f = dir / "format.json"

@@ -102,6 +102,7 @@ import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
+import WvletFormal.Oltp.ObjectLog
 import WvletFormal.Oltp.Traces
 import WvletFormal.JobQueue.Admission
 import WvletFormal.JobQueue.Record

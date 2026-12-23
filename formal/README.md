@@ -211,6 +211,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/Oltp/Index.lean` | `Key` (`row pk`, `ix v pk`), `RowOp` (`upsert`, `delete`), `opWrites` (the row and its index entries in one write set), `rowTxn`, `IndexInv` | `rowTxn_covered`: a row transaction writes every row it reads; `index_consistent`: at every version an index entry exists exactly when its row has that value, under SI, SSI, or a mix; `index_sub_table` |
 | `WvletFormal/Oltp/Mirror.lean` | `net`, `rewrite` (the keyed rewrite of a batch), `slice`; `Mirror` (rows, cursor), `Attempt` (`batch`, `reseed`), `step` (L-Store's `oltp_mirror` rule); over files: `DataFile` (id, `since`, rows), `DelFile` (seq, keys), `Layers`, `view`, `morCut`, `cowCut`, `compact` (from a base, checked by `Compat`), `retire`, `feed` (the log after a pin, then an archive range: `ok`, `expired`, or `gap`), `lstep` | `rewrite_apply`, `batch_from_older`; `mirror_at_cursor` / `mirror_reads_as_replica`; `retry_noop`; `morCut_view` / `cowCut_view`: merge-on-read and copy-on-write cuts read as the keyed rewrite; `compact_view`: a compaction from an older base keeps the visible rows; `retire_view`; `feed_slice`, `feed_expired_iff`; `lmirror_at_cursor`, `lretry_noop`, `compact_retry` |
 | `WvletFormal/Oltp/Epoch.lean` | `Quorums` (intersecting), `majority n`; `Node` (promise, epoch, log, ghost accepted logs), `Sys` (writer logs and bases per epoch, ghost seal replies and acknowledgements); `step` over `start`, `sealNode`, `recover`, `append`, `deliver`, `ack`; `Inv` | `run_inv`: every run keeps `Inv`; `acked_in_later`: a prefix acknowledged in epoch e is a prefix of every later epoch's log; `sealed_rejects`: a node sealed by epoch x takes no log of an earlier epoch |
+| `WvletFormal/Oltp/ObjectLog.lean` | the commit log on an object store: `Entry` (claims and appends of a serial log), `holder` (the newest claim), `versions`, `step` | `acked_kept`: an acknowledged version keeps its value whoever writes later; `fenced`: a writer acknowledges nothing after another's claim until it opens the log again; `retry_rejected`: an append that landed is rejected when sent again |
 | `WvletFormal/Oltp/Traces.lean`, `OltpTraces.lean` | — | exports the OLTP conformance fixture |
 
 ## Keeping the model and the code in sync
@@ -446,7 +447,8 @@ behavior as traces:
   concurrent and sequential) with each transaction's outcome and the state at every version; 108
   index cases with the rows and index entries at every version; and 9 epoch runs over 3 nodes with
   majority quorums, with each step's outcome, each recovery's log, and the final nodes and writer
-  logs. The `wvlet-oltp` conformance test (M1) replays the commit cases with 1, 2, and 3
+  logs; and 21 runs of two to four writers of a log on an object store, with each step's outcome and the
+  versions after it. The `wvlet-oltp` conformance test (M1) replays the commit cases with 1, 2, and 3
   resolvers and reads every version on a replica; the log tier (M4) replays the epoch runs.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
@@ -647,4 +649,5 @@ The model proves today's behavior. These are left for follow-ups:
 - The LSM's merge of sorted runs is covered only by `read_per_key` (a merge must keep each key's entries in order); duplicate writes of a key in one version must keep their order too.
 - One non-unique index per table; unique indexes and their constraint checks are not modeled.
 - The mirror over files (`Mirror.lean`) models one table, one commit per seq, and non-null keys. L-Store's rule for several transactions of one batch (`AddDeletes` before `AddFiles`, another order deferred to the next batch) and null keys, which no delete matches, are the implementation's.
+- The log on an object store (`ObjectLog.lean`) starts from a serial log: that a conditional create lands once, and how a lost answer is resolved, are `LogCatalog/Commit.lean`'s and `Committer`'s. An append holds one version.
 - The archive in `feed` is one contiguous range of the log's versions; a hole between segments (`CORRUPTED_LOG_RECORD`) is `LogArchive`'s check, and that the archive agrees with the log is the epoch model's `acked_in_later`.

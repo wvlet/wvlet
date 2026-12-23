@@ -20,7 +20,7 @@ flowchart LR
 - `OltpStore` runs one sequencer thread. It checks requests in order, gives the accepted ones consecutive versions, appends them to the `CommitLog` as one group with one sync, applies them to the LSM, and only then acknowledges them. A commit is acknowledged only after it is durable in the log.
 - `Resolver` splits the key space into key ranges. Each range checks its part of a request: the read set under SSI, the write set under SI. A request commits only when every range accepts it, and only then do the ranges record its writes, so any split decides as one resolver would (`resolvers_decide_same`). Don't let a range record writes before the others decide.
 - The resolvers keep the writes of the last `resolverWindow` versions. A read version older than that, or older than the resolvers' first check (such as before a restart), is rejected like a conflict: both fail with `COMMIT_CONFLICT`, and the client retries the transaction, or the server does for a whole block ([language path](#language-path)).
-- The log is either `SegmentCommitLog` (local segment files) or `ReplicatedCommitLog` on 3 `LogNode`s over uni HTTP. An append returns once a majority synced it.
+- The log is `SegmentCommitLog` (local segment files), `ReplicatedCommitLog` on 3 `LogNode`s over uni HTTP, whose append returns once a majority synced it, or [`ObjectCommitLog`](#log-on-an-object-store).
 - `SegmentCommitLog` writes each group inside a zero-filled region ahead of its records, extended in steps (`preallocateBytes`, 4 MB), so a commit's fdatasync flushes data without committing a new file size: one device flush instead of a journal commit. Don't append at EOF on the commit path.
   - The records of a segment end at the first position that doesn't decode; zero bytes never decode. On open, everything from there to the end of the last segment is the torn tail of the one unsynced group, whose pages may have reached the disk in any order: it is zeroed, not reported, because it was never acknowledged. An earlier segment must hold only zeros after its records, or the open fails with `CORRUPTED_LOG_RECORD`.
   - Builds before this layout read the zero tail of a rolled segment as damage, so they can't open a log written by a newer build. The OLTP store has no release yet, so there is no protocol feature for it.
@@ -28,6 +28,17 @@ flowchart LR
 - The archive holds only acknowledged prefixes, as segments created once with put-if-absent. Truncation archives the records below the cut first, then each node drops them on its sender once it took this epoch's log through the cut, so a lagging node isn't skipped; reads of old versions read the archive first, one segment at a time and only as far as the range they read.
 - `LsmStore` keys entries by (key, version): a memtable, then sorted runs with non-overlapping, decreasing version ranges, so a point read stops at the first source with an entry. A background thread flushes, truncates the log behind the flushed version, and compacts; commits never wait for it.
 - Secondary indexes (`IndexedTable`, `SecondaryIndex`) are entries in the same key space, written in the same write set as their row. There is no asynchronous index maintenance; a row write that skips its index entries breaks `index_consistent`.
+
+## Log on an object store
+
+[`ObjectCommitLog`](../wvlet-oltp/src/main/scala/wvlet/lang/oltp/ObjectCommitLog.scala) commits a group with one conditional create of `log/<seq>` on S3, GCS, or Azure, through the `Committer` and `Follower` of `wvlet-lstore`. It needs no log nodes. The job store uses it with `--job-log` ([jobs](jobs.md#storage)); the `oltp` connector doesn't.
+
+- Layout 1: `format.json` (`version`, the log's `id`, and `content`, which names the consumer and its row format), created once, and `log/<seq>`, a `LogBatch` holding one transaction with one operation: a claim (tag 1: writer id) or an append (tag 2: writer id, first version, record count, `TxnRecordCodec` bytes in base64). A change to the layout bumps `LayoutVersion`; a log of another layout or content is refused and left as it is.
+- Opening commits a claim. An append commits only while its writer's claim is the newest and its first version follows the last one, checked again after each lost race. So the newest writer owns the log, and an older one fails with `LOG_FENCED`. There is no lease and no clock.
+- A lost answer is resolved by reading the object back. When that fails too, the append fails and the store stops, as with a failed local sync; the next open shows whether it landed.
+- It is a different commit point from the replicated log: a commit takes an object store's write, not a majority sync of 3 nodes, so it suits consumers with few commits.
+- The whole log is replayed into memory at open, and `truncateBefore` drops records from memory only: there is no checkpoint, and objects are never deleted.
+- The model is `formal/WvletFormal/Oltp/ObjectLog.lean`, over a serial log (`LogCatalog/Commit.lean` models that layer). Gate: `./sbt "oltpJVM/testOnly *ObjectLogConformanceTest *ObjectCommitLogTest"`.
 
 ## Reads and replicas
 

@@ -167,6 +167,25 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 - The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), and `job_stages` (one row per cluster stage of a finished job), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `--jobs-dir` with the server's other state. A server that can't read the store (one written by a release with another store format) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
 
+### Job log on an object store
+
+By default the job history is lost with the server's disk. To keep it on S3, Google Cloud Storage, or Azure Blob Storage, give the server a folder there:
+
+```bash
+wvlet server --job-log s3://my-private-bucket/wvlet-jobs
+```
+
+A server started on another host with the same `--job-log` has the whole job history, and flow runs that were waiting run there.
+
+- The server uses its default credentials for the object store, and needs to read, list, and create objects in the folder.
+- Make the bucket private. The log holds the statements of all users. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix overlaps it or with `--duckdb-external-access`.
+- Run one server per log. A server that starts takes the log over: the one before records no more jobs and starts no more waiting flow runs, but doesn't stop the queries it is running. Stop it first. It is not a queue that several servers share.
+- The server starts with an empty job history. Jobs already in `--jobs-dir` stay there and are not copied.
+- Each recorded change is a write request to the object store. A flow run, or a change of a queue's limits, waits for that write.
+- The log only grows: `--job-retention` removes jobs from the history, not from the objects. A job takes up to three objects, about 4 KB together. The server reads the whole log when it starts, one request per object, and keeps the history in memory.
+- The server doesn't start when it can't reach the object store, or when a release with another job format wrote the log. If a write fails and the server can't tell whether it arrived, it stops recording jobs until you restart it.
+- `<jobs-dir>/object-log-v1/<log id>/wvlet_server` is the [history database](#job-history) in this case. The server makes it again from the log when it is missing.
+
 ## Remote files
 
 A server reads no remote file (`https://`, `s3://`) by default, since its queries come from others and would use the server's network and AWS credentials. `--allow-remote <prefix>` (repeatable) allows the paths under a prefix:
