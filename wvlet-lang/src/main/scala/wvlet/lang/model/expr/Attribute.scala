@@ -201,8 +201,9 @@ case class AllColumns(override val nameExpr: NameExpr, columns: Option[List[Attr
 end AllColumns
 
 /**
-  * `*` with star modifiers, for a column operator (exclude, rename, shift) whose input columns are
-  * unknown. Renders as `* exclude (a) rename (b as c)` in SQL dialects that support them
+  * `*` with star modifiers, for a column operator (add, exclude, rename, shift) that can't list its
+  * input columns. Renders as `* exclude (a) replace (b + 1 as b) rename (c as d)` in SQL dialects
+  * that support them
   *
   * @param operatorName
   *   the Wvlet operator that needs this, for error messages
@@ -214,12 +215,13 @@ case class AllColumnsWithModifiers(
     sourceName: String,
     excludes: List[NameExpr],
     renames: List[Alias],
-    span: Span
+    span: Span,
+    replaces: List[Attribute] = Nil
 ) extends Attribute:
   override def nameExpr: NameExpr = NameExpr.EmptyName
   override def fullName: String   = "*"
 
-  override def children: Seq[Expression] = Seq.empty
+  override def children: Seq[Expression] = replaces
 
   override def inputAttributes: Seq[Attribute]  = Seq.empty
   override def outputAttributes: Seq[Attribute] = Seq.empty
@@ -227,7 +229,9 @@ case class AllColumnsWithModifiers(
   override protected def structuralType: DataType = DataType.UnknownType
 
   override def toString: String =
-    s"AllColumnsWithModifiers(exclude=${excludes.mkString(", ")}, rename=${renames.mkString(", ")})"
+    s"AllColumnsWithModifiers(exclude=${excludes.mkString(", ")}, rename=${renames.mkString(
+        ", "
+      )}, replace=${replaces.mkString(", ")})"
 
 case class Alias(nameExpr: NameExpr, expr: Expression, span: Span) extends Attribute:
   override def fullName: String = nameExpr.fullName

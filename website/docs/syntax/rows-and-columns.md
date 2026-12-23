@@ -104,7 +104,7 @@ In SQL, changing one column means listing every column you keep in `SELECT`. Wvl
 
 | Operator | What it does |
 | --- | --- |
-| `add expr as name` | adds a column on the right |
+| `add expr as name` | adds a column on the right, or replaces the column `name` |
 | `add to left expr as name` | adds a column on the left |
 | `exclude col, ...` | removes columns |
 | `rename old as new` | renames a column |
@@ -137,6 +137,25 @@ limit 5;
 │ 5 rows             │
 └────────────────────┘
 ```
+
+If the table already has a column of that name, the new column takes its place, and the lines after it read the new values. Names are compared ignoring case. An expression in the same `add` still reads the old value:
+
+```wvlet
+from [[1, 10], [2, 20]] as t(id, price)
+add price * 2 as price, price as old_price;
+
+┌─────┬───────┬───────────┐
+│ id  │ price │ old_price │
+│ int │  int  │    int    │
+├─────┼───────┼───────────┤
+│   1 │    20 │        10 │
+│   2 │    40 │        20 │
+├─────┴───────┴───────────┤
+│ 2 rows                  │
+└─────────────────────────┘
+```
+
+After a join where both inputs have the column, the new column replaces both.
 
 `add` places new columns on the right by default, and `add to right` says so explicitly. `add to left` places them on the left:
 

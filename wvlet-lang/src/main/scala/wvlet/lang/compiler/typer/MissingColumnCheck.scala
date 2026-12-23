@@ -42,7 +42,7 @@ import scala.util.control.NonFatal
   * still accept, such as an alias of an earlier item of the same `select`. SQL files are not
   * checked, as their clauses see names by other rules.
   */
-private[typer] object MissingColumnCheck:
+private[lang] object MissingColumnCheck:
 
   /** A name that is not a column of the input, with the columns that the input has */
   private[typer] case class Missing(name: NameExpr, fullName: String, available: List[String]):
@@ -217,7 +217,7 @@ private[typer] object MissingColumnCheck:
   )
 
   /** Units of time, which some targets take as bare words in calls */
-  private val dateParts: Set[String] =
+  private[lang] val dateParts: Set[String] =
     val units = List(
       "nanosecond",
       "microsecond",
@@ -261,7 +261,7 @@ private[typer] object MissingColumnCheck:
 
   end dateParts
 
-  private def isEngineName(name: String): Boolean =
+  private[lang] def isEngineName(name: String): Boolean =
     name.contains("$") || engineNames.contains(name.toLowerCase)
 
   private class Finder(using ctx: Context):

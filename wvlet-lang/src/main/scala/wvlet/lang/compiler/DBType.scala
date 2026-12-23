@@ -45,6 +45,8 @@ enum DBType(
     val starExcludeKeyword: Option[String] = None,
     // `* rename (a as b)` is supported
     val supportStarRename: Boolean = false,
+    // `* replace (a + 1 as a)` is supported
+    val supportStarReplace: Boolean = false,
     // Hive and BigQuery read "x" as a string
     val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote
 ):
@@ -110,7 +112,8 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportStarRename = true,
+        supportStarReplace = true
       )
 
   case Trino
@@ -146,6 +149,7 @@ enum DBType(
   case BigQuery
       extends DBType(
         starExcludeKeyword = Some("except"),
+        supportStarReplace = true,
         supportNaturalJoin = false,
         identifierQuote = IdentifierQuote.BackQuoteWithEscapes
       )
@@ -163,7 +167,8 @@ enum DBType(
         requireParenForValues = true,
         supportRLike = true,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportStarRename = true,
+        supportStarReplace = true
       )
 
   case ClickHouse extends DBType(supportNaturalJoin = false)
@@ -179,7 +184,8 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportStarRename = true,
+        supportStarReplace = true
       )
 
   // The in-process wvlet columnar engine (wvlet-engine), which executes typed plans directly.
