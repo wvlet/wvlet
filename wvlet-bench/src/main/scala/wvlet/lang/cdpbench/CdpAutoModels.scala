@@ -49,6 +49,9 @@ object CdpAutoModels:
         .map(p => (p.getParent.getFileName.toString, p.getFileName.toString, Files.readString(p)))
     finally s.close()
 
+  /** The text of every model file */
+  def sources: Seq[String] = files.map(_._3)
+
   private lazy val applications: Map[String, String] =
     files.map((app, file, _) => s"cdp_auto_${file.stripSuffix(".wv")}" -> app).toMap
 

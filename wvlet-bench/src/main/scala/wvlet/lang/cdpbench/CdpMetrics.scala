@@ -15,6 +15,7 @@ package wvlet.lang.cdpbench
 
 import java.lang.management.ManagementFactory
 import java.lang.management.MemoryType
+import scala.collection.immutable.ArraySeq
 import scala.jdk.CollectionConverters.*
 
 /** Nearest-rank percentiles of sorted values */
@@ -85,9 +86,10 @@ object CdpFreshness:
     startSec,
     commitSec,
     targetLagSec,
-    events.map((arrival, _) => commitSec - arrival).sorted.toIndexedSeq,
-    events.map((_, event) => commitSec - event).sorted.toIndexedSeq,
-    dueSecs.map(commitSec - _).sorted.toIndexedSeq
+    // Primitive arrays: a large epoch accepts millions of events
+    ArraySeq.from(events.map((arrival, _) => commitSec - arrival).sorted),
+    ArraySeq.from(events.map((_, event) => commitSec - event).sorted),
+    ArraySeq.from(dueSecs.map(commitSec - _).sorted)
   )
 
 /**

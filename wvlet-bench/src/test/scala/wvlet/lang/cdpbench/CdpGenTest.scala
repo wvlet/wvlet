@@ -477,7 +477,7 @@ class CdpGenTest extends UniTest:
       audiences = Seq(10, 16),
       segmentComplexities = Seq(CdpSegmentComplexity.simple, CdpSegmentComplexity.medium)
     )
-    val path = CdpBenchSweep.run(ciParams, dir, opts, info(_))
+    val path = CdpBenchSweep.run(ciParams, dir, opts, info(_)).path
     path.getFileName.toString shouldBe "segment_scaling.tsv"
     val rows = CdpSegmentScaling.read(path.resolveSibling("segment_cells.tsv"))
     rows.map(r => (r.audiences, r.complexity)).distinct.size shouldBe 4

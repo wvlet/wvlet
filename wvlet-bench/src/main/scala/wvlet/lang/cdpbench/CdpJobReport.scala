@@ -13,8 +13,17 @@
  */
 package wvlet.lang.cdpbench
 
-/** The time of one job of one strategy in one epoch */
-case class CdpJobCost(strategy: String, epoch: Int, job: String, ms: Double)
+/**
+  * The time of one job of one strategy in one epoch; `afterRestart` as in
+  * [[CdpStepMetric.afterRestart]]
+  */
+case class CdpJobCost(
+    strategy: String,
+    epoch: Int,
+    job: String,
+    ms: Double,
+    afterRestart: Boolean = false
+)
 
 /**
   * How one output of a job differs between the reference and `B` after an epoch: the rows only the
@@ -98,19 +107,22 @@ object CdpJobReport:
             .filter(f => f.strategy == s && f.epoch == e && transactions.contains(f.step))
             .flatMap(f => jobOf(f.flow).map(_ -> f.runMs.max(0L).toDouble))
             .groupMapReduce(_._1)(_._2)(_ + _)
-        val inFlows = byJob.values.sum
-        jobs.map { j =>
-          val own = byJob.getOrElse(j, 0.0)
-          CdpJobCost(
-            s,
-            e,
-            j,
-            if j == statistics then
-              own + stepMs(Set("statistics", "stats"))
-            else
-              own
-          )
-        } :+ CdpJobCost(s, e, overhead, math.max(0.0, stepMs(transactions) - inFlows))
+        val inFlows   = byJob.values.sum
+        val restarted = steps.exists(m => m.strategy == s && m.epoch == e && m.afterRestart)
+        val costs     =
+          jobs.map { j =>
+            val own = byJob.getOrElse(j, 0.0)
+            CdpJobCost(
+              s,
+              e,
+              j,
+              if j == statistics then
+                own + stepMs(Set("statistics", "stats"))
+              else
+                own
+            )
+          } :+ CdpJobCost(s, e, overhead, math.max(0.0, stepMs(transactions) - inFlows))
+        costs.map(_.copy(afterRestart = restarted))
       }
 
   end costs
@@ -184,8 +196,8 @@ object CdpJobReport:
 
   /** `jobs.tsv`: one line per strategy, epoch, and job */
   def costsTsv(costs: Seq[CdpJobCost]): String = costs
-    .map(c => f"${c.strategy}\t${c.epoch}\t${c.job}\t${c.ms}%.1f")
-    .mkString("strategy\tepoch\tjob\tms\n", "\n", "\n")
+    .map(c => f"${c.strategy}\t${c.epoch}\t${c.job}\t${c.ms}%.1f\t${c.afterRestart}")
+    .mkString("strategy\tepoch\tjob\tms\tafter_restart\n", "\n", "\n")
 
   /** `job_findings.tsv`: one line per epoch and compared output of `B` */
   def findingsTsv(findings: Seq[CdpJobFinding]): String = findings
@@ -212,13 +224,18 @@ object CdpJobReport:
       costs: Seq[CdpJobCost],
       findings: Seq[CdpJobFinding]
   ): String =
-    val md     = StringBuilder()
-    val later  = costs.filter(_.epoch > 1)
-    val steady =
-      if later.isEmpty then
-        costs
+    val md        = StringBuilder()
+    val epochs    = costs.map(_.epoch).distinct
+    val restarted = costs.filter(_.afterRestart).map(_.epoch).distinct
+    val timed     = CdpBenchSweep.steadyEpochs(
+      if epochs.exists(_ > 1) then
+        epochs.filter(_ > 1)
       else
-        later
+        epochs
+      ,
+      restarted
+    )
+    val steady = costs.filter(c => timed.contains(c.epoch))
     md ++= "\n## Cost per job (ms)\n\n"
     md ++=
       "Median per epoch, after the first epoch when there are more. A job is the wall time of " +

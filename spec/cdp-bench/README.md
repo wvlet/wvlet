@@ -183,7 +183,7 @@ For example, on the 100-person CI dataset (`L1`'s steady epoch over `L0`'s, from
 
 At this size, `L1` costs more than `L0` at both intervals: an epoch touches 4% to 14% of the events, and `L1`'s bookkeeping costs more than recomputing 100 people. The crossover row says the same, `6h` for most applications: `L1` is no faster even at the shorter interval. Larger datasets and shorter intervals change fewer events per epoch, which is where incremental Flows should win.
 
-Run every interval from 7 days to 1 minute with `--intervals all` (the default), and a larger dataset with `--sf 0.01`; those take hours. Options and definitions: [Interval sweep](REFERENCE.md#interval-sweep).
+Run every interval from 7 days to 1 minute with `--intervals all` (the default), and a larger dataset with `--sf 0.01`; those take hours. On a shared host, split them into chunks with `--name` and `--budget` ([Resumable sweeps](REFERENCE.md#resumable-sweeps)). Options and definitions: [Interval sweep](REFERENCE.md#interval-sweep).
 
 ### Cost and segment count
 
@@ -336,6 +336,7 @@ The `wvlet-bench` module (sbt project `bench`), under [`wvlet-bench/src/main/sca
 | `CdpGen.scala`, `CdpDataset.scala`, `CdpBenchGenerate.scala` | The data generator, the Parquet dataset and manifest, and its entry point |
 | `CdpGenTest.scala`, `CdpGenStats.scala` | Generator determinism, calibration targets, and a generated run through every strategy |
 | `CdpBenchSweep.scala`, `CdpCapacity.scala` | The interval sweep and its reports |
+| `CdpSweepCellRun.scala`, `CdpSweepCheckpoint.scala` | One cell of a sweep, and its stored progress |
 | `CdpGraphBench.scala`, `CdpUnifyReport.scala` | The unification benchmarks (`cdp-bench graph`, `cdp-bench unify-report`) |
 | `CdpOracle.scala` | The DuckDB oracle over [`oracle/`](oracle) |
 | `CdpAudienceRules.scala`, `CdpComputedAttributes.scala`, `CdpJourneyDefs.scala` | Audience rules, computed attributes, and journey definitions as data |

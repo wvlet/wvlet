@@ -93,7 +93,7 @@ class CdpChurnReportTest extends UniTest:
       probes = Seq(true),
       probeTarget = "concurrent"
     )
-    val path  = CdpBenchSweep.run(CdpBenchSweep.ciParams, dir, opts, info(_))
+    val path  = CdpBenchSweep.run(CdpBenchSweep.ciParams, dir, opts, info(_)).path
     val cells = CdpChurnReport.read(path.resolveSibling("churn_cells.tsv"))
     cells.map(c => (c.churn, c.strategy)) shouldBe (
       for

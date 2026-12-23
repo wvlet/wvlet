@@ -34,8 +34,20 @@ case class CdpSweepCell(
     segmentCosts: Seq[CdpSegmentCost] = Nil,
     ruleStream: Seq[CdpRuleChange] = Nil,
     initialRules: Seq[CdpAudienceRule] = Nil,
-    probes: Seq[CdpProbeRow] = Nil
-)
+    probes: Seq[CdpProbeRow] = Nil,
+    progress: CdpCellProgress = CdpCellProgress()
+):
+  /** The epochs a restarted process began with (see [[CdpStepMetric.afterRestart]]) */
+  def restartEpochs: Seq[Int] = CdpBenchSweep.restartEpochs(steps)
+
+  /** The epochs of the steady medians: see [[CdpBenchSweep.steadyEpochs]] */
+  def steadyEpochs: Seq[Int] = CdpBenchSweep.steadyEpochs(2 to run.epochs, restartEpochs)
+
+/**
+  * What [[CdpBenchSweep.run]] left: the path of its report, and whether every cell is finished or
+  * the budget ended first
+  */
+case class CdpSweepResult(path: Path, finished: Boolean)
 
 /**
   * Options of an interval sweep: the intervals (seconds), horizons per interval over
@@ -44,7 +56,9 @@ case class CdpSweepCell(
   * intervals), whether `B` probes each segment's count query, a retention of that many versions and
   * no days (so automatic expiry runs during the sweep), whether to keep each cell's databases, the
   * rule churn presets (crossed with the other axes), or a rule-change stream to replay in every
-  * cell, whether probes run (both values crossed when given), and where
+  * cell, whether probes run (both values crossed when given), and where. A sweep with a `name`
+  * stores its progress, so a later run with the same name continues it, and stops when `budgetSec`
+  * seconds are over
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
@@ -58,7 +72,9 @@ case class CdpSweepOptions(
     ruleChurns: Seq[CdpRuleChurn] = Seq(CdpRuleChurn.none),
     ruleStream: Option[Seq[CdpRuleChange]] = None,
     probes: Seq[Boolean] = Seq(false),
-    probeTarget: String = "main"
+    probeTarget: String = "main",
+    name: Option[String] = None,
+    budgetSec: Option[Double] = None
 )
 
 /**
@@ -75,21 +91,40 @@ case class CdpSweepOptions(
   */
 object CdpBenchSweep:
   /** Sweep the intervals of `opts` over the dataset in `dataDir`, generated from `params` */
-  def run(params: CdpGenParams, dataDir: Path, opts: CdpSweepOptions, log: String => Unit): Path =
+  def run(
+      params: CdpGenParams,
+      dataDir: Path,
+      opts: CdpSweepOptions,
+      log: String => Unit
+  ): CdpSweepResult =
+    require(
+      opts.name.isDefined || opts.budgetSec.isEmpty,
+      "a sweep with a time budget needs a --name to continue it by"
+    )
+    require(
+      opts.name.forall(_.matches("[A-Za-z0-9][A-Za-z0-9._-]*")),
+      s"--name takes letters, digits, '.', '_', and '-', not ${opts.name.getOrElse("")}"
+    )
+    val budget   = CdpSweepBudget.startingNow(opts.budgetSec)
     val horizons = defaultHorizonSec ++ opts.horizons
-    val sweepId  =
-      s"sweep-${params.fixtureId.replaceAll("[^A-Za-z0-9.-]", "_")}-${LocalDateTime
-          .now()
-          .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
+    val sweepId  = opts
+      .name
+      .getOrElse(
+        s"sweep-${params.fixtureId.replaceAll("[^A-Za-z0-9.-]", "_")}-${LocalDateTime
+            .now()
+            .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
+      )
     val cells = Seq.newBuilder[CdpSweepCell]
     var path  = Paths.get("target", "cdp-bench", sweepId)
     val grid  =
       for
-        n <- opts.audiences
-        c <- opts.segmentComplexities
-        r <- opts.ruleChurns
-        p <- opts.probes
-      yield (n, c, r, p)
+        interval <- opts.intervals.sortBy(-_)
+        n        <- opts.audiences
+        c        <- opts.segmentComplexities
+        r        <- opts.ruleChurns
+        p        <- opts.probes
+      yield (interval, n, c, r, p)
+    val several = grid.map(_.tail).distinct.size > 1
     val segment = opts.audiences.size > 1 || opts.segmentComplexities.size > 1
     // With churn or probe axes, only churn cells are reported: the other reports key cells by
     // interval, audiences, and complexity
@@ -97,10 +132,8 @@ object CdpBenchSweep:
     // A churn report when any cell has a rule stream or probes
     val churn =
       opts.ruleStream.nonEmpty || opts.ruleChurns.exists(!_.isNone) || opts.probes.contains(true)
-    for
-      interval     <- opts.intervals.sortBy(-_)
-      (n, c, r, p) <- grid
-    do
+    var prior    = CdpCellProgress()
+    val finished = grid.forall { (interval, n, c, r, p) =>
       val horizon = horizons.getOrElse(interval, 7 * 86400L)
       val axes    = Seq(
         Some(s"a${n}-${c.name}"),
@@ -113,39 +146,57 @@ object CdpBenchSweep:
         )
       ).flatten.mkString("-")
       val name =
-        if grid.size > 1 then
+        if several then
           s"${label(interval)}/${axes}"
         else
           label(interval)
-      val cell = runCell(sweepId, name, dataDir, interval, horizon, n, c, r, p, opts, log)
-      cells += cell
-      val churnPath =
-        Option.when(churn)(
-          CdpChurnReport.write(
-            Paths.get("target", "cdp-bench", sweepId),
-            cells.result().flatMap(CdpChurnReport.cells(params.fixtureId, _))
+      val ran = runCell(
+        sweepId,
+        name,
+        dataDir,
+        interval,
+        horizon,
+        n,
+        c,
+        r,
+        p,
+        opts,
+        budget,
+        prior,
+        log
+      )
+      ran.foreach { cell =>
+        cells += cell
+        prior = cell.progress
+        val churnPath =
+          Option.when(churn)(
+            CdpChurnReport.write(
+              Paths.get("target", "cdp-bench", sweepId),
+              cells.result().flatMap(CdpChurnReport.cells(params.fixtureId, _))
+            )
           )
-        )
-      path =
-        if churnAxes then
-          churnPath.get
-        else if segment then
-          CdpSegmentScaling.write(
-            Paths.get("target", "cdp-bench", sweepId),
-            cells.result().flatMap(CdpSegmentScaling.rows(params.fixtureId, _))
-          )
-        else
-          writeSummary(sweepId, params, opts.strategies, cells.result())
-      val report =
-        if churnAxes then
-          path.resolveSibling("churn.md")
-        else if segment then
-          path.resolveSibling("segment_scaling.md")
-        else
-          path
-      log(f"${name}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${report}")
-    end for
-    path
+        path =
+          if churnAxes then
+            churnPath.get
+          else if segment then
+            CdpSegmentScaling.write(
+              Paths.get("target", "cdp-bench", sweepId),
+              cells.result().flatMap(CdpSegmentScaling.rows(params.fixtureId, _))
+            )
+          else
+            writeSummary(sweepId, params, opts.strategies, cells.result())
+        val report =
+          if churnAxes then
+            path.resolveSibling("churn.md")
+          else if segment then
+            path.resolveSibling("segment_scaling.md")
+          else
+            path
+        log(f"${name}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${report}")
+      }
+      ran.isDefined
+    }
+    CdpSweepResult(path, finished)
 
   end run
 
@@ -184,7 +235,10 @@ object CdpBenchSweep:
       )
     known.filter(s => s == CdpStrategy.reference || names.contains(s.name))
 
-  /** One interval: every strategy over the horizon, checked against the reference every epoch */
+  /**
+    * One interval: every strategy over the horizon, checked against the reference every epoch. None
+    * when the budget ended first
+    */
   private def runCell(
       sweepId: String,
       name: String,
@@ -196,8 +250,10 @@ object CdpBenchSweep:
       churn: CdpRuleChurn,
       probes: Boolean,
       opts: CdpSweepOptions,
+      budget: CdpSweepBudget,
+      prior: CdpCellProgress,
       log: String => Unit
-  ): CdpSweepCell =
+  ): Option[CdpSweepCell] =
     val strategies = opts.strategies
     val base       = CdpBenchArm.generatedRun(
       dataDir,
@@ -220,78 +276,16 @@ object CdpBenchSweep:
       run.epochs > 0,
       s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"
     )
-    val runId = s"${sweepId}/${name}"
-    val arms  = strategies.map(s => CdpBenchArm(s, CdpBenchArm.newDbPath(runId, s.name), run))
-    val ref   = arms.head
-    val t0    = System.nanoTime()
-    var ok    = false
-    try
-      arms.foreach(_.init())
-      run
-        .clock
-        .foreach { e =>
-          arms.foreach { a =>
-            a.offer(e)
-            a.prep(e)
-            a.journey(e)
-            a.probe(e)
-          }
-          CdpChecks.assertAgreeByFingerprint(
-            ref,
-            arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
-            e
-          )
-          arms.foreach(_.recordState(e))
-          if e.epoch % 50 == 0 then
-            log(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
-        }
-      // Concurrent probes finish an epoch late, so every epoch's probes are compared at the end
-      arms.foreach(_.finishProbes())
-      run
-        .clock
-        .foreach(e =>
-          CdpProbeCheck.assertAgree(
-            ref,
-            arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
-            e.epoch
-          )
-        )
-      val wallSec = (System.nanoTime() - t0) / 1e9
-      CdpBenchArm.writeMetrics(
-        runId,
-        run,
-        strategies,
-        arms.flatMap(_.metrics),
-        flows = arms.flatMap(_.flowMetrics),
-        states = arms.flatMap(_.stateMetrics),
-        freshness = arms.flatMap(_.freshness),
-        maintenance = arms.flatMap(_.maintenance),
-        models = arms.flatMap(_.modelMetrics),
-        audienceRules = ref.initialRules,
-        segmentCosts = arms.flatMap(_.segmentCosts),
-        ruleChurn = arms.flatMap(_.ruleChurnRows).filter(_ => ref.ruleStream.nonEmpty),
-        ruleStream = ref.ruleStream,
-        probes = arms.flatMap(_.probeRows),
-        probeStream = ref.probeStream
-      )
-      ok = true
-      CdpSweepCell(
-        run,
-        wallSec,
-        arms.flatMap(_.metrics).toSeq,
-        arms.flatMap(_.flowMetrics).toSeq,
-        arms.flatMap(_.stateMetrics).toSeq,
-        arms.flatMap(_.segmentCosts).toSeq,
-        ref.ruleStream,
-        ref.initialRules,
-        arms.flatMap(_.probeRows).toSeq
-      )
-    finally
-      arms.foreach(_.close())
-      // A failed cell keeps its databases for debugging
-      if ok && !opts.keep then
-        arms.foreach(a => deleteArm(a.dbPath))
-    end try
+    CdpSweepCellRun.run(
+      s"${sweepId}/${name}",
+      run,
+      strategies,
+      opts.keep,
+      resumable = opts.name.isDefined,
+      budget,
+      prior,
+      log
+    )
 
   end runCell
 
@@ -355,21 +349,6 @@ object CdpBenchSweep:
         durationSec(k.trim) -> durationSec(v.trim)
       }
       .toMap
-
-  private def deleteArm(dbPath: String): Unit = Seq(
-    "",
-    "-warehouse",
-    "-work",
-    "-probe-work",
-    "-models",
-    "-clock.csv"
-  ).map(suffix => Paths.get(s"${dbPath}${suffix}"))
-    .filter(Files.exists(_))
-    .foreach { p =>
-      val s = Files.walk(p)
-      try s.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))
-      finally s.close()
-    }
 
   /** The application a flow belongs to */
   def application(flow: String): String =
@@ -448,30 +427,47 @@ object CdpBenchSweep:
           (s(s.size / 2 - 1) + s(s.size / 2)) / 2
       )
 
+  /** The epochs of `steps` that a restarted process began with */
+  def restartEpochs(steps: Seq[CdpStepMetric]): Seq[Int] =
+    steps.filter(_.afterRestart).map(_.epoch).distinct
+
+  /**
+    * The epochs to take a steady time from: `epochs` without those a restarted process began with,
+    * whose times include JIT compilation, or all of them when no other is left. The same for every
+    * strategy, so their medians are over the same batches
+    */
+  def steadyEpochs(epochs: Seq[Int], restarted: Seq[Int]): Seq[Int] =
+    val warm = epochs.diff(restarted)
+    if warm.isEmpty then
+      epochs
+    else
+      warm
+
   /**
     * Cost of one strategy and application (or step total) in one cell: the init cost, epoch 1, the
-    * median of the later epochs, the mean cost per hour of stream, and each epoch's cost from epoch
-    * 1
+    * median of the steady epochs ([[steadyEpochs]]), the mean cost per hour of stream, and the
+    * steady epochs' costs
     */
   case class Cost(
       initMs: Double,
       firstMs: Double,
       steadyMs: Option[Double],
       perHourMs: Double,
-      epochMs: IndexedSeq[Double]
+      steadyEpochMs: IndexedSeq[Double]
   )
 
   /** Milliseconds per epoch (index 0 = init) of each application and step total */
   def costs(cell: CdpSweepCell, strategy: String): Map[String, Cost] =
     val n                              = cell.run.epochs
+    val steady                         = cell.steadyEpochs
     def series(f: Int => Double): Cost =
       val epochs = (1 to n).map(f)
       Cost(
         f(0),
         epochs.headOption.getOrElse(0),
-        median(epochs.drop(1)),
+        median(steady.map(f)),
         epochs.sum / (n * cell.run.intervalSec / 3600.0),
-        epochs.toIndexedSeq
+        steady.map(f).toIndexedSeq
       )
     val flowMs =
       cell
@@ -561,7 +557,7 @@ object CdpBenchSweep:
     md ++= s"# cdp-bench sweep: ${fixtureId}\n\n"
     md ++= s"Window ${label(WindowSec)}, cap ${label(CapSec)}, wait max(1h, interval). " +
       "Times are compile + execute ms of a step, or a flow run's wall time; steady = median of " +
-      "epochs 2..n; per hour = mean epoch cost x epochs per stream hour.\n\n"
+      "epochs 2..n, without those a restarted process began with; per hour = mean epoch cost x epochs per stream hour.\n\n"
 
     md ++= "## Runs\n\n"
     md ++=
@@ -588,6 +584,21 @@ object CdpBenchSweep:
               .getOrElse("n/a")} | ${last.map(_.dbVersion.toString).getOrElse("n/a")} |\n"
       }
     }
+
+    ordered
+      .filter(_.restartEpochs.nonEmpty)
+      .foreach { c =>
+        md ++=
+          s"\n${label(c.run.intervalSec)}: restarted processes began with epochs ${c
+              .restartEpochs
+              .sorted
+              .mkString(", ")}; the steady medians ${
+              if c.steadyEpochs.exists(c.restartEpochs.contains) then
+                "include them, because no other epoch is left, so they contain JIT compilation"
+              else
+                s"are over epochs ${c.steadyEpochs.mkString(", ")}"
+            }.\n"
+      }
 
     val columns = applications ++ stepTotals
     md ++= "\n## Steady ms per epoch by application\n\n"
@@ -656,6 +667,17 @@ object CdpBenchSweep:
   end writeSummary
 
   /**
+    * The change-set fraction of a cell: the median over its steady epochs of the epoch's accepted
+    * events over the events in state (of all epochs when there is no steady one)
+    */
+  def changeFraction(cell: CdpSweepCell): Double =
+    val states = cell.states.filter(m => m.strategy == CdpStrategy.reference.name && m.events > 0)
+    def fractions(ms: Seq[CdpStateMetric]) = ms.map(m => m.accepted.toDouble / m.events)
+    median(fractions(states.filter(m => cell.steadyEpochs.contains(m.epoch))))
+      .orElse(median(fractions(states)))
+      .getOrElse(0.0)
+
+  /**
     * The rows of `sweep.tsv` for the cells run so far: per strategy and application (and step
     * total), the costs, the cell's change-set fraction, and the sustainable speed-up of the steady
     * epochs (epoch 2 on; epoch 1 when it is the only one)
@@ -666,22 +688,19 @@ object CdpBenchSweep:
       cells: Seq[CdpSweepCell]
   ): Seq[CdpSweepRow] = cells.flatMap { c =>
     val refStates = c.states.filter(m => m.strategy == CdpStrategy.reference.name && m.events > 0)
-    def fractions(ms: Seq[CdpStateMetric]) = ms.map(m => m.accepted.toDouble / m.events)
-    val fraction                           = median(fractions(refStates.filter(_.epoch > 1)))
-      .orElse(median(fractions(refStates)))
-      .getOrElse(0.0)
-    val horizon  = c.run.intervalSec * c.run.epochs
-    val arrivals = refStates.map(_.arrivals).sum.toDouble / horizon
+    val fraction  = changeFraction(c)
+    val horizon   = c.run.intervalSec * c.run.epochs
+    val arrivals  = refStates.map(_.arrivals).sum.toDouble / horizon
     strategies.flatMap { s =>
       val cost = costs(c, s.name)
       (applications ++ stepTotals).map { a =>
         val x      = cost(a)
         val steady =
           (
-            if x.epochMs.size > 1 then
-              x.epochMs.drop(1)
+            if x.steadyEpochMs.nonEmpty then
+              x.steadyEpochMs
             else
-              x.epochMs
+              IndexedSeq(x.firstMs)
           ).map(_ / 1000)
         CdpSweepRow(
           params.fixtureId,
