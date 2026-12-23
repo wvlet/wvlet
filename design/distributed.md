@@ -333,8 +333,18 @@ All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s
 - Runs: `engine-bench dist --suite tpcds --skip-local --expected-rows`, 10 slots and a 48 GB heap per worker, a 24 GB coordinator heap, and `distributed_mode_selection` and `distributed_race_local` off. Each query ran once per configuration, in five chunks. The data's page cache was dropped at the start of each chunk, not before each query, so later queries of a chunk may read cached tables. Single runs vary: between two one-host suites, four queries whose stages hadn't changed took at least 15% longer, so small differences and the speedup of one query say little.
 - Rows: every query returns DuckDB's rows on one and on two hosts (floating-point values within the benchmark's small relative tolerance). 94 match in the order the query asks for. In q18, q44, q65, q71, and q73, only rows that tie on the ORDER BY keys are in another order. The benchmark reports q71 as `order_unverified`, because it doesn't match the key `i_brand_id` to its output column `brand_id`; a separate check found the same 209,234 rows, sorted by the query's keys.
 - q78's reference: DuckDB ran out of memory on q78 as written, so its rows were computed in 8 partitions of the item key, which every join of the query includes. At SF1 that gives the same rows as the whole query.
-- Slower on two hosts: q01 (12.3 s to 14.5 s), the first query of the suite, probably because it includes the workers' warm-up; and q12, q20, q21, q32, q41, and q91, each by less than 0.2 s on a query under 2.5 s.
-- Longer queries that gain little: q74 (1.06x), q04 (1.10x), and q11 (1.14x). In all three, a join stage broadcasts filtered reads of a large shared CTE to every task, on a guess of the CTE's rows, so a second host doubles the copies. #3576 is the proposed fix.
+- Slower on two hosts: q01 (12.3 s to 14.5 s), and q12, q20, q21, q32, q41, and q91, each by less than 0.2 s on a query under 2.5 s.
+- q01, q04, q11, and q74 gained little or nothing from the second host (q04 1.10x, q11 1.14x, q74 1.06x). In all four, a join stage broadcast filtered reads of a large shared CTE to every task, on a guess of the CTE's rows, so a second host doubled the copies. `distributed_partitioned_cte_builds` (#3576), which came after this suite, partitions such joins. The table and totals here are without it. With it on and off (build a188df3a4, two interleaved runs of each, all rows equal to DuckDB's):
+
+  | Query | 1 host, on (s) | 1 host, off (s) | 2 hosts, on (s) | 2 hosts, off (s) |
+  | --- | ---: | ---: | ---: | ---: |
+  | q01 | 6.3, 6.4 | 12.3, 12.2 | not measured | not measured |
+  | q04 | 46.6, 46.7 | 60.8, 60.7 | 31.4, 30.6 | 52.2, 54.2 |
+  | q11 | 29.2, 28.8 | 38.2, 38.5 | 16.5, 14.1 | 28.0, 29.8 |
+  | q74 | 19.4, 19.6 | 28.1, 28.4 | 10.8, 10.9 | 25.3, 26.3 |
+  | q23 | 264.5, 258.0 | 231.7, 227.9 | not measured | not measured |
+
+  q23 is slower with it on one host: its join with the frequently sold items multiplies the rows, and takes 77 to 91 s in its slowest task with a partitioned build, against 36 to 44 s with a broadcast one. At SF10 the suite total is the same with it on or off.
 
 | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) |
 | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: |
