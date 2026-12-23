@@ -67,7 +67,7 @@ private[hosted] class CatalogProperties(c: ConnectorConfig, known: Set[String]):
       throw invalid("uri must be an http(s) URL without user info or a query string")
     u
 
-  private def boolean(key: String): Boolean = string(key).exists(v =>
+  def boolean(key: String): Boolean = string(key).exists(v =>
     v.toBooleanOption.getOrElse(throw invalid(s"${key} must be true or false"))
   )
 

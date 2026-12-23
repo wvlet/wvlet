@@ -82,6 +82,10 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var unityTables = Map.empty[String, (String, Option[String], Map[String, String])]
 
+  /** The settings sent with each table, besides vended credentials */
+  @volatile
+  var tableConfig = Map.empty[String, String]
+
   /** The S3 region sent with vended credentials */
   @volatile
   var region = "us-east-1"
@@ -104,6 +108,14 @@ class FakeIcebergRest extends AutoCloseable:
   /** Answer the next commit with this status, after applying it */
   @volatile
   var commitStatus = Option.empty[Int]
+
+  /** The folder of new tables, and how their metadata files get there */
+  @volatile
+  var warehouse = "s3://bucket/wh"
+
+  @volatile
+  var putFile: (String, Array[Byte]) => Unit =
+    (uri, bytes) => s3.put(uri.stripPrefix("s3:/"), bytes, Some(s"\"${uri.hashCode}\""))
 
   val loads = AtomicInteger(0)
   val keys  = AtomicInteger(0)
@@ -176,6 +188,7 @@ class FakeIcebergRest extends AutoCloseable:
     expiresAt = None
     endpoint = s3.url
     region = "us-east-1"
+    tableConfig = Map.empty
     errors = Map.empty
     versionOf = _ => 3
     otherTables = Map.empty
@@ -255,7 +268,7 @@ class FakeIcebergRest extends AutoCloseable:
     val folder = FakeTableMetadata.str(metadata, "location").get
     val file   = s"${folder}/metadata/${java.util.UUID.randomUUID()}.metadata.json"
     val bytes  = metadata.toJSON.getBytes("UTF-8")
-    s3.put(file.stripPrefix("s3:/"), bytes, Some(s"\"${file.hashCode}\""))
+    putFile(file, bytes)
     stored(name) = (file, metadata)
     stored(name)
 
@@ -267,7 +280,7 @@ class FakeIcebergRest extends AutoCloseable:
     else
       val m = FakeTableMetadata.create(
         o,
-        s"s3://bucket/wh/${name}",
+        s"${warehouse}/${name}",
         java.util.UUID.randomUUID().toString
       )
       if o.get("stage-create").exists(_.toJSON == "true") then
@@ -388,9 +401,10 @@ class FakeIcebergRest extends AutoCloseable:
   )
 
   private def answerOf(location: Option[String], metadata: String): String =
-    val at = location.map(l => s""""metadata-location": ${q(l)}, """).mkString
+    val at     = location.map(l => s""""metadata-location": ${q(l)}, """).mkString
+    val config = tableConfig.map((k, v) => s"${q(k)}: ${q(v)}").mkString(", ")
     s"""{${at}"metadata": ${metadata},
-       |"config": {}, "storage-credentials": [${credential.mkString}]}""".stripMargin
+       |"config": {${config}}, "storage-credentials": [${credential.mkString}]}""".stripMargin
 
   private def credential: Option[String] =
     Option.when(vend) {

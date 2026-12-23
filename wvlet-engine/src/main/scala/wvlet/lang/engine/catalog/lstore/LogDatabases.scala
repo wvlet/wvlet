@@ -144,10 +144,18 @@ object LogDatabases:
     new ObjectLogStorage(connect(d.root, uri, d.access), uri, LogCatalog.parallelCalls)
 
   /**
+    * The files of the folder `d`, which isn't a database: reads of it don't go through this store
+    */
+  private[engine] def unregistered(d: ObjectDatabase): LogStorage =
+    val uri = objectUri(d.root)
+    RemoteAccess.check(s"${uri}/")
+    new ObjectLogStorage(storeFor(uri, d.access), uri, LogCatalog.parallelCalls)
+
+  /**
     * `d` with the region, endpoint, and account that this process resolved from its environment, so
     * that a process with another environment reaches the same service
     */
-  private[lstore] def resolved(d: ObjectDatabase): ObjectDatabase =
+  private[engine] def resolved(d: ObjectDatabase): ObjectDatabase =
     val a = d.access
     d.copy(access =
       objectUri(d.root).scheme match

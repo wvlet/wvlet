@@ -40,14 +40,16 @@ trait WriteTarget:
   /** Remove what is left of the write but its files, once its outcome is known */
   def close(): Unit = ()
 
-/** A table of a warehouse, as the target of one write */
-trait TableTarget extends WriteTarget:
+/** A table, as the target of one write */
+trait SinkTarget extends WriteTarget:
   /**
     * The sink of rows with the columns of `schema`, each read from the query's column at `sources`.
     * Files carry column ids, so they are for the table's columns as they are now
     */
   def sink(schema: Schema, sources: IndexedSeq[Int]): WriteSink
 
+/** A table of a warehouse, as the target of one write */
+trait TableTarget extends SinkTarget:
   /** The table with the committed write */
   def table: WarehouseTable
 

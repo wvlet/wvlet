@@ -56,6 +56,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedCompileCatalog
 import wvlet.lang.engine.catalog.hosted.HostedTableWriter
+import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
@@ -534,16 +535,34 @@ class WvletEngineSession private (
       val name                                   = s"${h.name}.${schema}.${table}"
       def unsupported(what: String)              = throw HostedCompileCatalog.notSupported(h, what)
       def rows(): wvlet.lang.engine.EngineResult = queryEngine.execute(save.inputRelation)
+      def writeFiles(
+          columns: Option[Schema],
+          names: Seq[String],
+          append: Boolean,
+          ifNotExists: Boolean = false
+      ): Unit =
+        var target: HostedTarget = null
+        try
+          writer.writeToTarget(name, save.inputRelation, columns, names, writeEngine) { writeId =>
+            target = w.fileTarget(schema, table, writeId, append, ifNotExists)
+            target
+          }
+        catch
+          case _: WvletLangException if target != null && target.lostToCreator =>
+            ()
       save match
         case s: SaveTo if s.saveOptions.nonEmpty =>
           unsupported(s"The option ${s.saveOptions.head.key.fullName} of save to")
         case s: SaveTo =>
           if !s.ifNotExists || h.find(schema, table, name).isEmpty then
-            val (columns, batches) = writer.rowsFor(name, rows())
-            if s.ifNotExists then
-              w.createWith(schema, table, columns, batches)
+            if w.whyNotInTasks(schema, table).isEmpty then
+              writeFiles(None, Nil, append = false, ifNotExists = s.ifNotExists)
             else
-              w.replace(schema, table, columns, batches)
+              val (columns, batches) = writer.rowsFor(name, rows())
+              if s.ifNotExists then
+                w.createWith(schema, table, columns, batches)
+              else
+                w.replace(schema, table, columns, batches)
         case a: AppendTo if a.keyColumns.isEmpty && !a.isMerge =>
           val existing = h
             .columns(schema, table)
@@ -553,12 +572,17 @@ class WvletEngineSession private (
                 .declarationFor(a.targetName)
                 .map(d => unconstrained(h, tableSpecOf(a.targetName, d.columns)))
             )
-          val (columns, batches) = writer.rowsFor(name, rows(), existing, a.columns.map(_.leafName))
-          w.append(schema, table, columns, batches)
+          val names = a.columns.map(_.leafName)
+          if w.whyNotInTasks(schema, table).isEmpty then
+            writeFiles(existing, names, append = true)
+          else
+            val (columns, batches) = writer.rowsFor(name, rows(), existing, names)
+            w.append(schema, table, columns, batches)
         case _: AppendTo =>
           unsupported("append to with keys")
         case other =>
           unsupported(other.nodeName)
+      end match
     }
 
   private def createHosted(c: CreateTable, spec: TableWriter.TableSpec): Boolean =
@@ -2690,11 +2714,15 @@ class WvletEngineSession private (
 
   // Why the cluster's workers can't write the rows of `save`
   private def whyNotOnWorkers(save: Save)(using ctx: Context): Option[String] =
-    val hosted = save.isForTable && hostedOf(save.targetName).isDefined
-    val why    =
+    val hosted =
+      if save.isForTable then
+        hostedOf(save.targetName)
+      else
+        None
+    val why =
       save match
-        case s if hosted =>
-          Some("the storage keys of the catalog's tables stay on this server")
+        case s if hosted.isDefined =>
+          hosted.flatMap((h, schema, table) => h.writer.whyNotInTasks(schema, table))
         // Asking the writer for its table's database would pick the block's
         case s if s.isForTable && inTransaction =>
           Some("a transaction block writes its tables here")

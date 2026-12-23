@@ -13,6 +13,17 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
+import wvlet.lang.engine.catalog.hosted.HostedCatalog
+import wvlet.lang.engine.vector.*
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.S3Settings
@@ -143,6 +154,79 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
     withFiles(IcebergTpchTables.files(IcebergTpchTables.write()))((root, s3) =>
       runTpch(IcebergTpchTables.conformance(root, s3, _))
     )
+  }
+
+  test("should write a table of an Iceberg REST catalog on S3 from worker processes") {
+    withPrefix { (uri, _) =>
+      val region = sys.env.getOrElse("AWS_REGION", "us-east-1")
+      val store  = ObjectStore.s3(
+        S3Config.default.withEndpoint(endpoint.get).withPathStyle(true).withRegion(region)
+      )
+      val root = s"${uri}-lake"
+      val fake = FakeIcebergRest()
+      fake.vend = false
+      fake.warehouse = root
+      fake.putFile = (file, bytes) => store.put(ObjectUri.parse(file), bytes)
+      val lake = HostedCatalog.of(
+        ConnectorConfig(
+          name = "lake",
+          `type` = "iceberg_rest",
+          properties = Map(
+            "uri"                -> fake.uri,
+            "storageCredentials" -> "aws",
+            "s3Region"           -> region,
+            "s3Endpoint"         -> endpoint.get,
+            "s3PathStyle"        -> true
+          )
+        )
+      )
+      val source = java.nio.file.Files.createTempDirectory("wvlet-s3-rest").toRealPath()
+      (0 until 4).foreach { i =>
+        val ids = Vec.fromValues(PType.Int64, (i * 1000L until (i + 1) * 1000L))
+        WriteSink
+          .of(source.toString, Schema(IndexedSeq(Field("id", PType.Int64))), None)
+          .writeFile(s"${source}/${i}.parquet", Iterator(Batch(Array(ids), 1000)))
+      }
+      try
+        withCluster(2) { cluster =>
+          val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+          val engine   = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
+          def write(query: String, append: Boolean): Unit =
+            val unit   = CompilationUnit.fromWvletString(query)
+            val result = compiler.compileSingleUnit(unit)
+            TableWriter(WvletEngine()).writeToTarget(
+              "lake.sales.t",
+              EngineTPCHBench.queryOf(unit).get,
+              Option.when(append)(lake.columns("sales", "t").get),
+              Nil,
+              engine
+            )(lake.writer.fileTarget("sales", "t", _, append, ifNotExists = false))(using
+              result.context
+            )
+          write(s"from '${source}' where id < 2500 select id", append = false)
+          write(s"from '${source}' where id >= 2500 select id", append = true)
+          cluster.stats.resultRows.get() shouldBe 0L
+        }
+        val ids =
+          lake
+            .find("sales", "t", "t")
+            .get
+            .scan(ScanSpec())
+            .flatMap(b => (0 until b.size).map(b.column(0).get(_).toString.toLong))
+            .toSeq
+        ids.sorted shouldBe (0L until 4000L)
+        store
+          .list(ObjectUri.parse(s"${root}/"), recursive = true)
+          .exists(_.uri.key.endsWith(".writing")) shouldBe false
+      finally
+        lake.close()
+        fake.close()
+        store
+          .list(ObjectUri.parse(s"${root}/"), recursive = true)
+          .toSeq
+          .foreach(o => store.delete(o.uri))
+      end try
+    }
   }
 
 end S3CompatibleClusterTest

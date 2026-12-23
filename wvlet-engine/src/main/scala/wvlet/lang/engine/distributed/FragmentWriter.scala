@@ -342,6 +342,7 @@ private[distributed] class FragmentWriter(
       str(t.marker)
       seq(t.fieldIds)(int)
       long(t.fileBytes)
+      opt(t.store)(database)
     }
 
   def writtenFiles(fs: Seq[WrittenFile]): Unit =

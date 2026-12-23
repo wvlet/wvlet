@@ -197,7 +197,7 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - A prefix ends with `/`, and the scheme, host, port, and path must all match. `http://` is accepted only for localhost.
 - A redirect is followed only to a location that is allowed too, so a host that redirects to a CDN needs both prefixes.
 - Anything else fails with `PERMISSION_DENIED`, including a connector's `tables` that name a path outside the prefixes, and tables of an [Iceberg REST catalog](../connectors/iceberg-rest.md) whose files are outside them.
-- Remote paths are never written.
+- Remote paths are never written, except the tables of an Iceberg REST catalog that [allows it](../connectors/iceberg-rest.md#write-from-a-server).
 - Query strings and user info of URLs are hidden in the query list, errors, and event logs.
 - A DuckDB connector on a server opens no files, local or remote, even under an allowed prefix: `read_csv(...)`, `copy ... to`, `attach`, installing extensions, and changing DuckDB settings fail with `PERMISSION_DENIED`. Its in-memory tables work as usual, but a query that needs more memory than DuckDB has fails instead of using the disk. Read files with the wvlet engine, the server's default.
 - `--duckdb-external-access` lifts this for every user of the server, who can then open any file and URL that the server can. Copying tables of a source connector (such as Slack) into DuckDB and writing files from flow stages on DuckDB need it.

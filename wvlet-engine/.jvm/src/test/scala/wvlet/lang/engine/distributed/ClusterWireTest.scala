@@ -101,6 +101,23 @@ class ClusterWireTest extends UniTest:
     )
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(iceberg)))
       .write shouldBe Some(iceberg)
+    val remote = write.copy(sink =
+      write
+        .sink
+        .copy(iceberg =
+          Some(
+            IcebergSink(
+              "s3://b/t",
+              "data/w",
+              IndexedSeq(1),
+              9L,
+              Some(ObjectDatabase("s3://b/t", s3))
+            )
+          )
+        )
+    )
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(remote)))
+      .write shouldBe Some(remote)
   }
 
   test("should send the files of a write task") {

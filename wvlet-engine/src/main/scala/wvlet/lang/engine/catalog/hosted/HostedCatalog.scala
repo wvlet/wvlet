@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.distributed.SinkTarget
 import wvlet.lang.engine.vector.Schema
 
 /**
@@ -60,10 +61,33 @@ trait HostedTableWriter:
   /** Adds rows in the shape of the table's columns; a missing table is created with them */
   def append(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Unit
 
+  /**
+    * Why a query's tasks can't write the files of table `schema`.`table`; None when [[fileTarget]]
+    * takes them
+    */
+  def whyNotInTasks(schema: String, table: String): Option[String]
+
+  /**
+    * The target of the write `writeId`, for a table that [[whyNotInTasks]] allows. It replaces the
+    * table, adds to it with `append`, or with `ifNotExists` only creates it
+    */
+  def fileTarget(
+      schema: String,
+      table: String,
+      writeId: String,
+      append: Boolean,
+      ifNotExists: Boolean
+  ): HostedTarget
+
   /** Removes a table from the catalog; false when there is none. Its files are the catalog's */
   def drop(schema: String, table: String): Boolean
 
 end HostedTableWriter
+
+/** A table of a [[HostedCatalog]], as the target of one write */
+trait HostedTarget extends SinkTarget:
+  /** Whether the write failed because it only creates the table, which another writer did first */
+  def lostToCreator: Boolean
 
 object HostedCatalog:
   /** The schema of `<name>.<table>`: the connector's `schema` */

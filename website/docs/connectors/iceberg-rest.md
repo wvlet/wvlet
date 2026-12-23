@@ -80,8 +80,33 @@ drop table lake.sales.paid_orders
 - A table keeps its identity and bucket partitions. Tables with other partitions, such as `day(ts)`, and `append to` a table with required columns are errors.
 - `create table` takes its columns from a [declaration](../syntax/table-management.md#bind-a-declaration-to-a-location) such as `table events in lake.sales = { ... }`, without constraints and defaults.
 - `drop table` removes the table from the catalog without asking it to delete the files.
-- Writes use the credentials that the catalog vends, so they don't work with `"storageCredentials": "aws"`. The S3 settings that the catalog sends win over yours.
-- Keyed `append to`, `delete`, `create schema`, transaction blocks, and `wvlet build` can't write to a catalog. A server only reads its tables.
+- Writes use the same [storage credentials](#storage-credentials) as reads. With those that the catalog vends, the S3 settings that it sends win over yours. With your own (`"storageCredentials": "aws"`), those that the AWS CLI would use must be able to write the table's files; `awsProfile` and `roleArn` don't work for writes, so set `AWS_PROFILE` instead.
+- Keyed `append to`, `delete`, `create schema`, transaction blocks, and `wvlet build` can't write to a catalog.
+
+### Write from a server {#write-from-a-server}
+
+A [server](../usage/remote-server.md) only reads a catalog's tables, since its queries come from others. To let its users write them too, set `serverWrites` in the server's profile:
+
+```json
+{
+  "name": "lake",
+  "type": "iceberg_rest",
+  "properties": {
+    "uri": "https://catalog.example.com/api/catalog",
+    "storageCredentials": "aws",
+    "s3Region": "us-east-1",
+    "serverWrites": true
+  }
+}
+```
+
+Start the server with the S3 folders that hold the tables, such as `--allow-remote s3://bucket/lake/`. Writing or dropping a table elsewhere fails with `PERMISSION_DENIED`.
+
+:::caution
+Everyone who can query the server can then replace and drop the tables of this catalog under those folders. Use an [access policy](../usage/remote-server.md#access-control) to choose who may.
+:::
+
+On a [cluster](../engines/wvlet-engine-cluster.md), the workers write the files, each with the AWS credentials of its own host. Give them write access to the tables' folders. If a worker has no access, the server writes the files itself. It also writes tables with partitions.
 
 ## AWS Glue {#aws-glue}
 
@@ -108,7 +133,7 @@ The credentials are those that the AWS CLI would use, or those of the profile `a
 
 By default, Wvlet asks the catalog for temporary credentials of each table (_credential vending_, such as by AWS Lake Formation or Polaris), and reads the table's files with only those. It fetches new ones before they expire, so a long query keeps running.
 
-If your catalog vends no credentials, a query fails and says so. Set `"storageCredentials": "aws"` to read the files with your own AWS credentials instead: the ones that sign requests with `sigv4`, or those that the AWS CLI would use.
+If your catalog vends no credentials, a query fails and says so. Set `"storageCredentials": "aws"` to read and write the files with your own AWS credentials instead: the ones that sign requests with `sigv4`, or those that the AWS CLI would use.
 
 ## Properties
 
@@ -122,6 +147,7 @@ If your catalog vends no credentials, a query fails and says so. Set `"storageCr
 | `region`, `service`, `awsProfile`, `roleArn`, `externalId` | How to sign, for `sigv4`. `service` is `glue` by default |
 | `storageCredentials` | `vended` (default) or `aws` |
 | `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends |
+| `serverWrites` | `true` lets a [server's users write](#write-from-a-server) the tables. Needs `"storageCredentials": "aws"` |
 | `s3Anonymous` | `true` reads a public bucket without credentials. Needs `"storageCredentials": "aws"` |
 
 Refer to secrets as `${ENV_VAR}`. An unknown property is an error.

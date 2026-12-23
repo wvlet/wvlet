@@ -32,6 +32,7 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.FolderTarget
+import wvlet.lang.engine.distributed.SinkTarget
 import wvlet.lang.engine.distributed.WriteCommit
 import wvlet.lang.engine.distributed.WriteFiles
 import wvlet.lang.engine.distributed.WriteFolderMissing
@@ -292,16 +293,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
       commit.commit()
     finally
-      commit.fail()
-      // The commit decided already, and a late attempt may still write there
-      try
-        commit.cleanup()
-        if commit.phase != WriteCommit.Phase.Unknown then
-          target.close()
-      catch
-        case NonFatal(e) =>
-          warn(s"Failed to clean up after the write to ${name}: ${e}")
-    end try
+      commit.finish()
 
   end writeFiles
 
@@ -493,6 +485,29 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       target.sink(schema, sources)
     }
     target.table
+
+  /**
+    * Write the rows of `query`, run on `on`, in one commit to the table `name` of a catalog that
+    * commits its tables itself. `targetOf` gives the target of a write id. With `table`, the
+    * columns of the table, the rows are arranged and cast as for `append to`
+    */
+  def writeToTarget(
+      name: String,
+      query: Relation,
+      table: Option[Schema],
+      columns: Seq[String],
+      on: WvletEngine
+  )(targetOf: String => SinkTarget)(using Context): Unit =
+    val writeId = ULID.newULIDString
+    val target  = targetOf(writeId)
+    writeFiles(name, target, writeId, query, on) { from =>
+      table.map(unqualified) match
+        case None =>
+          target.sink(unqualified(from), from.fields.indices)
+        case Some(schema) =>
+          val mapped = appendColumns(name, schema, from, columns)
+          target.sink(schema, positionalSources(name, schema, from, mapped).toIndexedSeq)
+    }
 
   /**
     * `append to <name> [(columns)] [on keys]`: insert the query rows into the table, creating the

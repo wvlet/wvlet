@@ -197,9 +197,6 @@ class IcebergRestWriterTest extends UniTest:
     withCatalog()(c =>
       fails(StatusCode.UNAUTHENTICATED)(c.writer.replace("sales", "t", columns, rows(1L -> "a")))
     )
-    withCatalog("storageCredentials" -> "aws")(c =>
-      fails(StatusCode.NOT_IMPLEMENTED)(c.writer) shouldContain "storageCredentials"
-    )
     fake.s3.count("PUT") shouldBe 0
   }
 
