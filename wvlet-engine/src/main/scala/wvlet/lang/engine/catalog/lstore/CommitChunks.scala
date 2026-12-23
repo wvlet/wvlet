@@ -36,14 +36,18 @@ class CommitChunks(storage: LogStorage, maxHashed: Int = 1024):
     .empty[String, Map[LogId, Seq[RowVersion[TableChange]]]]
 
   /** The changes `chunk` holds of each table, oldest first */
-  def changes(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]] = synchronized {
+  def changes(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]] =
     val path = chunk.segment.path
-    val vs   = changed.remove(path).getOrElse(rows(chunk).changes.groupMap(_._1)(_._2))
-    changed(path) = vs
-    if changed.size > CommitChunks.maxChanged then
-      changed.remove(changed.head._1)
+    // Read outside the lock, which commits take to look up a transaction
+    val vs = changed
+      .synchronized(changed.remove(path))
+      .getOrElse(rows(chunk).changes.groupMap(_._1)(_._2))
+    changed.synchronized {
+      changed(path) = vs
+      if changed.size > CommitChunks.maxChanged then
+        changed.remove(changed.head._1)
+    }
     vs
-  }
 
   /** Every row of `chunk` */
   def rows(chunk: CommitChunk): ChunkRows = CatalogSegments.chunkRows(

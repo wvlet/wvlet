@@ -549,20 +549,17 @@ object CatalogExpiry:
       .floor
       .max(timeFloor(policy).min(head - policy.versions + 1).max(0L).min(capOf(None)))
     // A table's or workspace's own policy counts its own versions: each seq at which it changed
-    def ownFloor(id: LogId, properties: Map[String, String]): Option[(LogId, Long)] =
-      RetentionPolicy
-        .ofTable(properties, policy)
-        .map { p =>
-          // Kept forever: every version from its first change, so the log before it can go
-          if p.days.isPosInfinity then
-            id -> relations.firstChange(id).getOrElse(0L)
-          else
-            id -> timeFloor(p).min(relations.kthLastChange(id, p.versions).getOrElse(0L))
-        }
-    val overridden = (
-      relations.tables.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties)) ++
-        relations.workspaces.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties))
-    ).toMap
+    val own = (
+      relations.tables.entries.map((id, vs) => id -> vs.last.row.properties) ++
+        relations.workspaces.entries.map((id, vs) => id -> vs.last.row.properties)
+    ).flatMap((id, ps) => RetentionPolicy.ofTable(ps, policy).map(id -> _)).toMap
+    val (forever, limited) = own.partition(_._2.days.isPosInfinity)
+    val kth                = relations.kthLastChanges(limited.view.mapValues(_.versions).toMap)
+    // Kept forever: every version from its first change, so the log before it can go
+    val first      = relations.firstChanges(forever.keys.toSeq)
+    val overridden =
+      forever.map((id, _) => id -> first.getOrElse(id, 0L)) ++
+        limited.map((id, p) => id -> timeFloor(p).min(kth.getOrElse(id, 0L)))
     val protect =
       protectedDrops(dropped(c, head), policy, now)
         .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))

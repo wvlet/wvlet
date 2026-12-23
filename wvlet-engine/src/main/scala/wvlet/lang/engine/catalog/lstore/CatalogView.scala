@@ -237,53 +237,81 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     .headOption
     .forall(_.addedSeq <= id.seq)
 
-  private def changesIn(c: CommitChunk, id: LogId): Seq[RowVersion[TableChange]] = setSource
-    .changeRows(c)
-    .getOrElse(id, Nil)
+  /**
+    * What `find` gets for each of `ids` from its versions in `chunks`, the first chunk with an
+    * answer first. One pass whatever the number of ids, which ends once each has an answer
+    */
+  private def findInChunks[A](ids: Iterable[LogId], chunks: Seq[CommitChunk])(
+      find: (LogId, Seq[RowVersion[TableChange]]) => Option[A]
+  ): Map[LogId, A] =
+    val found = Map.newBuilder[LogId, A]
+    var left  = ids.toSet
+    val it    = chunks.iterator
+    while left.nonEmpty && it.hasNext do
+      val rows = setSource.changeRows(it.next())
+      for
+        id <- left
+        vs <- rows.get(id)
+        a  <- find(id, vs)
+      do
+        found += id -> a
+        left -= id
+    found.result()
 
   /**
-    * The last change of table or workspace `id` as of `seq` (`ColumnarRoots.lean`, `change_chunks`)
+    * The last change of each of the tables and workspaces `ids` as of `seq` (`ColumnarRoots.lean`,
+    * `change_chunks`)
     */
-  def changeAt(id: LogId, seq: Long): Option[TableChange] = stable {
-    changes
-      .at(seq)
-      .lookup(id)
-      .orElse {
-        if seq < id.seq || allChangesHeld(id, changes.versions(id)) then
-          None
-        else
-          chunksAfter(seq)
-            .iterator
-            .flatMap(changesIn(_, id).find(_.removedSeq > seq))
-            .nextOption()
-            .filter(_.addedSeq <= seq)
-            .map(_.row)
+  def changesAt(ids: Seq[LogId], seq: Long): Map[LogId, TableChange] = stable {
+    val view    = changes.at(seq)
+    val held    = ids.flatMap(id => view.lookup(id).map(id -> _)).toMap
+    val missing = ids.filter(id =>
+      !held.contains(id) && seq >= id.seq && !allChangesHeld(id, changes.versions(id))
+    )
+    held ++
+      findInChunks(missing, chunksAfter(seq))((_, vs) => vs.find(_.removedSeq > seq)).collect {
+        case (id, v) if v.addedSeq <= seq =>
+          id -> v.row
       }
   }
 
-  /** The first version after `after` that changed table or workspace `id` */
-  def firstChange(id: LogId, after: Long = -1L): Option[Long] = stable {
-    val held                                    = changes.versions(id)
+  /** The first version after `after` that changed each of the tables and workspaces `ids` */
+  def firstChanges(ids: Seq[LogId], after: Long = -1L): Map[LogId, Long] = stable {
     def first(vs: Seq[RowVersion[TableChange]]) = vs.map(_.addedSeq).find(_ > after)
-    if allChangesHeld(id, held) || held.head.addedSeq <= after then
-      first(held)
-    else
-      chunksAfter(after.max(id.seq))
-        .iterator
-        .flatMap(c => first(changesIn(c, id)))
-        .nextOption()
-        .orElse(first(held))
+    val older                                   = ids.filter { id =>
+      val held = changes.versions(id)
+      !allChangesHeld(id, held) && held.head.addedSeq > after
+    }
+    val oldest = older.map(_.seq).minOption.getOrElse(0L)
+    ids.flatMap(id => first(changes.versions(id)).map(id -> _)).toMap ++
+      findInChunks(older, chunksAfter(after.max(oldest)))((_, vs) => first(vs))
   }
 
-  /** The `k`-th last version that changed table or workspace `id` */
-  def kthLastChange(id: LogId, k: Int): Option[Long] = stable {
+  /** The `ks(id)`-th last version that changed each table and workspace `id` that has as many */
+  def kthLastChanges(ks: Map[LogId, Int]): Map[LogId, Long] = stable {
+    val seqs = mutable
+      .Map
+      .from(ks.keys.map(id => id -> changes.versions(id).map(_.addedSeq).distinct.reverse.toVector))
+    def kth(id: LogId) = seqs(id).lift(ks(id) - 1)
+    val older  = ks.keys.filter(id => kth(id).isEmpty && !allChangesHeld(id, changes.versions(id)))
+    val oldest = older.map(_.seq).minOption.getOrElse(0L)
+    findInChunks(older, chunksAfter(oldest).reverse) { (id, vs) =>
+      seqs(id) = (seqs(id) ++ vs.reverseIterator.map(_.addedSeq)).distinct
+      // The id's first change ends its search
+      kth(id).orElse(Option.when(seqs(id).last <= id.seq)(0L))
+    }
+    ks.keys.flatMap(id => kth(id).map(id -> _)).toMap
+  }
+
+  /** Every version that changed table or workspace `id` */
+  def changeSeqs(id: LogId): Set[Long] = stable {
     val held  = changes.versions(id)
     val older =
       if allChangesHeld(id, held) then
-        Iterator.empty
+        Nil
       else
-        chunksAfter(id.seq).reverseIterator.flatMap(changesIn(_, id).reverseIterator)
-    (held.reverseIterator ++ older).map(_.addedSeq).distinct.drop(k - 1).nextOption()
+        chunksAfter(id.seq).flatMap(setSource.changeRows(_).getOrElse(id, Nil))
+    (older ++ held).map(_.addedSeq).toSet
   }
 
   /** How many versions in `from(id)` until `until(id)` changed each table and workspace `id` */
@@ -902,7 +930,13 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
       .map((k, c) => k._3 -> c)
       .toSeq
 
-  override def change(id: LogId): Option[TableChange] = relations.changeAt(id, seq)
+  override def change(id: LogId): Option[TableChange] = relations.changesAt(Seq(id), seq).get(id)
+
+  /** Every version up to this one that changed table or workspace `id` */
+  def changeSeqs(id: LogId): Set[Long] = relations.changeSeqs(id).filter(_ <= seq)
+
+  /** [[change]] of each of `ids` */
+  def changes(ids: Seq[LogId]): Map[LogId, TableChange] = relations.changesAt(ids, seq)
 
   protected override def heldFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
     relations

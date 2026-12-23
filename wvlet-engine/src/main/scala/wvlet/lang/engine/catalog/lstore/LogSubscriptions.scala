@@ -484,12 +484,11 @@ object LogSubscriptions:
         relations.tables.entries.map(_._1).toSeq
       else
         s.tables
+    val first = relations.firstChanges(followed, s.version)
     followed
       .flatMap { id =>
-        (
-          relations.firstChange(id, s.version) ++
-            relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
-        ).filter(v => v > s.version && v <= head)
+        (first.get(id) ++ relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq)))
+          .filter(v => v > s.version && v <= head)
       }
       .minOption
 

@@ -161,21 +161,20 @@ object LogSystemTables:
       val rows: Seq[Seq[Any]] =
         name.toLowerCase match
           case "tables" =>
-            view
-              .tables
-              .map { (id, t) =>
-                Seq(
-                  id.toString,
-                  t.name,
-                  t.schema.flatMap(view.schemaName).getOrElse(defaultSchema),
-                  t.schemaVersion.toLong,
-                  t.parent.map(_.toString).orNull,
-                  t.forkSeq.getOrElse(null),
-                  view.change(id).map(_.lastChangeSeq).getOrElse(null),
-                  rowsOf(view, id)
-                )
-              }
-              .toSeq
+            val tables  = view.tables.toSeq
+            val changes = view.changes(tables.map(_._1))
+            tables.map { (id, t) =>
+              Seq(
+                id.toString,
+                t.name,
+                t.schema.flatMap(view.schemaName).getOrElse(defaultSchema),
+                t.schemaVersion.toLong,
+                t.parent.map(_.toString).orNull,
+                t.forkSeq.getOrElse(null),
+                changes.get(id).map(_.lastChangeSeq).getOrElse(null),
+                rowsOf(view, id)
+              )
+            }
           case "schemas" =>
             Seq(null, defaultSchema) +:
               view.schemaRows.sortBy((id, _) => id).map((id, n) => Seq(id.toString, n))
@@ -364,15 +363,16 @@ object LogSystemTables:
   ): MemTable =
     def readable(seq: Long): Boolean = seq >= floor || pinned.contains(seq)
     val bySeq                        = view.commits.map(_._2).toSeq.groupBy(_.seq)
+    val changedAt                    = view.changeSeqs(id)
     val rows                         = bySeq
       .keys
+      .filter(changedAt)
       .toSeq
       .sorted(using Ordering[Long].reverse)
       .flatMap { seq =>
         val after = view.past(seq)
         after
           .table(id)
-          .filter(_ => after.change(id).exists(_.lastChangeSeq == seq))
           .map { row =>
             val commits = bySeq(seq)
             val ops     = commits.flatMap(_.kind.split(",")).toSet

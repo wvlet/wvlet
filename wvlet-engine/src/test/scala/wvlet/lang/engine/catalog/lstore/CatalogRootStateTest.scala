@@ -241,15 +241,13 @@ class CatalogRootStateTest extends UniTest:
   // Every answer about when tables and workspaces changed, at the versions `at`
   private def changes(c: LogCatalog, at: Seq[Long]) =
     val ids = c.relations.changes.entries.map(_._1).toSeq
-    ids.map { id =>
-      (
-        id,
-        at.map(s => c.at(s).change(id)),
-        at.map(s => c.relations.firstChange(id, s)),
-        (1 to 6).map(c.relations.kthLastChange(id, _)),
-        at.map(s => c.relations.changeCounts(_ => s, _ => s + 7).getOrElse(id, 0))
-      )
-    }
+    (
+      at.map(s => c.at(s).changes(ids)),
+      at.map(s => c.relations.firstChanges(ids, s)),
+      (1 to 6).map(k => c.relations.kthLastChanges(ids.map(_ -> k).toMap)),
+      at.map(s => c.relations.changeCounts(_ => s, _ => s + 7)),
+      ids.map(c.relations.changeSeqs)
+    )
 
   test("should find table changes in the root's chunks as full replay does") {
     for seed <- 1 to 6 do
@@ -276,6 +274,41 @@ class CatalogRootStateTest extends UniTest:
         changes(x, 0L to x.head) shouldBe changes(replay, 0L to x.head)
   }
 
+  test("should read each chunk at most once to ask about many tables or versions") {
+    var reads   = 0
+    val storage =
+      new MemoryLogStorage():
+        override def read(path: String): Option[Array[Byte]] =
+          reads += 1
+          super.read(path)
+    val c = LogCatalog.create(storage)
+    c.rootSetFiles = 10
+    def create(i: Int) = c.commit(Seq(CreateTable(s"t${i}", Seq(ColumnDef("id", "long")))))
+    (1 to 20).foreach(create)
+    val ids = c.latest.tables.map(_._1).toSeq
+    // Every table changes early and late, and rests in the chunks between
+    def touch() = ids.foreach(t => c.commit(Seq(AddFiles(t, 1, Seq(file("f", 1))))))
+    touch()
+    (21 to 80).foreach(create)
+    touch()
+    val chunks = c.compact().get.state.commits.size
+    chunks > 8 shouldBe true
+    val replay                             = LogCatalog.open(storage, maxRootSeq = 0)
+    def check[A](f: LogCatalog => A): Unit =
+      val opened = LogCatalog.open(storage)
+      val want   = f(replay)
+      reads = 0
+      f(opened) shouldBe want
+      reads > 0 shouldBe true
+      reads <= chunks shouldBe true
+    check(_.relations.firstChanges(ids, 25))
+    check(_.relations.kthLastChanges(ids.map(_ -> 10).toMap))
+    check(_.relations.kthLastChanges(ids.map(_ -> 3).toMap))
+    check(_.relations.changesAt(ids, 45))
+    check(_.relations.changeSeqs(ids.head))
+    check(_.relations.changeCounts(_ => 0, _ => 100))
+  }
+
   test("should keep the table changes a snapshot reads when the horizon moves") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)
@@ -296,8 +329,8 @@ class CatalogRootStateTest extends UniTest:
     val at     = 10L +: (35L to c.head)
     for x <- Seq(c, LogCatalog.open(storage)) do
       at.map(x.at(_).change(t)) shouldBe at.map(replay.at(_).change(t))
-      (1 to 5).map(x.relations.kthLastChange(t, _)) shouldBe
-        (1 to 5).map(replay.relations.kthLastChange(t, _))
+      (1 to 5).map(k => x.relations.kthLastChanges(Map(t -> k))) shouldBe
+        (1 to 5).map(k => replay.relations.kthLastChanges(Map(t -> k)))
     // The chunks hold no change that only expired versions read
     val held = root.state.commits.flatMap(k => c.relations.setSource.chunkRows(k).changes.map(_._2))
     held.forall(v => v.removedSeq > 35 || v.visibleAt(10)) shouldBe true
