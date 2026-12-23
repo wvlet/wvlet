@@ -341,6 +341,14 @@ enum Optimization(val name: String):
   case CommuteLeftJoins extends Optimization("commute_left_joins")
 
   /**
+    * With `commute_left_joins`, also move a LEFT join whose right input is read by conditions over
+    * the LEFT join alone, and filter its rows by them above the inner joins: TPC-DS q78's sales
+    * without a return (`sr_ticket_number is null`) join date_dim before store_returns, so that a
+    * cluster exchanges only one year's sales
+    */
+  case CommuteFilteredLeftJoins extends Optimization("commute_filtered_left_joins")
+
+  /**
     * Where only the set of rows matters (the subquery side of a semi or anti join, the input of a
     * DISTINCT or of a group-by without aggregates, and a shared CTE all of whose readers are such),
     * turn an inner join whose needed columns come from one side into a semi join of that side

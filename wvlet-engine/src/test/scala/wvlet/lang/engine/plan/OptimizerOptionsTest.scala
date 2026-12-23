@@ -80,6 +80,7 @@ class OptimizerOptionsTest extends UniTest:
         "outer_to_inner",
         "reorder_joins",
         "commute_left_joins",
+        "commute_filtered_left_joins",
         "reduce_semi_joins",
         "self_join_aggregate",
         "group_key_semi_joins",

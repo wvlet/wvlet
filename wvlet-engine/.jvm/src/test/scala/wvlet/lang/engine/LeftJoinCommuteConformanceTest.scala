@@ -41,9 +41,10 @@ import scala.util.Using
   * Replays the traces of the Lean model of moving a LEFT join above inner joins (formal/, exported
   * by `lake exe left-join-commute-traces`) against the shipped [[ReorderJoins]] pass
   * (`commute_left_joins`). The model proves that `(A ⟕ B) ⋈ C` has the rows of `(A ⋈ C) ⟕ B` when
-  * the inner join's condition reads no column of `B`. This test checks, for each traced query, that
-  * the optimized plan moves the LEFT join above the join with the third table exactly when the
-  * model does, and that the engine returns the model's rows.
+  * the inner join's condition reads no column of `B`, and that a condition over `A` and `B` alone
+  * may filter the moved join's rows instead (`commute_filtered_left_joins`). This test checks, for
+  * each traced query, that the optimized plan moves the LEFT join above the join with the third
+  * table exactly when the model does, and that the engine returns the model's rows.
   */
 class LeftJoinCommuteConformanceTest extends UniTest:
   import RuntimePlan.*
@@ -152,7 +153,7 @@ class LeftJoinCommuteConformanceTest extends UniTest:
   }
 
   test("move a LEFT join above an inner join as the model does, and return the model's rows") {
-    cases.size shouldBe 14
+    cases.size shouldBe 26
     for c <- cases do
       val moves = c("commutes") == JSONBoolean(true)
       // The WHERE binds into the conditions of the inner join tree, as in TPC-DS q80

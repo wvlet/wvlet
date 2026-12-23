@@ -138,6 +138,34 @@ class EngineReorderJoinsTest extends UniTest:
     } shouldBe true
   }
 
+  test("move a left join filtered by its right input above the inner joins, with its filter") {
+    // TPC-DS q78's sales without a return
+    val query =
+      """from nation
+        |left join customer on n_nationkey = c_nationkey, region
+        |where c_custkey is null and n_regionkey = r_regionkey and r_name = 'ASIA'
+        |select n_name""".stripMargin
+    def joinedFirst(e: WvletEngine): Boolean =
+      val (r, ctx) = relation(query)
+      val p        = e.runtimePlan(r)(using ctx)
+      debug(p.explain)
+      nodes(p).exists {
+        case RuntimePlan.Filter(j: RuntimePlan.Join, _, _) if j.kind == JoinKind.Left =>
+          nodes(j.left).exists {
+            case i: RuntimePlan.Join =>
+              i.kind == JoinKind.Inner
+            case _ =>
+              false
+          }
+        case _ =>
+          false
+      }
+    joinedFirst(engine) shouldBe true
+    joinedFirst(
+      engine.withOptimizer(options.withDisabled(Optimization.CommuteFilteredLeftJoins))
+    ) shouldBe false
+  }
+
   test("join every input once on its equalities") {
     val o       = Optimizer.only(ReorderJoins, options)
     val ordered = o.run(joins)
