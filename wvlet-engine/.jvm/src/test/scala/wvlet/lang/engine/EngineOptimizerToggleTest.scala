@@ -731,6 +731,11 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineRemoteFilesTest and EngineRemoteIcebergTest check the rows with and without it
     Optimization.RemoteFileScans ->
       "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.LimitFirstParts -> "Changes how many parts a limit reads at once, not the plan",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.RowCountScans ->
+      "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",
     // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
     Optimization.UnionFindComponents ->
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",
@@ -763,6 +768,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.EagerJoinOrder,
     Optimization.LateColumns,
     Optimization.PruneAggregates,
+    Optimization.RowCountScans,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,

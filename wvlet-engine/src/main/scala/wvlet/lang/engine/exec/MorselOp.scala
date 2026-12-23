@@ -117,6 +117,9 @@ class MorselOp(
   private var streaming: Operator      = null
   private val window                   = math.max(2, runner.parallelism * 2)
   private var tailDone                 = false
+  // With a row goal, the parts of the current round and how many of them aren't submitted yet
+  private var round     = 0
+  private var roundLeft = Int.MaxValue
   // Whether a build of the pipeline spilled, so `spillTails` replace `tails`
   private var spilling = false
   // The runs of a spill tail split by spilled partition, not submitted yet
@@ -136,6 +139,31 @@ class MorselOp(
   def withDecodeBudget(budget: ScanDecodeBudget): this.type =
     decodeBudget = budget
     this
+
+  // The rows a LIMIT above reads; -1 for all
+  private var rowGoal = -1L
+
+  /**
+    * The operator above stops after `rows` rows (`limit_first_parts`): read the first parts that
+    * hold as many rows, or one when their row counts aren't known, then, since a filter may leave
+    * fewer, twice as many each time all of them are read, until a round fills the window
+    */
+  def withRowGoal(rows: Long): this.type =
+    rowGoal = rows
+    this
+
+  private def startRound(parts: Int): Unit =
+    round = parts
+    roundLeft =
+      if parts >= window then
+        Int.MaxValue
+      else
+        parts
+
+  /** The number of the first parts of `s` that hold the row goal */
+  private def goalParts(s: ScanSplits): Int =
+    val before = s.rows.iterator.scanLeft(0L)(_ + _)
+    math.max(1, before.takeWhile(_ < rowGoal).size)
 
   // Whether part outputs past the query's spill threshold go to a file (`spill_part_output`)
   private var spillOutput = true
@@ -393,6 +421,8 @@ class MorselOp(
 
   /** Starts submitting the parts of seg */
   private def openParts(seg: Segment, s: ScanSplits): Unit =
+    if rowGoal >= 0 && round == 0 then
+      startRound(goalParts(s))
     opened += s
     openSegment = seg
     splits = s
@@ -414,13 +444,17 @@ class MorselOp(
       true
 
   private def fill(): Unit =
+    // Every part of the round was read, and the limit wants more rows
+    if roundLeft == 0 && running == 0 then
+      startRound(round * 2)
     var more = true
     while more && running < window do
       if splits != null && nextPart < splits.parts.size then
         val (seg, s, k) = (openSegment, splits, nextPart)
         val bytes       = partBytes(s, k)
-        if !acquire(bytes) then
-          // Past the decode budget: wait until a part of this operator is taken
+        if roundLeft == 0 || !acquire(bytes) then
+          // The round is submitted, or this part is past the decode budget: wait until a part of
+          // this operator is taken
           more = false
         else
           // The segment's last part closes its splits once its batches are taken
@@ -443,6 +477,8 @@ class MorselOp(
           inFlight.enqueue(Item.Task(h, last, grant))
           running += 1
           nextPart += 1
+          if roundLeft != Int.MaxValue then
+            roundLeft -= 1
       else if pendingTails.hasNext then
         if running < runner.parallelism then
           inFlight.enqueue(Item.Task(runner.submit(pendingTails.next()), null, null))

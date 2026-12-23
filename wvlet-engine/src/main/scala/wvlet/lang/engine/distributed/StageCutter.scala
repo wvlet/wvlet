@@ -78,6 +78,7 @@ final case class CutOptions(
     adaptiveBroadcastRows: Double = 10_000_000,
     columnPruning: Boolean = true,
     aggregatePruning: Boolean = true,
+    rowCountScans: Boolean = true,
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
     broadcastBytes: Long = 1L << 30,
     sharedStages: Boolean = false,
@@ -120,6 +121,7 @@ final case class CutOptions(
   def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
   def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
   def withAggregatePruning(b: Boolean): CutOptions           = copy(aggregatePruning = b)
+  def withRowCountScans(b: Boolean): CutOptions              = copy(rowCountScans = b)
   def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
   def withSharedSubplans(b: Boolean): CutOptions             = copy(sharedSubplans = b)
   def withReaderFilters(o: OptimizerOptions): CutOptions     = copy(readerFilters = Some(o))
@@ -161,6 +163,7 @@ object CutOptions:
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
     aggregatePruning = o.isEnabled(Optimization.PruneAggregates),
+    rowCountScans = o.isEnabled(Optimization.RowCountScans),
     filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
     sharedStages = o.isEnabled(Optimization.DistributedSharedStages),
     sharedSubplans = o.isEnabled(Optimization.DistributedSharedSubplans),
@@ -1056,10 +1059,10 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         other.withChildren(other.children.map(inlineCTEs))
 
   private lazy val pruneOptions: OptimizerOptions =
-    if options.aggregatePruning then
-      OptimizerOptions()
-    else
-      OptimizerOptions().withDisabled(Optimization.PruneAggregates)
+    val off =
+      Option.when(!options.aggregatePruning)(Optimization.PruneAggregates) ++
+        Option.when(!options.rowCountScans)(Optimization.RowCountScans)
+    OptimizerOptions().withDisabled(off.toSeq*)
 
   // Record that reader `r` reads its `needed` columns (at least one, which carries the row count)
   private def record(r: CTERef, needed: Set[ColumnId]): Unit =
