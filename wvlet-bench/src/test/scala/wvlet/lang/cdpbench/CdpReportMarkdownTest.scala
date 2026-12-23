@@ -132,6 +132,85 @@ class CdpReportMarkdownTest extends UniTest:
     md.shouldContain("| journey | not compared | 0 | 0 | 0 |")
   }
 
+  test("merge the per-job costs of sweeps at several intervals and scales") {
+    def cell(sf: Double, interval: Long, unify: Map[String, Long], restarted: Set[Int]) =
+      val run   = tinyRun.withIntervalSec(interval).withEpochs(3)
+      val steps =
+        for
+          s <- unify.keys.toSeq.sorted
+          e <- 1 to 3
+        yield metric(s, e, "prep", unify(s) + 10.0).copy(afterRestart = restarted(e))
+      val flows =
+        for
+          (s, ms) <- unify.toSeq
+          e       <- 1 to 3
+        yield CdpFlowMetric(
+          s,
+          e,
+          "prep",
+          "cdp_unify_pass",
+          // A restart makes an epoch slow
+          if restarted(e) then
+            ms * 9
+          else
+            ms
+          ,
+          Nil
+        )
+      // A tenth of the events in state per day of interval
+      val states = (1 to 3).map(e =>
+        CdpStateMetric("L0", e, 0, interval / 86400 * 100, 1000, 0, 0, 0, 0)
+      )
+      CdpJobCells.rows(CdpGenParams(sf), CdpSweepCell(run, 1, steps, flows, states))
+    val dirs = Seq(
+      "a" -> (
+        cell(1, 86400, Map("L0" -> 100L, "L1" -> 50L, "B" -> 200L), Set(3)) ++
+          cell(1, 4 * 86400, Map("L0" -> 100L, "L1" -> 150L, "B" -> 200L), Set.empty)
+      ),
+      "b" -> cell(10, 86400, Map("L0" -> 1000L, "L1" -> 100L), Set(2, 3))
+    ).map { (name, rows) =>
+      val dir = Paths.get("target", "cdp-bench", s"job-cells-${System.nanoTime()}-${name}")
+      CdpJobCells.write(dir, rows)
+      CdpJobCells.read(dir.resolve(CdpJobCells.fileName)) shouldBe rows
+      dir.toString
+    }
+    val report = CdpBenchSweep.report(dirs, info(_))
+    val md     = Files.readString(report)
+    // Epoch 3 of the 24h cell follows a restart, so only epoch 2 counts
+    md.shouldContain("| 24h | 10% | unification | 100 | 50 (0.50) | 200 (2.00) |")
+    md.shouldContain("| 96h | 40% | unification | 100 | 150 (1.50) | 200 (2.00) |")
+    // The ratio reaches 1 halfway between 10% and 40% on the log scale
+    md.shouldContain("| unification | 20% | <= 10% |")
+    // Every steady epoch at sf10 follows a restart
+    md.shouldContain("| 24h | 10% | unification | 9000* | 900* (0.10) |")
+    // A column only for the strategies a scale ran
+    md.shouldContain("| interval | change set | job | L0 | L1 |\n")
+
+    // Two sweeps of the same cell: each ratio is to the L0 of its own sweep, and the last one's L0
+    // is shown
+    val again = CdpJobCells.markdown(
+      Seq(
+        cell(1, 86400, Map("L0" -> 100L, "L1" -> 50L), Set.empty),
+        cell(1, 86400, Map("L0" -> 400L, "B" -> 200L), Set.empty)
+      )
+    )
+    again.shouldContain("| 24h | 10% | unification | 400 | 50 (0.50) | 200 (0.50) |")
+
+    // Changed preset values are another workload
+    val run     = tinyRun.withIntervalSec(86400).withEpochs(1)
+    val changed = CdpJobCells.rows(
+      CdpGenParams(1),
+      CdpSweepCell(
+        run.withSegmentComplexity(CdpSegmentComplexity.of("simple", conditions = Some(8))),
+        1,
+        Seq(metric("L0", 1, "prep", 1)),
+        Nil,
+        Nil
+      )
+    )
+    changed.head.complexity shouldBe "simple[8 2 0.0 1]"
+  }
+
   test("assign every flow a strategy runs to a job") {
     val expected = Seq[(String, CdpStrategy => Seq[CdpFlowCall])](
       CdpJobReport.ingestion     -> (_.events),
