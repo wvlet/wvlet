@@ -346,7 +346,7 @@ All 99 queries on the same two hosts, measured on 2026-12-22: one host 1,786.4 s
   | q74 | 19.4, 19.6 | 28.1, 28.4 | 10.8, 10.9 | 25.3, 26.3 |
   | q23 | 264.5, 258.0 | 231.7, 227.9 | not measured | not measured |
 
-  q23 is slower with it on one host: its join with the frequently sold items multiplies the rows, and takes 77 to 91 s in its slowest task with a partitioned build, against 36 to 44 s with a broadcast one. At SF10 the suite total is the same with it on or off.
+  q23's rows above are from before `count_join_duplicates` (#3623). Its join with the frequently sold items matched every sale with each date on which the item sold often, and the join walked them all, with 68% of the stage's samples there. The pass groups that build by item and carries a count. On one host, q23 then takes 197.7 to 199.9 s with partitioned builds and 185.9 to 189.8 s without (three runs each, build d45e3fa6 or earlier; 268 to 270 s and 242 to 244 s with only the pass off). The 11 s left aren't in the join but in a stage before it that is the same in both plans: with partitioned builds its 10 tasks run at once, while without them other stages take some of the slots. With 8 slots both take 180 to 191 s. At SF10 the suite total is the same with `distributed_partitioned_cte_builds` on or off.
 
 | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) | Query | 1 host (s) | 2 hosts (s) |
 | --- | ---: | ---: | --- | ---: | ---: | --- | ---: | ---: |
