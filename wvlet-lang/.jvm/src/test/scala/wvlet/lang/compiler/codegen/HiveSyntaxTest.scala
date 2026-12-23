@@ -76,4 +76,15 @@ class HiveSyntaxTest extends UniTest:
       errors.mkString("\n") shouldBe ""
     }
 
+  test("generate SQL that Hive can parse from CTEs in subqueries") {
+    errorOf("select 1") shouldBe None
+    val errors = (HiveCTEs.queries ++ HiveCTEs.inserts).flatMap { q =>
+      val sql = HiveCTEs.hiveSQL(q)
+      errorOf(sql.linesIterator.filterNot(_.startsWith("--")).mkString("\n")).map(e =>
+        s"${sql}: ${e}"
+      )
+    }
+    errors.mkString("\n") shouldBe ""
+  }
+
 end HiveSyntaxTest
