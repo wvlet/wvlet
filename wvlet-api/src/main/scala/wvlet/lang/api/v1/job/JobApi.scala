@@ -110,7 +110,8 @@ case class JobSpec(
   * @param queue
   *   the queue the job was admitted through
   * @param target
-  *   the execution target that runs it (`local`: this server's process)
+  *   the execution target that runs it (`cluster`: its queue sends it to the server's cluster;
+  *   `local`: any other job of this server)
   * @param attemptId
   *   the current attempt; a state change naming another attempt is rejected
   * @param ownerAdmin

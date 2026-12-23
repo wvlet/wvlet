@@ -140,7 +140,7 @@ object JobRecorder:
   /** The queue of a job no rule matches */
   val DefaultQueue: String = QueuePath.default.toString
 
-  /** The target of jobs this server's process runs */
+  /** The target of jobs this server's process runs, on its cluster too if their size asks for it */
   val LocalTarget: String = "local"
 
   private val MaxBatch = 256
@@ -163,7 +163,7 @@ object JobRecorder:
       ,
       state = JobState.QUEUED,
       queue = e.queue.getOrElse(DefaultQueue),
-      target = LocalTarget,
+      target = e.target.getOrElse(LocalTarget),
       attemptId = attemptId,
       ownerUser = user,
       ownerOrg = e.org,

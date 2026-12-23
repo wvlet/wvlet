@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.access.AccessControl
@@ -213,7 +215,7 @@ object FlowRunLauncher extends LogSupport:
       incremental: IncrementalBuild = IncrementalBuild.empty,
       run: FlowRunOptions = FlowRunOptions()
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
-    Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
+    Control.withResource(ConnectorProvider(workEnv, cluster = run.cluster)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
       // and commit them when every stage succeeded
       val sessions                        = mutable.LinkedHashSet.empty[WvletEngineSession]
@@ -233,6 +235,7 @@ object FlowRunLauncher extends LogSupport:
         .context
         .withCompilationUnit(unit)
         .newContext(Symbol.NoSymbol)
+        .withRequiredPlacement(run.cluster.map(_ => QueryPlacement.Cluster))
 
       val executor = FlowExecutor(
         connector,
@@ -301,6 +304,8 @@ end FlowRunLauncher
   *   Asked regularly while the run executes, besides the run store
   * @param stageSlots
   *   Where the run's stages get the slots their queries run in
+  * @param cluster
+  *   The cluster that stages on the in-process wvlet engine must run on; None to run them here
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -310,7 +315,8 @@ case class FlowRunOptions(
     auditUser: Option[String] = None,
     waitForRunSlot: Boolean = false,
     isCancelRequested: () => Boolean = () => false,
-    stageSlots: StageSlots = StageSlots.unlimited
+    stageSlots: StageSlots = StageSlots.unlimited,
+    cluster: Option[PlanAccelerator] = None
 ):
   def withRunTime(t: ZonedDateTime): FlowRunOptions           = copy(runTime = Some(t))
   def noRunTime(): FlowRunOptions                             = copy(runTime = None)
@@ -325,3 +331,5 @@ case class FlowRunOptions(
   def withWaitForRunSlot(b: Boolean): FlowRunOptions          = copy(waitForRunSlot = b)
   def withIsCancelRequested(f: () => Boolean): FlowRunOptions = copy(isCancelRequested = f)
   def withStageSlots(slots: StageSlots): FlowRunOptions       = copy(stageSlots = slots)
+  def withCluster(a: PlanAccelerator): FlowRunOptions         = copy(cluster = Some(a))
+  def noCluster(): FlowRunOptions                             = copy(cluster = None)

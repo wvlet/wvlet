@@ -993,7 +993,7 @@ class WvletEngineSession private (
   def usesGpu: Boolean = gpuOn
 
   private def queryEngine(using ctx: Context): WvletEngine =
-    val placement = ctx.global.queryPlacement
+    val placement = ctx.requiredPlacement.orElse(ctx.global.queryPlacement)
     // A session that asked for the cluster gets it, also when the connector uses the GPU
     if !gpuOn || (cluster.isDefined && placement.contains(QueryPlacement.Cluster)) then
       cluster.fold(cpuEngine)(a => cpuEngine.withAccelerator(placement.fold(a)(a.withPlacement)))
@@ -3565,8 +3565,14 @@ class WvletEngineSession private (
     }
 
   /** Create or replace the table with the rows of the query (`create or replace table t as q`) */
-  def createTableAs(name: String, query: Relation)(using Context): Unit = guarded {
-    registerSchema(writer.saveTo(tableKey(name), pinReads(query)))
+  def createTableAs(name: String, query: Relation)(using ctx: Context): Unit = guarded {
+    // The stages of a flow stay on this process unless the run's queue targets the cluster
+    val on =
+      if ctx.requiredPlacement.contains(QueryPlacement.Cluster) then
+        tableWriteEngine
+      else
+        engine
+    registerSchema(writer.saveTo(tableKey(name), pinReads(query), writeEngine = on))
   }
 
   /** Drop the table if it exists */

@@ -19,6 +19,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.embedded.QueryLanguage
@@ -170,6 +171,7 @@ class WvletScriptRunner(
         .getContextOf(newUnit)
         .withDebugRun(context.isDebugRun)
         .withQueryProgressMonitor(context.queryProgressMonitor)
+        .withRequiredPlacement(context.requiredPlacement)
       Some((newUnit, newContext))
   }
 
@@ -225,7 +227,7 @@ class WvletScriptRunner(
           request.querySelection == QuerySelection.All
       )
 
-  override def runStatement(request: QueryRequest)(using
+  override def runStatement(request: QueryRequest, placement: Option[QueryPlacement])(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     val shape = Option.when(mayUsePlanCache(request))(StatementShape.of(request.query)).flatten
@@ -265,6 +267,7 @@ class WvletScriptRunner(
             .getContextOf(newUnit)
             .withDebugRun(request.isDebugRun)
             .withQueryProgressMonitor(queryProgressMonitor)
+            .withRequiredPlacement(placement)
 
           queryExecutor
             // A request-level maxRows (e.g. remote clients fetching structured results)
@@ -282,11 +285,13 @@ class WvletScriptRunner(
 
   end runStatement
 
-  override def runStatementInto(request: QueryRequest, sink: ResultSink)(using
-      queryProgressMonitor: QueryProgressMonitor
-  ): QueryResult =
+  override def runStatementInto(
+      request: QueryRequest,
+      sink: ResultSink,
+      placement: Option[QueryPlacement]
+  )(using queryProgressMonitor: QueryProgressMonitor): QueryResult =
     queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
-    try runStatement(request)
+    try runStatement(request, placement)
     finally queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   /**

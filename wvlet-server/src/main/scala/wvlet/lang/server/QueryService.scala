@@ -9,6 +9,9 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryResponse
@@ -117,6 +120,8 @@ class QueryService(
       request: QueryRequest,
       principal: Principal,
       queue: QueuePath,
+      // Where the queue sends it, as its job records it; None for this server
+      target: Option[String],
       createdAt: Instant,
       recorder: QueryRecorder,
       // The result of a query submitted over the native protocol
@@ -192,11 +197,11 @@ class QueryService(
   )
 
   // Without a queues file every query waits for the machine's memory, wherever it runs
-  private def engineOf(profile: Option[String], principal: Principal): JobEngine =
+  private def connectorOf(profile: Option[String], principal: Principal): Option[ConnectorConfig] =
     if queueConfig.isConfigured then
-      sessions.engineOf(profile, principal)
+      sessions.connectorOf(profile, principal)
     else
-      JobEngine.Local
+      None
 
   private def shortage: Option[String] =
     if memoryPool.isOverCapacity then
@@ -316,17 +321,20 @@ class QueryService(
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
-    val engine   = engineOf(request.profile, principal)
-    val admitted = lock.synchronized {
+    val connector     = connectorOf(request.profile, principal)
+    val engine        = connector.fold(JobEngine.Local)(JobEngine.of)
+    val onWvletEngine = connector.exists(WvletEngineSession.isInProcess)
+    val admitted      = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match
         case Some(existing) =>
           debug(s"Request ${request.requestId} was already submitted as query ${existing}")
           Left(existing)
         case None =>
-          val queue   = queueOf(request, principal, native)
-          val queryId = idGenerator.next()
-          val session = sessionKeyOf(request, principal)
+          val queue     = queueOf(request, principal, native)
+          val queryId   = idGenerator.next()
+          val session   = sessionKeyOf(request, principal)
+          val placement = queueConfig.placementOf(queue)
           admission
             .submit(queryId, queue, session, engine = engine)(() => start(queryId))
             .foreach { full =>
@@ -355,8 +363,10 @@ class QueryService(
             request,
             principal,
             queue,
+            // Other engines run their queries themselves
+            placement.filter(_ == QueryPlacement.Cluster && onWvletEngine).map(_.label),
             now,
-            QueryRecorder(),
+            QueryRecorder(placement.map(p => s"the target of queue '${queue}' is ${p.label}")),
             Option.when(native)(
               NativeResult(
                 NativeResult.newSlug(),
@@ -810,9 +820,13 @@ class QueryService(
           () =>
             s.native match
               case Some(n) =>
-                runner.runStatementInto(request, n.sink(config.resultBatchBytes))(using s.recorder)
+                runner.runStatementInto(
+                  request,
+                  n.sink(config.resultBatchBytes),
+                  queueConfig.placementOf(s.queue)
+                )(using s.recorder)
               case None =>
-                runner.runStatement(request)(using s.recorder)
+                runner.runStatement(request, queueConfig.placementOf(s.queue))(using s.recorder)
         audit match
           case Some(log) =>
             log.withQuery(queryId)(run())
@@ -955,6 +969,7 @@ class QueryService(
       native = s.native.isDefined,
       admin = s.principal.isAdmin,
       queue = Some(s.queue.toString),
+      target = s.target,
       language =
         Option.when(
           s.request.querySelection == QuerySelection.All && query.contains(s.request.query)

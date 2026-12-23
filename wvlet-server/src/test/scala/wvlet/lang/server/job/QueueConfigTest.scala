@@ -171,6 +171,42 @@ class QueueConfigTest extends UniTest:
     QueueConfig.parse("""{"maxCpuLoad": 2}""").maxCpuLoad shouldBe Some(2.0)
   }
 
+  test("should take the target of a queue from the nearest queue that sets one") {
+    val c = QueueConfig.parse("""{
+        |  "queues": {
+        |    "dashboards": {"target": "local"},
+        |    "batch": {
+        |      "target": "cluster",
+        |      "queues": {
+        |        "etl": {},
+        |        "adhoc": {"target": "auto"},
+        |        "orgs": {"queues": {"${org}": {"target": "local"}, "acme": {"maxRunning": 3}}}
+        |      }
+        |    }
+        |  }
+        |}""".stripMargin)
+    def at(path: String) = c.placementOf(QueuePath.parse(path)).map(_.label)
+    Seq("default", "dashboards", "batch/etl", "batch/adhoc", "batch/orgs/acme", "batch/orgs/beta")
+      .map(at) shouldBe
+      Seq(None, Some("local"), Some("cluster"), None, Some("local"), Some("local"))
+    QueueConfig.default.placementOf(QueuePath.default) shouldBe None
+
+    // The queues inside an org's queue are defined by the placeholder, but follow the org's target
+    val orgs = QueueConfig.parse("""{
+        |  "queues": {
+        |    "orgs": {
+        |      "queues": {
+        |        "${org}": {"target": "cluster", "queues": {"etl": {}, "ui": {"target": "local"}}},
+        |        "acme": {"target": "local"}
+        |      }
+        |    }
+        |  }
+        |}""".stripMargin)
+    Seq("orgs/acme/etl", "orgs/beta/etl", "orgs/beta/ui").map(q =>
+      orgs.placementOf(QueuePath.parse(q)).map(_.label)
+    ) shouldBe Seq(Some("local"), Some("cluster"), Some("local"))
+  }
+
   test("should tell the engines in the server's process from remote ones") {
     def engine(tpe: String, host: Option[String] = None) = JobEngine.of(
       ConnectorConfig(name = "c", `type` = tpe, host = host)
@@ -186,6 +222,7 @@ class QueueConfigTest extends UniTest:
 
   test("should refuse a file with a mistake instead of ignoring it") {
     Seq(
+      """{"queues": {"q": {"target": "trino"}}}""" -> "target of queue 'q' must be",
       """{"maxCpuLoad": 0}"""                      -> "maxCpuLoad must be",
       """{"engines": {"t": {"maxRunning": 0}}}"""  -> "maxRunning of engine 't'",
       """{"engines": {"t": {"weight": 1}}}"""      -> "unknown key 'weight'",

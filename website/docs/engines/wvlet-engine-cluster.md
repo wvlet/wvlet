@@ -51,7 +51,7 @@ By default, the cluster port and the workers' ports use plain HTTP. The token ke
 
 ## Choose where queries run
 
-`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs always stay on the server.
+`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs stay on the server, unless their [queue](#send-a-queue-to-the-cluster) sends them to the cluster.
 
 | Mode | Queries run |
 |------|-------------|
@@ -68,6 +68,30 @@ use device auto      -- by input size
 ```
 
 Smaller queries stay on the server because starting them on a cluster takes longer than running them.
+
+### Send a queue to the cluster
+
+With [job queues](../usage/remote-server.md#queues), an admin can send batch work and flows to the cluster and keep dashboards on the server, without changing any client. Set a `target` on the queues:
+
+```json
+{
+  "queues": {
+    "dashboards": {"target": "local"},
+    "batch": {"target": "cluster", "maxRunning": 4}
+  },
+  "selectors": [
+    {"kind": "flow_run", "queue": "batch"},
+    {"clientTag": "nightly", "queue": "batch"},
+    {"group": "analysts", "queue": "dashboards"}
+  ]
+}
+```
+
+- `local` and `cluster` win over a session's `use device` and over `--cluster-mode`. With `auto`, or without a target, those two decide.
+- What a worker can't run still runs on the server, such as `show tables` or a save to a CSV file. DuckDB, Trino, and Snowflake queries ignore the target.
+- The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `--projects-dir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
+- `cluster` applies to queries of any size, so small ones in that queue get slower.
+- A server without `--cluster-port` doesn't start with a queue whose target is `cluster`.
 
 ## Check where a query ran
 

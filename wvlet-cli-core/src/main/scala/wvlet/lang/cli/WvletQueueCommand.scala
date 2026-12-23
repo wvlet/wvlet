@@ -92,7 +92,8 @@ object WvletQueueCommand:
       s"${of(q.queued, q.maxQueued)} queued",
       s"weight ${q.weight}",
       s"priority ${q.priority}"
-    ).appendedAll(
+    ).appendedAll(q.target.map(t => s"target ${t}"))
+      .appendedAll(
         Option.when(q.runningStages + q.queuedStages > 0)(
           s"stages ${of(q.runningStages, q.maxRunning)} running, ${q.queuedStages} queued"
         )

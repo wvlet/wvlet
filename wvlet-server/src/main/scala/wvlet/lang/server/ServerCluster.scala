@@ -25,6 +25,7 @@ import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.ModeOptions
+import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.log.LogSupport
 
 import scala.concurrent.duration.FiniteDuration
@@ -122,6 +123,24 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
         info(s"Cluster workers join at ${scheme}://${c.host}:${cluster.boundPort}")
       }
   }
+
+  /** `queues`, unless one of them sends its jobs to a cluster that this server doesn't have */
+  def checked(queues: QueueConfig): QueueConfig =
+    queues
+      .targets
+      .collectFirst {
+        case (queue, QueryPlacement.Cluster) if config.isEmpty =>
+          queue
+      }
+      .foreach { queue =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The target of queue '${queue}' is the cluster, but this server has none: start it " +
+              "with --cluster-port"
+          )
+      }
+    queues
 
   /** The running cluster */
   def cluster: Option[HttpCluster] = synchronized(running.map(_._1))

@@ -109,6 +109,7 @@ A queue has these settings, all optional:
 | `maxQueued` | Queries waiting in the queue and the queues inside it; submissions past it fail with `RESOURCE_EXHAUSTED` (default: no limit of its own) |
 | `weight` | Share of free slots against the queues beside it (default: 1). It takes effect when at least two slots are shared |
 | `priority` | Queues with a higher priority go first, even if the others never get a turn (default: 0). Prefer `weight` unless that is what you want |
+| `target` | On a server with a [cluster](../engines/wvlet-engine-cluster.md), where the queue's jobs run: `cluster`, `local` (the server), or `auto` (default: that of the queue above, else `auto`). See [Send a queue to the cluster](../engines/wvlet-engine-cluster.md#send-a-queue-to-the-cluster) |
 | `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
 
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.

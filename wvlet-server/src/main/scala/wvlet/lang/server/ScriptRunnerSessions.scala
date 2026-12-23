@@ -16,6 +16,7 @@ package wvlet.lang.server
 import wvlet.lang.access.Principal
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.QueryExecutor
@@ -111,20 +112,23 @@ class ScriptRunnerSessions(
 
   end runnerFor
 
-  /** The engine that queries of `principal` choosing `profileName` start on */
-  def engineOf(profileName: Option[String], principal: Principal): JobEngine =
+  /**
+    * The connector that queries of `principal` choosing `profileName` start on, or None for a
+    * profile that `runnerFor` will refuse
+    */
+  def connectorOf(profileName: Option[String], principal: Principal): Option[ConnectorConfig] =
     profileName.filter(_ != config.profile.name) match
       case None =>
-        JobEngine.of(config.profile.defaultEngine)
+        Some(config.profile.defaultEngine)
       case Some(name) if config.accessControl.isAdmin(principal) =>
         // `runnerFor` reports a profile that can't be read, as the failure of the query
         try
-          Profile.getProfile(name).fold(JobEngine.Local)(p => JobEngine.of(p.defaultEngine))
+          Profile.getProfile(name).map(_.defaultEngine)
         catch
           case NonFatal(_) =>
-            JobEngine.Local
+            None
       case _ =>
-        JobEngine.Local
+        None
 
   /** The engine of a connector of the server's profile; without a name, the default one */
   def engineOfConnector(name: Option[String]): JobEngine = JobEngine.of(

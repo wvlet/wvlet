@@ -41,10 +41,12 @@ import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
+import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.QueueLimitStore
+import wvlet.lang.server.job.StageCluster
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.design.{Design, Session}
@@ -761,31 +763,47 @@ object WvletServer extends LogSupport:
       store
     }
     .onShutdown(_.close())
+    .add(queryServiceDesign(resolvedConf, queryConfig, access, audit))
+
+  // Apart from `queryDesign` for the same reason
+  private def queryServiceDesign(
+      resolvedConf: WvletServerConfig,
+      queryConfig: QueryManagerConfig,
+      access: AccessControl,
+      audit: AccessAuditLog
+  ): Design = Design
+    .newSilentDesign
     .bindSingleton[QueryCounters]
     // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
     // to JSON lines next to the server log and to the job store
-    .bindProvider { (sessions: ScriptRunnerSessions, jobs: JobStore, counters: QueryCounters) =>
-      // Set when the service starts, not when the design is built: every in-process engine the
-      // sessions create from now on shares the server's pool
-      val memoryPool = queryConfig.newMemoryPool()
-      MemoryPool.setProcessPool(memoryPool)
-      info(s"Engine memory: ${memoryPool}")
-      QueryService(
-        sessions,
-        queryConfig,
-        QueryEventListener.all(
-          JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
-          JobRecorder(jobs),
-          counters
-        ),
-        QueryIdGenerator(),
-        memoryPool,
-        access,
-        // Disposable: a restarted server has no query to serve them for
-        IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
-        Some(audit),
-        resolvedConf.loadQueueConfig()
-      )
+    .bindProvider {
+      (
+          sessions: ScriptRunnerSessions,
+          jobs: JobStore,
+          counters: QueryCounters,
+          cluster: ServerCluster
+      ) =>
+        // Set when the service starts, not when the design is built: every in-process engine the
+        // sessions create from now on shares the server's pool
+        val memoryPool = queryConfig.newMemoryPool()
+        MemoryPool.setProcessPool(memoryPool)
+        info(s"Engine memory: ${memoryPool}")
+        QueryService(
+          sessions,
+          queryConfig,
+          QueryEventListener.all(
+            JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
+            JobRecorder(jobs),
+            counters
+          ),
+          QueryIdGenerator(),
+          memoryPool,
+          access,
+          // Disposable: a restarted server has no query to serve them for
+          IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
+          Some(audit),
+          cluster.checked(resolvedConf.loadQueueConfig())
+        )
     }
 
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
@@ -800,8 +818,23 @@ object WvletServer extends LogSupport:
   private def flowJobDesign: Design = Design
     .newSilentDesign
     .bindProvider((queries: QueryService) => queries.admission)
+    .bindProvider { (cluster: ServerCluster, profile: Profile) =>
+      StageCluster(
+        profile.connectors.exists(WvletEngineSession.isInProcess),
+        () => cluster.accelerator
+      )
+    }
     // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
-    .bindSingleton[FlowJobs]
+    .bindProvider {
+      (
+          store: JobStore,
+          admission: JobAdmission,
+          access: AccessControl,
+          threads: ThreadManager,
+          cluster: StageCluster
+      ) =>
+        FlowJobs(store, admission, access, threads, cluster)
+    }
     .onShutdown(_.close())
     .bindSingleton[QueueLimitStore]
 

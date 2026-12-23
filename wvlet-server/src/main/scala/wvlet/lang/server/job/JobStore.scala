@@ -95,10 +95,18 @@ enum JobWrite:
   )
 
   /**
-    * Lets a job that a stopped server left QUEUED wait again, in `queue` and under a new attempt,
-    * so that no report of the old one applies
+    * Lets a job that a stopped server left QUEUED wait again, in `queue` with its target and under
+    * a new attempt, so that no report of the old one applies
     */
-  case Requeue(jobId: String, attemptId: String, newAttemptId: String, queue: String)
+  case Requeue(
+      jobId: String,
+      attemptId: String,
+      newAttemptId: String,
+      queue: String,
+      target: String
+  )
+
+end JobWrite
 
 /**
   * One stage a job ran on the cluster, as `job_stages` holds it. `part` counts the job's cluster
@@ -223,9 +231,11 @@ class JobStore private (
             val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
             tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
         applied
-      case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue) =>
+      case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue, target) =>
         update(tx, jobId, attemptId) { j =>
-          Option.when(j.state == JobState.QUEUED)(j.copy(attemptId = newAttemptId, queue = queue))
+          Option.when(j.state == JobState.QUEUED)(
+            j.copy(attemptId = newAttemptId, queue = queue, target = target)
+          )
         }
 
   private def update(tx: Transaction, jobId: String, attemptId: String)(
