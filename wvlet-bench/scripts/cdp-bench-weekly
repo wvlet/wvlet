@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Runs the full cdp-bench tests on another machine and reports a failure as a GitHub issue.
+See "Test tiers" in design/testing.md"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TESTS = ROOT / "wvlet-bench/src/test/scala"
+REPO = "wvlet/wvlet"
+TITLE = "Weekly cdp-bench tests failed"
+# Seconds, waiting for the machine included. remote-test itself ends a test after 28 minutes
+CALL_LIMIT, RUN_LIMIT = 6 * 3600, 24 * 3600
+LOCK_FD = "CDP_BENCH_WEEKLY_LOCK_FD"
+
+
+def say(*words):
+    print(time.strftime("%F %T"), *words, flush=True)
+
+
+def full_tests():
+    """(class, test name) of each test that runs only with WVLET_CDP_BENCH_FULL=1"""
+    found, uses = [], 0
+    for file in sorted(TESTS.rglob("*.scala")):
+        text = file.read_text()
+        uses += text.count("requireFullTests(ignore)")
+        found += [(file.stem, name) for name in
+                  re.findall(r'^  test\(\s*"([^"\n]+)"[^)"]*\) \{\n(?:\s*//.*\n)*\s*(?:\w+\.)?requireFullTests\(ignore\)', text, re.M)]
+    if not found or len(found) != uses:
+        raise SystemExit(f"Found {len(found)} full tests, but requireFullTests {uses} times")
+    return found
+
+
+def run(test, limit):
+    """Runs one test: "passed", "failed", or "didn't finish", the lines that say why, and the output"""
+    clazz, name = test
+    try:
+        p = subprocess.run(
+            [ROOT / "scripts/remote-test", 'set bench / Test / envVars += "WVLET_CDP_BENCH_FULL" -> "1"',
+             f'bench/testOnly *.{clazz} -- "{name}"'],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=limit)
+        out = p.stdout
+    except subprocess.TimeoutExpired as e:
+        return "didn't finish", ["no result in time"], (e.stdout or b"").decode(errors="replace")
+    summary = re.search(r"^\S+ (PASSED|FAILED) (\d+) tests, (\d+) skipped", out, re.M)
+    if not summary:  # the host was down, or the connection broke
+        return "didn't finish", ["no test result; see the log of the run"], out
+    if int(summary[2]) > 0 and summary[2] == summary[3]:
+        return "didn't finish", ["the test was skipped"], out
+    if p.returncode == 0 and summary[1] == "PASSED" and int(summary[2]) > 0:
+        return "passed", [], out
+    # Also a test whose exception sbt couldn't pass on, which leaves no report, and one over the time limit
+    errors = [line.strip()[:300] for line in out.splitlines() if "[error]" in line and "\tat " not in line]
+    return "failed", errors[:10] or ["no error in the output; see the log of the run"], out
+
+
+def gh(*args, **options):
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, **options).stdout.strip()
+
+
+def post(body):
+    """Comments on the open issue of an earlier failure, or opens one"""
+    login = gh("api", "user", "-q", ".login")
+    pages = gh("api", "--method", "GET", "--paginate", "--slurp", f"repos/{REPO}/issues",
+               "-f", f"creator={login}", "-f", "state=open", "-F", "per_page=100")
+    numbers = [i["number"] for page in json.loads(pages) for i in page
+               if i["title"] == TITLE and "pull_request" not in i]
+    if numbers:
+        return gh("issue", "comment", str(min(numbers)), "--repo", REPO, "--body-file", "-", input=body)
+    return gh("issue", "create", "--repo", REPO, "--title", TITLE, "--label", "bug", "--body-file", "-", input=body)
+
+
+def report(body, dry_run):
+    body += "\nClose this issue once it is fixed; the next failure opens a new one.\n"
+    print(body)
+    for wait in () if dry_run else (60, 600, 0):
+        try:
+            say("reported:", post(body))
+            return
+        except (subprocess.CalledProcessError, ValueError) as e:
+            say("Can't report:", e, getattr(e, "stderr", ""))
+            time.sleep(wait)
+
+
+def take_lock():
+    """Holds this checkout until the process ends, also over the exec of --latest"""
+    if LOCK_FD in os.environ:
+        return
+    (ROOT / "target").mkdir(exist_ok=True)
+    lock = os.open(ROOT / "target/cdp-bench-weekly.lock", os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Another run of this checkout is still going")
+    os.set_inheritable(lock, True)
+    os.environ[LOCK_FD] = str(lock)
+
+
+def checkout_latest():
+    git = lambda *a: subprocess.run(["git", "-C", ROOT, *a], check=True, capture_output=True, text=True).stdout.strip()
+    if git("status", "--porcelain") or git("branch", "--show-current"):
+        raise SystemExit("--latest needs a clean checkout of its own with a detached HEAD")
+    git("fetch", "-q", "origin", "develop")
+    git("checkout", "-q", "--detach", "origin/develop")
+
+
+def run_all(tests, dry_run):
+    if not os.environ.get("WVLET_TEST_HOST"):
+        raise SystemExit("Set WVLET_TEST_HOST to the ssh host that runs the tests")
+    logs = ROOT / "target/cdp-bench-weekly" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    logs.mkdir(parents=True)
+    commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    say(f"{len(tests)} tests of {commit}, logs: {logs}")
+    results, start = {}, time.time()
+    for attempt in (1, 2):
+        # Once more for a host that was down or a connection that broke, not for a failed test
+        for n, test in enumerate(tests):
+            if attempt == 1 or results[test][0] == "didn't finish":
+                begin = time.time()
+                left = start + RUN_LIMIT - begin
+                if left < 60:
+                    results.setdefault(test, ("didn't finish", ["not started: the whole run took too long"]))
+                    continue
+                state, why, out = run(test, min(CALL_LIMIT, left))
+                (logs / f"{n + 1:02}-{attempt}.log").write_text(": ".join(test) + "\n" + out)
+                results[test] = state, why
+                say(f"{state} ({(time.time() - begin) / 60:.0f} min): {': '.join(test)}")
+    bad = {t: r for t, r in results.items() if r[0] != "passed"}
+    say(f"{len(tests) - len(bad)} of {len(tests)} passed")
+    if not bad:
+        return 0
+    body = f"The run of the full cdp-bench tests on {commit}: {len(tests) - len(bad)} of {len(tests)} passed.\n"
+    for (clazz, name), (state, why) in bad.items():
+        body += f"\n- **{state}**: `{clazz}`: {name}\n\n  ```\n" + "".join(f"  {line}\n" for line in why) + "  ```\n"
+    body += '\nReproduce one with `WVLET_CDP_BENCH_FULL=1 ./sbt \'bench/testOnly *<class> -- "<test>"\'`.\n'
+    report(body, dry_run)
+    return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--latest", action="store_true", help="for a scheduled run: check out origin/develop "
+                        "first, and also report a run that can't start")
+    parser.add_argument("--only", metavar="TEXT", help="only the tests whose class or name contains TEXT")
+    parser.add_argument("--dry-run", action="store_true", help="print the report instead of posting it")
+    parser.add_argument("--list", action="store_true", help="list the tests and exit")
+    options = parser.parse_args()
+    # launchd and cron start with a short PATH
+    os.environ["PATH"] += ":/opt/homebrew/bin:/usr/local/bin"
+    if options.list:
+        print("\n".join(": ".join(t) for t in full_tests()))
+        return 0
+    take_lock()
+    if not options.dry_run:
+        # Now, not after hours of tests. The network may need a while after the machine wakes up
+        for wait in (10, 60, 300, None):
+            try:
+                gh("api", "user")
+                break
+            except subprocess.CalledProcessError as e:
+                if wait is None:
+                    raise SystemExit(f"gh doesn't work here, so a failure couldn't be reported: {e.stderr}")
+                time.sleep(wait)
+    if sys.platform == "darwin":
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    checked_out = f"{LOCK_FD}_LATEST"
+    try:
+        if options.latest and checked_out not in os.environ:
+            checkout_latest()
+            os.environ[checked_out] = "1"
+            # The checked-out version of this script
+            os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
+        tests = [t for t in full_tests() if not options.only or options.only in " ".join(t)]
+        if not tests:
+            raise SystemExit("No test matches")
+        return run_all(tests, options.dry_run)
+    except (Exception, SystemExit) as e:
+        if options.latest:
+            # Not the message: it can name folders of this machine
+            report(f"The run of the full cdp-bench tests stopped before it had results ({type(e).__name__}). "
+                   "The log on the machine that starts it says why.\n", options.dry_run)
+        raise
+
+
+sys.exit(main())
