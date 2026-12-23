@@ -534,6 +534,15 @@ class WvletJdbcTest extends UniTest:
     val missing = intercept[SQLException](connectProfile("profile=nope"))
     missing.getSQLState shouldBe "08001"
     missing.getMessage shouldContain "No profile 'nope'"
+    val badFile = Files.createTempDirectory("wvlet-jdbc-bad-profile")
+    Files.writeString(badFile.resolve("profiles.json"), "{ \"profiles\": [")
+    val unreadable = intercept[SQLException](
+      WvletDriverImpl(Profile.getProfile(_, badFile.toString)).connect(
+        s"jdbc:wvlet:${project}?profile=mem",
+        Properties()
+      )
+    )
+    unreadable.getSQLState shouldBe "08001"
     val broken = intercept[SQLException] {
       Using.resource(connectProfile("profile=broken"))(
         _.createStatement().executeQuery("select id from app.accounts")

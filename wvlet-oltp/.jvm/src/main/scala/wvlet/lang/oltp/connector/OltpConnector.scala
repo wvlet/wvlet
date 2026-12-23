@@ -93,7 +93,7 @@ object OltpConnectorFactory extends ConnectorFactory:
     )
     property("path") match
       case Some(path) =>
-        val shared = OpenStores.acquire(path, OpenStores.Setup(ddl, storeConfig))
+        val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig))
         OltpConnector(config.name, shared.store, tables, () => shared.release())
       case None =>
         val store = OltpStore.inMemory(storeConfig)
@@ -109,7 +109,7 @@ end OltpConnectorFactory
   */
 private[connector] object OpenStores:
   /** What the connectors of one folder must agree on, since it decides how rows are written */
-  case class Setup(ddl: String, config: OltpConfig)
+  case class Setup(tables: Seq[OltpTable], config: OltpConfig)
 
   private class Entry(val setup: Setup, val store: OltpStore, val lock: StoreLock):
     var users: Int = 0

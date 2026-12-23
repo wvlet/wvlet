@@ -63,7 +63,7 @@ jdbc:wvlet://wvlet.example.com?ssl=true&token=<api key>
 - Results are read-only, and you can only move forward through them.
 - A result of any size can be read. Up to 64 MB of a result is kept in memory, and the rest is written to a temporary file that only your user can read, in the system temp folder (`java.io.tmpdir`). The file is deleted when you close the `ResultSet`, its `Statement`, or the `Connection`, and at JVM exit. With `Statement.setMaxRows(n)`, the query keeps only `n` rows and writes nothing to disk.
 - Add `stream_results=true` to the URL or connection properties to stream results: `executeQuery` returns as soon as the first rows are ready, and `ResultSet.next()` reads the rest from the running query, writing nothing to disk. The first rows arrive early only when no aggregation or sort sits above the read, such as a filtered full-table read. An error can then come from `ResultSet.next()`, after some rows. While the result is open, running another statement on the same connection first finishes the query and keeps its remaining rows as without streaming. Closing or cancelling the statement stops the query.
-- Every statement commits on its own, and there are no transactions.
+- Every statement commits on its own. `setAutoCommit(false)` has no effect; a Wvlet `transaction { … }` block on [OLTP tables](#use-a-profile) is one statement.
 - Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
 
 ## Spark

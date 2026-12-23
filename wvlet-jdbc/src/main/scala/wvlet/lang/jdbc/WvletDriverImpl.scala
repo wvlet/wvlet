@@ -196,6 +196,11 @@ class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) ext
           "08001",
           WvletConnection.toSQLException(e)
         )
+      case e: SQLException =>
+        throw e
+      case NonFatal(e) =>
+        // E.g. a syntax error in the profile file
+        throw SQLException(s"Can't open profile '${name}': ${e}", "08001", e)
 
   override def getPropertyInfo(url: String, info: Properties): Array[DriverPropertyInfo] =
     val init = DriverPropertyInfo("init", null)

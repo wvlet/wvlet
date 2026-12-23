@@ -16,7 +16,7 @@ Lane: Standard, pre-approved by the goal run.
 
 - **User flow.** Add the profile to `~/.wvlet/profiles.json`, put `profile=<name>` in the URL, and query `app.accounts`. An unknown profile fails the connection. Removing the parameter restores today's behavior.
 - **One jar.** `allInOneJar` includes `wvlet-oltp`; the POM lists it only as `provided`.
-- **Shared store.** Connectors of one process on the same folder share one open store when their DDL and isolation agree. The folder lock still keeps other processes out.
+- **Shared store.** Connectors of one process on the same folder share one open store when their tables and isolation agree. The folder lock still keeps other processes out.
 - **Streaming.** A profile engine spools results, so `stream_results=true` is accepted and has no effect.
 
 ## Alternatives and Why Not?
