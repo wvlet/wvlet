@@ -26,9 +26,10 @@ import scala.util.Using
   * pointing at the same database.
   *
   * The schema mirrors [[SQLiteFlowRunStore]] (`runs` + `stages` with a JSON `args` column). Unlike
-  * SQLite, PostgreSQL does not serialize writers, so [[claimRunSlot]] takes a transaction-scoped
-  * advisory lock keyed on the flow name before its guarded insert — two concurrent claims of the
-  * same flow are evaluated one after the other, on any number of hosts
+  * SQLite, PostgreSQL does not serialize writers, so a write takes a transaction-scoped advisory
+  * lock keyed on the run, and [[claimRunSlot]] one keyed on the flow name, before it reads what it
+  * depends on — two concurrent claims of the same flow, or two saves of the same run, are evaluated
+  * one after the other, on any number of hosts
   */
 class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) extends SqlFlowRunStore:
 
@@ -50,7 +51,8 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
         |  args             text,
         |  run_time         bigint,
         |  project          text,
-        |  revision         integer
+        |  revision         integer,
+        |  owner            text
         |)""".stripMargin)
     stmt.execute("""create table if not exists stages(
         |  run_id        text not null,
@@ -81,7 +83,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
         }
       }
     val existingRunColumns = columnsOf("runs")
-    List("project" -> "text", "revision" -> "integer")
+    List("project" -> "text", "revision" -> "integer", "owner" -> "text")
       .filterNot((column, _) => existingRunColumns.contains(column))
       .foreach { (column, sqlType) =>
         stmt.execute(s"alter table runs add column if not exists ${column} ${sqlType}")
@@ -95,11 +97,11 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
       }
   }
 
-  // PostgreSQL evaluates the count of running runs against a snapshot, so two concurrent claims
-  // could otherwise both pass the check
-  override protected def lockRunSlots(slotKey: String): Unit =
+  // PostgreSQL evaluates each read against a snapshot, so two concurrent transactions could
+  // otherwise both pass a check
+  override protected def lock(key: String): Unit =
     Using.resource(conn.prepareStatement("select pg_advisory_xact_lock(hashtext(?))")) { ps =>
-      ps.setString(1, slotKey)
+      ps.setString(1, key)
       ps.execute()
     }
 

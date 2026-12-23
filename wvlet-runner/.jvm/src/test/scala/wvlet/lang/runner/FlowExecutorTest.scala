@@ -1138,6 +1138,104 @@ class FlowExecutorTest extends UniTest:
     terminal.isStaleAt(System.currentTimeMillis() + 1000000) shouldBe false
   }
 
+  /**
+    * Runs a flow of two stages, whose first one runs `body` with the store and the run. Returns the
+    * store, the executed stages, and how the execution failed
+    */
+  private def runLosing(leaseTimeoutMillis: Long)(
+      body: (FlowRunStore, FlowRunRecord) => Unit
+  ): (FlowRunStore, List[String], Throwable) =
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val stages   = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    val runner   =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          stages.add(stage.name.name)
+          body(registry, registry.list().head)
+    val e = intercept[WvletLangException] {
+      runFlow(
+        """flow LostFlow = {
+          |  stage src = from [[1]] as t(id)
+          |  stage out = from src
+          |}""".stripMargin,
+        config = FlowExecutorConfig().withLeaseTimeoutMillis(leaseTimeoutMillis),
+        stageRunner = Some(runner),
+        registry = Some(registry)
+      )
+    }
+    (registry, stages.toArray(Array.empty[String]).toList, e)
+
+  /** Takes the run over once its lease has expired, as a sweep or a resume elsewhere does */
+  private def takeOver(store: FlowRunStore, run: FlowRunRecord): Unit =
+    var taken = false
+    while !taken do
+      // The process is paused for longer than its lease
+      store.refreshLease(run.runId, run.owner, 1L)
+      taken = store.start(
+        run.copy(owner = Some("other"), startedAtMillis = 7L),
+        store.get(run.runId)
+      )
+
+  test("start no more stages after another process took the run over") {
+    val (store, stages, e) = runLosing(leaseTimeoutMillis = 60000)(takeOver)
+    FlowExecutor.isRunLost(e) shouldBe true
+    stages shouldBe List("src")
+    val List(run) = store.list(): @unchecked
+    run.owner shouldBe Some("other")
+    run.startedAtMillis shouldBe 7L
+    run.state shouldBe FlowRunRecord.STATE_RUNNING
+  }
+
+  test("stop a running stage once a lease refresh finds the run taken over") {
+    val interrupted    = CountDownLatch(1)
+    val (_, stages, e) =
+      runLosing(leaseTimeoutMillis = 150) { (store, run) =>
+        takeOver(store, run)
+        try
+          Thread.sleep(60000)
+        catch
+          case ie: InterruptedException =>
+            interrupted.countDown()
+            throw ie
+      }
+    FlowExecutor.isRunLost(e) shouldBe true
+    interrupted.await(10, TimeUnit.SECONDS) shouldBe true
+    stages shouldBe List("src")
+  }
+
+  test("don't bring back a run that was deleted while it executed") {
+    val (store, stages, e) =
+      runLosing(leaseTimeoutMillis = 60000)((store, run) => store.delete(run.runId))
+    FlowExecutor.isRunLost(e) shouldBe true
+    stages shouldBe List("src")
+    store.list() shouldBe Nil
+  }
+
+  test("refuse to resume a run that another process resumed first") {
+    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val executed = java.util.concurrent.atomic.AtomicInteger()
+    var fail     = true
+    val runner   =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          executed.incrementAndGet()
+          if fail then
+            throw IllegalStateException("boom")
+    val (flow, ctx) = compileFlow("""flow TwiceResumed = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    def execute(from: Option[FlowRunRecord]) =
+      FlowExecutor(connector, workEnv, stageRunner = Some(runner), registry = Some(registry))
+        .execute(flow, resumeFrom = from)(using ctx)
+    val failed = registry.get(execute(None).runId)
+    fail = false
+    execute(failed).isSuccess shouldBe true
+    val before = executed.get()
+    FlowExecutor.isRunLost(intercept[WvletLangException](execute(failed))) shouldBe true
+    executed.get() shouldBe before
+    registry.list().map(_.state) shouldBe List(FlowRunRecord.STATE_SUCCESS)
+  }
+
   test("resume a failed run reusing successful stage materializations") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val wv       =

@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.connector.Connector
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
 
 import scala.util.control.NonFatal
 
@@ -60,15 +61,22 @@ object FlowRunRetention extends LogSupport:
     val finalized =
       all
         .filter(_.isStaleAt(nowMillis))
-        .map { r =>
-          warn(s"Finalizing stale run ${r.runId} of flow ${r.flowName} as failed (lease expired)")
+        .flatMap { r =>
           val failed = r.copy(
             state = FlowRunRecord.STATE_FAILED,
             finishedAtMillis = Some(nowMillis),
-            leaseExpiresAtMillis = None
+            leaseExpiresAtMillis = None,
+            // Takes the run from its process, which may only be paused
+            owner = Some(ULID.newULIDString)
           )
-          store.save(failed)
-          r.runId -> failed
+          if store.start(failed, seen = Some(r)) then
+            warn(s"Finalized stale run ${r.runId} of flow ${r.flowName} as failed (lease expired)")
+            Some(r.runId -> failed)
+          else
+            info(
+              s"Run ${r.runId} of flow ${r.flowName} goes on: it changed since the sweep read it"
+            )
+            None
         }
         .toMap
 

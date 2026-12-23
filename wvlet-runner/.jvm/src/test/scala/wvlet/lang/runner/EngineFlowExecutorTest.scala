@@ -166,6 +166,7 @@ class EngineFlowExecutorTest extends UniTest:
         )
       )
     )
+    registry.save(past) shouldBe true
     val resumed = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(
       flow,
       resumeFrom = Some(past)

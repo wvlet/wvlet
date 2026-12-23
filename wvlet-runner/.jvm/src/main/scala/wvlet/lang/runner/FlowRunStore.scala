@@ -27,14 +27,31 @@ import java.nio.file.Path
   * machine), [[PostgresFlowRunStore]] (a shared PostgreSQL database, observable across machines),
   * and [[LogFlowRunStore]] (a log on an object store, observable across machines without a server).
   * The file store is the default; select another with `--run-store sqlite|postgres|lstore` or the
-  * `WVLET_FLOW_STORE` environment variable
+  * `WVLET_FLOW_STORE` environment variable.
+  *
+  * A record belongs to one execution of its run ([[FlowRunRecord.owner]]). An execution takes the
+  * run with [[start]] or [[claimRunSlot]], and the store rejects changes of every other one, so a
+  * process that was paused while its run was taken over can't write over it. The rules are
+  * [[FlowRunStore.mayStart]] and [[FlowRunStore.maySave]]; `formal/WvletFormal/FlowRun` models them
   */
 trait FlowRunStore extends AutoCloseable:
   /**
-    * Persist (create or overwrite) the record of a run. Readers see a run and its stages from the
-    * same save, and a pending cancellation request survives it
+    * Persist the next state of a run. Readers see a run and its stages from the same save, and a
+    * pending cancellation request survives it.
+    *
+    * Returns false, changing nothing, when the run is recorded with another owner or was deleted.
+    * Only a record without an owner, of a run that never executed, is created here
     */
-  def save(record: FlowRunRecord): Unit
+  def save(record: FlowRunRecord): Boolean
+
+  /**
+    * Record that the execution `record.owner` takes the run, if the run is still as `seen` (None:
+    * not recorded) and no execution is alive on it. Also ends a stale run, by taking it over with a
+    * terminal record. Returns false, changing nothing, when another one was faster.
+    *
+    * May be repeated by the same owner, when the answer to the first call was lost
+    */
+  def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean
 
   /** Read the record of a specific run */
   def get(runId: String): Option[FlowRunRecord]
@@ -53,12 +70,16 @@ trait FlowRunStore extends AutoCloseable:
     .find(r => r.flowName == flowName && r.project == project)
 
   /**
-    * Atomically save the given (running) record if fewer than `concurrencyLimit` runs of the same
-    * flow of the same project are currently in the running state. Returns true when the slot was
-    * claimed and the record was saved. Schedulers use this to enforce flow-level `concurrency:`
-    * limits
+    * Atomically [[start]] the given (running) record if fewer than `concurrencyLimit` other runs of
+    * the same flow of the same project are currently in the running state. Returns true when the
+    * slot was claimed and the record was saved. Schedulers use this to enforce flow-level
+    * `concurrency:` limits
     */
-  def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean
+  def claimRunSlot(
+      record: FlowRunRecord,
+      concurrencyLimit: Int,
+      seen: Option[FlowRunRecord] = None
+  ): Boolean
 
   /**
     * Extend the liveness lease of a running run. The executor refreshes the lease periodically
@@ -66,9 +87,10 @@ trait FlowRunStore extends AutoCloseable:
     * process and is treated as failed by [[claimRunSlot]] and cross-flow dependency evaluation.
     *
     * Changes only the lease: the executor refreshes it on another thread than the one that saves
-    * the run, so a refresh must never bring back an earlier state or a deleted run
+    * the run, so a refresh must never bring back an earlier state or a deleted run. Returns false
+    * when the run isn't recorded with this owner any more
     */
-  def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit
+  def refreshLease(runId: String, owner: Option[String], leaseExpiresAtMillis: Long): Boolean
 
   /**
     * Request cancellation of a run. The marker is polled by the executor's event loop, so a run can
@@ -90,6 +112,27 @@ trait FlowRunStore extends AutoCloseable:
 end FlowRunStore
 
 object FlowRunStore:
+  /** Whether [[FlowRunStore.start]] may write `record` over `stored` */
+  private[runner] def mayStart(
+      stored: Option[FlowRunRecord],
+      seen: Option[FlowRunRecord],
+      record: FlowRunRecord
+  ): Boolean =
+    stored match
+      case None =>
+        seen.isEmpty
+      case Some(s) =>
+        val alive = !s.isTerminal && !s.isStaleAt(System.currentTimeMillis())
+        s.owner == record.owner || (!alive && seen.exists(_.isSameSaveAs(s)))
+
+  /** Whether [[FlowRunStore.save]] may write `record` over `stored` */
+  private[runner] def maySave(stored: Option[FlowRunRecord], record: FlowRunRecord): Boolean =
+    stored match
+      case None =>
+        record.owner.isEmpty
+      case Some(s) =>
+        s.owner == record.owner
+
   val STORE_TYPE_FILE     = "file"
   val STORE_TYPE_SQLITE   = "sqlite"
   val STORE_TYPE_POSTGRES = "postgres"

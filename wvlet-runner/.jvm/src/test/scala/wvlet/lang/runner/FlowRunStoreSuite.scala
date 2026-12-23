@@ -1,11 +1,13 @@
 package wvlet.lang.runner
 
 import wvlet.uni.test.UniTest
+import wvlet.uni.weaver.Weaver
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.io.Source
 import scala.util.Using
 
 /**
@@ -156,7 +158,7 @@ abstract class FlowRunStoreSuite extends UniTest:
       )
       store.get("run1").get.leaseExpiresAtMillis shouldBe Some(1000L)
 
-      store.refreshLease("run1", 5000L)
+      store.refreshLease("run1", None, 5000L)
       val r = store.get("run1").get
       r.leaseExpiresAtMillis shouldBe Some(5000L)
       // The stage records survive a lease refresh
@@ -355,7 +357,7 @@ abstract class FlowRunStoreSuite extends UniTest:
       store.save(run)
       store.requestCancel("run1")
       store.save(run.copy(stages = Nil))
-      store.refreshLease("run1", 1000L)
+      store.refreshLease("run1", None, 1000L)
       store.cancelRequested("run1") shouldBe true
       store.claimRunSlot(run.copy(leaseExpiresAtMillis = Some(1L)), 2) shouldBe true
       store.cancelRequested("run1") shouldBe true
@@ -364,7 +366,7 @@ abstract class FlowRunStoreSuite extends UniTest:
 
   test("ignore a lease refresh of a run that is not recorded") {
     withStore { store =>
-      store.refreshLease("missing", 1000L)
+      store.refreshLease("missing", None, 1000L)
       store.get("missing") shouldBe None
       store.list() shouldBe Nil
     }
@@ -454,7 +456,7 @@ abstract class FlowRunStoreSuite extends UniTest:
 
   test("never undo a save or a delete with a concurrent lease refresh") {
     withStore { store =>
-      whileRepeating(() => store.refreshLease("run1", 5000L)) {
+      whileRepeating(() => store.refreshLease("run1", None, 5000L)) {
         (1 to 200).foreach { _ =>
           store.save(record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L))
           store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
@@ -505,4 +507,155 @@ abstract class FlowRunStoreSuite extends UniTest:
     }
   }
 
+  test("count a run's own slot as free when it claims again") {
+    withStore { store =>
+      val run = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(owner = Some("a"))
+      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(run.copy(runId = "run2"), concurrencyLimit = 1) shouldBe false
+    }
+  }
+
+  test("let one of many concurrent resumes take a run") {
+    withStorage { open =>
+      val resumers = 6
+      val stores   =
+        List.fill(
+          if claimsAcrossStores then
+            resumers
+          else
+            1
+        )(open())
+      val pool = Executors.newFixedThreadPool(resumers)
+      try
+        (1 to 10).foreach { round =>
+          val id = s"run${round}"
+          stores.head.save(record(id, "FlowA", FlowRunRecord.STATE_FAILED, 100L))
+          val seen   = stores.head.get(id)
+          val gate   = CountDownLatch(1)
+          val starts = (0 until resumers).map { i =>
+            pool.submit[Boolean] { () =>
+              gate.await()
+              stores(i % stores.size).start(
+                record(id, "FlowA", FlowRunRecord.STATE_RUNNING, 200L).copy(owner = Some(s"e${i}")),
+                seen
+              )
+            }
+          }
+          gate.countDown()
+          val won = starts
+            .map(_.get(60, TimeUnit.SECONDS))
+            .zipWithIndex
+            .collect { case (true, i) =>
+              s"e${i}"
+            }
+          won.size shouldBe 1
+          stores.head.get(id).flatMap(_.owner) shouldBe won.headOption
+        }
+      finally
+        pool.shutdownNow()
+        stores.foreach(_.close())
+    }
+  }
+
+  // The traces of formal/WvletFormal/FlowRun, which `lake exe flow-run-traces` writes
+  private lazy val ownershipTraces: FlowRunStoreSuite.Traces =
+    val text =
+      Using.resource(
+        Source.fromInputStream(
+          getClass.getResourceAsStream("/wvlet/lang/runner/flow-run-traces.json")
+        )
+      )(_.mkString)
+    Weaver.of[FlowRunStoreSuite.Traces].fromJson(text)
+
+  private def replayOwnership(
+      start: (FlowRunStore, FlowRunRecord, Option[FlowRunRecord]) => Boolean
+  ): Unit = withStore { store =>
+    ownershipTraces.runs.size shouldBe 68
+    ownershipTraces
+      .runs
+      .zipWithIndex
+      .foreach { (trace, i) =>
+        val runId             = s"trace${i}"
+        def lease(b: Boolean) =
+          if b then
+            Long.MaxValue
+          else
+            1L
+        def recordOf(r: FlowRunStoreSuite.Run) = FlowRunRecord(
+          runId,
+          // Its own flow, so that other traces hold none of its slots
+          s"Flow${i}",
+          if r.running then
+            FlowRunRecord.STATE_RUNNING
+          else
+            FlowRunRecord.STATE_FAILED
+          ,
+          startedAtMillis = r.body,
+          leaseExpiresAtMillis = Option.when(r.running)(lease(r.fresh)),
+          stages = List(StageRunRecord("src", "running", r.body.toInt)),
+          owner = r.owner.map(n => s"exec${n}")
+        )
+        var seen = Map.empty[Int, Option[FlowRunRecord]]
+        trace
+          .steps
+          .zipWithIndex
+          .foreach { (step, k) =>
+            val applied =
+              step.op match
+                case "read" =>
+                  seen += step.process.get -> store.get(runId)
+                  None
+                case "start" =>
+                  val from = seen.getOrElse(step.process.get, None)
+                  Some(start(store, recordOf(step.record.get), from))
+                case "save" =>
+                  Some(store.save(recordOf(step.record.get)))
+                case "refresh" =>
+                  Some(
+                    store.refreshLease(
+                      runId,
+                      step.owner.map(n => s"exec${n}"),
+                      lease(step.fresh.get)
+                    )
+                  )
+                case "delete" =>
+                  store.delete(runId)
+                  Some(true)
+            // A lease of an ended run means nothing
+            def observed(r: FlowRunRecord) =
+              if r.isTerminal then
+                r.copy(leaseExpiresAtMillis = None)
+              else
+                r
+            val at = s"${trace.name}, step ${k + 1} (${step.op})"
+            (at, applied) shouldBe (at, step.applied)
+            (at, store.get(runId).map(observed)) shouldBe (at, step.after.map(recordOf))
+          }
+      }
+  }
+
+  test("let only the owner change a run, as the Lean model does") {
+    replayOwnership((store, record, seen) => store.start(record, seen))
+  }
+
+  test("check the owner when a run claims a slot, as the Lean model does") {
+    replayOwnership((store, record, seen) => store.claimRunSlot(record, 1, seen))
+  }
+
 end FlowRunStoreSuite
+
+object FlowRunStoreSuite:
+  case class Run(owner: Option[Int] = None, running: Boolean, fresh: Boolean, body: Long)
+  case class Step(
+      op: String,
+      process: Option[Int] = None,
+      owner: Option[Int] = None,
+      fresh: Option[Boolean] = None,
+      record: Option[Run] = None,
+      applied: Option[Boolean] = None,
+      after: Option[Run] = None
+  )
+
+  case class Trace(name: String, steps: List[Step])
+  case class Traces(runs: List[Trace])

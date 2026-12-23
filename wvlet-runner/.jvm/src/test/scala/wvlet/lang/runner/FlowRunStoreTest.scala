@@ -31,6 +31,18 @@ class FlowRunRegistryTest extends FlowRunStoreSuite:
     old.stages.head.rows shouldBe None
     old.project shouldBe None
     old.revision shouldBe None
+    old.owner shouldBe None
+  }
+
+  test("fail a change of a run whose file can't be read, as it isn't a deleted run") {
+    val dir   = Files.createTempDirectory("wv-flow-store-unreadable")
+    val store = FlowRunRegistry(dir)
+    val run   = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(owner = Some("a"))
+    store.start(run, seen = None) shouldBe true
+    Files.writeString(dir.resolve("run1.json"), "{")
+    intercept[Exception](store.save(run))
+    intercept[Exception](store.refreshLease("run1", run.owner, 1000L))
+    Files.readString(dir.resolve("run1.json")) shouldBe "{"
   }
 
 end FlowRunRegistryTest
@@ -140,6 +152,10 @@ class SQLiteFlowRunStoreTest extends FlowRunStoreSuite:
       old.runTimeMillis shouldBe None
       old.project shouldBe None
       old.revision shouldBe None
+      old.owner shouldBe None
+      // An execution can take over a run recorded without an owner
+      store.start(old.copy(owner = Some("exec1")), seen = Some(old)) shouldBe true
+      store.save(old) shouldBe false
       // New records persist the added columns
       store.save(
         record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(
