@@ -1013,7 +1013,7 @@ class ParquetSource(
     */
   private def reading[A](body: => A): A =
     if isRemote then
-      RemoteFiles.guarded(path)(body)
+      RemoteFiles.guardedFile(remoteFile.location)(body)
     else
       local.fold(body)(_.checked(filePath)(body))
 
@@ -1731,7 +1731,7 @@ class ParquetSource(
               def batches = f.readBatches(options)
               val read    =
                 if isRemote then
-                  RemoteFiles.guardedIterator(path, batches)
+                  RemoteFiles.guardedFileIterator(remoteFile.location, batches)
                 else
                   local.fold(batches)(_.checkedIterator(filePath, batches))
               read.map(batch)

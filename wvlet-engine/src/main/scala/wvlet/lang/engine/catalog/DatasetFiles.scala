@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.DatasetFile
@@ -184,10 +185,11 @@ private[catalog] final class DatasetFiles(
 
   /** `batches` of file `f`, opened and read with query errors: a remote file's name the file */
   private def guarded[A](f: DatasetFile, batches: => Iterator[A]): Iterator[A] =
-    if rowGroups.isDefined then
-      RemoteFiles.guardedIterator(f.path, batches)
-    else
-      LocalSnapshot.guardedIterator(batches)
+    rowGroups match
+      case Some(r) =>
+        RemoteFiles.guardedFileIterator(r.locationOf(f), batches)
+      case None =>
+        LocalSnapshot.guardedIterator(batches)
 
   /**
     * Column `column` of up to `samples` files spread over the table, each read until its share of
@@ -356,6 +358,9 @@ private[catalog] final class RemoteRowGroups(
           else
             None
         known.synchronized(known.getOrElseUpdate(f.path, s))
+
+  /** Where the table reads `f` from */
+  def locationOf(f: DatasetFile): RemoteLocation = table.locationOf(f.path)
 
   /** For each file, its single-file source when it reads by row groups */
   def sources(files: IndexedSeq[DatasetFile]): IndexedSeq[Option[ParquetSource]] =
