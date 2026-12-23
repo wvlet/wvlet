@@ -947,7 +947,7 @@ class ParquetSource(
         case p: ParquetField.Primitive =>
           (p.name, (p.physicalType, p.logicalType, p.isRepeated))
         case f =>
-          (f.name, ParquetSource.ptypeOf(f))
+          (f.name, ParquetSource.columnPtypeOf(f))
       }
       .toIndexedSeq
 
@@ -2525,7 +2525,7 @@ object ParquetSource:
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
         b.result()
-      case (_, _: PType.StructT | _: PType.MapT) =>
+      case (_, _: PType.ListT | _: PType.StructT | _: PType.MapT) =>
         val b = VecBuilder(ptype, c.size)
         var i = 0
         while i < c.size do
@@ -2664,21 +2664,13 @@ object ParquetSource:
       i += 1
     StrVec.ofEntries(entries, codes, nulls, n)
 
-  /** Nested Parquet values into engine values (Seq / Map / numbers / strings) */
-  /**
-    * The type of a column: a struct or map group has the type of its schema, and other groups
-    * (lists) are `any`, as [[ptypeOf]] gives them
-    */
+  /** The type of a column. Nested columns are `any` when [[untypedNested]] */
   def columnPtypeOf(f: ParquetField): PType =
-    f match
-      case g: ParquetField.Group if !g.isRepeated && !untypedNested(g) =>
-        PType.fromDataType(ParquetTypes.dataTypeOf(g)) match
-          case t: (PType.StructT | PType.MapT) =>
-            t
-          case _ =>
-            PType.AnyT
-      case _ =>
-        ptypeOf(f)
+    val isNested = f.isRepeated || f.isInstanceOf[ParquetField.Group]
+    if isNested && !untypedNested(f) then
+      PType.fromDataType(ParquetTypes.dataTypeOf(f))
+    else
+      ptypeOf(f)
 
   // The reader decodes a VARIANT group into its value, and UBIGINT may not fit in a long
   private[catalog] def untypedNested(f: ParquetField): Boolean =
