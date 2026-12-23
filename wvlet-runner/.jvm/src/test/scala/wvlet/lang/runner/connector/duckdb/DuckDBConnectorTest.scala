@@ -25,9 +25,6 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.control.Control.withResource
 
-import com.sun.net.httpserver.HttpServer
-
-import java.net.InetSocketAddress
 import java.sql.SQLException
 
 class DuckDBConnectorTest extends WvletDITest:
@@ -35,24 +32,15 @@ class DuckDBConnectorTest extends WvletDITest:
     _.bindSingleton[DuckDBConnector]
 
   test("report an HTTP 403 as a denied permission, but not other errors with 403 in them"):
-    val duckdb = dep[DuckDBConnector]
-    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    server.createContext(
-      "/",
-      x =>
-        x.sendResponseHeaders(403, -1)
-        x.close()
-    )
-    server.start()
+    val duckdb                 = dep[DuckDBConnector]
     def run(sql: String): Unit = duckdb.withConnection(_.createStatement().execute(sql))
-    try
-      val url = s"http://127.0.0.1:${server.getAddress.getPort}"
-      val e   = intercept[WvletLangException](run(s"from read_parquet('${url}/x.parquet')"))
-      e.statusCode shouldBe StatusCode.PERMISSION_DENIED
-      intercept[SQLException](run("select error('order 4035 is missing')"))
-      intercept[SQLException](run("from read_csv('/no/such/403.csv')"))
-    finally
-      server.stop(0)
+    // The message of DuckDB's httpfs extension, which would need a download
+    val forbidden =
+      "HTTP Error: HTTP GET error on ''http://localhost/x.parquet'' (HTTP 403 Forbidden)"
+    intercept[WvletLangException](run(s"select error('${forbidden}')")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    intercept[SQLException](run("select error('order 4035 is missing')"))
+    intercept[SQLException](run("from read_csv('/no/such/403.csv')"))
 
   test("Create an in-memory schema and table"):
     val duckdb = dep[DuckDBConnector]
