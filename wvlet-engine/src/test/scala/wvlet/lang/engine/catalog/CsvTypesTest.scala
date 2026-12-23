@@ -39,6 +39,10 @@ class CsvTypesTest extends UniTest:
         (0 until b.size).map(i => (0 until b.numColumns).map(c => b.column(c).get(i)).toList)
       )
 
+  private def typed(s: String): Any =
+    val b = s.getBytes("UTF-8")
+    CsvCell.valueOf(b, 0, b.length)
+
   test("infer column types") {
     columns("n,s,d,b,m,e\n16,ab,1.5,true,1,\n,,-.5,FALSE,false,\n") shouldBe
       List(
@@ -112,9 +116,9 @@ class CsvTypesTest extends UniTest:
     )
     for _ <- 0 until 100000 do
       val s = Seq.fill(random.nextInt(8))(parts(random.nextInt(parts.size))).mkString
-      CsvSource.typed(s) shouldBe expected(s)
-    CsvSource.typed("1" * 18) shouldBe expected("1" * 18)
-    CsvSource.typed("1" * 19) shouldBe expected("1" * 19)
+      typed(s) shouldBe expected(s)
+    typed("1" * 18) shouldBe expected("1" * 18)
+    typed("1" * 19) shouldBe expected("1" * 19)
   }
 
   test("type a file without building its rows, as the run does") {
@@ -126,7 +130,7 @@ class CsvTypesTest extends UniTest:
     CsvTypes.ofFile(file).toList shouldBe
       CsvSource("large", file).schema.fields.map(f => f.name -> f.ptype).toList
     // Written just now, so its modified time may not tell a rewrite
-    CsvTypesCache.contains(file) shouldBe false
+    CsvLayoutCache.contains(file) shouldBe false
   }
 
 end CsvTypesTest

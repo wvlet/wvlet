@@ -569,7 +569,8 @@ object WorkspaceMerge:
     picked
       .flatMap(_.operations)
       .foreach {
-        case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom =>
+        case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom |
+            _: TransactionMetadata =>
           ()
         case op: AddFiles if isSyncTable(op.table) =>
           ()

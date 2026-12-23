@@ -25,6 +25,7 @@ import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.util.ULID
 
 import java.math.BigDecimal as JBigDecimal
 import java.nio.charset.StandardCharsets
@@ -45,7 +46,8 @@ object LogGoldenDatabases:
     "1.0-chunks",
     "1.0-binary",
     "1.0-columnar",
-    "1.0-columnar-truncated"
+    "1.0-columnar-truncated",
+    "1.0-metadata"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -105,7 +107,8 @@ object LogGoldenDatabases:
     * import there, and its merge into main, which leaves the table out. Then a table with a binary
     * column. Then a table of one-file commits under roots whose partition sets hold 4 files each,
     * with files retired after each root, a clone, a drop of every file, and a write after the last
-    * root
+    * root. Then an append under a request id with metadata, which adds a reader feature, and one
+    * more append
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -788,6 +791,12 @@ object LogGoldenDatabases:
     retire("ticks", 2)
     tick("ticks", 13)
 
+    m.beginRequest(ULID.newULIDString, Map("task" -> "load ticks", "attempt" -> "2"))
+    m.append("ticks", ticks, batch(ticks, Seq(Seq(14L))))
+    m.endTransaction(publish = true)
+    m.refresh()
+    tick("ticks", 15)
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -936,6 +945,18 @@ object LogGoldenDatabases:
             }
         end if
       }
+    }
+    branches.foreach { b =>
+      val c = w.catalog.onBranch(b)
+      LogChangesets
+        .read(c, LogChangesets.firstKept(c, c.latest) - 1, c.head)
+        .foreach(x =>
+          x.metadata
+            .foreach(m =>
+              out ++=
+                s"metadata ${b} ${x.seq}.${x.ordinal} ${m.map(_.mkString("=")).mkString(", ")}\n"
+            )
+        )
     }
     out ++= s"retention ${retention.policy}\n"
     retention

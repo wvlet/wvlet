@@ -74,6 +74,7 @@ import WvletFormal.LogCatalog.ColumnarRoots
 import WvletFormal.LogCatalog.FullRoots
 import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.Horizon
+import WvletFormal.LogCatalog.Requests
 import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Workspace
 import WvletFormal.LogCatalog.PathChanges

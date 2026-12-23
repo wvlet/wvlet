@@ -36,7 +36,8 @@ object LogChangesets:
       Field("time", PType.TimestampTz),
       Field("message", PType.Str),
       Field("merge_from", PType.Str),
-      Field("relations", PType.ListT(PType.ListT(PType.Str)))
+      Field("relations", PType.ListT(PType.ListT(PType.Str))),
+      Field("metadata", PType.ListT(PType.ListT(PType.Str)))
     )
   )
 
@@ -101,6 +102,12 @@ object LogChangesets:
       m
     }
 
+    /** The transaction's `TransactionMetadata` as `[key, value]` pairs sorted by key, if any */
+    def metadata: Option[Seq[Seq[String]]] = operations.collectFirst {
+      case TransactionMetadata(m) =>
+        m.toSeq.sorted.map((k, v) => Seq(k, v))
+    }
+
     /** The merge the transaction records, if any */
     def merge: Option[MergeFrom] = operations.collectFirst { case m: MergeFrom =>
       m
@@ -130,7 +137,7 @@ object LogChangesets:
   /**
     * `system.changesets` of `view`, newest first. Versions at or above the latest horizon come from
     * the batches, with each transaction's relations; below it, from the commit rows the catalog
-    * keeps, whose `tx_ordinal` and `relations` are null
+    * keeps, whose `tx_ordinal`, `relations`, and `metadata` are null
     */
   def table(catalog: LogCatalog, view: CatalogView, as: String, defaultSchema: String): MemTable =
     val first = firstKept(catalog, view)
@@ -143,7 +150,8 @@ object LogChangesets:
         c.batch.timeMillis * 1000L,
         c.message.orNull,
         c.merge.map(m => s"${m.name}@${m.seq}").orNull,
-        relations(view, c, defaultSchema)
+        relations(view, c, defaultSchema),
+        c.metadata.orNull
       )
     }
     val older =
@@ -151,7 +159,7 @@ object LogChangesets:
         .commits
         .collect {
           case (tx, c) if c.seq < first =>
-            Seq(c.seq, null, tx, c.author, c.timeMillis * 1000L, null, null, null)
+            Seq(c.seq, null, tx, c.author, c.timeMillis * 1000L, null, null, null, null)
         }
         .toSeq
     val rows = (kept ++ older).sortBy(r =>

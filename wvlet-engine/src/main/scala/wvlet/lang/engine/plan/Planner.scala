@@ -972,7 +972,7 @@ class Planner(
 
   private def pinned(s: TableSource): TableSource =
     s match
-      case t: TextSource if pinsLocalFiles && t.isPinnable =>
+      case t: TextSource if t.isPinnable && (pinsLocalFiles || t.isReadInParts) =>
         pinnedText(t)
       case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
         pinnedLocal(p)

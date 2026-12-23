@@ -48,6 +48,11 @@ the floor an expiry pass records when the policy alone would retain only the las
 or without a stale record, and whether a read that starts then succeeds (`Subscriptions.pinned`,
 `readOk`, `stale_read_keeps`).
 
+`requestRuns` are runs of attempts that commit under request ids (`Requests.run`, of which
+`run_once` holds): every four steps out of batches of attempts and horizons. For each step the
+fixture gives the last version after it, how many attempts have committed, and the version at or
+above the horizon that each request committed at.
+
 `mergeBaseRuns` are runs of branch events (`MergeBase.run`): forks, commits, and merges of a head,
 from an empty log. For each the fixture gives every branch's head as `[branch, seq]` of the log that
 holds it and its clock, the merge base of each pair of branches (`MergeBase.base`, which
@@ -73,6 +78,7 @@ import WvletFormal.LogCatalog.Schema
 import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Horizon
+import WvletFormal.LogCatalog.Requests
 import WvletFormal.LogCatalog.Workspace
 import WvletFormal.LogCatalog.PathChanges
 import WvletFormal.LogCatalog.Subscriptions
@@ -623,6 +629,36 @@ def horizonJson : Nat × List Nat × Nat → String
     jobj [("horizon", toString h), ("pins", jarr (pins.map toString)), ("seq", toString n),
       ("ok", toString (Horizon.pastOk h pins n))]
 
+/-! ### Request ids -/
+
+/-- The seq of the commit of request `k` that counts under the horizon, if any. -/
+def requestSeq (s : Requests.St Nat) (k : Nat) : Option Nat :=
+  (s.cs.find? (Requests.counts s.h k)).map Prod.snd
+
+/-- Each step applied in turn: the step, the last version after it, and the version each of
+requests 0 to 2 committed at, null when none counts. -/
+def requestSteps (s : Requests.St Nat) : List (Requests.Step Nat) → List String
+  | [] => []
+  | st :: rest =>
+    let s' := Requests.step s st
+    let fields := match st with
+      | .batch ks => ("ids", jarr (ks.map toString))
+      | .horizon h => ("horizon", toString h)
+    jobj [fields, ("head", toString s'.seq), ("commits", toString s'.cs.length),
+      ("committed", jarr ((List.range 3).map fun k => (requestSeq s' k).elim "null" toString))] ::
+      requestSteps s' rest
+
+/-- A run starts at version 1, which creates the table the requests append to. -/
+def requestRunJson (steps : List (Requests.Step Nat)) : String :=
+  jobj [("steps", jarr (requestSteps ⟨0, 1, []⟩ steps))]
+
+/-- Every run of four steps out of batches of attempts and horizons. -/
+def requestRuns : List (List (Requests.Step Nat)) :=
+  let alphabet : List (Requests.Step Nat) :=
+    [.batch [0], .batch [0, 0], .batch [1, 0], .batch [2, 1, 2], .horizon 3, .horizon 4]
+  alphabet.flatMap fun a => alphabet.flatMap fun b => alphabet.flatMap fun c =>
+    alphabet.map fun d => [a, b, c, d]
+
 /-! ### Workspaces -/
 
 /-- A step of one workspace's run: a put of entries (path, tag), a delete of selectors, or a put
@@ -833,6 +869,8 @@ def fixture : String :=
       "    " ++ deleteCaseJson n ops) ++ "\n  ],\n" ++
   "  \"horizon\": [\n" ++
     ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ],\n" ++
+  "  \"requestRuns\": [\n" ++
+    ",\n".intercalate (requestRuns.map fun c => "    " ++ requestRunJson c) ++ "\n  ],\n" ++
   "  \"staleSubscriptions\": [\n" ++
     ",\n".intercalate (staleCases.map fun c => "    " ++ staleJson c) ++ "\n  ],\n" ++
   "  \"workspaceRuns\": [\n" ++
