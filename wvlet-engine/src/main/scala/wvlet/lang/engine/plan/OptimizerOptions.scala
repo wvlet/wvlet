@@ -2233,6 +2233,13 @@ enum Optimization(val name: String):
   case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
 
   /**
+    * A consumer that asks a worker for the pages of an attempt that was leased but hasn't started
+    * waits until it starts, instead of for a fixed 100 ms. Stages leased together race for it: the
+    * last two stages of TPC-DS q31, once the size of its last build was known
+    */
+  case DistributedAwaitTaskStarts extends Optimization("distributed_await_task_starts")
+
+  /**
     * A distributed probe stage whose Bloom join filter build is bounded only by its producer
     * stages' estimates waits until those producers commit, then waits for the build when their
     * committed rows bound it to the probe's share, and otherwise runs unfiltered

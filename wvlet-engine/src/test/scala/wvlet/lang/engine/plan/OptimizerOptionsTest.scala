@@ -318,6 +318,7 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_fair_leases",
         "distributed_having_build_filters",
         "distributed_local_page_reads",
+        "distributed_await_task_starts",
         "distributed_provisional_join_filters",
         "distributed_candidate_join_filters",
         "distributed_lstore_tables",

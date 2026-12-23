@@ -261,18 +261,19 @@ object PageTransport:
     * A fetcher of attempt `id`'s pages from the outputs of a worker in this process (`output`, as
     * [[ClusterWorker.output]]), read as `consumer` without copying them, with the answers of
     * `WorkerServer`: a fetch waits up to `waitMillis` for a page, `idleMillis` while the attempt
-    * has not started, and a failed read is [[FetchResult.UnknownAttempt]]
+    * has not started (`awaitStart`), and a failed read is [[FetchResult.UnknownAttempt]]
     */
   def direct(
       output: AttemptId => Either[Boolean, AttemptOutput],
       id: AttemptId,
       consumer: String,
       waitMillis: Long,
-      idleMillis: Long
+      idleMillis: Long,
+      awaitStart: (AttemptId, Long) => Unit = sleep
   ): PageFetcher =
     new PageFetcher:
       def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
-        output(id) match
+        started(output, id, idleMillis, awaitStart) match
           case Right(out) =>
             try
               out.fetch(consumer, bucket, token, maxBytes, waitMillis)
@@ -282,14 +283,29 @@ object PageTransport:
           case Left(true) =>
             FetchResult.UnknownAttempt
           case Left(false) =>
-            // Leased but not started yet
-            Thread.sleep(idleMillis)
             FetchResult.Pages(IndexedSeq.empty, token, false)
 
       override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
         output(id).fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
 
       override def done(): Unit = output(id).foreach(_.buffer.finishReader(consumer))
+
+  /** Sleep for the time to wait for an attempt's start, whether or not it starts */
+  val sleep: (AttemptId, Long) => Unit = (_, millis) => Thread.sleep(millis)
+
+  /** The output of attempt `id`, after waiting for its start when it is leased but not started */
+  private[distributed] def started(
+      output: AttemptId => Either[Boolean, AttemptOutput],
+      id: AttemptId,
+      millis: Long,
+      awaitStart: (AttemptId, Long) => Unit
+  ): Either[Boolean, AttemptOutput] =
+    output(id) match
+      case Left(false) =>
+        awaitStart(id, millis)
+        output(id)
+      case o =>
+        o
 
 end PageTransport
 

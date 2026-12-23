@@ -456,7 +456,8 @@ final class WorkerServer(
     waitMillis: Long,
     ready: () => Boolean = () => true,
     metrics: () => String = () => OpenMetrics().result,
-    tls: Option[ClusterTls] = None
+    tls: Option[ClusterTls] = None,
+    awaitStart: (AttemptId, Long) => Unit = PageTransport.sleep
 ) extends AutoCloseable:
   import ClusterHttp.Reply
 
@@ -479,15 +480,15 @@ final class WorkerServer(
           .get("maxBytes")
           .map(_.toLong)
           .getOrElse(ExchangeReader.DefaultFetchBytes)
-        val r =
-          outputs(AttemptId(q, s.toInt, t.toInt, a.toInt)) match
+        val id = AttemptId(q, s.toInt, t.toInt, a.toInt)
+        val r  =
+          PageTransport.started(outputs, id, math.min(waitMillis, 100L), awaitStart) match
             case Right(out) =>
               out.fetch(consumer, b.toInt, tok.toLong, maxBytes, waitMillis)
             case Left(true) =>
               FetchResult.UnknownAttempt
             case Left(false) =>
               // Leased but not started yet: the consumer asks again
-              Thread.sleep(math.min(waitMillis, 100L))
               FetchResult.Pages(IndexedSeq.empty, tok.toLong, false)
         Reply.ok(ClusterWire.writeFetch(_, r))
       case IndexedSeq("exchange", q, s, t, a, "starts") =>

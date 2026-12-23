@@ -337,6 +337,19 @@ class ClusterWorker(
         case None =>
           Left(isDropped(attempt))
 
+  // Notified when an attempt starts, for [[awaitStart]]
+  private val starts = Object()
+
+  /** Wait up to `millis` while `attempt` is one that this worker hasn't started yet */
+  def awaitStart(attempt: AttemptId, millis: Long): Unit =
+    val until = System.nanoTime() + millis * 1_000_000L
+    starts.synchronized {
+      var left = millis
+      while left > 0 && output(attempt) == Left(false) do
+        starts.wait(left)
+        left = (until - System.nanoTime()) / 1_000_000L
+    }
+
   private final class RunningTask(val lease: TaskLease):
     @volatile
     var stopped = false
@@ -564,6 +577,7 @@ class ClusterWorker(
     val rt  = RunningTask(lease)
     running.put(a, rt)
     outputs.put(a, out)
+    starts.synchronized(starts.notifyAll())
     Option(earlyReaders.remove(a)).foreach(
       _.zipWithIndex.foreach((r, b) => buffer.setReaders(b, r))
     )

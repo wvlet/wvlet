@@ -106,6 +106,12 @@ class HttpClusterWorker(
   private def outputs(a: AttemptId): Either[Boolean, AttemptOutput] =
     Option(worker).fold(Left(false))(_.output(a))
 
+  private val awaitStart: (AttemptId, Long) => Unit =
+    if engine.optimizer.isEnabled(Optimization.DistributedAwaitTaskStarts) then
+      (a, millis) => Option(worker).fold(Thread.sleep(millis))(_.awaitStart(a, millis))
+    else
+      PageTransport.sleep
+
   private val server = WorkerServer(
     outputs,
     host,
@@ -114,7 +120,8 @@ class HttpClusterWorker(
     pollMillis,
     ready = () => Option(worker).exists(_.isConnected),
     metrics = () => Option(worker).fold(OpenMetrics().result)(_.metrics),
-    tls = tls
+    tls = tls,
+    awaitStart = awaitStart
   )
 
   val info: WorkerInfo =
@@ -134,7 +141,8 @@ class HttpClusterWorker(
             AttemptId(task.query, task.stage, task.task, attempt),
             consumer,
             pollMillis,
-            math.min(pollMillis, 100L)
+            math.min(pollMillis, 100L),
+            awaitStart
           )
         else
           http.fetcher(w, task, attempt, consumer)
