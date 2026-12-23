@@ -202,7 +202,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WindowTopNPrefix -> "No TPC-H or TPC-DS window has such a rank bound",
     // EngineCountJoinDuplicatesTest checks the plans and rows
     Optimization.CountJoinDuplicates ->
-      "TPC-DS q23's items repeat too few times at the golden scale; its plan changes at SF10",
+      "TPC-DS q23's items repeat too few times at the golden scale",
     // EnginePruneColumnsTest checks the plans and rows
     Optimization.PruneAggregates -> "Every TPC-H and TPC-DS aggregate is read",
     // EnginePlanningMemoTest checks that a subquery's correlation is checked once

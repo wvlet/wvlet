@@ -43,14 +43,14 @@ class EngineCountJoinDuplicatesTest extends UniTest:
           "sales",
           """select i as id, i % 7 as grp, i % 60 as item, i % 40 as store,
             |  case when i % 3 = 0 then null else (i % 100)::decimal(7,2) end as price,
-            |  (i % 5)::bigint as qty, (i % 5)::double as ratio
+            |  (i % 5)::decimal(38,2) as wide, (i % 5)::bigint as qty, (i % 5)::double as ratio
             |from range(20000) t(i)""".stripMargin
         )
         // Items 0 to 49, a different number of rows each, and rows without an item
         copy(
           "hits",
           """select case when i % 11 = 0 then null else (i * i) % 50 end as hit_item, i as day,
-            |  ((i * i) % 50)::double as hit_ratio
+            |  i % 3 as hit_kind
             |from range(1100) t(i)""".stripMargin
         )
         copy("visits", "select i % 30 as visit_store, i as visit from range(600) t(i)")
@@ -146,6 +146,8 @@ class EngineCountJoinDuplicatesTest extends UniTest:
       "from sales join items on item = item_id group by grp select grp, count(*) as n",
       "from sales join hits on item = hit_item group by grp select grp, sum(qty) as s",
       "from sales join hits on item = hit_item group by grp select grp, sum(ratio) as s",
+      "from sales join hits on item = hit_item group by grp select grp, sum(wide) as s",
+      "from sales join hits on item = hit_item and grp > hit_kind group by grp select grp, count(*) as n",
       "from sales join hits on item = hit_item group by grp select grp, max(price) as p",
       "from sales left join hits on item = hit_item group by grp select grp, count(*) as n"
     ).foreach { q =>

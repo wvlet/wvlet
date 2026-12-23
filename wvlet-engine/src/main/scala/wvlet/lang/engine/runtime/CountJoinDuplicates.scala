@@ -40,6 +40,12 @@ import wvlet.lang.engine.vector.PType
 object CountJoinDuplicates extends Pass:
   import RuntimePlan.*
 
+  /**
+    * The digits of a summed decimal, at most, so that its product with a weight of up to 12 digits
+    * (a trillion duplicates) fits in 38: an overflowing product fails where the sum may not
+    */
+  private val MaxSumDigits = 38 - 12
+
   override def name: String = Optimization.CountJoinDuplicates.name
 
   override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
@@ -84,7 +90,8 @@ object CountJoinDuplicates extends Pass:
       Some(Weighted.Count)
     else
       (c.args.map(_.ptype), c.ptype) match
-        case (Seq(PType.Decimal(_, s)), PType.Decimal(_, to)) if fn == "sum" && s == to =>
+        case (Seq(PType.Decimal(p, s)), PType.Decimal(_, to))
+            if fn == "sum" && s == to && p <= MaxSumDigits =>
           Some(Weighted.Sum)
         case _ =>
           None
