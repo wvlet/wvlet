@@ -34,16 +34,26 @@ trait CommitLog extends AutoCloseable:
   /** The version of the last record, or 0 when the log is empty */
   def lastVersion: Long
 
+  /**
+    * The live rows at a version, as one record of puts, when the log opened from a checkpoint
+    * instead of its first record: a store applies it before the records after it. It is not a
+    * change, so [[readFrom]] doesn't return it. A log may drop it at the first [[append]]
+    */
+  def checkpoint: Option[TxnRecord] = None
+
   /** Lets the log drop records below `version`, which a sorted run already holds */
   def truncateBefore(version: Long): Unit
 
   override def close(): Unit = ()
 
-/** A [[CommitLog]] in memory, for tests and for measuring the commit path without a disk */
-class MemoryCommitLog extends CommitLog:
+/**
+  * A [[CommitLog]] in memory, for tests and for measuring the commit path without a disk. Its first
+  * record follows version `startAfter`
+  */
+class MemoryCommitLog(startAfter: Long = 0) extends CommitLog:
   private val records = ArrayBuffer.empty[TxnRecord]
   // Version of records(0); records below it were truncated
-  private var first = 1L
+  private var first = startAfter + 1
 
   override def append(rs: IndexedSeq[TxnRecord]): Unit = synchronized {
     rs.foreach { r =>

@@ -177,7 +177,8 @@ wvlet server --job-log s3://my-private-bucket/wvlet-jobs
 
 A server started on another host with the same `--job-log` has the whole job history, and flow runs that were waiting run there.
 
-- The server uses its default credentials for the object store, and needs to read, list, and create objects in the folder.
+- The server uses its default credentials for the object store, and needs to read, list, create, and delete objects in the folder.
+- The server writes a checkpoint every 1,000 changes, and deletes changes older than 3 days that its two latest checkpoints cover. Without the permission to delete, it still records jobs, but the folder keeps growing. Don't expire objects of the folder with a lifecycle rule: a missing object can make the log unreadable.
 - Make the bucket private. The log holds the statements of all users. Queries can't read it, and the server doesn't start when an `--allow-remote` prefix overlaps it or with `--duckdb-external-access`.
 - Run one server per log. A server that starts takes the log over: the one before records no more jobs and starts no more waiting flow runs, but doesn't stop the queries it is running. Stop it first. It is not a queue that several servers share.
 - The server starts with an empty job history. Jobs already in `--jobs-dir` stay there and are not copied.

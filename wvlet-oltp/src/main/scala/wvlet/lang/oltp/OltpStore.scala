@@ -110,12 +110,20 @@ class OltpStore(
     background.execute(() => publishCheckpoint())
 
   private def recover(): Unit =
-    val from    = lsm.flushedVersion + 1
-    val records = log.readFrom(from).toIndexedSeq
+    val flushed    = lsm.flushedVersion
+    val checkpoint = log.checkpoint.filter(_.version > flushed)
+    if checkpoint.isDefined && flushed > 0 then
+      // Rows deleted between the two versions would come back
+      throw StatusCode
+        .CORRUPTED_LOG_RECORD
+        .newException(s"The log starts after its checkpoint, but the runs end at ${flushed}")
+    val base    = checkpoint.fold(flushed)(_.version)
+    val records = log.readFrom(base + 1).toIndexedSeq
+    lsm.apply(checkpoint)
     lsm.apply(records)
-    applied = records.lastOption.map(_.version).getOrElse(lsm.flushedVersion)
-    // Runs may have been compacted before the restart
-    horizon = lsm.flushedVersion
+    applied = records.lastOption.map(_.version).getOrElse(base)
+    // Runs may have been compacted before the restart, and a checkpoint holds one version
+    horizon = base
     if log.lastVersion > applied then
       throw StatusCode
         .CORRUPTED_LOG_RECORD

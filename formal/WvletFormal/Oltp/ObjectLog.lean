@@ -11,6 +11,10 @@ its writer's claim is the newest one and its version follows the last.
   the log again.
 - `retry_rejected`: an append that landed is rejected when it is sent again, so a retry after an
   unknown answer writes nothing twice.
+- `resume_whole`, `resume_decides`: a writer that opens from a checkpoint and the entries after it
+  has the state of the whole log, and commits or rejects every later action as the whole log does.
+
+`LogRoots/Truncation.lean` models which entries may then be deleted.
 -/
 
 namespace Wvlet.Oltp.ObjectLog
@@ -25,6 +29,8 @@ inductive Entry where
 inductive Action where
   | claim (w : Nat)
   | append (w v x : Nat)
+  /-- A checkpoint of the log, after which the entries it covers may go -/
+  | checkpoint
   deriving Repr
 
 /-- The writer of the newest claim. -/
@@ -45,6 +51,7 @@ def step : Action → List Entry → Bool × List Entry
   | .append w v x, log =>
     if holder log = some w ∧ v = (versions log).length + 1 then (true, log ++ [.append w x])
     else (false, log)
+  | .checkpoint, log => (true, log)
 
 def run (as : List Action) (log : List Entry) : List Entry :=
   as.foldl (fun l a => (step a l).2) log
@@ -68,6 +75,7 @@ theorem step_prefix (a : Action) (log : List Entry) :
     split
     · exact ⟨[x], by simp [versions_append, versions]⟩
     · exact ⟨[], by simp⟩
+  | checkpoint => exact ⟨[], by simp [step]⟩
 
 theorem run_prefix (as : List Action) :
     ∀ log, ∃ es, versions (run as log) = versions log ++ es := by
@@ -104,6 +112,7 @@ theorem step_holder (w : Nat) (a : Action) (log : List Entry) (hl : holder log �
     split
     · simpa [holder_append, holder] using hl
     · exact hl
+  | checkpoint => exact hl
 
 theorem run_holder (w : Nat) (as : List Action) :
     ∀ log, holder log ≠ some w → ¬ claims w as → holder (run as log) ≠ some w := by
@@ -143,5 +152,56 @@ theorem retry_rejected (w v x : Nat) (log : List Entry) (as : List Action)
   refine rejects w v x _ fun hc => ?_
   have := hc.2
   omega
+
+/-! ### Checkpoints -/
+
+variable {S : Type}
+
+/-- What a checkpoint holds: the writer of the newest claim, the last version, and the state that
+applying every version with `f` gives. -/
+structure Checkpoint (S : Type) where
+  holder : Option Nat
+  last : Nat
+  state : S
+
+/-- The checkpoint of a whole log. -/
+def checkpointOf (f : S → Nat → S) (s0 : S) (log : List Entry) : Checkpoint S :=
+  ⟨holder log, (versions log).length, (versions log).foldl f s0⟩
+
+/-- Applies one entry after the checkpoint. -/
+def Checkpoint.apply (f : S → Nat → S) (c : Checkpoint S) : Entry → Checkpoint S
+  | .claim w => { c with holder := some w }
+  | .append _ x => { c with last := c.last + 1, state := f c.state x }
+
+/-- A checkpoint of `a` and the entries `b` after it give the state of the whole log. -/
+theorem resume_whole (f : S → Nat → S) (s0 : S) (b : List Entry) :
+    ∀ a, b.foldl (Checkpoint.apply f) (checkpointOf f s0 a) = checkpointOf f s0 (a ++ b) := by
+  induction b with
+  | nil => intro a; simp
+  | cons e b ih =>
+    intro a
+    have h : (checkpointOf f s0 a).apply f e = checkpointOf f s0 (a ++ [e]) := by
+      cases e <;> simp [checkpointOf, Checkpoint.apply, holder_append, versions_append, holder,
+        versions]
+    rw [List.foldl_cons, h, ih (a ++ [e])]
+    simp
+
+/-- Whether a writer that knows only `c` commits the action. -/
+def Checkpoint.accepts (c : Checkpoint S) : Action → Bool
+  | .append w v _ => decide (c.holder = some w ∧ v = c.last + 1)
+  | _ => true
+
+/-- A writer that opened from a checkpoint decides as one that replayed the whole log. -/
+theorem resume_decides (f : S → Nat → S) (s0 : S) (a b : List Entry) (act : Action) :
+    (b.foldl (Checkpoint.apply f) (checkpointOf f s0 a)).accepts act = (step act (a ++ b)).1 := by
+  rw [resume_whole]
+  cases act with
+  | claim => rfl
+  | checkpoint => rfl
+  | append w v x =>
+    simp only [Checkpoint.accepts, checkpointOf, step]
+    split
+    next h => simp [h]
+    next h => simp [h]
 
 end Wvlet.Oltp.ObjectLog

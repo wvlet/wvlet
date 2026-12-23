@@ -603,6 +603,7 @@ def ckptGenerated : List (String × List GStep) :=
 def joaction : ObjectLog.Action → String
   | .claim w => jobj [("claim", toString w)]
   | .append w v x => jobj [("append", jnats [w, v, x])]
+  | .checkpoint => jobj [("checkpoint", "true")]
 
 /-- Each step with whether it commits, and the committed values after it. -/
 def objectLogJson (name : String) (acts : List ObjectLog.Action) : String :=
@@ -624,7 +625,18 @@ def objectLogScenarios : List (String × List ObjectLog.Action) :=
       [.claim 0, .append 0 1 10, .append 0 2 20, .claim 1, .append 1 2 21, .append 1 3 31]),
     ("the newest of several claims holds the log",
       [.claim 0, .claim 1, .claim 2, .append 0 1 10, .append 1 1 11, .append 2 1 12, .claim 3,
-        .append 2 2 22, .append 3 2 23])]
+        .append 2 2 22, .append 3 2 23]),
+    ("a writer opens from a checkpoint and continues its versions",
+      [.claim 0, .append 0 1 10, .append 0 2 20, .checkpoint, .claim 1, .append 1 1 11,
+        .append 1 3 31, .append 0 4 40, .append 1 4 41]),
+    ("a checkpoint of a log with claims only",
+      [.claim 0, .checkpoint, .claim 1, .append 0 1 10, .append 1 1 11]),
+    ("a writer goes on after its log was checkpointed",
+      [.claim 0, .append 0 1 10, .checkpoint, .append 0 2 20, .checkpoint, .append 0 3 30,
+        .claim 1, .append 1 4 41]),
+    ("a fenced writer stays fenced after a checkpoint",
+      [.claim 0, .append 0 1 10, .claim 1, .append 1 2 21, .checkpoint, .append 0 3 30,
+        .append 1 3 31, .claim 0, .append 0 4 40])]
 
 /-- Every order of four appends of two writers. Writer 0 takes the log over from writer 1, which
 opens it again after two of them. -/

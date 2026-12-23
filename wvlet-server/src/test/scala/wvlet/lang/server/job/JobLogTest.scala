@@ -11,6 +11,7 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.server.WvletServerConfig
+import wvlet.lang.oltp.ObjectCommitLog
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -144,6 +145,25 @@ class JobLogTest extends UniTest:
     withStore(config.withLog(other)) { s =>
       s.mirrorPath == path shouldBe false
       jobs(s) shouldBe Nil
+    }
+  }
+
+  test("should seed its mirror again when it is behind the log's checkpoint") {
+    val (objects, uri) = newLog()
+    val config         = host().withLog(uri)
+    withStore(config)(_.write(Seq(JobWrite.Create(job("first")))))
+    withStore(host().withLog(uri)) { s =>
+      s.write(Seq(JobWrite.Start("first", "first-a1", t0)))
+      (1 to ObjectCommitLog.DefaultCheckpointInterval).foreach(i =>
+        s.write(Seq(JobWrite.Create(job(s"q${i}"))))
+      )
+    }
+    objects.keys.exists(_.contains("/v1/roots/0")) shouldBe true
+    withStore(config) { s =>
+      s.get("first").map(_.state) shouldBe Some(JobState.RUNNING)
+      s.cut() shouldBe Some(s.version)
+      mirrored(s.mirrorPath).size shouldBe ObjectCommitLog.DefaultCheckpointInterval + 1
+      mirrored(s.mirrorPath).head shouldBe ("first", JobState.RUNNING.toString)
     }
   }
 
