@@ -21,6 +21,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.typer.MissingColumnCheck
 import wvlet.lang.compiler.TermName
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
@@ -751,6 +752,9 @@ private[lang] object AddedColumns:
         true
       case _: Project | _: Agg =>
         false
+      case _: LeafPlan =>
+        // Such as a reference to a CTE
+        isOfPivot(r.relationType)
       case _ =>
         r.children
           .exists {
@@ -760,6 +764,19 @@ private[lang] object AddedColumns:
               false
           }
 
+  private def isOfPivot(t: RelationType): Boolean =
+    t match
+      case a: AggregationType =>
+        a.isPivot
+      case p: ProjectedType =>
+        isOfPivot(p.baseType)
+      case a: AliasedType =>
+        isOfPivot(a.baseType)
+      case c: ConcatType =>
+        c.inputTypes.exists(isOfPivot)
+      case _ =>
+        false
+
   /** Whether `e` surely reads an input column `name`, as `k + 1` and `t.k` read `k` */
   private def readsColumn(e: Expression, name: String, input: RelationType): Boolean =
     def reads(e: Expression): Boolean =
@@ -767,21 +784,32 @@ private[lang] object AddedColumns:
         case c: SingleColumn =>
           reads(c.expr)
         case i: Identifier =>
-          i.leafName.equalsIgnoreCase(name)
+          i.leafName.equalsIgnoreCase(name) && !MissingColumnCheck.isEngineName(i.leafName)
         case DotRef(q: Identifier, n, _, _)
             if RelationType.findRelation(input, q.leafName).isDefined =>
           n.leafName.equalsIgnoreCase(name)
         case d: DotRef =>
           reads(d.qualifier)
         case f: FunctionApply =>
-          // The base of `f(x)` is the function's name
-          (f.args.map(_.value) ++ f.window ++ f.filter).exists(reads) ||
+          // The base of `f(x)` is the function's name, and `month` in `date_trunc(ts, month)` a unit
+          val args = f
+            .args
+            .map(_.value)
+            .filter {
+              case i: Identifier =>
+                f.args.size == 1 || !MissingColumnCheck.dateParts.contains(i.leafName.toLowerCase)
+              case _ =>
+                true
+            }
+          (args ++ f.window ++ f.filter).exists(reads) ||
           (f.base.isInstanceOf[DotRef] && reads(f.base))
         case _: LambdaExpr | _: SubQueryExpression =>
           false
         case other =>
           other.children.exists(reads)
     reads(e)
+
+  end readsColumn
 
 end AddedColumns
 

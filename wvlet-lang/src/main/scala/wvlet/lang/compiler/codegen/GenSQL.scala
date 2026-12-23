@@ -373,9 +373,7 @@ object GenSQL extends Phase("generate-sql"):
       case a @ AliasedRelation(_, _, Some(columns), _) =>
         // The columns after a shorter list of aliases keep their names
         val aliases = columns.map(_.name.name)
-        Some(aliases ++ outputColumnNamesOf(a.child).getOrElse(Nil).drop(aliases.size))
-      case a: Agg if AddedColumns.isPivoted(a) =>
-        None
+        outputColumnNamesOf(a.child).map(names => aliases ++ names.drop(aliases.size))
       case a: AliasedRelation =>
         outputColumnNamesOf(a.child)
       case n: NamedRelation =>
@@ -406,6 +404,8 @@ object GenSQL extends Phase("generate-sql"):
       // Operators that keep the columns, such as where and limit
       case u: UnaryRelation if u.relationType eq u.child.relationType =>
         outputColumnNamesOf(u.child)
+      case _ if AddedColumns.isPivoted(r) =>
+        None
       case _ =>
         columnNamesOf(r.relationType)
 

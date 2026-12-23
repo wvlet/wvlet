@@ -110,6 +110,13 @@ class UnknownColumnOperatorsTest extends UniTest:
     sql("from lineitem as l add l.l_tax as l") shouldContain "select *, l.l_tax as l from"
   }
 
+  test("not take a unit of time or a hidden column for a column of the table") {
+    sql("from events add date_trunc(ts, month) as month", DBType.Snowflake) shouldContain
+      "select *, "
+    sql("from events add rowid as rowid") shouldContain "select *, "
+    sql("from events add month + 1 as month") shouldContain "* replace (month + 1 as month)"
+  }
+
   test("not list the columns of a pivot, which its values name") {
     val q =
       """from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)

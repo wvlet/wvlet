@@ -60,3 +60,13 @@ agg k.sum as total
 select *, 1 as m
 add m + 1 as m
 test _.rows should be [[1, 10, 20, 2]]
+
+with p as {
+  from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)
+  pivot on s
+  group by id
+  agg k.sum as total
+}
+from p
+add id + 1 as id, 5 as total
+test _.rows should be [[2, 10, 20, 5]]
