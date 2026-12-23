@@ -151,8 +151,11 @@ class ServerDuckDBFilesTest extends UniTest:
         if info.errors.headOption.map(_.statusCode) != Some(StatusCode.PERMISSION_DENIED) then
           fail(s"${q} is ${info.status}: ${info.errors.map(_.message)}")
       }
-      run(sql(s"select * from read_csv('${csv}')")).errors.head.message shouldContain
-        "--duckdb-external-access"
+      // A path with 403 in it isn't an HTTP 403
+      Seq(csv, dir.resolve("403.csv")).foreach { path =>
+        run(sql(s"select * from read_csv('${path}')")).errors.head.message shouldContain
+          "--duckdb-external-access"
+      }
       Files.exists(out) shouldBe false
       Files.exists(dir.resolve("x.db")) shouldBe false
       requests.get shouldBe 0
