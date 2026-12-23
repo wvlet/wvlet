@@ -19,7 +19,6 @@ import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
-import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
@@ -34,7 +33,6 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.distributed.DatabaseSink
 import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.distributed.WriteSink
-import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.TextLines
@@ -1988,25 +1986,7 @@ class LogWarehouse(
           s"data/${tx.tableFolder(t)}/${tx.txId}-${tx.operations.size}-",
           rows,
           storage.deleteAll
-        ) { path =>
-          val stats                          = ColumnStatistics.Collector(schema, ids)
-          var written                        = 0L
-          var bytes: LogFiles.ChecksumStream = null
-          storage.putStream(path) { out =>
-            bytes = LogFiles.ChecksumStream(out)
-            val part =
-              new Iterator[Batch]:
-                def hasNext: Boolean = (written == 0 || bytes.size < fileBytes) && rows.hasNext
-                def next(): Batch    =
-                  val b = rows.next()
-                  stats.add(b)
-                  written += b.size
-                  b
-            // The writer closes `bytes`, which closes `out`
-            DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
-          }
-          WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
-        }
+        )(DatabaseSink.writeFile(storage, _, schema, ids, fieldIds, rows)(_ < fileBytes))
         .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 

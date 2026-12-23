@@ -173,30 +173,20 @@ final case class DatabaseSink(
       schema: Schema,
       rows: Iterator[Batch]
   ): WrittenFile =
-    val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
-    var written                        = 0L
-    var bytes: LogFiles.ChecksumStream = null
-    val memory                         = MemoryContext.current.child()
+    val memory = MemoryContext.current.child()
     // The buffer's spare room, and its copy when it is put
-    def fits: Boolean =
-      bytes.size < fileBytes &&
-        (store.isEmpty || memory.tryReserve(3 * bytes.size - memory.reservedBytes))
+    def fits(size: Long): Boolean =
+      size < fileBytes && (store.isEmpty || memory.tryReserve(3 * size - memory.reservedBytes))
     try
-      storage.putStream(path) { out =>
-        bytes = LogFiles.ChecksumStream(out)
-        val part =
-          new Iterator[Batch]:
-            def hasNext: Boolean = (written == 0 || fits) && rows.hasNext
-            def next(): Batch    =
-              val b = rows.next()
-              stats.add(b)
-              written += b.size
-              b
-        // The writer closes `bytes`, which closes `out`
-        DataFileWriter.writeParquet(bytes, schema, part, columnIds.map(LogTable.fieldIdOf))
-      }
+      DatabaseSink.writeFile(
+        storage,
+        path,
+        schema,
+        columnIds.map(Some(_)),
+        columnIds.map(LogTable.fieldIdOf),
+        rows
+      )(fits)
     finally memory.release()
-    WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 
   end writeOne
 
@@ -204,6 +194,39 @@ end DatabaseSink
 
 object DatabaseSink:
   val DefaultFileBytes: Long = 128L << 20
+
+  /**
+    * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
+    * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
+    * columns to collect statistics of, and `fieldIds` the Parquet field ids
+    */
+  private[engine] def writeFile(
+      storage: LogStorage,
+      path: String,
+      schema: Schema,
+      columnIds: IndexedSeq[Option[Int]],
+      fieldIds: Seq[Int],
+      rows: Iterator[Batch]
+  )(hasRoom: Long => Boolean): WrittenFile =
+    val stats                          = ColumnStatistics.Collector(schema, columnIds)
+    var written                        = 0L
+    var bytes: LogFiles.ChecksumStream = null
+    storage.putStream(path) { out =>
+      bytes = LogFiles.ChecksumStream(out)
+      val part =
+        new Iterator[Batch]:
+          def hasNext: Boolean = (written == 0 || hasRoom(bytes.size)) && rows.hasNext
+          def next(): Batch    =
+            val b = rows.next()
+            stats.add(b)
+            written += b.size
+            b
+      // The writer closes `bytes`, which closes `out`
+      DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
+    }
+    WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
+
+end DatabaseSink
 
 /**
   * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to. Only the
