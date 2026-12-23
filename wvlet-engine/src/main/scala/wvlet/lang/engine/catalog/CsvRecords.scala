@@ -55,6 +55,9 @@ private[catalog] final class CsvRecords(
   // No quote is at or after this position of the text
   private var noQuoteFrom: Long = Long.MaxValue
 
+  // What closes reads of the text outside the window
+  private var ahead: Array[Byte] = null
+
   def data: Array[Byte]       = buf
   def starts: Array[Int]      = fieldStarts
   def ends: Array[Int]        = fieldEnds
@@ -218,7 +221,8 @@ private[catalog] final class CsvRecords(
   private def closes(from: Long): Boolean =
     if from >= noQuoteFrom then
       return false
-    val ahead  = new Array[Byte](LookAhead)
+    if ahead == null then
+      ahead = new Array[Byte](LookAhead)
     var at     = from
     var n      = 0
     var i      = 0

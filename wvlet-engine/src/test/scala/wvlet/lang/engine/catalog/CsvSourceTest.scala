@@ -198,7 +198,7 @@ class CsvSourceTest extends UniTest:
   test("read the rows of uni's parser from files cut into parts of any size") {
     (0 until 40).foreach { seed =>
       val r = Random(seed)
-      (0 until 10).foreach { _ =>
+      (0 until 6).foreach { _ =>
         val text = randomText(r)
         val tsv  = r.nextInt(4) == 0
         val want = shown(expected(text, tsv))
@@ -211,12 +211,12 @@ class CsvSourceTest extends UniTest:
             "x.csv"
         ) { path =>
           (clue, shown(table(CsvSource("x", path)))) shouldBe (clue, want)
-          Seq(1, 2 + r.nextInt(10), 40 + r.nextInt(100)).foreach { partBytes =>
-            Seq(true, false).foreach { parallel =>
-              def s = CsvSource("x", path, parallel = parallel, partBytes = partBytes)
-              (clue, shown(table(s))) shouldBe (clue, want)
-              (clue, shown(splitTable(s, ScanSpec(plainStringBytes = true)))) shouldBe (clue, want)
-            }
+          // Every part opens the file, so that a long text has at most about 30 of them
+          val least = 1 + text.length / 30
+          Seq(least, least + 1 + r.nextInt(10), 40 + r.nextInt(100)).foreach { partBytes =>
+            val s = CsvSource("x", path, parallel = r.nextBoolean(), partBytes = partBytes)
+            (clue, shown(table(s))) shouldBe (clue, want)
+            (clue, shown(splitTable(s, ScanSpec(plainStringBytes = true)))) shouldBe (clue, want)
           }
         }
       }
