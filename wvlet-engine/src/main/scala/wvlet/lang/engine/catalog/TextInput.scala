@@ -33,6 +33,9 @@ private[catalog] object TextInput:
       */
     def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int
 
+    /** The error of an input that isn't what it was when it was first read */
+    def changed: Exception
+
   def ofBytes(bytes: Array[Byte]): TextInput =
     new TextInput with Reader:
       def size: Long                                                               = bytes.length
@@ -42,6 +45,8 @@ private[catalog] object TextInput:
         if n > 0 then
           System.arraycopy(bytes, position.toInt, buffer, offset, n)
         n
+
+      def changed: Exception = IllegalStateException("The bytes of a text changed")
 
   /**
     * The local file at `path` while it has `version`: what `reading` returns was read of that
@@ -53,11 +58,13 @@ private[catalog] object TextInput:
       def reading[A](body: Reader => A): A =
         LocalSnapshot.checked(path, Some(version)) {
           val f = FileSystem.openFile(IOPath.parse(path), OpenOptions.readOnly)
-          try body(FileReader(f))
+          try body(FileReader(path, f))
           finally f.close()
         }
 
-  private final class FileReader(f: FileHandle) extends Reader:
+  private final class FileReader(path: String, f: FileHandle) extends Reader:
+    def changed: Exception = LocalSnapshot.changed(path)
+
     def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
       var total = 0
       var eof   = false

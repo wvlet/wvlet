@@ -274,6 +274,44 @@ class CsvSourceTest extends UniTest:
     }
   }
 
+  test("read little of the next part to finish a record") {
+    val text  = ("a,b\n" + "12345,abcdefgh\n" * 40000).getBytes("UTF-8")
+    var bytes = 0L
+    val input = TextInput.ofBytes(text)
+    val part  = 100000
+    input.reading { r =>
+      val counted =
+        new TextInput.Reader:
+          def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
+            bytes += length
+            r.read(position, buffer, offset, length)
+          def changed: Exception = r.changed
+      val records = CsvRecords(counted, text.length, ',', 0, part + 1)
+      while records.next(part) do
+        (
+      )
+      records.position >= part shouldBe true
+    }
+    bytes < part * 2 shouldBe true
+  }
+
+  test("say that a query reads a file in parts only for a large plain file") {
+    withFile("a\n1\n2\n".getBytes("UTF-8")) { path =>
+      CsvSource("x", path, partBytes = 2).isReadInParts shouldBe true
+      CsvSource("x", path).isReadInParts shouldBe false
+      JsonSource("x", path).isReadInParts shouldBe false
+    }
+  }
+
+  test("describe whether a file is read in parallel") {
+    withFile("a\n1\n".getBytes("UTF-8")) { path =>
+      Seq(true, false).foreach { parallel =>
+        val d = CsvSource("x", path, parallel = parallel).descriptor.get
+        SourceDescriptor.open(d).asInstanceOf[CsvSource].parallel shouldBe parallel
+      }
+    }
+  }
+
   test("fail when a large file changes between its two reads") {
     val text = "a,b\n" + "1,2\n" * 100
     withFile(text.getBytes("UTF-8")) { path =>

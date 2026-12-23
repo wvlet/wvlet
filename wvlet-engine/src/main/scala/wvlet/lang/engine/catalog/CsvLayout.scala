@@ -60,7 +60,11 @@ private[catalog] case class CsvLayout(
     val all   = columns
     val cells = read.map(i => header.lastIndexOf(header(i))).toArray
     val out   =
-      read.map(i => CsvColumn(all(i)._2, part.rows, part.end - part.start, stringBytes)).toArray
+      read
+        .map(i =>
+          CsvColumn(all(i)._2, part.rows, (part.end - part.start) / header.size, stringBytes)
+        )
+        .toArray
     input.reading { r =>
       val records = CsvRecords(r, input.size, delimiter, part.start, CsvLayout.window(part))
       var n       = 0
@@ -69,7 +73,7 @@ private[catalog] case class CsvLayout(
           QueryToken.check()
         n += 1
         if n > part.rows then
-          throw IllegalStateException("The text has more rows than its layout")
+          throw r.changed
         val b      = records.data
         val fields = records.fieldCount
         var c      = 0
@@ -81,7 +85,7 @@ private[catalog] case class CsvLayout(
             out(c).add(b, records.starts(f), records.ends(f), records.escaped(f))
           c += 1
       if n != part.rows then
-        throw IllegalStateException("The text has fewer rows than its layout")
+        throw r.changed
     }
     Batch(out.map(_.result()), part.rows)
 
@@ -250,6 +254,7 @@ private[catalog] sealed abstract class CsvColumn(rows: Int):
     n += 1
 
 private[catalog] object CsvColumn:
+  /** A column of `rows` values, whose text has about `textBytes` */
   def apply(t: PType, rows: Int, textBytes: Long, stringBytes: Boolean): CsvColumn =
     t match
       case PType.Int64 =>
@@ -293,7 +298,7 @@ private[catalog] object CsvColumn:
     def result(): Vec = StrVec(values, nulls)
 
   private final class StringBytes(rows: Int, textBytes: Long) extends CsvColumn(rows):
-    private var bytes   = new Array[Byte](math.min(math.max(textBytes / 8, 64L), 1L << 20).toInt)
+    private var bytes   = new Array[Byte](math.min(math.max(textBytes, 64L), 1L << 20).toInt)
     private var used    = 0
     private var ascii   = true
     private val offsets = new Array[Int](rows + 1)

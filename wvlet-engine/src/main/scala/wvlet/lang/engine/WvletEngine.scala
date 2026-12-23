@@ -202,7 +202,7 @@ class WvletEngine(
             case s if isRemote =>
               schemaType(s.schema.fields.map(f => f.name -> f.ptype.toDataType))
             case c: CsvSource =>
-              schemaType(CsvTypes.ofFile(c.path).map((name, t) => name -> t.toDataType))
+              schemaType(CsvTypes.ofFile(c.path, c.parallel).map((name, t) => name -> t.toDataType))
           }
           .filter(_.fields.nonEmpty)
       catch

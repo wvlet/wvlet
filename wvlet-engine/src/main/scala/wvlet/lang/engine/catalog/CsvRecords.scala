@@ -21,8 +21,9 @@ import java.nio.charset.StandardCharsets
 
 /**
   * Reads the records of a CSV text from the record that starts at `start`, holding one window of
-  * the text. The fields of the record that [[next]] read are bytes `starts(i)` until `ends(i)` of
-  * [[data]], and `escaped(i)` when they hold doubled quotes.
+  * the text, of `window` bytes unless a record is longer. The fields of the record that [[next]]
+  * read are bytes `starts(i)` until `ends(i)` of [[data]], and `escaped(i)` when they hold doubled
+  * quotes.
   *
   * Any text reads as records, as uni's lenient parser with ragged rows does: a quote inside an
   * unquoted field is text, a quoted field with text after its closing quote, or without one, is
@@ -82,10 +83,16 @@ private[catalog] final class CsvRecords(
           .QUERY_EXECUTION_FAILURE
           .newException(s"A CSV record is longer than ${MaxWindow / 2} bytes")
       buf = java.util.Arrays.copyOf(buf, limit * 2)
-    val want = math.min((buf.length - limit).toLong, size - base - limit).toInt
+    // Past the first window only the rest of its last record is needed, however long that is
+    val most =
+      if base + limit >= start + window then
+        math.max(limit, LookAhead)
+      else
+        buf.length
+    val want = math.min(math.min(buf.length - limit, most).toLong, size - base - limit).toInt
     val n    = reader.read(base + limit, buf, limit, want)
     if n < want then
-      throw java.io.EOFException(s"The text ended at ${base + limit + n}, before ${size}")
+      throw reader.changed
     limit += n
 
   /** Move to the first line that starts at or after the current position plus one */

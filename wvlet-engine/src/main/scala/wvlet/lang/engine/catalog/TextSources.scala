@@ -274,6 +274,9 @@ sealed abstract class TextSource extends TableSource:
   /** Whether this source reads a local file that [[pinned]] can hold to one version */
   private[engine] def isPinnable: Boolean = isLocalFile && version.isEmpty
 
+  /** Whether a query reads the local file more than once, so that the reads need one version */
+  private[engine] def isReadInParts: Boolean = false
+
   // The source that pinned gave last, with when it was taken
   @volatile
   private var lastPinned: Option[(TextSource, Long)] = None
@@ -386,13 +389,15 @@ class CsvSource(
     held: Option[Array[Byte]] = None,
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
     val version: Option[FileVersion] = None,
-    parallel: Boolean = true,
+    val parallel: Boolean = true,
     partBytes: Int = CsvLayout.PartBytes
 ) extends TextSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
-    Option.when(isLocalFile)(SourceDescriptor.Csv(name, SourceDescriptor.absolute(path), version))
+    Option.when(isLocalFile)(
+      SourceDescriptor.Csv(name, SourceDescriptor.absolute(path), version, parallel)
+    )
 
   protected def isLocalFile: Boolean =
     held.isEmpty && (beforeRows eq TextSource.anySize) && !RemoteAccess.isRemote(path)
@@ -404,6 +409,9 @@ class CsvSource(
     parallel = parallel,
     partBytes = partBytes
   )
+
+  override private[engine] def isReadInParts: Boolean =
+    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
 
   // The parts of a large file, or the batches of any other text
   private case class Loaded(layout: CsvLayout, input: Option[TextInput], batches: IndexedSeq[Batch])

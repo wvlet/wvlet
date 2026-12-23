@@ -972,8 +972,7 @@ class Planner(
 
   private def pinned(s: TableSource): TableSource =
     s match
-      // A large file is read twice, for its types and for its rows
-      case t: TextSource if t.isPinnable =>
+      case t: TextSource if t.isPinnable && (pinsLocalFiles || t.isReadInParts) =>
         pinnedText(t)
       case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
         pinnedLocal(p)

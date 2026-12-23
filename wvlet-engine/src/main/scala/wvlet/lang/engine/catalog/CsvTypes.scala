@@ -27,10 +27,10 @@ object CsvTypes:
     * The columns of the local file at `path`, kept while the file doesn't change. None for a pipe
     * or a link to it, which can be read only once, by the query
     */
-  def ofFile(path: String): Seq[(String, PType)] =
+  def ofFile(path: String, parallel: Boolean = true): Seq[(String, PType)] =
     FileVersion.of(path) match
       case Some(v) =>
-        CsvLayoutCache.getOrElseUpdate(path, v).columns
+        CsvLayoutCache.getOrElseUpdate(path, v, parallel).columns
       case None =>
         Nil
 
