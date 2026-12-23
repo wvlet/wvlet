@@ -104,7 +104,7 @@ class LogCatalogCheckTest extends UniTest:
         retiredFiles = 2,
         SegmentRef("segments/3-a", 1L, 5),
         Map(t -> files),
-        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3))),
+        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3), Some(("t1", "t3")))),
         Map(
           LogId(2, 0, 0) -> Seq(WorkspaceChunk("a.md", "b/c.md", SegmentRef("segments/3-d", 4L, 4)))
         )
@@ -114,11 +114,15 @@ class LogCatalogCheckTest extends UniTest:
     hex(CatalogRoots.encode(r)) shouldBe goldenRoot
     CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
     // Before format 3, the sets have no file index
-    val format2 = r.copy(tables = Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)), format = 2)
+    val format2 = r.copy(
+      tables = Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      state = r.state.copy(commits = r.state.commits.map(_.copy(txIds = None))),
+      format = 2
+    )
     CatalogRoots.decode(unhex(goldenRootFormat2)) shouldBe format2
     // A format 1 root has no workspace chunks: its `relations` segment holds every workspace row
     CatalogRoots.decode(unhex(goldenRootFormat1)) shouldBe
-      format2.copy(state = r.state.copy(workspaces = Map.empty), format = 1)
+      format2.copy(state = format2.state.copy(workspaces = Map.empty), format = 1)
   }
 
   test("should read a partition set's checksum column, null when unknown") {
@@ -280,8 +284,8 @@ class LogCatalogCheckTest extends UniTest:
       "6f6f742d332d782d302e706172717565740214cd04d290c399ac7365676d656e74732f332d6505" +
       "0294020000009403000000ccc802c0c090b03031323334353637383961626364656698cd03e801" +
       "0a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e74732f332d6202" +
-      "049193000393ac7365676d656e74732f332d6303039192930200009195a4612e6d64a6622f632e" +
-      "6d64ac7365676d656e74732f332d64040416b851ae"
+      "049195000393ac7365676d656e74732f332d630303a27431a274339192930200009195a4612e6d" +
+      "64a6622f632e6d64ac7365676d656e74732f332d6404045d863e65"
 
   private val goldenRootFormat2 =
     "575652540302939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LocalLogStorage
 import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
@@ -35,5 +36,25 @@ class LogGoldenDatabaseTest extends UniTest:
         LogGoldenDatabases.describe(db) shouldBe expected
       }
     }
+
+  test("should replace a root of an older format, keeping every read") {
+    val src = LogGoldenDatabases.folder("1.0-binary")
+    val db  = s"target/lstore-golden/${System.nanoTime()}-upgraded"
+    LogGoldenDatabases.copy(s"${src}/db", db)
+    def reads(c: LogCatalog) = (0L to c.head).map(s =>
+      (CatalogStateHash.of(c.at(s)), c.at(s).partitions.map((k, p) => (k, p.file.path)).toSeq)
+    )
+    val c      = LogCatalog.open(LocalLogStorage(db))
+    val before = reads(c)
+    c.root.map(_.format) shouldBe Some(2)
+    val t = c.latest.tables.find((id, _) => c.latest.files(id).nonEmpty).get._1
+    c.commit(Seq(CatalogOp.RetireFiles(t, Seq(c.latest.files(t).head._1))))
+    c.compact(stateHash = true).map(_.format) shouldBe Some(3)
+    val upgraded = LogCatalog.open(LocalLogStorage(db))
+    upgraded.root shouldBe c.root
+    Seq(c, upgraded).foreach(x => reads(x).take(before.size) shouldBe before)
+    reads(upgraded) shouldBe reads(LogCatalog.open(LocalLogStorage(db), maxRootSeq = 0))
+    LogCatalogCheck.run(LocalLogStorage(db)).issues shouldBe Nil
+  }
 
 end LogGoldenDatabaseTest

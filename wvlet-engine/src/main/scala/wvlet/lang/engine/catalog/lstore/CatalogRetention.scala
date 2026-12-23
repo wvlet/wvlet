@@ -463,16 +463,10 @@ object CatalogExpiry:
     def nameKey: (Option[LogId], String) = (schema, name.toLowerCase)
 
   /** The time of each version of `c` up to `head`, in version order */
-  private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = c
-    .relations
-    .commits
-    .at(head)
-    .scan()
-    .map(_._2)
-    .toSeq
-    .groupMapReduce(_.seq)(_.timeMillis)(_ max _)
-    .toSeq
-    .sortBy(_._1)
+  private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = CatalogView(
+    c.relations,
+    head
+  ).commits.map(_._2).toSeq.groupMapReduce(_.seq)(_.timeMillis)(_ max _).toSeq.sortBy(_._1)
 
   /**
     * The tables and workspaces of branch `c` dropped at or before `head` and not restored since, by

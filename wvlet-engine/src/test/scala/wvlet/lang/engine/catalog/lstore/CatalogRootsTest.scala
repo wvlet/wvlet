@@ -216,12 +216,13 @@ class CatalogRootsTest extends UniTest:
   test("should index files by id, whatever their order, dates, and removals") {
     val rnd = scala.util.Random(11)
     for _ <- 0 until 200 do
-      val ids = Seq
-        .fill(rnd.nextInt(60) + 1)(
-          FileId(rnd.nextInt(8) + 1, rnd.nextInt(3), rnd.nextInt(3), rnd.nextInt(5))
-        )
-        .distinct
-        .sorted
+      val ids =
+        Seq
+          .fill(rnd.nextInt(60) + 1)(
+            FileId(rnd.nextInt(8) + 1, rnd.nextInt(3), rnd.nextInt(3), rnd.nextInt(5))
+          )
+          .distinct
+          .sorted
       val files = ids.map(f =>
         IndexedFile(
           f,
@@ -244,9 +245,7 @@ class CatalogRootsTest extends UniTest:
         val f = FileId(seq, tx, op, n)
         index.lookup(f) shouldBe files.find(_.id == f)
     // One file per commit is one run, however many
-    FileIndex
-      .of((1 to 10000).map(s => IndexedFile(FileId(s, 0, 0, 0), None)))
-      .runCount shouldBe 1
+    FileIndex.of((1 to 10000).map(s => IndexedFile(FileId(s, 0, 0, 0), None))).runCount shouldBe 1
   }
 
   test("should rewrite only the root sets that lost files, and merge small neighbours") {

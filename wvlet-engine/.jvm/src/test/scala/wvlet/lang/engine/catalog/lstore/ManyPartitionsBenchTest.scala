@@ -23,12 +23,12 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 /**
-  * Open time, heap, lookup, and drop of one table with many data files, listed in partition sets, one
-  * file per commit, or one file per commit at random among another table's commits (`mixed`, whose
-  * file ids compress worst). Catalog entries only: no data file exists. Runs only with the marker file
-  * `target/many-partitions-bench`, whose `key=value` lines set `sets`, `inline`, and `mixed` (file
-  * counts, comma separated) and `set_files` (files per partition set, default 10000). Writes
-  * `target/many-partitions-bench.txt`
+  * Open time, heap, lookup, and drop of one table with many data files, listed in partition sets,
+  * one file per commit, or one file per commit at random among another table's commits (`mixed`,
+  * whose file ids compress worst). Catalog entries only: no data file exists. Runs only with the
+  * marker file `target/many-partitions-bench`, whose `key=value` lines set `sets`, `inline`, and
+  * `mixed` (file counts, comma separated) and `set_files` (files per partition set, default 10000).
+  * Writes `target/many-partitions-bench.txt`
   */
 class ManyPartitionsBenchTest extends UniTest:
   private val marker  = IOPath.parse("target/many-partitions-bench")
@@ -151,9 +151,9 @@ class ManyPartitionsBenchTest extends UniTest:
         seqOf(opened.commit(Seq(RetireFiles(t, retired), AddFiles(t, 1, Seq(file(n))))))
       )
       val (_, againMs) = timed(opened.compact())
-      val beforeDrop  = bytesUnder(storage, "log/")
-      val (_, dropMs) = timed(seqOf(opened.commit(Seq(DropTable(t)))))
-      val dropBytes   = bytesUnder(storage, "log/") - beforeDrop
+      val beforeDrop   = bytesUnder(storage, "log/")
+      val (_, dropMs)  = timed(seqOf(opened.commit(Seq(DropTable(t)))))
+      val dropBytes    = bytesUnder(storage, "log/") - beforeDrop
       opened.latest.tableId("t") shouldBe None
       def mb(b: Long) = b / 1e6
       out ++=

@@ -113,12 +113,13 @@ object FileIndex:
         f.n
 
   // The one field in which `b` is after `a`, all others equal
-  private def stepOf(a: FileId, b: FileId): Option[(Int, Long)] =
-    (StepSeq to StepN).filter(x => field(a, x) != field(b, x)) match
-      case Seq(x) =>
-        Some(x -> (field(b, x) - field(a, x)))
-      case _ =>
-        None
+  private def stepOf(a: FileId, b: FileId): Option[(Int, Long)] = (StepSeq to StepN).filter(x =>
+    field(a, x) != field(b, x)
+  ) match
+    case Seq(x) =>
+      Some(x -> (field(b, x) - field(a, x)))
+    case _ =>
+      None
 
   /** The index of `files`, which are in id order without repeats */
   def of(files: Iterable[IndexedFile]): FileIndex =
@@ -142,9 +143,10 @@ object FileIndex:
     FileIndex(runs.result())
 
   /**
-    * The segment payload: `[["file_ids", [[seq, tx, op, n, axis, step, length, since, removed]
-    * ...]]]`, where `seq` is the difference from the run before, and `since` (or nil) and `removed`
-    * (nil: live) are differences from the run's own seq
+    * The segment payload: `[["file_ids",
+    * [[seq, tx, op, n, axis, step, length, since, removed] ...]]]`, where `seq` is the difference
+    * from the run before, and `since` (or nil) and `removed` (nil: live) are differences from the
+    * run's own seq
     */
   def encode(index: FileIndex): Array[Byte] = LogSegmentCodec.encode(formatVersion, value(index))
 
@@ -227,6 +229,7 @@ object FileIndex:
         FileIndex(runs.toIndexedSeq)
       case other =>
         bad(other)
+    end match
 
   end decode
 

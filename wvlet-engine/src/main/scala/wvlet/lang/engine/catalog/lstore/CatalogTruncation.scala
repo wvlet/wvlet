@@ -121,7 +121,7 @@ object CatalogTruncation:
     then
       0
     else
-      if b.root.exists(_.columnar) then
+      if (b +: readers.map(_._1)).exists(_.root.exists(_.columnar)) then
         b.requireColumnarRoots()
       // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
       (b +: readers.map(_._1)).foreach(r => LogTruncationMarks.put(r.storage, horizon))

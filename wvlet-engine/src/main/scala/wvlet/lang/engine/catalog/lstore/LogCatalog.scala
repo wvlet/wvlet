@@ -147,7 +147,9 @@ class LogCatalog private (
   @volatile
   private[lstore] var rootChunkPaths: Int = CatalogSegments.chunkPaths
 
-  /** The number of files per root partition set the roots this catalog writes hold */
+  /**
+    * The number of files per root partition set, and of commits per chunk, in the roots it writes
+    */
   @volatile
   private[lstore] var rootSetFiles: Int = CatalogRoots.setFiles
 
@@ -250,8 +252,8 @@ class LogCatalog private (
   }
 
   /**
-    * Stops builds that can't read format 3 roots from opening the database, before its truncated log
-    * depends on one
+    * Stops builds that can't read format 3 roots from opening the database, before its truncated
+    * log depends on one
     */
   private[lstore] def requireColumnarRoots(): Unit =
     val f = Set(LogProtocol.ColumnarRoots)
@@ -365,7 +367,8 @@ class LogCatalog private (
         retiredFiles,
         database,
         pruning,
-        rootChunkPaths
+        rootChunkPaths,
+        rootSetFiles
       )
       val built = CatalogRoots
         .build(relations, relations.root, seq, content, database, pruning, rootSetFiles)

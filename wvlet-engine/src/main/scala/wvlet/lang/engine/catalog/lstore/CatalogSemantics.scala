@@ -90,9 +90,7 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
     .tombstones
     .upsert((id, file), true, seq)
 
-  override def setRetiredAll(id: LogId, op: LogId): Unit = relations
-    .retiredAll
-    .upsert(id, op, seq)
+  override def setRetiredAll(id: LogId, op: LogId): Unit = relations.retiredAll.upsert(id, op, seq)
 
   override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
     row match
@@ -300,10 +298,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def change(id: LogId): Option[TableChange] = changes.get(id).orElse(base.change(id))
 
-  protected override def heldFiles(
-      id: LogId,
-      from: FileId
-  ): Iterator[(FileId, PartitionRow)] =
+  protected override def heldFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
     files.get(id) match
       case None =>
         base.ownFiles(id, from)
@@ -334,8 +329,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def tombstoned(id: LogId, file: FileId): Boolean =
     tombs.contains((id, file)) || base.tombstoned(id, file)
 
-  override def setRetired(id: LogId, pointer: LogId): Boolean =
-    base.setRetired(id, pointer)
+  override def setRetired(id: LogId, pointer: LogId): Boolean = base.setRetired(id, pointer)
 
   override def retiredAll(id: LogId): Option[LogId] = allGone.get(id).orElse(base.retiredAll(id))
 
@@ -363,7 +357,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setTable(id: LogId, row: Option[TableRow]): Unit  = tables += id      -> row
   override def setChange(id: LogId, change: TableChange): Unit   = changes += id     -> change
   override def addTombstone(id: LogId, file: FileId): Unit       = tombs += ((id, file))
-  override def setRetiredAll(id: LogId, op: LogId): Unit         = allGone += id -> op
+  override def setRetiredAll(id: LogId, op: LogId): Unit         = allGone += id     -> op
   override def setSnapshot(name: String, row: SnapshotRow): Unit = snapshots += name -> row
   override def addCommit(txId: String, row: CommitRow): Unit     = txIds += txId
   override def setColumns(id: LogId, v: Int, cs: Seq[(Int, ColumnRow)]) = columns += (id, v) -> cs
@@ -373,7 +367,6 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
     sets += id -> (sets.getOrElse(id, Map.empty) + (pointer -> row))
-
 
   override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit = wss += id -> row
 
@@ -1586,6 +1579,8 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
               case _ =>
             }
         }
+
+  end prepare
 
   override def applyBatch(batch: LogBatch, seq: Long): Unit =
     val store          = RelationStore(relations, seq)

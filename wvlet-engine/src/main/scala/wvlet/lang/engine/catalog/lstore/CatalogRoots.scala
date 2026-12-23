@@ -27,8 +27,8 @@ import scala.util.control.NonFatal
 
 /**
   * What a root records of the files of one of its partition sets: the segment with their
-  * [[FileIndex]], the least and greatest id, their bytes, the oldest seq their rows date from, and in
-  * a history set the least and greatest seq that removed one
+  * [[FileIndex]], the least and greatest id, their bytes, the oldest seq their rows date from, and
+  * in a history set the least and greatest seq that removed one
   */
 case class RootSetIndex(
     segment: SegmentRef,
@@ -63,10 +63,10 @@ case class TableRoot(sets: Seq[RootSet], absorbed: Seq[LogId]):
 
 /**
   * A root of the catalog at `seq` (`roots/<seq>`): every data file added at or before `seq`, by
-  * table, in partition sets, which are the only copy a catalog that adopts the root has of them. The
-  * root is only an access path: the files a read sees are those of full replay
-  * (`WvletFormal/LogCatalog/Roots.lean` and `ColumnarRoots.lean`). `state` holds the other relations
-  * at `seq`, so the catalog replays only the batches after it. `stateHash` is the
+  * table, in partition sets, which are the only copy a catalog that adopts the root has of them.
+  * The root is only an access path: the files a read sees are those of full replay
+  * (`WvletFormal/LogCatalog/Roots.lean` and `ColumnarRoots.lean`). `state` holds the other
+  * relations at `seq`, so the catalog replays only the batches after it. `stateHash` is the
   * [[CatalogStateHash]] at `seq` when the root was written with one, which `wvlet catalog check`
   * compares with full replay. A root of a `format` before 3 has the files in `state` too, and its
   * partition sets only for their statistics
@@ -238,7 +238,13 @@ object CatalogRoots extends LogSupport:
                             BoolValue(live),
                             index*
                           )
-                        ) if index.size == (if r.version >= 3 then 1 else 0) =>
+                        )
+                        if index.size == (
+                          if r.version >= 3 then
+                            1
+                          else
+                            0
+                        ) =>
                       RootSet(
                         PartitionSet(
                           path,
@@ -265,8 +271,8 @@ object CatalogRoots extends LogSupport:
   end decode
 
   /**
-    * The latest root of `storage` at or before `maxSeq` that can be decoded and whose partition sets
-    * and file indexes (in `database`) are intact. A root that can't be read is skipped with a
+    * The latest root of `storage` at or before `maxSeq` that can be decoded and whose partition
+    * sets and file indexes (in `database`) are intact. A root that can't be read is skipped with a
     * warning, so a catalog falls back to an earlier root or to full replay
     */
   def read(storage: LogStorage, database: LogStorage, maxSeq: Long): Option[CatalogRoot] = readWith(
@@ -304,9 +310,9 @@ object CatalogRoots extends LogSupport:
     * checksum is skipped like one whose partition sets are. For opening, so it starts from the root
     * `roots/latest` names (`0`: none yet; `hint` when already read), when the log still follows it,
     * and lists `roots/` only without a usable hint. With `lazyFiles`, what a reader reads on first
-    * use isn't read or checked here: the workspace chunks, and the partition sets and file indexes
-    * of a root of format 3. Without it, the root returned is intact as a whole, which truncation
-    * relies on
+    * use isn't read or checked here: the workspace chunks, and the partition sets, file indexes,
+    * and commit chunks of a root of format 3. Without it, the root returned is intact as a whole,
+    * which truncation relies on
     */
   private[lstore] def load(
       storage: LogStorage,
@@ -339,11 +345,11 @@ object CatalogRoots extends LogSupport:
         readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail, lazyFiles)(
           segmentsOf
         ).filter((r, _) => followed(storage, r, readAll))
-          .orElse(
-            readWith(storage, database, maxSeq, segments = true, tail, lazyFiles)(segmentsOf)
-          )
+          .orElse(readWith(storage, database, maxSeq, segments = true, tail, lazyFiles)(segmentsOf))
       case _ =>
         readWith(storage, database, maxSeq, segments = true, tail, lazyFiles)(segmentsOf)
+
+  end load
 
   /**
     * Whether the log still holds every batch after root `r`, so a reader can start from it without
@@ -408,7 +414,7 @@ object CatalogRoots extends LogSupport:
         if !segments then
           Nil
         else if lazyFiles then
-          root.state.sharedSegments
+          root.state.openSegments
         else
           root.state.segments
       val paths = (sets.map(_.set.path) ++ (named ++ indexes).map(_.path)).distinct
@@ -450,7 +456,7 @@ object CatalogRoots extends LogSupport:
             .CORRUPTED_LOG_RECORD
             .newException(s"File index ${i.path} fails its checksum")
       }
-      val loaded = load(root, p => read.getOrElse(p, None))
+      val loaded  = load(root, p => read.getOrElse(p, None))
       val batches = found.drop(paths.size)
       tail.foreach(_.found = Option.when(batches.forall(_.isDefined))(seq -> batches.map(_.get)))
       Some(root -> loaded)
@@ -478,16 +484,18 @@ object CatalogRoots extends LogSupport:
     val prevSeq  = previous.fold(0L)(_.seq)
     // A horizon that moved since `prev` prunes the history sets of every table
     val moved  = pruning.horizon > 0 && CatalogView(relations, prevSeq).horizon != pruning.horizon
-    val tables =
-      (previous.toSeq.flatMap(_.tables.keys) ++ relations.partitions.entries.map(_._1._1) ++
-        relations.partitionSets.entries.map(_._1._1)).distinct
+    val tables = (
+      previous.toSeq.flatMap(_.tables.keys) ++ relations.partitions.entries.map(_._1._1) ++
+        relations.partitionSets.entries.map(_._1._1)
+    ).distinct
     val parts = tables.flatMap { t =>
-      val tr       = previous.flatMap(_.tables.get(t))
-      val changed  =
+      val tr      = previous.flatMap(_.tables.get(t))
+      val changed =
         tr.isEmpty || relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
       val built =
         if changed || moved then
-          TableRootWriter(relations, t, tr, prevSeq, seq, database, pruning, moved, setFiles).write()
+          TableRootWriter(relations, t, tr, prevSeq, seq, database, pruning, moved, setFiles)
+            .write()
         else
           tr.get
       Option.when(built.sets.nonEmpty || built.absorbed.nonEmpty)(t -> built)
@@ -518,8 +526,7 @@ object CatalogRoots extends LogSupport:
         .takeWhile(_._1._1 == t)
         .collect {
           case ((_, f), vs)
-              if vs.head.addedSeq <= seq && relations.isOwn(t, f) &&
-                !relations.inLargeSet(t, f) =>
+              if vs.head.addedSeq <= seq && relations.isOwn(t, f) && !relations.inLargeSet(t, f) =>
             f -> vs.head.addedSeq
         }
         .toMap
@@ -576,8 +583,9 @@ object CatalogRoots extends LogSupport:
       // The previous live sets, read only when a file of theirs was removed
       val parts = prevLive.map { s =>
         val i       = s.index.get
-        val removed = alone.keysIterator.exists(i.mayHold) ||
-          all.exists((op, _) => opOrder.lt(i.first.opId, op))
+        val removed =
+          alone.keysIterator.exists(i.mayHold) ||
+            all.exists((op, _) => opOrder.lt(i.first.opId, op))
         if removed then
           Right(source.scanRoot(s.set).map(f => f.copy(removed = removalOf(f.id))))
         else
@@ -585,15 +593,16 @@ object CatalogRoots extends LogSupport:
       }
       val added = (inMemory ++ absorbedFiles).sortBy(_.id)
       val gone  = (parts.flatMap(_.getOrElse(Nil)) ++ added).filter(_.removed != Long.MaxValue)
-      val live  = pack(
-        parts.map(_.map(_.filter(_.removed == Long.MaxValue))) :+
-          Right(added.filter(_.removed == Long.MaxValue)),
-        live = true
-      )(_.sortBy(_.id))
-      val history = pack(
-        prevHist.map(pruned) :+ Right(gone.filter(retained)),
-        live = false
-      )(_.sortBy(f => (f.removed, f.id)))
+      val live  =
+        pack(
+          parts.map(_.map(_.filter(_.removed == Long.MaxValue))) :+
+            Right(added.filter(_.removed == Long.MaxValue)),
+          live = true
+        )(_.sortBy(_.id))
+      val history =
+        pack(prevHist.map(pruned) :+ Right(gone.filter(retained)), live = false)(
+          _.sortBy(f => (f.removed, f.id))
+        )
       TableRoot(live ++ history, previous.toSeq.flatMap(_.absorbed) ++ absorbed.map(_._1))
 
     end write
@@ -616,9 +625,9 @@ object CatalogRoots extends LogSupport:
           Right(kept)
 
     /**
-      * The sets that hold `parts`, in order: a set to keep, or files to write. Files to write take in
-      * the neighbouring sets under half of `setFiles`, so no two neighbours stay that small, and are
-      * cut at `setFiles` in the order of `sorted`
+      * The sets that hold `parts`, in order: a set to keep, or files to write. Files to write take
+      * in the neighbouring sets under half of `setFiles`, so no two neighbours stay that small, and
+      * are cut at `setFiles` in the order of `sorted`
       */
     private def pack(parts: Seq[Either[RootSet, Seq[RootFile]]], live: Boolean)(
         sorted: Seq[RootFile] => Seq[RootFile]
@@ -626,8 +635,8 @@ object CatalogRoots extends LogSupport:
       def small(s: RootSet) = s.set.count * 2 < setFiles
       val out               = Seq.newBuilder[RootSet]
       // Small sets not known yet to be next to files to write, and the files to write
-      var held                    = Vector.empty[RootSet]
-      var files                   = Vector.empty[RootFile]
+      var held          = Vector.empty[RootSet]
+      var files         = Vector.empty[RootFile]
       def flush(): Unit =
         out ++= held
         held = Vector.empty
@@ -659,7 +668,7 @@ object CatalogRoots extends LogSupport:
     end pack
 
     private def writeSet(files: Seq[RootFile], live: Boolean): RootSet =
-      val path  = s"partition_sets/${t}/root-${seq}-${ULID.newULIDString}-${written}.parquet"
+      val path = s"partition_sets/${t}/root-${seq}-${ULID.newULIDString}-${written}.parquet"
       written += 1
       val bytes = PartitionSets.encodeRoot(t.toString, clustered(files), Some(rowGroupBytes))
       if !database.putOwnIfAbsent(path, bytes) then

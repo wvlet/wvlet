@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
@@ -174,6 +175,61 @@ class CatalogRootStateTest extends UniTest:
     val (txId, row) = opened.latest.commits.toSeq.head
     opened.latest.committed(txId) shouldBe true
     row.seq <= opened.root.get.seq shouldBe true
+  }
+
+  test("should find commits in the root's chunks, whatever their ids") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.rootSetFiles = 8
+    def commit(cat: LogCatalog, txId: String): CommitResult =
+      cat
+        .commitAll(
+          Seq(cat.transaction(Seq(CreateSnapshot(s"s-${txId}", None, cat.head)), Nil, txId = txId))
+        )
+        .head
+    val r = Random(5)
+    // Ids in no order, so every chunk's range holds most of them
+    val ids = r.shuffle((100 until 160).toList).map(i => s"tx${i}")
+    ids
+      .zipWithIndex
+      .foreach { (id, i) =>
+        commit(c, id) shouldBe CommitResult.Committed(i + 1L)
+        if i % 7 == 6 then
+          c.compact()
+      }
+    val root   = c.compact().get
+    val chunks = root.state.commits
+    // Small chunks are merged, and no chunk grows past one and a half of the target
+    chunks.size < 12 shouldBe true
+    chunks.forall(_.segment.keys <= 12) shouldBe true
+    chunks.map(_.segment.keys).sum shouldBe ids.size
+    // The root's chunks are the only copy
+    val opened = LogCatalog.open(storage)
+    Seq(c, opened).foreach(x => x.relations.commits.entries.toSeq shouldBe Nil)
+    val replay = LogCatalog.open(storage, maxRootSeq = 0)
+    for x <- Seq(c, opened) do
+      for s <- 0L to x.head do
+        x.at(s).commits.toSeq shouldBe replay.at(s).commits.toSeq
+        x.at(s).commitsAt(s).toSet shouldBe replay.at(s).commitsAt(s).toSet
+      for (id, i) <- ids.zipWithIndex do
+        x.latest.commit(id).map(_.seq) shouldBe Some(i + 1L)
+        x.at(i.toLong).commit(id) shouldBe None
+        commit(x, id).isInstanceOf[CommitResult.Conflict] shouldBe true
+      x.latest.commit("tx1000") shouldBe None
+    // A chunk that can't be read rejects the ids it may hold, and never takes them as new
+    val path  = chunks.last.segment.path
+    val saved = storage.read(path).get
+    storage.delete(path)
+    val other = LogCatalog.open(storage)
+    commit(other, ids.last) match
+      case CommitResult.Conflict(reason) =>
+        reason shouldContain "missing"
+      case x =>
+        fail(s"Expected a rejection: ${x}")
+    // An id after every chunk's range reads none
+    commit(other, "tz") shouldBe CommitResult.Committed(ids.size + 1L)
+    storage.put(path, saved)
+    commit(other, ids.last).isInstanceOf[CommitResult.Conflict] shouldBe true
   }
 
   test("should reuse unchanged file segments and commit chunks") {

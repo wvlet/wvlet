@@ -201,4 +201,44 @@ theorem killAll_dels (seq : Nat) (keys : List K) (vs : List (Row K V))
         · exact absurd (by simp [Row.liveFor, e]; simpa using hn) hl
         · simpa using e
 
+/-! ### Commits -/
+
+/-- A commit's row: its transaction id and its seq. The log's rows are held newest first. -/
+abbrev Commit (K : Type _) := K × Nat
+
+/-- The commit of `tx` a read at `n` sees: the newest at or before `n`. -/
+def commitOf (tx : K) (n : Nat) (cs : List (Commit K)) : Option (Commit K) :=
+  cs.find? fun c => c.1 == tx && decide (c.2 ≤ n)
+
+/-- Looking in the rows after the root, then in its chunks from the newest on, skipping those whose
+id range can't hold the transaction, finds what the whole relation has. -/
+theorem commit_chunks (tx : K) (n : Nat) (tail : List (Commit K)) (chunks : List (List (Commit K)))
+    (mayHold : List (Commit K) → Bool)
+    (hsound : ∀ c ∈ chunks, mayHold c = false → ∀ r ∈ c, r.1 ≠ tx) :
+    (commitOf tx n tail).or ((chunks.filter mayHold).findSome? (commitOf tx n)) =
+      commitOf tx n (tail ++ chunks.flatten) := by
+  simp only [commitOf, List.find?_append]
+  congr 1
+  induction chunks with
+  | nil => simp
+  | cons c cs ih =>
+    have ih' := ih fun d hd => hsound d (List.mem_cons_of_mem _ hd)
+    simp only [List.flatten_cons, List.find?_append]
+    cases hm : mayHold c with
+    | true =>
+      simp only [List.filter_cons, hm, ite_true, List.findSome?_cons, ih']
+      cases h : commitOf tx n c with
+      | none =>
+        have h' : List.find? (fun c => c.1 == tx && decide (c.2 ≤ n)) c = none := h
+        rw [h', Option.none_or]
+      | some b =>
+        have h' : List.find? (fun c => c.1 == tx && decide (c.2 ≤ n)) c = some b := h
+        rw [h', Option.some_or]
+    | false =>
+      have hn : List.find? (fun c => c.1 == tx && decide (c.2 ≤ n)) c = none := by
+        rw [List.find?_eq_none]
+        intro r hr
+        simp [hsound c (by simp) hm r hr]
+      simp [hm, ih', hn]
+
 end Wvlet.LogCatalog.ColumnarRoots

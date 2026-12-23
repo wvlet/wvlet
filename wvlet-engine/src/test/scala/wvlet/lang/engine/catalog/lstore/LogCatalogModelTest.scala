@@ -50,11 +50,11 @@ class LogCatalogModelTest extends UniTest:
     for seed <- seeds do
       val rnd     = Random(seed)
       val storage = newStorage()
-      val procs   = scala.collection.mutable.ArrayBuffer(
-        tuned(LogCatalog.create(storage)),
-        tuned(LogCatalog.open(storage))
-      )
-      var model   = Vector(NState.empty)
+      val procs   = scala
+        .collection
+        .mutable
+        .ArrayBuffer(tuned(LogCatalog.create(storage)), tuned(LogCatalog.open(storage)))
+      var model = Vector(NState.empty)
       for step <- 1 to 50 do
         val proc = procs(rnd.nextInt(procs.size))
         if rnd.nextInt(4) == 0 then
@@ -85,10 +85,12 @@ class LogCatalogModelTest extends UniTest:
               )
           }
         model = next
+      end for
       procs.foreach { p =>
         p.head shouldBe model.size - 1L
         (0 until model.size).foreach(seq => observe(p.at(seq)) shouldBe model(seq).observed(model))
       }
+    end for
 
   end run
 

@@ -191,6 +191,43 @@ class CatalogTruncationTest extends UniTest:
     opened.at(10).files(a).size shouldBe c.at(10).files(a).size
   }
 
+  test("should keep builds that don't know root format 3 out of a truncated log only") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 6 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    val older = LogProtocol.Support()
+    c.compact()
+    // With the whole log, an older build replays past the root it doesn't know
+    LogCatalog.open(storage, support = older).latest.files(a).size shouldBe 6
+    c.expire(keepLast(2), later).logBatches > 0 shouldBe true
+    val e = intercept[WvletLangException](LogCatalog.open(storage, support = older))
+    e.statusCode shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
+    e.getMessage shouldContain "columnar_roots"
+    LogCatalog.open(storage).latest.files(a).size shouldBe 6
+  }
+
+  test("should not truncate behind a root whose partition set or index is damaged") {
+    for damage <- Seq((s: RootSet) => s.set.path, (s: RootSet) => s.index.get.segment.path) do
+      val storage = newStorage()
+      val c       = LogCatalog.create(storage)
+      c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+      val a = c.latest.tableId("a").get
+      for n <- 1 to 6 do
+        c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+      c.compact()
+      storage.put(damage(c.root.get.sets.head), Array[Byte](1))
+      try
+        c.expire(keepLast(2), later)
+      catch
+        case _: WvletLangException =>
+          ()
+      logSeqs(storage).head shouldBe 1
+      LogCatalog.open(storage, maxRootSeq = 0).latest.files(a).size shouldBe 6
+  }
+
   test("should refuse a horizon that moves back") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)
