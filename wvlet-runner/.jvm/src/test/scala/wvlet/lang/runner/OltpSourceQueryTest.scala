@@ -28,6 +28,7 @@ import wvlet.lang.connector.KeyBound
 import wvlet.lang.connector.KeyBounds
 import wvlet.lang.connector.KeyedTable
 import wvlet.lang.model.DataType
+import wvlet.lang.oltp.StoreLock
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.KeyAccess
@@ -339,10 +340,27 @@ class OltpSourceQueryTest extends UniTest:
     val config = app.copy(name = "app2", properties = app.properties + ("path" -> dir.path))
     val p1     = ConnectorProvider(workEnv)
     val p2     = ConnectorProvider(workEnv)
+    def alreadyOpen(c: ConnectorConfig) =
+      intercept[WvletLangException](p2.getConnector(c)).getMessage shouldContain "already open in"
     try
-      p1.getConnector(config).keyedTables.isDefined shouldBe true
-      intercept[WvletLangException](p2.getConnector(config)).getMessage shouldContain
-        "already open in this or another process"
+      // Another process holds the folder's lock
+      val other = StoreLock.acquire(dir.path)
+      try alreadyOpen(config)
+      finally other.release()
+      // Connectors of this process share the store when they agree on its setup
+      val first = p1.getConnector(config)
+      alreadyOpen(config.withProperty("isolation", "si"))
+      alreadyOpen(config.withProperty("ddl", "create table other (id bigint primary key);"))
+      val second = p2.getConnector(config.withName("app3"))
+      val t      = first.keyedTables.get.begin()
+      t.put("stock", Array(1, "shared", 1))
+      t.commit()
+      p1.close()
+      p1.close()
+      second.keyedTables.get.begin().get("stock", Seq(1, "shared")).isDefined shouldBe true
+      intercept[WvletLangException](StoreLock.acquire(dir.path))
+      p2.close()
+      StoreLock.acquire(dir.path).release()
     finally
       p1.close()
       p2.close()

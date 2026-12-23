@@ -44,6 +44,9 @@ import wvlet.lang.oltp.table.ColumnType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
+import java.nio.file.Path
+import scala.collection.mutable
+
 /** Registers the `oltp` connector type */
 class OltpConnectorFactories extends ConnectorFactoryProvider:
   override def factories: Seq[ConnectorFactory] = Seq(OltpConnectorFactory)
@@ -90,14 +93,71 @@ object OltpConnectorFactory extends ConnectorFactory:
     )
     property("path") match
       case Some(path) =>
-        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path), storeConfig))
-        OltpConnector(config.name, store, tables, Some(lock))
+        val shared = OpenStores.acquire(path, OpenStores.Setup(ddl, storeConfig))
+        OltpConnector(config.name, shared.store, tables, () => shared.release())
       case None =>
-        OltpConnector(config.name, OltpStore.inMemory(storeConfig), tables, None)
+        val store = OltpStore.inMemory(storeConfig)
+        OltpConnector(config.name, store, tables, () => store.close())
 
   end create
 
 end OltpConnectorFactory
+
+/**
+  * The store folders open in this process. Connectors of one folder, such as those of several JDBC
+  * connections, share its store and its lock; the last one to close closes them
+  */
+private[connector] object OpenStores:
+  /** What the connectors of one folder must agree on, since it decides how rows are written */
+  case class Setup(ddl: String, config: OltpConfig)
+
+  private class Entry(val setup: Setup, val store: OltpStore, val lock: StoreLock):
+    var users: Int = 0
+
+  private val entries = mutable.HashMap.empty[String, Entry]
+
+  /** One connector's use of a store, until [[release]] */
+  class Use private[OpenStores] (key: String, entry: Entry):
+    private var released = false
+
+    def store: OltpStore = entry.store
+
+    def release(): Unit = OpenStores.synchronized {
+      if !released then
+        released = true
+        entry.users -= 1
+        if entry.users == 0 then
+          entries.remove(key)
+          try entry.store.close()
+          finally entry.lock.release()
+    }
+
+  /**
+    * The store at `path`, opened unless this process has it open
+    *
+    * @throws wvlet.lang.api.WvletLangException
+    *   INVALID_ARGUMENT when another process has it open, or this one with another setup
+    */
+  def acquire(path: String, setup: Setup): Use = synchronized {
+    val key   = Path.of(path).toAbsolutePath.normalize.toString
+    val entry = entries.getOrElseUpdate(
+      key, {
+        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path), setup.config))
+        Entry(setup, store, lock)
+      }
+    )
+    if entry.setup != setup then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The OLTP store at ${path} is already open in this process with other tables or " +
+            "another isolation: use the same schema and isolation, or close it first"
+        )
+    entry.users += 1
+    Use(key, entry)
+  }
+
+end OpenStores
 
 /**
   * A connector over an OLTP store opened in this process: its tables are typed for the compiler,
@@ -107,7 +167,7 @@ class OltpConnector(
     val name: String,
     store: OltpStore,
     oltpTables: Seq[OltpTable],
-    lock: Option[StoreLock]
+    closeStore: () => Unit
 ) extends Connector:
   override def connectorType: String = "oltp"
 
@@ -164,9 +224,7 @@ class OltpConnector(
         finally txn.rollback()
   )
 
-  override def close(): Unit =
-    try store.close()
-    finally lock.foreach(_.release())
+  override def close(): Unit = closeStore()
 
   private class OltpTransaction(tx: Transaction) extends KeyedTransaction:
     override def readVersion: Long = tx.readVersion

@@ -1132,7 +1132,10 @@ lazy val jdbc = project
     allInOneJar :=
       Def.uncached {
         val conv = fileConverter.value
-        val cp   = (Runtime / fullClasspath).value.map(a => conv.toPath(a.data).toFile)
+        // With the `oltp` connector, which isn't on the Runtime classpath (see dependsOn)
+        val cp = ((Runtime / fullClasspath).value ++ (oltp.jvm / Runtime / fullClasspath).value)
+          .map(a => conv.toPath(a.data).toFile)
+          .distinct
         AllInOneJar.write(
           cp,
           target.value / s"wvlet-jdbc-${version.value}-all.jar",
@@ -1140,7 +1143,8 @@ lazy val jdbc = project
         )
       }
   )
-  .dependsOn(runner.jvm)
+  // Provided: wvlet-oltp isn't published, so the POM must not depend on it in compile scope
+  .dependsOn(runner.jvm, oltp.jvm % Provided)
 
 // Hand-written uni-RPC clients live in wvlet-client/src/main/scala. The FrontendRPC shim
 // aggregates the per-service clients so consumers see a single surface. Cross-builds for all

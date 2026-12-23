@@ -13,6 +13,7 @@
  */
 package wvlet.lang.jdbc
 
+import wvlet.lang.catalog.Profile
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -462,6 +463,83 @@ class WvletJdbcTest extends UniTest:
       }
       w.functionNames.isEmpty shouldBe true
     }
+  }
+
+  // Profiles as in ~/.wvlet/profiles.json: `mem` has an in-memory OLTP store, `disk` one in a folder
+  private lazy val profileDir: Path =
+    val dir = Files.createTempDirectory("wvlet-jdbc-profile")
+    val ddl =
+      "create table accounts (id bigint primary key, name text, balance bigint); " +
+        "create index on accounts (name);"
+    Files.writeString(
+      dir.resolve("profiles.json"),
+      s"""{"profiles": [
+         |  {"name": "mem", "connectors": [
+         |    {"name": "app", "type": "oltp", "properties": {"ddl": "${ddl}"}}]},
+         |  {"name": "disk", "connectors": [
+         |    {"name": "app", "type": "oltp",
+         |     "properties": {"ddl": "${ddl}", "path": "${dir.resolve("store")}"}}]},
+         |  {"name": "broken", "connectors": [{"name": "app", "type": "oltp"}]}
+         |]}""".stripMargin
+    )
+    dir
+
+  private def connectProfile(params: String): Connection = WvletDriverImpl(name =>
+    Profile.getProfile(name, profileDir.toString)
+  ).connect(s"jdbc:wvlet:${project}?${params}", Properties())
+
+  private val addAccounts =
+    "append to app.accounts on id { from [[1, 'a', 100], [2, 'b', 200], [3, 'c', 300]] as " +
+      "t(id, name, balance) }"
+
+  test("should read and write OLTP tables of the URL's profile") {
+    Seq("", "&stream_results=true").foreach { params =>
+      Using.resource(connectProfile(s"profile=mem&init=setup.wv${params}")) { c =>
+        val st = c.createStatement()
+        st.execute(addAccounts)
+        st.execute("from app.accounts where id = 2 update balance = balance + 5")
+        rows(st.executeQuery("select name, balance from app.accounts where id >= 2 order by id"))
+          .shouldBe(Seq(Seq("b", 205L), Seq("c", 300L)))
+        // Beside the folder's files and the init file's models
+        rows(
+          st.executeQuery(
+            "select n.n_name, a.balance from nation n join app.accounts a " +
+              "on n.n_nationkey = a.id where a.name = 'a'"
+          )
+        ) shouldBe Seq(Seq("ARGENTINA", 100L))
+        val ps = c.prepareStatement("select balance from app.accounts where id = ?")
+        Seq(1L -> 100L, 3L -> 300L).foreach { (id, balance) =>
+          ps.setLong(1, id)
+          rows(ps.executeQuery()) shouldBe Seq(Seq(balance))
+        }
+      }
+    }
+  }
+
+  test("should share an OLTP store folder between connections of one process") {
+    val a = connectProfile("profile=disk")
+    val b = connectProfile("profile=disk")
+    val q = "select sum(balance) from app.accounts"
+    a.createStatement().execute(addAccounts)
+    rows(b.createStatement().executeQuery(q)).map(_.map(_.toString)) shouldBe Seq(Seq("600"))
+    a.close()
+    b.createStatement().execute("from app.accounts where id = 1 update balance = 1")
+    b.close()
+    Using.resource(connectProfile("profile=disk")) { c =>
+      rows(c.createStatement().executeQuery(q)).map(_.map(_.toString)) shouldBe Seq(Seq("501"))
+    }
+  }
+
+  test("should report a profile that is missing or can't open") {
+    val missing = intercept[SQLException](connectProfile("profile=nope"))
+    missing.getSQLState shouldBe "08001"
+    missing.getMessage shouldContain "No profile 'nope'"
+    val broken = intercept[SQLException] {
+      Using.resource(connectProfile("profile=broken"))(
+        _.createStatement().executeQuery("select id from app.accounts")
+      )
+    }
+    broken.getMessage shouldContain "needs `schema`"
   }
 
 end WvletJdbcTest

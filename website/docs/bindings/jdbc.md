@@ -21,6 +21,22 @@ jdbc:wvlet:/path/to/data?init=setup.wv
 
 The models show up as views, with their columns and types. Tools query them by name: `select * from orders`. If `init` fails, the connection fails with the error and its line.
 
+## Use a profile
+
+Add `profile=<name>` to reach the [connectors](../connectors/index.md) of a profile in `~/.wvlet/profiles.json` next to the folder's files:
+
+```text
+jdbc:wvlet:/path/to/data?profile=dev
+```
+
+- Name a connector's table as `<connector>.<table>`: `select balance from app.accounts where id = 42`.
+- An [OLTP connector](../connectors/oltp.md) reads and writes its tables in transactions. To write, use Wvlet statements such as `append to app.accounts on id { … }` and `update`. A `transaction { … }` block commits as one transaction.
+- The in-process engine stays the default engine. Connections of one application share an OLTP store that has a `path`. Each connection has its own store when there is no `path`.
+- Tools start in different folders, so give `schema` and `path` of an OLTP connector as absolute paths.
+- With a profile, `stream_results=true` has no effect: the first row arrives after the whole result is ready.
+- The connection fails if the profile isn't found.
+- The single jar includes the OLTP connector. The Maven artifact doesn't.
+
 ## Connect to a server
 
 To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the tool's process, use `jdbc:wvlet://host[:port]`. The port is 9090 by default.

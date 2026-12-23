@@ -15,6 +15,7 @@ package wvlet.lang.jdbc
 
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Profile
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -47,10 +48,16 @@ import scala.util.control.NonFatal
   *     read
   *   - `token` (server only): the server's bearer token or API key; `password` is read when it is
   *     unset, for tools that only ask for a user and a password
-  *   - `profile` (server only): the server profile to run queries with
+  *   - `profile`: a profile whose connectors queries can reach, from `~/.wvlet/profiles.json` for
+  *     an in-process engine, or the server's profile of that name
   *   - `ssl` (server only): `true` to connect with HTTPS (port 443 by default)
+  *
+  * @param findProfile
+  *   looks up the profile of an in-process engine
   */
-class WvletDriverImpl extends Driver:
+class WvletDriverImpl private[jdbc] (findProfile: String => Option[Profile]) extends Driver:
+  def this() = this(name => Profile.getProfile(name))
+
   override def acceptsURL(url: String): Boolean =
     url != null && url.startsWith(WvletDriverImpl.Prefix)
 
@@ -139,7 +146,12 @@ class WvletDriverImpl extends Driver:
         folder
     if !Files.isDirectory(Paths.get(baseDir)) then
       throw SQLException(s"Not a folder: ${baseDir}", "08001")
-    val engine = WvletEmbed.open(baseDir)
+    val engine =
+      property("profile") match
+        case Some(name) =>
+          openWithProfile(baseDir, name)
+        case None =>
+          WvletEmbed.open(baseDir)
     try
       property("init").foreach { init =>
         val path = Paths.get(baseDir).resolve(init)
@@ -171,6 +183,20 @@ class WvletDriverImpl extends Driver:
 
   end connectEmbedded
 
+  private def openWithProfile(baseDir: String, name: String): WvletEmbed =
+    try
+      val profile = findProfile(name).getOrElse(
+        throw SQLException(s"No profile '${name}' in ~/.wvlet/profiles.json", "08001")
+      )
+      WvletEmbed.open(baseDir, profile)
+    catch
+      case e: WvletLangException =>
+        throw SQLException(
+          s"Can't open profile '${name}': ${e.getMessage}",
+          "08001",
+          WvletConnection.toSQLException(e)
+        )
+
   override def getPropertyInfo(url: String, info: Properties): Array[DriverPropertyInfo] =
     val init = DriverPropertyInfo("init", null)
     init.description = "A Wvlet file run when the connection opens, relative to the folder"
@@ -184,7 +210,8 @@ class WvletDriverImpl extends Driver:
     val token = DriverPropertyInfo("token", null)
     token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
     val profile = DriverPropertyInfo("profile", null)
-    profile.description = "jdbc:wvlet://host only: the server profile to run queries with"
+    profile.description =
+      "The profile to run queries with, from ~/.wvlet/profiles.json, or the server's"
     val ssl = DriverPropertyInfo("ssl", "false")
     ssl.description = "jdbc:wvlet://host only: connect with HTTPS"
     ssl.choices = Array("true", "false")
