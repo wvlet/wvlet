@@ -74,6 +74,16 @@ object ClusterHttp:
       .toMap
 
   /**
+    * Send a reply's last bytes without waiting for the client to acknowledge the ones before: a
+    * reply of about 8 to 64 KB takes two writes, and the second one waited for a delayed ACK (40 ms
+    * on Linux). The JDK reads this property once, at the first server of the process
+    */
+  private def noDelay(): Unit =
+    val name = "sun.net.httpserver.nodelay"
+    if System.getProperty(name) == null then
+      System.setProperty(name, "true")
+
+  /**
     * An HTTP server on `host:port` (port 0: any free port) that checks the shared `token` and
     * passes each request's method, path segments, query parameters, and body to `handle`. Long
     * polls hold a thread each, so requests run on a cached thread pool.
@@ -92,6 +102,7 @@ object ClusterHttp:
   ) extends AutoCloseable
       with LogSupport:
     private val server =
+      noDelay()
       val address = InetSocketAddress(host, port)
       tls match
         case Some(t) =>
