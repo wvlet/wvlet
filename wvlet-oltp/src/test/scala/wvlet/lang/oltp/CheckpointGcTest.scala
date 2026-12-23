@@ -155,10 +155,14 @@ class CheckpointGcTest extends UniTest:
     val config = OltpConfig()
       .withMemtableBytes(8 << 10)
       .withCheckpointRetention(
-        CheckpointRetention().withKeepCheckpoints(2).withLeaseMillis(1000).withGraceMillis(0)
+        CheckpointRetention().withKeepCheckpoints(2).withLeaseMillis(600000).withGraceMillis(0)
       )
-    val store  = OltpStore.inMemory(config, checkpoints = Some(cs))
+    // Leases outlast any pause of the test, and the clock moves past the first lease period, so
+    // the store collects from the start
+    val clock  = java.util.concurrent.atomic.AtomicLong()
+    val store  = OltpStore.inMemory(config, checkpoints = Some(cs), leaseClock = () => clock.get)
     val server = ReplicaServer.start(store)
+    clock.addAndGet(600000)
     try
       def put(b: Int): Long =
         val t = store.begin()
@@ -179,9 +183,6 @@ class CheckpointGcTest extends UniTest:
         var v = 0L
         (1 until 60).foreach(b => v = put(b))
         client.replica.waitFor(v, 10000) shouldBe true
-        val ready = System.currentTimeMillis() + 10000
-        while !store.checkpointLeases.ready && System.currentTimeMillis() < ready do
-          Thread.sleep(10)
         store.checkpointLeases.ready shouldBe true
         (1 until 30).foreach(b => v = put(b))
         txn.get(k(0)) shouldBe Some(Bytes("v0"))
@@ -189,22 +190,21 @@ class CheckpointGcTest extends UniTest:
         txn.close()
         client.replica.waitFor(v, 10000) shouldBe true
         val deadline = System.currentTimeMillis() + 10000
-        while cs.versions.size > 3 && System.currentTimeMillis() < deadline do
+        def bounded  = cs.versions.size <= 3
+        var reached  = bounded
+        while !reached && System.currentTimeMillis() < deadline do
           put(0)
           Thread.sleep(50)
-        (cs.versions.size <= 3) shouldBe true
-        // Runs are written before their checkpoint and deleted after it: wait for the flush
-        def unswept: Set[String] =
-          val named  = cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
-          val listed = cs.runNames.toSet
-          listed.diff(named) ++ named.diff(listed)
-        val swept = System.currentTimeMillis() + 10000
-        while unswept.nonEmpty && System.currentTimeMillis() < swept do
-          Thread.sleep(10)
-        unswept shouldBe Set.empty
+          reached = bounded
+        reached shouldBe true
         val after = client.replica.begin()
         after.get(k(2950)) shouldBe Some(Bytes("v29"))
         after.close()
+        // A publish writes runs before the checkpoint naming them, and a collection deletes them
+        // after it, so compare them once closing the store has finished both
+        store.close()
+        cs.runNames.toSet shouldBe
+          cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
       finally
         client.close()
       end try

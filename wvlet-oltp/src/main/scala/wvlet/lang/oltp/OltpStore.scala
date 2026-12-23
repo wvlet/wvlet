@@ -46,7 +46,8 @@ class OltpStore(
     lsm: LsmStore,
     check: Option[CommitCheck] = None,
     pins: LogPins = LogPins.inMemory(),
-    checkpoints: Option[CheckpointStore] = None
+    checkpoints: Option[CheckpointStore] = None,
+    leaseClock: () => Long = () => System.currentTimeMillis()
 ) extends TransactionSource
     with AutoCloseable
     with LogSupport:
@@ -80,7 +81,10 @@ class OltpStore(
   private val publisher = checkpoints.map(CheckpointPublisher(_))
 
   /** The client replicas' leases on checkpoints, renewed by their tail requests */
-  val checkpointLeases: CheckpointLeases = CheckpointLeases(config.checkpointRetention.leaseMillis)
+  val checkpointLeases: CheckpointLeases = CheckpointLeases(
+    config.checkpointRetention.leaseMillis,
+    leaseClock
+  )
 
   private val collector = checkpoints.map(
     CheckpointCollector(_, config.checkpointRetention, checkpointLeases)
@@ -440,17 +444,19 @@ object OltpStore:
   case class Stats(commits: Long, groups: Long, aborts: Long, lsm: LsmState):
     def runs: Int = lsm.runs.size
 
-  /** A store whose log and runs stay in memory */
+  /** A store whose log and runs stay in memory. `leaseClock` times the replicas' leases */
   def inMemory(
       config: OltpConfig = OltpConfig(),
       check: Option[CommitCheck] = None,
-      checkpoints: Option[CheckpointStore] = None
+      checkpoints: Option[CheckpointStore] = None,
+      leaseClock: () => Long = () => System.currentTimeMillis()
   ): OltpStore = OltpStore(
     config,
     MemoryCommitLog(),
     LsmStore.inMemory(),
     check,
-    checkpoints = checkpoints
+    checkpoints = checkpoints,
+    leaseClock = leaseClock
   )
 
   /**
