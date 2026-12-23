@@ -272,6 +272,7 @@ class OptimizerOptionsTest extends UniTest:
         "bound_scan_decode",
         "breaker_builds_first",
         "large_build_row_filter",
+        "large_build_bloom_filter",
         "spill_join_probe_bloom",
         "spill_bloom_parallel_fill",
         "spill_tail_local_builds",

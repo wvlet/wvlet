@@ -1871,6 +1871,16 @@ enum Optimization(val name: String):
   case LargeBuildRowFilter extends Optimization("large_build_row_filter")
 
   /**
+    * A hash join build with more than [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows whose
+    * key range fits no bitmap (`large_build_row_filter`) gives its probe scans a Bloom filter of
+    * its keys, filled in tasks and counted in the query's memory, instead of the range alone. In
+    * TPC-H q4 at SF100, the 5.7M orders of a quarter span every order key, so their range kept
+    * every lineitem row. Changes no plan, and nothing on one thread or where bits can't be set
+    * atomically (Scala.js and Native). No effect without `large_build_row_filter`
+    */
+  case LargeBuildBloomFilter extends Optimization("large_build_bloom_filter")
+
+  /**
     * A spilled hash join build (`spill_join`) keeps a Bloom filter of the keys of every row it
     * routes; a probe row whose partition was written out but whose key the filter rules out goes to
     * the in-memory table, which can't match it (inner and semi joins drop it, left and anti joins

@@ -599,7 +599,8 @@ end JoinSpill
   * The build keys a spilled build's runtime filters need, collected while the build routes its
   * rows: per filtered key the [min, max] range of the valid rows (no NULL key), and their keys
   * while there are at most [[RowKeyFilter.MaxKeys]] of them, so the filters are those an in-memory
-  * build of every row would set.
+  * build of every row would set, except its Bloom filters past `MaxKeys`
+  * (`large_build_bloom_filter`).
   *
   * Past `MaxKeys`, an in-memory build sets a bitmap when its range fits one
   * (`large_build_row_filter`). With `bitmaps` (`spilled_build_row_filter`), so does this: the held
@@ -691,7 +692,7 @@ final class FilterKeys private (
         else
           val n      = math.min(rows, Int.MaxValue.toLong).toInt
           val bitmap = Option(bits(g)).flatMap(_.filter(n))
-          // Past MaxKeys an in-memory build sets a range per-row filter too
+          // Without a bitmap, the range alone: the keys for a Bloom filter are gone
           lazy val perRow = bitmap.orElse(
             RowKeyFilter.of(sample(g), Array.empty[Int], n, b._1, b._2)
           )
