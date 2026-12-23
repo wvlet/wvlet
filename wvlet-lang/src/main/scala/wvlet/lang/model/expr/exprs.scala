@@ -189,6 +189,9 @@ object NameExpr:
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
 
+  /** Whether the name is a SQL keyword in any case, as in `Order` */
+  def isKeyword(s: String): Boolean = sqlKeywords.contains(s.toLowerCase)
+
   /** A name taken from quotes, which keeps them when it isn't a plain one */
   def quotedName(s: String, span: Span = NoSpan): Identifier =
     if isPlainName(s) then
@@ -284,7 +287,13 @@ case class UnquotedIdentifier(override val unquotedValue: String, span: Span) ex
   * @param unquotedValue
   * @param span
   */
-case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span) extends Identifier
+case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span)
+    extends Identifier:
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
+    if NameExpr.isKeyword(unquotedValue) then
+      quote(unquotedValue)
+    else
+      super.toSQLAttributeName(quote)
 
 /**
   * Backquote is used for table or column names that conflicts with reserved words
@@ -305,7 +314,7 @@ case class BackQuotedIdentifier(
 
   // `a.b` in quotes is one name, not the field b of a
   override def toSQLAttributeName(quote: IdentifierQuote): String =
-    if NameExpr.isPlainName(unquotedValue) then
+    if NameExpr.isPlainName(unquotedValue) && !NameExpr.isKeyword(unquotedValue) then
       super.toSQLAttributeName(quote)
     else
       quote(unquotedValue)

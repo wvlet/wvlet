@@ -424,7 +424,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           case ops =>
             val opDocs = ops.collect {
               case c: AddColumnOp =>
-                wl("add", text(c.column.columnName.leafName) + ":", c.column.columnType.wvExpr)
+                wl("add", expr(c.column.columnName) + ":", c.column.columnType.wvExpr)
               case r: RenameColumnOp =>
                 wl("rename", expr(r.oldName), "as", expr(r.newName))
               case d: DropColumnOp =>
@@ -781,7 +781,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(a) {
             val targetExpr =
               if a.columns.nonEmpty then
-                group(wl("append to", expr(a.target)) + paren(cl(a.columns.map(_.fullName))))
+                group(wl("append to", expr(a.target)) + paren(cl(a.columns.map(expr))))
               else
                 group(wl("append to", expr(a.target)))
             val keys =
