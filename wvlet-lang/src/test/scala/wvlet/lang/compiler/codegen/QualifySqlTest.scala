@@ -49,6 +49,11 @@ class QualifySqlTest extends UniTest:
     }
   }
 
+  test("write out the aliases inside a sort key") {
+    sqlFor(DBType.Trino, s"select id * 2 as d from ${t} ${first} order by d + 1") shouldContain
+      "(id * 2) + 1 as __wv_sort1"
+  }
+
   test("ask for names where a subquery needs them") {
     def error(sql: String): String =
       intercept[WvletLangException](sqlFor(DBType.Trino, sql)).getMessage

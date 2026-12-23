@@ -348,8 +348,6 @@ private[lang] object MissingColumnCheck:
           visitItems(g.groupingKeys, inputs, selectAliases.getOrDefault(g, Set.empty))
         case a: Agg =>
           visitItems(a.keys ++ a.aggExprs, inputs)
-        case q: Qualify =>
-          visitExpr(q.cond, sortInputs(q.child, q.cond) ++ inputs, bound)
         case s: Sort =>
           s.orderBy
             .foreach { item =>

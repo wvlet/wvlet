@@ -27,11 +27,14 @@ object QualifyRewrite:
   private val Condition = "__wv_qualify"
   private val SortKey   = "__wv_sort"
 
+  /** The condition of `q` over the input of its SELECT */
+  def conditionOverInput(q: Qualify): Expression = overInput(q.cond, q)
+
   /**
-    * The condition of `q` over the input of its SELECT: a name reads the input's column, or else
-    * the select item with that alias
+    * `e` over the input of the SELECT of `q`: a name reads the input's column, or else the select
+    * item with that alias
     */
-  def conditionOverInput(q: Qualify): Expression =
+  private def overInput(e: Expression, q: Qualify): Expression =
     def columns(r: Relation): Set[String] =
       r match
         case g: GroupBy =>
@@ -42,12 +45,54 @@ object QualifyRewrite:
           other.relationType.fields.map(_.name.name.toLowerCase).toSet
     val input = columns(q.child.child)
     SqlGenerator.readComputedColumns(
-      q.cond,
+      e,
       q.child
         .selectItems
         .filterNot(i => SqlGenerator.outputName(i).exists(n => input.contains(n.toLowerCase))),
       readsWindows = true
     )
+
+  /**
+    * A key of the ORDER BY after SELECT DISTINCT ... QUALIFY, as the position of the select item
+    * that it repeats: the sort is over a subquery, which only has the output columns
+    */
+  def distinctSortKey(key: Expression, q: Qualify): Expression =
+    val items                         = q.child.selectItems
+    def isStar(i: Attribute): Boolean =
+      i match
+        case SingleColumn(_, _: Wildcard, _) | _: AllColumns =>
+          true
+        case _ =>
+          SqlGenerator.outputName(i).contains("*")
+    def repeats(e: Expression): Boolean =
+      (key, e) match
+        case (a: Identifier, b: QualifiedName) =>
+          a.leafName.equalsIgnoreCase(b.leafName)
+        case (a: QualifiedName, b: Identifier) =>
+          a.leafName.equalsIgnoreCase(b.leafName)
+        case (a, b) =>
+          LogicalPlanPrinter.printExpr(a).equalsIgnoreCase(LogicalPlanPrinter.printExpr(b))
+    val isOutputName =
+      key match
+        case id: Identifier =>
+          items.exists(i => SqlGenerator.outputName(i).exists(_.equalsIgnoreCase(id.leafName)))
+        case _ =>
+          false
+    if isOutputName || items.exists(isStar) then
+      key
+    else
+      items.indexWhere {
+        case SingleColumn(_, e, _) =>
+          repeats(e)
+        case _ =>
+          false
+      } match
+        case -1 =>
+          key
+        case i =>
+          LongLiteral(i + 1, (i + 1).toString, key.span)
+
+  end distinctSortKey
 
   /** `q`, sorted by `sort` when an ORDER BY follows it, as a filter over a SELECT */
   def apply(q: Qualify, sort: Option[Sort], sortsInside: Boolean)(using ctx: Context): Relation =
@@ -67,7 +112,7 @@ object QualifyRewrite:
             (k, None)
           case e =>
             val name = s"${SortKey}${i + 1}"
-            (k.copy(sortKey = ref(name)), Some(hidden(name, e)))
+            (k.copy(sortKey = ref(name)), Some(hidden(name, overInput(e, q))))
       }
     val select = q
       .child

@@ -117,6 +117,9 @@ class QualifyConformanceTest extends UniTest:
     "SELECT k, sum(x) AS s FROM t GROUP BY k HAVING count(*) > 1 QUALIFY rank() OVER (ORDER BY s DESC, k) = 1",
     "SELECT sum(x) AS s FROM t QUALIFY count(*) OVER () = 1",
     "SELECT DISTINCT k FROM t QUALIFY count(*) OVER (PARTITION BY k) > 1 ORDER BY k",
+    "SELECT DISTINCT t.k FROM t QUALIFY count(*) OVER (PARTITION BY t.k) > 1 ORDER BY t.k DESC NULLS LAST",
+    "SELECT DISTINCT k AS g, x + 1 AS n FROM t QUALIFY count(*) OVER () > 1 ORDER BY x + 1 NULLS LAST, k NULLS LAST",
+    "SELECT id, x * 2 AS d, -id AS x FROM t QUALIFY count(*) OVER () > 1 ORDER BY d + 1 NULLS LAST, id",
     "SELECT t.id, u.z FROM t JOIN u ON t.id = u.id QUALIFY row_number() OVER (PARTITION BY u.z ORDER BY t.id DESC) = 1 ORDER BY t.x, t.id",
     // Unknown is not true
     "SELECT id FROM t QUALIFY lag(x) OVER (ORDER BY id) > 10",

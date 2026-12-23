@@ -7,6 +7,7 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.codegen.QualifyRewrite
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlToken.EOF
 import wvlet.lang.compiler.parser.SqlToken.ROW
@@ -2253,12 +2254,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     r match
       case p: Project if p.selectItems.forall(single) =>
         Some(p.selectItems.size)
+      case Project(q: Qualify, _, _) =>
+        // SELECT DISTINCT ... QUALIFY
+        outputColumns(q)
+      case q: Qualify =>
+        outputColumns(q.child)
       case d: Distinct =>
         outputColumns(d.child)
       case s: SetOperation =>
         s.children.headOption.flatMap(outputColumns)
       case _ =>
         None
+
+  end outputColumns
 
   def orderBy(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -2277,7 +2285,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             }
             .foreach(l => unexpected(l, s"ORDER term out of range - should be between 1 and ${n}"))
         }
-        Sort(input, items, spanFrom(t), readsInput = true)
+        val keys =
+          input match
+            case Distinct(Project(q: Qualify, _, _), _) =>
+              items.map(k => k.copy(sortKey = QualifyRewrite.distinctSortKey(k.sortKey, q)))
+            case _ =>
+              items
+        Sort(input, keys, spanFrom(t), readsInput = true)
       case _ =>
         input
 
