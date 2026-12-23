@@ -25,3 +25,21 @@ append to quoted_columns_t(`a b`, `order`, id)
 from quoted_columns_t
 order by id
 test _.rows should be [[1, 11, 6], [2, 21, 7], [4, 41, 10], [5, 50, 2], [6, 60, 3]]
+
+from [[1, 10, 5]] as t(id, `a.b`, `Select`)
+save to quoted_columns_2
+
+from [[6, 20, 2]] as t(`Select`, `a.b`, id)
+append to quoted_columns_2
+
+from quoted_columns_2
+where id = 1
+update `Select` = 7
+
+append to quoted_columns_2 on id {
+  from [[2, 21, 8]] as t(id, `a.b`, `Select`)
+}
+
+from quoted_columns_2
+order by id
+test _.rows should be [[1, 10, 7], [2, 21, 8]]

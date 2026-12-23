@@ -17,6 +17,9 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 
 /**
@@ -88,6 +91,18 @@ class SqlQuotingTest extends UniTest:
       val back = WvletParser(CompilationUnit.fromWvletString(flow)).parse()
       val out  = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(back)
       "\"[^ ,()]*\"".r.findAllIn(sql).toSet.filterNot(out.contains) shouldBe Set.empty
+  }
+
+  test("should quote an updated column only when the query does, unless it isn't a plain name") {
+    def update(column: String): String =
+      val unit   = CompilationUnit.fromWvletString(s"from t where id = 1 update ${column} = 'x'")
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Snowflake))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context)
+    update("status") shouldContain "set status = 'x'"
+    update("name") shouldContain "set name = 'x'"
+    update("`Order`") shouldContain "set \"Order\" = 'x'"
+    update("`a b`") shouldContain "set \"a b\" = 'x'"
   }
 
 end SqlQuotingTest
