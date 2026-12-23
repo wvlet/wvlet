@@ -790,7 +790,7 @@ object PushDownFilters extends Pass:
     * The literal counts of a rewritten condition: the counts of `from`'s `and`/`or` sub-conditions,
     * keyed by the ids of the matching sub-conditions of `to`
     */
-  private[runtime] def remapCounts(
+  private[engine] def remapCounts(
       from: VExpr,
       to: VExpr,
       counts: Map[ExprId, Int]

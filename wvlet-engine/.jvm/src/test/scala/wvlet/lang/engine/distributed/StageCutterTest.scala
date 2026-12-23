@@ -327,6 +327,61 @@ class StageCutterTest extends UniTest:
     stages.stages.foreach(s => s.inputs.foreach(i => (i.stage < s.id) shouldBe true))
   }
 
+  private val noReaderFilters = CutOptions.of(
+    OptimizerOptions().withDisabled(Optimization.DistributedCTEReaderFilters)
+  )
+
+  test("should filter a shared stage by the filters of its readers") {
+    // The inner CTE's stage takes the filter through the outer one's
+    val plan = sqlPlan("""with o as (
+        |  select o_orderkey as k, o_orderpriority as p, count(*) as c
+        |  from orders join lineitem on o_orderkey = l_orderkey group by o_orderkey, o_orderpriority
+        |), q as (select p, k % 10 as d, sum(c) as c from o group by p, k % 10)
+        |select a.d, a.c, b.c from q a join q b on a.d = b.d
+        |where a.p = '1-URGENT' and b.p = '2-HIGH'""".stripMargin)
+    def filtersOrders(p: StagePlan): Boolean = nodes(p).exists {
+      case RuntimePlan.Filter(s: RuntimePlan.Scan, cond, _) if s.source.name.contains("orders") =>
+        cond.toString.contains("1-URGENT") && cond.toString.contains("2-HIGH")
+      case _ =>
+        false
+    }
+    val on = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
+    debug(on.explain)
+    scans(on, "orders") shouldBe 1
+    filtersOrders(on) shouldBe true
+    filtersOrders(StageCutter(noReaderFilters).cut(plan)) shouldBe false
+  }
+
+  test("should keep every row of a shared stage that a reader reads without a filter") {
+    val plan = sqlPlan("""with o as (
+        |  select o_orderpriority as p, count(*) as c from orders group by o_orderpriority
+        |)
+        |select a.c, b.c from o a join o b on a.p = b.p where a.c > 10
+        |union all select c, c from o""".stripMargin)
+    val on = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
+    debug(on.explain)
+    val shared = on.stages.filter(s => on.consumersOf(s.id).size > 1)
+    shared.nonEmpty shouldBe true
+    on.stages
+      .filter(_.plan.explain.contains("orders"))
+      .foreach(s => s.plan.explain.contains("Filter") shouldBe false)
+  }
+
+  test("should drop the duplicates of a shared stage whose readers read only its distinct rows") {
+    // TPC-DS q95's orders shipped from two warehouses
+    val plan = sqlPlan("""with two as (
+        |  select a.l_orderkey as k from lineitem a, lineitem b
+        |  where a.l_orderkey = b.l_orderkey and a.l_suppkey <> b.l_suppkey
+        |)
+        |select count(*) from orders where o_orderkey in (select k from two)
+        |and o_custkey in (select c_custkey from customer, two where c_custkey = k)""".stripMargin)
+    val on  = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
+    val off = StageCutter(noReaderFilters).cut(plan)
+    debug(on.explain)
+    scans(on, "lineitem") shouldBe 1
+    scans(off, "lineitem") shouldBe 2
+  }
+
   test("should compute grouping-set partials once with distributed_shared_stages") {
     val plan = sqlPlan("""select l_returnflag, l_linestatus, sum(l_quantity) as q from lineitem
         |group by rollup(l_returnflag, l_linestatus)""".stripMargin)
