@@ -49,6 +49,8 @@ class EngineJsonCastTest extends UniTest:
       """select cast(['[1, 2]', '{"a": 1}', null] as json[]) as x""",
       "select try_cast(['boom', '1'] as json[]) as x",
       "select cast([['1'], ['x']] as json[][]) as x",
+      "select cast([from_hex('aa'), null, from_hex('41')] as json[]) as x",
+      "select try_cast([[from_hex('22')], []] as json[][]) as x",
       "select try_cast([['1'], ['x']] as json[][]) as x"
     )
   }

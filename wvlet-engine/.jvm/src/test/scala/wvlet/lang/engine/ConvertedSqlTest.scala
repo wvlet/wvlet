@@ -170,6 +170,11 @@ class ConvertedSqlTest extends UniTest:
     "SELECT date '1998-12-01' + interval '2 days 03:04:05' FROM t",
     "SELECT date '1998-12-01' + CAST('1 year' AS INTERVAL) FROM t",
     "SELECT date '1998-12-01' + a * interval '2' hour FROM t",
+    // Binary literals
+    "SELECT hex(X'DEADBEEF'), octet_length(x'00ff'), X'41'::VARCHAR, octet_length(X'') FROM t",
+    "SELECT a FROM t WHERE encode(s) = X'37'",
+    "SELECT a FROM t WHERE X'FF' = from_hex('ff')",
+    "SELECT X'AA'::JSON::VARCHAR FROM t",
     // Braces inside a hole
     "SELECT a FROM t WHERE a IS DISTINCT FROM (SELECT max(w) FROM (values (3)) v(w))",
     "SELECT TRY_CAST((SELECT max(w) FROM (values ('5')) v(w)) AS INTEGER) FROM t",

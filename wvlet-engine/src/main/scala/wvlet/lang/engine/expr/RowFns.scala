@@ -251,7 +251,7 @@ object RowFns:
       val tryCast = bool(p(0))
       a => JsonPath.validated(str(a(0)), tryCast)
     },
-    // Each text element of a list, at any depth, to JSON once it parses
+    // Each text element of a list, at any depth, to JSON once it parses, and a binary one as text
     "json_list_cast" -> { p =>
       val tryCast            = bool(p(0))
       def check(v: Any): Any =
@@ -260,6 +260,8 @@ object RowFns:
             null
           case s: Seq[?] =>
             s.map(check)
+          case b: Blob =>
+            JsonText.of(b, PType.BinaryT)
           case x =>
             JsonPath.validated(str(x), tryCast)
       a => check(a(0))
@@ -290,7 +292,9 @@ object RowFns:
         val t = ptype(p(0))
         x =>
           x(0) match
-            case v @ (_: Seq[?] | _: scala.collection.Map[?, ?] | _: java.math.BigDecimal) =>
+            case v @ (
+                  _: Seq[?] | _: scala.collection.Map[?, ?] | _: java.math.BigDecimal | _: Blob
+                ) =>
               JsonText.of(v, t)
             case v =>
               ValueOps.toStr(v)
