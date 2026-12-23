@@ -71,7 +71,7 @@ case class WvletFlowOption(
     @option(
       prefix = "--run-store",
       description =
-        "Flow run store type: file (default), sqlite, or postgres (connection via WVLET_FLOW_STORE_PG_* env)"
+        "Flow run store type: file (default), sqlite, postgres (connection via WVLET_FLOW_STORE_PG_* env), or lstore (location via WVLET_FLOW_STORE_URL env)"
     )
     runStore: Option[String] = None
 ):

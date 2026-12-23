@@ -1,0 +1,444 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.CommitRules
+import wvlet.lang.lstore.Committer
+import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogApplier
+import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogCondition
+import wvlet.lang.lstore.LogOperation
+import wvlet.lang.lstore.LogRoot
+import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogState
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTransaction
+import wvlet.lang.lstore.LogValue
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
+import wvlet.uni.weaver.Weaver
+
+import java.nio.charset.StandardCharsets
+import scala.annotation.tailrec
+import scala.util.control.NonFatal
+
+/**
+  * A flow run store on an object store (S3, GCS, Azure) or a shared folder, with no server: run
+  * records are a log of `log/<seq>` objects, each created only if absent, so every process that
+  * opens the same location sees one order of changes and a `concurrency:` limit holds across them.
+  *
+  * It uses the log of `wvlet-lstore`, but its location is not an L-Store database. The layout and
+  * its rules are in `design/flow-state.md`
+  */
+class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.currentTimeMillis())
+    extends FlowRunStore
+    with LogSupport:
+  import LogFlowRunStore.*
+
+  checkFormat(storage)
+
+  private val runs     = RunLog()
+  private val state    = LogState(runs)
+  private val follower = Follower(
+    storage,
+    state,
+    readAll = Some(ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i))))
+  )
+
+  private var committer = newCommitter()
+
+  adoptRoot()
+  follower.catchUpProbing()
+
+  private def newCommitter(): Committer = Committer(storage, follower, SlotRules(runs))
+
+  /** The runs after every change that is in the log now */
+  private def latest(): Runs =
+    follower.catchUp()
+    runs.current
+
+  /** Commits `op`; false when `conditions` reject it */
+  private def commit(op: LogOperation, conditions: LogCondition*): Boolean =
+    val tx = LogTransaction(ULID.newULIDString, Author, Map.empty, conditions, Seq(op))
+    val c  = synchronized(committer)
+    c.submit(tx) match
+      case CommitResult.Committed(seq) =>
+        if seq % RootInterval == 0 then
+          putRoot()
+        true
+      case CommitResult.Conflict(_) =>
+        false
+      case CommitResult.Unknown(_) =>
+        // A committer that met an error other than I/O takes no more transactions
+        c.stoppedBy
+          .foreach { _ =>
+            synchronized {
+              if committer eq c then
+                committer = newCommitter()
+            }
+          }
+        latest()
+        // It may still land later. Every caller can repeat its change: a save and a claim replace
+        // the run's record, and a run doesn't count against its own claim
+        if !runs.isRecent(tx.txId) then
+          throw c
+            .stoppedBy
+            .getOrElse(
+              StatusCode
+                .UNEXPECTED_STATE
+                .newException("The flow run store can't tell whether its last change was written")
+            )
+        true
+
+  end commit
+
+  override def save(record: FlowRunRecord): Unit = commit(putRun(record))
+
+  /** The run with the lease of its latest refresh, unless a later save set another one */
+  private def withLease(run: Run): FlowRunRecord =
+    if run.record.isTerminal then
+      run.record
+    else
+      storage
+        .read(leasePath(run.record.runId))
+        .flatMap(decodeLease)
+        .filter((savedSeq, _) => savedSeq >= run.savedSeq)
+        .fold(run.record)((_, lease) => run.record.copy(leaseExpiresAtMillis = Some(lease)))
+
+  override def get(runId: String): Option[FlowRunRecord] = latest().get(keyOf(runId)).map(withLease)
+
+  override def list(): List[FlowRunRecord] = latest()
+    .values
+    .toList
+    .sortBy(r => (r.record.startedAtMillis, keyOf(r.record.runId)))
+    .reverse
+    .map(withLease)
+
+  @tailrec
+  final override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean =
+    val now              = clock()
+    val (expired, alive) = holders(latest(), record).partition(withLease(_).isStaleAt(now))
+    if alive.size >= concurrencyLimit then
+      false
+    else if commit(putRun(record), slotCondition(concurrencyLimit, expired)) then
+      true
+    else
+      // Another run changed the slots since they were read
+      claimRunSlot(record, concurrencyLimit)
+
+  // A lease is an object of its own: refreshes of many runs in the log would make their commits
+  // wait for each other
+  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = latest()
+    .get(keyOf(runId))
+    .filterNot(_.record.isTerminal)
+    .foreach(run => storage.put(leasePath(runId), encodeLease(run.savedSeq, leaseExpiresAtMillis)))
+
+  override def requestCancel(runId: String): Unit = setCancelRequested(runId, requested = true)
+
+  override def cancelRequested(runId: String): Boolean = latest()
+    .get(keyOf(runId))
+    .exists(_.cancelRequested)
+
+  override def clearCancelRequest(runId: String): Unit = setCancelRequested(
+    runId,
+    requested = false
+  )
+
+  private def setCancelRequested(runId: String, requested: Boolean): Unit =
+    if latest().get(keyOf(runId)).exists(_.cancelRequested != requested) then
+      commit(setCancel(runId, requested))
+
+  override def delete(runId: String): Unit =
+    if latest().contains(keyOf(runId)) then
+      commit(deleteRun(runId))
+      // A lease left by a crash here is ignored: a run saved again has a later savedSeq
+      storage.delete(leasePath(runId))
+
+  private def adoptRoot(): Unit =
+    try
+      LogRootCodec
+        .hint(storage)
+        .flatMap(seq => storage.read(LogStorage.rootPath(seq)))
+        .map(LogRootCodec.decode)
+        .foreach { root =>
+          val (time, saved) = decodeRoot(root)
+          state.adopt(root.seq, time)(runs.load(root.seq, time, saved))
+        }
+    catch
+      case NonFatal(e) =>
+        warn(
+          s"Reading the whole flow run log, because its latest root is unreadable: ${e.getMessage}"
+        )
+
+  private def putRoot(): Unit =
+    try
+      val root = runs.root
+      if storage.putOwnIfAbsent(LogStorage.rootPath(root.seq), LogRootCodec.encode(root)) then
+        LogRootCodec.putHint(storage, root.seq)
+    catch
+      case NonFatal(e) =>
+        // A root only makes opening faster
+        warn(s"Failed to write a root of the flow run log: ${e.getMessage}")
+
+end LogFlowRunStore
+
+object LogFlowRunStore:
+  /** Where the store lives: `s3://bucket/prefix`, `gs://…`, `az://…`, or a folder */
+  val URL_ENV = "WVLET_FLOW_STORE_URL"
+
+  /** The version of the layout, the operations, and the root payload */
+  val FormatVersion: Int = 1
+
+  /** A root is written after every this many batches */
+  private[runner] val RootInterval: Int = 256
+
+  /** Opens the store that WVLET_FLOW_STORE_URL names */
+  def fromEnv(): LogFlowRunStore = open(
+    sys
+      .env
+      .getOrElse(
+        URL_ENV,
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The lstore run store requires the ${URL_ENV} environment variable (e.g. s3://bucket/wvlet/flow-runs)"
+          )
+      )
+  )
+
+  /** Opens the store at `location`, creating it when nothing is there */
+  def open(location: String): LogFlowRunStore = LogFlowRunStore(LogDatabases.storage(location))
+
+  private val Author     = "wvlet-flow"
+  private val FormatPath = "format.json"
+
+  private case class StoreFormat(format: String, version: Int)
+  private val format       = StoreFormat("wvlet-flow-runs", FormatVersion)
+  private val formatWeaver = Weaver.of[StoreFormat]
+  private val runWeaver    = Weaver.of[FlowRunRecord]
+
+  private def checkFormat(storage: LogStorage): Unit =
+    def read(): Option[StoreFormat] = storage
+      .read(FormatPath)
+      .map(b => formatWeaver.fromJson(String(b, StandardCharsets.UTF_8)))
+    val found = read().orElse {
+      // The log of an L-Store database has the same paths
+      if storage.read(LogStorage.logPath(1)).isDefined then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${URL_ENV} names a location that holds other data")
+      storage.putIfAbsent(FormatPath, utf8(formatWeaver.toJson(format)))
+      read()
+    }
+    if !found.contains(format) then
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Unsupported flow run store: ${found}. This build reads ${format}")
+
+  private def utf8(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
+
+  private def keyOf(runId: String): String = runId.toLowerCase
+
+  private def leasePath(runId: String): String = s"leases/${keyOf(runId)}"
+
+  private def encodeLease(savedSeq: Long, lease: Long): Array[Byte] = utf8(s"${savedSeq} ${lease}")
+
+  private def decodeLease(bytes: Array[Byte]): Option[(Long, Long)] =
+    String(bytes, StandardCharsets.UTF_8).split(' ').map(_.toLongOption) match
+      case Array(Some(savedSeq), Some(lease)) =>
+        Some((savedSeq, lease))
+      case _ =>
+        None
+
+  /**
+    * A recorded run
+    *
+    * @param savedSeq
+    *   the version of the log that last saved the record
+    */
+  private case class Run(record: FlowRunRecord, savedSeq: Long, cancelRequested: Boolean)
+  private type Runs = Map[String, Run]
+
+  // Tags are stored: never reuse one for another meaning
+  private val PutRunTag    = 1
+  private val DeleteRunTag = 2
+  private val SetCancelTag = 3
+  private val SlotTag      = 1
+
+  import LogValue.*
+
+  private def putRun(r: FlowRunRecord): LogOperation = LogOperation(
+    PutRunTag,
+    Seq(StringValue(runWeaver.toJson(r)))
+  )
+
+  private def deleteRun(runId: String): LogOperation = LogOperation(
+    DeleteRunTag,
+    Seq(StringValue(keyOf(runId)))
+  )
+
+  private def setCancel(runId: String, requested: Boolean): LogOperation = LogOperation(
+    SetCancelTag,
+    Seq(StringValue(keyOf(runId)), BoolValue(requested))
+  )
+
+  /**
+    * Fewer than `limit` runs hold a slot of the claimed run's flow, not counting the `expired` ones
+    */
+  private def slotCondition(limit: Int, expired: Seq[Run]): LogCondition = LogCondition(
+    SlotTag,
+    Seq(LongValue(limit.toLong), ArrayValue(expired.map(expiredValue)))
+  )
+
+  // With its version, so a run saved again since then counts
+  private def expiredValue(run: Run): LogValue = ArrayValue(
+    Seq(StringValue(keyOf(run.record.runId)), LongValue(run.savedSeq))
+  )
+
+  /** The running runs that share the slots of `r`'s flow, other than `r` itself */
+  private def holders(runs: Runs, r: FlowRunRecord): Seq[Run] =
+    runs
+      .iterator
+      .collect {
+        case (id, run)
+            if id != keyOf(r.runId) && !run.record.isTerminal &&
+              run.record.flowName == r.flowName && run.record.project == r.project =>
+          run
+      }
+      .toSeq
+
+  private def unsupported(what: String, tag: Int) = StatusCode
+    .UNSUPPORTED_LOG_FORMAT
+    .newException(s"Unknown ${what} ${tag} in the flow run log: use a newer wvlet")
+
+  private def applyTo(runs: Runs, tx: LogTransaction, seq: Long): Runs =
+    tx.operations
+      .foldLeft(runs) {
+        case (rs, LogOperation(PutRunTag, Seq(StringValue(json)))) =>
+          val r   = runWeaver.fromJson(json)
+          val key = keyOf(r.runId)
+          rs.updated(key, Run(r, seq, rs.get(key).exists(_.cancelRequested)))
+        case (rs, LogOperation(DeleteRunTag, Seq(StringValue(key)))) =>
+          rs.removed(key)
+        case (rs, LogOperation(SetCancelTag, Seq(StringValue(key), BoolValue(requested)))) =>
+          rs.updatedWith(key)(_.map(_.copy(cancelRequested = requested)))
+        case (_, op) =>
+          throw unsupported("operation", op.tag)
+      }
+
+  /** Rejects a claim when the slots are taken at the version it would commit on */
+  private class SlotRules(runs: RunLog) extends CommitRules:
+    override def validate(
+        baseSeq: Long,
+        earlier: Seq[LogTransaction],
+        tx: LogTransaction
+    ): Option[String] =
+      val before = earlier.foldLeft(runs.current)(applyTo(_, _, baseSeq + 1))
+      tx.conditions
+        .collectFirst {
+          case LogCondition(SlotTag, Seq(LongValue(limit), ArrayValue(expired)))
+              if holdersOf(tx, before).count(h => !expired.contains(expiredValue(h))) >= limit =>
+            "no free run slot"
+          case c if c.tag != SlotTag =>
+            throw unsupported("condition", c.tag)
+        }
+
+    private def holdersOf(tx: LogTransaction, before: Runs): Seq[Run] = tx
+      .operations
+      .collectFirst { case LogOperation(PutRunTag, Seq(StringValue(json))) =>
+        holders(before, runWeaver.fromJson(json))
+      }
+      .getOrElse(Nil)
+
+  end SlotRules
+
+  /** The runs replayed from the log */
+  private class RunLog extends LogApplier:
+    private case class Version(seq: Long, timeMillis: Long, runs: Runs)
+
+    @volatile
+    private var version = Version(0, Long.MinValue, Map.empty)
+
+    // The latest transactions, to tell whether one whose commit had no answer landed
+    @volatile
+    private var recent = Vector.empty[String]
+
+    def current: Runs                   = version.runs
+    def isRecent(txId: String): Boolean = recent.contains(txId)
+
+    override def apply(tx: LogTransaction, seq: Long): Unit =
+      throw UnsupportedOperationException("Batches are applied as a whole")
+
+    override def applyBatch(batch: LogBatch, seq: Long): Unit =
+      val next = batch.transactions.foldLeft(version.runs)(applyTo(_, _, seq))
+      recent = (recent ++ batch.transactions.map(_.txId)).takeRight(1024)
+      version = Version(seq, batch.timeMillis, next)
+
+    def load(seq: Long, timeMillis: Long, runs: Runs): Unit =
+      version = Version(seq, timeMillis, runs)
+
+    def root: LogRoot =
+      val v = version
+      LogRoot(
+        v.seq,
+        FormatVersion,
+        ArrayValue(
+          Seq(
+            LongValue(v.timeMillis),
+            ArrayValue(
+              v.runs
+                .toSeq
+                .sortBy(_._1)
+                .map((_, r) =>
+                  ArrayValue(
+                    Seq(
+                      StringValue(runWeaver.toJson(r.record)),
+                      LongValue(r.savedSeq),
+                      BoolValue(r.cancelRequested)
+                    )
+                  )
+                )
+            )
+          )
+        )
+      )
+
+  end RunLog
+
+  private def decodeRoot(root: LogRoot): (Long, Runs) =
+    root.payload match
+      case ArrayValue(Seq(LongValue(time), ArrayValue(rows))) if root.version == FormatVersion =>
+        time ->
+          rows
+            .map {
+              case ArrayValue(Seq(StringValue(json), LongValue(seq), BoolValue(cancel))) =>
+                val r = runWeaver.fromJson(json)
+                keyOf(r.runId) -> Run(r, seq, cancel)
+              case _ =>
+                throw StatusCode
+                  .CORRUPTED_LOG_RECORD
+                  .newException("Malformed run in a root of the flow run log")
+            }
+            .toMap
+      case _ =>
+        throw StatusCode
+          .UNSUPPORTED_LOG_FORMAT
+          .newException(s"Unsupported root version ${root.version}")
+
+end LogFlowRunStore

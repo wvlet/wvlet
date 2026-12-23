@@ -50,7 +50,7 @@
 | `wvlet catalog expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
 | `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |
 | `wvlet catalog <command> s3://… --profile <aws-profile>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
-| `wvlet flow run <flow>` | Run a `flow` pipeline |
+| `wvlet flow run <flow> [--run-store file\|sqlite\|postgres\|lstore]` | Run a `flow` pipeline. `lstore` keeps run records in the object-store prefix `WVLET_FLOW_STORE_URL` names, shared by every machine |
 | `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
 | `wvlet project list`, `wvlet project revisions`, `wvlet project rollback <n>` | List deployed projects and revisions (`*` = active); make revision `n` active (the server's schedules switch to it); `--project <name>` defaults to `wvlet.json`'s |
 | `wvlet login --server <url>`, `wvlet whoami`, `wvlet logout` | Sign in to a server with its identity provider (device code shown; tokens saved under `~/.wvlet/credentials/` and refreshed), show who the server sees, forget the sign-in; `deploy`, `project`, and `run -t wvlet` use the saved sign-in when `WVLET_SERVER_TOKEN` / the profile's `token` is unset |

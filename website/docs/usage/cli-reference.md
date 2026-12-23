@@ -374,7 +374,7 @@ wvlet build [options]
 | `-p, --profile <name>` | Profile to use |
 | `-t, --target <engine>` | Engine to use without a profile: `wvlet` (default), `duckdb`, ... |
 | `--catalog <name>`, `--schema <name>` | Context catalog and schema; override `target` of `wvlet.json` |
-| `--run-store <type>` | *JVM CLI.* Store of run records: `file` (default), `sqlite`, or `postgres` |
+| `--run-store <type>` | *JVM CLI.* Store of run records: `file` (default), `sqlite`, `postgres`, or `lstore` (an object store, at `WVLET_FLOW_STORE_URL`); see [Run stores](../syntax/flow.md#run-stores) |
 
 **Examples:**
 

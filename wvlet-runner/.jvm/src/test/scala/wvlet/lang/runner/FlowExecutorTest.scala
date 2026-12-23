@@ -12,6 +12,8 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.model.expr.Expression
@@ -1295,6 +1297,56 @@ class FlowExecutorTest extends UniTest:
     // Once the first run finished, the slot is free again
     val third = FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flow)(using ctx)
     third.isSuccess shouldBe true
+  }
+
+  test("limit, cancel, and resume runs across processes that share an object store") {
+    val objects                 = MemoryObjectStore()
+    def openStore: FlowRunStore = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/runs"))
+    val (flow, ctx)             = compileFlow("""flow SharedFlow with { concurrency: 1 } = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    val started        = CountDownLatch(1)
+    val blockingRunner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          started.countDown()
+          CountDownLatch(1).await(30, TimeUnit.SECONDS)
+
+    @volatile
+    var firstResult: Option[FlowExecutionResult] = None
+    val firstRun                                 = Thread { () =>
+      firstResult = Some(
+        FlowExecutor(
+          connector,
+          workEnv,
+          FlowExecutorConfig().withCancelPollIntervalMillis(20),
+          stageRunner = Some(blockingRunner),
+          registry = Some(openStore)
+        ).execute(flow)(using ctx)
+      )
+    }
+    firstRun.start()
+    started.await(10, TimeUnit.SECONDS) shouldBe true
+
+    val other  = openStore
+    val second = FlowExecutor(connector, workEnv, registry = Some(other)).execute(flow)(using ctx)
+    second.stageResults.map(_.state) shouldBe List(StageState.Skipped)
+
+    val runId = other.list().find(!_.isTerminal).map(_.runId).getOrElse(fail("no running run"))
+    other.requestCancel(runId)
+    firstRun.join(30000)
+    firstResult.get.runId shouldBe runId
+    val cancelled = other.get(runId).get
+    cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
+    other.cancelRequested(runId) shouldBe false
+
+    val resumed =
+      FlowExecutor(connector, workEnv, registry = Some(other)).execute(
+        flow,
+        resumeFrom = Some(cancelled)
+      )(using ctx)
+    resumed.isSuccess shouldBe true
+    openStore.get(runId).get.state shouldBe FlowRunRecord.STATE_SUCCESS
   }
 
   test("fail an attempt that stops heartbeating and retry it") {
