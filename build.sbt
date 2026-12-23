@@ -35,7 +35,7 @@ val CUDF_SHA256 = Seq(
   "cuda13-arm64" -> "46ed05ec75fc731cd1e02dea15de8aeb7ad2f92d6177ee91d1bbafa5b0a56a84"
 )
 
-val SNAPPY_JAVA_VERSION = "1.1.10.12"
+val SNAPPY_JAVA_VERSION = "1.1.10.13"
 
 val SCALA_3 = IO.read(file("SCALA_VERSION")).trim
 // Uni releases are published to repo.wvlet.org first; Maven Central limits release frequency and size
