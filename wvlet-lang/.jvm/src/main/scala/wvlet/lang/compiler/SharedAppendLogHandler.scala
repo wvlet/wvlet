@@ -19,9 +19,9 @@ class SharedAppendLogHandler(config: FileLogHandlerConfig)
   import SharedAppendLogHandler.*
 
   // Guards the fields below, and is never held during a write
-  private val lock    = Object()
-  private var next    = LineGroup()
-  private var writing = false
+  private val lock           = Object()
+  private var next           = LineGroup()
+  private var writer: Thread = null
 
   override def publish(record: jl.LogRecord): Unit =
     if isLoggable(record) then
@@ -31,29 +31,52 @@ class SharedAppendLogHandler(config: FileLogHandlerConfig)
         case NonFatal(e) =>
           reportError(null, Exception(e.getMessage, e), jl.ErrorManager.FORMAT_FAILURE)
 
+  // The handler's level and filter have accepted each line of a group
+  override def isLoggable(record: jl.LogRecord): Boolean =
+    record.isInstanceOf[FormattedRecord] || super.isLoggable(record)
+
+  private def append(lines: String): Unit = super.publish(FormattedRecord(lines))
+
   private def writeLine(line: String): Unit =
-    // An interrupted thread can neither wait nor write to the file, so a cancelled query's thread
-    // would lose its line and the others' in its group
-    var interrupted = Thread.interrupted()
-    try
-      val group  = lock.synchronized(next.add(line))
-      val writes = lock.synchronized:
-        while !group.written && writing do
+    if lock.synchronized(writer eq Thread.currentThread()) then
+      // Logged by the write itself, such as by an error manager: waiting would never end
+      append(line)
+    else
+      val group = joinGroup(line)
+      if lock.synchronized(writer eq Thread.currentThread()) then
+        var written = false
+        try
+          append(group.lines)
+          written = true
+        finally
+          lock.synchronized:
+            group.written = written
+            group.ended = true
+            writer = null
+            lock.notifyAll()
+      else if !group.written then
+        // A fatal error stopped the group's writer
+        writeLine(line)
+
+  /**
+    * Adds the line to the next group, and returns the group when it has ended or when this thread
+    * became its writer
+    */
+  private def joinGroup(line: String): LineGroup =
+    var interrupted = false
+    try lock.synchronized:
+        val group = next
+        group.add(line)
+        while !group.ended && writer != null do
           try
             lock.wait()
           catch
             case _: InterruptedException =>
               interrupted = true
-        if !group.written then
-          writing = true
+        if !group.ended then
           next = LineGroup()
-        !group.written
-      if writes then
-        try super.publish(jl.LogRecord(jl.Level.SEVERE, group.lines))
-        finally lock.synchronized:
-            group.written = true
-            writing = false
-            lock.notifyAll()
+          writer = Thread.currentThread()
+        group
     finally
       if interrupted then
         Thread.currentThread().interrupt()
@@ -63,15 +86,15 @@ end SharedAppendLogHandler
 object SharedAppendLogHandler:
   private class LineGroup:
     private val text     = StringBuilder()
+    var ended: Boolean   = false
     var written: Boolean = false
 
-    def add(line: String): LineGroup =
-      if text.nonEmpty then
-        text.append('\n')
-      text.append(line)
-      this
+    def add(line: String): Unit = text.append(line).append('\n')
 
-    def lines: String = text.toString
+    // The handler ends each write with a line break
+    def lines: String = text.substring(0, text.length - 1)
+
+  private class FormattedRecord(lines: String) extends jl.LogRecord(jl.Level.SEVERE, lines)
 
   private object FormattedLines extends LogFormatter:
     override def formatLog(r: LogRecord): String = r.getMessage
