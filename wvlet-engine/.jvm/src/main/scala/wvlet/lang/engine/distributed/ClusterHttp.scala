@@ -73,6 +73,12 @@ object ClusterHttp:
       }
       .toMap
 
+  // Set before the first JDK server of the process, which reads it once
+  private def noDelay(): Unit =
+    val name = "sun.net.httpserver.nodelay"
+    if System.getProperty(name) == null then
+      System.setProperty(name, "true")
+
   /**
     * An HTTP server on `host:port` (port 0: any free port) that checks the shared `token` and
     * passes each request's method, path segments, query parameters, and body to `handle`. Long
@@ -92,6 +98,7 @@ object ClusterHttp:
   ) extends AutoCloseable
       with LogSupport:
     private val server =
+      noDelay()
       val address = InetSocketAddress(host, port)
       tls match
         case Some(t) =>
