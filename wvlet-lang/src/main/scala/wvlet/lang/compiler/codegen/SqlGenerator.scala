@@ -495,6 +495,22 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
+  private[codegen] def isAggregateCall(e: Expression): Boolean =
+    e match
+      case i: InterpolatedString =>
+        i.parts
+          .exists {
+            case s: StringPart =>
+              calledName
+                .findAllMatchIn(s.stringValue)
+                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
+            case _ =>
+              false
+          }
+      case other =>
+        AggregationFunctions.operandsOf(other).isDefined
+
   /**
     * The sort key `e` of a flow `order by` with the columns that the select list `items` computes
     * or renames written out, so that it reads them where SQL would read the input columns: SQL
@@ -540,6 +556,8 @@ object SqlGenerator:
           own(x)
         case d: DotRef =>
           own(d.name)
+        case FunctionApply(name: Identifier, _, _, _, _, _) =>
+          own(name)
         case l: LambdaExpr =>
           val vars = l.args.map(_.leafName.toLowerCase).toSet
           l.args.foreach(owned.put(_, ()))
@@ -2791,22 +2809,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     end match
 
   end selectItemsOf
-
-  /** Whether `e` aggregates rows, as a call or as an inlined function such as sql"sum(${x})" */
-  private def isAggregateCall(e: Expression): Boolean =
-    e match
-      case i: InterpolatedString =>
-        i.parts
-          .exists {
-            case s: StringPart =>
-              calledName
-                .findAllMatchIn(s.stringValue)
-                .exists(m => AggregationFunctions.isAggregateCall(m.group(1)))
-            case _ =>
-              false
-          }
-      case other =>
-        AggregationFunctions.operandsOf(other).isDefined
 
   private def readGroupingKeys(item: Attribute, g: GroupBy): Attribute =
     item match

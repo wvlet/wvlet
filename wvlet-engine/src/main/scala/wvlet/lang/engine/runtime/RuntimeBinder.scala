@@ -1544,6 +1544,15 @@ class RuntimeBinder(planner: Planner):
       kept.map(c => newColumn(c.toField))
     )
 
+  private def shadowedKeys(keys: List[SortItem], select: Project): Map[SortItem, Expression] =
+    val isSingleRow =
+      !planner.isAggregationInput(select.child) &&
+        planner.isAggregation(select.child, select.selectItems)
+    if isSingleRow then
+      Map.empty
+    else
+      keys.flatMap(k => QualifyRewrite.shadowedSortKey(k.sortKey, select).map(k -> _)).toMap
+
   /**
     * A sort. Subqueries in sort keys bind as plan-time constants through the same `Binder`, as in
     * select items
@@ -1552,9 +1561,20 @@ class RuntimeBinder(planner: Planner):
     val in      = bindWithKeys(s.child)
     val schema  = in.schema
     val orderBy = planner.resolveSortItems(s)
+    // SQL's keys that read a column of the SELECT's input which an alias hides
+    val shadowed: Map[SortItem, Expression] =
+      s.child match
+        case p: Project if s.readsInput =>
+          shadowedKeys(orderBy, p)
+        case q: Qualify if s.readsInput =>
+          shadowedKeys(orderBy, q.child)
+        case _ =>
+          Map.empty
     // Keys over the input's positions
     val outKeys = orderBy.map { k =>
       try
+        if shadowed.contains(k) then
+          throw ColumnNotFound(k.sortKey.toString)
         Right(planner.sortKeys(Binder(planner, BindScope(schema)), List(k), schema).head)
       catch
         // A position out of range is an error, not a hidden sort key
@@ -1586,12 +1606,12 @@ class RuntimeBinder(planner: Planner):
             // A flow `order by` reads the columns the projection computes
             def key(k: SortItem): Expression =
               if s.readsInput then
-                k.sortKey
+                shadowed.getOrElse(k, k.sortKey)
               else
                 SqlGenerator.readComputedColumns(k.sortKey, p.selectItems)
             Some(p.copy(selectItems = p.selectItems ++ hiddenItems(key)))
           case q: Qualify =>
-            val items = q.child.selectItems ++ hiddenItems(_.sortKey)
+            val items = q.child.selectItems ++ hiddenItems(k => shadowed.getOrElse(k, k.sortKey))
             Some(q.copy(child = q.child.copy(selectItems = items)))
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>
