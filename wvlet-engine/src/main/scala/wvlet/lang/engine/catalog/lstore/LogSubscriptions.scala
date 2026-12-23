@@ -487,7 +487,7 @@ object LogSubscriptions:
     followed
       .flatMap { id =>
         (
-          relations.changes.versions(id).map(_.addedSeq) ++
+          relations.firstChange(id, s.version) ++
             relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
         ).filter(v => v > s.version && v <= head)
       }

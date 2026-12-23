@@ -19,6 +19,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.RowVersion
 import wvlet.uni.cloud.parquet.ColumnBatch
 import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.cloud.parquet.Parquet
@@ -560,7 +561,10 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
 
   override def index(ref: SegmentRef): FileIndex = indexes.of(ref)
 
-  override def commitRows(chunk: CommitChunk): IndexedSeq[(String, CommitRow)] = chunks.rows(chunk)
+  override def chunkRows(chunk: CommitChunk): ChunkRows = chunks.rows(chunk)
+
+  override def changeRows(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]] = chunks
+    .changes(chunk)
 
   override def commitRow(chunk: CommitChunk, txId: String, seq: Long): Option[CommitRow] = chunks
     .lookup(chunk, txId, seq)

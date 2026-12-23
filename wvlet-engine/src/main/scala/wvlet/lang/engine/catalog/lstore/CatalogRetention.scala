@@ -553,17 +553,11 @@ object CatalogExpiry:
       RetentionPolicy
         .ofTable(properties, policy)
         .map { p =>
-          val changes = relations.changes.versions(id).map(_.addedSeq).distinct.sorted
-          val kth     =
-            if changes.size >= p.versions then
-              changes(changes.size - p.versions)
-            else
-              0L
           // Kept forever: every version from its first change, so the log before it can go
           if p.days.isPosInfinity then
-            id -> changes.headOption.getOrElse(0L)
+            id -> relations.firstChange(id).getOrElse(0L)
           else
-            id -> timeFloor(p).min(kth)
+            id -> timeFloor(p).min(relations.kthLastChange(id, p.versions).getOrElse(0L))
         }
     val overridden = (
       relations.tables.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties)) ++
@@ -814,12 +808,12 @@ object CatalogExpiry:
     val now_    = record.floorOf(c.branchId)
     val names   = c.relations.tables.entries.map((id, vs) => id -> vs.last.row.name).toMap
     val byTable = files.groupBy(_.table)
+    val changed = c.relations.changeCounts(prev.of, now_.of)
     val tables  = (names.keySet ++ byTable.keySet)
       .toSeq
       .sorted
       .flatMap { id =>
-        val changes = c.relations.changes.versions(id).map(_.addedSeq).distinct
-        val expired = changes.count(s => s >= prev.of(id) && s < now_.of(id))
+        val expired = changed.getOrElse(id, 0)
         val fs      = byTable.getOrElse(id, Nil)
         Option.when(expired > 0 || fs.nonEmpty)(
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)

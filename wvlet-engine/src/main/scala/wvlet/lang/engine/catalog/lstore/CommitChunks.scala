@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.RowVersion
 
 import scala.collection.mutable
 
@@ -29,8 +30,23 @@ class CommitChunks(storage: LogStorage, maxHashed: Int = 1024):
   // The rows of the chunk read last: a retried batch asks for several of its ids
   private var latest = Option.empty[(String, IndexedSeq[(String, CommitRow)])]
 
-  /** The commits of `chunk` by transaction id, several versions of one id oldest first */
-  def rows(chunk: CommitChunk): IndexedSeq[(String, CommitRow)] = CatalogSegments.commitRows(
+  // The table changes of the chunks read last: reads of successive versions stay in one chunk
+  private val changed = mutable
+    .LinkedHashMap
+    .empty[String, Map[LogId, Seq[RowVersion[TableChange]]]]
+
+  /** The changes `chunk` holds of each table, oldest first */
+  def changes(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]] = synchronized {
+    val path = chunk.segment.path
+    val vs   = changed.remove(path).getOrElse(rows(chunk).changes.groupMap(_._1)(_._2))
+    changed(path) = vs
+    if changed.size > CommitChunks.maxChanged then
+      changed.remove(changed.head._1)
+    vs
+  }
+
+  /** Every row of `chunk` */
+  def rows(chunk: CommitChunk): ChunkRows = CatalogSegments.chunkRows(
     chunk.segment,
     p => Some(RootFiles.read(storage, p, chunk.segment.checksum, "Commit chunk"))
   )
@@ -42,7 +58,7 @@ class CommitChunks(storage: LogStorage, maxHashed: Int = 1024):
       .filter(_._1 == path)
       .map(_._2)
       .getOrElse {
-        val rs = rows(chunk)
+        val rs = rows(chunk).commits
         latest = Some(path -> rs)
         rs
       }
@@ -67,3 +83,7 @@ class CommitChunks(storage: LogStorage, maxHashed: Int = 1024):
     lo < sorted.length && sorted(lo) == h
 
 end CommitChunks
+
+object CommitChunks:
+  /** The number of chunks whose table changes are kept */
+  val maxChanged: Int = 4

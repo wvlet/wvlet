@@ -13,6 +13,8 @@ partition sets, and an index holds their ids and seqs without the rest of the ro
   a clone inherits), is decided from the index and the removals alone.
 - `read_live_sets`: a read at or after S needs no version removed by S, so it skips history sets.
 - `resolve_untouched`: a set none of whose keys was removed is unchanged, so a compaction reuses it.
+- `change_chunks`: the row of a table's last change at version `N` is found in memory or in the first
+  chunk that holds one replaced after `N`, skipping the chunks that end at or before `N`.
 - `killAll_dels`: one marker for `RetireAll` removes what a removal per live key does.
 -/
 import WvletFormal.LogCatalog.FullRoots
@@ -240,5 +242,38 @@ theorem commit_chunks (tx : K) (n : Nat) (tail : List (Commit K)) (chunks : List
         intro r hr
         simp [hsound c (by simp) hm r hr]
       simp [hm, ih', hn]
+
+/-! ### Table changes -/
+
+/-- The version of `k` a read at `N` sees. -/
+def changeAt (k : K) (N : Nat) (vs : List (Row K V)) : Option (Row K V) :=
+  vs.find? fun r => r.key == k && r.visibleAt N
+
+/-- A chunk holds the versions removed in its seq range, so one that ends at or before `N` holds
+none a read at `N` sees: looking in memory, then in the other chunks in order, finds what the whole
+relation has. -/
+theorem change_chunks (k : K) (N : Nat) (memory : List (Row K V))
+    (chunks : List (Nat × List (Row K V)))
+    (hrange : ∀ c ∈ chunks, ∀ r ∈ c.2, ∃ x, r.removed = some x ∧ x ≤ c.1) :
+    (changeAt k N memory).or
+        ((chunks.filter fun c => decide (N < c.1)).findSome? fun c => changeAt k N c.2) =
+      changeAt k N (memory ++ (chunks.map (·.2)).flatten) := by
+  simp only [changeAt, List.find?_append]
+  congr 1
+  induction chunks with
+  | nil => simp
+  | cons c cs ih =>
+    have ih' := ih fun d hd => hrange d (List.mem_cons_of_mem _ hd)
+    simp only [List.map_cons, List.flatten_cons, List.find?_append]
+    by_cases hc : N < c.1
+    · simp only [List.filter_cons, hc, decide_true, ite_true, List.findSome?_cons, ih']
+      cases h : List.find? (fun r => r.key == k && r.visibleAt N) c.2 <;> simp
+    · have hn : List.find? (fun r => r.key == k && r.visibleAt N) c.2 = none := by
+        rw [List.find?_eq_none]
+        intro r hr
+        obtain ⟨x, hx, hle⟩ := hrange c (by simp) r hr
+        simp [Row.visibleAt, hx]
+        omega
+      simp [hc, ih', hn]
 
 end Wvlet.LogCatalog.ColumnarRoots

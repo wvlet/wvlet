@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogRelation
+import wvlet.lang.lstore.RowVersion
 
 import scala.collection.immutable.SortedSet
 import scala.collection.mutable
@@ -39,8 +40,11 @@ trait PartitionSetSource:
   /** The file ids of a root partition set. Replay and commit validation may call it */
   def index(ref: SegmentRef): FileIndex
 
-  /** The commits of a root's commit chunk, by transaction id, oldest first per id */
-  def commitRows(chunk: CommitChunk): IndexedSeq[(String, CommitRow)]
+  /** Every row of a root's commit chunk, for a pass over many chunks: nothing is cached */
+  def chunkRows(chunk: CommitChunk): ChunkRows
+
+  /** The changes of each table in a root's commit chunk, oldest first */
+  def changeRows(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]]
 
   /** The last commit of `txId` in a root's commit chunk at or before `seq` */
   def commitRow(chunk: CommitChunk, txId: String, seq: Long): Option[CommitRow]
@@ -62,9 +66,10 @@ object PartitionSetSource:
 
       override def index(ref: SegmentRef): FileIndex = noRoot(ref.path)
 
-      override def commitRows(chunk: CommitChunk): IndexedSeq[(String, CommitRow)] = noRoot(
-        chunk.segment.path
-      )
+      override def chunkRows(chunk: CommitChunk): ChunkRows = noRoot(chunk.segment.path)
+
+      override def changeRows(chunk: CommitChunk): Map[LogId, Seq[RowVersion[TableChange]]] =
+        noRoot(chunk.segment.path)
 
       override def commitRow(chunk: CommitChunk, txId: String, seq: Long): Option[CommitRow] =
         noRoot(chunk.segment.path)
@@ -187,6 +192,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
       partitions.retainVersions((k, v) => v.row.isDelete || !r.covers(k._2))
       tombstones.retainVersions((k, v) => v.addedSeq > r.seq || !foldsRemoval(r, k._1, k._2))
       commits.retainVersions((_, v) => v.addedSeq > r.seq)
+      changes.retainVersions((_, v) => v.removedSeq > r.seq)
 
   /**
     * Whether root `r` holds the removals of file `f` of table `t` in its partition sets: a data
@@ -218,6 +224,85 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
         result = Some(a)
     result.get
 
+  // The commit chunks that may hold a change of a table replaced after `seq`, in seq order. They hold
+  // the changes older than those of the relation
+  private def chunksAfter(seq: Long): Seq[CommitChunk] = adopted
+    .filter(_.columnar)
+    .toSeq
+    .flatMap(_.state.commits)
+    .filter(_.to > seq)
+
+  // Whether the relation has every change of table `id`, whose first one creates it
+  private def allChangesHeld(id: LogId, held: Seq[RowVersion[TableChange]]): Boolean = held
+    .headOption
+    .forall(_.addedSeq <= id.seq)
+
+  private def changesIn(c: CommitChunk, id: LogId): Seq[RowVersion[TableChange]] = setSource
+    .changeRows(c)
+    .getOrElse(id, Nil)
+
+  /**
+    * The last change of table or workspace `id` as of `seq` (`ColumnarRoots.lean`, `change_chunks`)
+    */
+  def changeAt(id: LogId, seq: Long): Option[TableChange] = stable {
+    changes
+      .at(seq)
+      .lookup(id)
+      .orElse {
+        if seq < id.seq || allChangesHeld(id, changes.versions(id)) then
+          None
+        else
+          chunksAfter(seq)
+            .iterator
+            .flatMap(changesIn(_, id).find(_.removedSeq > seq))
+            .nextOption()
+            .filter(_.addedSeq <= seq)
+            .map(_.row)
+      }
+  }
+
+  /** The first version after `after` that changed table or workspace `id` */
+  def firstChange(id: LogId, after: Long = -1L): Option[Long] = stable {
+    val held                                    = changes.versions(id)
+    def first(vs: Seq[RowVersion[TableChange]]) = vs.map(_.addedSeq).find(_ > after)
+    if allChangesHeld(id, held) || held.head.addedSeq <= after then
+      first(held)
+    else
+      chunksAfter(after.max(id.seq))
+        .iterator
+        .flatMap(c => first(changesIn(c, id)))
+        .nextOption()
+        .orElse(first(held))
+  }
+
+  /** The `k`-th last version that changed table or workspace `id` */
+  def kthLastChange(id: LogId, k: Int): Option[Long] = stable {
+    val held  = changes.versions(id)
+    val older =
+      if allChangesHeld(id, held) then
+        Iterator.empty
+      else
+        chunksAfter(id.seq).reverseIterator.flatMap(changesIn(_, id).reverseIterator)
+    (held.reverseIterator ++ older).map(_.addedSeq).distinct.drop(k - 1).nextOption()
+  }
+
+  /** How many versions in `from(id)` until `until(id)` changed each table and workspace `id` */
+  def changeCounts(from: LogId => Long, until: LogId => Long): Map[LogId, Int] = stable {
+    val ids    = changes.entries.map(_._1).filter(t => from(t) < until(t)).toSeq
+    val oldest = ids.map(from).minOption.getOrElse(Long.MaxValue)
+    val seqs   = mutable.Map.empty[LogId, mutable.Set[Long]]
+    def add(id: LogId, v: RowVersion[TableChange]): Unit =
+      if v.addedSeq >= from(id) && v.addedSeq < until(id) then
+        seqs.getOrElseUpdate(id, mutable.Set.empty) += v.addedSeq
+    ids.foreach(t => changes.versions(t).foreach(add(t, _)))
+    if ids.exists(t =>
+        !allChangesHeld(t, changes.versions(t)) && changes.versions(t).head.addedSeq > from(t)
+      )
+    then
+      chunksAfter(oldest).foreach(c => setSource.chunkRows(c).changes.foreach((t, v) => add(t, v)))
+    seqs.view.mapValues(_.size).toMap
+  }
+
   /**
     * Every data file version of table `only` (every table's when None): its row, the seq that added
     * it, and the seq that removed it. Files of the partition sets the root doesn't hold are left
@@ -225,7 +310,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     * pass a file twice when a root is adopted meanwhile
     */
   private[lstore] def foreachFile(only: Option[LogId] = None, after: Long = 0L)(
-      f: (LogId, FileId, wvlet.lang.lstore.RowVersion[PartitionRow]) => Unit
+      f: (LogId, FileId, RowVersion[PartitionRow]) => Unit
   ): Unit = stable {
     val r = adopted.filter(_.columnar)
     partitions
@@ -242,7 +327,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
       if s.index.forall(_.last.seq > after)
       file <- setSource.scanRoot(s.set)
     do
-      f(t, file.id, wvlet.lang.lstore.RowVersion(file.id.seq, removalOf(t, file), file.row))
+      f(t, file.id, RowVersion(file.id.seq, removalOf(t, file), file.row))
   }
 
   // The seq that removed a file of a root partition set, by the root or after it
@@ -817,7 +902,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
       .map((k, c) => k._3 -> c)
       .toSeq
 
-  override def change(id: LogId): Option[TableChange] = relations.changes.at(seq).lookup(id)
+  override def change(id: LogId): Option[TableChange] = relations.changeAt(id, seq)
 
   protected override def heldFiles(id: LogId, from: FileId): Iterator[(FileId, PartitionRow)] =
     relations
@@ -964,7 +1049,11 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
   /** `system.commits` */
   def commits: Iterator[(String, CommitRow)] = stable {
     val last = mutable.TreeMap.empty[String, CommitRow]
-    commitChunks.iterator.flatMap(setSource.commitRows).filter(_._2.seq <= seq).foreach(last += _)
+    commitChunks
+      .iterator
+      .flatMap(setSource.chunkRows(_).commits)
+      .filter(_._2.seq <= seq)
+      .foreach(last += _)
     relations.commits.at(seq).scan().foreach(last += _)
     last.iterator
   }
@@ -977,7 +1066,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     else
       commitChunks
         .filter(c => c.from < at && at <= c.to)
-        .flatMap(setSource.commitRows)
+        .flatMap(setSource.chunkRows(_).commits)
         .map(_._2)
         .filter(_.seq == at)
   }

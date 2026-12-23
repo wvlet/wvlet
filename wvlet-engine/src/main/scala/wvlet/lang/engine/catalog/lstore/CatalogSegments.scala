@@ -27,8 +27,9 @@ import wvlet.uni.util.ULID
 case class SegmentRef(path: String, checksum: Long, keys: Long)
 
 /**
-  * The commits of seqs `from + 1` to `to` that a segment holds. `txIds` is the least and greatest
-  * transaction id among them, None in root formats before 3, whose chunks are read at open
+  * The commits of seqs `from + 1` to `to` that a segment holds, and the table changes later ones
+  * replaced there; `segment` counts the transactions. `txIds` is the least and greatest transaction
+  * id among them, None in root formats before 3, whose chunks are read at open
   */
 case class CommitChunk(
     from: Long,
@@ -38,6 +39,18 @@ case class CommitChunk(
 ):
   /** Whether the chunk may hold transaction `txId` */
   def mayHold(txId: String): Boolean = txIds.exists((lo, hi) => lo <= txId && txId <= hi)
+
+/**
+  * What a commit chunk holds: commits by transaction id, several versions of one id oldest first,
+  * and changes of tables and workspaces, those of one table oldest first
+  */
+case class ChunkRows(
+    commits: IndexedSeq[(String, CommitRow)],
+    changes: IndexedSeq[(LogId, RowVersion[TableChange])]
+):
+  def size: Int = commits.size + changes.size
+
+  def ++(o: ChunkRows): ChunkRows = ChunkRows(commits ++ o.commits, changes ++ o.changes)
 
 /**
   * The `workspace_files` and `path_changes` rows of one workspace's paths from `first` to `last`,
@@ -562,7 +575,13 @@ object CatalogSegments:
       seq,
       shared.map(n =>
         val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
-        n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
+        // The commit chunks hold the changes later ones replaced
+        val keep: RowVersion[Any] => Boolean =
+          if n == "changes" then
+            _.isOpen
+          else
+            pruning.keep
+        n -> entries(codec, codec.relation(relations).entries, seq, keep)
       )
     )
     val prevFull = prev
@@ -646,10 +665,11 @@ object CatalogSegments:
       moved: Boolean,
       chunkCommits: Int
   ): Seq[CommitChunk] =
-    val prevSeq                                                 = prev.fold(0L)(_.seq)
-    def rowsOf(c: CommitChunk): IndexedSeq[(String, CommitRow)] = relations.setSource.commitRows(c)
+    val prevSeq                           = prev.fold(0L)(_.seq)
+    def rowsOf(c: CommitChunk): ChunkRows = relations.setSource.chunkRows(c)
 
-    def writeChunk(rows: Seq[(String, CommitRow)]): CommitChunk =
+    def writeChunk(chunk: ChunkRows): CommitChunk =
+      val rows = chunk.commits
       val byId = rows.groupBy(_._1).toSeq.sortBy(_._1)
       val ref  = write(
         database,
@@ -662,14 +682,29 @@ object CatalogSegments:
               val removals = rs.drop(1).map(_.seq) :+ Long.MaxValue
               val versions = rs.zip(removals).map((r, end) => RowVersion(r.seq, end, r))
               ArrayValue(Seq(StringValue(tx), versionsValue(versions, commits.row)))
-            }
+            },
+          "changes" ->
+            chunk
+              .changes
+              .groupMap(_._1)(_._2)
+              .toSeq
+              .sortBy(_._1)
+              .map((t, vs) => ArrayValue(Seq(changes.key(t), versionsValue(vs, changes.row))))
         )
       )
-      val seqs = rows.map(_._2.seq)
-      CommitChunk(seqs.min - 1, seqs.max, ref, Some((byId.head._1, byId.last._1)))
+      val seqs = rows.map(_._2.seq) ++ chunk.changes.map(_._2.removedSeq)
+      CommitChunk(
+        seqs.min - 1,
+        seqs.max,
+        ref.copy(keys = byId.size),
+        Some((byId.head._1, byId.last._1))
+      )
+    end writeChunk
 
-    // Cut into chunks of `chunkCommits`, the commits of one seq kept together
-    def cut(rows: Seq[(String, CommitRow)]): Seq[CommitChunk] =
+    // Cut into chunks of `chunkCommits`, the commits of one seq kept together, each with the changes
+    // replaced up to its last seq, and the last chunk with the rest
+    def cut(all: ChunkRows): Seq[CommitChunk] =
+      val rows   = all.commits
       val groups = Vector.newBuilder[Seq[(String, CommitRow)]]
       var rest   = rows.sortBy(_._2.seq).toVector
       while rest.nonEmpty do
@@ -682,43 +717,65 @@ object CatalogSegments:
           val (now, up) = rest.span(_._2.seq <= last)
           groups += now
           rest = up
-      groups.result().map(writeChunk)
+      var left = all.changes.sortBy(_._2.removedSeq).toVector
+      val cuts = groups.result()
+      cuts
+        .zipWithIndex
+        .map { (g, i) =>
+          val (now, later) =
+            if i == cuts.size - 1 then
+              (left, Vector.empty)
+            else
+              left.span(_._2.removedSeq <= g.last._2.seq)
+          left = later
+          writeChunk(ChunkRows(g.toIndexedSeq, now))
+        }
 
-    val old             = prev.toSeq.flatMap(_.state.commits)
-    val (below, stable) =
-      if moved then
-        old.partition(_.from + 1 < pruning.horizon)
-      else
-        (Nil, old)
-    val retained = below.map { c =>
-      val rows = rowsOf(c)
-      val kept = rows.filter((_, r) => pruning.keepCommit(r.seq))
-      if kept.size == rows.size then
-        Left(c)
-      else
-        Right(kept)
-    }
-    val added =
+    val addedCommits =
       relations
         .commits
         .entriesFrom("")
         .flatMap((tx, vs) => vs.map(v => tx -> v.row))
         .filter((_, r) => r.seq > prevSeq && r.seq <= seq && pruning.keepCommit(r.seq))
         .toVector
-    val oldest = retained.flatMap {
-      case Left(c) =>
-        Seq(c)
-      case Right(rows) =>
-        cut(rows)
-    }
-    val all      = oldest ++ stable
+    val addedChanges =
+      relations
+        .changes
+        .entries
+        .flatMap((t, vs) => vs.map(t -> _))
+        .filter((_, v) => v.removedSeq > prevSeq && v.removedSeq <= seq && pruning.keep(v))
+        .toVector
+    // Changes a named version still reads, whose chunk has no commit left: the next one takes them
+    var carried = Vector.empty[(LogId, RowVersion[TableChange])]
+    val all     = prev
+      .toSeq
+      .flatMap(_.state.commits)
+      .flatMap { c =>
+        if carried.isEmpty && !(moved && c.from + 1 < pruning.horizon) then
+          Seq(c)
+        else
+          val rows = rowsOf(c)
+          val kept = ChunkRows(
+            rows.commits.filter((_, r) => pruning.keepCommit(r.seq)),
+            carried ++ rows.changes.filter((_, v) => pruning.keep(v))
+          )
+          if carried.isEmpty && kept.size == rows.size then
+            Seq(c)
+          else if kept.commits.isEmpty then
+            carried = kept.changes.toVector
+            Nil
+          else
+            carried = Vector.empty
+            cut(kept)
+      }
+    val added    = ChunkRows(addedCommits, carried ++ addedChanges)
     val small    = all.reverse.takeWhile(_.segment.keys * 2 < chunkCommits).reverse
-    val smallAll = small.map(_.segment.keys).sum + added.size
-    if added.isEmpty then
+    val smallAll = small.map(_.segment.keys).sum + addedCommits.size
+    if addedCommits.isEmpty then
       all
     else if small.nonEmpty && (small.size + 1 > maxCommitChunks || smallAll * 2 >= chunkCommits)
     then
-      all.dropRight(small.size) ++ cut(small.flatMap(rowsOf) ++ added)
+      all.dropRight(small.size) ++ cut((small.map(rowsOf) :+ added).reduce(_ ++ _))
     else
       all ++ cut(added)
 
@@ -876,7 +933,7 @@ object CatalogSegments:
     val plain = state.openSegments.flatMap(ref => parts(ref, read, codecs.map(_._1)))
     // Reads take the commits from the chunks: without `lazyChunks`, they are only checked
     if lazyChunks.isEmpty then
-      state.commits.filter(_.txIds.isDefined).foreach(c => commitRows(c.segment, read))
+      state.commits.filter(_.txIds.isDefined).foreach(c => chunkRows(c.segment, read))
     state
       .workspaces
       .foreach { (w, cs) =>
@@ -900,15 +957,15 @@ object CatalogSegments:
 
   end load
 
-  /** The commits a commit chunk's segment holds, by transaction id, oldest first per id */
-  private[lstore] def commitRows(
-      ref: SegmentRef,
-      read: String => Option[Array[Byte]]
-  ): IndexedSeq[(String, CommitRow)] =
-    parts(ref, read, Seq("commits"))
-      .flatMap(_._2)
-      .flatMap((k, vs) => vs.map(v => str(k) -> commits.toRow(v.row)))
-      .toIndexedSeq
+  /** What a commit chunk's segment holds */
+  private[lstore] def chunkRows(ref: SegmentRef, read: String => Option[Array[Byte]]): ChunkRows =
+    val ps = parts(ref, read, Seq("commits", "changes"))
+    def rowsOf[K, R](codec: Codec[K, R], name: String): IndexedSeq[(K, RowVersion[R])] =
+      ps.filter(_._1 == name)
+        .flatMap(_._2)
+        .flatMap((k, vs) => vs.map(v => codec.toKey(k) -> v.copy(row = codec.toRow(v.row))))
+        .toIndexedSeq
+    ChunkRows(rowsOf(commits, "commits").map((tx, v) => tx -> v.row), rowsOf(changes, "changes"))
 
   // The relations of chunk `c` of workspace `w`, keyed by (workspace, path)
   private def chunkParts(

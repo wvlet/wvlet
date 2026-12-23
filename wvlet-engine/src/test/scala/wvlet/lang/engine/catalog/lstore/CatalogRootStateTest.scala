@@ -238,6 +238,72 @@ class CatalogRootStateTest extends UniTest:
     commit(other, ids.last).isInstanceOf[CommitResult.Conflict] shouldBe true
   }
 
+  // Every answer about when tables and workspaces changed, at the versions `at`
+  private def changes(c: LogCatalog, at: Seq[Long]) =
+    val ids = c.relations.changes.entries.map(_._1).toSeq
+    ids.map { id =>
+      (
+        id,
+        at.map(s => c.at(s).change(id)),
+        at.map(s => c.relations.firstChange(id, s)),
+        (1 to 6).map(c.relations.kthLastChange(id, _)),
+        at.map(s => c.relations.changeCounts(_ => s, _ => s + 7).getOrElse(id, 0))
+      )
+    }
+
+  test("should find table changes in the root's chunks as full replay does") {
+    for seed <- 1 to 6 do
+      val storage = newStorage()
+      val c       = create(storage)
+      c.rootSetFiles = 4
+      val r = Random(seed)
+      for n <- 1 to 50 do
+        step(c, r, n)
+        if r.nextInt(6) == 0 then
+          c.compact()
+      val root = c.compact().get
+      root.state.commits.size > 2 shouldBe true
+      for n <- 51 to 55 do
+        step(c, r, n)
+      val replay = LogCatalog.open(storage, maxRootSeq = 0)
+      val opened = LogCatalog.open(storage)
+      for x <- Seq(c, opened) do
+        // Memory holds one change per table, and those replaced after the root
+        x.relations
+          .changes
+          .entries
+          .forall((_, vs) => vs.forall(v => v.isOpen || v.removedSeq > root.seq)) shouldBe true
+        changes(x, 0L to x.head) shouldBe changes(replay, 0L to x.head)
+  }
+
+  test("should keep the table changes a snapshot reads when the horizon moves") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.rootSetFiles = 4
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val t = c.latest.tableId("a").get
+    for n <- 2 to 40 do
+      c.commit(Seq(AddFiles(t, 1, Seq(file(s"f${n}", n * 10)))))
+      if n == 10 then
+        c.commit(Seq(CreateSnapshot("s", None, 10)))
+      if n % 9 == 0 then
+        c.compact()
+    c.commit(Seq(SetHorizon(30))) shouldBe CommitResult.Committed(c.head)
+    c.compact()
+    c.commit(Seq(SetHorizon(35))) shouldBe CommitResult.Committed(c.head)
+    val root   = c.compact().get
+    val replay = LogCatalog.open(storage, maxRootSeq = 0)
+    val at     = 10L +: (35L to c.head)
+    for x <- Seq(c, LogCatalog.open(storage)) do
+      at.map(x.at(_).change(t)) shouldBe at.map(replay.at(_).change(t))
+      (1 to 5).map(x.relations.kthLastChange(t, _)) shouldBe
+        (1 to 5).map(replay.relations.kthLastChange(t, _))
+    // The chunks hold no change that only expired versions read
+    val held = root.state.commits.flatMap(k => c.relations.setSource.chunkRows(k).changes.map(_._2))
+    held.forall(v => v.removedSeq > 35 || v.visibleAt(10)) shouldBe true
+    held.count(_.removedSeq <= 35) shouldBe 1
+  }
+
   test("should reuse unchanged file segments and commit chunks") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)
