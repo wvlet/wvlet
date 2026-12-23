@@ -444,7 +444,7 @@ class JobStoreTest extends UniTest:
           Seq(
             JobWrite.Start("done", "done-a1", t0),
             JobWrite.Finish("done", "done-a1", JobState.FINISHED, t0, resultRows = Some(7)),
-            JobWrite.Requeue("waiting", "waiting-a1", "waiting-a2", "batch")
+            JobWrite.Requeue("waiting", "waiting-a1", "waiting-a2", "batch", "local")
           )
         ) shouldBe Seq(true, true, true)
         crashImage(config)
