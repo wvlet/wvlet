@@ -39,8 +39,8 @@ class NativeResultTest extends UniTest:
               () =>
                 try
                   while true do
-                    result.append(Array.fill[Byte](16)(1), 1L)
-                    started.countDown()
+                    try result.append(Array.fill[Byte](16)(1), 1L)
+                    finally started.countDown()
                   None
                 catch
                   case e: WvletLangException =>
