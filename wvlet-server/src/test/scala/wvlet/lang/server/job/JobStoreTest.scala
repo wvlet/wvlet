@@ -378,18 +378,148 @@ class JobStoreTest extends UniTest:
         )
       )
       s.cut() shouldBe Some(s.version)
-      val w = new LogWarehouse(s.mirrorPath, LogWarehouse.open(s.mirrorPath))
-      def rows(table: String): Seq[IndexedSeq[Any]] =
-        w.refresh()
-        w.table(table)
-          .scan(ScanSpec())
-          .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i))))
-          .toSeq
+      def rows(table: String): Seq[IndexedSeq[Any]] = mirrorRows(s.mirrorPath, table)
       val jobs = rows("jobs").map(r => (r(0), r(1), r(2), r(21))).sortBy(_._1.toString)
       jobs shouldBe Seq(("q1", "query", "FAILED", "boom"), ("q2", "statement", "QUEUED", null))
       rows("job_events").map(r => r(0).toString).sorted shouldBe Seq("q1/0", "q1/1", "q1/2", "q2/0")
       rows("job_stages").map(r => (r(0), r(7), r(8), r(12), r(16))).sortBy(_._1.toString) shouldBe
         Seq(("q1/0/0", "stage 0", "", 0L, 500L), ("q1/0/1", "stage 1", "0", 1L, 500L))
+    }
+  }
+
+  /** The rows of `table` in the mirror database at `path` */
+  private def mirrorRows(path: String, table: String): Seq[IndexedSeq[Any]] =
+    val w = new LogWarehouse(path, LogWarehouse.open(path))
+    w.refresh()
+    w.table(table)
+      .scan(ScanSpec())
+      .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i))))
+      .toSeq
+
+  // Job id, state, and attempt of every mirrored job
+  private def mirroredJobs(path: String): Seq[(Any, Any, Any)] = mirrorRows(path, "jobs")
+    .map(r => (r(0), r(2), r(5)))
+    .sortBy(_._1.toString)
+
+  // Job id, state, and attempt of every stored job
+  private def storedJobs(s: JobStore): Seq[(Any, Any, Any)] = s
+    .list(JobListRequest(), _ => true)
+    .jobs
+    .map(j => (j.jobId, j.state.toString, j.attemptId))
+    .sortBy(_._1)
+
+  /** A copy of an open store's folder: what a killed server leaves, without its last mirror cut */
+  private def crashImage(config: JobStoreConfig): JobStoreConfig =
+    val image = newConfig()
+    val from  = Path.of(config.dir)
+    Using.resource(Files.walk(from)) { files =>
+      files
+        .filter(f => Files.isRegularFile(f) && f.getFileName.toString != "LOCK")
+        .forEach { f =>
+          val to = Path.of(image.dir).resolve(from.relativize(f))
+          Files.createDirectories(to.getParent)
+          Files.copy(f, to)
+        }
+    }
+    image
+
+  test("should keep every accepted state and attempt over a crash, and catch the mirror up") {
+    val config = newConfig()
+    val image  =
+      withStore(config) { s =>
+        s.write(
+          Seq(
+            JobWrite.Create(job("done")),
+            JobWrite.Create(job("running")),
+            JobWrite.Create(job("waiting", kind = JobKind.FLOW_RUN)),
+            JobWrite.Start("running", "running-a1", t0)
+          )
+        )
+        s.cut() shouldBe Some(s.version)
+        // Accepted after the last cut
+        s.write(
+          Seq(
+            JobWrite.Start("done", "done-a1", t0),
+            JobWrite.Finish("done", "done-a1", JobState.FINISHED, t0, resultRows = Some(7)),
+            JobWrite.Requeue("waiting", "waiting-a1", "waiting-a2", "batch")
+          )
+        ) shouldBe Seq(true, true, true)
+        crashImage(config)
+      }
+    mirroredJobs(s"${image.dir}/${JobStore.MirrorDatabase}") shouldBe
+      Seq(
+        ("done", "QUEUED", "done-a1"),
+        ("running", "RUNNING", "running-a1"),
+        ("waiting", "QUEUED", "waiting-a1")
+      )
+    withStore(image) { s =>
+      s.movedAside shouldBe None
+      s.get("done").map(j => (j.state, j.resultRows)) shouldBe Some((JobState.FINISHED, Some(7L)))
+      s.recover(t0.plusSeconds(10)) shouldBe 1
+      // Reports of the killed server's attempts change nothing
+      s.write(
+        Seq(
+          JobWrite.Finish("done", "done-a1", JobState.FAILED, t0),
+          JobWrite.Finish("running", "running-a1", JobState.FINISHED, t0),
+          JobWrite.Start("waiting", "waiting-a1", t0)
+        )
+      ) shouldBe Seq(false, false, false)
+      s.cut() shouldBe Some(s.version)
+      storedJobs(s) shouldBe
+        Seq(
+          ("done", "FINISHED", "done-a1"),
+          ("running", "FAILED", "running-a1"),
+          ("waiting", "QUEUED", "waiting-a2")
+        )
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+      mirrorRows(s.mirrorPath, "job_events").map(_(0).toString).sorted shouldBe
+        Seq("done", "running", "waiting")
+          .flatMap(id => s.events(id).map(e => s"${id}/${e.seq}"))
+          .sorted
+    }
+  }
+
+  test("should not mirror a new store into the mirror of a store that is gone") {
+    val config = newConfig()
+    withStore(config) { s =>
+      s.write(Seq(JobWrite.Create(job("old"))))
+      s.write(Seq(JobWrite.Start("old", "old-a1", t0)))
+      s.write(Seq(JobWrite.Finish("old", "old-a1", JobState.FINISHED, t0)))
+    }
+    // As when the server is killed while it moves an unreadable store aside
+    val dir = IOPath.parse(config.dir)
+    FileSystem.move(dir / "store", dir / "gone")
+    withStore(config) { s =>
+      s.write(Seq(JobWrite.Create(job("new"))))
+      s.cut() shouldBe Some(s.version)
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+      FileSystem.exists(IOPath.parse(s.movedAside.get) / JobStore.MirrorDatabase) shouldBe true
+    }
+    withStore(config)(_.movedAside shouldBe None)
+  }
+
+  test("should delete expired jobs from the mirror too") {
+    withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("old", t0.minus(Duration.ofDays(3)))),
+          JobWrite.Finish(
+            "old",
+            "old-a1",
+            JobState.FINISHED,
+            t0,
+            clusterQueries = Seq(clusterQuery("c1", 2))
+          ),
+          JobWrite.Create(job("new"))
+        )
+      )
+      s.cut()
+      mirrorRows(s.mirrorPath, "job_stages").size shouldBe 2
+      s.sweep(t0) shouldBe 1
+      s.cut() shouldBe Some(s.version)
+      mirroredJobs(s.mirrorPath) shouldBe Seq(("new", "QUEUED", "new-a1"))
+      mirrorRows(s.mirrorPath, "job_events").map(_(1)) shouldBe Seq("new")
+      mirrorRows(s.mirrorPath, "job_stages") shouldBe Nil
     }
   }
 

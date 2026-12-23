@@ -746,19 +746,20 @@ object JobStore extends LogSupport:
     val (opened, lock) =
       StoreLock.openWith(config.dir) {
         val aside =
-          readFormat(dir) match
-            case Some(v) if ReadableVersions.contains(v) =>
-              None
-            case None if !FileSystem.exists(dir / "store") =>
-              None
-            case other =>
-              Some(
-                moveAside(
-                  dir,
-                  s"format version ${other.map(_.toString).getOrElse("unknown")}, " +
-                    s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
-                )
+          if !FileSystem.exists(dir / "store") then
+            // A move aside that a crash cut short: a mirror can't follow another store
+            Option.when(FileSystem.exists(dir / MirrorDatabase))(
+              moveAside(dir, "its mirror was left without the store")
+            )
+          else
+            val version = readFormat(dir)
+            Option.when(!version.exists(ReadableVersions.contains))(
+              moveAside(
+                dir,
+                s"format version ${version.map(_.toString).getOrElse("unknown")}, " +
+                  s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
               )
+            )
         val (store, aside2) =
           try
             (OltpStore.open(dir / "store"), aside)

@@ -15,6 +15,8 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.oltp.LsmStore
@@ -93,6 +95,26 @@ class MirrorSubscriberTest extends UniTest:
       rows(w) shouldBe storeRows(store, 2)
     finally
       store.close()
+  }
+
+  test("should refuse to resume a mirror that is ahead of its store") {
+    val w     = newWarehouse("ahead")
+    val store = OltpStore.inMemory()
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      commit(store, Seq(2L -> Some(20L)))
+      MirrorSubscriber(store, w, config).cut() shouldBe Some(2L)
+    finally
+      store.close()
+    val other = OltpStore.inMemory()
+    try
+      commit(other, Seq(3L -> Some(30L)))
+      val sub = MirrorSubscriber(other, w, config)
+      val e   = intercept[WvletLangException](sub.resume())
+      e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+      other.pinned shouldBe Map.empty
+    finally
+      other.close()
   }
 
   test("should reject a retried or stale batch and leave the mirror as it is") {
