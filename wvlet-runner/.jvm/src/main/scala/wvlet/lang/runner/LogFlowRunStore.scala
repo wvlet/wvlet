@@ -31,10 +31,14 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ThreadUtil
 import wvlet.uni.util.ULID
 import wvlet.uni.weaver.Weaver
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
@@ -46,12 +50,15 @@ import scala.util.control.NonFatal
   * It uses the log of `wvlet-lstore`, but its location is not an L-Store database. The layout and
   * its rules are in `design/flow-state.md`
   */
-class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.currentTimeMillis())
+class LogFlowRunStore(storage: LogStorage, retryWaitMillis: Long = 100)
     extends FlowRunStore
     with LogSupport:
   import LogFlowRunStore.*
 
-  checkFormat(storage)
+  // Runs every operation, so that an interrupt of the caller can't stop it halfway
+  private val io = Executors.newCachedThreadPool(
+    ThreadUtil.newDaemonThreadFactory("wvlet-flow-store")
+  )
 
   private val runs     = RunLog()
   private val state    = LogState(runs)
@@ -63,8 +70,53 @@ class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.curr
 
   private var committer = newCommitter()
 
-  adoptRoot()
-  follower.catchUpProbing()
+  request {
+    checkFormat(storage)
+    if state.appliedSeq == 0 then
+      adoptRoot()
+    follower.catchUpProbing()
+  }
+
+  /**
+    * Runs `body` to its end even when the calling thread is interrupted, which then stays
+    * interrupted: a cancelled run must still record its last state. Repeats it after an I/O error,
+    * as every operation may be repeated
+    */
+  private def request[A](body: => A): A =
+    @tailrec
+    def attempt(n: Int): A =
+      val result =
+        try
+          Right(body)
+        catch
+          case e: IOException if n < MaxTries =>
+            Left(e)
+      result match
+        case Right(a) =>
+          a
+        case Left(e) =>
+          debug(s"Retrying a request of the flow run store: ${e.getMessage}")
+          Thread.sleep(retryWaitMillis << (n - 1))
+          attempt(n + 1)
+
+    val task        = io.submit[A](() => attempt(1))
+    var interrupted = false
+    try
+      var result = Option.empty[A]
+      while result.isEmpty do
+        try
+          result = Some(task.get())
+        catch
+          case _: InterruptedException =>
+            interrupted = true
+          case e: ExecutionException =>
+            throw e.getCause
+      result.get
+    finally
+      if interrupted then
+        Thread.currentThread().interrupt()
+
+  end request
 
   private def newCommitter(): Committer = Committer(storage, follower, SlotRules(runs))
 
@@ -94,8 +146,8 @@ class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.curr
             }
           }
         latest()
-        // It may still land later. Every caller can repeat its change: a save and a claim replace
-        // the run's record, and a run doesn't count against its own claim
+        // It may still land later. Repeating the change is safe: a save and a claim replace the
+        // run's record, and a run doesn't count against its own claim
         if !runs.isRecent(tx.txId) then
           throw c
             .stoppedBy
@@ -108,7 +160,7 @@ class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.curr
 
   end commit
 
-  override def save(record: FlowRunRecord): Unit = commit(putRun(record))
+  override def save(record: FlowRunRecord): Unit = request(commit(putRun(record)))
 
   /** The run with the lease of its latest refresh, unless a later save set another one */
   private def withLease(run: Run): FlowRunRecord =
@@ -121,54 +173,87 @@ class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.curr
         .filter((savedSeq, _) => savedSeq >= run.savedSeq)
         .fold(run.record)((_, lease) => run.record.copy(leaseExpiresAtMillis = Some(lease)))
 
-  override def get(runId: String): Option[FlowRunRecord] = latest().get(keyOf(runId)).map(withLease)
+  private def withLeases(runs: Seq[Run]): Seq[FlowRunRecord] =
+    LogCatalog.parallelCalls(runs.size)(i => withLease(runs(i)))
 
-  override def list(): List[FlowRunRecord] = latest()
-    .values
-    .toList
-    .sortBy(r => (r.record.startedAtMillis, keyOf(r.record.runId)))
-    .reverse
-    .map(withLease)
+  override def get(runId: String): Option[FlowRunRecord] = request {
+    latest().get(keyOf(runId)).map(withLease)
+  }
 
-  @tailrec
-  final override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean =
-    val now              = clock()
-    val (expired, alive) = holders(latest(), record).partition(withLease(_).isStaleAt(now))
-    if alive.size >= concurrencyLimit then
-      false
-    else if commit(putRun(record), slotCondition(concurrencyLimit, expired)) then
-      true
-    else
-      // Another run changed the slots since they were read
-      claimRunSlot(record, concurrencyLimit)
+  override def list(): List[FlowRunRecord] = request {
+    withLeases(newestFirst(latest().values.toSeq)).toList
+  }
+
+  // Reads the lease of one run, not of every running one
+  override def latestRunOf(flowName: String, project: Option[String]): Option[FlowRunRecord] =
+    request {
+      newestFirst(
+        latest()
+          .values
+          .filter(r => r.record.flowName == flowName && r.record.project == project)
+          .toSeq
+      ).headOption.map(withLease)
+    }
+
+  private def newestFirst(runs: Seq[Run]): Seq[Run] =
+    runs.sortBy(r => (r.record.startedAtMillis, keyOf(r.record.runId))).reverse
+
+  override def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean = request {
+    @tailrec
+    def claim(): Boolean =
+      val now     = System.currentTimeMillis()
+      val held    = holders(latest(), record)
+      val expired = held
+        .zip(withLeases(held))
+        .collect {
+          case (run, r) if r.isStaleAt(now) =>
+            run
+        }
+      if held.size - expired.size >= concurrencyLimit then
+        false
+      else if commit(putRun(record), slotCondition(concurrencyLimit, expired)) then
+        true
+      else
+        // Another run changed the slots since they were read
+        claim()
+    claim()
+  }
 
   // A lease is an object of its own: refreshes of many runs in the log would make their commits
   // wait for each other
-  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = latest()
-    .get(keyOf(runId))
-    .filterNot(_.record.isTerminal)
-    .foreach(run => storage.put(leasePath(runId), encodeLease(run.savedSeq, leaseExpiresAtMillis)))
+  override def refreshLease(runId: String, leaseExpiresAtMillis: Long): Unit = request {
+    latest()
+      .get(keyOf(runId))
+      .filterNot(_.record.isTerminal)
+      .foreach { run =>
+        storage.put(leasePath(runId), encodeLease(run.savedSeq, leaseExpiresAtMillis))
+      }
+  }
 
   override def requestCancel(runId: String): Unit = setCancelRequested(runId, requested = true)
 
-  override def cancelRequested(runId: String): Boolean = latest()
-    .get(keyOf(runId))
-    .exists(_.cancelRequested)
+  override def cancelRequested(runId: String): Boolean = request {
+    latest().get(keyOf(runId)).exists(_.cancelRequested)
+  }
 
   override def clearCancelRequest(runId: String): Unit = setCancelRequested(
     runId,
     requested = false
   )
 
-  private def setCancelRequested(runId: String, requested: Boolean): Unit =
+  private def setCancelRequested(runId: String, requested: Boolean): Unit = request {
     if latest().get(keyOf(runId)).exists(_.cancelRequested != requested) then
       commit(setCancel(runId, requested))
+  }
 
-  override def delete(runId: String): Unit =
+  override def delete(runId: String): Unit = request {
     if latest().contains(keyOf(runId)) then
       commit(deleteRun(runId))
       // A lease left by a crash here is ignored: a run saved again has a later savedSeq
       storage.delete(leasePath(runId))
+  }
+
+  override def close(): Unit = io.shutdown()
 
   private def adoptRoot(): Unit =
     try
@@ -191,6 +276,8 @@ class LogFlowRunStore(storage: LogStorage, clock: () => Long = () => System.curr
       val root = runs.root
       if storage.putOwnIfAbsent(LogStorage.rootPath(root.seq), LogRootCodec.encode(root)) then
         LogRootCodec.putHint(storage, root.seq)
+        // Each root holds every run. A reader whose root is gone reads the whole log
+        storage.deleteAll(LogRootCodec.seqs(storage).drop(KeptRoots).map(LogStorage.rootPath))
     catch
       case NonFatal(e) =>
         // A root only makes opening faster
@@ -207,6 +294,9 @@ object LogFlowRunStore:
 
   /** A root is written after every this many batches */
   private[runner] val RootInterval: Int = 256
+
+  private val KeptRoots = 2
+  private val MaxTries  = 5
 
   /** Opens the store that WVLET_FLOW_STORE_URL names */
   def fromEnv(): LogFlowRunStore = open(
@@ -238,13 +328,17 @@ object LogFlowRunStore:
       .read(FormatPath)
       .map(b => formatWeaver.fromJson(String(b, StandardCharsets.UTF_8)))
     val found = read().orElse {
-      // The log of an L-Store database has the same paths
-      if storage.read(LogStorage.logPath(1)).isDefined then
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"${URL_ENV} names a location that holds other data")
-      storage.putIfAbsent(FormatPath, utf8(formatWeaver.toJson(format)))
-      read()
+      // An L-Store database uses the same paths, and has a root hint even when it is empty
+      if List(LogStorage.rootHintPath, LogStorage.logPath(1)).exists(storage.read(_).isDefined) then
+        // Unless another process just created this store
+        read().orElse {
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${URL_ENV} names a location that holds other data")
+        }
+      else
+        storage.putIfAbsent(FormatPath, utf8(formatWeaver.toJson(format)))
+        read()
     }
     if !found.contains(format) then
       throw StatusCode

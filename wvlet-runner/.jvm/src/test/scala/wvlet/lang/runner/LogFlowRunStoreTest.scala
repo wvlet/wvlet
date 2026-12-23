@@ -2,6 +2,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.FaultPlan
 import wvlet.lang.lstore.FaultyLogStorage
 import wvlet.lang.lstore.LocalLogStorage
@@ -43,7 +44,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
         result.get
       val stores = (1 to 2).map { i =>
         val faulty = FaultyLogStorage(storage, FaultPlan.random(seed * 10L + i))
-        retrying(LogFlowRunStore(faulty))
+        retrying(LogFlowRunStore(faulty, retryWaitMillis = 0))
       }
       (1 to 20).foreach { i =>
         val id    = s"run${i}"
@@ -83,6 +84,24 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     refuse = false
     store.save(running("run2"))
     store.list().map(_.runId) shouldBe List("run2")
+  }
+
+  test("record a change of an interrupted thread, which stays interrupted") {
+    val store = LogFlowRunStore(MemoryLogStorage())
+    try
+      Thread.currentThread().interrupt()
+      store.save(running("run1"))
+      store.list().map(_.runId) shouldBe List("run1")
+      Thread.currentThread().isInterrupted shouldBe true
+    finally
+      Thread.interrupted()
+  }
+
+  test("keep the two latest roots") {
+    val objects = MemoryObjectStore()
+    val store   = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/flow-runs"))
+    (1 to LogFlowRunStore.RootInterval * 4).foreach(i => store.save(running(s"run${i % 3}")))
+    objects.keys.count(k => k.contains("/roots/0")) shouldBe 2
   }
 
   test("open from a root and the log after it") {
@@ -126,6 +145,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     requests(store.get("old1")) shouldBe Map("get" -> 1L)
     // The lease of each running run
     requests(store.list()) shouldBe Map("get" -> 2L)
+    requests(store.latestRunOf("FlowA")) shouldBe Map("get" -> 2L)
   }
 
   test("refuse a location of another format or with other data") {
@@ -138,6 +158,10 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     database.put(LogStorage.logPath(1), Array[Byte](1))
     failure(database) shouldBe StatusCode.INVALID_ARGUMENT
     database.read("format.json") shouldBe None
+    val empty = MemoryLogStorage()
+    LogCatalog.create(empty)
+    failure(empty) shouldBe StatusCode.INVALID_ARGUMENT
+    empty.read("format.json") shouldBe None
   }
 
 end LogFlowRunStoreTest

@@ -8,7 +8,7 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 
 - A store records state. It doesn't fence runs: nothing stops a process that lost its lease from saving its run again, and nothing here makes a stage's external effects happen once.
 - `refreshLease` runs on another thread than `save`, so it may change only the lease.
-- A failed call may have taken effect. Callers repeat it, so `save` and `claimRunSlot` of one run must be repeatable.
+- A failed call may have taken effect, so `save` and `claimRunSlot` of one run must be repeatable. The executor repeats only a claim it waits for: a store on a network retries its own requests, and finishes a change even when the calling thread is interrupted (`LogFlowRunStore.request`).
 
 ## Object-store log
 
@@ -25,7 +25,7 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 - `claimRunSlot` commits the record under a `free slot` condition, which the committer checks again at the version it commits on, after every lost race. The run itself is not counted, so a claim whose answer was lost can be repeated.
 - Lease refreshes stay out of the log: commits are one at a time, so refreshes of many runs would delay every other change. A lease object counts only while its saved seq is at least the version that last saved the run, so a late refresh can't override a newer save, and a lease left by a deleted run means nothing.
 - A claim reads the leases of the runs that hold slots before it commits, and names the expired ones with their saved seq. A run saved again in between counts.
-- The writer of every 256th batch writes a root. It only makes opening faster: a missing or unreadable root means reading the whole log. Batches are never deleted, so keep it that way or add truncation marks first (`LogTruncationMarks`).
+- The writer of every 256th batch writes a root. It keeps the two latest. A root only makes opening faster: a missing or unreadable one means reading the whole log. Batches are never deleted, so keep it that way or add truncation marks first (`LogTruncationMarks`).
 - The location goes through `LogDatabases.storage`, so a server opens it only under its allowed remote prefixes.
 
 ## Gates
