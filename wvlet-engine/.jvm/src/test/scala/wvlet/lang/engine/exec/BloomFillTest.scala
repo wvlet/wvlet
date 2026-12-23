@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import scala.util.Random
 
 /**
@@ -497,11 +498,120 @@ class BloomFillTest extends UniTest:
     m.close()
   }
 
+  // The tests of builds routed in tasks (`spill_build_routing_tasks`)
+
+  private def routed(
+      m: MemoryContext,
+      ks: IndexedSeq[VExpr],
+      r: TaskRunner,
+      probeBloom: Boolean = true
+  ) = JoinSpill(joinSchema, ks, m, 0, probeBloom, routeRunner = r)
+
+  private def rowsIn(b: Batch): Seq[String] = (0 until b.size).map(i =>
+    b.columns.map(_.get(i)).mkString("|")
+  )
+
+  /** Every partition's rows in the order a join reads them, and the Bloom filter's words */
+  private def partitionsOf(
+      ks: IndexedSeq[VExpr],
+      batches: Seq[Batch],
+      threshold: Long,
+      r: TaskRunner
+  ): (IndexedSeq[Seq[String]], Seq[Long], Int) =
+    val m = memoryOf(threshold)
+    try
+      val s = routed(m, ks, r)
+      batches.foreach(s.add)
+      val out = Array.fill(JoinSpill.Partitions)(Seq.empty[String])
+      s.finish()
+        .foreach { b =>
+          val p = JoinSpill.partitionsOf(
+            GroupTable(ks.map(_.ptype)),
+            ks.map(_.eval(b)).toArray,
+            b.size,
+            s.seed
+          )
+          p.distinct.length shouldBe 1
+          s.evicted(p(0)) shouldBe false
+          out(p(0)) = out(p(0)) ++ rowsIn(b)
+        }
+      s.buildFiles
+        .zipWithIndex
+        .foreach { (f, p) =>
+          if f != null then
+            out(p) = f.read().flatMap(rowsIn).toSeq
+        }
+      val bits = Option(s.bloomWords).fold(Nil)(_.toSeq)
+      val n    = s.evicted.count(identity)
+      s.discard()
+      m.reservedBytes shouldBe 0L
+      (out.toIndexedSeq, bits, n)
+    finally
+      m.close()
+
+  end partitionsOf
+
+  test("should give every partition the rows of serial routing, in the same order") {
+    val rnd     = Random(5)
+    val batches =
+      Seq(1, 17, 4096, 30000).map(randomBatch(rnd, _)) ++ Seq.fill(30)(randomBatch(rnd, 5000))
+    for
+      ks        <- Seq(IndexedSeq(0), IndexedSeq(2, 1))
+      threshold <- Seq(8L << 20, 64L << 20, 1L << 30)
+    do
+      val before                = JoinSpill.batchesRouted.get()
+      val (rows, bits, evicted) = partitionsOf(
+        ks.map(col),
+        batches,
+        threshold,
+        TaskRunner.Sequential
+      )
+      JoinSpill.batchesRouted.get() shouldBe before
+      val (rows2, bits2, _) = partitionsOf(ks.map(col), batches, threshold, runner)
+      rows2 shouldBe rows
+      bits2 shouldBe bits
+      evicted > 0 shouldBe threshold < (1L << 30)
+      if threshold > (8L << 20) then
+        JoinSpill.batchesRouted.get() > before shouldBe true
+  }
+
+  test("should give up the batches being routed when the build is discarded") {
+    val held = Held()
+    val m    = memoryOf(256L << 20)
+    val s    = routed(m, IndexedSeq(col(0)), held)
+    (0 until 3).foreach(_ => s.add(randomBatch(Random(1), 2000)))
+    held.queued.size shouldBe 3
+    val bits = s.bloomWords
+    s.discard()
+    m.reservedBytes shouldBe 0L
+    held.runAll()
+    bits.forall(_ == 0L) shouldBe true
+    m.close()
+  }
+
+  test("should fail the build when routing a batch fails, leaving nothing reserved") {
+    val m   = memoryOf(256L << 20)
+    val s   = routed(m, IndexedSeq(col(0)), runner)
+    val b   = randomBatch(Random(1), 2000)
+    val bad = Batch(LongVec(PType.Int64, new Array[Long](10), null) +: b.columns.drop(1), b.size)
+    s.add(b)
+    s.add(bad)
+    s.add(b)
+    intercept[ArrayIndexOutOfBoundsException](s.finish())
+    s.discard()
+    m.reservedBytes shouldBe 0L
+    m.close()
+  }
+
   // The tests of whole queries: builds of 400K rows in batches of 10K, which fit the cap (512 KB)
 
   private val threshold = 32L << 20
   private val compiler  = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val base      = OptimizerOptions().withDisabled(Optimization.SpillAggregation)
+  private val base      = OptimizerOptions().withDisabled(
+    Optimization.SpillAggregation,
+    // Its tasks fill the filter too, without a BloomFill
+    Optimization.SpillBuildRoutingTasks
+  )
 
   private def writeParquet(name: String, columns: String, rows: Int, rowGroup: Int): String =
     val path = File(spillData, s"${name}.parquet").getPath
@@ -593,8 +703,25 @@ class BloomFillTest extends UniTest:
     }
   }
 
+  test("should return the rows of an in-memory join when tasks route the build") {
+    val q = "select f.id, d.name from fact f join dim d on f.k = d.k and f.g = d.g"
+    val e = engineOf(OptimizerOptions()).withSpillThreshold(threshold)
+    val n = JoinSpill.batchesRouted.get()
+    rowsOf(run(e, q)) shouldBe rowsOf(run(engineOf(base), q))
+    JoinSpill.batchesRouted.get() > n shouldBe true
+  }
+
+  test("should leave nothing behind when the query is cancelled while tasks route the build") {
+    cancelAtEachBatch(engineOf(OptimizerOptions()), JoinSpill.batchesRouted)
+  }
+
   test("should leave nothing behind when the query is cancelled while tasks fill the filter") {
-    val on       = engineOf(base).withSpillThreshold(threshold)
+    cancelAtEachBatch(engineOf(base), BloomFill.batchesFilled)
+  }
+
+  /** Cancel a query once `batches` counted its i-th batch, for each of the first ones */
+  private def cancelAtEachBatch(engine: WvletEngine, batches: AtomicLong): Unit =
+    val on       = engine.withSpillThreshold(threshold)
     var canceled = 0
     (0 until 24).foreach { i =>
       @volatile
@@ -607,10 +734,10 @@ class BloomFillTest extends UniTest:
           case e: Throwable =>
             failure = e
       }
-      val b0 = BloomFill.batchesFilled.get()
+      val b0 = batches.get()
       t.start()
       // Interrupted once the fill has handed out its i-th batch or a little later
-      while BloomFill.batchesFilled.get() - b0 <= i && t.isAlive do
+      while batches.get() - b0 <= i && t.isAlive do
         Thread.onSpinWait()
       t.interrupt()
       t.join(30000)
@@ -627,6 +754,7 @@ class BloomFillTest extends UniTest:
       pool.reservedBytes shouldBe 0L
     }
     canceled > 0 shouldBe true
-  }
+
+  end cancelAtEachBatch
 
 end BloomFillTest

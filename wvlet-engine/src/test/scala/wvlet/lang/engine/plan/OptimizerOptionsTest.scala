@@ -274,6 +274,7 @@ class OptimizerOptionsTest extends UniTest:
         "large_build_row_filter",
         "spill_join_probe_bloom",
         "spill_bloom_parallel_fill",
+        "spill_build_routing_tasks",
         "spill_tail_local_builds",
         "large_flat_tables",
         "bound_nested_loops",

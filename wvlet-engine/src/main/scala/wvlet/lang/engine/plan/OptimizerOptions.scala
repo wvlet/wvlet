@@ -1890,6 +1890,15 @@ enum Optimization(val name: String):
   case SpillBloomParallelFill extends Optimization("spill_bloom_parallel_fill")
 
   /**
+    * A spilled join build's batches are hashed, added to its Bloom filter, and gathered per
+    * partition by tasks, and other tasks encode the blocks of its evicted partitions, instead of
+    * the thread that reads the build ([[wvlet.lang.engine.exec.JoinSpill]]). That thread takes the
+    * results in input order. Changes no plan, and nothing when the build fits, on one thread, with
+    * a spill threshold below 2 GB, or on Scala.js and Native
+    */
+  case SpillBuildRoutingTasks extends Optimization("spill_build_routing_tasks")
+
+  /**
     * A spill tail split into one task per spilled partition builds each partition's join on its
     * task's thread, instead of in tasks of the same runner (`parallel_join_build`): every worker
     * holds a tail task then, so the build's tasks queued behind them would never run. TPC-H q9 at

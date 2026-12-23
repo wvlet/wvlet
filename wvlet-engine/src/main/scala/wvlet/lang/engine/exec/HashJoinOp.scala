@@ -77,6 +77,12 @@ final class JoinBuild(
     */
   var parallelBloomFill: Boolean = true
 
+  /**
+    * Whether the tasks of the runner route a spilled build's batches to its partitions and encode
+    * their blocks (`spill_build_routing_tasks`)
+    */
+  var routeSpillInTasks: Boolean = true
+
   /** The spilled partitions, or null when the build fits in memory */
   @volatile
   private var spilled: JoinSpill = null
@@ -309,6 +315,11 @@ final class JoinBuild(
               runner
             else
               TaskRunner.Sequential
+            ,
+            if routeSpillInTasks then
+              runner
+            else
+              TaskRunner.Sequential
           )
           if !releaseBeforeSpill then
             input.release()
@@ -319,6 +330,7 @@ final class JoinBuild(
             s.add(y)
           }
           b.clear()
+        end if
         if s != null then
           if k != null then
             k.add(c)
@@ -1082,6 +1094,11 @@ class HashJoinOp(
   /** Whether tasks fill a spilled build's Bloom filter (`spill_bloom_parallel_fill`) */
   def withParallelBloomFill(enabled: Boolean): this.type =
     joinBuild.parallelBloomFill = enabled
+    this
+
+  /** Whether tasks route a spilled build's batches (`spill_build_routing_tasks`) */
+  def withRouteSpillInTasks(enabled: Boolean): this.type =
+    joinBuild.routeSpillInTasks = enabled
     this
 
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */

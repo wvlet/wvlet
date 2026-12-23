@@ -16,8 +16,6 @@ package wvlet.lang.engine.exec
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.atomic.AtomicLong
-import scala.collection.mutable
-import scala.util.control.NonFatal
 
 /**
   * Fills a spilled build's Bloom filter ([[JoinSpill]]) in tasks of `runner`, one per routed batch
@@ -45,37 +43,9 @@ final class BloomFill(
 ):
   import BloomFill.*
 
-  private val maxInFlight = 2 * runner.parallelism
-
-  // Tells queued tasks not to start
-  @volatile
-  private var stopped = false
-
-  private final class Task(val bytes: Long, held: MemoryContext, fill: () => Unit):
-    private val once                            = ComputeOnce(fill)
-    private var handle: TaskRunner.Handle[Unit] = null
-
-    def submit(): Unit = handle = runner.submit(() => once.runUnless(() => stopped))
-
-    def isDone: Boolean = once.isDone
-
-    /** Wait for the task, filling here unless it has started */
-    def get(): Unit = once.get()
-
-    def cancel(): Unit =
-      if handle != null then
-        handle.cancel()
-
-    def awaitIfStarted(): Unit = once.awaitIfStarted()
-
-    def release(): Unit =
-      cancel()
-      held.release()
-
   // The calling thread's, for small batches
-  private val hashers       = JoinSpill.bloomHashers(types)
-  private val inFlight      = mutable.Queue.empty[Task]
-  private var inFlightBytes = 0L
+  private val hashers = JoinSpill.bloomHashers(types)
+  private val tasks = OrderedTasks[Unit](runner, memory, capBytes, 2 * runner.parallelism, _ => ())
 
   /**
     * Fill the filter with the keys `raw` (`n` rows), whose seeded hashes are `h`, in a task. False
@@ -85,79 +55,40 @@ final class BloomFill(
     if n < minRows then
       fill(raw, n, h, hashers)
       return true
-    // What ended tasks held returns now, not when a limit is reached
-    while inFlight.nonEmpty && inFlight.head.isDone do
-      waitOldest()
-    val bytes = bytesOf(raw, n)
-    if bytes > capBytes then
-      drain()
-      return false
-    while inFlight.nonEmpty && (inFlight.size >= maxInFlight || inFlightBytes + bytes > capBytes) do
-      waitOldest()
-    val held = memory.child()
-    if !held.reserveIfRoom(bytes) then
-      drain()
-      false
-    else
-      val t = Task(bytes, held, () => fill(raw, n, h, JoinSpill.bloomHashers(types)))
-      // In the queue first, so that a failed submit leaves nothing behind that abort misses
-      inFlight.enqueue(t)
-      inFlightBytes += bytes
-      peakBytes.accumulateAndGet(inFlightBytes, math.max(_, _))
-      t.submit()
+    if tasks.submit(bytesOf(raw, n))(() => fill(raw, n, h, JoinSpill.bloomHashers(types))) then
+      peakBytes.accumulateAndGet(tasks.inFlightBytes, math.max(_, _))
       batchesFilled.incrementAndGet()
       true
+    else
+      false
 
   private def fill(raw: Array[Vec], n: Int, h: Array[Int], hashers: IndexedSeq[GroupTable]): Unit =
     QueryToken.check()
-    val x = JoinSpill.bloomHashes(hashers, raw, n, h)
+    addAll(words, shift, JoinSpill.bloomHashes(hashers, raw, n, h), raw, n)
+
+  /** Wait for every batch in flight, raising the first failure (call [[abort]] then) */
+  def drain(): Unit = tasks.drain()
+
+  /** Give up the batches in flight ([[OrderedTasks.abort]]) */
+  def abort(): Unit = tasks.abort()
+
+end BloomFill
+
+object BloomFill:
+  /** Add the rows' Bloom hashes `x` to a filter that other threads fill too, but no NULL key */
+  private[exec] def addAll(
+      words: Array[Long],
+      shift: Int,
+      x: Array[Long],
+      raw: Array[Vec],
+      n: Int
+  ): Unit =
     var i = 0
     while i < n do
       if !JoinSpill.anyNull(raw, i) then
         AtomicWords.or(words, (x(i) >>> shift).toInt, RowKeyFilter.maskOf(x(i)))
       i += 1
 
-  // The task stays in the queue until it has ended: a wait that is interrupted leaves it to abort
-  private def waitOldest(): Unit =
-    inFlight.head.get()
-    val t = inFlight.dequeue()
-    inFlightBytes -= t.bytes
-    t.release()
-
-  /** Wait for every batch in flight, raising the first failure (call [[abort]] then) */
-  def drain(): Unit =
-    while inFlight.nonEmpty do
-      waitOldest()
-
-  /**
-    * Give up the batches in flight (after a failure): no queued task starts, the running ones are
-    * waited for, and the reservations return. Raises nothing
-    */
-  def abort(): Unit =
-    stopped = true
-    var interrupted = false
-    inFlight.foreach(_.cancel())
-    inFlight.foreach { t =>
-      var ended = false
-      while !ended do
-        try
-          t.awaitIfStarted()
-          ended = true
-        catch
-          // An interrupt ends only the wait, and it clears the interrupt flag
-          case _: InterruptedException =>
-            interrupted = true
-          case NonFatal(_) =>
-      t.release()
-    }
-    inFlight.clear()
-    inFlightBytes = 0L
-    if interrupted then
-      TaskRunner.restoreInterrupt()
-
-end BloomFill
-
-object BloomFill:
   /** The most bytes of the batches in flight, but at most the share of the Bloom filter itself */
   inline val MaxBytes = 64L << 20
 

@@ -159,6 +159,8 @@ trait PhysicalSteps:
       j.withStagedSpillTails(false)
     if !enabled(Optimization.SpillBloomParallelFill) then
       j.withParallelBloomFill(false)
+    if !enabled(Optimization.SpillBuildRoutingTasks) then
+      j.withRouteSpillInTasks(false)
     if !enabled(Optimization.SpilledBuildRowFilter) then
       j.withSpilledRowFilters(false)
     if !enabled(Optimization.ReleaseInputBeforeSpill) then

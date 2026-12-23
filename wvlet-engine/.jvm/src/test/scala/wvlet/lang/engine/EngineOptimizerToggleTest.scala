@@ -590,6 +590,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // BloomFillTest checks the filter's bits against the serial fill's
     Optimization.SpillBloomParallelFill ->
       "Changes which threads fill a spilled build's Bloom filter, not the plan",
+    // BloomFillTest checks the partitions of builds routed in tasks
+    Optimization.SpillBuildRoutingTasks ->
+      "Changes which threads route a spilled build's rows, not the plan",
     // SpilledBuildTest checks the spilled build's filters
     Optimization.SpilledBuildRowFilter ->
       "Changes which per-row filter a spilled join build sets, not the plan",

@@ -42,6 +42,11 @@ import scala.collection.mutable
   * have. The filter is dropped when the build fills it too much to rule out many keys. With a
   * runner of several tasks (`fillRunner`), they fill it ([[BloomFill]])
   *
+  * With a runner of several tasks as `routeRunner` (`spill_build_routing_tasks`), a task hashes
+  * each batch, adds its keys to the Bloom filter, and gathers its rows per partition, and others
+  * encode the blocks of evicted partitions. The building thread takes the results in input order,
+  * so it alone decides which partitions stay, and a partition's rows keep the input order
+  *
   * @param depth
   *   0 for a join's own build, 1 for the build of an evicted partition split again
   */
@@ -51,7 +56,8 @@ final class JoinSpill(
     memory: MemoryContext,
     val depth: Int,
     probeBloom: Boolean = false,
-    fillRunner: TaskRunner = TaskRunner.Sequential
+    fillRunner: TaskRunner = TaskRunner.Sequential,
+    routeRunner: TaskRunner = TaskRunner.Sequential
 ):
   import JoinSpill.*
 
@@ -106,41 +112,78 @@ final class JoinSpill(
     bloom = new Array[Long](words)
     bloomShift = 64 - Integer.numberOfTrailingZeros(words)
     bloomMaxRows = (-math.log(1 - MaxBloomFill) * words * 64 / 4).toLong
-    fill = BloomFill.of(bloom, bloomShift, types, fillRunner, memory)
+    if !routesInTasks(memory, routeRunner) then
+      fill = BloomFill.of(bloom, bloomShift, types, fillRunner, memory)
+
+  // The tasks that route batches, and those that encode blocks; null when this thread does both
+  private var routing: OrderedTasks[Array[Batch]] = null
+  private var writing: OrderedTasks[Encoded]      = null
+  if routesInTasks(memory, routeRunner) then
+    val cap = BloomFill.capBytes(memory.spillThresholdBytes)
+    val n   = 2 * routeRunner.parallelism
+    routing = OrderedTasks(routeRunner, memory, cap, n, place)
+    writing = OrderedTasks(
+      routeRunner,
+      memory,
+      cap,
+      n,
+      e => e.file.appendBlock(e.block, e.rows, e.estimatedBytes)
+    )
 
   /** Route the rows of a compacted batch to their partitions */
   def add(c: Batch): Unit =
     val n = c.size
     if n == 0 then
       return
+    if routing != null then
+      countBloomRows(n)
+      val words = bloom
+      // The rows and their copy per partition
+      if !routing.submit(2 * MemoryContext.estimatedBytes(c))(() => routeAndFill(c, words)) then
+        place(routeAndFill(c, words))
+      else
+        batchesRouted.incrementAndGet()
+      return
     val raw   = keys.map(_.eval(c)).toArray
     val h     = seededHashes(hasher, raw, n, seed)
     val parts = partitionsOf(h, raw, n)
+    countBloomRows(n)
+    if bloom != null && (fill == null || !fill.add(raw, n, h)) then
+      addToBloom(bloomHashes(colHashers, raw, n, h), raw, n)
+    place(gatherByPartition(c, parts))
+
+  end add
+
+  // Count rows about to enter the Bloom filter, dropping it when they would fill it too much
+  private def countBloomRows(n: Int): Unit =
     if bloom != null then
       bloomRows += n
       if bloomRows > bloomMaxRows then
         endFill()
         dropBloom()
         bloomsDropped.incrementAndGet()
-      else if fill == null || !fill.add(raw, n, h) then
-        addToBloom(bloomHashes(colHashers, raw, n, h), raw, n)
-    val rows = rowsByPartition(parts, n)
-    var p    = 0
+
+  // What a task does for a batch: `words` is the Bloom filter to add its keys to, or null
+  private def routeAndFill(c: Batch, words: Array[Long]): Array[Batch] =
+    QueryToken.check()
+    val n   = c.size
+    val raw = keys.map(_.eval(c)).toArray
+    val h   = seededHashes(GroupTable(types), raw, n, seed)
+    if words != null then
+      BloomFill.addAll(words, bloomShift, bloomHashes(bloomHashers(types), raw, n, h), raw, n)
+    gatherByPartition(c, partitionsOf(h, raw, n))
+
+  // Give each partition its rows of a batch, null for none
+  private def place(pieces: Array[Batch]): Unit =
+    var p = 0
     while p < Partitions do
-      val r = rows(p)
-      if r != null then
-        val piece =
-          if r.length == n then
-            c
-          else
-            c.gather(r, r.length)
+      val piece = pieces(p)
+      if piece != null then
         if evicted(p) then
           addPending(p, piece)
         else
           keep(p, piece)
       p += 1
-
-  end add
 
   private def keep(p: Int, piece: Batch): Unit =
     val bytes = JoinBuild.inputBytes(piece)
@@ -194,7 +237,23 @@ final class JoinSpill(
     if pending(p).nonEmpty then
       if buildFiles(p) == null then
         buildFiles(p) = space.newFile(schema)
-      buildFiles(p).append(Batch.concat(schema, pending(p).toSeq))
+      val file   = buildFiles(p)
+      val pieces = pending(p).toSeq
+      if writing == null then
+        file.append(Batch.concat(schema, pieces))
+      else
+        def encode(): Encoded =
+          val b = Batch.concat(schema, pieces)
+          Encoded(
+            file,
+            SpillBlocks.encode(b, file.latin1Strings),
+            b.size,
+            MemoryContext.estimatedBytes(b)
+          )
+        // The pieces, their concatenated copy, and the block
+        if !writing.submit(3 * pendingBytes(p))(() => encode()) then
+          val e = encode()
+          file.appendBlock(e.block, e.rows, e.estimatedBytes)
       pending(p).clear()
       pendingRows(p) = 0
       pendingTotal -= pendingBytes(p)
@@ -243,6 +302,8 @@ final class JoinSpill(
 
   // Wait for the tasks filling the filter, before it is read or dropped
   private def endFill(): Unit =
+    if routing != null then
+      routing.drain()
     if fill != null then
       fill.drain()
       fill = null
@@ -265,13 +326,17 @@ final class JoinSpill(
     */
   def finish(): Seq[Batch] =
     endFill()
-    var p = 0
+    val flushed = mutable.ArrayBuffer.empty[SpillFile]
+    var p       = 0
     while p < Partitions do
       if evicted(p) then
         flush(p)
         if buildFiles(p) != null then
-          buildFiles(p).finish()
+          flushed += buildFiles(p)
       p += 1
+    if writing != null then
+      writing.drain()
+    flushed.foreach(_.finish())
     if anyEvicted then
       checkBloom()
     else
@@ -288,6 +353,9 @@ final class JoinSpill(
     if fill != null then
       fill.abort()
       fill = null
+    if routing != null then
+      routing.abort()
+      writing.abort()
     releaseKept()
     releaseBloom()
     (0 until Partitions).foreach(delete)
@@ -335,6 +403,36 @@ final class JoinSpill(
 end JoinSpill
 
 object JoinSpill:
+  // A block of a partition's build file, encoded by a task
+  private final class Encoded(
+      val file: SpillFile,
+      val block: Array[Byte],
+      val rows: Int,
+      val estimatedBytes: Long
+  )
+
+  /** Batches of spilled builds routed in tasks (for tests and benches) */
+  val batchesRouted: AtomicLong = AtomicLong(0)
+
+  // Whether tasks of `runner` route a build: as with BloomFill, a small threshold's cap holds too
+  // few batches for tasks to overlap
+  private def routesInTasks(memory: MemoryContext, runner: TaskRunner): Boolean =
+    AtomicWords.isSupported && runner.parallelism > 1 &&
+      BloomFill.capBytes(memory.spillThresholdBytes) >= BloomFill.minCapBytes
+
+  /** The rows of `c` per partition in row order, null for a partition without rows */
+  private def gatherByPartition(c: Batch, parts: Array[Int]): Array[Batch] = rowsByPartition(
+    parts,
+    c.size
+  ).map { r =>
+    if r == null then
+      null
+    else if r.length == c.size then
+      c
+    else
+      c.gather(r, r.length)
+  }
+
   /** The partitions a spilled build splits into */
   inline val Partitions = 64
 
