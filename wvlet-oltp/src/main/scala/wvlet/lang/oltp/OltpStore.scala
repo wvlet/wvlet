@@ -130,6 +130,12 @@ class OltpStore(
         .newException(s"The log ends at ${log.lastVersion} but replay reached ${applied}")
     debug(s"Recovered at version ${applied} (${records.size} records replayed)")
 
+  /** Whether a commit failed in a way that stopped the store: it still reads, but never commits */
+  def hasFailed: Boolean = failure.nonEmpty
+
+  /** Whether the store is closed and no longer writes to its folder */
+  private[oltp] def hasStopped: Boolean = !running.get() && background.isTerminated
+
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
 
@@ -430,17 +436,32 @@ class OltpStore(
         warn(s"Could not publish or collect checkpoints: ${e.getMessage}")
   }
 
+  // An interrupted close would leave the store half closed, and a second close does nothing
+  private def uninterruptibly(wait: => Unit): Unit =
+    var interrupted = false
+    var done        = false
+    while !done do
+      try
+        wait
+        done = true
+      catch
+        case _: InterruptedException =>
+          interrupted = true
+    if interrupted then
+      Thread.currentThread().interrupt()
+
   override def close(): Unit =
     if running.compareAndSet(true, false) then
       progress.synchronized(progress.notifyAll())
-      queue.put(wakeUp)
-      sequencer.join()
+      // Not put, which throws on an interrupted thread
+      queue.offer(wakeUp)
+      uninterruptibly(sequencer.join())
       queue.forEach(
         _.result
           .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
       )
       background.shutdown()
-      background.awaitTermination(1, TimeUnit.MINUTES)
+      uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
       log.close()
 
 end OltpStore
@@ -470,20 +491,32 @@ object OltpStore:
   /**
     * The store in folder `dir`: segment log files under `log/`, sorted runs under `runs/`, and the
     * log's pins in `pins`. Opening replays the log after the newest flushed version.
+    *
+    * @param cutAfter
+    *   the last version of a store on `dir` that failed in this process, to drop the records of its
+    *   failed commits
     */
   def open(
       dir: IOPath,
       config: OltpConfig = OltpConfig(),
       check: Option[CommitCheck] = None,
-      checkpoints: Option[CheckpointStore] = None
-  ): OltpStore = OltpStore(
-    config,
-    SegmentCommitLog(dir.resolve("log")),
-    LsmStore.open(dir.resolve("runs")),
-    check,
-    LogPins.open(dir.resolve("pins")),
-    checkpoints
-  )
+      checkpoints: Option[CheckpointStore] = None,
+      cutAfter: Option[Long] = None
+  ): OltpStore =
+    val log = SegmentCommitLog(dir.resolve("log"), cutAfter = cutAfter)
+    try
+      OltpStore(
+        config,
+        log,
+        LsmStore.open(dir.resolve("runs")),
+        check,
+        LogPins.open(dir.resolve("pins")),
+        checkpoints
+      )
+    catch
+      case e: Throwable =>
+        log.close()
+        throw e
 
 end OltpStore
 
