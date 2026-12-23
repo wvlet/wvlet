@@ -57,6 +57,9 @@ class LiveData(val conn: ServerConnection):
   /** The job open in the Queues view */
   val job: RxVar[Option[String]] = Rx.variable(None)
 
+  /** Whether the Queues view shows the job history */
+  val jobHistory: RxVar[Boolean] = Rx.variable(false)
+
   /** Attention cards a person has handled (by card id), hidden until the page reloads */
   val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
 

@@ -46,10 +46,11 @@ The server keeps the last hour of tasks, so older queries have stages but no bar
 
 - **Each queue is a gate**: jobs line up on its left, the first in line next to the gate, and move into a free slot on its right. An open gate lets the next job start at once, an amber one means that every slot is taken, in the queue or in one around it, and a red one means that jobs wait. The text under a red gate says what for, such as `queue 'batch/acme' is at 2/2 running` or `the cluster has no live worker`.
 - **Just left** lists the last jobs that ended, with the time each waited (striped) and ran (solid).
+- **History** (`#/queues/history`) shows what each queue did over the last 10 minutes, hour, 6 hours, or day; **Older** goes further back. A dashed line is a job that waited, a bar one that ran, red one that failed, and gray one that was canceled; names at the right wait or run now. A queue with too many jobs to draw one by one shows columns of how many ran and waited, with its limit as a dashed line: click a column to look closer. The newest 5,000 jobs of a range load first, and **Load more** gets the rest.
 - **Click a job** for its text, times, waiting reason, error, and, for a job that ran on a cluster, its stages. Cancel it there, or run a failed, canceled, or lost one again; it goes to the queue that the rules choose now, and the page tells you if that is another one. The URL (`#/queues/<job id>`) links to it.
 - **Click a queue** for its limits and the full line of waiting jobs. Server admins can change the limits while the server runs, as `wvlet queue set` does; the change stays after a restart, and **Reset** goes back to the queues file. **Whole server** does the same for all queues together.
 
-You see your own jobs, those of your org as its admin, and all jobs as a server admin. Slots that other people's jobs use show as *taken*, and their waiting jobs only as a number.
+You see your own jobs, those of your org as its admin, and all jobs as a server admin. Slots that other people's jobs use show as *taken*, and their waiting jobs only as a number. The history draws only the jobs you may see.
 
 ## Queries
 

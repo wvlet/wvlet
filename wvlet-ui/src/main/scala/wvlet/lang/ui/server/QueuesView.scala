@@ -61,8 +61,18 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
   private val rerunOf  = Rx.variable(Option.empty[JobInfo])
   private val outcome  = Rx.variable(Option.empty[Either[String, String]])
 
+  private val timeline = QueueTimeline(
+    conn,
+    id => selection.map(_.contains(QueueSelection.Job(id))),
+    openJob,
+    keepFocus
+  )
+
   private var ticks        = 0L
   private var stagesLoaded = false
+
+  /** The job of the URL, which the history has yet to move to */
+  private var toReveal = live.job.get
 
   // The poll under way, so that slow answers neither pile up nor overwrite newer ones
   private var pollSeq   = 0L
@@ -108,6 +118,8 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           error := None
           val left = board.get.toSeq.flatMap(_.jobs).map(_.jobId).diff(b.jobs.map(_.jobId))
           keepFocus(board := Some(b))
+          if live.jobHistory.get then
+            timeline.refresh(b.queues, b.jobs)
           left.take(MaxLeft).foreach(loadEnded)
       }
       .recover { case e: Throwable =>
@@ -186,6 +198,9 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
             if isShown(id) && !job.get.exists(_.state.isFinished) then
               jobError := None
               job      := Some(j)
+              if live.jobHistory.get && toReveal.contains(id) then
+                timeline.reveal(j)
+              toReveal = None
               if j.state.isFinished then
                 loadStages(id)
           }
@@ -232,8 +247,16 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
         s.collect { case QueueSelection.Job(id) =>
           id
         }
-      Page.go(Page.Queues(live.job.get))
+      Page.go(Page.Queues(live.job.get, live.jobHistory.get))
       loadJob()
+      if s.isDefined && dom.window.matchMedia("(max-width: 860px)").matches then
+        // The drawer is above the queues there
+        dom
+          .window
+          .setTimeout(
+            () => Option(dom.document.querySelector(".wv-drawer")).foreach(_.scrollIntoView()),
+            0
+          )
 
   private def openJob(j: JobInfo): Unit =
     select(Some(QueueSelection.Job(j.jobId)))
@@ -918,6 +941,53 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   end limitsForm
 
+  private def showHistory(on: Boolean): Unit =
+    if live.jobHistory.get != on then
+      live.jobHistory := on
+      Page.go(Page.Queues(live.job.get, on))
+      if on then
+        timeline.load()
+        job.get.foreach(timeline.reveal)
+
+  private def modes: RxElement = div(
+    cls       -> "wv-segment",
+    role      -> "group",
+    ariaLabel -> "What to show",
+    Seq(false -> "Now", true -> "History").map { (history, label) =>
+      button(
+        tpe -> "button",
+        cls ->
+          live
+            .jobHistory
+            .map(on =>
+              if on == history then
+                "wv-segment__item wv-segment__item--on"
+              else
+                "wv-segment__item"
+            ),
+        aria("pressed") -> live.jobHistory.map(on => (on == history).toString),
+        onclick         -> { (_: dom.MouseEvent) =>
+          showHistory(history)
+        },
+        label
+      )
+    }
+  )
+
+  private def lede: RxElement = Rx
+    .join(live.jobHistory, conn.identity)
+    .map { (history, who) =>
+      p(
+        cls -> "wv-lede",
+        if !history then
+          "Jobs line up at the gate of their queue and move into a free slot. A closed gate says what it waits for."
+        else if who.exists(!_.serverAdmin) then
+          "Dashes wait, bars run, red failed, gray was canceled. Click a job for its details. Only jobs you may see are drawn, so a queue may have been busier."
+        else
+          "Dashes wait, bars run, red failed, gray was canceled. Click a job for its details."
+      )
+    }
+
   private def lanes(b: Board): RxElement =
     val mine = b.jobs.filter(isMine(_, b)).map(_.jobId).toSet
     div(
@@ -925,41 +995,80 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
       QueueBoard.rows(b.queues, b.jobs).map(row(_, j => mine.contains(j.jobId)))
     )
 
+  private def now: RxElement = div(
+    Rx.join(board, conn.identity)
+      .map {
+        case (Some(b), _) =>
+          lanes(b)
+        case (None, _) =>
+          div(cls -> "wv-empty wv-empty--small", "Loading…")
+      },
+    finished.map(left)
+  )
+
+  private def serverButton: RxElement = div(
+    board.map(
+      _.flatMap(b => QueueBoard.server(b.queues))
+        .map(q =>
+          button(
+            tpe     -> "button",
+            cls     -> "wv-gate__server",
+            onclick -> { (_: dom.MouseEvent) =>
+              select(Some(QueueSelection.Queue("")))
+            },
+            s"Whole server: ${usage(q)}"
+          )
+        )
+        .getOrElse(span())
+    )
+  )
+
   override def render: RxElement = div(
     cls -> "wv-view wv-queues",
     div(
       cls -> "wv-view__head",
       div(
-        div(cls -> "wv-eyebrow", "Queues · waiting → gate → running"),
-        h1(
-          board.map {
-            case Some(b) =>
-              headline(b)
-            case None =>
-              "Queues"
-          }
+        div(
+          cls -> "wv-eyebrow",
+          live
+            .jobHistory
+            .map(on =>
+              if on then
+                "Queues · job history"
+              else
+                "Queues · waiting → gate → running"
+            )
         ),
-        p(
-          cls -> "wv-lede",
-          "Jobs line up at the gate of their queue and move into a free slot. A closed gate says what it waits for."
-        )
+        h1(
+          live
+            .jobHistory
+            .map {
+              case true =>
+                span(timeline.headline)
+              case false =>
+                span(
+                  board.map {
+                    case Some(b) =>
+                      headline(b)
+                    case None =>
+                      "Queues"
+                  }
+                )
+            }
+        ),
+        lede
       ),
       div(
-        cls -> "wv-view__tools",
-        board.map(
-          _.flatMap(b => QueueBoard.server(b.queues))
-            .map(q =>
-              button(
-                tpe     -> "button",
-                cls     -> "wv-gate__server",
-                onclick -> { (_: dom.MouseEvent) =>
-                  select(Some(QueueSelection.Queue("")))
-                },
-                s"Whole server: ${usage(q)}"
-              )
-            )
-            .getOrElse(span())
-        )
+        cls -> "wv-view__tools wv-queues__tools",
+        modes,
+        live
+          .jobHistory
+          .map {
+            case true =>
+              timeline.tools
+            case false =>
+              serverButton
+          }
       )
     ),
     Widgets.errorLine(error),
@@ -976,14 +1085,14 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           },
       div(
         cls -> "wv-queues__main",
-        Rx.join(board, conn.identity)
+        live
+          .jobHistory
           .map {
-            case (Some(b), _) =>
-              lanes(b)
-            case (None, _) =>
-              div(cls -> "wv-empty wv-empty--small", "Loading…")
-          },
-        finished.map(left)
+            case true =>
+              timeline.render
+            case false =>
+              now
+          }
       ),
       selection.map {
         case Some(QueueSelection.Job(id)) =>
@@ -1006,7 +1115,7 @@ object QueuesView:
   private val PollTimeoutMillis  = 10_000L
 
   /** A queue's name on screen; the empty path is the whole server */
-  private def nameOf(path: String): String =
+  private[server] def nameOf(path: String): String =
     if path.isEmpty then
       "whole server"
     else

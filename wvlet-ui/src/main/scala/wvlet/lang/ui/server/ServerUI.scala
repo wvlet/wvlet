@@ -50,7 +50,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
-      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_) =>
+      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_, _) =>
         false
       case _ =>
         true
@@ -69,7 +69,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
     (target, current) match
       case (Page.Cluster(_), Page.Cluster(_)) | (Page.Console(_), Page.Console(_)) |
           (Page.Agents(_), Page.Agents(_)) | (Page.Access(_), Page.Access(_)) |
-          (Page.Access(_), Page.Audit) | (Page.Queues(_), Page.Queues(_)) =>
+          (Page.Access(_), Page.Audit) | (Page.Queues(_, _), Page.Queues(_, _)) =>
         true
       case _ =>
         target == current
@@ -106,8 +106,8 @@ class ServerUI(conn: ServerConnection) extends Polling:
               Page.Console(state.selected.get)
             case Page.Agents(_) =>
               Page.Agents(live.client.get)
-            case Page.Queues(_) =>
-              Page.Queues(live.job.get)
+            case Page.Queues(_, _) =>
+              Page.Queues(live.job.get, live.jobHistory.get)
             case Page.Access(_) =>
               Page.Access(access.selected.get.map(_.key))
             case other =>
@@ -246,8 +246,9 @@ class ServerUI(conn: ServerConnection) extends Polling:
         ExploreView(notebook)
       case Page.Runs =>
         FlowRunsPage(conn)
-      case Page.Queues(sel) =>
-        live.job := sel
+      case Page.Queues(sel, history) =>
+        live.job        := sel
+        live.jobHistory := history
         QueuesView(conn, live)
       case Page.Cluster(sel) =>
         ClusterView(
