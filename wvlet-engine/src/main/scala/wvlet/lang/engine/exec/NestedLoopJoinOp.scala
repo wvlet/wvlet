@@ -18,7 +18,11 @@ import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable
 
-/** Nested-loop join for non-equi conditions and cross joins (right input materialized) */
+/**
+  * Nested-loop join for non-equi conditions and cross joins (right input materialized). With an
+  * inequality between the inputs, only the pairs a [[RangeJoinIndex]] finds are tested
+  * (`range_join_index`)
+  */
 class NestedLoopJoinOp(
     val left: Operator,
     val right: Operator,
@@ -26,9 +30,16 @@ class NestedLoopJoinOp(
     val kind: JoinKind,
     val schema: Schema
 ) extends Operator:
-  override def children: Seq[Operator]     = Seq(left, right)
-  override def name: String                = s"NestedLoopJoin[${kind}]"
-  override protected def details           = cond.map(c => s"(${c.display})").getOrElse("")
+  override def children: Seq[Operator] = Seq(left, right)
+  override def name: String            = s"NestedLoopJoin[${kind}]"
+  override protected def details       =
+    val index =
+      if bounds.isEmpty then
+        ""
+      else
+        s" range_index=[${bounds.map(_.display).mkString(", ")}]"
+    cond.map(c => s"(${c.display})").getOrElse("") + index
+
   private var build: Batch                 = null
   private var buildMatched: Array[Boolean] = null
   private var emittedUnmatched             = false
@@ -37,6 +48,49 @@ class NestedLoopJoinOp(
   private var probing: NestedLoopProbe = null
   // The query's memory budget, captured where the join is planned: the build rows
   private val memory = MemoryContext.current.child()
+
+  // Over the index of the build rows, null while every pair is tested
+  private var search: RangeJoinSearch = null
+
+  // The index of the build rows, which the parts of a pipeline share
+  private var lazyIndex: LazyRangeIndex = null
+
+  // Where the operator that shares its build rows keeps their index
+  private var sharedIndex: () => LazyRangeIndex = null
+
+  private[engine] def withSharedIndex(index: () => LazyRangeIndex): this.type =
+    sharedIndex = index
+    this
+
+  /** Whether this join tests only the pairs that a [[RangeJoinIndex]] finds */
+  private[engine] def searchesRanges: Boolean = bounds.nonEmpty
+
+  /** The index over the join's build rows, reserved in `memory` */
+  private[engine] def indexOver(rows: Batch, memory: MemoryContext): LazyRangeIndex =
+    LazyRangeIndex(rows, bounds, memory)
+
+  private var indexed = true
+
+  /** Whether the inequalities of the condition find the pairs to test (`range_join_index`) */
+  def rangeIndex: Boolean = indexed
+
+  def withRangeIndex(enabled: Boolean): this.type =
+    indexed = enabled
+    this
+
+  /** This join's flags on the join that rebuilds it */
+  def withFlagsOf(o: NestedLoopJoinOp): this.type = withBoundedOutput(o.boundedOutput)
+    .withRangeIndex(o.rangeIndex)
+
+  private lazy val rangeBounds: Seq[RangeBound] = cond
+    .map(RangeJoinIndex.boundsOf(_, left.schema.size))
+    .getOrElse(Nil)
+
+  private def bounds: Seq[RangeBound] =
+    if indexed then
+      rangeBounds
+    else
+      Nil
 
   private var bounded = true
 
@@ -54,6 +108,11 @@ class NestedLoopJoinOp(
       build = memory.materialize(right)
       if kind == JoinKind.Right || kind == JoinKind.Full then
         buildMatched = new Array[Boolean](build.size)
+      lazyIndex =
+        if sharedIndex == null then
+          indexOver(build, memory)
+        else
+          sharedIndex()
     val outputRows =
       if bounded then
         NestedLoopProbe.OutputRows
@@ -64,19 +123,33 @@ class NestedLoopJoinOp(
       if probing == null then
         val probe = left.next()
         if probe != null then
-          probing = NestedLoopProbe(probe, build, cond, kind, buildMatched, outputRows)
+          if search == null then
+            search = lazyIndex.searchFor(probe.size)
+          probing = NestedLoopProbe(
+            probe,
+            build,
+            cond,
+            kind,
+            buildMatched,
+            outputRows,
+            search,
+            bounds
+          )
       if probing == null then
         val rest = emitUnmatchedBuild()
         if rest == null then
           // Probed and emitted: the build is dropped
           finished = true
           build = null
+          search = null
+          lazyIndex = null
           buildMatched = null
           memory.release()
         return rest
       out = probing.next()
       if out == null then
         probing = null
+    end while
     out
 
   end nextBatch
@@ -105,15 +178,34 @@ private[exec] class NestedLoopProbe(
     cond: Option[VExpr],
     kind: JoinKind,
     buildMatched: Array[Boolean],
-    outputRows: Int = NestedLoopProbe.OutputRows
+    outputRows: Int = NestedLoopProbe.OutputRows,
+    search: RangeJoinSearch = null,
+    bounds: Seq[RangeBound] = Nil
 ):
   import NestedLoopProbe.*
 
   private val nl = probe.size
   private val nr = build.size
-  // The next pair
+  // The next pair: r counts the build rows, or with an index the candidates of probe row l
   private var l = 0
   private var r = 0
+
+  // The probe values of the index's bounds, null where every pair is tested
+  private val probeVecs: Seq[Vec] =
+    if search == null then
+      Nil
+    else
+      bounds.map(_.probe.eval(probe))
+
+  private val probeCodes: Seq[Array[Long]] =
+    val codes = probeVecs.zip(bounds).map((v, b) => RangeJoinIndex.codesOf(v, !b.buildBelow))
+    if codes.isEmpty || codes.contains(null) then
+      null
+    else
+      codes
+
+  // The candidates of probe row l, -1 before they are searched
+  private var found = -1
   // The probe rows that matched, for the kinds that emit the others or each row once
   private val probeMatched: Array[Boolean] =
     kind match
@@ -173,6 +265,55 @@ private[exec] class NestedLoopProbe(
       emitsPairs: Boolean
   ): Int =
     QueryToken.check()
+    if probeCodes == null then
+      allPairs(li, ri, emitsPairs)
+    else
+      candidatePairs(li, ri, emitsPairs)
+
+  /** Join the next candidates of the index */
+  private def candidatePairs(
+      li: mutable.ArrayBuilder[Int],
+      ri: mutable.ArrayBuilder[Int],
+      emitsPairs: Boolean
+  ): Int =
+    val first  = probeCodes.head
+    val second = probeCodes.last
+    var lIdx   = new Array[Int](1024)
+    var rIdx   = new Array[Int](1024)
+    var n      = 0
+    while l < nl && n < ChunkPairs do
+      if found < 0 then
+        found =
+          if probeVecs.exists(v => v.nulls != null && v.nulls(l)) then
+            0
+          else
+            search.find(first(l), second(l))
+      val k = math.min(found - r, ChunkPairs - n)
+      if n + k > lIdx.length then
+        val size = math.min(ChunkPairs, math.max(n + k, 2 * lIdx.length))
+        lIdx = java.util.Arrays.copyOf(lIdx, size)
+        rIdx = java.util.Arrays.copyOf(rIdx, size)
+      java.util.Arrays.fill(lIdx, n, n + k, l)
+      System.arraycopy(search.candidates, r, rIdx, n, k)
+      n += k
+      r += k
+      if r == found then
+        r = 0
+        l += 1
+        found = -1
+    if n == 0 then
+      0
+    else
+      testPairs(lIdx, rIdx, n, li, ri, emitsPairs)
+
+  end candidatePairs
+
+  /** Join the next pairs of the cross product */
+  private def allPairs(
+      li: mutable.ArrayBuilder[Int],
+      ri: mutable.ArrayBuilder[Int],
+      emitsPairs: Boolean
+  ): Int =
     // Whole probe rows, or a range of the build rows for one probe row
     val rows = math.min(nl - l, math.max(1, ChunkPairs / nr))
     val cols = math.min(nr - r, ChunkPairs)
@@ -193,6 +334,19 @@ private[exec] class NestedLoopProbe(
     if r == nr then
       r = 0
       l += rows
+    testPairs(lIdx, rIdx, n, li, ri, emitsPairs)
+
+  end allPairs
+
+  /** Test n pairs, adding the matching ones to li and ri; returns how many matched */
+  private def testPairs(
+      lIdx: Array[Int],
+      rIdx: Array[Int],
+      n: Int,
+      li: mutable.ArrayBuilder[Int],
+      ri: mutable.ArrayBuilder[Int],
+      emitsPairs: Boolean
+  ): Int =
     cond match
       case Some(c) =>
         val joined  = Batch(probe.gather(lIdx, n).columns ++ build.gather(rIdx, n).columns, n)
@@ -215,11 +369,11 @@ private[exec] class NestedLoopProbe(
             matched(lIdx(x), rIdx(x))
             x += 1
         if emitsPairs then
-          li ++= lIdx
-          ri ++= rIdx
+          li.addAll(lIdx, 0, n)
+          ri.addAll(rIdx, 0, n)
         n
 
-  end joinChunk
+  end testPairs
 
   private def matched(left: Int, right: Int): Unit =
     if probeMatched != null then

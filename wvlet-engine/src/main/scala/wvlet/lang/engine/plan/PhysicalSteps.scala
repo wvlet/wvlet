@@ -97,7 +97,8 @@ trait PhysicalSteps:
     semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
     mergeJoin = enabled(Optimization.MergeJoin),
     mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),
-    mergeMinBuildRows = options.mergeJoinMinBuildRows
+    mergeMinBuildRows = options.mergeJoinMinBuildRows,
+    rangeJoins = enabled(Optimization.RangeJoinIndex)
   )
 
   /** Whether a join builds on the other input, as this one has much more rows than that */
@@ -216,7 +217,9 @@ trait PhysicalSteps:
     Planner.foreachHashJoin(pruned)(configureJoin)
     // Before parallelizing: the joins made per part take the flag from these
     if !enabled(Optimization.BoundNestedLoops) then
-      Planner.disableBoundNestedLoops(pruned)
+      Planner.foreachNestedLoop(pruned)(_.withBoundedOutput(false))
+    if !enabled(Optimization.RangeJoinIndex) then
+      Planner.foreachNestedLoop(pruned)(_.withRangeIndex(false))
     // Before parallelizing: the per-part aggregations take the option from these operators
     if !enabled(Optimization.ColumnMajorFusedSums) then
       Planner.disableColumnMajorSums(pruned)
@@ -678,14 +681,14 @@ trait PhysicalWalkers:
     op.children.foreach(disableSpillSortWindow(_, sort, window))
     op.sharedInputs.foreach(disableSpillSortWindow(_, sort, window))
 
-  /** Let nested-loop joins hold all the pairs of a probe batch */
-  private[engine] def disableBoundNestedLoops(op: Operator): Unit =
+  /** Set the flags of every nested-loop join of a plan */
+  private[engine] def foreachNestedLoop(op: Operator)(f: NestedLoopJoinOp => Unit): Unit =
     op match
       case j: NestedLoopJoinOp =>
-        j.withBoundedOutput(false)
+        f(j)
       case _ =>
-    op.children.foreach(disableBoundNestedLoops)
-    op.sharedInputs.foreach(disableBoundNestedLoops)
+    op.children.foreach(foreachNestedLoop(_)(f))
+    op.sharedInputs.foreach(foreachNestedLoop(_)(f))
 
   /** Let morsel pipelines submit parts up to their window, whatever their decode bytes */
   private[engine] def disableScanDecodeBudget(op: Operator): Unit =

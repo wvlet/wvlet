@@ -151,7 +151,8 @@ object Lowering:
       caseMapBytes: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
-      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
+      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
+      rangeJoins: Boolean = false
   ): Operator =
     val l = Lower(
       joinFilters,
@@ -204,7 +205,8 @@ object Lowering:
       caseMapBytes,
       mergeJoin,
       mergeAnyKey,
-      mergeMinBuildRows
+      mergeMinBuildRows,
+      rangeJoins
     )
     if inSet then
       l.markInSet(p)
@@ -276,7 +278,8 @@ object Lowering:
       caseMapBytes: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
-      mergeMinBuildRows: Double
+      mergeMinBuildRows: Double,
+      rangeJoins: Boolean
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -608,6 +611,16 @@ object Lowering:
                 kept.reduceOption(AndExpr(_, _)).map(filterOver(in, _)).getOrElse(in)
             case other =>
               filterOver(other, expr(cond, positions(s), compiled = true))
+        case Filter(j @ Join(left, right, JoinKind.Cross, _, _, None, _), cond, _)
+            if rangeJoins && RangeJoinIndex.searches(cond.lower(positions(j)), left.schema.size) =>
+          // The join planner makes an inner join on inequalities a filter over a cross join
+          NestedLoopJoinOp(
+            lower(left),
+            lower(right),
+            Some(cond.lower(positions(j))),
+            JoinKind.Inner,
+            j.schema
+          )
         case Filter(child, cond, _) =>
           filterOver(lower(child), expr(cond, positions(child), compiled = true))
         case Project(child, exprs, _) =>
