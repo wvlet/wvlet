@@ -7,7 +7,7 @@ Where a flow run's record lives: the `FlowRunStore` backends and the layout of t
 `FlowRunStoreSuite` (`wvlet-runner`, JVM tests) is the contract of every backend; see [testing](testing.md#flow-state-stores).
 
 - Each execution of a run (a start or a resume) has an id, the record's `owner`. `start` and `claimRunSlot` take a run: the caller passes the record it saw, and they apply only if that record is still the stored one, lease aside, and no execution is alive on it. `save` and `refreshLease` apply only for the current owner, and never recreate a deleted run. All return false otherwise. `FlowRunStore.mayStart` and `maySave` are the whole rule; the [Lean model](formal-verification.md) comes first when they change.
-- Taking a run over is the only way to end it for another process, so `FlowRunRetention.sweep` does that too, under a new id. An expired lease alone changes no owner: a paused process that nobody replaced goes on.
+- Taking a run over is the only way to end it for another process, so `FlowRunRetention` (the sweep and `session clean --stale`) does that too, under a new id. An expired lease alone changes no owner: a paused process that nobody replaced goes on.
 - An execution that lost its run (`FLOW_RUN_LOST`) cancels its stages and leaves the record, hooks, and jumps alone. It finds out at its next save or lease refresh.
 - A record without an owner is of a run that never executed, or from an older version. `save` creates only such records.
 - Ownership protects the record. Nothing here makes a stage's external effects happen once, and older versions sharing a store don't check it.

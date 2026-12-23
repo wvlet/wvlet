@@ -505,20 +505,13 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
           // Remove terminal run records and drop their run-scoped tables. Running flows are kept
           // unless --stale is given, which also removes runs whose liveness lease expired
           // (their process died mid-run and left the record in the running state)
-          val now = System.currentTimeMillis()
           // Runs of deployed projects belong to the server that started them
-          val cleanedRuns = registry
-            .list()
-            .filter(r => r.project.isEmpty && (r.isTerminal || (stale && r.isStaleAt(now))))
           val profile = flowOption.resolveProfile
           Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
             val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
-            cleanedRuns.foreach { r =>
-              FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
-              registry.delete(r.runId)
-            }
+            val cleaned   = FlowRunRetention.clean(registry, connector, includeStale = stale)
+            println(s"Removed ${cleaned} flow run record(s)")
           }
-          println(s"Removed ${cleanedRuns.size} flow run record(s)")
         case other =>
           throw StatusCode
             .INVALID_ARGUMENT
