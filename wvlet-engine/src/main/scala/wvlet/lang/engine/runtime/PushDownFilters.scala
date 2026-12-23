@@ -132,9 +132,10 @@ object PushDownFilters extends Pass:
             val own = conjuncts(cond.expr).map(Conjunct(_, counts))
             if !own.forall(c => isDeterministic(c.expr)) then
               filter(f.copy(child = push(child, Nil)), conds)
-            else if throughFilters &&
-              (child.isInstanceOf[Aggregate] || throughOwnFilters) &&
-              conds.exists(c => Selection.isSafe(c.expr))
+            else if (
+                (throughFilters && (child.isInstanceOf[Aggregate] || throughOwnFilters)) ||
+                  isFilteredLeftJoin(child)
+              ) && conds.exists(c => Selection.isSafe(c.expr))
             then
               // A conjunct that can't throw has the same value wherever it is evaluated, so it
               // keeps the same rows below the filter. One that can stays above, where the filter
@@ -390,6 +391,18 @@ object PushDownFilters extends Pass:
       */
     private val throughOwnFilters =
       enabled && ctx.options.isEnabled(Optimization.CTEFiltersThroughFilters)
+
+    /**
+      * Whether `p`, the input of a filter, is a LEFT join that `commute_filtered_left_joins` may
+      * have moved above an ordered join tree, whose inputs later conjuncts still filter
+      */
+    private def isFilteredLeftJoin(p: RuntimePlan): Boolean =
+      p match
+        case j: Join =>
+          j.kind == JoinKind.Left && enabled &&
+          ctx.options.isEnabled(Optimization.CommuteFilteredLeftJoins)
+        case _ =>
+          false
 
     /**
       * The conjuncts among `conds` that read only key columns of one input of a hash join (the left

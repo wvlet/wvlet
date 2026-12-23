@@ -18,6 +18,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.JoinEdge
 import wvlet.lang.engine.plan.JoinEnumerator
@@ -120,48 +121,125 @@ object ReorderJoins extends Pass:
     * The join tree of an [[RuntimePlan.InnerJoins]] node. With `commute_left_joins`, an input that
     * is a LEFT join whose right input no condition reads joins above the tree instead, over its
     * left input's place in the tree: `(A ⟕ B) ⋈ C` has the rows of `(A ⋈ C) ⟕ B` when the
-    * conditions of the inner joins read no column of `B` (formal/WvletFormal/LeftJoinCommute). The
-    * tree then outputs the columns of `B` last
+    * conditions of the inner joins read no column of `B` (formal/WvletFormal/LeftJoinCommute). With
+    * `commute_filtered_left_joins`, conditions over `A` and `B` alone (`b.key is null`) don't keep
+    * the LEFT join in place, but filter its rows above the tree, unless the inner joins would add
+    * rows to `A`. The tree then outputs the columns of `B` last
     */
   def order(j: InnerJoins, ctx: OptimizerContext): RuntimePlan = orderWithRows(j, ctx)._1
 
-  /** [[order]], with the join search's estimate of the tree's rows */
-  private def orderWithRows(j: InnerJoins, ctx: OptimizerContext): (RuntimePlan, Double) =
-    val i =
-      // With reorder_joins off, the inputs join in written order
+  /**
+    * [[order]], with the join search's estimate of the tree's rows. The LEFT joins at the positions
+    * `stay` are not moved
+    */
+  private def orderWithRows(
+      j: InnerJoins,
+      ctx: OptimizerContext,
+      stay: Set[Int] = Set.empty
+  ): (RuntimePlan, Double) =
+    // With reorder_joins off, the inputs join in written order
+    val moved =
       if ctx.options.isEnabled(Optimization.CommuteLeftJoins) &&
         ctx.options.isEnabled(Optimization.ReorderJoins)
       then
-        val read = j.conds.flatMap(_.cond.refs).toSet
         j.inputs
-          .indexWhere {
-            case l: Join =>
-              l.kind == JoinKind.Left && l.right.output.forall(c => !read.contains(c.id))
-            case _ =>
-              false
-          }
+          .indices
+          .iterator
+          .filterNot(stay.contains)
+          .flatMap(i => movableLeftJoin(j, i, ctx))
+          .nextOption()
       else
-        -1
-    if i < 0 then
-      orderTree(j, ctx)
-    else
-      val l = j.inputs(i).asInstanceOf[Join]
-      ctx.fired(Optimization.CommuteLeftJoins.name)
-      val (tree, rows) = orderWithRows(j.copy(inputs = j.inputs.updated(i, l.left)), ctx)
-      // The LEFT join's build side, chosen again over the estimated rows of the joined tree
-      // (Stats.rows reads only the probe side's source rows)
-      val buildLeft =
-        l.leftKeys.nonEmpty &&
-          JoinOrderOptimizer.swapOuterBuild(
-            ctx.options,
-            Stats.outerBuildRows(l.right, l.right, ctx.options),
-            rows,
-            Stats.aggregates(l.right)
-          )
-      // Every row of the tree is kept, with its matches
-      (l.copy(left = tree, buildLeft = buildLeft), rows)
+        None
+    moved match
+      case None =>
+        orderTree(j, ctx)
+      case Some(m) =>
+        val l            = m.join
+        val (tree, rows) = orderWithRows(
+          InnerJoins(j.inputs.updated(m.input, l.left), m.conds),
+          ctx,
+          stay
+        )
+        if m.filters.nonEmpty && rows > leftRows(m, ctx) then
+          // The other joins add rows, which the filters would drop only after them
+          orderWithRows(j, ctx, stay + m.input)
+        else
+          ctx.fired(Optimization.CommuteLeftJoins.name)
+          if m.filters.nonEmpty then
+            ctx.fired(Optimization.CommuteFilteredLeftJoins.name)
+          // The LEFT join's build side, chosen again over the estimated rows of the joined tree
+          // (Stats.rows reads only the probe side's source rows)
+          val buildLeft =
+            l.leftKeys.nonEmpty &&
+              JoinOrderOptimizer.swapOuterBuild(
+                ctx.options,
+                Stats.outerBuildRows(l.right, l.right, ctx.options),
+                rows,
+                Stats.aggregates(l.right)
+              )
+          // Every row of the tree is kept, with its matches, and then filtered
+          (withConditions(l.copy(left = tree, buildLeft = buildLeft), m.filters.toList), rows)
 
   end orderWithRows
+
+  /** Estimated rows of the left input of `m`'s LEFT join, filtered by the conditions over it */
+  private def leftRows(m: MovableLeftJoin, ctx: OptimizerContext): Double =
+    val ids = m.join.left.output.map(_.id).toSet
+    Stats.filteredRows(
+      m.join.left,
+      m.conds.filter(c => c.cond.refs.nonEmpty && c.cond.refs.forall(ids.contains)),
+      ctx.options
+    )
+
+  /**
+    * LEFT join `join`, input `input` of an inner join tree, to move above the tree: `conds` are the
+    * tree's conditions without it, and `filters` those that read its right input, for its rows
+    */
+  private case class MovableLeftJoin(
+      input: Int,
+      join: Join,
+      conds: IndexedSeq[JoinCondition],
+      filters: IndexedSeq[BExpr]
+  )
+
+  /**
+    * Input `i` of `j` as a LEFT join that may move above the tree: no condition reads its right
+    * input or, with `commute_filtered_left_joins`, those that do read only the LEFT join, which
+    * another condition joins with the rest of the tree
+    */
+  private def movableLeftJoin(
+      j: InnerJoins,
+      i: Int,
+      ctx: OptimizerContext
+  ): Option[MovableLeftJoin] =
+    val filtered = ctx.options.isEnabled(Optimization.CommuteFilteredLeftJoins)
+    val leftJoin =
+      j.inputs(i) match
+        case l: Join if l.kind == JoinKind.Left =>
+          Some((l, IndexedSeq.empty[BExpr]))
+        case Filter(l: Join, cond, _) if filtered && l.kind == JoinKind.Left =>
+          Some((l, IndexedSeq(cond)))
+        case _ =>
+          None
+    leftJoin.flatMap { (l, own) =>
+      val leftIds          = l.left.output.map(_.id).toSet
+      val rightIds         = l.right.output.map(_.id).toSet
+      val (reading, conds) = j.conds.partition(_.cond.refs.exists(rightIds.contains))
+      val filters          = own ++ reading.map(_.cond)
+      // The conditions left in the tree see rows that the filters would have dropped
+      def filtersMove =
+        filtered &&
+          filters.forall(f =>
+            f.refs.forall(c => leftIds.contains(c) || rightIds.contains(c)) &&
+              PushDownFilters.isDeterministic(f.expr)
+          ) && conds.forall(c => Selection.isSafe(c.cond.expr)) &&
+          conds.exists(c =>
+            c.cond.refs.exists(leftIds.contains) && !c.cond.refs.forall(leftIds.contains)
+          )
+      Option.when(filters.isEmpty || filtersMove)(MovableLeftJoin(i, l, conds, filters))
+    }
+
+  end movableLeftJoin
 
   /** The join tree of an [[RuntimePlan.InnerJoins]] node without LEFT joins to move */
   private def orderTree(j: InnerJoins, ctx: OptimizerContext): (RuntimePlan, Double) =
