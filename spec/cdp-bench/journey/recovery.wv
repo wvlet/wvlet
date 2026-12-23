@@ -1,14 +1,15 @@
--- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences.
--- Customers enter once. A customer's goal, exit, and consent are those of its current profile, so
--- they follow identity merges. Of two active customers whose profiles merged, the one that entered
--- first stays (the smaller id on a tie) and the other exits as `merged`. In any epoch, a customer whose profile is in the goal audience at a
--- cutoff after its entry exits as `purchased`, else one in the exit audience exits as `opted_out`.
--- When the first wait ends, a customer whose profile has push consent gets a `push` intent and the
--- others an `email` intent, and waits again; when the second wait ends, a `final_email` intent completes the journey. Frequency cap on this
--- journey's intents: one is `suppressed` when the customer was sent cap_count intents by either
--- journey in (cutoff - cap_sec, cutoff]; the customer advances either way. The reminder journey's
--- reminders count but aren't capped. Runs after cdp_journey, so the cap sees that journey's
--- intents of this epoch. The epoch's erased customers lose their state and intents first.
+-- The cart-recovery journey: entry, goal, and exit audiences from cdp_journey_audiences. Customers
+-- enter once. A customer's goal, exit, and consent are those of its current profile, so they follow
+-- identity merges. Of two active customers whose profiles merged, the one that entered first stays
+-- (the smaller id on a tie) and the other exits as `merged`. In any epoch, a customer whose profile
+-- is in the goal audience at a cutoff after its entry exits as `purchased`, else one in the exit
+-- audience exits as `opted_out`. When the first wait ends, a customer whose profile has push
+-- consent gets a `push` intent and the others an `email` intent, and waits again; when the second
+-- wait ends, a `final_email` intent completes the journey. Frequency cap on this journey's intents:
+-- one is `suppressed` when the customer was sent cap_count intents by either journey in (cutoff -
+-- cap_sec, cutoff]; the customer advances either way. The reminder journey's reminders count but
+-- aren't capped. Runs after cdp_journey, so the cap sees that journey's intents of this epoch. The
+-- epoch's erased customers lose their state and intents first.
 flow cdp_recovery(epoch: int, cutoff: long, wait_sec: long, cap_sec: long, cap_count: long) = {
   stage erasing = from cdp.main.batch_erasures
   stage prior = from cdp.main.recovery_state as s

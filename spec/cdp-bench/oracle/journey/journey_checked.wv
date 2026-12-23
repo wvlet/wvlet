@@ -1,6 +1,6 @@
--- Reminder journey: a waiting customer leaves as merged when another waiting customer of its profile
--- entered before it (or with it, with a smaller id). While waiting, goal_sec records the first
--- cutoff at which the customer's profile was in the goal audience
+-- Reminder journey: a waiting customer leaves as merged when another waiting customer of its
+-- profile entered before it (or with it, with a smaller id). While waiting, goal_sec records the
+-- first cutoff at which the customer's profile was in the goal audience
 with waiting as {
   from journey_state as s
   join identity_map as m on m.node = 'c:' + s.customer_id

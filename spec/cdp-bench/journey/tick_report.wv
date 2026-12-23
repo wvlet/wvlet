@@ -1,9 +1,9 @@
 -- Measurement, not workload: what the journey tick of at_epoch did at at_cutoff, per journey, from
 -- the tick's tables. entries; in_step:<step>, the active customers in each open step after the
--- tick; outcome:<o>, the journeys closed at the tick (merged, goal, exit, or an end step); action:<a>;
--- wait_released, the waits the tick moved on; and wait_lag_sec, the sum of the tick's cutoff
--- minus each released wait's due time. Strategy B reports its live tick with it, and the journey
--- simulation each simulated tick on its branch.
+-- tick; outcome:<o>, the journeys closed at the tick (merged, goal, exit, or an end step);
+-- action:<a>; wait_released, the waits the tick moved on; and wait_lag_sec, the sum of the tick's
+-- cutoff minus each released wait's due time. Strategy B reports its live tick with it, and the
+-- journey simulation each simulated tick on its branch.
 model cdp_journey_tick_report(at_epoch: int, at_cutoff: long) = {
   -- A wait the tick moved on: left at the cutoff, at or after its due time, by a customer whose
   -- journey no merge, goal, or exit closed at the tick

@@ -5,8 +5,8 @@
 -- reminded once (a mock activation intent). Customers enter once; leaving the entry audience
 -- doesn't remove a customer from the journey. A customer whose profile already has a customer in
 -- the journey doesn't enter, and of two waiting customers whose profiles merged, the one that
--- entered first stays (the smaller id on a tie) and the other leaves as `merged`, so a merged person
--- runs the journey once. The epoch's erased customers lose their state and intents first.
+-- entered first stays (the smaller id on a tie) and the other leaves as `merged`, so a merged
+-- person runs the journey once. The epoch's erased customers lose their state and intents first.
 flow cdp_journey(epoch: int, cutoff: long, wait_sec: long) = {
   stage erasing = from cdp.main.batch_erasures
   stage prior = from cdp.main.journey_state as s
