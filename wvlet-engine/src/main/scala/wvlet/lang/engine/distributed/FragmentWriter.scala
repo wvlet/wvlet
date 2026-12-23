@@ -185,10 +185,11 @@ private[distributed] class FragmentWriter(
         str(name)
         str(path)
         opt(version)(fileVersion)
-      case SourceDescriptor.Csv(name, path, version) =>
+      case SourceDescriptor.Csv(name, path, version, parallel) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
+        bool(parallel)
       case SourceDescriptor.Generated(catalog, sf, table) =>
         str(catalog)
         double(sf)
