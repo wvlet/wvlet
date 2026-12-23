@@ -45,3 +45,39 @@ agg k.sum
 order by id, u
 test _.columns should be ['id', 'u', 'a', 'b']
 test _.rows should be [[1, 'x', 10, null], [1, 'y', 5, 20], [2, 'x', null, 7]]
+
+-- A key with another name
+from [
+  [1, 'a', 10],
+  [1, 'b', 20],
+  [2, 'b', 7],
+] as t(id, s, k)
+pivot on s in ('a', 'b')
+group by id as g
+agg k.sum
+order by g
+test _.columns should be ['g', 'a', 'b']
+test _.rows should be [[1, 10, 20], [2, null, 7]]
+
+from pivot_input
+pivot on s in ('a', 'b')
+group by id as g
+agg k.sum as total, k.max as top
+where g > 1
+test _.columns should be ['g', 'a_total', 'a_top', 'b_total', 'b_top']
+test _.rows should be [[2, null, null, 7, 7]]
+
+-- Without an agg, a pivot counts the rows of each key
+from pivot_input
+pivot on s in ('a', 'b')
+group by id
+order by id
+test _.columns should be ['id', 'a', 'b']
+test _.rows should be [[1, 2, 1], [2, 0, 1]]
+
+from pivot_input
+pivot on s in ('a', 'b')
+group by id as g
+order by g
+test _.columns should be ['g', 'a', 'b']
+test _.rows should be [[1, 2, 1], [2, 0, 1]]
