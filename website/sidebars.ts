@@ -109,6 +109,7 @@ const sidebars: SidebarsConfig = {
         'usage/vscode',
         'development/syntax-highlighting',
         'usage/slack',
+        'usage/server-setup',
         'usage/remote-server',
         'engines/wvlet-engine-cluster',
         'engines/wvlet-engine-cluster-deploy',

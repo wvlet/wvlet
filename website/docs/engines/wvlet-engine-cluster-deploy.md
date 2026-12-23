@@ -5,7 +5,7 @@ description: "Run a Wvlet cluster as systemd services, in containers, or on Kube
 
 # Deploying a Cluster
 
-[Running on a Cluster](wvlet-engine-cluster.md) starts a server and its workers by hand. To keep them running, use one of these:
+[Running on a Cluster](wvlet-engine-cluster.md) starts a server and its workers by hand. To keep them running, use one of these (for a server without workers, see [Set Up a Server](../usage/server-setup.md)):
 
 - [systemd](#systemd), on Linux hosts you manage
 - [The container image](#container-image), with any container tool
@@ -37,7 +37,7 @@ On each host:
 
    ```bash
    sudo mkdir -p /opt/wvlet /etc/wvlet
-   sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+   sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
    sudo useradd --system --home-dir /var/lib/wvlet wvlet
    ```
 
@@ -133,7 +133,7 @@ With systemd, replace the package while the service is stopped. Remove the old o
 ```bash
 sudo systemctl stop wvlet-worker   # wvlet-server on the server's host
 sudo rm -rf /opt/wvlet && sudo mkdir /opt/wvlet
-sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
 sudo systemctl start wvlet-worker
 ```
 
