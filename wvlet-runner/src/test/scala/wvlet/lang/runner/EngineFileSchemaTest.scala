@@ -169,6 +169,17 @@ class EngineFileSchemaTest extends UniTest:
     fileInput(c, "d") shouldBe (false, true)
   }
 
+  test("type a Parquet column of bytes as text for a compiler when the engine reads it so") {
+    val dir = newFolder()
+    run(dir, "from [['ab']] as t(s)\nselect s::binary as b\nsave to 'bin.parquet'")
+    def typeOfB(binaryAsString: Boolean): String =
+      val c = compiler(dir)
+      WvletEngineSession.typeFilesWithEngine(c, dir, binaryAsString)
+      c.getDefaultCatalog.findFileSchema("bin.parquet").get.columnTypes.head.dataType.typeName.name
+    typeOfB(false) shouldBe "binary"
+    typeOfB(true) shouldBe "string"
+  }
+
   test("leave a metadata.json of no Iceberg table to the JSON analyzer") {
     val dir = newFolder()
     IO.writeString(IO.path(s"${dir}/x.metadata.json"), """[{"n": 16}]""")

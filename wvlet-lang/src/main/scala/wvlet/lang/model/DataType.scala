@@ -713,6 +713,19 @@ object DataType extends LogSupport:
     override def isResolved: Boolean = keyType.isResolved && valueType.isResolved
 
   case class RecordType(elems: List[DataType]) extends DataType(Name.typeName("record"), elems):
+    def hasField(name: String): Boolean = elems.exists {
+      case f: NamedType =>
+        f.name.name == name
+      case _ =>
+        false
+    }
+
+    /** The type of the field `name`, when known */
+    def fieldType(name: String): Option[DataType] = elems.collectFirst {
+      case f: NamedType if f.name.name == name && f.isResolved && f.dataType != AnyType =>
+        f.dataType
+    }
+
     override def isResolved: Boolean = elems.forall(_.isResolved)
 
   /**

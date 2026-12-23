@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Runs tests of the working tree on another machine. See design/testing.md
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/remote-test '<sbt command>'...   run sbt commands, e.g. 'langJVM/testOnly *SqlParserTest'
+       scripts/remote-test --full [--force]     format, JVM compile, and CI's three "Scala 3" jobs
+
+Tests the working tree as it is, with uncommitted and untracked files that git doesn't ignore.
+--force reruns --full on sources that already passed.
+
+WVLET_TEST_HOST  the ssh host to use (required): Linux with Docker, git, and Python 3
+WVLET_TEST_DIR   its folder for the runs, relative to the home folder (default: wvlet-test)
+EOF
+  exit 2
+}
+
+[ $# -gt 0 ] || usage
+case "$1" in -h | --help) usage ;; esac
+host="${WVLET_TEST_HOST:-}"
+[ -n "$host" ] || { echo "Set WVLET_TEST_HOST to the ssh host that runs the tests" >&2; exit 2; }
+dir="${WVLET_TEST_DIR:-wvlet-test}"
+cd "$(git rev-parse --show-toplevel)"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# A commit of the working tree, made without touching the index or the branch
+cp "$(git rev-parse --git-path index)" "$tmp/index"
+GIT_INDEX_FILE="$tmp/index" git add -A
+tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree)
+commit=$(git commit-tree "$tree" -p HEAD -m "remote-test")
+
+COPYFILE_DISABLE=1 tar --no-xattrs -cf "$tmp/remote.tar" -C scripts/remote Dockerfile host.py in-container.sh
+run="$(date +%s)-$$"
+bin="bin/$(cat scripts/remote/* | git hash-object --stdin | cut -c1-12)"
+ssh -o ConnectTimeout=10 "$host" "mkdir -p '$dir/$bin.$run' && tar -xf - -C '$dir/$bin.$run' && { mv -T '$dir/$bin.$run' '$dir/$bin' 2>/dev/null || rm -rf '$dir/$bin.$run'; } && { [ -d '$dir/repo.git' ] || git init -q --bare '$dir/repo.git'; }" < "$tmp/remote.tar"
+git push -q "$host:$dir/repo.git" "$commit:refs/runs/$run"
+
+args=""
+for a in "$@"; do args="$args $(printf '%q' "$a")"; done
+ssh -n -o ServerAliveInterval=30 "$host" "python3 '$dir/$bin/host.py' $commit refs/runs/$run$args"

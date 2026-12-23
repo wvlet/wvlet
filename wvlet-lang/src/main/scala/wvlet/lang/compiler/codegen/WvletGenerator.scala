@@ -1592,6 +1592,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           text(s"${g.value.stringValue}:${g.literalType.typeName}")
         case c: ConfigItem =>
           wl(expr(c.key) + ":", expr(c.value))
+        case b: BinaryLiteral =>
+          text(s"from_hex('${b.hex}')")
         case l: Literal =>
           text(l.stringValue)
         case bq: BackquoteInterpolatedIdentifier =>

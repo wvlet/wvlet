@@ -3397,6 +3397,8 @@ object LogWarehouse:
         PType.Timestamp
       case "timestamptz" =>
         PType.TimestampTz
+      case "binary" =>
+        PType.BinaryT
       case "null" =>
         PType.Null
       case "any" =>

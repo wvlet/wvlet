@@ -22,6 +22,7 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 | `keepSnapshots` | Number of newest snapshots to keep per warehouse table; unset, every snapshot is kept |
 | `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) |
 | `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) |
+| `binaryAsString` | `true` reads binary columns of Parquet files as `string`. Set it for files of older writers that store text without marking it as text. Tables of an Iceberg REST or Unity catalog don't use it |
 | `s3Region` | AWS region |
 | `s3Endpoint` | URL of an S3-compatible service; also `AWS_ENDPOINT_URL_S3` |
 | `s3PathStyle` | Use `endpoint/bucket/key` addresses, as MinIO needs |
@@ -40,6 +41,8 @@ Relative paths resolve against the working folder. The S3 properties override th
 | `.ndjson` | JSON lines | Yes | Yes |
 
 Tables of `dataDir` and `tables` may also be `.tsv.gz` or `.ndjson.gz` files.
+
+A Parquet column of bytes that isn't marked as text is `binary`, as in DuckDB. To read such columns as text, set the connector property `binaryAsString`, or cast one column with `b.to_string` if its bytes are printable ASCII.
 
 CSV and TSV files are read as follows:
 

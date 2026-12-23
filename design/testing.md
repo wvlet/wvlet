@@ -42,7 +42,7 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 ## Verification modes
 
-`VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) in the same order of the ORDER BY columns, and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`).
+`VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, hash joins that stop after every 2 pairs (`wvlet.engine.joinStepPairs`, for tests only), sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) in the same order of the ORDER BY columns, and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`, both without a LIMIT at the end).
 
 - The report in `target/verification-modes/` counts, per mode, the queries compared, compared with the default mode only (DuckDB rejects them), empty, skipped with a reason, and failed. The floors on compared queries only go up.
 - A failure prints the mode's disabled optimizations (`WVLET_ENGINE_OPTIMIZER_DISABLED` takes the same names), properties, and spill threshold.
@@ -132,6 +132,21 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 - Plain `test` in engine, lang, and runner can skip classes as cached; run gates and spec classes with `testOnly`.
 - Python SDK: quick tests run on every PR; full wheel tests run on tags, PRs labeled `test-wheels`, and a weekly schedule. Add the label for platform-specific changes.
 
+## Tests on another machine
+
+`scripts/remote-test` runs the tests of the working tree, uncommitted files included, on the ssh host named by `WVLET_TEST_HOST`. The host needs Linux, Docker, git, and Python 3. Use it before merging a PR into `develop`, and for suites too heavy for a laptop. No check requires it, so work goes on when the host is down.
+
+```bash
+export WVLET_TEST_HOST=<ssh host>
+scripts/remote-test 'runnerJVM/testOnly *FlowTest'   # sbt commands
+scripts/remote-test --full                           # format, compile, and CI's three "Scala 3" jobs
+```
+
+- `--full` compiles once, then runs the shards side by side with the selections of `test.yml`. It doesn't cover Scala.js, Scala Native, or the docs, which only full CI runs. Sources that passed aren't run again without `--force`.
+- Each step runs in a container without credentials, with a copy of the sources and of the caches. The containers can reach the network, the local one included, so don't run code you wouldn't run on the host, such as a PR from a fork.
+- `config.json` in the host's folder (`~/wvlet-test`) sets `lock` and `slots`. Test runs hold the lock file shared (`flock -s`), up to `slots` at a time, and a benchmark holds it alone (`flock <lock> <command>`). A test run doesn't overtake a benchmark that waits. Don't wrap `remote-test` in `flock`.
+- An ARM host skips what has no ARM binaries. A pass there doesn't replace full CI.
+
 ## Test tiers
 
 Where a test runs depends on what only it can find and on what it costs:
@@ -159,7 +174,8 @@ sha=$(gh run list -R wvlet/wvlet -w CI -b develop -e push -s success -L 1 --json
 git push origin "${sha:?no passing develop run}:refs/heads/main"
 ```
 
-- Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, merge `main` into `develop` with a merge commit (`git merge origin/main`), not a squash or a rebase, or `main` can't be fast-forwarded.
+- Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, `main` can't be fast-forwarded until it is merged into `develop` with a merge commit. A squash or a rebase of it doesn't help. Open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
+- To move a PR from `main` to `develop`, change its base (`gh pr edit <n> --base develop`), then merge `origin/develop` into its branch and push. Without the push, GitHub keeps the merge with the old base, and the required "Develop check" doesn't start.
 - A failure on `develop` holds back every later PR. Fix it within about 30 minutes, or revert the PR that caused it.
 
 ## CI runner budget

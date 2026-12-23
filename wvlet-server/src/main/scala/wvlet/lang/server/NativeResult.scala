@@ -43,6 +43,8 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   private var state: State = State.Open
   private var totalRows    = 0L
   private var truncated    = false
+  // Files being written. The last writer of a dropped result deletes the folder, not drop()
+  private var writing = 0
   // Why the result was dropped, when fetches should answer that instead of "expired"
   private var dropCause: Option[(StatusCode, String)] = None
 
@@ -88,25 +90,23 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
       if keep then
         memoryBytes += bytes.length
         pool.holdOutsideQueries(bytes.length)
+      else
+        writing += 1
       (batches.size, keep)
     }
     val stored =
       if inMemory then
         Stored.InMemory(bytes, rows, crc)
       else
-        FileSystem.createDirectoryIfNotExists(folder)
         val path = folder / s"${index}.arrow"
-        FileSystem.writeBytes(path, bytes)
+        try
+          FileSystem.createDirectoryIfNotExists(folder)
+          FileSystem.writeBytes(path, bytes)
+        finally
+          endWrite()
         Stored.Spilled(path, rows, crc)
     synchronized {
       if state == State.Dropped then
-        // drop() already released this batch's memory, and may have deleted the folder before
-        // this file was written
-        stored match
-          case Stored.Spilled(path, _, _) =>
-            FileSystem.delete(path)
-          case _ =>
-            ()
         throw StatusCode.QUERY_CANCELLED.newException("The query's result was closed")
       batches += stored
       totalRows += rows
@@ -114,6 +114,14 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
     }
 
   end append
+
+  private def endWrite(): Unit =
+    val deletes = synchronized {
+      writing -= 1
+      state == State.Dropped && writing == 0
+    }
+    if deletes then
+      FileSystem.deleteRecursively(folder)
 
   /** Mark the result complete. A result with no batches is a statement without a table result */
   def finish(): Unit = synchronized {
@@ -131,7 +139,7 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
 
   /** Drop the batches, their memory, and their files; later fetches answer "expired" */
   def drop(cause: Option[(StatusCode, String)] = None): Unit =
-    val wasDropped = synchronized {
+    val deletes = synchronized {
       val was = state == State.Dropped
       if !was then
         dropCause = cause
@@ -139,9 +147,9 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
       batches.clear()
       release(memoryBytes)
       notifyAll()
-      was
+      !was && writing == 0
     }
-    if !wasDropped then
+    if deletes then
       FileSystem.deleteRecursively(folder)
 
   // The caller holds `this`

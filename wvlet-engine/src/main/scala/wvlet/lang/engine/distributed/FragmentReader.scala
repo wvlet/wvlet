@@ -169,7 +169,8 @@ private[distributed] class FragmentReader(
           bool(),
           bool(),
           bool(),
-          opt(localVersions())
+          opt(localVersions()),
+          bool()
         )
       case 1 =>
         SourceDescriptor.Json(str(), str(), opt(fileVersion()))
@@ -217,7 +218,8 @@ private[distributed] class FragmentReader(
           opt(objectVersion()),
           seq(RemoteListing(str(), bool(), seq((str(), opt(objectVersion()))))),
           opt(seq(str())),
-          opt(RemoteTableVersion(str(), seq((str(), str())), seq((str(), objectVersion()))))
+          opt(RemoteTableVersion(str(), seq((str(), str())), seq((str(), objectVersion())))),
+          bool()
         )
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")

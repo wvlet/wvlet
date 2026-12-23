@@ -16,6 +16,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-picks` | `1.0`'s writes, then a staged revert and a staged cherry-pick of one transaction (`pick` records) |
 | `1.0-git` | `1.0-picks`'s writes, then git sync: a source workspace's sync table on main and on a branch, an import there, and its merge into main |
 | `1.0-chunks` | `1.0-git`'s writes with root format 2: workspace chunks of 2 paths, and later roots that reuse unchanged chunks |
+| `1.0-binary` | `1.0-chunks`'s writes, then a table with a `binary` column |
 
 ## Layout
 
@@ -193,7 +194,7 @@ An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber 
 
 ## Types
 
-- Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
+- Column types are the strings `boolean`, `int` / `integer`, `long` / `bigint`, `double` / `float` / `real`, `string` / `varchar`, `date`, `timestamp` (no time zone, UTC wall time), `timestamptz`, `decimal(p,s)`, `binary`, `null`, and `any` (`LogWarehouse.ptypeOf`). Writers write the engine's names (`PType.name`). An unknown type fails the read of its table.
 - Allowed widenings: `int` / `integer` to `long` / `bigint` / `double`; `long` / `bigint` to `double`; `float` / `real` to `double`. Any other type change makes a new column (a nil id).
 - Data files: see Data files below.
 
@@ -216,7 +217,7 @@ Per data file and column id, `[column_id, min, max, nulls]`. A file without an e
 | `double` | float; no statistics when the file holds NaN; `-0.0` and `0.0` compare equal |
 | `string` | string; at most 64 UTF-16 units, never splitting a surrogate pair. The min is truncated; a longer max is truncated and its last unit incremented, or unknown when that unit is `￿` or a surrogate |
 | `boolean` | boolean, `false` < `true` |
-| `decimal(p,s)`, p > 18, nested, `null`, `any` | no statistics |
+| `decimal(p,s)`, p > 18, `binary`, nested, `null`, `any` | no statistics |
 
 - Strings compare by UTF-16 units. An integer and a float compare as doubles; values of other mixed types never compare (unknown).
 - Statistics are keyed by column id, so they stay valid across renames; a file written before a widening keeps statistics in its narrower type, which compare by the rule above.

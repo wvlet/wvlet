@@ -52,7 +52,9 @@ import StageCutter.*
   * copies on one worker (one per slot, with the join's index per row, as the coordinator's run-time
   * check counts them) are at most `broadcastBytes`, instead of its copies in every task: the
   * candidates stay the same as workers are added. A candidate the coordinator can't switch still
-  * broadcasts at the cut only within `broadcastBytes` over every task.
+  * broadcasts at the cut only within `broadcastBytes` over every task. With `smallSourceBroadcast`,
+  * a build that fits even when its filters keep all of its table's rows broadcasts at the cut,
+  * unchecked.
   *
   * With `mergeJoins`, a partitioned join whose inputs are sorted sources and whose build is
   * estimated at least `mergeMinBuildRows` rows runs as a merge join: each producer stream is sorted
@@ -85,7 +87,8 @@ final case class CutOptions(
     bucketJoinChains: Boolean = true,
     broadcastLeft: Boolean = true,
     workerSizedBroadcast: Boolean = false,
-    workerCopies: Option[Int] = None
+    workerCopies: Option[Int] = None,
+    smallSourceBroadcast: Boolean = false
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -124,6 +127,7 @@ final case class CutOptions(
   def withVerifiedBroadcastLeft(b: Boolean): CutOptions      = copy(verifiedBroadcastLeft = b)
   def withWorkerSizedBroadcast(b: Boolean): CutOptions       = copy(workerSizedBroadcast = b)
   def withWorkerCopies(n: Int): CutOptions                   = copy(workerCopies = Some(n))
+  def withSmallSourceBroadcast(b: Boolean): CutOptions       = copy(smallSourceBroadcast = b)
 
 end CutOptions
 
@@ -142,6 +146,7 @@ object CutOptions:
         o.isEnabled(Optimization.DistributedVerifiedBroadcast) &&
         o.isEnabled(Optimization.DistributedVerifiedBroadcastLeft),
     workerSizedBroadcast = o.isEnabled(Optimization.DistributedWorkerSizedBroadcast),
+    smallSourceBroadcast = o.isEnabled(Optimization.DistributedSmallSourceBroadcast),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -427,7 +432,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     // its check can't be switched
     def broadcastableLeft =
       if options.verifiedBroadcast && options.adaptiveBroadcast then
-        leftRows <= options.broadcastRows ||
+        leftRows <= options.broadcastRows || smallLeft(j) ||
         checkLeft && verifyLeft < 0 && broadcastable(j.left, leftRows)
       else
         broadcastable(j.left, leftRows)
@@ -443,8 +448,11 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     else if bucketed.isDefined then
       // Each task reads the same buckets of both inputs, so every key meets its matches there
       (bucketed.get, Dist.Spread)
-    else if perLeftRow(j.kind) && ld != Dist.Single &&
-      (!keyed || options.broadcastJoins && broadcastable(j.right, rows) && verify < 0)
+    else if perLeftRow(j.kind) && ld != Dist.Single && (
+        !keyed ||
+          options.broadcastJoins && verify < 0 &&
+          (broadcastable(j.right, rows) || smallRight(j))
+      )
     then
       // Each left row meets every right row in the task that reads it
       (j.copy(left = l, right = broadcast(r, rd)), ld)
@@ -628,7 +636,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     options.verifiedBroadcast && options.adaptiveBroadcast && options.broadcastJoins &&
       perLeftRow(j.kind) && ld != Dist.Single && j.leftKeys.nonEmpty &&
       sameTypes(j.leftKeys, j.rightKeys) && mergeKey(j).isEmpty && rows > options.broadcastRows &&
-      verifiableSize(j.right, rows)
+      verifiableSize(j.right, rows) && !smallRight(j)
 
   // The estimated rows of a join input
   private def inputRows(input: RuntimePlan): Double = options
@@ -651,16 +659,62 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     options.verifiedBroadcastLeft && options.verifiedBroadcast && options.adaptiveBroadcast &&
       options.broadcastLeft && options.broadcastJoins && j.buildLeft && perRightRow(j.kind) &&
       rd != Dist.Single && j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) &&
-      mergeKey(j).isEmpty && rows > options.broadcastRows && verifiableSize(j.left, rows)
+      mergeKey(j).isEmpty && rows > options.broadcastRows && verifiableSize(j.left, rows) &&
+      !smallLeft(j)
+
+  // Whether the build of a keyed join, its right input, is a `smallSource`
+  private def smallRight(j: Join): Boolean =
+    !j.buildLeft && mergeKey(j).isEmpty && smallSource(j.right)
+
+  // Whether the left input of a join that builds on it is a `smallSource`
+  private def smallLeft(j: Join): Boolean =
+    options.verifiedBroadcastLeft && j.buildLeft && mergeKey(j).isEmpty && smallSource(j.left)
+
+  /**
+    * Whether a build is fixed-width columns of no more rows than a table whose copies on one
+    * worker, with the hash index, fit the byte limit: neither its filters' estimate nor the length
+    * of its values can make it too large
+    */
+  private def smallSource(input: RuntimePlan): Boolean =
+    options.smallSourceBroadcast && options.verifiedBroadcast && options.adaptiveBroadcast &&
+      options.filteredEstimates.nonEmpty && input.output.forall(c => fixedWidth(c.ptype)) &&
+      tableRows(input).exists(n =>
+        workerBytes(input, n, options.workerCopies.getOrElse(options.tasks)) <=
+          options.broadcastBytes
+      )
+
+  // Whether a type's values take the bytes [[MemoryContext.valueBytes]] estimates
+  private def fixedWidth(t: PType): Boolean =
+    t match
+      case PType.Bool | PType.Int32 | PType.Int64 | PType.Float64 | PType.Date | PType.Timestamp =>
+        true
+      case _ =>
+        false
+
+  // The rows of the table that `p` only filters and projects
+  private def tableRows(p: RuntimePlan): Option[Double] =
+    p match
+      case f: Filter =>
+        tableRows(f.child)
+      case x: Project =>
+        tableRows(x.child)
+      case s: Scan =>
+        s.source.estimatedRows.map(_.toDouble)
+      case _ =>
+        None
+
+  // The bytes of `copies` tables built from `rows` rows of a join input, with the index per row
+  private def workerBytes(input: RuntimePlan, rows: Double, copies: Int): Double =
+    rows *
+      (input.output.map(c => MemoryContext.valueBytes(c.ptype)).sum + JoinBuild.IndexBytesPerRow) *
+      copies
 
   // Whether a build input of about `rows` rows is small enough to check at run time
   private def verifiableSize(input: RuntimePlan, rows: Double): Boolean =
     options.workerCopies match
       case Some(copies) if options.workerSizedBroadcast =>
         options.filteredEstimates.nonEmpty &&
-        rows * (
-          input.output.map(c => MemoryContext.valueBytes(c.ptype)).sum + JoinBuild.IndexBytesPerRow
-        ) * copies <= options.broadcastBytes
+        workerBytes(input, rows, copies) <= options.broadcastBytes
       case _ =>
         broadcastable(input, rows)
 

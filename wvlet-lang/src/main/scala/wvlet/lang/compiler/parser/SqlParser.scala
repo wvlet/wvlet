@@ -3447,6 +3447,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case token if token.isStringLiteral && token != SqlToken.DOUBLE_QUOTE_STRING =>
           // Handle identifier followed by string literal (e.g., IPADDRESS '192.168.1.1')
           expr match
+            case x: UnquotedIdentifier
+                if x.unquotedValue.equalsIgnoreCase("x") && token == SqlToken.SINGLE_QUOTE_STRING &&
+                  x.span.end == t.offset =>
+              val lit = literal()
+              primaryExpressionRest(binaryLiteral(lit.unquotedValue, x.span.extendTo(lit.span)))
+            case n: UnquotedIdentifier
+                if n.unquotedValue.equalsIgnoreCase("n") && token == SqlToken.SINGLE_QUOTE_STRING &&
+                  n.span.end == t.offset =>
+              // A national string is a plain one
+              primaryExpressionRest(literal())
             case identifier: Identifier =>
               val lit            = literal()
               val dataType       = DataType.parse(identifier.unquotedValue)
@@ -3740,6 +3750,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     primaryExpressionRest(expr)
 
   end primaryExpressionBody
+
+  private def binaryLiteral(hex: String, span: Span): BinaryLiteral =
+    if hex.length % 2 != 0 || !hex.forall(c => Character.digit(c, 16) >= 0 && c < 128) then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(
+          s"X'${hex}' must have an even number of hexadecimal digits",
+          unit.sourceFile.sourceLocationAt(span.start)
+        )
+    BinaryLiteral(hex, span)
 
   /**
     * Parse DuckDB's lambda syntax `lambda x, y: body`, or a plain identifier named `lambda` if no

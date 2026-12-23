@@ -3538,6 +3538,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         text(
           DurationText.parse(g.value.unquotedValue).flatMap(_.toSql(dbType)).getOrElse(g.sqlExpr)
         )
+      case b: BinaryLiteral if dbType == DBType.Hive =>
+        text(s"unhex('${b.hex}')")
       case l: Literal =>
         text(l.sqlExpr)
       case bq: BackQuotedIdentifier =>

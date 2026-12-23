@@ -176,7 +176,8 @@ workflow gates CI with the plain check and runs `--apply` as an explicit deploy 
 
 Because the catalog is plain source, query compilation needs no database credentials. Compile
 each query to catch syntax errors and — with `--strict` — the typing errors the compiler
-detects, including columns that a table doesn't have (only a warning without `--strict`):
+detects, including columns that a table doesn't have and arguments of a wrong type (only warnings
+without `--strict`):
 
 ```yaml
 # GitHub Actions example

@@ -596,6 +596,17 @@ object TyperRules:
           case _: WvletLangException =>
             None
 
+      // `t.s` of `from x as t`, where x also has a column t
+      def relationColumn: Option[DataType] =
+        dotRef.qualifier match
+          case id: Identifier =>
+            RelationType
+              .findRelation(ctx.inputType, id.unquotedValue)
+              .flatMap(_.fields.find(_.name.name == fieldName))
+              .map(_.dataType)
+          case _ =>
+            None
+
       qualifierType match
         case schema: RelationType =>
           // Look up field in schema
@@ -606,6 +617,9 @@ object TyperRules:
               dotRef.tpe = methodReturnType.getOrElse(
                 ErrorType(s"Field $fieldName not found in schema")
               )
+
+        case r: DataType.RecordType if r.fieldType(fieldName).isDefined =>
+          dotRef.tpe = relationColumn.orElse(r.fieldType(fieldName)).get
 
         case NoType =>
           // Qualifier not typed yet; a method reference may still resolve from the legacy
@@ -619,16 +633,6 @@ object TyperRules:
           dotRef.tpe = methodReturnType.getOrElse(qualifierType)
 
         case _ =>
-          // `t.s` of `from x as t`, where x also has a column t
-          def relationColumn: Option[DataType] =
-            dotRef.qualifier match
-              case id: Identifier =>
-                RelationType
-                  .findRelation(ctx.inputType, id.unquotedValue)
-                  .flatMap(_.fields.find(_.name.name == fieldName))
-                  .map(_.dataType)
-              case _ =>
-                None
           // A non-schema qualifier supports method references (e.g. primitive methods)
           dotRef.tpe = methodReturnType
             .orElse(relationColumn)

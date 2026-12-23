@@ -304,7 +304,18 @@ object LogTable:
         .newException(s"Data file ${path} has no Parquet field ids")
     columns
       .flatMap(c =>
-        byId.get(fieldIdOf(c.id)).map(f => c.name -> (f.name, ParquetSource.ptypeOf(f)))
+        byId
+          .get(fieldIdOf(c.id))
+          .map { f =>
+            val inFile = ParquetSource.ptypeOf(f)
+            // A text column of the table whose file has no string annotation
+            val t =
+              if inFile == PType.BinaryT && c.ptype == PType.Str then
+                PType.Str
+              else
+                inFile
+            c.name -> (f.name, t)
+          }
       )
       .toMap
 

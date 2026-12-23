@@ -1,14 +1,11 @@
 # Approved differences of the engine from DuckDB's files, see SltKnown
 # cause	file	line	outcome	key	count
+a JSON column of only nulls is text	copy/parquet/parquet_json_varchar_mismatch.test	33	rows differ	e68c39f89446	1
 BLOB is kept as text	cast/cast_error_location.test	95	the engine accepts what must fail	9f6dd853406f	1
-BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f3797466cc8	1
-BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
-BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	49	rows differ	033235e6dab3	1
 BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	d621ed869693	1
 BLOB is kept as text	function/blob/encode.test	16	rows differ	22c943e91848	1
 BLOB is kept as text	function/blob/encode.test	22	rows differ	596b6ac9e8cf	1
 BLOB is kept as text	function/blob/encode.test	28	the engine accepts what must fail	1e7a2245db46	1
-BLOB is kept as text	function/blob/encode.test	53	rows differ	e24b7d8993b4	1
 BLOB is kept as text	function/string/hex.test	15	rows differ	a431c8165a97	1
 BLOB is kept as text	function/string/md5.test	11	rows differ	16be434d9e1c	1
 BLOB is kept as text	function/string/null_byte.test	10	rows differ	b63cde8675c2	1
@@ -17,25 +14,13 @@ BLOB is kept as text	function/string/sha1.test	16	rows differ	099aa15ceea7	1
 BLOB is kept as text	function/string/sha256.test	16	rows differ	745c3d742946	1
 BLOB is kept as text	function/string/test_printf.test	67	rows differ	463dd8c9c3ca	1
 BLOB is kept as text	function/string/test_repeat.test	65	same values, other class	07c98cc7bd9d	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	47	rows differ	93d37fff9435	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	52	rows differ	51a0df46e42d	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	57	rows differ	3893030a8d98	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	62	rows differ	3f5d596a6b53	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	72	rows differ	d2f6420b57c8	1
-BLOB is kept as text	index/art/scan/test_art_null_bytes.test	79	rows differ	c35ea988e36c	1
 BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other class	598776d59365	1
 BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
 BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	c154bb15678b	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
-BLOB is kept as text	parser/hex_string_literal.test	10	rows differ	9caa28f11d87	1
-BLOB is kept as text	parser/hex_string_literal.test	15	rows differ	0fced6179282	1
 BLOB is kept as text	types/blob/test_blob.test	104	same values, other class	db7207a31478	1
-BLOB is kept as text	types/blob/test_blob.test	12	rows differ	eb1bb318d122	1
-BLOB is kept as text	types/blob/test_blob.test	26	rows differ	eb1bb318d122	1
-BLOB is kept as text	types/blob/test_blob.test	40	rows differ	b926b1c447ed	1
 BLOB is kept as text	types/blob/test_blob.test	66	the engine accepts what must fail	1db96ff1722c	1
 BLOB is kept as text	types/blob/test_blob.test	71	rows differ	49e971a9a68b	1
-BLOB is kept as text	types/blob/test_blob.test	90	rows differ	fd69e3b7ee8a	1
 BLOB is kept as text	types/blob/test_blob.test	99	the engine accepts what must fail	83ced55ec589	1
 BLOB is kept as text	types/blob/test_blob_cast.test	12	same values, other class	9f5165cb2e11	1
 BLOB is kept as text	types/blob/test_blob_cast.test	18	rows differ	0c3a05a186ec	1
@@ -73,7 +58,7 @@ FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	14	rows d
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	19	rows differ	11bcb537a4ac	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	39	rows differ	38b11873655f	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
-GEOMETRY is an unknown type	types/geo/geometry_crs.test	43	rows differ	dcd3d4ad68cd	1
+GEOMETRY is an unknown type	types/geo/geometry_crs.test	43	rows differ	b7a530862488	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
@@ -82,6 +67,7 @@ JSON functions and casts	json/test_json_cast.test	133	same values, other class	e
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
+JSON is kept as text	json/issues/issue16968.test	7	same values, other class	b7d99c203885	1
 JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
 JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other class	cb45c1c6483d	1
@@ -131,6 +117,7 @@ JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	19	same values,
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	24	same values, other class	658992b47e02	1
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	8	same values, other class	6f97ad1c43f9	1
 JSON is kept as text	json/test_json_cast.test	256	rows differ	33e7a68bcacd	1
+JSON is kept as text	json/test_json_empty_object.test	23	rows differ	617b17a62374	1
 JSON is kept as text	optimizer/remove_unused_columns_nested_struct_cast.test	20	same values, other class	aebbe8a59330	1
 JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f73cd70be16d	1
 JSON is kept as text	types/variant/json_cast.test	113	same values, other class	aacddb45a5c0	1
@@ -172,6 +159,7 @@ UBIGINT is read as a signed number	function/numeric/test_round_integers.test	73	
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
+UUID is kept as text	json/issues/issue16684.test	20	rows differ	80cdf36b241d	1
 UUID is kept as text	json/test_json_cast.test	200	same values, other class	4bc600937d80	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	12	rows differ	c5bb7632b945	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	18	rows differ	81b070b77973	1
@@ -184,6 +172,7 @@ UUID is kept as text	types/uuid/test_uuid_cast.test	6	same values, other class	d
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	5068ee2ed98c	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	rows differ	1138a644d89a	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
+VARIANT is an unknown type	collate/collate_distinct_aggregate.test	62	rows differ	49733496afb8	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
@@ -361,7 +350,7 @@ s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows diffe
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine accepts what must fail	2fdad8b57b4b	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	add04bacde4e	1
 sampling, random and approximate functions	aggregate/aggregates/test_approximate_distinct_count.test	59	rows differ	4ae20df0cf84	1
-string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
+BIT is an unknown type	parser/reject_accidental_expression_syntax.test	127	same values, other class	0c6053007cbb	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
@@ -381,7 +370,7 @@ typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	row
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	97ce31cdfa09	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	e94246087795	1
 typeof prints other names	create/create_table_with_arraybounds.test	52	rows differ	ffa0fa1066a5	1
-typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	1f5e8a36a6b7	1
+typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	d1627516e303	1
 typeof prints other names	function/generic/test_resolve_types.test	22	rows differ	7aa87f562951	1
 typeof prints other names	function/list/list_sort_typed_null.test	30	rows differ	e7386c80ebe9	1
 typeof prints other names	function/numeric/test_round_even.test	114	rows differ	4122d80a08f4	1
@@ -390,7 +379,6 @@ typeof prints other names	function/timestamp/test_try_strptime_special.test	36	r
 typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows differ	32cb953d45aa	1
 typeof prints other names	parser/negative_integer_literal_types.test	31	rows differ	2eb177805f38	1
 typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	3db67c6ee802	1
-typeof prints other names	peg_parser/binary_type.test	11	rows differ	66466abdd955	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	28	rows differ	c3bcc36870cd	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	33	rows differ	ebe7c383f47b	1
 typeof prints other names	sql_export/aggregate_literals.test	24	rows differ	8756485f4d15	1
@@ -403,7 +391,6 @@ typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
-typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	faffac15db9e	1
 typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	2c2f3bf02c2f	1
 typeof prints other names	types/nested/array/array_simple.test	80	rows differ	5cd16c8c1061	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	19	rows differ	41ead7e256a1	1
@@ -426,8 +413,5 @@ typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	32	ro
 typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	37	rows differ	d0e54d758c43	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	58282e663496	1
 typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	ae9f6924a465	1
-typeof prints other names	types/uhugeint/test_uhugeint_conversion.test	194	rows differ	faffac15db9e	1
 types of columns	function/string/test_repeat.test	6	same values, other class	9ae2c1ab9099	1
-types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, other class	de3b15e04e03	1
-types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1

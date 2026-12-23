@@ -30,6 +30,7 @@ import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
@@ -37,6 +38,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -327,6 +329,14 @@ object FunctionInliner extends ContextLogSupport:
     */
   inline val maxInlineExpansionDepth = 100
 
+  /** A field hides a method of the same name, as in `s.size` of `{size: 1} as s` */
+  private[compiler] def isStructField(qualifier: Expression, field: NameExpr): Boolean =
+    qualifier.dataType match
+      case r: DataType.RecordType =>
+        r.hasField(field.leafName)
+      case _ =>
+        false
+
   /**
     * Find a corresponding MethodSymbolInfo for the given function expression. With `bareMember` the
     * expression is treated as a member reference without an argument list, which resolves only to
@@ -338,18 +348,21 @@ object FunctionInliner extends ContextLogSupport:
   def findFunctionDef(
       f: Expression,
       knownArgs: List[FunctionArg] = Nil,
-      bareMember: Boolean = false
+      bareMember: Boolean = false,
+      isCall: Boolean = false
   )(using context: Context): Option[MethodSymbolInfo] =
 
     f match
       case fa: FunctionApply =>
-        findFunctionDef(fa.base, fa.args)
+        findFunctionDef(fa.base, fa.args, isCall = true)
       case i: Identifier =>
         // Collect every visible definition of the name so that dialect-specific variants
         // defined in different compilation units (e.g. per-engine function catalogs) are
         // all considered
         val symbolInfos = context.findAllSymbolsByName(i.toTermName).map(_.symbolInfo)
         selectMethodVariant(symbolInfos, knownArgs, context)
+      case DotRef(qual, field: Identifier, _, _) if !isCall && isStructField(qual, field) =>
+        None
       case d @ DotRef(qual, method: Identifier, _, _) =>
         val methodName = method.toTermName
         val qualType   =
@@ -1260,7 +1273,16 @@ object FunctionInliner extends ContextLogSupport:
             // frame by the bottom-up traversal, so substitute-first keeps caller-side scoping
             val substitutedBody =
               if pqInfo.params.nonEmpty then
-                substituteParams(body, pqInfo.params, p.args)
+                substituteParams(
+                  p,
+                  body,
+                  pqInfo.params,
+                  // The operators of a def's body aren't typed yet, and keep the type first read
+                  if activeQueries.isEmpty then
+                    p.child.relationType
+                  else
+                    DataType.EmptyRelationType
+                )
               else
                 body
 
@@ -1293,7 +1315,10 @@ object FunctionInliner extends ContextLogSupport:
                 s"(${d.params.map(_.name).mkString(", ")}), but ${p.args.length} were provided",
               SourceLocator.locationOf(p)
             )
-        inlinePartialQueryBody(p.child, substituteParams(d.body, d.params, p.args))
+        inlinePartialQueryBody(
+          p.child,
+          substituteParams(p, d.body, d.params, DataType.EmptyRelationType)
+        )
       case None if partialQueryName.name == ConnectedComponents.name =>
         def column(e: Expression): Option[Expression] =
           e match
@@ -1506,19 +1531,23 @@ object FunctionInliner extends ContextLogSupport:
   /**
     * Substitute parameter references in the partial query body with actual argument values.
     */
-  private def substituteParams(body: Relation, params: List[DefArg], args: List[Expression])(using
-      context: Context
-  ): Relation =
+  private def substituteParams(
+      p: PartialQueryApply,
+      body: Relation,
+      params: List[DefArg],
+      input: RelationType
+  )(using context: Context): Relation =
     // Create a mapping from parameter names to argument values
     val paramNames = params.map(_.name)
     val paramMap   =
       bindArgs(
-        args.map {
-          case f: FunctionArg =>
-            f
-          case e =>
-            FunctionArg(None, e, span = e.span)
-        },
+        p.args
+          .map {
+            case f: FunctionArg =>
+              f
+            case e =>
+              FunctionArg(None, e, span = e.span)
+          },
         paramNames
       ).map((name, args) => name -> args.head).toMap
     // The caller checked the number of arguments
@@ -1527,6 +1556,12 @@ object FunctionInliner extends ContextLogSupport:
       .foreach { p =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Missing argument for parameter '${p}'")
       }
+
+    ArgumentTypeCheck.report(
+      p.partialQueryRef.leafName,
+      params.map(param => param -> paramMap(param.name)),
+      input
+    )
 
     // Replace identifier references to parameters with their argument values
     body

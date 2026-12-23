@@ -63,11 +63,7 @@ private[typer] object MissingColumnCheck:
     */
   def report(r: LogicalPlan, params: Set[String] = Set.empty)(using ctx: Context): Unit =
     if isEnabled then
-      val severity =
-        if ctx.global.compilerOptions.failOnTypeErrors then
-          TyperError.Severity.Error
-        else
-          TyperError.Severity.Warning
+      val severity = TyperError.severityByOption
       find(r, params).foreach { m =>
         val location = SourceLocator.locationOf(m.name)
         ctx.typerState.missingInFragments.filter(_.column.isSameAs(m)).map(_.at) match

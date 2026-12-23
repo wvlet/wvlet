@@ -993,8 +993,12 @@ case class GenericLiteral(literalType: DataType, value: Literal, span: Span)
 
   override protected def structuralType: DataType = literalType
 
-case class BinaryLiteral(binary: String, span: Span) extends Literal with LeafExpression:
-  override def stringValue: String = binary
+/** The bytes of SQL's `X'4142'`, as the hex digits `hex` */
+case class BinaryLiteral(hex: String, span: Span) extends Literal with LeafExpression:
+  override def stringValue: String   = s"X'${hex}'"
+  override def unquotedValue: String = hex
+
+  override protected def structuralType: DataType = DataType.BinaryType
 
 case class IntervalLiteral(
     value: String,
@@ -1114,6 +1118,19 @@ case class RowConstructor(values: List[Expression], span: Span) extends Expressi
   override def toString: String                   = s"Row(${values.mkString(", ")})"
 
 case class StructValue(fields: List[StructField], span: Span) extends Expression:
+  override protected def structuralType: DataType = RecordType(
+    fields.map { f =>
+      val t = f.value.dataType
+      NamedType(
+        Name.termName(f.name),
+        if t.isResolved then
+          t
+        else
+          AnyType
+      )
+    }
+  )
+
   override def children: Seq[Expression] = fields
 
 case class StructField(name: String, value: Expression, span: Span) extends Expression:

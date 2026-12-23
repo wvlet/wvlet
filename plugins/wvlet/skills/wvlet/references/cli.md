@@ -85,7 +85,8 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
 - The wvlet engine also reads single Parquet, CSV, and JSON files and Iceberg tables on https and S3
   (`from 's3://bucket/x.parquet'`; a table by its `metadata.json` URL or folder, on https only with `metadata/version-hint.text`),
   with the AWS CLI's credentials; a `wvlet` connector's `s3Region`, `s3Endpoint`, `s3PathStyle`,
-  and `s3Anonymous` override the AWS environment. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
+  and `s3Anonymous` override the AWS environment. A Parquet column of bytes without a text
+  annotation is `binary`; the connector's `binaryAsString: true` reads it as `string`. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
   remote writes.
 - Tables of an Iceberg REST catalog (AWS Glue, Polaris) are read on the wvlet engine as
   `from lake.<schema>.<table>` with a profile connector
