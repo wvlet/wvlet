@@ -135,7 +135,7 @@ The file can also tell what the engines behind the queues can take:
 
 - `engines` limits remote engines by connector name, over all queues. Connectors of the same name in several profiles share the limit. A query counts for the default connector of its profile, a flow stage for the connector it names with `in`, else the default one.
 - Queries of remote engines (such as Trino, Snowflake, or another Wvlet server) wait for neither the memory nor the CPUs of this server. Those of the Wvlet engine and DuckDB, which run in its process, wait for both.
-- `maxCpuLoad` compares the machine's one-minute load average, divided by its CPUs. In a container the load average may be that of the whole host. Without the setting, CPU load holds no job back. One job runs even above it.
+- `maxCpuLoad` compares the machine's one-minute load average, divided by its CPUs. In a container the load average may be that of the whole host. Without the setting, CPU load holds no job back. One job runs even above it. It doesn't hold back the Wvlet engine queries of a queue whose `target` is `cluster`.
 
 [`wvlet queue list`](./cli-reference.md#wvlet-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
 
@@ -153,7 +153,7 @@ wvlet queue reset batch --server https://wvlet.example.com
 - A change of `batch/${org}` applies to the queue of every org, one of `batch/acme` to that org only.
 - Changes are kept over restarts, until you edit the queue's settings in the queues file (for the whole server, `--max-running-queries` or `--max-queued-queries`). Then the edited settings win.
 
-`wvlet job list`, `wvlet job show`, and `wvlet queue list` tell why a job waits, such as `queue 'batch' is at 4/4 running` or that the engine's memory is full.
+`wvlet job list`, `wvlet job show`, and `wvlet queue list` tell why a job waits, such as `the cluster has no live worker` or `queue 'batch' is at 4/4 running` or that the engine's memory is full.
 
 ## Job history
 

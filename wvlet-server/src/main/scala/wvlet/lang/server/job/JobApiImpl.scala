@@ -75,7 +75,10 @@ class JobApiImpl(
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
 
   private def withReason(job: JobInfo): JobInfo =
-    if job.state == JobState.QUEUED then
+    // A stage of a running flow may wait too
+    if job.state == JobState.QUEUED ||
+      (job.state == JobState.RUNNING && job.kind == JobKind.FLOW_RUN)
+    then
       job.copy(waitingReason = admission.waitingReason(job.jobId))
     else
       job

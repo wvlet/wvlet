@@ -858,7 +858,8 @@ object WvletServer extends LogSupport:
           // Disposable: a restarted server has no query to serve them for
           IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
           Some(audit),
-          cluster.checked(resolvedConf.loadQueueConfig())
+          cluster.checked(resolvedConf.loadQueueConfig()),
+          () => cluster.shortage
         )
     }
 

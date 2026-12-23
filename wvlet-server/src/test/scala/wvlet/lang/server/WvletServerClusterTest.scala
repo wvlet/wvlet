@@ -381,28 +381,37 @@ class WvletServerClusterTest extends UniTest:
       val jobs    = session.build[JobStore]
       val cluster = session.build[ServerCluster]
       cluster.start()
-      def runIn(tag: String, q: String) =
-        val id =
-          service
-            .enqueue(
-              QueryRequest(
-                query = q,
-                querySelection = QuerySelection.All,
-                sessionId = Some("s"),
-                clientTag = Some(tag)
-              )
+      def submitTo(tag: String, q: String, session: String = "s") =
+        service
+          .enqueue(
+            QueryRequest(
+              query = q,
+              querySelection = QuerySelection.All,
+              sessionId = Some(session),
+              clientTag = Some(tag)
             )
-            .queryId
+          )
+          .queryId
+      def runIn(tag: String, q: String) =
+        val id = submitTo(tag, q)
         eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
         service.detail(id)
       def targetOf(d: QueryDetail) =
         eventually("its job")(jobs.get(d.summary.queryId).exists(_.state.isFinished))
         jobs.get(d.summary.queryId).get.target
 
+      // A job of the cluster waits for its first worker, longer than a query without one may take
+      val early = submitTo("there", query, session = "early")
+      runIn("here", query).errors shouldBe Nil
+      Thread.sleep(1000)
+      service.admission.waitingReason(early) shouldBe Some("the cluster has no live worker")
+
       val workers = launch(cluster, 2)
       try
         val coordinator = cluster.cluster.get.coordinator
         eventually("two workers")(coordinator.liveWorkers == 2)
+        eventually("the early query")(service.detail(early).summary.status.isFinished)
+        service.detail(early).errors shouldBe Nil
         // Too small for the cluster by its size
         runIn("other", query).enginePlans.head shouldContain "Runs on the local engine"
         val there = runIn("there", query)

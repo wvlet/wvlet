@@ -95,8 +95,8 @@ enum JobWait:
   /** Its engine runs as many jobs as it may */
   case EngineAtLimit(engine: JobEngine, running: Int, maxRunning: Int)
 
-  /** The machine is short of what running jobs will free */
-  case Resources
+  /** Its engine lacks this. All but [[JobResource.Workers]] is what running jobs will free */
+  case Lacks(resource: JobResource)
 
   /** It could run now, and starts with the next dispatch */
   case Turn
@@ -170,7 +170,7 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   private def loadOf(engine: JobEngine, capacity: EngineCapacity): Int =
     capacity.othersOn(engine) + runningOn(engine)
 
-  // Without resources the machine still runs one job, since only running jobs release memory
+  // What only running jobs release never holds back the first one
   private def engineWait(engine: JobEngine, capacity: EngineCapacity): Option[JobWait] =
     def load = loadOf(engine, capacity)
     capacity
@@ -178,10 +178,30 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
       .filter(load >= _)
       .map(JobWait.EngineAtLimit(engine, load, _))
       .orElse(
-        Option.when(engine == JobEngine.Local && !capacity.hasResources && load > 0)(
-          JobWait.Resources
-        )
+        engine match
+          case JobEngine.Local =>
+            memoryWait(capacity).orElse(lacking(JobResource.Cpu, capacity, load > 0))
+          case JobEngine.Cluster =>
+            lacking(JobResource.Workers, capacity, true)
+              .orElse(memoryWait(capacity))
+              .orElse(lacking(JobResource.WorkerMemory, capacity, load > 0))
+          case _ =>
+            None
       )
+
+  // Jobs of the server and of its cluster hold the memory of this process
+  private def memoryWait(capacity: EngineCapacity): Option[JobWait] = lacking(
+    JobResource.Memory,
+    capacity,
+    loadOf(JobEngine.Local, capacity) + loadOf(JobEngine.Cluster, capacity) > 0
+  )
+
+  private def lacking(
+      resource: JobResource,
+      capacity: EngineCapacity,
+      isNeeded: Boolean
+  ): Option[JobWait] =
+    Option.when(isNeeded && capacity.lacks.contains(resource))(JobWait.Lacks(resource))
 
   /** The running and waiting jobs of every queue that holds any, those below it included */
   def usage: Map[QueuePath, (Int, Int)] =

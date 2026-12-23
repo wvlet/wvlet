@@ -119,7 +119,8 @@ case class JobSpec(
   * @param statusCode
   *   the error code of a FAILED or CANCELED job
   * @param waitingReason
-  *   why a queued job doesn't run yet, such as `queue 'batch' is at 4/4 running`. Not stored
+  *   why a queued job, or a stage of a running flow, doesn't run yet, such as `queue 'batch' is at
+  *   4/4 running`. Not stored
   */
 case class JobInfo(
     jobId: String,

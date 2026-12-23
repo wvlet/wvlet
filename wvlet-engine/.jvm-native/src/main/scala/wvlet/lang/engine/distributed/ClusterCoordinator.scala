@@ -864,6 +864,9 @@ class ClusterCoordinator(
   /** Workers that take new tasks */
   def liveWorkers: Int = lock.synchronized(liveStates.size)
 
+  /** Whether a worker that takes new tasks last said it is short of memory */
+  def isShortOfMemory: Boolean = lock.synchronized(liveStates.exists(_.shortSince != 0L))
+
   /** The engine threads of the workers that take new tasks */
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
