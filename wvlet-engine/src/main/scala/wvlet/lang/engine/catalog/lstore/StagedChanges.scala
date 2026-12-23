@@ -38,7 +38,7 @@ import wvlet.uni.util.ULID
   * `attemptId` is unique to this changeset and names its files. `txId` is the transaction id it
   * commits under: the same id, or the caller's request id ([[RequestId]]), which every attempt of
   * one request shares, so that at most one of them commits. `metadata` commits with the staged
-  * operations, if there are any.
+  * operations.
   */
 class StagedChanges private (
     catalog: LogCatalog,
@@ -100,12 +100,8 @@ class StagedChanges private (
     */
   def stage(newOps: Seq[CatalogOp], newConditions: Seq[CatalogCondition] = Seq.empty): Int =
     checkOpen()
-    // Their names must start with the transaction id, and garbage collection finds the objects of
-    // open changesets by it
-    if isRequest && newOps.exists(_.isInstanceOf[PutFiles]) then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException("Putting workspace files in a transaction with a request id isn't supported")
+    if newOps.exists(_.isInstanceOf[PutFiles]) then
+      checkPutsFiles()
     val from   = ops.size
     val staged = newOps.map(refs)
     val trial  = overlayState.fork()
@@ -122,6 +118,16 @@ class StagedChanges private (
         conditions = nextConds
         overlayState = trial
         from
+
+  /**
+    * Fails when the changeset commits under a request id: the names of workspace objects must start
+    * with the transaction id, and garbage collection finds those of open changesets by attempt id
+    */
+  private[lstore] def checkPutsFiles(): Unit =
+    if isRequest then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("Putting workspace files in a transaction with a request id isn't supported")
 
   private def refs(op: CatalogOp): CatalogOp =
     op match

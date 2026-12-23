@@ -1443,6 +1443,7 @@ class LogWarehouse(
       w: LogId,
       files: Seq[(LogWorkspaces.Upload, String)]
   ): Seq[(String, WorkspaceEntry)] =
+    tx.checkPutsFiles()
     val folder = tx.tableFolder(w)
     val n      = tx.operations.size
     def entryOf(f: LogWorkspaces.Upload, sha: String, rel: String, offset: Option[Long]) =
@@ -2608,7 +2609,10 @@ class LogWarehouse(
   /**
     * Starts staging every write in one changeset on the latest version, until [[endTransaction]]
     */
-  def beginTransaction(): Unit = open(None, Map.empty)
+  def beginTransaction(): Unit = synchronized {
+    checkNoTransaction()
+    start(catalog.begin())
+  }
 
   /**
     * Starts a transaction block as [[beginTransaction]] does, whose changes commit under
@@ -2621,17 +2625,17 @@ class LogWarehouse(
   def beginRequest(requestId: String, metadata: Map[String, String] = Map.empty): Option[Long] =
     synchronized {
       checkNoTransaction()
+      val tx = catalog.begin(requestId = Some(requestId), metadata = metadata)
+      // Checked after the base is read: a base that holds the request's commit is never worked on
       val committed = catalog.committedRequest(requestId)
       if committed.isEmpty then
-        open(Some(requestId), metadata)
+        start(tx)
       committed
     }
 
-  private def open(requestId: Option[String], metadata: Map[String, String]): Unit = synchronized {
-    checkNoTransaction()
-    staged = Some(catalog.begin(requestId = requestId, metadata = metadata))
+  private def start(tx: StagedChanges): Unit =
+    staged = Some(tx)
     touched = Set.empty
-  }
 
   private def checkNoTransaction(): Unit =
     if staged.isDefined then

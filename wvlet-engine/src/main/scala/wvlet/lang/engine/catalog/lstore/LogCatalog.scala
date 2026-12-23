@@ -300,7 +300,8 @@ class LogCatalog private (
   /**
     * New staged changes on the latest version, committed by [[StagedChanges.commit]]. With a
     * `requestId` ([[RequestId]]), at most one changeset of that request commits: check
-    * [[committedRequest]] before doing its work
+    * [[committedRequest]] after this and before doing its work, so that the base never holds the
+    * request's own commit unnoticed
     */
   def begin(
       author: String = "wvlet",

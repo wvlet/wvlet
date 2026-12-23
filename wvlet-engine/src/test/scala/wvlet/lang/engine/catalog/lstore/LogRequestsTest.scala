@@ -128,6 +128,38 @@ class LogRequestsTest extends UniTest:
     files(c1).size shouldBe 1
   }
 
+  test("should notice an attempt that commits while another one begins") {
+    // Commits the other attempt just before the second read of the log's next batch
+    val storage                   = newStorage()
+    var probes                    = -1
+    var other: Option[() => Unit] = None
+    val probing                   =
+      new LogStorage:
+        override def read(path: String): Option[Array[Byte]] =
+          if probes >= 0 && path.startsWith("log/") then
+            probes += 1
+            if probes == 2 then
+              other.foreach(_())
+          storage.read(path)
+        override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = storage
+          .list(prefix, after, limit)
+        override def put(path: String, bytes: Array[Byte]): Unit = storage.put(path, bytes)
+        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean = storage.putIfAbsent(
+          path,
+          bytes
+        )
+        override def delete(path: String): Unit = storage.delete(path)
+    newCatalog(storage)
+    val request = ULID.newULIDString
+    val w       = new LogWarehouse("unused", LogCatalog.open(probing))
+    var winner  = -1L
+    other = Some(() => winner = runTask(LogCatalog.open(storage), request))
+    probes = 0
+    w.beginRequest(request) shouldBe Some(winner)
+    winner > 0 shouldBe true
+    w.inTransaction shouldBe false
+  }
+
   test("should commit one of two attempts in one batch") {
     val c       = newCatalog(newStorage())
     val request = ULID.newULIDString
