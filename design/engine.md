@@ -182,6 +182,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 ## Correctness gates
 
 - `EngineBasicSpecTest` runs spec/basic with `PlanValidator` on.
+- `RunnerSpecWvletEngineBasic` runs spec/basic, statements included, through the runner. Each spec in its `knownGaps` names a missing feature or an engine the spec is only for, and must fail with the error recorded there; the list only shrinks.
 - `EngineFnRefRebindTest` runs spec/basic, TPC-H, and TPC-DS with every `RowFn`'s function made again from its `FnRef` (`RebindAccelerator`); only the kinds in `opaqueKinds` may stay closures, and that list only shrinks.
 - Engine tests check rows against DuckDB through generated SQL (`EngineConformance.compare`), by value and class (integers of any width are one class, except inside lists, maps, and structs), with fixed rows where DuckDB evaluates a form differently (for example `sample`, `describe`).
 - Shared engine tests also run on `engineJS` and `engineNative`, daily rather than on PRs ([test tiers](testing.md#test-tiers)), so run them locally after changing or adding them, the engine's `.js`, `.native`, or `.jvm-native` sources, or number and text formatting; Scala.js prints `-0.0` as `0`.

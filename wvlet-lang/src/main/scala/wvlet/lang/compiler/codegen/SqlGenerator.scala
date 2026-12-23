@@ -1731,7 +1731,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               NameExpr.fromString(s.typeName.name),
               Some(s.columnTypes)
             )
-            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
+            val rows =
+              if v.rows.isEmpty then
+                noRows(s.columnTypes)
+              else
+                values(v)
+            selectAll(group(wl(paren(rows), "as", tableAlias)), block)
           case _ =>
             selectAll(paren(values(v)), block)
       case a: AliasedRelation =>
@@ -1747,8 +1752,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case u: Unnest =>
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
+            val rows =
+              a.columnNames match
+                case Some(columns) if v.rows.isEmpty && columns.nonEmpty =>
+                  noRows(columns)
+                case _ =>
+                  values(v)
             // VALUES with alias needs parentheses
-            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
+            selectAll(group(wl(paren(rows), "as", tableAlias)), block)
           case child =>
             selectAll(
               group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
@@ -3364,6 +3375,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       nestedSelect(g, block)
 
   end groupBy
+
+  // SQL has no VALUES without rows
+  private def noRows(columns: List[NamedType])(using sc: SyntaxContext): Doc =
+    val nulls = columns.map { c =>
+      val n = NullLiteral(NoSpan)
+      expr(
+        if c.dataType.isResolved then
+          Cast(n, c.dataType, span = NoSpan)
+        else
+          n
+      )
+    }
+    wl("select", cl(nulls), "where", "1 = 0")
 
   private def values(values: Values)(using sc: SyntaxContext): Doc =
     val rows: List[Doc] = values

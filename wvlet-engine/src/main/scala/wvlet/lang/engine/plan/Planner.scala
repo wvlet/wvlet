@@ -1088,8 +1088,16 @@ class Planner(
         case other =>
           List(other)
       }
-    val rows: List[List[VExpr]]   = items.map(_.map(binder.bind))
-    val width                     = rows.headOption.map(_.size).getOrElse(0)
+    val rows: List[List[VExpr]] = items.map(_.map(binder.bind))
+    // Without rows, the columns are the declared ones
+    val declared = columnNames.getOrElse {
+      v.schema match
+        case s: wvlet.lang.model.DataType.SchemaType =>
+          s.columnTypes
+        case _ =>
+          Nil
+    }
+    val width                     = rows.headOption.map(_.size).getOrElse(declared.size)
     val names: IndexedSeq[String] = (0 until width).map { i =>
       columnNames
         .flatMap(_.lift(i))
@@ -1104,7 +1112,13 @@ class Planner(
         .getOrElse(s"col${i}")
     }
     val types = (0 until width).map { i =>
-      val t = ScalarFunctions.valueType(rows.map(_(i).ptype))
+      val t =
+        if rows.nonEmpty then
+          ScalarFunctions.valueType(rows.map(_(i).ptype))
+        else if declared(i).dataType.isResolved then
+          PType.fromDataType(declared(i).dataType)
+        else
+          PType.Null
       if t == PType.Null then
         PType.Int32
       else
