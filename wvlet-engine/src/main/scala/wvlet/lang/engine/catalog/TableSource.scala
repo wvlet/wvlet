@@ -104,6 +104,12 @@ trait TableSource:
   /** Batches with exactly the requested columns (all columns when not given), in that order */
   def scan(spec: ScanSpec): Iterator[Batch]
 
+  /**
+    * Whether a scan of no columns (`spec.columns` is empty) returns batches with the row counts
+    * only, for less than the scan of one column costs (`row_count_scans`)
+    */
+  def countsRows: Boolean = false
+
   /** Whether `scan` uses `spec.filter` to skip data; otherwise the filter is ignored */
   def supportsFilter: Boolean = false
 
@@ -1609,6 +1615,9 @@ class ParquetSource(
     ParquetSource.readOptions(schema, spec, binaryAsString)
 
   override def canSplit: Boolean = isSingleFile || folder.isDefined
+
+  // uni takes the row counts from the footers
+  override def countsRows: Boolean = true
 
   override def bucketCount(column: String): Option[Int] =
     if isSingleFile then

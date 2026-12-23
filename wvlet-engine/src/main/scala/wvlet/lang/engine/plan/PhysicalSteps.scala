@@ -301,6 +301,8 @@ trait PhysicalSteps:
       Planner.disableScanDecodeBudget(physical)
     if !enabled(Optimization.SpillPartOutput) then
       Planner.disableSpillPartOutput(physical)
+    if enabled(Optimization.LimitFirstParts) then
+      Planner.setRowGoals(physical)
     physical
 
   end optimizePhysical
@@ -312,6 +314,18 @@ end PhysicalSteps
   * [[PhysicalSteps.optimizePhysical]]; `Planner.disableLateGather` and the others are these
   */
 trait PhysicalWalkers:
+
+  /** Tell the scan pipelines directly under a LIMIT how many rows it reads (`limit_first_parts`) */
+  private[engine] def setRowGoals(op: Operator): Unit =
+    op match
+      case l: LimitOp =>
+        l.child match
+          case m: MorselOp if l.limit <= Long.MaxValue - l.offset =>
+            m.withRowGoal(l.limit + l.offset)
+          case _ =>
+      case _ =>
+    op.children.foreach(setRowGoals)
+    op.sharedInputs.foreach(setRowGoals)
 
   /** Make the filters and hash joins of a physical plan gather their output columns eagerly */
   private[engine] def disableLateGather(op: Operator): Unit =

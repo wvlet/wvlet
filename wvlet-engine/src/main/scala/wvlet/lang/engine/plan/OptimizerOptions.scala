@@ -535,6 +535,13 @@ enum Optimization(val name: String):
     */
   case PruneAggregates extends Optimization("prune_aggregates")
 
+  /**
+    * With [[PruneColumns]], a scan that no operator reads a column of, as under `count(*)`, reads
+    * none, so that Parquet row counts come from the footers with no data read. Off, it reads the
+    * first column for its row count
+    */
+  case RowCountScans extends Optimization("row_count_scans")
+
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
   /**
@@ -1087,6 +1094,13 @@ enum Optimization(val name: String):
     * that its manifests skip are never requested. Off, such a dataset is one stream again
     */
   case RemoteFileScans extends Optimization("remote_file_scans")
+
+  /**
+    * With `parallelize`, a LIMIT directly over a scan pipeline reads the first parts (row groups)
+    * that hold as many rows, then twice as many at a time until it has its rows, instead of as many
+    * as fit in the window: `limit 10` of a remote file reads one row group
+    */
+  case LimitFirstParts extends Optimization("limit_first_parts")
 
   /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
