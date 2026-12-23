@@ -24,8 +24,10 @@ import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.FlowExecutor
@@ -55,12 +57,16 @@ import scala.util.control.NonFatal
   *
   * Unlike a query, a flow run is recorded before the call that submits it returns, and as started
   * before it starts: a waiting run survives a restart, so it must never look as if it hadn't run
+  *
+  * @param cluster
+  *   the server's cluster, for the stages of queues that target it
   */
 class FlowJobs(
     store: JobStore,
     admission: JobAdmission,
     access: AccessControl,
-    threadManager: ThreadManager
+    threadManager: ThreadManager,
+    cluster: () => Option[PlanAccelerator] = () => None
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -110,7 +116,7 @@ class FlowJobs(
       kind = JobKind.FLOW_RUN,
       state = JobState.QUEUED,
       queue = queue.toString,
-      target = JobRecorder.LocalTarget,
+      target = targetOf(queue),
       attemptId = ULID.newULIDString,
       ownerUser = owner.user,
       ownerOrg = owner.org,
@@ -139,10 +145,16 @@ class FlowJobs(
             j.queue
           else
             JobRecorder.DefaultQueue
-        val next = j.copy(attemptId = ULID.newULIDString, queue = queue)
+        val next = j.copy(
+          attemptId = ULID.newULIDString,
+          queue = queue,
+          target = targetOf(QueuePath.parse(queue))
+        )
         try
           admit(next, bodyOf(j)) {
-            store.write(Seq(JobWrite.Requeue(j.jobId, j.attemptId, next.attemptId, queue)))
+            store.write(
+              Seq(JobWrite.Requeue(j.jobId, j.attemptId, next.attemptId, queue, next.target))
+            )
           }
           info(s"Run ${runIdOf(j.spec)} of flow '${flowOf(j.spec)}' waits again after the restart")
         catch
@@ -238,6 +250,24 @@ class FlowJobs(
     else
       StageSlots.unlimited
 
+  private def sendsToCluster(queue: QueuePath): Boolean = admission
+    .config
+    .placementOf(queue)
+    .contains(QueryPlacement.Cluster)
+
+  private def targetOf(queue: QueuePath): String =
+    if sendsToCluster(queue) then
+      QueryPlacement.Cluster.label
+    else
+      JobRecorder.LocalTarget
+
+  // Stages stay on the server unless their queue sends them to the cluster
+  private def clusterOf(job: JobInfo): Option[PlanAccelerator] =
+    if sendsToCluster(QueuePath.parse(job.queue)) then
+      cluster()
+    else
+      None
+
   private def launch(run: Run): Unit =
     run.started = true
     try
@@ -255,7 +285,7 @@ class FlowJobs(
           try
             endOf(
               run.body(
-                FlowRunOptions()
+                FlowRunOptions(cluster = clusterOf(job))
                   .withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
                   .withStageSlots(stageSlotsOf(job))

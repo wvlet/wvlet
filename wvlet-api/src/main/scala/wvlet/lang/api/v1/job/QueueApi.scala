@@ -46,6 +46,9 @@ import wvlet.uni.http.router.RxRouterProvider
   *   why the job that has waited longest doesn't run yet
   * @param isChanged
   *   whether an admin changed the settings with [[QueueApi.setLimits]]
+  * @param target
+  *   where the queue's jobs run their queries on the Wvlet engine: `local`, `cluster`, or None when
+  *   the session, the server's options, and the size of each query decide
   */
 case class QueueInfo(
     path: String,
@@ -59,7 +62,8 @@ case class QueueInfo(
     runningStages: Int = 0,
     queuedStages: Int = 0,
     waitingReason: Option[String] = None,
-    isChanged: Boolean = false
+    isChanged: Boolean = false,
+    target: Option[String] = None
 )
 
 /** Which queue [[QueueApi.getQueue]] reads */

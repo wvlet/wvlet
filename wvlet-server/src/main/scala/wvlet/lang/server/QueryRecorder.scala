@@ -13,8 +13,11 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   * the query's worker thread while monitoring threads read it, so access is synchronized. Bounded:
   * a script running many statements keeps the first [[QueryRecorder.MaxStatements]] SQL statements
   * and plans, and only the memory contexts still holding memory.
+  *
+  * @param placedBy
+  *   what decided where the statements run, for the plans' first line
   */
-class QueryRecorder extends QueryProgressMonitor:
+class QueryRecorder(placedBy: Option[String] = None) extends QueryProgressMonitor:
   private var sqls     = Vector.empty[String]
   private var plans    = Vector.empty[String]
   private var memories = Vector.empty[QueryMemoryUsage]
@@ -33,7 +36,7 @@ class QueryRecorder extends QueryProgressMonitor:
   }
 
   override def engineQueryPlaced(p: String): Unit = synchronized {
-    placement = Some(p)
+    placement = Some(placedBy.fold(p)(why => s"${p}; ${why}"))
   }
 
   override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {

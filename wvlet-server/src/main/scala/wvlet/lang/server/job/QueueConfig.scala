@@ -17,6 +17,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
@@ -117,13 +118,16 @@ end QueueSelector
   *   the jobs each remote engine may run at once, by the name of its connector
   * @param maxCpuLoad
   *   the load per CPU ([[CpuMonitor]]) from which no more jobs start in the server's process
+  * @param targets
+  *   where the queues that set a `target` run their queries on the Wvlet engine
   */
 case class QueueConfig(
     queues: Map[QueuePath, QueueLimits] = Map(QueuePath.default -> QueueLimits()),
     selectors: Seq[QueueSelector] = Nil,
     isConfigured: Boolean = false,
     engines: Map[String, Int] = Map.empty,
-    maxCpuLoad: Option[Double] = None
+    maxCpuLoad: Option[Double] = None,
+    targets: Map[QueuePath, QueryPlacement] = Map.empty
 ):
   import QueueConfig.*
 
@@ -150,6 +154,26 @@ case class QueueConfig(
   def limitsOf(path: QueuePath): QueueLimits = definitionOf(path)
     .flatMap(queues.get)
     .getOrElse(QueueLimits())
+
+  /**
+    * Where the queries of a queue's jobs must run on the Wvlet engine: the target of the queue, or
+    * of the nearest one above it that sets one. None leaves the choice to the session and the
+    * server
+    */
+  def placementOf(path: QueuePath): Option[QueryPlacement] = definitionOf(path)
+    .toSeq
+    .flatMap { d =>
+      // The settings of one user or org change its limits only
+      val placeholders =
+        if d.isRoot then
+          Nil
+        else
+          Seq(UserQueue, OrgQueue).map(QueuePath(d.names.init) / _)
+      (d +: placeholders) ++ d.names.inits.drop(1).map(QueuePath(_))
+    }
+    .flatMap(targets.get)
+    .headOption
+    .filter(_ != QueryPlacement.Auto)
 
   /**
     * The queue a job goes to: the first rule's, or `requested` when some rule would send the job
@@ -198,7 +222,7 @@ object QueueConfig extends LogSupport:
   /** One `default` queue, limited by the server's options alone */
   val default: QueueConfig = QueueConfig()
 
-  private val queueKeys    = Set("maxRunning", "maxQueued", "weight", "priority", "queues")
+  private val queueKeys = Set("maxRunning", "maxQueued", "weight", "priority", "target", "queues")
   private val selectorKeys = Set(
     "queue",
     "user",
@@ -292,6 +316,32 @@ object QueueConfig extends LogSupport:
             .toSeq
         case _ =>
           fail("queues must be an object of queues by name")
+
+    def readTargets(v: JSONValue, parent: QueuePath): Seq[(QueuePath, QueryPlacement)] =
+      v match
+        case o: JSONObject =>
+          o.v
+            .flatMap { (name, body) =>
+              val queue  = parent / name
+              val m      = fields(body, s"queue '${queue}'", queueKeys)
+              val target = m
+                .get("target")
+                .map {
+                  case JSONString(t) if QueryPlacement.values.exists(_.label == t) =>
+                    queue -> QueryPlacement.of(t).get
+                  case _ =>
+                    fail(
+                      s"target of queue '${queue}' must be ${QueryPlacement
+                          .values
+                          .map(p => s"\"${p.label}\"")
+                          .mkString(" or ")}. Queues don't move queries to other engines"
+                    )
+                }
+              target.toSeq ++ m.get("queues").toSeq.flatMap(readTargets(_, queue))
+            }
+            .toSeq
+        case _ =>
+          Nil
 
     def strings(m: Map[String, JSONValue], key: String): Set[String] =
       m.get(key) match
@@ -403,7 +453,8 @@ object QueueConfig extends LogSupport:
         case _ =>
           fail("maxCpuLoad must be a number above 0")
       }
-    QueueConfig(queues, selectors, isConfigured = true, engines, maxCpuLoad)
+    val targets = top.get("queues").toSeq.flatMap(readTargets(_, QueuePath.root)).toMap
+    QueueConfig(queues, selectors, isConfigured = true, engines, maxCpuLoad, targets)
 
   end parse
 

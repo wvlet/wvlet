@@ -46,6 +46,8 @@ enum QueryEventType:
   *   The user is a server admin principal
   * @param queue
   *   The queue the query was submitted to
+  * @param target
+  *   Where its queue sends it ([[wvlet.lang.api.v1.job.JobInfo.target]]); None for this server
   * @param language
   *   The language of a query that `query` holds in full, set only on CREATED: the whole text ran,
   *   and no credentials were redacted
@@ -76,6 +78,7 @@ case class QueryEvent(
     native: Boolean = false,
     admin: Boolean = false,
     queue: Option[String] = None,
+    target: Option[String] = None,
     language: Option[String] = None,
     debugRun: Boolean = true,
     clusterQueries: Seq[ClusterQuery] = Nil

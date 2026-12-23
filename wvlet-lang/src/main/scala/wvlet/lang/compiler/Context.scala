@@ -344,7 +344,9 @@ case class Context(
     // Typer-specific state (following Scala 3 pattern)
     typerState: TyperState = TyperState.empty,
     // The connector of a `model <name> in <connector>` body: its tables and dialect
-    pinnedCatalog: Option[ConnectorCatalogEntry] = None
+    pinnedCatalog: Option[ConnectorCatalogEntry] = None,
+    // Where the queries must run, whatever the session chose: the target of a server's queue
+    requiredPlacement: Option[QueryPlacement] = None
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -408,6 +410,10 @@ case class Context(
     queryProgressMonitor = monitor
   )
 
+  def withRequiredPlacement(placement: Option[QueryPlacement]): Context = this.copy(
+    requiredPlacement = placement
+  )
+
   // Typer-specific methods (following Scala 3 pattern)
 
   /**
@@ -462,6 +468,7 @@ case class Context(
     .withDebugRun(isDebugRun)
     // Propagate the same query progress monitor
     .withQueryProgressMonitor(queryProgressMonitor)
+    .withRequiredPlacement(requiredPlacement)
 
   def enter(sym: Symbol): Unit = scope.enter(sym)(using this)
 
@@ -484,7 +491,8 @@ case class Context(
     isDebugRun = isDebugRun,
     queryProgressMonitor = queryProgressMonitor,
     typerState = typerState,
-    pinnedCatalog = pinnedCatalog
+    pinnedCatalog = pinnedCatalog,
+    requiredPlacement = requiredPlacement
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))

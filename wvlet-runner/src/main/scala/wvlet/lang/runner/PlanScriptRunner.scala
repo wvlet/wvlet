@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -108,7 +109,7 @@ class PlanScriptRunner(
     executor.close()
     connectorProvider.close()
 
-  override def runStatement(request: QueryRequest)(using
+  override def runStatement(request: QueryRequest, placement: Option[QueryPlacement])(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     precompile
@@ -130,6 +131,7 @@ class PlanScriptRunner(
           .getContextOf(newUnit)
           .withDebugRun(request.isDebugRun)
           .withQueryProgressMonitor(queryProgressMonitor)
+          .withRequiredPlacement(placement)
         executor
           // A request-level maxRows overrides the interactive row limit
           .setRowLimit(request.maxRows.getOrElse(resultRowLimit))
@@ -143,11 +145,13 @@ class PlanScriptRunner(
 
   end runStatement
 
-  override def runStatementInto(request: QueryRequest, sink: ResultSink)(using
-      queryProgressMonitor: QueryProgressMonitor
-  ): QueryResult =
+  override def runStatementInto(
+      request: QueryRequest,
+      sink: ResultSink,
+      placement: Option[QueryPlacement]
+  )(using queryProgressMonitor: QueryProgressMonitor): QueryResult =
     executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
-    try runStatement(request)
+    try runStatement(request, placement)
     finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   override def displayOutput(

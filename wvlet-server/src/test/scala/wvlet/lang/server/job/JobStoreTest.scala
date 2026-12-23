@@ -190,14 +190,17 @@ class JobStoreTest extends UniTest:
       s.active().map(_.jobId) shouldBe Seq("waiting")
       s.write(
         Seq(
-          JobWrite.Requeue("waiting", "waiting-a1", "a2", "batch"),
+          JobWrite.Requeue("waiting", "waiting-a1", "a2", "batch", "cluster"),
           JobWrite.Start("waiting", "waiting-a1", t0)
         )
       ) shouldBe Seq(true, false)
       val j = s.get("waiting").get
-      (j.state, j.attemptId, j.queue) shouldBe (JobState.QUEUED, "a2", "batch")
+      (j.state, j.attemptId, j.queue, j.target) shouldBe (JobState.QUEUED, "a2", "batch", "cluster")
       s.write(
-        Seq(JobWrite.Start("waiting", "a2", t0), JobWrite.Requeue("waiting", "a2", "a3", "default"))
+        Seq(
+          JobWrite.Start("waiting", "a2", t0),
+          JobWrite.Requeue("waiting", "a2", "a3", "default", "local")
+        )
       ) shouldBe Seq(true, false)
     }
   }

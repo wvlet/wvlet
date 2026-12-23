@@ -71,7 +71,8 @@ class QueueApiImpl(queries: QueryService, limits: QueueLimitStore, access: Acces
           runningStages = runningStages,
           queuedStages = queuedStages,
           waitingReason = waits.get(q),
-          isChanged = admission.isChanged(q)
+          isChanged = admission.isChanged(q),
+          target = queries.queueConfig.placementOf(q).map(_.label)
         )
       }
 

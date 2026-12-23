@@ -16,6 +16,7 @@ package wvlet.lang.server
 import wvlet.lang.access.Principal
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.QueryExecutor
@@ -25,6 +26,7 @@ import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.server.job.JobEngine
 import wvlet.uni.log.LogSupport
 
@@ -113,18 +115,31 @@ class ScriptRunnerSessions(
 
   /** The engine that queries of `principal` choosing `profileName` start on */
   def engineOf(profileName: Option[String], principal: Principal): JobEngine =
+    connectorOf(profileName, principal).fold(JobEngine.Local)(JobEngine.of)
+
+  /** Whether those queries start on the in-process wvlet engine, which a cluster may help */
+  def startsOnWvletEngine(profileName: Option[String], principal: Principal): Boolean = connectorOf(
+    profileName,
+    principal
+  ).exists(WvletEngineSession.isInProcess)
+
+  // None for a profile that `runnerFor` will refuse
+  private def connectorOf(
+      profileName: Option[String],
+      principal: Principal
+  ): Option[ConnectorConfig] =
     profileName.filter(_ != config.profile.name) match
       case None =>
-        JobEngine.of(config.profile.defaultEngine)
+        Some(config.profile.defaultEngine)
       case Some(name) if config.accessControl.isAdmin(principal) =>
         // `runnerFor` reports a profile that can't be read, as the failure of the query
         try
-          Profile.getProfile(name).fold(JobEngine.Local)(p => JobEngine.of(p.defaultEngine))
+          Profile.getProfile(name).map(_.defaultEngine)
         catch
           case NonFatal(_) =>
-            JobEngine.Local
+            None
       case _ =>
-        JobEngine.Local
+        None
 
   /** The engine of a connector of the server's profile; without a name, the default one */
   def engineOfConnector(name: Option[String]): JobEngine = JobEngine.of(

@@ -16,6 +16,9 @@ package wvlet.lang.server
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.flow.FlowApi
+import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
+import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryRequest
@@ -27,7 +30,10 @@ import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.JobStore
+import wvlet.uni.design.Session
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -329,6 +335,112 @@ class WvletServerClusterTest extends UniTest:
       d.errors.map(_.message) shouldBe Nil
       d.summary.status shouldBe QueryStatus.FINISHED
     }
+  }
+
+  private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+
+  private val queues =
+    """{
+      |  "queues": {"here": {"target": "local"}, "there": {"target": "cluster"}},
+      |  "selectors": [
+      |    {"clientTag": "here", "queue": "here"},
+      |    {"clientTag": "there", "queue": "there"},
+      |    {"kind": "flow_run", "queue": "there"}
+      |  ]
+      |}""".stripMargin
+
+  // A server whose work folder has a flow, and the queues above
+  private def withQueues[A](cluster: Boolean)(f: Session => A): A =
+    val work = java.nio.file.Files.createTempDirectory("wvlet-server-queues").toRealPath()
+    java
+      .nio
+      .file
+      .Files
+      .writeString(
+        work.resolve("nightly.wv"),
+        s"flow nightly = {\n  stage counts = {\n    ${query}\n  }\n}\n"
+      )
+    val file   = java.nio.file.Files.writeString(work.resolve("queues.jsonc"), queues)
+    val config =
+      Option.when(cluster)(
+        ServerClusterConfig("127.0.0.1", 0, ClusterToken(token)).withOptions(
+          ClusterOptions().withLiveSizing(true).withNoWorkerMillis(300)
+        )
+      )
+    WvletServer
+      .testDesign(WvletServerConfig(workDir = work.toString, queues = Some(file.toString)))
+      // Stage tables in L-Store, as those of a deployed project: workers can't write in-memory ones
+      .bindInstance[Profile](Profile.defaultWvletProfile.withDefaultLStore(s"${work}/lstore"))
+      .bindInstance[ServerCluster](ServerCluster(config))
+      .onShutdown(_.close())
+      .withSession(f)
+
+  test("should run the jobs of a queue where its target says") {
+    withQueues(cluster = true) { session =>
+      val service = session.build[QueryService]
+      val jobs    = session.build[JobStore]
+      val cluster = session.build[ServerCluster]
+      cluster.start()
+      def runIn(tag: String, q: String) =
+        val id =
+          service
+            .enqueue(
+              QueryRequest(
+                query = q,
+                querySelection = QuerySelection.All,
+                sessionId = Some("s"),
+                clientTag = Some(tag)
+              )
+            )
+            .queryId
+        eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
+        service.detail(id)
+      def targetOf(d: QueryDetail) =
+        eventually("its job")(jobs.get(d.summary.queryId).exists(_.state.isFinished))
+        jobs.get(d.summary.queryId).get.target
+
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        // Too small for the cluster by its size
+        runIn("other", query).enginePlans.head shouldContain "Runs on the local engine"
+        val there = runIn("there", query)
+        there.errors shouldBe Nil
+        there.enginePlans.head shouldContain "Runs on the cluster"
+        there.enginePlans.head shouldContain "the target of queue 'there' is cluster"
+        targetOf(there) shouldBe "cluster"
+
+        // The queue wins over the session's choice, which stays for the other queues
+        runIn("here", "use device cluster").errors shouldBe Nil
+        val here = runIn("here", query)
+        here.enginePlans.head shouldContain "Runs on the local engine"
+        here.enginePlans.head shouldContain "the target of queue 'here' is local"
+        targetOf(here) shouldBe "local"
+        runIn("other", query).enginePlans.head shouldContain "Runs on the cluster"
+        runIn("other", "use device local").errors shouldBe Nil
+        runIn("there", query).enginePlans.head shouldContain "Runs on the cluster"
+
+        // Stages follow the queue of their run
+        val before = coordinator.stats.queries.get()
+        val run    = session.build[FlowApi].startRun(FlowStartRequest("nightly"), admin)
+        eventually("the run")(jobs.get(run.runId).exists(_.state.isFinished))
+        val job = jobs.get(run.runId).get
+        (job.state, job.queue, job.target) shouldBe (JobState.FINISHED, "there", "cluster")
+        (coordinator.stats.queries.get() > before) shouldBe true
+      finally
+        workers.foreach(_.stop())
+      end try
+    }
+  }
+
+  test("should refuse a queue that targets the cluster on a server without one") {
+    val e = intercept[Exception](withQueues(cluster = false)(_.build[QueryService]))
+    Iterator
+      .iterate[Throwable](e)(_.getCause)
+      .takeWhile(_ != null)
+      .map(_.getMessage)
+      .mkString(" ") shouldContain "The target of queue 'there' is the cluster"
   }
 
   test("should need a token and a known mode") {
