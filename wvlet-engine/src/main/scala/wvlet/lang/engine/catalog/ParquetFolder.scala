@@ -814,6 +814,10 @@ private[catalog] object ParquetFolder:
         ParquetFilter.And(renamed(a, name), renamed(b, name))
       case ParquetFilter.Or(a, b) =>
         ParquetFilter.Or(renamed(a, name), renamed(b, name))
+      case ParquetFilter.OneOf(c, values) =>
+        ParquetFilter.OneOf(name(c), values)
+      case ParquetFilter.Not(x) =>
+        ParquetFilter.Not(renamed(x, name))
 
   /**
     * Row filter `f` for one file of a partitioned folder, with its leaves on partition keys decided
@@ -875,6 +879,25 @@ private[catalog] object ParquetFolder:
         leaf(c)(_ != null)
       case ParquetFilter.In(c, set) =>
         leaf(c)(v => v != null && set.contains(partitionLong(v, f)))
+      case ParquetFilter.OneOf(c, values) =>
+        leaf(c)(_ =>
+          values.exists(k =>
+            decide(ParquetFilter.Compare(c, ParquetFilter.Op.Eq, k), value) == Decided.True
+          )
+        )
+      // Moved down to a leaf, since Decided.False doesn't tell false from unknown
+      case ParquetFilter.Not(ParquetFilter.And(a, b)) =>
+        decide(ParquetFilter.Or(ParquetFilter.Not(a), ParquetFilter.Not(b)), value)
+      case ParquetFilter.Not(ParquetFilter.Or(a, b)) =>
+        decide(ParquetFilter.And(ParquetFilter.Not(a), ParquetFilter.Not(b)), value)
+      case ParquetFilter.Not(ParquetFilter.Not(x)) =>
+        decide(x, value)
+      case ParquetFilter.Not(ParquetFilter.IsNull(c)) =>
+        decide(ParquetFilter.IsNotNull(c), value)
+      case ParquetFilter.Not(ParquetFilter.IsNotNull(c)) =>
+        decide(ParquetFilter.IsNull(c), value)
+      case ParquetFilter.Not(x) =>
+        leaf(x.columnNames.head)(v => v != null && decide(x, value) == Decided.False)
       case ParquetFilter.Compare(c, op, k) =>
         leaf(c) { v =>
           v != null && {

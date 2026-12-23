@@ -96,6 +96,8 @@ private[distributed] object FragmentTags:
   final val FAnd       = 3
   final val FOr        = 4
   final val FLocal     = 5
+  final val FOneOf     = 6
+  final val FNot       = 7
   final val VValue     = 0
   final val VDate      = 1
   final val VInstant   = 2
