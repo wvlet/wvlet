@@ -98,6 +98,19 @@ Set these in a connector's `properties` in `~/.wvlet/profiles.json`:
 }
 ```
 
+## Saving results
+
+With the Wvlet engine active, `save to` and `append to` plan their query like any other: each connector runs its filters, joins, and aggregations, and the engine writes the rows that come back.
+
+```wvlet
+from td.www_access
+where time > 1700000000
+select user_id, path
+save to recent_access
+```
+
+`maxRemoteRows` doesn't limit a save, so you can copy a whole table.
+
 ## Turn steps off
 
 To compare results or work around a problem, turn individual steps off by name with the `WVLET_FEDERATION_DISABLED` environment variable (or the `wvlet.federation.disabled` system property), comma-separated:
@@ -126,7 +139,8 @@ Each connector's part is a separate query, so there is no shared snapshot: two p
 
 - The npm (`npx @wvlet/cli`) and native `wvlet` CLIs run each statement on one engine: a query mixing connectors fails there, since connectors to Trino, Snowflake, and DuckDB need the JVM.
 - `timestamp with time zone` columns from another connector can be returned, but not compared, joined, grouped, or sorted on in a federated query.
-- `save to`, `append to`, and other writes run on the active connector: saving rows of another connector's tables isn't supported yet. Run `use <connector>` first when every table is on that connector.
+- `save to` and `append to` a DuckDB table copy the tables of other connectors whole first. On the Wvlet engine, they read only the rows and columns the query needs ([Saving results](#saving-results)). Saving another connector's tables while Trino or Snowflake is active isn't supported: run `use <connector>` first when every table is on that connector.
+- `save as view` can't read another connector's tables, since a view keeps no rows. Use `save to`, or a model.
 - Semi and anti joins (`exists`, `in (subquery)`) don't send small inputs into a connector's query.
 - Flow stages on the Wvlet engine send filters and columns to connectors, but don't send small inputs or run partial aggregations there. Stages on DuckDB copy other connectors' tables whole.
 - `explain` doesn't say whether a pinned model's input will go as `VALUES` or as a temporary copy, since that depends on its row count.

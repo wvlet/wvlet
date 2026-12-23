@@ -28,6 +28,7 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -115,6 +116,13 @@ class FederatedQueryTest extends UniTest:
     result.getError.foreach(e => throw e)
     result
 
+  private def engineTables: Seq[String] =
+    provider.getConnector(profile.connectors.head) match
+      case w: WvletEngineConnector =>
+        w.session.tableNames
+      case other =>
+        fail(s"Unexpected connector: ${other}")
+
   private def output(q: String): String =
     val out = ByteArrayOutputStream()
     Console.withOut(out)(run(q))
@@ -135,6 +143,60 @@ class FederatedQueryTest extends UniTest:
           |order by name""".stripMargin).toTSV
     tsv shouldContain "alice\t2\t101.25"
     tsv shouldContain "bob\t1\t7.50"
+  }
+
+  test("should run a save's filters and joins where its tables are") {
+    run("""from east.orders as o
+        |join east.items as i on o.o_id = i.o_id
+        |where o.o_id >= 2
+        |select o.o_id as id, o.price as price, i.qty as qty
+        |save to saved_orders""".stripMargin)
+    // One query of east, with the filter in it
+    val remote = executor.lastRemoteQueries
+    remote.map(_._1) shouldBe List("east")
+    remote.head._2 shouldContain "o_id >= 2"
+    remote.head._2.toLowerCase shouldContain "join"
+    run("from saved_orders order by id").toTSV.linesIterator.toList shouldBe
+      List("id\tprice\tqty", "2\t7.50\t6", "3\t1.00\t7")
+
+    // Two connectors and a table of the engine, appended
+    run("""from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |join saved_orders as s on o.o_id = s.id
+        |where c.name = 'bob'
+        |select o.o_id + 10 as id, o.price as price, s.qty as qty
+        |append to saved_orders""".stripMargin)
+    executor.lastRemoteQueries.map(_._1).toSet shouldBe Set("east", "west")
+    run("from saved_orders where id > 10").toTSV shouldContain "12\t7.50\t6"
+
+    // Through a model, raw SQL, and into a file
+    run("""model east_large(p: int) = {
+        |  from east.orders where o_id > p select o_id
+        |}
+        |from east_large(2)
+        |save to saved_model""".stripMargin)
+    executor.lastRemoteQueries.head._2 shouldContain "o_id > 2"
+    run("from saved_model").toTSV.linesIterator.drop(1).toList shouldBe List("3")
+    run("from sql\"select 7 as x\" in west\nsave to saved_raw")
+    run("from saved_raw").toTSV.linesIterator.drop(1).toList shouldBe List("7")
+    run(s"from west.customers where c_id = 10 save to '${dir}/customers.parquet'")
+    run(s"from '${dir}/customers.parquet'").toTSV shouldContain "10\talice"
+
+    engineTables.filter(_.startsWith("__wv_")) shouldBe Nil
+  }
+
+  test("should save every row of a connector with a row limit") {
+    run("from capped.big save to saved_big")
+    run("from saved_big select _.count as n").toTSV shouldContain "3"
+  }
+
+  test("should keep updates, deletes, and saves of the engine's own tables on the engine") {
+    run("from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, v) save to own")
+    run("from own where id in (from east.orders where price > 50.0 select o_id) delete")
+    executor.lastRemoteQueries shouldBe Nil
+    run("from own order by id select id").toTSV.linesIterator.drop(1).toList shouldBe List("2", "3")
+    run("from own save to own_copy")
+    executor.lastRemoteQueries shouldBe Nil
   }
 
   test("should join a connector's table with an imported database") {
