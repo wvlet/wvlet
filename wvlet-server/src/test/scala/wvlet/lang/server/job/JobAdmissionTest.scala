@@ -175,7 +175,12 @@ class JobAdmissionTest extends UniTest:
     val admission = JobAdmission(
       QueueLimits(Some(4), Some(100)),
       QueueConfig.default,
-      shortage = () => Option.unless(free)("the engine's memory is full (104% of its pool)")
+      shortage =
+        () =>
+          if free then
+            Map.empty
+          else
+            Map(JobResource.Memory -> "the engine's memory is full (104% of its pool)")
     )
     def submit(id: String, session: String) =
       admission.submit(id, QueuePath.default, session)(() => ()) shouldBe None
@@ -198,8 +203,8 @@ class JobAdmissionTest extends UniTest:
     val admission = JobAdmission(
       QueueLimits(Some(10)),
       QueueConfig.parse("""{"engines": {"trino": {"maxRunning": 2}}}"""),
-      shortage = () => Some("the server's CPUs are busy"),
-      stageEngine = _.fold(trino)(_ => JobEngine.Local)
+      shortage = () => Map(JobResource.Cpu -> "the server's CPUs are busy"),
+      stageEngine = (_, connector) => connector.fold(trino)(_ => JobEngine.Local)
     )
     val started                               = mutable.ListBuffer.empty[String]
     def submit(id: String, engine: JobEngine) =
@@ -227,6 +232,51 @@ class JobAdmissionTest extends UniTest:
     admission.finish("local-1")
     waiter.join(10000)
     waiter.isAlive shouldBe false
+  }
+
+  test("should hold the cluster's jobs while no worker lives or its workers lack memory") {
+    var lacks: Map[JobResource, String] = Map(JobResource.Workers -> "no worker")
+    val started                         = mutable.ListBuffer.empty[String]
+    val admission                       = JobAdmission(
+      QueueLimits(Some(10)),
+      QueueConfig.parse("""{"queues": {"batch": {"target": "cluster"}}}"""),
+      shortage = () => lacks,
+      stageEngine = (_, _) => JobEngine.Cluster
+    )
+    def submit(id: String, engine: JobEngine) =
+      admission.submit(id, batch, id, engine = engine)(() => started += id)
+      admission.ready(id)
+    submit("c1", JobEngine.Cluster)
+    submit("c2", JobEngine.Cluster)
+    submit("local", JobEngine.Local)
+    started.toList shouldBe List("local")
+    admission.waitingReason("c1") shouldBe Some("no worker")
+
+    // One always runs, since only running jobs release the workers' memory
+    lacks = Map(JobResource.WorkerMemory -> "workers are full")
+    admission.poll()
+    started.toList shouldBe List("local", "c1")
+    admission.waitingReason("c2") shouldBe Some("workers are full")
+    // CPUs of the server don't hold back work of the workers, but its memory does
+    lacks = Map(JobResource.Cpu -> "busy", JobResource.Memory -> "full")
+    admission.waitingReason("c2") shouldBe Some("full")
+    lacks = Map(JobResource.Cpu -> "busy")
+    admission.poll()
+    started.last shouldBe "c2"
+
+    // Stages of flows wait like queries, and count beside them
+    lacks = Map(JobResource.WorkerMemory -> "workers are full")
+    val stage = Thread(() => admission.acquireStage(batch, jobId = Some("run")).close())
+    stage.start()
+    stage.join(200)
+    stage.isAlive shouldBe true
+    admission.waitingReason("run") shouldBe Some("a stage waits: workers are full")
+    admission.waitingReasons(_ => true)(batch) shouldBe "a stage waits: workers are full"
+    admission.finish("c1")
+    admission.finish("c2")
+    stage.join(10000)
+    stage.isAlive shouldBe false
+    admission.waitingReason("run") shouldBe None
   }
 
   test("should give each org's queue the changes of the queue it is created from") {

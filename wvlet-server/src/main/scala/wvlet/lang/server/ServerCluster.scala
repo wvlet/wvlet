@@ -25,6 +25,7 @@ import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.ModeOptions
+import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.log.LogSupport
 
@@ -97,6 +98,8 @@ object ServerClusterConfig:
   * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config
   */
 class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable with LogSupport:
+  // Written under this object's lock. Read without it, as job admission does under a lock of its own
+  @volatile
   private var running: Option[(HttpCluster, ClusterAccelerator)] = None
 
   def start(): Unit = synchronized {
@@ -143,12 +146,25 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
     queues
 
   /** The running cluster */
-  def cluster: Option[HttpCluster] = synchronized(running.map(_._1))
+  def cluster: Option[HttpCluster] = running.map(_._1)
 
   /** The workers and tasks of the running cluster */
   def status: Option[WorkerCluster] = cluster.map(
     _.coordinator.status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))
   )
+
+  /** What the workers lack for another job of the cluster, each with the reason to show for it */
+  def shortage: Map[JobResource, String] =
+    val coordinator = cluster.map(_.coordinator)
+    if config.isEmpty then
+      Map.empty
+    // One that hasn't started yet has no worker either
+    else if coordinator.forall(_.liveWorkers == 0) then
+      Map(JobResource.Workers -> "the cluster has no live worker")
+    else if coordinator.exists(_.isShortOfMemory) then
+      Map(JobResource.WorkerMemory -> "the cluster's workers are short of memory")
+    else
+      Map.empty
 
   /** What engine sessions offer their queries to; starts the cluster */
   def accelerator: Option[ClusterAccelerator] = synchronized {

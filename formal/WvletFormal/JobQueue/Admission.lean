@@ -51,30 +51,51 @@ def fits (limit : Option Nat) (n : Nat) : Bool :=
 /-- The queues a job counts against: the root down to its leaf. -/
 def ancestors (path : Path) : List Path := (List.range (path.length + 1)).map path.take
 
+/-- The engine that is the server's own process. -/
+abbrev serverEngine : Nat := 0
+
+/-- The server's cluster: its workers run the queries, and the server's process collects the results. -/
+abbrev clusterEngine : Nat := 1
+
 /--
-What the engines can take (`EngineCapacity` in Scala). Engine 0 is the server's own process.
+What the engines can take (`EngineCapacity` in Scala). Engines other than the two above are remote.
 
 * `limit`: jobs an engine may run at once.
-* `resources`: whether the server's machine has room (memory, CPU).
+* `memory`, `cpu`: whether the server's process has memory left, and its machine CPUs.
+* `workers`: whether the cluster has a worker that takes tasks.
+* `workerMemory`: whether all those workers have memory left.
 * `others`: jobs each engine runs that this tree doesn't hold: queries and the stages of flows wait
   in trees of their own, and share the engines.
 -/
 structure Engines where
   limit : Nat → Option Nat := fun _ => none
-  resources : Bool := true
+  memory : Bool := true
+  cpu : Bool := true
+  workers : Bool := true
+  workerMemory : Bool := true
   others : Nat → Nat := fun _ => 0
 
 /-- The jobs engine `e` runs, inside and outside this tree. -/
 def Engines.load (eng : Engines) (running : List Job) (e : Nat) : Nat :=
   eng.others e + running.countP (·.engine == e)
 
-/--
-Whether engine `e` takes one more job. A machine without room still runs one job of its own, since
-only running jobs release memory; jobs of other engines don't wait for the machine.
--/
+/-- The jobs that hold memory of the server's process. -/
+def Engines.hosted (eng : Engines) (running : List Job) : Nat :=
+  eng.load running serverEngine + eng.load running clusterEngine
+
+/-- Whether engine `e` has what its jobs need. What only running jobs release never holds back the
+first job; a cluster without workers holds back every one. -/
+def Engines.supplies (eng : Engines) (running : List Job) (e : Nat) : Bool :=
+  if e = serverEngine then
+    (eng.memory || eng.hosted running == 0) && (eng.cpu || eng.load running serverEngine == 0)
+  else if e = clusterEngine then
+    eng.workers && (eng.memory || eng.hosted running == 0) &&
+      (eng.workerMemory || eng.load running clusterEngine == 0)
+  else true
+
+/-- Whether engine `e` takes one more job. -/
 def Engines.hasRoom (eng : Engines) (running : List Job) (e : Nat) : Bool :=
-  fits (eng.limit e) (eng.load running e) &&
-    (e != 0 || eng.resources || eng.load running 0 == 0)
+  fits (eng.limit e) (eng.load running e) && eng.supplies running e
 
 /-- Every queue on the job's path has a free slot, its session runs nothing, and its engine has
 room. -/
@@ -557,15 +578,57 @@ theorem startNext_engine {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
   have := Within.of_fits hs.2.1
   simpa [Engines.load, List.countP_cons, Nat.add_assoc] using this
 
-/-- Without room on the machine, a job of the server's own process starts only when none runs. -/
-theorem startNext_resources {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
-    (h : startNext cfg eng s = some (j, s')) (hl : j.engine = 0) (hr : eng.resources = false) :
-    eng.load s.running 0 = 0 := by
+/-- A started job's engine had what it needs. -/
+theorem startNext_supplies {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s')) : eng.supplies s.running j.engine = true := by
   obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp h
   injection he with h1 h2; subst h1; subst h2
   obtain ⟨-, hs⟩ := pick_candidate hp
   simp only [startable, Engines.hasRoom, Bool.and_eq_true] at hs
-  simpa [hl, hr] using hs.2.2
+  exact hs.2.2
+
+/-- Without memory left in the server's process, a job that needs some starts only when no other one
+holds any: a job of the cluster doesn't start beside one of the server, nor the reverse. -/
+theorem startNext_memory {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s'))
+    (hl : j.engine = serverEngine ∨ j.engine = clusterEngine) (hm : eng.memory = false) :
+    eng.hosted s.running = 0 := by
+  have hs := startNext_supplies h
+  rcases hl with hl | hl <;> simp [Engines.supplies, hl, hm] at hs
+  · exact hs.1
+  · exact hs.1.2
+
+/-- While the machine's CPUs are busy, a job of the server's process starts only when none runs. -/
+theorem startNext_cpu {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s')) (hl : j.engine = serverEngine)
+    (hc : eng.cpu = false) : eng.load s.running serverEngine = 0 := by
+  have hs := startNext_supplies h
+  simp [Engines.supplies, hl, hc] at hs
+  exact hs.2
+
+/-- A job of the cluster starts only while a worker takes tasks, and while workers are short of
+memory only when the cluster runs none. -/
+theorem startNext_cluster {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s')) (hl : j.engine = clusterEngine) :
+    eng.workers = true ∧
+      (eng.workerMemory = false → eng.load s.running clusterEngine = 0) := by
+  have hs := startNext_supplies h
+  simp [Engines.supplies, hl] at hs
+  exact ⟨hs.1.1, fun hw => by simpa [hw] using hs.2⟩
+
+/-- Shortages never stop everything: with nothing running that holds memory, every engine has what
+its jobs need, except a cluster without workers. -/
+theorem supplies_idle (eng : Engines) (running : List Job) (e : Nat)
+    (h : eng.hosted running = 0) (hw : e = clusterEngine → eng.workers = true) :
+    eng.supplies running e = true := by
+  have h0 : eng.load running serverEngine = 0 := by unfold Engines.hosted at h; omega
+  have h1 : eng.load running clusterEngine = 0 := by unfold Engines.hosted at h; omega
+  unfold Engines.supplies
+  split
+  · simp [h, h0]
+  · split
+    next he => simp [h, h1, hw he]
+    next => rfl
 
 /-- As `running_step`, for the waiting jobs. -/
 theorem queued_step (cfg : Config) (e : Event) (s : Sys) (p : Path) :

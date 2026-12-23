@@ -10,7 +10,6 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
@@ -39,6 +38,7 @@ import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.server.job.CpuMonitor
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobEngine
+import wvlet.lang.server.job.JobResource
 import wvlet.lang.server.job.JobOrigin
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
@@ -97,7 +97,9 @@ class QueryService(
       s"wvlet-results-${ULID.newULIDString}"
     ),
     audit: Option[AccessAuditLog] = None,
-    val queueConfig: QueueConfig = QueueConfig.default
+    val queueConfig: QueueConfig = QueueConfig.default,
+    // What the workers of the server's cluster lack, each with the reason to show for it
+    clusterShortage: () => Map[JobResource, String] = () => Map.empty
 ) extends LogSupport
     with AutoCloseable:
 
@@ -193,7 +195,9 @@ class QueryService(
     QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries)),
     queueConfig,
     shortage = () => shortage,
-    stageEngine = sessions.engineOfConnector
+    stageEngine =
+      (queue, connector) =>
+        JobEngine.of(sessions.connectorNamed(connector), queueConfig.placementOf(queue))
   )
 
   // Without a queues file every query waits for the machine's memory, wherever it runs
@@ -203,19 +207,30 @@ class QueryService(
     else
       None
 
-  private def shortage: Option[String] =
-    if memoryPool.isOverCapacity then
-      val percent = memoryPool.reservedBytes * 100 / memoryPool.capacityBytes.max(1L)
-      Some(s"the engine's memory is full (${percent}% of its pool)")
-    else
-      queueConfig
-        .maxCpuLoad
-        .flatMap(max =>
-          CpuMonitor
-            .load
-            .filter(_ >= max)
-            .map(load => f"the server's CPUs are busy (load ${load}%.1f of ${max}%.1f per CPU)")
-        )
+  private def shortage: Map[JobResource, String] =
+    val memory =
+      Option.when(memoryPool.isOverCapacity) {
+        val percent = memoryPool.reservedBytes * 100 / memoryPool.capacityBytes.max(1L)
+        JobResource.Memory -> s"the engine's memory is full (${percent}% of its pool)"
+      }
+    val cpu =
+      for
+        max  <- queueConfig.maxCpuLoad
+        load <- CpuMonitor.load
+        if load >= max
+      yield JobResource.Cpu ->
+        f"the server's CPUs are busy (load ${load}%.1f of ${max}%.1f per CPU)"
+    val cluster =
+      if hasClusterQueues then
+        clusterShortage()
+      else
+        Map.empty
+    cluster ++ memory ++ cpu
+
+  private lazy val hasClusterQueues: Boolean = queueConfig
+    .targets
+    .valuesIterator
+    .contains(QueryPlacement.Cluster)
 
   sessions.checkEngines(queueConfig.engines.keys)
 
@@ -321,10 +336,8 @@ class QueryService(
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
-    val connector     = connectorOf(request.profile, principal)
-    val engine        = connector.fold(JobEngine.Local)(JobEngine.of)
-    val onWvletEngine = connector.exists(WvletEngineSession.isInProcess)
-    val admitted      = lock.synchronized {
+    val connector = connectorOf(request.profile, principal)
+    val admitted  = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match
         case Some(existing) =>
@@ -335,6 +348,7 @@ class QueryService(
           val queryId   = idGenerator.next()
           val session   = sessionKeyOf(request, principal)
           val placement = queueConfig.placementOf(queue)
+          val engine    = connector.fold(JobEngine.Local)(JobEngine.of(_, placement))
           admission
             .submit(queryId, queue, session, engine = engine)(() => start(queryId))
             .foreach { full =>
@@ -363,8 +377,7 @@ class QueryService(
             request,
             principal,
             queue,
-            // Other engines run their queries themselves
-            placement.filter(_ == QueryPlacement.Cluster && onWvletEngine).map(_.label),
+            Option.when(engine == JobEngine.Cluster)(QueryPlacement.Cluster.label),
             now,
             QueryRecorder(placement.map(p => s"the target of queue '${queue}' is ${p.label}")),
             Option.when(native)(

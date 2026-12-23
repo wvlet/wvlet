@@ -91,6 +91,8 @@ With [job queues](../usage/remote-server.md#queues), an admin can send batch wor
 - What a worker can't run still runs on the server, such as `show tables` or a save to a CSV file. DuckDB, Trino, and Snowflake queries ignore the target.
 - The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `--projects-dir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
 - `cluster` applies to queries of any size, so small ones in that queue get slower.
+- Jobs of the queue wait while the cluster has no live worker, or while a worker is short of memory and another job runs on the cluster. `wvlet job show <id>` tells why, also for a running flow whose stage waits. This holds for every Wvlet engine query of the queue, even one that ends up running on the server, so keep interactive work in another queue.
+- Busy workers don't hold jobs back: queries share them. Set `maxRunning` to limit how many of the queue's jobs run at once.
 - A server without `--cluster-port` doesn't start with a queue whose target is `cluster`.
 
 ## Check where a query ran

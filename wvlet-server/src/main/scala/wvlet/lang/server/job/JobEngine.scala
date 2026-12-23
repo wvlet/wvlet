@@ -14,6 +14,7 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.runner.engine.WvletEngineSession
 
 import java.util.Locale
@@ -24,6 +25,12 @@ import java.lang.management.ManagementFactory
 enum JobEngine:
   /** In the server's process, on the machine's memory and CPUs */
   case Local
+
+  /**
+    * On the workers of the server's cluster. This process plans them and collects their results, so
+    * they need its memory too
+    */
+  case Cluster
 
   /** On another system, reached through this connector */
   case Remote(connector: String)
@@ -45,19 +52,40 @@ object JobEngine:
     else
       Local
 
+  /** The engine of `config` for the jobs of a queue whose target is `placement` */
+  def of(config: ConnectorConfig, placement: Option[QueryPlacement]): JobEngine =
+    if placement.contains(QueryPlacement.Cluster) && WvletEngineSession.isInProcess(config) then
+      Cluster
+    else
+      of(config)
+
+/** What jobs may have to wait for although no limit holds them back */
+enum JobResource:
+  /** The memory of the server's process */
+  case Memory
+
+  /** The CPUs of the server's machine */
+  case Cpu
+
+  /** A worker of the cluster that takes tasks */
+  case Workers
+
+  /** The memory of the cluster's workers */
+  case WorkerMemory
+
 /**
   * What the engines can take now.
   *
   * @param limitOf
   *   the jobs an engine may run at once; None for no limit
-  * @param hasResources
-  *   whether the server's machine has room (memory, CPU)
+  * @param lacks
+  *   the resources in short supply
   * @param othersOn
   *   the jobs an engine runs that these queues don't hold
   */
 case class EngineCapacity(
     limitOf: JobEngine => Option[Int] = _ => None,
-    hasResources: Boolean = true,
+    lacks: Set[JobResource] = Set.empty,
     othersOn: JobEngine => Int = _ => 0
 )
 

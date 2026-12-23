@@ -43,7 +43,7 @@ import wvlet.uni.http.router.RxRouterProvider
   * @param queuedStages
   *   queries of flow stages that wait now
   * @param waitingReason
-  *   why the job that has waited longest doesn't run yet
+  *   why the job that has waited longest doesn't run yet, or the flow stage if no job waits
   * @param isChanged
   *   whether an admin changed the settings with [[QueueApi.setLimits]]
   * @param target

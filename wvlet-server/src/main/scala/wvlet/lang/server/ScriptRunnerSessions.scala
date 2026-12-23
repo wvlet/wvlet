@@ -130,19 +130,17 @@ class ScriptRunnerSessions(
       case _ =>
         None
 
-  /** The engine of a connector of the server's profile; without a name, the default one */
-  def engineOfConnector(name: Option[String]): JobEngine = JobEngine.of(
-    name
-      .flatMap(n => config.profile.connectors.find(_.name == n))
-      .getOrElse(config.profile.defaultEngine)
-  )
+  /** A connector of the server's profile; without a name, or an unknown one, the default one */
+  def connectorNamed(name: Option[String]): ConnectorConfig = name
+    .flatMap(n => config.profile.connectors.find(_.name == n))
+    .getOrElse(config.profile.defaultEngine)
 
   /** Warns of limits of the queues file that no connector of the server's profile has */
   def checkEngines(names: Iterable[String]): Unit =
     val remote = config
       .profile
       .connectors
-      .map(JobEngine.of)
+      .map(JobEngine.of(_))
       .collect { case JobEngine.Remote(name) =>
         name
       }

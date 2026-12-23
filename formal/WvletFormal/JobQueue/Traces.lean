@@ -56,7 +56,7 @@ def trees : List Tree := [
 /-- A linear congruential generator, so the fixture is the same on every machine. -/
 def nextRandom (r : Nat) : Nat := (r * 1103515245 + 12345) % 2147483648
 
-/-- Engine 1 may run this many jobs; engine 2 has no limit, and engine 0 is the server's process. -/
+/-- The remote engine 2 may run this many jobs; the remote engine 3 has no limit. -/
 def engineLimit : Nat := 2
 
 /-- Starts jobs until none can start, as the dispatcher does. -/
@@ -93,18 +93,24 @@ def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × 
   if kind < 6 then
     let path := (nth t.leaves choice).getD []
     let session := r2 / 65536 % 9
-    let engine := [0, 0, 1, 1, 2][r2 / 65536 / 9 % 5]!
+    let engine := [0, 0, 1, 1, 2, 2, 3][r2 / 65536 / 9 % 7]!
     let common := [("op", jstr "submit"), ("queue", jstr ("/".intercalate path)),
       ("session", toString session), ("engine", toString engine)]
     match submit t.config ⟨next, session, path, engine⟩ s with
     | some s' => (jobj (common ++ [("id", toString next)]), s', next + 1, t)
     | none => (jobj common, s, next, t)
   else if kind < 9 then
-    let resources := r2 / 65536 % 5 != 0
-    let eng : Engines := { limit := fun e => if e == 1 then some engineLimit else none, resources }
+    let c := r2 / 65536
+    let eng : Engines := {
+      limit := fun e => if e == 2 then some engineLimit else none
+      memory := c % 5 != 0
+      cpu := c / 5 % 5 != 0
+      workers := c / 25 % 6 != 0
+      workerMemory := c / 150 % 4 != 0 }
     let (ids, s') := dispatch t.config eng s.queued.length s
-    (jobj [("op", jstr "dispatch"), ("resources", jbool resources),
-      ("started", jarr (ids.map toString))], s', next, t)
+    (jobj [("op", jstr "dispatch"), ("memory", jbool eng.memory),
+      ("cpu", jbool eng.cpu), ("workers", jbool eng.workers),
+      ("workerMemory", jbool eng.workerMemory), ("started", jarr (ids.map toString))], s', next, t)
   else if kind < 11 then
     let i := id (nth s.running choice)
     (jobj [("op", jstr "finish"), ("id", toString i)], finish i s, next, t)

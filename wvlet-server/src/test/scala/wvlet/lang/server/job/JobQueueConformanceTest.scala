@@ -103,7 +103,19 @@ class JobQueueConformanceTest extends UniTest:
       .toMap
 
   // The model numbers its engines
-  private val engines = Vector(JobEngine.Local, JobEngine.Remote("a"), JobEngine.Remote("b"))
+  private val engines = Vector(
+    JobEngine.Local,
+    JobEngine.Cluster,
+    JobEngine.Remote("a"),
+    JobEngine.Remote("b")
+  )
+
+  private val resources = Map(
+    "memory"       -> JobResource.Memory,
+    "cpu"          -> JobResource.Cpu,
+    "workers"      -> JobResource.Workers,
+    "workerMemory" -> JobResource.WorkerMemory
+  )
 
   test("queues admit and start jobs as the model does") {
     val runs = fixture.list("runs").map(obj)
@@ -133,8 +145,14 @@ class JobQueueConformanceTest extends UniTest:
               case "dispatch" =>
                 val started  = List.newBuilder[JSONValue]
                 val capacity = EngineCapacity(
-                  limitOf = e => Option.when(e == engines(1))(fixture.int("engineLimit")),
-                  hasResources = op.bool("resources")
+                  limitOf = e => Option.when(e == engines(2))(fixture.int("engineLimit")),
+                  lacks =
+                    resources
+                      .collect {
+                        case (name, r) if !op.bool(name) =>
+                          r
+                      }
+                      .toSet
                 )
                 var next = queues.startNext(capacity)
                 while next.isDefined do
@@ -148,6 +166,7 @@ class JobQueueConformanceTest extends UniTest:
                 queues.reloadLimits()
               case "cancel" =>
                 queues.cancel(op.int("id").toString)
+            end match
           }
       }
   }
