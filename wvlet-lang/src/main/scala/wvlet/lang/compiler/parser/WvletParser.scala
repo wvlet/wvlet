@@ -391,7 +391,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               Some(rowType(name.leafName))
             case _ =>
               val id = identifier()
-              val tp = typeParams()
+              val tp = typeArgs(id.fullName)
               Some(DataType.parse(id.fullName, tp))
         case _ =>
           None
@@ -1644,7 +1644,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.L_BRACKET =>
           consume(WvletToken.L_BRACKET)
           val id = identifier()
-          val tp = typeParams()
+          val tp = typeArgs(id.fullName)
           consume(WvletToken.R_BRACKET)
           DataType.parse(id.fullName, tp)
         case _ =>
@@ -2383,6 +2383,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     TypeDef(name, tp, scopes, parents, elems, spanFrom(t))
   }
 
+  /** The type parameters where the type `typeName` is used, with no empty brackets (`int[]`) */
+  private def typeArgs(typeName: String): List[TypeParameter] =
+    val t      = scanner.lookAhead()
+    val params = typeParams()
+    if params.isEmpty && t.token == WvletToken.L_BRACKET then
+      val msg =
+        if typeName.equalsIgnoreCase("array") then
+          "array[] has no element type. Write it as in array[int]"
+        else
+          s"${typeName}[] is not a type. Write array[${typeName}] for a list of ${typeName} values"
+      throw StatusCode.SYNTAX_ERROR.newException(msg, t.sourceLocation)
+    params
+
   def typeParams(): List[TypeParameter] =
     scanner.lookAhead().token match
       case WvletToken.L_BRACKET =>
@@ -2463,7 +2476,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val name = identifier()
         consume(WvletToken.COLON)
         val valType = identifier()
-        val tp      = typeParams()
+        val tp      = typeArgs(valType.fullName)
         // Field constraints (#1997) and the `= expr` default trail the type as soft words, in
         // any order. A constraint word must sit on the same line as its field: type bodies
         // have no separators, so the line check tells a trailing `unique` constraint apart
@@ -2546,7 +2559,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.COLON =>
         consume(WvletToken.COLON)
         val tpeName   = identifier().fullName
-        val tpeParams = typeParams()
+        val tpeParams = typeArgs(tpeName)
         NamedType(name, DataType.parse(tpeName, tpeParams))
       case _ =>
         NamedType(name, DataType.UnknownType)
@@ -2585,7 +2598,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.COLON =>
           consume(WvletToken.COLON)
           val id = identifier()
-          val tp = typeParams()
+          val tp = typeArgs(id.fullName)
           Some(DataType.parse(id.fullName, tp))
         case _ =>
           None
@@ -4772,7 +4785,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   def dataType(): DataType =
     val tpe    = identifier().fullName
-    val params = typeParams()
+    val params = typeArgs(tpe)
     DataTypeParser.parse(tpe, params)
 
   def literal(): Literal = node {

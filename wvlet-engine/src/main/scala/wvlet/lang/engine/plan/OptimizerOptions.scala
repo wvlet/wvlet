@@ -98,6 +98,13 @@ enum Optimization(val name: String):
   case ParallelFolderFooters extends Optimization("parallel_folder_footers")
 
   /**
+    * A local CSV file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]]) is typed and
+    * read as parts in parallel, instead of one part after another on the thread of its query. Set
+    * by the engine's options for the files a query names
+    */
+  case ParallelTextScans extends Optimization("parallel_text_scans")
+
+  /**
     * Bound [[wvlet.lang.engine.catalog.ParquetFooterCache]] by the column chunks its footers
     * describe (up to 8192 files) instead of by 256 files, so that a table of more files, such as
     * TPC-H SF1000's 500-file tables, keeps its footers across scans and queries. The cache is

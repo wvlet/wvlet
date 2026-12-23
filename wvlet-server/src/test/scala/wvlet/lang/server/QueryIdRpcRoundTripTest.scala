@@ -103,6 +103,13 @@ class QueryIdRpcRoundTripTest extends WvletDITest:
     submitJson(request).queryId shouldNotBe submitJson(request).queryId
   }
 
+  test("a null request id under another spelling counts as none, and other nulls are kept") {
+    val request = """{"query":"select 1","request_id":null}"""
+    submitJson(request).queryId shouldNotBe submitJson(request).queryId
+    val other = """{"request":{"request":{"query":"select null","schema":null}}}"""
+    NullRequestIds.drop(other) shouldBe other
+  }
+
   test("a request id sent under another spelling is kept") {
     val id = ULID.newULID
     submitJson(s"""{"query":"select 1","request_id":"${id}"}""").requestId shouldBe id
@@ -110,12 +117,13 @@ class QueryIdRpcRoundTripTest extends WvletDITest:
 
   test("job retries sent without a request id get one each") {
     val route = RPCRouter.of[JobApi](null).routes.find(_.path.endsWith("/retryJob")).get
-    val ids   = GeneratedRequestIds(route)
-    val sent  = Seq.fill(2)(ids.fill("""{"request":{"request":{"jobId":"j1"}}}"""))
+    val sent  = Seq("", ""","requestId":null""").flatMap(id =>
+      Seq.fill(2)(NullRequestIds.drop(s"""{"request":{"request":{"jobId":"j1"${id}}}}"""))
+    )
     sent
       .map(b => route.codec.decodeParams(b).head.asInstanceOf[JobRetryRequest].requestId)
       .distinct
-      .size shouldBe 2
+      .size shouldBe 4
   }
 
   test("status reports query counts over RPC") {

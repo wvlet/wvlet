@@ -154,7 +154,8 @@ limit 10
 
 - `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced or removed, as `save to` and `truncate` do), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
 - `message` is the commit's message, if it has one. `merge_from` is the branch and version a merge took its changes from, such as `dev@12`, and null for other commits.
-- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal` and `relations` are null.
+- `metadata` is what the writer recorded about the transaction, as `[key, value]` pairs such as `[['attempt', '2'], ['task', 'load']]`, and null when it recorded nothing. Programs that write through the engine's API can set it. After the first commit with metadata, wvlet releases before the one that added it can't open the database.
+- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal`, `relations`, and `metadata` are null.
 
 ### Row changes
 

@@ -143,8 +143,19 @@ object LogProtocol:
     */
   val ColumnarRoots: LogFeature = LogFeature("columnar_roots", reader = true)
 
+  /** A database whose log holds a `TransactionMetadata`, an operation older builds reject */
+  val TransactionMetadata: LogFeature = LogFeature("transaction_metadata", reader = true)
+
   /** What this build supports */
-  val current: Support = Support(known = Set(ColumnarRoots))
+  val current: Support = Support(
+    known = Set(ColumnarRoots, TransactionMetadata),
+    requiredBy =
+      tx =>
+        if tx.operations.exists(CatalogCodec.isMetadata) then
+          Set(TransactionMetadata)
+        else
+          Set.empty
+  )
 
   /**
     * Orders wvlet versions such as `2026.12.1` or `2026.12.1-3-abcdef-SNAPSHOT` by their numeric

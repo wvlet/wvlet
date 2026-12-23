@@ -18,8 +18,8 @@ import wvlet.uni.rx.Rx
   * history saved to `.wv_history`, Ctrl-R search, local file completion, syntax highlighting, and
   * multi-line statements.
   *
-  * Runs on the JVM, Node.js, and Native. On the JVM, line editing needs Java 22 or later. Older
-  * JVMs, and stdin/stdout that are not a terminal, read input line by line.
+  * Runs on the JVM, Node.js, and Native. When stdin or stdout is not a terminal, it reads input
+  * line by line.
   *
   * @param workEnv
   *   Working environment for locating the history file

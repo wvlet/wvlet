@@ -15,6 +15,9 @@ package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+
+import scala.util.control.NonFatal
 
 /** Profiles running specs on the in-process wvlet engine (connector type `wvlet`) */
 object WvletEngineProfiles:
@@ -87,35 +90,77 @@ class RunnerSpecWvletEngineNeg
     extends RunnerSpec("spec/engine-neg", engineProfile = Some(WvletEngineProfiles.of()))
     with NegativeSpec
 
-/** spec/basic on the wvlet engine, except for specs using features the engine lacks */
+/**
+  * spec/basic on the wvlet engine. The specs of [[RunnerSpecWvletEngineBasic.knownGaps]] must fail
+  * with the error stated there, so that an entry goes away once the engine runs its spec
+  */
 class RunnerSpecWvletEngineBasic
-    extends RunnerSpec(
-      "spec/basic",
-      ignoredSpec = RunnerSpecWvletEngineBasic.knownGaps,
-      engineProfile = Some(WvletEngineProfiles.of())
-    )
+    extends RunnerSpec("spec/basic", engineProfile = Some(WvletEngineProfiles.of())):
+  import RunnerSpecWvletEngineBasic.*
+
+  override protected def runSpec(unit: CompilationUnit): QueryResult =
+    knownGaps.get(unit.sourceFile.fileName) match
+      case None =>
+        super.runSpec(unit)
+      case Some(gap) =>
+        val error =
+          try
+            super.runSpec(unit).getError
+          catch
+            case NonFatal(e) =>
+              Some(e)
+        error match
+          case Some(e) if e.getMessage.contains(gap.error) =>
+            ignore(gap.reason)
+          case Some(e) =>
+            fail(s"Expected an error with '${gap.error}', but got: ${e.getMessage}")
+          case None =>
+            fail("This spec runs on the wvlet engine now: remove it from knownGaps")
+
+  test("every known gap names a spec file") {
+    knownGaps.keySet -- specFileNames shouldBe Set.empty
+  }
+
+end RunnerSpecWvletEngineBasic
 
 object RunnerSpecWvletEngineBasic:
   /**
-    * Specs using features the engine can't run yet, with the missing feature. This list must only
-    * shrink
+    * @param reason
+    *   the missing feature, or why the spec is only for another engine
+    * @param error
+    *   a part of the error that the engine fails with
     */
-  val knownGaps: Map[String, String] = Map(
-    "attach-database.wv"      -> "Database attachment",
-    "execute.wv"              -> "SQL statements",
-    "flow-params.wv"          -> "RunFlow",
-    "flow-run.wv"             -> "RunFlow",
-    "for-loop.wv"             -> "range table function",
-    "from_table_function.wv"  -> "TableFunctionCall",
-    "map.wv"                  -> "Result differs from DuckDB",
-    "reshape-and-views.wv"    -> "alter table and views",
-    "save-with-options.wv"    -> "parquet_metadata table function",
-    "string-concat.wv"        -> "Result differs from DuckDB",
-    "table-in-binding.wv"     -> "Tables bound to another catalog",
-    "unpivot.wv"              -> "Row order differs from DuckDB",
-    "update-and-upsert.wv"    -> "update",
-    "use-schema.wv"           -> "Switches to the duckdb connector",
-    "table-value-constant.wv" -> "Need to support table value constant"
+  case class Gap(reason: String, error: String)
+
+  /** Specs that the engine doesn't run. This list must only shrink */
+  val knownGaps: Map[String, Gap] = Map(
+    // Missing features
+    "attach-database.wv" ->
+      Gap(
+        "import ':memory:': the engine attaches L-Store folders, not in-memory databases",
+        "No L-Store database at"
+      ),
+    "update-and-upsert.wv" ->
+      Gap("update of table rows", "UpdateColumns is not supported by the wvlet engine yet"),
+    "views.wv" -> Gap("views", "Views are not supported by the wvlet engine yet"),
+    // Specs of DuckDB's own features
+    "execute.wv" ->
+      Gap(
+        "DuckDB's extensions and inet type",
+        "SQL statements are not supported by the wvlet engine"
+      ),
+    "from_table_function.wv" ->
+      Gap("DuckDB's list of its functions", "does not support the table function duckdb_functions"),
+    "save-with-options.wv" ->
+      Gap(
+        "DuckDB's parquet_metadata function, which checks the file that the engine wrote",
+        "does not support the table function parquet_metadata"
+      ),
+    "use-connector.wv" ->
+      Gap(
+        "Switches to a connector that only the DuckDB profile has",
+        "Connector 'duckdb' is not defined"
+      )
   )
 
 end RunnerSpecWvletEngineBasic

@@ -81,17 +81,10 @@ object WvletMain:
   def isInSbt: Boolean = sys.props.getOrElse("wvlet.sbt.testing", "false").toBoolean
 
   /**
-    * True when stdin and stdout are a terminal. On JDK 22+, `System.console()` also exists for
-    * redirected streams, so `Console.isTerminal` (JDK 22+) decides there
+    * True when stdin and stdout are a terminal. `System.console()` also exists for redirected
+    * streams, so `Console.isTerminal` decides
     */
-  def isInteractiveTerminal: Boolean = Option(System.console()).exists { console =>
-    try
-      console.getClass.getMethod("isTerminal").invoke(console) == true
-    catch
-      case _: NoSuchMethodException =>
-        // Before JDK 22, a console exists only for a terminal
-        true
-  }
+  def isInteractiveTerminal: Boolean = Option(System.console()).exists(_.isTerminal)
 
 end WvletMain
 

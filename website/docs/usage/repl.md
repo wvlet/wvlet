@@ -12,10 +12,6 @@ Type a query at the `wv>` prompt and end it with `;` to run it. A result that do
 
 ![wvlet shell](/img/demo.gif)
 
-:::note
-On the JVM CLI, line editing, history, and completion need Java 22 or later. On older JVMs, the shell reads input line by line without editing.
-:::
-
 The npm `wvlet` runs the same shell on the in-process wvlet engine, DuckDB (with a system libduckdb, see [npm](install.md#npm)), and Trino. Snowflake and other JDBC connectors, and flows, need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended).
 
 Ctrl-C during a query cancels only that query on every CLI, and tables saved earlier in the session stay available. On the npm `wvlet`, the query stops at its next batch (wvlet engine), at once (DuckDB), or at its next result page (Trino, which is also asked to abort it); if a query doesn't stop, a second Ctrl-C exits `wvlet`.

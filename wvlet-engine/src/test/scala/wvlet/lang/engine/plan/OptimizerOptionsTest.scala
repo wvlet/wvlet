@@ -49,6 +49,7 @@ class OptimizerOptionsTest extends UniTest:
         "iceberg_row_groups",
         "parquet_footer_cache",
         "parallel_folder_footers",
+        "parallel_text_scans",
         "parquet_footer_cache_chunks",
         "parquet_dataset_schema_cache",
         "parquet_direct_footer",

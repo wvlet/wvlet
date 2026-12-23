@@ -19,6 +19,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-binary` | `1.0-chunks`'s writes, then a table with a `binary` column |
 | `1.0-columnar` | `1.0-binary`'s writes with root format 3, then a table of one-file commits under roots with 4 files per set: files retired after each root, a clone, a retire of every file, and a write after the last root |
 | `1.0-columnar-truncated` | `1.0-columnar` expired and truncated as `1.0-truncated`, so it lists the `columnar_roots` reader feature |
+| `1.0-metadata` | `1.0-columnar`'s writes, then an append under a request id with `TransactionMetadata`, so it lists the `transaction_metadata` reader feature, and one more append |
 
 ## Layout
 
@@ -37,8 +38,8 @@ Names follow four rules: a folder of many files has a plural name (`log/`, `rete
 | `branches/<name>/<branch_id>/roots/latest` | the branch's root hint, as `roots/latest` (absent until the branch's first own root) | put |
 | `truncations/<n>` | a truncation mark: a horizon that a truncation of `main`'s batches deleted batches below, as ASCII digits | put-if-absent, before the truncation deletes any batch; never deleted |
 | `branches/<name>/<branch_id>/truncations/<n>` | the marks of truncations of the branch's own batches, and of the parents' batches it reads | as on main |
-| `data/<table>/<tx_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<tx_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
-| `partition_sets/<table>/<tx_id>-<k>.parquet` | a partition set | put, before its commit |
+| `data/<table>/<attempt_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<attempt_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
+| `partition_sets/<table>/<attempt_id>-<k>.parquet` | a partition set | put, before its commit |
 | `gc_marks/<n>.json` | a workspace mark: `{"time_millis":t,"heads":{"<branch id>":seq,…},"paths":["workspaces/…",…]}`, the objects a garbage collection pass at `time_millis` found unnamed when each live branch was at its head | put-if-absent; deleted after its sweep |
 | `workspaces/<prefix>/<tx_id>-<k>` | a workspace object: the bytes of one entry, or of several packed entries read by offset (see Workspaces); `<prefix>` is any path the writer picks, and `k` any name that tells apart the objects of one transaction | put, before the commit that names it |
 | `partition_sets/<table>/root-<seq>-<ulid>-<n>.parquet` | a root partition set | put, before its root |
@@ -47,12 +48,14 @@ Names follow four rules: a folder of many files has a plural name (`log/`, `rete
 | `retention/latest` | a hint: the number of a retention record a writer put, as ASCII digits | put after record 1 at creation and after each record a writer puts |
 | `subscriptions/<branch id>/<name>/<n>.json` | subscription record `n` of subscription `name` of a branch; the latest is the one in force (see Subscriptions) | put-if-absent, never replaced; superseded records removed by garbage collection |
 | `merges/<branch id>/<merge id>/<n>.json` | record `n` of a staged merge into a branch (see Staged merges) | put-if-absent, never replaced; removed by garbage collection |
-| `staging/<tx_id>` | staged changes of an open transaction | put; removed after commit |
+| `staging/<attempt_id>` | staged changes of an open transaction | put; removed after commit |
 | `iceberg/<table>/`, `iceberg/<schema>.<table>/` | a read-only Iceberg v2 view of a main-branch table at a version, of schema `main` or of another schema (see Iceberg export) | put; replaced by the next export of the table |
 | `exports/<table_id>/<n>.json` | revision `n` of the index of a main-branch table's exports: `{"iceberg":["<folder name>", …]}`; the latest is the one in force | put-if-absent, never deleted |
 | `branches/<name>/<branch_id>/iceberg/<table>/`, `.../exports/` | a branch's exports and their indexes, as `iceberg/` and `exports/` | as on main; removed with the branch's folder |
 
 A branch id is `main` for the main branch, and the `id` of its `branch.json` for every other one.
+
+An attempt id is a ULID that only one attempt to commit a transaction uses, so two attempts never write the same file. It is also the transaction's `tx_id`, unless the transaction commits under a request id (see Request ids). Garbage collection matches the names of data files and partition sets with those under `staging/`, to keep the files of open transactions.
 
 Every put is durable before the call returns (synced file and folder). A version never names a file that isn't durable.
 
@@ -65,11 +68,12 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 ```
 
 - `id` names the database (`[A-Za-z0-9_]+`, a ULID when created) and is the same in every revision. `format` is 1, the format this page describes; a build refuses any other. A folder without `protocol/1.json` holds no database.
-- A change to the format is a feature: `reader_features` and `writer_features` map each feature (`[A-Za-z0-9_]+`) to the wvlet version that added it, the one a build that lacks the feature names to upgrade to. A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Format 1 defines one feature.
+- A change to the format is a feature: `reader_features` and `writer_features` map each feature (`[A-Za-z0-9_]+`) to the wvlet version that added it, the one a build that lacks the feature names to upgrade to. A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Format 1 defines two features.
 
 | Feature | Kind | Added | Meaning |
 | --- | --- | --- | --- |
 | `columnar_roots` | reader | before a writer deletes log batches that a root of format 3 stands in for, or puts such a root under a horizon | the log can't be replayed from its start, and builds that skip root format 3 would find no root to start from |
+| `transaction_metadata` | reader | with the first commit that holds a `TransactionMetadata` | the log holds operation 24, which other builds reject |
 
 - A build opens a database when it knows every reader feature, and commits when it knows every writer feature too. Otherwise it fails with `UNSUPPORTED_LOG_FORMAT`.
 - Features are added by `LogCatalog.enableFeatures` or by the first commit that needs one, never by a read. A writer puts `protocol/<n+1>.json` with the new content if absent; losing means another writer changed the protocol: re-read and retry.
@@ -120,6 +124,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 | 21 | `DeleteFiles` | workspace, `[path...]` | the workspace isn't live, a path is refused, or a path matches no live entry |
 | 22 | `CommitMessage` | message | another `CommitMessage` is in the transaction, or the message is over 64 KiB in UTF-8 |
 | 23 | `MergeFrom` | source branch name, source branch id, source seq, base `[branch id, seq]` or nil, `[[origin branch id, origin id, id]...]`, `[[branch id, seq]...]`, target seq | another `MergeFrom` is in the transaction; a `MergeFrom` committed on this branch after the target seq; the target seq isn't committed; the ancestors don't hold the source version, name a branch twice, or have a seq below 1; the base's seq is below 1; a created relation's origin id is relative, or its id isn't a live workspace |
+| 24 | `TransactionMetadata` | `[[key, value]...]` sorted by key | another `TransactionMetadata` is in the transaction, a key is empty, or the keys and values take over 64 KiB in UTF-8; needs the feature `transaction_metadata` |
 
 - Schemas: a schema is a named group of tables, identified by the id of its `CreateSchema` (`[0, 0, ord]` for one the same transaction creates, as tables). The schema field of the table operations is nil for the implicit `main` schema, which has no row and can't be created, dropped, or renamed. A table name is unique per schema (exact match); schema names are unique ignoring ASCII case (the same on every platform and locale), and empty names, names starting with `$`, and `main`, `system`, and `information_schema` (ignoring ASCII case) are reserved. `RenameTable` names the table's schema too, so it moves the table there; `RestoreTable` puts the table in its schema field's schema, whatever its schema at `seq`. A schema rename changes no table, and `DropSchema` keeps every live table in `main` or a live schema (`WvletFormal/LogCatalog/Commit.lean`, `commit_scoped`). Snapshot names stay database-wide.
 - `CreateSnapshot`, `CloneTable` (its fork seq), and `RestoreTable` (its seq, and for a dropped table the version before its drop) also fail when that version is below the horizon and isn't a snapshot's version.
@@ -129,6 +134,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 
 - Schema version 1 is the `CreateTable` columns with ids 0..n-1; each `SetSchema` makes the next version. Files keep the schema version they were written with.
 - `AttachPartitionSet`'s file `n` has id `[seq, tx, op, n]`, the same as inline file `n` of an `AddFiles` at that position. Retiring a file of a set, or one a clone inherits, records a removal; `RetireAll` on a clone retires inherited sets whole.
+- `TransactionMetadata` holds what the writer says about its transaction, such as a task's name, run, and attempt, as string pairs with no key twice. It changes no state, no commit rule reads it, and `system.changesets` shows it. Writers put it last, so it shifts no ordinal.
 - A transaction's operations apply in order, each against the state the earlier ones left; any failure rejects the whole transaction.
 
 | Tag | Condition | Fields | Holds when, at the version before the commit |
@@ -188,6 +194,15 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 - Commits are serial: version `seq` is the one batch put at `log/<seq>`, and each transaction is validated against the state at `seq - 1` plus the transactions before it in the batch. A read at a version sees exactly the batches up to it (snapshot isolation).
 - Writers declare what they read through conditions, so write skew between tables is possible: two transactions that each read one table and write another both commit.
 - What conflicts: appends (`AddFiles`) never conflict unless the table or schema version is gone. `save to` (`RetireAll` + `AddFiles` under `NoFileChangeSince`) conflicts with any file change after its base. A copy-on-write delete or keyed append (`RetireFiles` + `AddFiles` under `NoMatchingFileSince`) conflicts with a later file that may hold a matching row, or a retire of a file it read. A data compaction (`AddFiles` + `RewriteFiles`, no condition) never conflicts with appends, and with a delete only when both retire the same file: the files it adds hold rows of files live at the delete's base, which the delete read (`WvletFormal/LogCatalog/Rewrite.lean`). `SetSchema` conflicts with any other schema change. Name changes conflict on names. A conflict is `COMMIT_CONFLICT`; the writer may re-run on the new version.
+
+## Request ids
+
+- A caller that may run some work more than once, such as a task that is restarted or that two processes run, gives every attempt one request id. The transaction of each attempt has the request id as its `tx_id`, so the rule that rejects a committed `tx_id` lets at most one commit, whatever it changes. The others add nothing and learn the version of the one that did (`WvletFormal/LogCatalog/Requests.lean`, `run_once` and `commit_known`).
+- **Period.** A request is remembered while its commit is at or above the horizon, so for the retention period at least (7 days by default, and as short as the policy an expiry pass is given). After that the same request commits again. A check for a committed request must ignore commits below the horizon, as the commit rule does: a root may still hold such a commit, for a snapshot's version, and another root not.
+- **Scope.** The rule covers one log. A branch counts the requests its parent committed up to its fork, and after it each branch counts its own.
+- The caller makes the id once and saves it before the first attempt. An id is a ULID or a UUIDv7, whose 128 bits are written as a ULID; `RequestId` refuses any other text. In particular it refuses a name, since a name reused by mistake would drop the second write without an error. Content isn't compared either: attempts of one request differ in file names and row order.
+- `staging/<attempt_id>` holds the transaction with its request id, so an attempt that another process resumes keeps it. A build that predates request ids would resume it under its attempt id.
+- A transaction with a request id can't hold `PutFiles` yet: an entry's object must be named by the `tx_id`, and garbage collection keeps an open transaction's objects by its attempt id.
 
 ## Mirrored tables
 
@@ -309,4 +324,4 @@ Readers read formats 1 to 3; writers write format 3. They reuse nothing of an ol
 ## Branches and staging
 
 - `branches/<name>/branch.json` is `{"id","parent","parent_id","fork_version"}`, `parent_id` being the parent's branch id. The branch's versions after `fork_version` are under `branches/<name>/<id>/`, so a dropped and re-created name never sees the old log. Branch names never start with a digit. Data files, partition sets, and staging are shared by all branches. The protocol is per database.
-- `staging/<tx_id>` is a batch whose `batch_id` holds the branch, `committer_id` the tx id, and `time_millis` the base version; its one transaction holds the staged operations. It is not part of any version.
+- `staging/<attempt_id>` is a batch whose `batch_id` holds the branch, `committer_id` the attempt id, and `time_millis` the base version; its one transaction holds the staged operations, and as its `tx_id` the attempt id or the request id. It is not part of any version.
