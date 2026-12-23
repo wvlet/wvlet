@@ -54,6 +54,9 @@ class LiveData(val conn: ServerConnection):
   /** The client selected in the Agents view */
   val client: RxVar[Option[String]] = Rx.variable(None)
 
+  /** The job open in the Queues view */
+  val job: RxVar[Option[String]] = Rx.variable(None)
+
   /** Attention cards a person has handled (by card id), hidden until the page reloads */
   val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
 

@@ -340,37 +340,60 @@ class JobStore private (
       .createdAfter
       .map(a => IndexPrefix ++ Bytes.ofLong(descending(a)))
       .orElse(Bytes.prefixEnd(IndexPrefix))
-    reading { tx =>
-      val out      = IndexedSeq.newBuilder[JobInfo]
-      var n        = 0
-      var scanned  = 0
-      var from     = start
-      var lastKey  = Option.empty[Bytes]
-      var finished = false
-      // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
-      // whole history per call: the page then ends early with a token to continue from
-      while !finished && n < limit && scanned < MaxListScan do
-        val page = tx.scan(from, until, ListScanBatch)
-        page.foreach { (k, _) =>
-          if n < limit && scanned < MaxListScan then
-            scanned += 1
-            lastKey = Some(k)
-            readJob(tx, jobIdOfIndex(k))
-              .filter(j => matches(request, j) && visible(j))
-              .foreach { j =>
-                out += j
-                n += 1
-              }
-        }
-        if page.size < ListScanBatch then
-          finished = true
-        else
-          from = successor(page.last._1)
-      val next = lastKey.filter(_ => !finished || n == limit).map(tokenOf)
-      JobList(out.result(), next)
-    }
+    def isInRange(k: Bytes) = k >= start && until.forall(k < _)
+    if request.states.nonEmpty && request.states.forall(!_.isFinished) then
+      // Clients poll for these, and they are few beside the history
+      val found = active()
+        .map(j => indexKey(j) -> j)
+        .filter((k, j) => isInRange(k) && matches(request, j) && visible(j))
+        .sortBy(_._1)
+      val page = found.take(limit)
+      JobList(
+        page.map(_._2),
+        page.lastOption.filter(_ => found.size > limit).map(l => tokenOf(l._1))
+      )
+    else
+      listHistory(request, visible, start, until, limit)
 
   end list
+
+  private def listHistory(
+      request: JobListRequest,
+      visible: JobInfo => Boolean,
+      start: Bytes,
+      until: Option[Bytes],
+      limit: Int
+  ): JobList = reading { tx =>
+    val out      = IndexedSeq.newBuilder[JobInfo]
+    var n        = 0
+    var scanned  = 0
+    var from     = start
+    var lastKey  = Option.empty[Bytes]
+    var finished = false
+    // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
+    // whole history per call: the page then ends early with a token to continue from
+    while !finished && n < limit && scanned < MaxListScan do
+      val page = tx.scan(from, until, ListScanBatch)
+      page.foreach { (k, _) =>
+        if n < limit && scanned < MaxListScan then
+          scanned += 1
+          lastKey = Some(k)
+          readJob(tx, jobIdOfIndex(k))
+            .filter(j => matches(request, j) && visible(j))
+            .foreach { j =>
+              out += j
+              n += 1
+            }
+      }
+      if page.size < ListScanBatch then
+        finished = true
+      else
+        from = successor(page.last._1)
+    val next = lastKey.filter(_ => !finished || n == limit).map(tokenOf)
+    JobList(out.result(), next)
+  }
+
+  end listHistory
 
   private def matches(r: JobListRequest, j: JobInfo): Boolean =
     (r.kinds.isEmpty || r.kinds.contains(j.kind)) &&

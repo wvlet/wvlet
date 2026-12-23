@@ -50,7 +50,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
-      case Page.Console(_) | Page.Runs | Page.Cluster(_) =>
+      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_) =>
         false
       case _ =>
         true
@@ -69,7 +69,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
     (target, current) match
       case (Page.Cluster(_), Page.Cluster(_)) | (Page.Console(_), Page.Console(_)) |
           (Page.Agents(_), Page.Agents(_)) | (Page.Access(_), Page.Access(_)) |
-          (Page.Access(_), Page.Audit) =>
+          (Page.Access(_), Page.Audit) | (Page.Queues(_), Page.Queues(_)) =>
         true
       case _ =>
         target == current
@@ -106,6 +106,8 @@ class ServerUI(conn: ServerConnection) extends Polling:
               Page.Console(state.selected.get)
             case Page.Agents(_) =>
               Page.Agents(live.client.get)
+            case Page.Queues(_) =>
+              Page.Queues(live.job.get)
             case Page.Access(_) =>
               Page.Access(access.selected.get.map(_.key))
             case other =>
@@ -173,6 +175,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
           navItem(Page.Access(), r, "Access", "Who can reach what?", "access"),
           div(cls -> "wv-rail__label", "Drill down"),
           navItem(Page.Console(), r, "Queries", "Every kept query", "queries"),
+          navItem(Page.Queues(), r, "Queues", "Why is my job waiting?", "queues"),
           navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs"),
           live
             .hasCluster
@@ -243,6 +246,9 @@ class ServerUI(conn: ServerConnection) extends Polling:
         ExploreView(notebook)
       case Page.Runs =>
         FlowRunsPage(conn)
+      case Page.Queues(sel) =>
+        live.job := sel
+        QueuesView(conn, live)
       case Page.Cluster(sel) =>
         ClusterView(
           conn,
