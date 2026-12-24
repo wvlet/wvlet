@@ -141,6 +141,9 @@ class LimitsTest(unittest.TestCase):
             self.answer(403, "You have exceeded a secondary rate limit")
             self.assertEqual(self.paused_for(), seconds)
             self.clock.wait(seconds)
+            self.answer()  # one call passes, and the next ones don't
+            self.api.json("a")
+        self.clock.wait(601)
         self.answer()
         self.api.json("a")
         self.answer(403, "You have exceeded a secondary rate limit")
@@ -179,7 +182,7 @@ class LimitsTest(unittest.TestCase):
             waits.append((self.api.next_cycle(NOW, 60, 20)[0] - NOW) // 1000)
         self.assertEqual(waits, [60, 60, 144, 720, 1800])
         # Unchanged answers cost nothing
-        self.assertEqual(self.api.next_cycle(NOW, 60, 0)[0], NOW + 60_000)
+        self.assertEqual(self.api.next_cycle(NOW, 60, 0), (NOW + 60_000, None))
 
     def test_an_unchanged_answer_costs_no_call(self):
         self.answer(body='{"n": 1}', Etag='W/"x"')
@@ -298,14 +301,28 @@ class GitHubTest(unittest.TestCase):
         api.pause = ("GitHub limits the calls of this login", NOW + 600_000)
         collector = github.GitHub({"repository": "o/r"}, server, clock, api)
         self.addCleanup(collector.workers.shutdown)
+        collector.followed_at = NOW - 30_000
         with mock.patch.object(collector, "cycle", side_effect=github.Paused(*api.pause)):
             collector.run()
         self.assertEqual(clock.time, NOW + 600_000)
+        self.assertGreaterEqual(heard[0][0], NOW + 90_000)  # until then the data is current
         times = [NOW, *(t for t, _ in heard), clock.time]
         self.assertLess(max(b - a for a, b in zip(times, times[1:])), 180_000)  # when the web UI calls it off
         for _, query in heard:
             self.assertIn("false", query)
             self.assertIn("GitHub limits the calls of this login. Goes on at ", query)
+
+    def test_a_cycle_that_fails_still_costs(self):
+        api = FakeApi()
+
+        def answer(path, **_):
+            api.spent += 1
+            raise github.Unavailable("HTTP 502")
+        api.json = answer
+        collector = self.collector(FakeServer([[]]), api)
+        with self.assertRaises(github.Unavailable):
+            collector.cycle()
+        self.assertEqual(collector.cost, 1)
 
     def test_a_log_that_is_not_there_yet_stays_requested(self):
         for ended_at, state in ((NOW - 1000, None), (NOW - DAY, "'missing'")):

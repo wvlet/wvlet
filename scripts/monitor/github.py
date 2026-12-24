@@ -19,6 +19,7 @@ MAX_FOUND = 1000  # GitHub returns no more runs than this for one search
 PARALLEL = 6
 MAX_KEPT = 100  # answers, to ask only whether they changed
 MAX_AGE = 120_000  # of CI data that is shown as current
+CALM = 10 * 60_000  # without a limit, until waits start short again
 CLOCKS = 5000  # GitHub's clock and this one may differ by so much
 
 
@@ -151,7 +152,8 @@ class GitHubApi:
             if until > self.pause[1]:
                 self.pause = ("GitHub limits the calls of this login", until)
             raise Paused(*self.pause)
-        if self.limits == limits and status in (200, 304):
+        # Not at the first answer: one call at a time may pass where the next burst is limited again
+        if self.limits == limits and now() - self.pause[1] > CALM:
             self.limits = 0
         if remaining is not None and remaining <= self.floor and self.reset > max(now(), self.pause[1]):
             self.pause = (f"Only {remaining} GitHub calls are left to this login, and its other users need them", self.reset)
@@ -167,6 +169,8 @@ class GitHubApi:
         if self.remaining is None or left <= 0:
             return soonest, None
         spaced = begin + int(cost * left / max(1, (self.remaining - self.floor) / 2))
+        if spaced <= soonest:
+            return soonest, None
         return max(soonest, min(spaced, self.reset)), f"Only {self.remaining} GitHub calls are left to this login"
 
 
@@ -185,6 +189,7 @@ class GitHub(threading.Thread):
         self.known, self.reachable = {}, None  # run id -> what was recorded last
         self.failures = collections.Counter()  # by run id and job id
         self.cost = 0  # calls that following the live runs took the last time
+        self.followed_at = 0  # when that last succeeded
         self.workers = concurrent.futures.ThreadPoolExecutor(PARALLEL)
 
     def run(self):
@@ -201,19 +206,20 @@ class GitHub(threading.Thread):
                 if self.reachable is not False:
                     say(self.name_, "can't be recorded now, will retry:", repr(e))
                 self.reachable = False
-                if isinstance(e, Unavailable):  # else the Wvlet server failed, which says nothing about GitHub
+                # rest() reports a pause once the data is old
+                if isinstance(e, Unavailable) and not isinstance(e, Paused):  # else the Wvlet server failed, which says nothing about GitHub
                     self.source(reachable=False, checked_at=now(), error=str(e)[-300:])
-            self.rest(begin, *self.api.next_cycle(begin, self.interval, self.cost))
+            self.rest(*self.api.next_cycle(begin, self.interval, self.cost))
 
-    def rest(self, begin, until, reason):
+    def rest(self, until, reason):
         """Waits, and says why once the data is no longer current. Without a word for some minutes, readers
         would take the collector for dead"""
         until = max(until, now() + 1000)
         while (left := until - now()) > 0:
+            if reason and now() - self.followed_at >= MAX_AGE:
+                self.source(reachable=False, checked_at=now(), error=goes_on(reason, until))
             if self.stopping.wait(min(left, 60_000) / 1000):
                 return
-            if reason and now() < until and now() - begin >= MAX_AGE:
-                self.source(reachable=False, checked_at=now(), error=goes_on(reason, until))
 
     def source(self, **values):
         try:
@@ -231,8 +237,11 @@ class GitHub(threading.Thread):
             for r in self.server.read("from monitor.ci_runs where state != 'ended' select run_id, updated_at, state"):
                 self.known[r["run_id"]] = (r["updated_at"], r["state"])
         spent = self.api.spent
-        self.follow_live_runs()
-        self.cost = self.api.spent - spent
+        try:
+            self.follow_live_runs()
+        finally:
+            self.cost = self.api.spent - spent
+        self.followed_at = begin
         self.source(reachable=True, checked_at=now(), last_seen_at=begin, error="")
         self.list_missed_runs(begin)
         self.fetch_logs()
@@ -246,7 +255,7 @@ class GitHub(threading.Thread):
                 found.setdefault(run["id"], run)
         for run_id in [i for i, (_, state) in self.known.items() if state != "ended" and i not in found]:
             try:
-                found[run_id] = self.api.json(f"actions/runs/{run_id}")
+                found[run_id] = self.api.json(f"actions/runs/{run_id}", again=True)
             except NotFound:
                 self.record_deleted(run_id)
         rows = [run_row(r, self.repository) for r in found.values()]
