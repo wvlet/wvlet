@@ -2412,6 +2412,12 @@ enum Optimization(val name: String):
     */
   case DistributedBroadcastProbeCheck extends Optimization("distributed_broadcast_probe_check")
 
+  /**
+    * A distributed query's coordinator maps a stage's buckets to more tasks than planned when each
+    * would read a large input, so that the tasks at work at once spill less
+    */
+  case DistributedLargeTaskInputs extends Optimization("distributed_large_task_inputs")
+
 end Optimization
 
 object Optimization:

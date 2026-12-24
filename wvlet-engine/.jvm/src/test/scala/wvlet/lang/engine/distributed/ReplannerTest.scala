@@ -93,14 +93,31 @@ class ReplannerTest extends UniTest:
       IndexedSeq(10L, 10L, 10L, 10L, 10L, 10L, 10L, 10L).map(IndexedSeq(_)),
       maxTasks = 4,
       minTaskBytes = 30,
-      split = false
+      split = false,
+      splitTasks = 4
     )
     a shouldBe IndexedSeq(0, 0, 0, 1, 1, 1, 2, 2).map(IndexedSeq(_))
     // Nothing measured: one task
     BucketAssignment
-      .fromBytes(IndexedSeq.fill(4)(IndexedSeq(0L, 0L)), 4, 1, split = true)
+      .fromBytes(IndexedSeq.fill(4)(IndexedSeq(0L, 0L)), 4, 1, split = true, splitTasks = 4)
       .flatten
       .toSet shouldBe Set(0)
+  }
+
+  test("should not split ordinary buckets when a large input gets more tasks than planned") {
+    val bytes = IndexedSeq(90L, 110L, 95L, 105L, 90L, 110L, 1000L, 100L).map(b =>
+      IndexedSeq(b / 2, b / 2)
+    )
+    val a = BucketAssignment.fromBytes(
+      bytes,
+      maxTasks = 8,
+      minTaskBytes = 1,
+      split = true,
+      splitTasks = 2
+    )
+    // Only the bucket larger than half of all bytes splits
+    a.map(_.distinct.size) shouldBe IndexedSeq(1, 1, 1, 1, 1, 1, 2, 1)
+    a.flatten.max + 1 > 4 shouldBe true
   }
 
   test("should split a hot bucket by producer task") {
@@ -109,14 +126,20 @@ class ReplannerTest extends UniTest:
       IndexedSeq(100L, 100L, 100L, 100L),
       IndexedSeq(1L, 1L, 1L, 1L)
     )
-    val split = BucketAssignment.fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = true)
+    val split = BucketAssignment.fromBytes(
+      bytes,
+      maxTasks = 4,
+      minTaskBytes = 1,
+      split = true,
+      splitTasks = 4
+    )
     // The hot bucket's producer tasks go to consumers of about a quarter of all bytes each
     split(1).distinct.size shouldBe 4
     split(0).distinct.size shouldBe 1
     split(2).distinct.size shouldBe 1
     (split(0).toSet ++ split(2).toSet).intersect(split(1).toSet) shouldBe Set.empty
     BucketAssignment
-      .fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = false)(1)
+      .fromBytes(bytes, maxTasks = 4, minTaskBytes = 1, split = false, splitTasks = 4)(1)
       .distinct
       .size shouldBe 1
   }

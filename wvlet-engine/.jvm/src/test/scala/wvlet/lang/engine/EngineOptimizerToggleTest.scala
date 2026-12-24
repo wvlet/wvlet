@@ -726,6 +726,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only an HTTP cluster's worker processes read it, not the local plan",
     Optimization.DistributedCopartitionedJoins ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    Optimization.DistributedLargeTaskInputs ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedPackedBlooms ->
       "Only an HTTP cluster's worker processes read it, not the local plan",
     Optimization.DistributedProvisionalJoinFilters ->
