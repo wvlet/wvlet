@@ -283,7 +283,7 @@ class EditorSessionTest extends UniTest:
       s"create database 'target/editor-views/${System
           .nanoTime()}' as d\n\nfrom [[1]] as t(a)\nsave as view d.v" -> "save to d.v to keep",
       "from [[1]] as t(a)\nselect a::bit as b"                        -> "does not support BIT",
-      "from range(1, 5)"                      -> "does not support the table function range",
+      "from pragma_version()" -> "does not support the table function pragma_version",
       "execute sql\"create index i on t(a)\"" -> "SQL statements are not supported"
     )
     withFolder() { (s, _) =>

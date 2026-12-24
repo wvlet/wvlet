@@ -1,0 +1,28 @@
+-- range(stop), range(start, stop[, step]): the integers up to stop (exclusive)
+from range(3)
+test _.columns should be ['range']
+test _.rows should be [[0], [1], [2]]
+;
+
+from range(1, 10, 4) as r(i)
+select i, i * 2 as twice
+test _.rows should be [[1, 2], [5, 10], [9, 18]]
+;
+
+-- generate_series includes stop
+from generate_series(3, 1, -1) as s(i)
+test _.rows should be [[3], [2], [1]]
+;
+
+-- The stop can be a column of the left relation
+from [['a', 2], ['b', 0], ['c', 1]] as t(id, n)
+cross join range(n) as r(i)
+order by id, i
+select id, i
+test _.rows should be [['a', 0], ['a', 1], ['c', 0]]
+;
+
+select unnest(range(100)) as n
+agg count(n) as cnt, sum(n) as total
+select cnt, total::int as total
+test _.rows should be [[100, 4950]]

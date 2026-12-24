@@ -288,8 +288,8 @@ object Aggregates:
             throw noMatch(name, t)
           case Some(PType.Str) if !Set("quantile_cont", "median").contains(name.toLowerCase) =>
             throw noMatch(name, PType.Str)
-          case _ =>
-            PType.Float64
+          case t =>
+            DecimalQuantile.resultType(name, t).getOrElse(PType.Float64)
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |
           "quantile" | "approx_quantile" | "mode" =>
         argTypes.headOption.getOrElse(PType.Null)
@@ -1664,6 +1664,9 @@ object Aggregates:
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
               b.add(lv + (hv - lv) * (pos - lo))
+            else if continuous && ptype.isInstanceOf[PType.Decimal] then
+              val d = ptype.asInstanceOf[PType.Decimal]
+              b.add(DecimalQuantile.at(sorted, q * (sorted.size - 1), d))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))

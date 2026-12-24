@@ -377,12 +377,16 @@ object DuckDBDialect extends SltDialect:
     (t.endsWith("]") || t.startsWith("STRUCT") || t.startsWith("MAP") || t.startsWith("TUPLE")) &&
       NoText.findFirstIn(t.replaceAll("\"[^\"]*\"|'[^']*'", "x")).isDefined
 
+  private val ownTimeLimit = "expects DuckDB's max_execution_time to stop it"
+
   /** Queries whose result is of the machine, so that no entry of the list can hold it */
   private val unstable: Map[String, (String, String)] = Map(
     "aggregate/aggregates/test_skewness.test:131" -> (
       "skewness",
       "rounding decides whether it is NaN, other on x64 than on aarch64 (a bug, filed)"
-    )
+    ),
+    "settings/max_execution_time.test:48" -> ("range(100000000) t1", ownTimeLimit),
+    "settings/max_execution_time.test:98" -> ("range(100000000) t(i) GROUP BY 1", ownTimeLimit)
   )
 
   /** Only the query that was meant: lines move when the files are updated */
@@ -392,6 +396,12 @@ object DuckDBDialect extends SltDialect:
       case (text, reason) if sql.contains(text) =>
         reason
     }
+
+  /**
+    * Skipped queries that end their file: the next ones also expect DuckDB's time limit, and fill
+    * the heap of a worker without it
+    */
+  val endsFile: Set[String] = Set("settings/max_execution_time.test:98")
 
   /** Files that aren't run, with the reason: their queries are skipped */
   val excluded: Map[String, String] = Map(

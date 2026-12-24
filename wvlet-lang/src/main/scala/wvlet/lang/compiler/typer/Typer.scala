@@ -1195,7 +1195,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Table functions with a derivable schema, e.g. unnest(array(T)) yields one column
         // of the element type T
         BuiltinFunctions
-          .returnTypeOf(tf.name.fullName, tf.args)
+          .rowTypeOf(tf.name.fullName, tf.args)
           .foreach { elem =>
             tf.tpe = SchemaType(
               parent = None,

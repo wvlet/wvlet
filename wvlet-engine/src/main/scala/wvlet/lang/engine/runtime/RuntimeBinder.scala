@@ -859,7 +859,7 @@ class RuntimeBinder(planner: Planner):
     * which binds as a [[RuntimePlan.Join]] over unoptimized inputs
     */
   private def isOuterJoinOn(j: Join): Boolean =
-    !planner.isInnerJoin(j) && planner.isJoinOn(j) && planner.unnestCall(j.right).isEmpty &&
+    !planner.isInnerJoin(j) && planner.isJoinOn(j) && planner.lateralCall(j.right).isEmpty &&
       onCondition(j).forall(e => !planner.hasSubquery(e))
 
   private def onCondition(j: Join): Option[Expression] =

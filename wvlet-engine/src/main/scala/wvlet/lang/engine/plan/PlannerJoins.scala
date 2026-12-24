@@ -53,7 +53,7 @@ trait PlannerJoins:
   ): (List[Relation], List[Expression]) =
     r match
       // A lateral unnest needs its left input: plan it as one leaf
-      case j: Join if isInnerJoin(j) && unnestCall(j.right).isEmpty =>
+      case j: Join if isInnerJoin(j) && lateralCall(j.right).isEmpty =>
         val (l, lc)  = flattenJoins(j.left, split)
         val (rr, rc) = flattenJoins(j.right, split)
         val cond     =
@@ -69,10 +69,20 @@ trait PlannerJoins:
         (List(other), Nil)
 
   /**
+    * The call of the right input `r` of a join, when it may read the left input. A series that
+    * reads no column is a table like any other, which every join takes
+    */
+  private[engine] def lateralCall(
+      r: Relation
+  ): Option[(TableFunctionCall, Option[AliasedRelation])] = unnestCall(r).filterNot((call, _) =>
+    isSeries(call.name) && !call.args.exists(a => readsName(a.value))
+  )
+
+  /**
     * A lateral unnest on the right of `j` (join ... unnest(left.column)): its call and alias,
     * whether it keeps left rows without elements (LEFT JOIN ... ON true), and its ON conjuncts
     */
-  private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = unnestCall(j.right)
+  private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = lateralCall(j.right)
     .map { (call, alias) =>
       val conds =
         (
@@ -100,6 +110,13 @@ trait PlannerJoins:
               .newException(s"${other} with unnest(...) is not supported by the engine")
       Planner.LateralUnnest(call, alias, outer, conds)
     }
+
+  private def readsName(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions { case _: NameExpr =>
+      found = true
+    }
+    found
 
   private[engine] def isTrueLiteral(e: Expression): Boolean = e.isInstanceOf[TrueLiteral]
 
