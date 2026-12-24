@@ -56,6 +56,26 @@ class OltpBenchTest extends UniTest:
     r.kinds.map(_.kind) shouldBe Seq("new-order", "payment")
   }
 
+  test("should run read-only and scan workloads on the rows of an earlier run") {
+    val o = tiny("ycsb-c").copy(
+      target = "oltp-disk",
+      replica = false,
+      dir = Some(OltpTestDirs.newDir("bench").toString)
+    )
+    OltpBench.run(o).kinds.map(_.kind) shouldBe Seq("read")
+    val r = OltpBench.run(
+      o.copy(workload = "scan", uniform = true, load = false, bufferMb = Some(64))
+    )
+    debug(r.report)
+    r.kinds.map(_.kind) shouldBe Seq("scan")
+    // A read of a missing row fails instead of counting as a fast one
+    Seq("ycsb-c", "scan").foreach { w =>
+      intercept[IllegalStateException](
+        OltpBench.run(o.copy(workload = w, records = 100000, load = false))
+      )
+    }
+  }
+
   test("should run YCSB-A on the replicated log") {
     val o = tiny("ycsb-a").copy(
       target = "oltp-replicated",

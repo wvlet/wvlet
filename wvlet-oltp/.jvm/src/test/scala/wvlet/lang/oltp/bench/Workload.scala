@@ -33,18 +33,25 @@ object Workload:
     entries
       .grouped(batch)
       .foreach { group =>
-        target.transact { t =>
-          group.foreach((k, v) => t.put(k, v))
-        }
+        target.insertAll(group)
       }
+    target.finishLoad()
 
 /**
   * A YCSB core workload: reads (a `readFraction` of transactions) and updates of one record, keys
-  * drawn from a scrambled zipfian distribution (theta 0.99). Workload A reads half the time, B 95%.
+  * drawn from a scrambled zipfian distribution (theta 0.99) or, with `uniform`, all alike. Workload
+  * A reads half the time, B 95%, and C always. With `scanRows`, a read is a scan of that many rows
+  * from the key on.
   */
-class Ycsb(val name: String, readFraction: Double, records: Int, valueBytes: Int = 1000)
-    extends Workload:
-  private val zipf = ZipfianGenerator(records)
+class Ycsb(
+    val name: String,
+    readFraction: Double,
+    records: Int,
+    valueBytes: Int = 1000,
+    uniform: Boolean = false,
+    scanRows: Int = 0
+) extends Workload:
+  private lazy val zipf = ZipfianGenerator(records)
 
   private def key(i: Long): Bytes = Bytes("user") ++ Bytes.ofLong(i)
 
@@ -58,23 +65,46 @@ class Ycsb(val name: String, readFraction: Double, records: Int, valueBytes: Int
     Workload.loadBatches(target, Iterator.range(0, records).map(i => key(i) -> value(rnd)))
 
   override def runOne(target: KvTarget, client: Int, rnd: ThreadLocalRandom): String =
-    val k = key(zipf.nextScrambled(rnd))
-    if rnd.nextDouble() < readFraction then
-      target.transact(_.get(k))
+    val i =
+      if uniform then
+        rnd.nextLong(records)
+      else
+        zipf.nextScrambled(rnd)
+    val k = key(i)
+    if scanRows > 0 then
+      val n = target.scanOne(k, scanRows).size
+      if n != scanRows.toLong.min(records - i) then
+        throw IllegalStateException(s"A scan from row ${i} of ${records} returned ${n} rows")
+      "scan"
+    else if rnd.nextDouble() < readFraction then
+      if target.getOne(k).isEmpty then
+        throw IllegalStateException(s"No row ${k}: was the store loaded with ${records} records?")
       "read"
     else
-      val v = value(rnd)
-      target.transact(_.put(k, v))
+      target.updateOne(k, value(rnd))
       "update"
 
 end Ycsb
 
 object Ycsb:
   /** The share of reads in each workload */
-  val readFractions: Map[String, Double] = Map("ycsb-a" -> 0.5, "ycsb-b" -> 0.95)
+  val readFractions: Map[String, Double] = Map("ycsb-a" -> 0.5, "ycsb-b" -> 0.95, "ycsb-c" -> 1.0)
 
-  def a(records: Int): Ycsb = Ycsb("ycsb-a", readFractions("ycsb-a"), records)
-  def b(records: Int): Ycsb = Ycsb("ycsb-b", readFractions("ycsb-b"), records)
+  def core(workload: String, records: Int, uniform: Boolean): Ycsb = Ycsb(
+    workload,
+    readFractions(workload),
+    records,
+    uniform = uniform
+  )
+
+  /** Scans of 100 rows from a random key on */
+  def scans(records: Int, uniform: Boolean): Ycsb = Ycsb(
+    "scan",
+    1.0,
+    records,
+    uniform = uniform,
+    scanRows = 100
+  )
 
 /**
   * The zipfian generator of YCSB (Gray et al., "Quickly generating billion-record synthetic

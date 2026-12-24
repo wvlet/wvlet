@@ -21,12 +21,18 @@ import java.util.concurrent.ThreadLocalRandom
   * TPC-C NewOrder and Payment (45:43, the spec's ratio of the two) over keys, scaled by
   * `warehouses`, `customersPerDistrict`, and `items`. Rows are fixed-width longs plus padding to
   * approach TPC-C row sizes. Simplified: customers are picked by id (no last-name lookups),
-  * NewOrder never rolls back, and every line is supplied by the home warehouse.
+  * NewOrder never rolls back, and every line is supplied by the home warehouse. Each client stays
+  * in its home warehouse, or, without `homeWarehouse`, picks one per transaction, so that a few
+  * clients reach all the data.
   *
   * Keys: W|w, D|w|d, C|w|d|c, I|i, S|w|i, O|w|d|o, N|w|d|o, L|w|d|o|n, H|w|d|c|o.
   */
-class TpccLite(warehouses: Int, customersPerDistrict: Int = 3000, items: Int = 100000)
-    extends Workload:
+class TpccLite(
+    warehouses: Int,
+    customersPerDistrict: Int = 3000,
+    items: Int = 100000,
+    homeWarehouse: Boolean = true
+) extends Workload:
   override def name: String = "tpcc"
   private val districts     = 10
 
@@ -64,7 +70,11 @@ class TpccLite(warehouses: Int, customersPerDistrict: Int = 3000, items: Int = 1
     Workload.loadBatches(target, rows)
 
   override def runOne(target: KvTarget, client: Int, rnd: ThreadLocalRandom): String =
-    val w = client % warehouses + 1
+    val w =
+      if homeWarehouse then
+        client % warehouses + 1
+      else
+        rnd.nextInt(1, warehouses + 1)
     if rnd.nextInt(88) < 45 then
       newOrder(target, w, rnd)
       "new-order"
