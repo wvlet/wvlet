@@ -2480,7 +2480,8 @@ object ParquetSource:
         DoubleVec(Vec.mapFloatToDouble(x.values), nulls)
       case (x: ColumnVector.DoubleColumn, PType.Float64) =>
         DoubleVec(x.values, nulls)
-      case (x: ColumnVector.BinaryColumn, PType.Str) if isUuid(x.field) =>
+      case (x: ColumnVector.BinaryColumn, PType.Str)
+          if isUuid(x.field) && !(dictionaryCodes && x.dictionarySize > 0) =>
         uuidStrings(x, nulls)
       case (x: ColumnVector.BinaryColumn, PType.IntervalT) =>
         intervals(x, nulls)
@@ -2613,10 +2614,19 @@ object ParquetSource:
     var i   = 0
     while i < out.length do
       if nulls == null || !nulls(i) then
-        val at = x.offsets(i)
-        out(i) = java.util.UUID(bigEndianLong(x.data, at), bigEndianLong(x.data, at + 8)).toString
+        out(i) = uuidString(x.data, x.offsets(i))
       i += 1
     StrVec(out, nulls)
+
+  private def uuidString(bytes: Array[Byte], from: Int): String =
+    java.util.UUID(bigEndianLong(bytes, from), bigEndianLong(bytes, from + 8)).toString
+
+  /** The text of row i of a string or UUID column */
+  private def textOf(x: ColumnVector.BinaryColumn, i: Int, uuid: Boolean): String =
+    if uuid then
+      uuidString(x.getBytes(i), 0)
+    else
+      x.getString(i)
 
   private def bigEndianLong(bytes: Array[Byte], from: Int): Long =
     var v = 0L
@@ -2628,13 +2638,14 @@ object ParquetSource:
 
   /** The strings of a dictionary-encoded column with the dictionary entry of each row */
   private def stringsWithCodes(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): StrVec =
+    val uuid  = isUuid(x.field)
     val n     = x.size
     val out   = new Array[String](n)
     val codes = new Array[Int](n)
     var i     = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        out(i) = x.getString(i)
+        out(i) = textOf(x, i, uuid)
         codes(i) = x.dictionaryIndex(i)
       else
         codes(i) = -1
@@ -2647,6 +2658,7 @@ object ParquetSource:
     * value after a dictionary fallback)
     */
   private def entryStrings(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): StrVec =
+    val uuid    = isUuid(x.field)
     val n       = x.size
     val entries = new Array[String](x.dictionarySize)
     val codes   = new Array[Int](n)
@@ -2655,7 +2667,7 @@ object ParquetSource:
       val k = x.dictionaryIndex(i)
       if k >= 0 then
         if entries(k) == null then
-          entries(k) = x.getString(i)
+          entries(k) = textOf(x, i, uuid)
         codes(i) = k
       else if nulls == null || !nulls(i) then
         return stringsWithCodes(x, nulls)
