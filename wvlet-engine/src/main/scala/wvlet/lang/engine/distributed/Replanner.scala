@@ -13,11 +13,18 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.ColumnId
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
+import wvlet.lang.engine.runtime.Stats
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Schema
 
 import StageCutter.perLeftRow
 import StageCutter.perRightRow
@@ -99,6 +106,53 @@ object Replanner:
         StagePlan(stages)
       }
     }
+
+  /**
+    * The estimated bytes stage `stage` writes, its producers' rows as they committed them
+    * (`committed`) instead of guessed. None while one hasn't committed
+    */
+  def outputBytes(
+      plan: StagePlan,
+      stage: Int,
+      committed: Int => Option[Double],
+      options: OptimizerOptions
+  ): Option[Double] =
+    val s    = plan.stages(stage)
+    val rows = s.inputs.map(i => i.stage -> committed(i.stage)).toMap
+    Option.when(rows.values.forall(_.nonEmpty)) {
+      def known(p: RuntimePlan): RuntimePlan =
+        p match
+          case x @ Scan(e: ExchangeInput, _, _, _) =>
+            x.copy(source = CommittedInput(e, plan.stages(e.stage), rows(e.stage).get))
+          case other =>
+            other.withChildren(other.children.map(known))
+      Stats.buildRows(known(s.plan), options) *
+        s.plan.output.map(c => MemoryContext.valueBytes(c.ptype)).sum
+    }
+
+  /**
+    * How many times the estimated bytes of a probe a broadcast may cost instead of exchanging it:
+    * an estimate that assumes a join's rows unique on one side may be several times too low
+    */
+  val ProbeEstimateMargin: Double = 8.0
+
+  /**
+    * Whether `tasks` tasks reading a build of `buildBytes` whole cost far more than hashing the
+    * build and a probe of about `probeBytes` once
+    */
+  def copiesOutweighProbe(buildBytes: Double, tasks: Int, probeBytes: Double): Boolean =
+    buildBytes * tasks > buildBytes + ProbeEstimateMargin * probeBytes
+
+  /** Statistics of what `producer` committed, for estimates only */
+  private class CommittedInput(input: ExchangeInput, producer: QueryStage, rows: Double)
+      extends TableSource:
+    def name: String                                               = input.name
+    def schema: Schema                                             = input.schema
+    def scan(spec: ScanSpec): Iterator[Batch]                      = input.scan(spec)
+    override def estimatedRows: Option[Long]                       = Some(rows.toLong)
+    override def estimatedDistinct(column: String): Option[Double] =
+      val i = schema.names.indexOf(column)
+      Option.when(i >= 0)(producer.plan.output(i).id).flatMap(Stats.distinct(producer.plan, _))
 
   /**
     * The probe stage and the consumer stage of the join that reads stage `build` by hash, when
