@@ -31,6 +31,9 @@ Theorems:
   function onto `0..r-1`) reject exactly when one resolver over all keys would.
 - `window_decides_same`: a resolver that keeps only the writes after version `lo` decides as one
   with the full history for every read version at or after `lo`.
+- `extra_rejections`: a resolver that rejects more transactions than these rules do, such as those
+  that read before the writes it still has room to keep, has the history of the rest submitted
+  alone. So every theorem above holds for it.
 -/
 
 namespace Wvlet.Oltp
@@ -449,5 +452,33 @@ theorem window_decides_same (log : List (Writes K V)) (lo rv : Nat) (h : lo ≤ 
   simp only [conflict, List.drop_drop]
   congr 2
   omega
+
+/-- `runHist` with resolvers that may also reject a transaction for a reason of their own. -/
+def runHistWith (extra : List (Writes K V) → Txn K V → Bool) (window : Option Nat) :
+    List (Txn K V × Writes K V) → List (Txn K V) → List (Txn K V × Writes K V)
+  | hist, [] => hist
+  | hist, t :: ts =>
+    if extra (hist.map (·.2)) t then runHistWith extra window hist ts
+    else match submit window (hist.map (·.2)) t with
+      | some ws => runHistWith extra window (hist ++ [(t, ws)]) ts
+      | none => runHistWith extra window hist ts
+
+/-- Extra rejections leave the history of the other transactions submitted alone. -/
+theorem extra_rejections (extra : List (Writes K V) → Txn K V → Bool) (window : Option Nat)
+    (hist : List (Txn K V × Writes K V)) (ts : List (Txn K V)) :
+    ∃ ts', ts'.Sublist ts ∧ runHistWith extra window hist ts = runHist window hist ts' := by
+  induction ts generalizing hist with
+  | nil => exact ⟨[], List.Sublist.refl _, rfl⟩
+  | cons t ts ih =>
+    by_cases he : extra (hist.map (·.2)) t = true
+    · obtain ⟨ts', hsub, heq⟩ := ih hist
+      exact ⟨ts', hsub.cons t, by simp only [runHistWith, he, ↓reduceIte, heq]⟩
+    · cases hs : submit window (hist.map (·.2)) t with
+      | none =>
+        obtain ⟨ts', hsub, heq⟩ := ih hist
+        exact ⟨t :: ts', hsub.cons_cons t, by simp only [runHistWith, he, runHist, hs]; exact heq⟩
+      | some ws =>
+        obtain ⟨ts', hsub, heq⟩ := ih (hist ++ [(t, ws)])
+        exact ⟨t :: ts', hsub.cons_cons t, by simp only [runHistWith, he, runHist, hs]; exact heq⟩
 
 end Wvlet.Oltp

@@ -21,10 +21,12 @@ enum Isolation:
   * writes, so any split decides as one resolver would.
   *
   * With `window`, the resolvers keep writes of the last `window` versions and reject a read version
-  * older than that. They also reject read versions before their first check, such as those before a
-  * restart, whose writes they never saw.
+  * older than that. With `maxBytes`, they drop the oldest writes that don't fit in about that much
+  * memory, and reject read versions before those (`extra_rejections`). They also reject read
+  * versions before their first check, such as those before a restart, whose writes they never saw.
   */
-class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCheck:
+class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option[Long] = None)
+    extends CommitCheck:
   require(splits == splits.sorted && splits.distinct == splits, s"splits must increase: ${splits}")
 
   private val ranges: IndexedSeq[KeyRange] =
@@ -34,7 +36,7 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCh
   private val parts = ranges.map(KeyRangeResolver(_))
 
   // The resolvers know the writes after this version only: the one before the first check, which
-  // is after a restart's replay
+  // is after a restart's replay, or the newest one dropped for lack of memory
   private var floor = -1L
 
   /** The number of key-range resolvers */
@@ -48,7 +50,7 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCh
     if rv > n then
       Some(s"Read version ${rv} is after the latest version ${n}")
     else if rv < floor then
-      Some(s"Read version ${rv} is before version ${floor}, where the resolvers started")
+      Some(s"Read version ${rv} is before version ${floor}, after which the resolvers keep writes")
     else if window.exists(w => n > rv + w) then
       Some(s"Read version ${rv} is older than the ${window.get} versions the resolvers keep")
     else
@@ -66,24 +68,55 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCh
             "wrote"
         Some(s"A key the transaction ${what} was written after version ${rv}")
       else
-        parts.foreach(_.record(req.writes, version, window))
+        parts.foreach(_.record(req.writes, version, window, maxBytes.nonEmpty))
+        maxBytes.foreach(dropOldest)
         None
+
+  /** The memory that the kept writes take, about */
+  def usedBytes: Long = parts.map(_.usedBytes).sum
+
+  private def dropOldest(maxBytes: Long): Unit =
+    while usedBytes > maxBytes do
+      val v = parts.flatMap(_.oldestVersion).min
+      parts.foreach(_.dropThrough(v))
+      floor = v
 
 end Resolver
 
 object Resolver:
   /** Resolvers over even splits of the first key byte */
-  def evenSplits(count: Int, window: Option[Long]): Resolver =
+  def evenSplits(count: Int, window: Option[Long], maxBytes: Option[Long] = None): Resolver =
     require(count >= 1 && count <= 256, s"resolver count must be in 1 to 256: ${count}")
     val splits = (1 until count).map(i => Bytes(Array[Byte]((i * 256 / count).toByte)))
-    Resolver(splits, window)
+    Resolver(splits, window, maxBytes)
+
+  // The map entry, the version, the key's object, and its place in the history
+  private val entryOverhead = 128
+
+  private[oltp] def bytesOf(keys: IndexedSeq[Bytes]): Long =
+    keys.iterator.map(_.length + entryOverhead.toLong).sum
 
 /** One resolver: the writes of committed transactions to the keys in `range` */
 private class KeyRangeResolver(range: KeyRange):
   // The newest version that wrote each key
   private val lastWrite = java.util.TreeMap[Bytes, java.lang.Long]()
-  // Versions in order with the keys they wrote, for dropping writes outside the window
+  // Versions in order with the keys they wrote, for dropping the oldest writes
   private val history = mutable.Queue.empty[(Long, IndexedSeq[Bytes])]
+
+  private var bytes = 0L
+
+  /** The memory that the history and its keys take, about */
+  def usedBytes: Long = bytes
+
+  /** The oldest version whose writes are kept */
+  def oldestVersion: Option[Long] = history.headOption.map(_._1)
+
+  /** Drops the writes of versions up to `version` */
+  def dropThrough(version: Long): Unit =
+    while history.nonEmpty && history.head._1 <= version do
+      val (v, ks) = history.dequeue()
+      bytes -= Resolver.bytesOf(ks)
+      ks.foreach(k => lastWrite.remove(k, java.lang.Long.valueOf(v)))
 
   private def writtenAfter(key: Bytes, rv: Long): Boolean =
     val v = lastWrite.get(key)
@@ -114,18 +147,16 @@ private class KeyRangeResolver(range: KeyRange):
     range.contains(w.key) && writtenAfter(w.key, rv)
   )
 
-  def record(writes: Seq[Write], version: Long, window: Option[Long]): Unit =
+  /** `keepHistory` records which version wrote which keys, also without a window */
+  def record(writes: Seq[Write], version: Long, window: Option[Long], keepHistory: Boolean): Unit =
     val keys = writes.map(_.key).filter(range.contains).toIndexedSeq
     if keys.nonEmpty then
       keys.foreach(k => lastWrite.put(k, java.lang.Long.valueOf(version)))
-      if window.nonEmpty then
+      if window.nonEmpty || keepHistory then
         history.enqueue(version -> keys)
-    window.foreach { w =>
-      // A later check at version n accepts read versions of at least n - 1 - w, so writes at or
-      // below version - w can no longer conflict
-      while history.nonEmpty && history.head._1 <= version - w do
-        val (v, ks) = history.dequeue()
-        ks.foreach(k => lastWrite.remove(k, java.lang.Long.valueOf(v)))
-    }
+        bytes += Resolver.bytesOf(keys)
+    // A later check at version n accepts read versions of at least n - 1 - w, so writes at or
+    // below version - w can no longer conflict
+    window.foreach(w => dropThrough(version - w))
 
 end KeyRangeResolver

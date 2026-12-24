@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.io.CRC32
 import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenOptions
 
@@ -36,11 +37,13 @@ private[oltp] object OldRunFile:
     * Calls `body` with the max version and the entries of the file at `path`, read one chunk at a
     * time after its CRC was checked
     */
-  def read[A](path: IOPath)(body: (Long, Iterator[Versioned]) => A): A =
+  def read[A](path: IOPath, fs: FileSystemBase = FileSystem)(
+      body: (Long, Iterator[Versioned]) => A
+  ): A =
     def corrupt(msg: String) = StatusCode
       .CORRUPTED_DATA_FILE
       .newException(s"Sorted run ${path}: ${msg}")
-    val h = FileSystem.openFile(path, OpenOptions.readOnly)
+    val h = fs.openFile(path, OpenOptions.readOnly)
     try
       val size = h.size
       if size < 20 then

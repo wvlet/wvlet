@@ -19,7 +19,7 @@ flowchart LR
 
 - `OltpStore` runs one sequencer thread. It checks requests in order, gives the accepted ones consecutive versions, appends them to the `CommitLog` as one group with one sync, applies them to the LSM, and only then acknowledges them. A commit is acknowledged only after it is durable in the log.
 - `Resolver` splits the key space into key ranges. Each range checks its part of a request: the read set under SSI, the write set under SI. A request commits only when every range accepts it, and only then do the ranges record its writes, so any split decides as one resolver would (`resolvers_decide_same`). Don't let a range record writes before the others decide.
-- The resolvers keep the writes of the last `resolverWindow` versions. A read version older than that, or older than the resolvers' first check (such as before a restart), is rejected like a conflict: both fail with `COMMIT_CONFLICT`, and the client retries the transaction, or the server does for a whole block ([language path](#language-path)).
+- The resolvers keep the writes of the last `resolverWindow` versions, and of those the newest that fit in `resolverBytes`. Dropping writes for lack of memory only rejects more transactions, which keeps every guarantee (`extra_rejections`). A read version older than the writes they keep, or older than the resolvers' first check (such as before a restart), is rejected like a conflict: both fail with `COMMIT_CONFLICT`, and the client retries the transaction, or the server does for a whole block ([language path](#language-path)).
 - The log is `SegmentCommitLog` (local segment files), `ReplicatedCommitLog` on 3 `LogNode`s over uni HTTP, whose append returns once a majority synced it, or [`ObjectCommitLog`](#log-on-an-object-store).
 - `SegmentCommitLog` writes each group inside a zero-filled region ahead of its records, extended in steps (`preallocateBytes`, 4 MB), so a commit's fdatasync flushes data without committing a new file size: one device flush instead of a journal commit. Don't append at EOF on the commit path.
   - The records of a segment end at the first position that doesn't decode; zero bytes never decode. On open, everything from there to the end of the last segment is the torn tail of the one unsynced group, whose pages may have reached the disk in any order: it is zeroed, not reported, because it was never acknowledged. An earlier segment must hold only zeros after its records, or the open fails with `CORRUPTED_LOG_RECORD`.
@@ -39,11 +39,30 @@ A store in a folder keeps its runs in files and reads them block by block, so a 
 - [`CompactionPolicy`](../wvlet-oltp/src/main/scala/wvlet/lang/oltp/CompactionPolicy.scala) picks the runs to merge: 4 neighbours of similar size (`OltpConfig.mergeWidth`), or all runs once the newer ones reach half the oldest one's bytes or entries. The first rule keeps the bytes written per byte flushed about logarithmic in the database's size. The second reclaims the space of overwritten and deleted rows. With updates of rows of one size, the files take up to 1.5 times the live rows between merges, and 2.5 times while all runs are merged. Until the second rule applies, up to half of the oldest run's rows may be deleted ones.
 - A merge drops a delete only when it includes the oldest run, since an older value under another run would come back (`Oltp/Compaction.lean`, `dropped_delete_resurrects`). `OltpCompactionConformanceTest` replays the model's merges in memory and in files.
 - A file is written under a temporary name, synced, renamed, and only then named in `MANIFEST`, which is replaced atomically. Files no manifest names are deleted at open. So a crash leaves the old state or the new one, and never a torn block that a manifest reaches.
+- `RunCrashTest` cuts the power in any write of a flush, a merge, a log truncation, or a conversion, on a disk that tears unsynced writes and loses unsynced names, and compares every read with the history. Pass the store's `FileSystemBase` on to new code that writes in the folder, so that the test covers it.
+- The log drops records once the runs hold them, so everything on the way to a run must be durable first: the file, its name, the manifest, and the folder's own name. Opening fails with `CORRUPTED_LOG_RECORD` when the log doesn't continue where the runs end.
+- Truncate the log by `LsmStore.savedVersion`, not `flushedVersion`: after a failed save of the manifest, the runs in memory are ahead of those a restart finds. A replay that can't flush keeps its memtables and opens anyway, over the memory limit, and the store tries the flush again.
+- When the manifest can't be saved after a merge, the merged runs' files stay until a later save succeeds, since the manifest on disk may still name them.
 - A read holds the `LsmState` it started on, and a compacted run's files are deleted once no state that lists them is held. Drain or close every `SnapshotScan`, or its files stay until the next open.
 - An interrupt during a read closes the JVM's file channel for every reader, so `RunFile` opens the file again and finishes the read. Keep file reads inside `RunFile.fetch`.
 - Closing a store stops a running compaction, since another store may open the folder next.
 - `LsmStore.open` converts the `.sst` runs of older builds, one at a time, and saves the manifest after each, so a crash midway resumes. Older builds fail on the new manifest's first line instead of deleting files they don't know.
 - Published runs have the same layout. A replica also reads layout 1, which older stores published, but an older replica can't read the new one: upgrade replicas before the store.
+
+### Memory
+
+What a store keeps on the heap has a limit that doesn't depend on the database's size, except for the roots:
+
+| Part | Limit |
+| --- | --- |
+| Data blocks and leaves | `bufferBytes`: a quarter of the maximum heap, at least 64 MB |
+| Memtables | about `memtableBytes` × (`maxFrozenMemtables` + 2): 256 MB, plus one group of commits |
+| The resolvers' recent writes | `resolverBytes`: a sixteenth of the maximum heap, at least 32 MB |
+| Recent records for client replicas, only with checkpoints | `tailBytes`: a sixteenth of the maximum heap, at least 32 MB. Older records come from the log |
+| Roots of the runs | about 0.05% of the data |
+| Replay at open | one log segment (64 MB) and its records. It flushes as memtables fill |
+
+The table is for a store on `SegmentCommitLog`. The other logs also keep records on the heap: `ReplicatedCommitLog` those since the last truncation, which a pin of a stopped mirror holds back, and `ObjectCommitLog` those since its checkpoint. The sizes of keys, records, and memtables are estimates. Not limited: the write and read sets of open transactions, the checkpoint that an object-store log hands over as one record, and a `Replica` in the same process, which holds a copy of the rows.
 
 ## Log on an object store
 
