@@ -59,13 +59,14 @@ import scala.collection.mutable
   * (`distributed_verified_broadcast`), when each worker's copies of its committed bytes are at most
   * `broadcastWorkerBytes` (and, when all tasks' copies pass `probeCheckBytes`, not far more than
   * the probe side: `distributed_broadcast_probe_check`); re-planned buckets map to tasks of at
-  * least `minTaskBytes` each; with `waitForJoinInputs`, a partitioned join also waits for its
-  * streaming inputs to commit so that a hot probe bucket can split (the per-edge choice of waiting
-  * over streaming); with `joinFilters`, a probe stage waits for a build estimated at most
-  * `joinFilterBuildRows` rows and reads only its keys ([[JoinFilters]]). With `mergeJoins` (off by
-  * default) and `distributed_merge_join`, a partitioned join of sorted sources merges its
-  * exchanges; with `distributed_sort_merge_join`, one whose build is estimated at least
-  * `sortMergeRows` rows (never by default) sorts its exchanges for a merge join.
+  * least `minTaskBytes` each, and to more tasks than planned when each would read more than
+  * `maxTaskBytes`; with `waitForJoinInputs`, a partitioned join also waits for its streaming inputs
+  * to commit so that a hot probe bucket can split (the per-edge choice of waiting over streaming);
+  * with `joinFilters`, a probe stage waits for a build estimated at most `joinFilterBuildRows` rows
+  * and reads only its keys ([[JoinFilters]]). With `mergeJoins` (off by default) and
+  * `distributed_merge_join`, a partitioned join of sorted sources merges its exchanges; with
+  * `distributed_sort_merge_join`, one whose build is estimated at least `sortMergeRows` rows (never
+  * by default) sorts its exchanges for a merge join.
   *
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
@@ -104,6 +105,7 @@ final case class ClusterOptions(
     broadcastWorkerBytes: Long = 1L << 30,
     probeCheckBytes: Long = 64L << 20,
     minTaskBytes: Long = 16L << 20,
+    maxTaskBytes: Long = 1L << 30,
     waitForJoinInputs: Boolean = false,
     joinFilters: Boolean = false,
     joinFilterBuildRows: Double = 10_000_000,
@@ -151,6 +153,7 @@ final case class ClusterOptions(
   def withBroadcastWorkerBytes(n: Long): ClusterOptions       = copy(broadcastWorkerBytes = n)
   def withProbeCheckBytes(n: Long): ClusterOptions            = copy(probeCheckBytes = n)
   def withMinTaskBytes(n: Long): ClusterOptions               = copy(minTaskBytes = n)
+  def withMaxTaskBytes(n: Long): ClusterOptions               = copy(maxTaskBytes = n)
   def withWaitForJoinInputs(b: Boolean): ClusterOptions       = copy(waitForJoinInputs = b)
   def withJoinFilters(b: Boolean): ClusterOptions             = copy(joinFilters = b)
   def withJoinFilterBuildRows(rows: Double): ClusterOptions   = copy(joinFilterBuildRows = rows)
@@ -267,6 +270,8 @@ final class ClusterStats:
   // Stages run in the stage that read them, partitioned by the same key
   // (distributed_copartitioned_joins)
   val copartitionedJoins = AtomicLong()
+  // Stages mapped to more tasks than planned, for their input (distributed_large_task_inputs)
+  val largeInputStages = AtomicLong()
   // Probe stages that read only the keys of a committed build (distributed_join_filters)
   val joinFilters = AtomicLong()
   // Coordinator recovery: queries resumed, tasks found committed, abandoned objects swept
@@ -299,6 +304,7 @@ final class ClusterStats:
     "bucket_splits"         -> bucketSplits.get,
     "skew_join_splits"      -> skewJoinSplits.get,
     "copartitioned_joins"   -> copartitionedJoins.get,
+    "large_input_stages"    -> largeInputStages.get,
     "join_filters"          -> joinFilters.get,
     "resumed_queries"       -> resumedQueries.get,
     "restored_tasks"        -> restoredTasks.get,
@@ -511,6 +517,10 @@ class ClusterCoordinator(
   private val stageOrderLeases = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
+
+  private val largeTaskInputs = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeTaskInputs)
 
   private val copartitionedJoins = engine
     .optimizer
@@ -2047,7 +2057,12 @@ class ClusterCoordinator(
           val a = Replanner.reads(
             s,
             outputStats,
-            maxTasks = s.tasks,
+            maxTasks =
+              if largeTaskInputs then
+                Replanner.maxTasks(s, outputStats, options.maxTaskBytes)
+              else
+                s.tasks
+            ,
             minTaskBytes = options.minTaskBytes,
             split = true,
             bothSides = skewJoin
@@ -2067,6 +2082,9 @@ class ClusterCoordinator(
           )
           tasks(s.id) = Array.fill(a.tasks)(TaskState())
           stats.bucketReplans.incrementAndGet()
+          if largeTaskInputs && Replanner.maxTasks(s, outputStats, options.maxTaskBytes) > s.tasks
+          then
+            stats.largeInputStages.incrementAndGet()
           val splits = a.assign.count(_.distinct.size > 1)
           stats.bucketSplits.addAndGet(splits)
           if a.splitInput.exists(i => !Replanner.splitInput(s).contains(i)) then

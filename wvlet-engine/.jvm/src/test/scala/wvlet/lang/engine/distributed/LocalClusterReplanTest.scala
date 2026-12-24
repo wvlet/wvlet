@@ -240,6 +240,22 @@ class LocalClusterReplanTest extends UniTest:
     off.bucketReplans.get() shouldBe 0L
   }
 
+  test("should read a large aggregation input in more tasks than planned") {
+    val sql =
+      """select l_orderkey, count(*) as c, sum(l_quantity) as q
+        |from lineitem group by l_orderkey""".stripMargin
+    val small = base.withMinTaskBytes(1).withMaxTaskBytes(4L << 10)
+    val on    = onCluster(sql, small, OptimizerOptions())
+    on.largeInputStages.get() > 0L shouldBe true
+    val off = onCluster(
+      sql,
+      small,
+      OptimizerOptions().withDisabled(Optimization.DistributedLargeTaskInputs)
+    )
+    off.largeInputStages.get() shouldBe 0L
+    on.tasks.get() > off.tasks.get() shouldBe true
+  }
+
   test("should split a hot bucket of a join's probe side by producer task") {
     // 9 in 10 lineitem rows join nation on key 1
     val sql =

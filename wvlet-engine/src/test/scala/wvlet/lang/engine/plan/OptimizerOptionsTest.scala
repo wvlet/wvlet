@@ -342,7 +342,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_packed_blooms",
         "distributed_distinct_aggs",
         "distributed_copartitioned_joins",
-        "distributed_broadcast_probe_check"
+        "distributed_broadcast_probe_check",
+        "distributed_large_task_inputs"
       )
   }
 

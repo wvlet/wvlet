@@ -271,6 +271,16 @@ object Replanner:
     .map(_.stage)
 
   /**
+    * The most consumer tasks to map `stage`'s hashed buckets to: its own number, or as many as keep
+    * a task's hashed input at about `maxTaskBytes`, up to one per bucket
+    */
+  def maxTasks(stage: QueryStage, stats: Int => StageOutputStats, maxTaskBytes: Long): Int =
+    val inputs  = hashedInputs(stage).map(stats)
+    val bytes   = inputs.map(_.totalBytes).sum
+    val buckets = inputs.headOption.map(_.bucketBytes.size).getOrElse(0)
+    math.max(stage.tasks, math.min(buckets.toLong, bytes / math.max(1L, maxTaskBytes)).toInt)
+
+  /**
     * An assignment of `stage`'s hashed buckets from its hashed producers' statistics, at most about
     * `maxTasks` consumer tasks of at least `minTaskBytes` each, splitting hot buckets of
     * [[splitInput]] when `split` (of the [[splitInputs]] with the largest bucket, when
