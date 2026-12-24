@@ -797,7 +797,7 @@ class MachineTasks(
     t.memoryBytes,
     t.exclusive,
     bench = t.machine.flatMap(config.resolve).exists(_._2),
-    asksForOne = t.machine.isDefined
+    asksForOne = askedFor(t).size == 1
   )
 
   private def dispatch(): Unit =

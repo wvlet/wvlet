@@ -176,10 +176,14 @@ class TaskPlacement(
     * @param allowed
     *   the machines a task may use now, preferred ones first: those with a runner, by the rules of
     *   the caller
+    * @param first
+    *   a task that lets no one pass this time
     */
-  private def walk(allowed: String => Seq[String], live: Option[Set[String]] = None)(
-      visit: (String, TaskWait) => Unit
-  ): Option[Start] =
+  private def walk(
+      allowed: String => Seq[String],
+      live: Option[Set[String]] = None,
+      first: Option[String] = None
+  )(visit: (String, TaskWait) => Unit): Option[Start] =
     val now  = clock()
     val held = mutable.HashSet.empty[String]
     // Those that let others pass, by the machine they wait for
@@ -197,8 +201,9 @@ class TaskPlacement(
           open
         else
           open.filterNot(over.contains)
-      val best = leastBusy(free.filter(blocker(e.needs, _).isEmpty))
-      if best.isDefined && !yields(e, now) then
+      val best     = leastBusy(free.filter(blocker(e.needs, _).isEmpty))
+      val letsPass = yields(e, now) && !first.contains(e.taskId)
+      if best.isDefined && !letsPass then
         start = best.map(m => Start(e, m, over.getOrElse(m, Vector.empty)))
       else
         val hold = best.orElse(
@@ -209,7 +214,7 @@ class TaskPlacement(
               free
           )
         )
-        if yields(e, now) then
+        if letsPass then
           hold.foreach(m => over(m) = over.getOrElse(m, Vector.empty) :+ e.taskId)
           later = later.orElse(best.map(Start(e, _)))
         else
@@ -285,7 +290,7 @@ class TaskPlacement(
     .get(taskId)
     .flatMap { (e, from) =>
       giveBack(taskId)
-      val to = walk(allowed)((_, _) => ()).collect {
+      val to = walk(allowed, first = Some(taskId))((_, _) => ()).collect {
         case s if s.entry.taskId == taskId && s.machine != from =>
           s.machine
       }
@@ -296,15 +301,16 @@ class TaskPlacement(
     }
 
   /**
-    * Puts a task that didn't start back in the line if another one can then pass it on its machine;
-    * else it stays where it is, and the result is false
+    * Puts a task that needs its machine alone, and didn't start, back in the line if another one
+    * can then start there; else it stays where it is, and the result is false
     */
   def letPass(taskId: String, allowed: String => Seq[String]): Boolean = placed
     .get(taskId)
+    .filter(_._1.needs.alone)
     .exists { (e, from) =>
       giveBack(taskId)
       val passes = walk(allowed)((_, _) => ()).exists(s =>
-        s.machine == from && s.passed.contains(taskId)
+        s.machine == from && s.entry.taskId != taskId
       )
       if !passes then
         waiting -= e.seq

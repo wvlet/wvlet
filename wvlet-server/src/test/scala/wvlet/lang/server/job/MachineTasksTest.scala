@@ -235,6 +235,43 @@ class MachineTasksTest extends UniTest:
     }
   }
 
+  test("should move a benchmark for any machine to a free one, though others could pass it") {
+    withEnv { e =>
+      e.lease("big")
+      val bench = e.submit(TaskSpec("bench").withExclusive(true))
+      val b     = e.lease("big").get
+      e.lease("small")
+      val busy =
+        e.submit(TaskSpec("busy").withMachine("small"))
+        e.run("small")
+
+      e.beatWaiting("big", b) shouldBe Nil
+      e.beatWaiting("big", b) shouldBe Nil
+      e.finish(busy, "small", TaskOutcome.EXITED, Some(0))
+      val test = e.submit(TaskSpec("test").withMachine("big"))
+      e.beatWaiting("big", b) shouldBe Seq(b.attempt)
+      e.run("small").attempt.jobId shouldBe bench
+      e.run("big").attempt.jobId shouldBe test
+    }
+    withEnv { e =>
+      e.lease("big")
+      val bench = e.submit(TaskSpec("bench").withExclusive(true))
+      val b     = e.lease("big").get
+      e.lease("small")
+      val busy =
+        e.submit(TaskSpec("busy").withMachine("small"))
+        e.run("small")
+
+      val test = e.submit(TaskSpec("test").withMachine("big"))
+      e.beatWaiting("big", b) shouldBe Nil
+      // The other machine is busy, and this one can be shared meanwhile
+      e.beatWaiting("big", b) shouldBe Seq(b.attempt)
+      e.run("big").attempt.jobId shouldBe test
+      e.finish(busy, "small", TaskOutcome.EXITED, Some(0))
+      e.run("small").attempt.jobId shouldBe bench
+    }
+  }
+
   test("should run one benchmark on its own cores beside others") {
     withEnv { e =>
       e.lease("big")
