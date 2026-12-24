@@ -257,6 +257,7 @@ class OptimizerOptionsTest extends UniTest:
         "gpu_offload",
         "union_all_pipelines",
         "size_partitions_by_rows",
+        "parallel_above_windows",
         "memory_accounting",
         "fair_task_scheduling",
         "fair_coordinators",
@@ -329,7 +330,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_lstore_tables",
         "distributed_remote_files",
         "distributed_local_versions",
-        "distributed_writes"
+        "distributed_writes",
+        "distributed_large_request_writes"
       )
   }
 

@@ -1737,6 +1737,14 @@ enum Optimization(val name: String):
     */
   case SizePartitionsByRows extends Optimization("size_partitions_by_rows")
 
+  /**
+    * With `parallelize`, read the output of a window in row ranges, so that the filters,
+    * projections, join probes, and partial aggregations above it run as morsels, as
+    * `parallel_above_breakers` does over grouped aggregations. A window that spilled still streams
+    * its output on the calling thread. TPC-DS q51 joins two windows and filters a third
+    */
+  case ParallelAboveWindows extends Optimization("parallel_above_windows")
+
   // --- Execution: resource accounting ---------------------------------------------------------
 
   /**
@@ -2318,6 +2326,13 @@ enum Optimization(val name: String):
     * statement runs on the coordinator's engine
     */
   case DistributedWrites extends Optimization("distributed_writes")
+
+  /**
+    * A worker process of an HTTP cluster writes large requests to the coordinator, such as a task's
+    * Bloom filter of join keys, in pieces of 64 KB instead of 16 KB, which a Linux host's receive
+    * queue drops now and then, stalling the task for 200 ms
+    */
+  case DistributedLargeRequestWrites extends Optimization("distributed_large_request_writes")
 
 end Optimization
 

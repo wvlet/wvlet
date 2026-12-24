@@ -15,7 +15,7 @@ Every query starts with `from`, and the name or path after it says where the dat
 | --- | --- | --- | --- |
 | **A file or folder** (Parquet, Iceberg, JSON, CSV), local or remote | `from 'data/orders.parquet'` | As long as the file | The data already exists as files, or you want results other tools can open |
 | **A table the Wvlet engine keeps** | `from orders` | The session, or across sessions in a [database folder](#persistent-tables) | Later queries build on the result: append, update, or delete rows, or read earlier versions |
-| **A table in a connector's database** (DuckDB, Trino, Snowflake) | `from orders` with that connector's profile | As long as that database keeps it | The data already lives in a database; see [Connectors](../connectors/index.md) |
+| **A table in a connector's database** (DuckDB, Trino, Snowflake) | `from orders` with that connector's profile | As long as that database keeps it | The data already lives in a database; see [Run Wvlet Anywhere](./index.md) |
 
 - Start with files. They need no setup, and most data tools can read them.
 - Save to a named table when later queries build on the result. A session table is gone when the session ends. A [database folder](#persistent-tables) keeps it across sessions, along with its earlier versions.

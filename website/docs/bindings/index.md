@@ -1,3 +1,8 @@
+---
+sidebar_label: Your Application
+description: "Use Wvlet from Python, Java, Scala, C, Rust, TypeScript, or any JDBC tool: run queries in your process on the Wvlet engine, or compile them to SQL."
+---
+
 
 # Language Bindings
 
