@@ -19,6 +19,7 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.CsvSource
+import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.FileVersion
 import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.ParquetSource
@@ -37,6 +38,7 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.Gzip
 import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
@@ -584,6 +586,79 @@ class ClusterLocalFilesTest extends UniTest:
           s
     )
     opened shouldBe Some(d)
+  }
+
+  test("should send the parts of a large text file with a fragment") {
+    val d = newDir()
+    val n = 400000
+    Files.writeString(
+      d.resolve("x.csv"),
+      (0 until n).map(i => s"${i},v${i}").mkString("id,v\n", "\n", "\n")
+    )
+    Files.writeString(
+      d.resolve("x.jsonl"),
+      (0 until n).map(i => s"""{"id":${i},"v":"v${i}"}""").mkString("", "\n", "\n")
+    )
+    Files.writeString(d.resolve("small.csv"), "id,v\n1,2\n")
+    // Values that keep the file large when it is gzipped
+    val random = scala.util.Random(1)
+    Files.write(
+      d.resolve("x.csv.gz"),
+      Gzip.compress(
+        (0 until n)
+          .map(i => s"${i},${random.nextLong().toHexString}")
+          .mkString("id,v\n", "\n", "\n")
+          .getBytes("UTF-8")
+      )
+    )
+    (Files.size(d.resolve("x.csv.gz")) > 4 * 1024 * 1024) shouldBe true
+
+    // The source that another process opens
+    def sent(s: TableSource): TableSource =
+      val columns = s.schema.fields.zipWithIndex.map((f, i) => Column(ColumnId(i), f.name, f.ptype))
+      FragmentCodec.decode(FragmentCodec.encode(RuntimePlan.Scan(s, columns))) match
+        case RuntimePlan.Scan(source, _, _, _) =>
+          source
+        case other =>
+          fail(s"unexpected plan: ${other}")
+
+    val csv  = CsvSource("t", d.resolve("x.csv").toString).pinned()
+    val json = JsonSource("t", d.resolve("x.jsonl").toString).pinned()
+    val gzip = CsvSource("t", d.resolve("x.csv.gz").toString).pinned()
+    Seq(csv, json, gzip).foreach { s =>
+      val source = sent(s)
+      source.descriptor shouldBe s.descriptor
+      val parts =
+        source.descriptor match
+          case Some(c: SourceDescriptor.Csv) =>
+            c.layout.map(_.parts.size)
+          case Some(j: SourceDescriptor.Json) =>
+            j.layout.map(_.parts.size)
+          case _ =>
+            None
+      parts.exists(_ > 1) shouldBe true
+      source.schema shouldBe s.schema
+      rowsOf(source) shouldBe n
+    }
+    // The parts are those sent, not found again: without the last one, its rows are missing
+    val fewer = Seq(csv, json, gzip).map(
+      _.descriptor.get match
+        case c: SourceDescriptor.Csv =>
+          val l = c.layout.get
+          (c.copy(layout = Some(l.copy(parts = l.parts.init))), l.parts.last.rows)
+        case j: SourceDescriptor.Json =>
+          val l = j.layout.get
+          (j.copy(layout = Some(l.copy(parts = l.parts.init))), l.parts.last.rows)
+        case other =>
+          fail(s"unexpected descriptor: ${other}")
+    )
+    fewer.foreach((d, last) => rowsOf(SourceDescriptor.open(d)) shouldBe n - last)
+    // Read whole by whoever opens it
+    sent(CsvSource("t", d.resolve("small.csv").toString).pinned())
+      .descriptor
+      .collect { case c: SourceDescriptor.Csv =>
+        c.layout
+      } shouldBe Some(None)
   }
 
   test("should read the planned version of CSV and JSON files") {

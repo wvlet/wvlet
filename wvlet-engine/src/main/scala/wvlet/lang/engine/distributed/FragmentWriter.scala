@@ -181,17 +181,30 @@ private[distributed] class FragmentWriter(
         bool(p.icebergRowGroups)
         opt(p.versions)(localVersions)
         bool(p.binaryAsString)
-      case SourceDescriptor.Json(name, path, version, parallel, fromBytes) =>
+      case SourceDescriptor.Json(name, path, version, parallel, fromBytes, layout) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
         bool(parallel)
         bool(fromBytes)
-      case SourceDescriptor.Csv(name, path, version, parallel) =>
+        opt(layout) { l =>
+          seq(l.columns) { (c, t) =>
+            str(c)
+            ptype(t)
+          }
+          seq(l.parts)(p => textPart(p.start, p.end, p.rows))
+        }
+      case SourceDescriptor.Csv(name, path, version, parallel, layout) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
         bool(parallel)
+        opt(layout) { l =>
+          seq(l.header)(str)
+          seq(l.types)(ptype)
+          seq(l.parts)(p => textPart(p.start, p.end, p.rows))
+          int(l.delimiter)
+        }
       case SourceDescriptor.Generated(catalog, sf, table) =>
         str(catalog)
         double(sf)
@@ -307,6 +320,11 @@ private[distributed] class FragmentWriter(
         path = p
         time = version.lastModified
       }
+
+  private def textPart(start: Long, end: Long, rows: Int): Unit =
+    long(start)
+    long(end)
+    int(rows)
 
   private def fileVersion(v: FileVersion): Unit =
     long(v.size)
