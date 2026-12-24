@@ -13,8 +13,11 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
+import wvlet.lang.api.Span
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -304,7 +307,7 @@ class QueryExecutor(
     * on the active engine, and point the plan at them: typed sources read when the wvlet engine
     * scans them, or copies on a SQL engine
     */
-  private def stageSourceTables(plan: LogicalPlan): (LogicalPlan, List[String]) =
+  private def stageSourceTables(plan: LogicalPlan)(using Context): (LogicalPlan, List[String]) =
     val staged = scala.collection.mutable.Map.empty[(String, String), String]
     // Keyed tables (OLTP) read only the key range of the filter right above their scan, when the
     // statement scans the table once; every scan of one store shares one transaction
@@ -340,13 +343,15 @@ class QueryExecutor(
     val copyTxns = scala.collection.mutable.Set.empty[SharedKeyedTransaction]
     def stage(p: LogicalPlan): LogicalPlan = p.transformUp {
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
+        // The scan is replaced here, so the check before execution no longer sees it
+        AccessCheck.assertScansChecked(t)
         val stagingTable = staged.getOrElseUpdate(
           (sourceName, t.name.name), {
             val source = profileEngineResolver(sourceName)
             // ULID-suffixed so concurrent queries staging the same source never collide;
             // the table is dropped when this query finishes
             val staging =
-              s"__wv_src_${sourceName}_${t.name.name}_${wvlet
+              s"${AccessCheck.StagedSourcePrefix}${sourceName}_${t.name.name}_${wvlet
                   .uni
                   .util
                   .ULID
@@ -393,6 +398,7 @@ class QueryExecutor(
             logStatement(
               SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
             )
+            allowOwnTable(staging)
             staging
           }
         )
@@ -409,6 +415,11 @@ class QueryExecutor(
     (rewritten, staged.values.toList)
 
   end stageSourceTables
+
+  // The caller's grants were checked on the tables it reads, and can't name this one
+  private def allowOwnTable(name: String)(using Context): Unit = AccessCheck.allowOwnTable(
+    TableName.parse(DoubleQuotedIdentifier(name, Span.NoSpan).fullName)
+  )
 
   def executeSingleSpec(sourceFolder: String, file: String): QueryResult =
     val compiler = Compiler(
@@ -2116,10 +2127,16 @@ class QueryExecutor(
     try
       val cut =
         cutStatement(plan, shipper) { (p, fp) =>
-          val body     = fp.body
-          val config   = connectorConfig(p.site).get
-          val db       = dbConnectorProvider.getDBConnector(config)
-          val name     = s"__wv_part_${p.site}_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+          val body   = fp.body
+          val config = connectorConfig(p.site).get
+          val db     = dbConnectorProvider.getDBConnector(config)
+          val name   =
+            s"${AccessCheck.RemotePartPrefix}${p.site}_${wvlet
+                .uni
+                .util
+                .ULID
+                .newULIDString
+                .toLowerCase}"
           val estimate =
             if federationOptions.isEnabled(FederationOption.RemoteStats) &&
               !(placeholders && FederationShipping.hasInlineRows(body))
@@ -2143,6 +2160,7 @@ class QueryExecutor(
           )
           session.registerTemporary(source)
           registered += name
+          allowOwnTable(name)
           remoteQueries += p.site -> p.sql
           parts += RegisteredPart(p, estimate, budget)
           TableRef(DoubleQuotedIdentifier(name, body.span), body.span)
@@ -2406,7 +2424,9 @@ class QueryExecutor(
     withStagedSources(plan0)(executeQueryPlan)
 
   /** Run `body` on `plan0` with its tables of other connectors staged on the active engine */
-  private def withStagedSources(plan0: LogicalPlan)(body: LogicalPlan => QueryResult): QueryResult =
+  private def withStagedSources(plan0: LogicalPlan)(body: LogicalPlan => QueryResult)(using
+      Context
+  ): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
     try body(plan)
     finally
