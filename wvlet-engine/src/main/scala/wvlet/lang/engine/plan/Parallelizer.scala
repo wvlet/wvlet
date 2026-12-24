@@ -1005,6 +1005,8 @@ object Parallelizer:
             SortOp(r(s.child), s.keys, s.limit, runner)
           case s: SearchScoreOp =>
             s.withChild(r(s.child))
+          case s: SearchIndexOp =>
+            s.withChildren(s.children.map(r(_)), runner)
           case m: SearchMatchOp =>
             m.withChild(r(m.child))
           case n: NearestOp =>

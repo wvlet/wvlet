@@ -73,6 +73,32 @@ class TextIndexCallTest extends UniTest:
     }
   }
 
+  test("should search through the index, and explain it") {
+    withArticles { (e, root) =>
+      val query = "from articles\napply search('hello', title)\norder by score desc, id\nlimit 2"
+      def explain(q: String): String =
+        val out = java.io.ByteArrayOutputStream()
+        Console.withOut(out)(e.query(s"explain ${q}"))
+        out.toString("UTF-8")
+      explain(query) shouldNotContain "index files"
+      append(e, 2)
+      append(e, 3)
+      call(e, "call create_text_index('articles', columns: 'title, body')")
+      explain(query) shouldContain "index files=3, scanned files=0, top=2"
+      val found = e.query(query).rows
+      found.map(_.take(3)) shouldBe Seq(Seq(1L, "hello world", "a"), Seq(2L, "hello again", "b"))
+      // A filter before the search changes the scores, so the rows are read
+      explain("from articles\nwhere id > 1\napply search('hello', title)") shouldNotContain
+        "index files"
+      // An older version, from before the index was declared
+      e.query("from articles at version 1\napply search('hello', title)\nselect id").rows shouldBe
+        Seq(Seq(1L))
+      call(e, "call drop_text_index('articles')")
+      explain(query) shouldNotContain "index files"
+      e.query(query).rows shouldBe found
+    }
+  }
+
   test("should drop an index, and explain wrong calls") {
     withArticles { (e, root) =>
       call(e, "call create_text_index('articles', columns: 'title')")

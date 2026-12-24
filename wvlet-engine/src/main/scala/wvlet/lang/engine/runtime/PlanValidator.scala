@@ -117,7 +117,7 @@ object PlanValidator:
           if columns.size != fn.columns.size then
             b += s"TableFunction ${fn.name} has ${columns.size} columns for ${fn.columns.size}"
           checkExprs(b, "TableFunction", args, child.output)
-        case SearchText(child, spec, texts, score, _, _) =>
+        case SearchText(child, spec, texts, score, _, _, _) =>
           if texts.size != spec.fields.size || score.ptype != PType.Float64 then
             b += s"Search has ${texts.size} texts for ${spec.fields.size} fields"
           checkExprs(b, "Search", texts, child.output)

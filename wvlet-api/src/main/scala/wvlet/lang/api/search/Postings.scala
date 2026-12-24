@@ -34,6 +34,20 @@ trait PostingsCursor:
   /** The position of the i-th occurrence in the current row, in ascending order */
   def position(i: Int): Int
 
+  /**
+    * Finds the block of rows that has the first row at or after the target, without moving to it,
+    * and returns the last row the block may have. [[maxFrequency]] and [[minLength]] then hold for
+    * the rows from the target up to that one. Targets must not decrease. Without blocks, all rows
+    * are in one that nothing is known of
+    */
+  def findBlock(target: Int): Int = PostingsCursor.End
+
+  /** No row of the found block has the term more often. 0 when there is no such row */
+  def maxFrequency: Int = Int.MaxValue
+
+  /** No row of the found block that has the term is shorter in the cursor's field */
+  def minLength: Int = 0
+
 object PostingsCursor:
   /** The row after the last one */
   final val End: Int = Int.MaxValue
@@ -43,6 +57,7 @@ object PostingsCursor:
       override def row: Int                  = End
       override def advance(target: Int): Int = End
       override def frequency: Int            = 0
+      override def maxFrequency: Int         = 0
       override def position(i: Int): Int     = throw IndexOutOfBoundsException(i.toString)
 
 /**
@@ -76,6 +91,9 @@ trait PostingsSource:
     *   of their positions
     */
   def postings(field: Int, term: String, isPrefix: Boolean): PostingsCursor
+
+  /** The number of rows, live or not, that have a term in a field, if known without a cursor */
+  def termRowCount(field: Int, term: String): Option[Long] = None
 
 /**
   * The postings of the terms of one query, made by reading the texts of rows. For one thread

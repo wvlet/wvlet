@@ -53,6 +53,37 @@ class SearchMatcher(query: SearchQuery, source: PostingsSource):
       root.count(counts)
       true
 
+  // What holds for the rows up to boundUntil: none of them scores more than `bound`
+  private var boundUntil = -1
+  private var bound      = 0.0
+
+  /**
+    * Moves to the next live row that matches and may score at least `least`, passing over blocks of
+    * rows whose bounds say that none does. False after the last one. All calls take the same `bm25`
+    */
+  def nextAtLeast(bm25: Bm25, least: Double): Boolean =
+    var target = root.row
+    var found  = false
+    while !found && target != End do
+      target += 1
+      if target > boundUntil then
+        boundUntil = root.findBlock(target)
+        // The sum of a row's score may be rounded in another order
+        bound = root.bound(bm25) * (1 + 1e-9)
+      if bound < least then
+        target = boundUntil
+      else
+        target = root.advance(target)
+        if target != End && target > boundUntil then
+          // Look at the bounds of the block it is in
+          target -= 1
+        else
+          found = target != End && source.isLive(target)
+    if found then
+      java.util.Arrays.fill(counts, 0)
+      root.count(counts)
+    found
+
   /**
     * How many times the row has a phrase of the query, over all fields. 0 for a phrase in an
     * alternative (of an OR) that doesn't match the row as a whole, or in an excluded part
@@ -94,6 +125,16 @@ class SearchMatcher(query: SearchQuery, source: PostingsSource):
   )
 
   private def countRows(phrase: SearchNode.Phrase): Long =
+    val known =
+      if source.liveRowCount == source.rowCount && phrase.terms.size == 1 &&
+        phrase.fields.size == 1 && !phrase.terms.head.isPrefix
+      then
+        source.termRowCount(phrase.fields.head, phrase.terms.head.text)
+      else
+        None
+    known.getOrElse(countLiveRows(phrase))
+
+  private def countLiveRows(phrase: SearchNode.Phrase): Long =
     val cursor = cursorOf(phrase, source)
     var n      = 0L
     var r      = cursor.advance(0)
@@ -114,10 +155,21 @@ object SearchMatcher:
     /** Sets the number of occurrences in the current row for each phrase that adds to the score */
     def count(counts: Array[Int]): Unit
 
+    /**
+      * Finds the rows from the target on that [[bound]] holds for, as PostingsCursor.findBlock
+      * does, and returns the last of them
+      */
+    def findBlock(target: Int): Int
+
+    /** No row of those found scores more. 0 when none matches */
+    def bound(bm25: Bm25): Double
+
   private object NoRows extends Cursor:
     override def row: Int                        = End
     override def advance(target: Int): Int       = End
     override def count(counts: Array[Int]): Unit = ()
+    override def findBlock(target: Int): Int     = End
+    override def bound(bm25: Bm25): Double       = 0
 
   private def cursorOf(node: SearchNode, source: PostingsSource): Cursor =
     node match
@@ -146,11 +198,18 @@ object SearchMatcher:
     def row: Int
     def advance(target: Int): Int
     def frequency: Int
+    def findBlock(target: Int): Int
+    def maxFrequency: Int
+    def minLength: Int
 
   private class TermInField(postings: PostingsCursor) extends FieldCursor:
     override def row: Int                  = postings.row
     override def advance(target: Int): Int = postings.advance(target)
     override def frequency: Int            = postings.frequency
+
+    override def findBlock(target: Int): Int = postings.findBlock(target)
+    override def maxFrequency: Int           = postings.maxFrequency
+    override def minLength: Int              = postings.minLength
 
   private class TermsInField(postings: Array[PostingsCursor], offsets: Array[Int])
       extends FieldCursor:
@@ -176,6 +235,14 @@ object SearchMatcher:
           r += 1
         current = r
       current
+
+    override def findBlock(target: Int): Int =
+      postings.foldLeft(End)((end, p) => math.min(end, p.findBlock(target)))
+
+    override def maxFrequency: Int =
+      postings.foldLeft(Int.MaxValue)((n, p) => math.min(n, p.maxFrequency))
+
+    override def minLength: Int = postings.foldLeft(0)((n, p) => math.max(n, p.minLength))
 
     // Every occurrence of the first term is the start of at most one phrase
     private def countPhrases(): Int =
@@ -221,6 +288,9 @@ object SearchMatcher:
         i = 0
     row
 
+  private def firstEnd(nodes: Array[Cursor], target: Int): Int =
+    nodes.foldLeft(End)((end, n) => math.min(end, n.findBlock(target)))
+
   private class PhraseCursor(id: Int, fields: Array[FieldCursor]) extends Cursor:
     private var current = -1
 
@@ -243,6 +313,25 @@ object SearchMatcher:
           counts(id) += fields(i).frequency
         i += 1
 
+    override def findBlock(target: Int): Int =
+      fields.foldLeft(End)((end, f) => math.min(end, f.findBlock(target)))
+
+    // A row's length is at least that of any of its fields
+    override def bound(bm25: Bm25): Double =
+      var frequency = 0L
+      var length    = Int.MaxValue
+      fields.foreach { f =>
+        if f.maxFrequency > 0 then
+          frequency += f.maxFrequency
+          length = math.min(length, f.minLength)
+      }
+      if frequency == 0 then
+        0
+      else
+        bm25.score(id, math.min(frequency, Int.MaxValue).toInt, length)
+
+  end PhraseCursor
+
   private class AndCursor(nodes: Array[Cursor]) extends Cursor:
     private var current = -1
 
@@ -254,6 +343,15 @@ object SearchMatcher:
       current
 
     override def count(counts: Array[Int]): Unit = nodes.foreach(_.count(counts))
+
+    override def findBlock(target: Int): Int = firstEnd(nodes, target)
+
+    override def bound(bm25: Bm25): Double =
+      val bounds = nodes.map(_.bound(bm25))
+      if bounds.contains(0.0) then
+        0
+      else
+        bounds.sum
 
   private class OrCursor(nodes: Array[Cursor]) extends Cursor:
     private var current = -1
@@ -275,6 +373,9 @@ object SearchMatcher:
         n.count(counts)
     }
 
+    override def findBlock(target: Int): Int = firstEnd(nodes, target)
+    override def bound(bm25: Bm25): Double   = nodes.map(_.bound(bm25)).sum
+
   private class NotCursor(node: Cursor, excluded: Cursor) extends Cursor:
     override def row: Int = node.row
 
@@ -285,5 +386,7 @@ object SearchMatcher:
       r
 
     override def count(counts: Array[Int]): Unit = node.count(counts)
+    override def findBlock(target: Int): Int     = node.findBlock(target)
+    override def bound(bm25: Bm25): Double       = node.bound(bm25)
 
 end SearchMatcher
