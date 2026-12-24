@@ -235,7 +235,7 @@ wvlet job submit --server https://wvlet.example.com --cpus 8 --memory 16GB --fol
 wvlet job machines --server https://wvlet.example.com
 ```
 
-See [`wvlet job`](./cli-reference.md#wvlet-job) for all options.
+See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several commands in order, one per row of a query, or on a schedule, write them as [stages of a flow](../syntax/flow.md#shell-commands-with-sh).
 
 - Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user. They could also read the runner's token, so give its account `serve` on that machine and nothing else.
 - The runner connects to the server, never the other way around, and only over `https` or to `localhost`, for example through an ssh tunnel.
