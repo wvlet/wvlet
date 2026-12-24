@@ -1,0 +1,331 @@
+"""Prints what this machine does, one JSON line per sample. Runs on Linux with Python 3 alone.
+collect.py sends it over ssh. It only reads, and ends when its output closes. See design/monitoring.md"""
+import http.client
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+MAX_COMMAND = 500  # characters
+MAX_TASKS = 30  # per sample: a statement must stay under the server's limit of 64 KB
+MAX_FINISHED = 10  # per sample; the next ones report the rest
+FINISHED_DAYS = 14
+
+SECRET_NAME = r"[\w.-]*(?:token|secret|passw|pwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|auth)[\w.-]*"
+VALUE = r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"&;|]+)"
+SECRETS = [
+    (re.compile(rf"(?i)({SECRET_NAME}\s*[=:]\s*)(?:(?:bearer|basic)\s+)?{VALUE}"), r"\1***"),
+    (re.compile(rf"(?i)(--?{SECRET_NAME}\s+){VALUE}"), r"\1***"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), r"\1 ***"),
+    (re.compile(r"(\w+://)[^/\s@]+@"), r"\1***@"),
+    (re.compile(r"\b(?:gh[a-z]_|github_pat_|sk-|xox[a-z]-|glpat-|AKIA|AIza|eyJ)[\w.-]{8,}"), "***"),
+    # A long word that mixes cases and digits, unlike a path, a branch, or a commit
+    (re.compile(r"(?<![\w/.-])(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[\w+=-]{32,}(?![\w/.])"), "***"),
+]
+
+
+def redact(text):
+    for pattern, replacement in SECRETS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def command_text(argv):
+    """The command line without secrets, on one line"""
+    words = []
+    for word in argv:
+        if words and re.fullmatch(rf"(?i)--?{SECRET_NAME}", words[-1]):
+            word = "***"
+        words.append(word if word == "***" else redact(word))
+    # Redacted as one text too, for a secret that spans words
+    text = redact(" ".join(w if re.fullmatch(r"[\w@%+=:,./*$~-]+", w) else shlex.quote(w) for w in words))
+    text = re.sub(r"[\s\x00-\x1f\x7f]+", " ", text).strip()
+    return text if len(text) <= MAX_COMMAND else text[:MAX_COMMAND - 1] + "…"
+
+
+def flock_command(argv):
+    """What `flock [options] <file> <command>` runs, or None when it locks a file its caller opened"""
+    rest = argv[1:]
+    while rest and rest[0].startswith("-"):
+        takes_value = rest[0] in ("-w", "--wait", "--timeout", "-E", "--conflict-exit-code")
+        rest = rest[2 if takes_value else 1:]
+    if len(rest) < 2:
+        return None
+    return rest[2:] if rest[1] in ("-c", "--command") else rest[1:]
+
+
+class Machine:
+    """Reads /proc under a root folder, so that tests can use recorded files"""
+
+    def __init__(self, root="/", now=time.time):
+        self.root, self.now = Path(root), now
+        self.ticks = os.sysconf("SC_CLK_TCK")
+        self.boot = now() - float(self.read("proc/uptime").split()[0])
+
+    def read(self, path):
+        return (self.root / path).read_text(errors="replace")
+
+    def stat(self, pid):
+        """(parent, start in ticks since boot), or None when the process is gone"""
+        try:
+            fields = self.read(f"proc/{pid}/stat").rsplit(")", 1)[1].split()
+            return None if fields[0] == "Z" else (int(fields[1]), int(fields[19]))
+        except (OSError, IndexError):
+            return None
+
+    def argv(self, pid):
+        try:
+            return self.read(f"proc/{pid}/cmdline").rstrip("\0").split("\0")
+        except OSError:
+            return []
+
+    def folder(self, pid):
+        try:
+            return os.readlink(self.root / f"proc/{pid}/cwd")
+        except OSError:
+            return None
+
+    def started(self, pid):
+        stat = self.stat(pid)
+        return stat and int((self.boot + stat[1] / self.ticks) * 1000)
+
+    def first_child_start(self, pid):
+        try:
+            children = self.read(f"proc/{pid}/task/{pid}/children").split()
+        except OSError:
+            return None
+        return min((s for s in map(self.started, children) if s), default=None)
+
+    def lock_records(self, path):
+        """(pid, exclusive, waiting) of each user of a lock file"""
+        try:
+            status = os.stat(self.root / path.lstrip("/"))
+        except OSError:
+            return []
+        file = f"{os.major(status.st_dev):02x}:{os.minor(status.st_dev):02x}:{status.st_ino}"
+        records = []
+        for line in self.read("proc/locks").splitlines():
+            fields = line.split()
+            waiting = fields[1] == "->"
+            kind, _, mode, pid, where = fields[2:7] if waiting else fields[1:6]
+            if kind == "FLOCK" and where == file:
+                records.append((int(pid), mode == "WRITE", waiting))
+        return records
+
+    def openers(self, path):
+        """The processes that have a file open, oldest first. Slow, as it looks at every process"""
+        found = []
+        for folder in (self.root / "proc").iterdir():
+            if folder.name.isdigit():
+                try:
+                    if any(os.readlink(fd) == path for fd in (folder / "fd").iterdir()):
+                        stat = self.stat(folder.name)
+                        if stat:
+                            found.append((stat[1], int(folder.name)))
+                except OSError:
+                    pass  # it ended, or belongs to another user
+        return [pid for _, pid in sorted(found)]
+
+
+class Tasks:
+    def __init__(self, machine, host, locks, test_dir):
+        self.machine, self.host, self.locks, self.test_dir = machine, host, locks, test_dir
+        self.owners = {}  # the pid of a lock whose flock process is gone -> the process that holds it
+        self.reported = {}  # a finished test run -> the time of its status file
+
+    def sample(self):
+        runs = self.test_runs()
+        tasks, seen = list(runs.values()), set()
+        for path in self.locks:
+            for pid, exclusive, waiting in self.machine.lock_records(path):
+                seen.add(pid)
+                if pid in runs:
+                    runs[pid]["mode"] = "exclusive" if exclusive else "shared"
+                else:
+                    tasks.append(self.lock_user(path, pid, exclusive, waiting))
+        self.owners = {pid: owner for pid, owner in self.owners.items() if pid in seen}
+        # Unfinished ones first, should there be too many
+        return sorted(tasks, key=lambda t: t["state"] == "ended")[:MAX_TASKS]
+
+    def lock_user(self, path, pid, exclusive, waiting):
+        m = self.machine
+        task = {"kind": "lock", "state": "waiting" if waiting else "running", "pid": pid,
+                "mode": "exclusive" if exclusive else "shared", "waits_for": "the machine" if waiting else ""}
+        argv, stat = m.argv(pid), m.stat(pid)
+        is_flock = bool(argv) and os.path.basename(argv[0]) == "flock"
+        command, owner = argv, pid
+        if is_flock:
+            task["queued_at"] = m.started(pid)
+            command = flock_command(argv)
+            if command is None:  # `flock 9`, run by the script that opened the file
+                owner = stat[0] if stat else pid
+                command = m.argv(owner)
+            elif not waiting:
+                task["started_at"] = m.first_child_start(pid)
+        elif stat is None:
+            # That flock ended after it took the lock for its script
+            owner = self.owners.get(pid) or next(iter(m.openers(path)), pid)
+            command = m.argv(owner)
+        self.owners[pid] = owner
+        owner_stat = m.stat(owner)
+        # The pid of the lock's record, as a script may take the lock several times
+        task["id"] = f"{self.host}/{pid}-{owner_stat[1] if owner_stat else 0}"
+        task["command"] = command_text(command) or "(unknown process)"
+        task["folder"] = m.folder(owner)
+        return task
+
+    def test_runs(self):
+        """The runs of scripts/remote-test by their pid: live ones, and those that finished since the last sample"""
+        runs, finished = {}, 0
+        if not self.test_dir:
+            return runs
+        logs = self.machine.root / self.test_dir.lstrip("/") / "logs"
+        try:
+            folders = [f for f in logs.iterdir() if re.fullmatch(r"\d+-\d+", f.name)]
+        except OSError:
+            return runs
+        for folder in folders:
+            pid, created = map(int, folder.name.split("-"))
+            argv = self.machine.argv(pid)
+            alive = any(a.endswith("/host.py") for a in argv[:3])
+            task = {"id": f"{self.host}/test-{folder.name}", "kind": "remote-test", "pid": pid,
+                    "log_path": f"{self.test_dir}/logs/{folder.name}"}
+            try:
+                file = folder / "status.json"
+                changed = file.stat().st_mtime
+                status = json.loads(file.read_text())
+            except (OSError, ValueError):
+                if not alive:
+                    continue  # of a version that keeps no status: nothing tells how it ended
+                changed, status = None, self.old_status(pid, created, argv, folder)
+            if status["state"] == "ended" or not alive:
+                old = changed < self.machine.now() - FINISHED_DAYS * 86400
+                if old or self.reported.get(folder.name) == changed or finished == MAX_FINISHED:
+                    continue
+                self.reported[folder.name] = changed
+                finished += 1
+            if status["state"] != "ended" and not alive:
+                status.update(state="ended", result="lost", ended_at=int(changed * 1000))
+            task.update({k: status.get(k) for k in
+                         ("state", "waits_for", "step", "result", "queued_at", "started_at", "ended_at")})
+            task["command"] = command_text(["remote-test", *status["command"]])
+            runs[pid if task["state"] != "ended" else folder.name] = task
+        return runs
+
+    def old_status(self, pid, created, argv, folder):
+        records = [r for path in self.locks for r in self.machine.lock_records(path) if r[0] == pid]
+        holds = any(not waiting for _, _, waiting in records)
+        steps = sorted(folder.glob("*.log"), key=lambda f: f.stat().st_mtime)
+        return {"state": "running" if holds else "waiting", "waits_for": "" if holds else "the machine",
+                "step": steps[-1].stem if steps else "", "queued_at": created * 1000,
+                "command": argv[4:]}  # python3 host.py <commit> <ref> <arguments>
+
+
+class Load:
+    def __init__(self, machine, disk):
+        self.machine, self.disk = machine, disk
+        self.cpu, self.container_cpu, self.gpu = None, {}, True
+
+    def host(self):
+        read = self.machine.read
+        memory = {k: int(v.split()[0]) * 1024 for k, v in
+                  (line.split(":") for line in read("proc/meminfo").splitlines())}
+        loads = [float(x) for x in read("proc/loadavg").split()[:3]]
+        disk = os.statvfs(self.disk)
+        sample = {"cpu_percent": self.cpu_percent(), "load1": loads[0], "load5": loads[1], "load15": loads[2],
+                  "memory_used_bytes": memory["MemTotal"] - memory["MemAvailable"],
+                  "swap_used_bytes": memory["SwapTotal"] - memory["SwapFree"],
+                  "disk_used_bytes": (disk.f_blocks - disk.f_bfree) * disk.f_frsize,
+                  "disk_total_bytes": disk.f_blocks * disk.f_frsize}
+        sample.update(self.gpu_load())
+        return sample, memory["MemTotal"]
+
+    def cpu_percent(self):
+        """The share of all CPUs in use since the last sample; none for the first one"""
+        times = [int(x) for x in self.machine.read("proc/stat").splitlines()[0].split()[1:9]]
+        total, idle = sum(times), times[3] + times[4]
+        last, self.cpu = self.cpu, (total, idle)
+        if last is None or total <= last[0]:
+            return None
+        return round(100 * (1 - (idle - last[1]) / (total - last[0])), 1)
+
+    def gpu_load(self):
+        names = ("gpu_percent", "gpu_watts", "gpu_celsius")
+        if not self.gpu:
+            return {}
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,power.draw,temperature.gpu", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=5).stdout.splitlines()
+        except FileNotFoundError:
+            self.gpu = False
+            return {}
+        except subprocess.TimeoutExpired:
+            return {}
+        values = {}
+        for name, value in zip(names, out[0].split(",") if out else []):
+            try:
+                values[name] = float(value)
+            except ValueError:
+                pass  # [N/A]
+        return values
+
+    def containers(self):
+        """The running containers, or None when Docker doesn't tell"""
+        try:
+            connection = http.client.HTTPConnection("localhost", timeout=5)
+            connection.sock = socket.socket(socket.AF_UNIX)
+            connection.sock.settimeout(5)
+            connection.sock.connect("/var/run/docker.sock")
+            connection.request("GET", "/containers/json")
+            found = json.loads(connection.getresponse().read())
+            connection.close()
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+        rows, usage, now = [], {}, time.monotonic()
+        for c in found:
+            group = Path("/sys/fs/cgroup/system.slice", f"docker-{c['Id']}.scope")
+            row = {"container_id": c["Id"][:12], "name": c["Names"][0].lstrip("/") if c["Names"] else "",
+                   "image": c["Image"], "created_at": c["Created"] * 1000}
+            try:
+                used = int((group / "cpu.stat").read_text().split()[1])
+                usage[c["Id"]] = (used, now)
+                if c["Id"] in self.container_cpu:
+                    before, then = self.container_cpu[c["Id"]]
+                    # Of one CPU, as docker stats shows it
+                    row["cpu_percent"] = round((used - before) / (now - then) / 1e4, 1)
+                row["memory_bytes"] = int((group / "memory.current").read_text())
+            except (OSError, ValueError):
+                pass
+            rows.append(row)
+        self.container_cpu = usage
+        return rows
+
+
+def main():
+    config = json.loads(sys.argv[1])
+    os.nice(10)
+    machine = Machine()
+    tasks = Tasks(machine, config["name"], config.get("locks", []), config.get("test_dir"))
+    load = Load(machine, config.get("disk", "/"))
+    while True:
+        begin = time.time()
+        sample, memory = load.host()
+        found = tasks.sample()
+        used = os.times()
+        print(json.dumps({"sampled_at": int(begin * 1000), "cpus": os.cpu_count(), "memory_bytes": memory,
+                          "load": sample, "containers": load.containers(), "tasks": found,
+                          "sampler_cpu_seconds": round(sum(used[:4]), 3)}), flush=True)
+        time.sleep(max(0.1, config["interval"] - (time.time() - begin)))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (BrokenPipeError, KeyboardInterrupt):
+        os._exit(0)  # the collector is gone

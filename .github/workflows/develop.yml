@@ -38,6 +38,12 @@ jobs:
               - '**.scala'
               - '**.sbt'
               - SCALA_VERSION
+            scripts:
+              - '.github/workflows/develop.yml'
+              - 'scripts/**'
+      - name: Test the scripts
+        if: ${{ steps.filter.outputs.scripts == 'true' }}
+        run: python3 -m unittest discover scripts/monitor/test
       - uses: actions/setup-java@v6
         if: ${{ steps.filter.outputs.src == 'true' }}
         with:

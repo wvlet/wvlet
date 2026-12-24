@@ -65,6 +65,7 @@ Read the matching page before changing these areas.
 | Engine | [`design/engine.md`](design/engine.md) | Put every change behind an `Optimization` toggle (listed in `OptimizerOptionsTest`), except plan-identical refactors; regenerate golden plans after an intended plan change; raise coverage ratchets, never lower them |
 | Stdlib | [`design/stdlib.md`](design/stdlib.md) | After changing `wvlet-stdlib/module/standard/*.wv` or bumping an engine dependency, regenerate the DuckDB and Trino catalogs, the docs page, and `spec/snowflake-sql`; run `SnowflakeStdLibSpec` locally before changing an `in snowflake` variant |
 | Testing | [`design/testing.md`](design/testing.md) | `TyperCoverageCheck` thresholds only go up |
+| Monitoring | [`design/monitoring.md`](design/monitoring.md) | Never change the columns or indexes of a table in `scripts/monitor/schema.sql`: add a table; `status.json` of `scripts/remote/host.py` and the sampler change together |
 | Platforms | [`design/platforms.md`](design/platforms.md) | Shared tests that need DuckDB skip themselves on Native; run `langNative/testOnly *DuckDB*` locally after changing native bindings |
 | Connectors | [`design/connectors.md`](design/connectors.md) | Register new connectors through `ConnectorFactoryProvider`; main code never references a connector module's classes |
 | User-defined functions | [`design/udf.md`](design/udf.md) | UDF calls stay opaque to the optimizer and run only on the Wvlet engine; a change to where they may run in federation updates `Cut.lean` first; `udf.enabled` stays off in the server |

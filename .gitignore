@@ -68,3 +68,5 @@ website/static/runner
 .worktree
 # Python SDK: native libraries copied in by .github/scripts/build-python-wheels.sh
 sdks/python/wvlet/libs/
+
+__pycache__/
