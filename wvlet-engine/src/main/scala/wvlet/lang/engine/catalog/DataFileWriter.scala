@@ -276,7 +276,7 @@ object DataFileWriter extends LogSupport:
       schema: Schema,
       batches: IterableOnce[Batch],
       fieldIds: Seq[Int],
-      rowGroupRows: Int = defaultRowGroupRows
+      rowGroupRows: Int = defaultRowGroupRows(onObjectStore = false)
   ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     val options = writeOptionsOf(Map.empty)
@@ -352,13 +352,19 @@ object DataFileWriter extends LogSupport:
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
   val RowGroupRows: Int = 1 << 17
 
+  /** [[RowGroupRows]] on an object store, where a scan sends requests for each row group */
+  val ObjectStoreRowGroupRows: Int = 1 << 20
+
   private val SampleRows = 16 * 1024
   // The first rows of a file may take far fewer bytes than later ones
   private val MinRowGroupBytes = 4L << 20
 
-  private[engine] def defaultRowGroupRows: Int =
+  private[engine] def defaultRowGroupRows(onObjectStore: Boolean): Int =
     if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
-      RowGroupRows
+      if onObjectStore then
+        ObjectStoreRowGroupRows
+      else
+        RowGroupRows
     else
       Int.MaxValue
 

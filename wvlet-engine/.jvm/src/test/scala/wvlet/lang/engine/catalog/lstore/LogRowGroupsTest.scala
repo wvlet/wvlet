@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.test.UniTest
 
 /** The row groups of a warehouse's data files (`warehouse_row_group_rows`) */
@@ -45,8 +46,11 @@ class LogRowGroupsTest extends UniTest:
   )
 
   // The rows of each row group of the one data file of a table of `batches`
-  private def groupsOf(batches: Seq[Batch]): Seq[Long] =
-    val root   = s"target/engine-lstore-row-groups/${System.nanoTime()}"
+  private def groupsOf(
+      batches: Seq[Batch],
+      folder: String = "target/engine-lstore-row-groups"
+  ): Seq[Long] =
+    val root   = s"${folder}/${System.nanoTime()}"
     val schema = Schema(
       batches.head.columns.indices.map(c => Field(s"c${c}", PType.Int64)).toIndexedSeq
     )
@@ -82,6 +86,12 @@ class LogRowGroupsTest extends UniTest:
   test("end row groups at about the row limit with columns of few values") {
     val rows = 6 * limit
     checkGroups(groupsOf((0 until rows by 65536).map(i => batch(i, i + 65536, 8))), rows)
+  }
+
+  test("write larger row groups on an object store") {
+    LogDatabases.setStore("s3://row-groups", MemoryObjectStore())
+    val n = 3 * limit
+    groupsOf(Seq(batch(0, n)), "s3://row-groups/db") shouldBe Seq(n.toLong)
   }
 
   test("write one row group for few rows, or with warehouse_row_group_rows off") {

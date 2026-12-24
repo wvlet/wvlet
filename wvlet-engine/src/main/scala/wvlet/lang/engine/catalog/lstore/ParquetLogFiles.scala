@@ -43,7 +43,7 @@ object ParquetLogFiles extends LogFileFormat:
     schema,
     rows,
     columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype)),
-    rowGroupRows.getOrElse(DataFileWriter.defaultRowGroupRows)
+    rowGroupRows.getOrElse(DataFileWriter.defaultRowGroupRows(onObjectStore = false))
   )
 
   override def table(version: LogTableVersion): LogTable = ParquetLogTable(version)

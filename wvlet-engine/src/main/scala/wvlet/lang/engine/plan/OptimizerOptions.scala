@@ -912,8 +912,8 @@ enum Optimization(val name: String):
 
   /**
     * The data files that a write to an L-Store or Iceberg table makes hold a row group per
-    * `DataFileWriter.RowGroupRows` rows, so that a scan of a few files still reads them on every
-    * core. Off, a row group ends only at 128 MB
+    * `DataFileWriter.RowGroupRows` rows (more on an object store), so that a scan of a few files
+    * still reads them on every core. Off, a row group ends only at 128 MB
     */
   case WarehouseRowGroupRows extends Optimization("warehouse_row_group_rows")
 
