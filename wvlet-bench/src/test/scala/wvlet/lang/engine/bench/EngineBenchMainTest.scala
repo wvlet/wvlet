@@ -58,6 +58,53 @@ class EngineBenchMainTest extends UniTest:
     EngineBenchMain.validate(Seq("--help"))
   }
 
+  test("time L-Store tables with rows upserted by key against compacted ones") {
+    intercept[WvletLangException](UpsertBenchOption(percents = "0").validate())
+    intercept[WvletLangException](UpsertBenchOption(queries = "q1").validate())
+    val out = Files.createTempDirectory(Paths.get("target"), "upsert-bench-test").toString
+    Seq("random", "recent").foreach { pattern =>
+      UpsertBench.run(
+        UpsertBenchOption(
+          percents = "10",
+          pattern = pattern,
+          commits = 2,
+          runs = 1,
+          ab = "lstore_delete_pruning",
+          db = s"${out}/db",
+          dataDir = "spec/tpch/data",
+          outDir = out
+        )
+      )
+      // Three arms, a warm-up and one run each
+      Files.readAllLines(Paths.get(out, s"upserts-${pattern}-sf1.tsv")).size shouldBe
+        1 + UpsertBench.queries.size * 3 * 2
+    }
+  }
+
+  test("compare L-Store tables with their data files and with the files they came from") {
+    val out = Files.createTempDirectory(Paths.get("target"), "lstore-bench-test").toString
+    LStoreBaseline.parse("") shouldBe None
+    intercept[IllegalArgumentException](LStoreBaseline.parse("both"))
+    Seq("files", "source").foreach { baseline =>
+      val opts = EngineBenchOption(
+        queries = "q1,q3",
+        runs = 1,
+        lstore = baseline,
+        lstoreDir = s"${out}/db",
+        outDir = s"${out}/${baseline}",
+        contents = true
+      )
+      EngineBench.runBench(
+        "tpch",
+        "spec/tpch",
+        "spec/tpch/data",
+        EngineBench.tables,
+        opts.benchOptions(Nil)
+      )
+      Files.readAllLines(Paths.get(opts.outDir, "tpch-sf1-ab.tsv")).size shouldBe 3
+    }
+  }
+
   test("require dist's data folder and check its optimizations before starting a JVM") {
     intercept[WvletLangException](DistBenchOption().validate()).getMessage shouldContain "--data"
     intercept[WvletLangException](DistBenchOption(data = "no-such-dir").validate())
