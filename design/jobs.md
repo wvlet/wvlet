@@ -40,6 +40,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 - [`runner.py`](../scripts/runner/runner.py) is Python because the JVM can't take the `flock(2)` locks that the machines' other users hold, and a JVM beside a benchmark costs memory. Rules it keeps:
   - A supervisor process per task holds the machine's lock and starts the command in its own session. The runner's end closes the supervisor's stdin, so a killed runner leaves no command behind.
   - With `--ssh`, the supervisor runs on the machine and the runner elsewhere, so that no token has to be on a machine that runs others' commands. The runner sends its own source as the first line, so nothing is installed there.
+  - The runner sends each supervisor a sign of life every 10 s, and a supervisor that gets none for 60 s stops its command. After a network that drops silently, the command would otherwise run on with the lock, unknown to the server.
   - The command gets `WVLET_TASK_LOCK` (`exclusive` or `shared`) when the runner holds the machine's lock. Scripts that take the lock themselves ([`bench-lock`](../scripts/runner/bench-lock), `scripts/remote/host.py`) don't take it again then: they would wait for their own task.
   - A command whose supervisor was killed has lost the machine's lock, so the runner stops it and lets the lease end as LOST.
   - The command starts only after the lock is held and `startTask` was accepted. While the server is away, running commands go on.

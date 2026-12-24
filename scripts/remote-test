@@ -49,18 +49,39 @@ command="python3 '$dir/$bin/host.py' $commit refs/runs/$run$args"
 
 if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
   machine="${WVLET_TEST_MACHINE:?Set it to the name of $host in the job queue}"
-  wvlet() { "${WVLET_CLI:-wvlet}" job "$1" --server "$WVLET_TEST_QUEUE" "${@:2}"; }
-  if wvlet machines | grep -q "^$machine"$'\tconnected'; then
+  cli=("${WVLET_CLI:-wvlet}" job)
+  server=(--server "$WVLET_TEST_QUEUE")
+  if "${cli[@]}" machines "${server[@]}" | grep -q "^$machine"$'\tconnected'; then
     # What host.py gives its containers, and a little more than its time limits
     needs=(--cpus 6 --memory 16GB)
     [ "$1" != --full ] || needs=(--cpus 18 --memory 48GB)
-    job=$(wvlet submit -m "$machine" "${needs[@]}" --time-limit 45m -C '~' "$command" | cut -f1)
+    job="" follower=""
+    cancel() {
+      trap - INT TERM HUP
+      [ -z "$follower" ] || kill "$follower" 2>/dev/null || true
+      [ -z "$job" ] || "${cli[@]}" cancel "${server[@]}" "$job" >&2 || true
+      exit 130
+    }
+    trap cancel INT TERM HUP
+    job=$("${cli[@]}" submit "${server[@]}" -m "$machine" "${needs[@]}" --time-limit 45m -C '~' "$command" | cut -f1)
     [ -n "$job" ] || exit 1
     echo "Job $job on $machine" >&2
-    trap 'wvlet cancel "$job" >&2; exit 130' INT TERM HUP
-    status=0
-    wvlet logs -f "$job" || status=$?
-    exit "$status"
+    for _ in $(seq 60); do
+      status=0
+      # In the background, as a trap waits for a command in the foreground
+      "${cli[@]}" logs "${server[@]}" -f "$job" &
+      follower=$!
+      wait "$follower" || status=$?
+      [ "$status" -ne 0 ] || exit 0
+      case "$("${cli[@]}" show "${server[@]}" "$job" | awk '/^state/ { print toupper($2) }' || true)" in
+        FINISHED) exit 0 ;;
+        FAILED | CANCELED | LOST) exit "$status" ;;
+      esac
+      echo "Lost the server, but the job may still run. Following it again" >&2
+      sleep 10
+    done
+    echo "Gave up on the server. The job may still run: wvlet job show $job" >&2
+    exit 1
   fi
   echo "No runner of $machine answers through $WVLET_TEST_QUEUE. Using the machine's lock" >&2
 fi

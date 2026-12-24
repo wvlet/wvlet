@@ -258,6 +258,9 @@ class MachineRunnerTest extends UniTest:
       val ok = e.submit(TaskSpec("pwd; echo lock: $WVLET_TASK_LOCK; exit 6"))
       e.awaitState(ok, JobState.FAILED).exitCode shouldBe Some(6)
       e.log(ok) shouldBe s"${e.dir.toRealPath()}\nlock: shared\n"
+      // Leaves the process group with the output open
+      val escapes = "python3 -c 'import os, time; os.setsid(); time.sleep(40)' & sleep 1; echo done"
+      e.awaitState(e.submit(TaskSpec(escapes)), JobState.FINISHED)
       val alone = e.submit(TaskSpec("echo $WVLET_TASK_LOCK").withExclusive(true))
       e.awaitState(alone, JobState.FINISHED)
       e.log(alone) shouldBe "exclusive\n"
