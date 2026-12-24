@@ -156,7 +156,7 @@ object FullExpiry:
     CatalogTruncation.truncate(main, record, now)
     val named =
       CatalogExpiry.branchesOf(main).flatMap(b => referenced(b, Long.MaxValue).keys).toSet ++
-        IcebergExport.exportedPaths(storage, scopes)
+        pinned ++ IcebergExport.exportedPaths(storage, scopes)
     val garbage = files(storage).filter(p =>
       !named.contains(p) && storage.info(p).exists(_.modifiedMillis < now - LogStorage.GraceMillis)
     )
