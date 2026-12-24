@@ -157,6 +157,13 @@ class Machine:
         except OSError:
             return []
 
+    def is_queued(self, pid):
+        """Whether the runner of the job queue started it"""
+        try:
+            return "\0WVLET_TASK_LOCK=" in "\0" + self.read(f"proc/{pid}/environ")
+        except OSError:
+            return False
+
     def folder(self, pid):
         try:
             return os.readlink(self.root / f"proc/{pid}/cwd")[:MAX_FOLDER]
@@ -281,6 +288,8 @@ class Tasks:
             except (OSError, ValueError):
                 if not alive:
                     continue  # of a version that keeps no status: nothing tells how it ended
+                if self.machine.is_queued(pid):
+                    continue  # the server's queue tells about it
                 changed, status = None, self.old_status(pid, created, argv, folder)
             if status["state"] == "ended" or not alive:
                 old = changed < self.machine.now() - FINISHED_DAYS * 86400
