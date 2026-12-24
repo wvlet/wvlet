@@ -148,6 +148,9 @@ class DropPartitionsBenchTest extends UniTest:
       val setsBefore          = sets(tables(0))
       val live                =
         store.keys.filter(k => tables.tail.exists(t => k.contains(s"/partition_sets/${t}/"))).toSet
+      // Later passes rely on what an earlier one checked
+      if conf.contains("warm") then
+        catalog.expire(Some(RetentionPolicy(days = 3.0, versions = 1, droppedDays = 3.0)))
       slow = true
 
       val latencies = ConcurrentLinkedQueue[(Long, Double)]()

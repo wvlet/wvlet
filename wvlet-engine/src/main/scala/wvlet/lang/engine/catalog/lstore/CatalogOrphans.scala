@@ -71,16 +71,30 @@ object CatalogOrphans extends LogSupport:
   // Marks a dropped branch's folder; the folder goes once the mark is older than the grace period
   private val droppedMark = "dropped"
 
-  /**
-    * Removes the garbage of the database of `c` older than `graceMillis` at time `now`. `sets`
-    * holds the partition sets the expiry pass before it read, which aren't read again
-    */
+  // Files are looked for this long before the last check's cutoff again
+  private val marginMillis = 24L * 3600 * 1000
+
+  /** Removes the garbage of the database of `c` older than `graceMillis` at time `now` */
   def remove(
       c: LogCatalog,
       now: Long = System.currentTimeMillis(),
-      graceMillis: Long = DefaultGraceMillis,
-      sets: Option[PassPartitionSets] = None
+      graceMillis: Long = DefaultGraceMillis
   ): Orphans =
+    val sets = PassPartitionSets(c.relations.setSource)
+    removeSince(c, now, graceMillis, sets, None)._1
+
+  /**
+    * [[remove]], where data files the pass of record `last` checked are left out, unless a branch
+    * or an export is gone since. `pass` holds the partition sets read so far. Returns also what
+    * this call checked
+    */
+  private[lstore] def removeSince(
+      c: LogCatalog,
+      now: Long,
+      graceMillis: Long,
+      pass: PassPartitionSets,
+      last: Option[PassRecord]
+  ): (Orphans, PassRecord) =
     val storage = c.database
     val cutoff  = now - graceMillis
     // Sizes and times come with the listings: one request per folder on an object store
@@ -104,7 +118,7 @@ object CatalogOrphans extends LogSupport:
       WorkspaceGc.Folder
     )
     val found = LogCatalog.parallelCalls(folders.size)(i => storage.listInfo(folders(i)).toList)
-    found.foreach(listed ++= _)
+    folders.zip(found).filterNot(_._1 == "data/").foreach(listed ++= _._2)
     val paths       = folders.zip(found.map(_.map(_._1))).toMap
     val staged      = paths("staging/")
     val branchFiles = paths("branches/")
@@ -116,7 +130,6 @@ object CatalogOrphans extends LogSupport:
     storage.deleteAll(stale)
     val openTx = open_.map(_.stripPrefix("staging/")).toSet
 
-    val candidates = Seq("data/", "partition_sets/", "segments/").flatMap(paths)
     // Roots by seq: `roots/latest` is a hint, which every root write replaces
     val mainRoots = rootFiles.filter(LogStorage.rootSeqOf(_).isDefined)
 
@@ -130,11 +143,13 @@ object CatalogOrphans extends LogSupport:
     )
     val live  = CatalogExpiry.branchesOf(c, branches)
     val named = collection.mutable.Set.empty[String]
-    val pass  = sets.getOrElse(PassPartitionSets(c.relations.setSource))
-    live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue, pass).keys)
+    live.foreach(b => named ++= b.relations.partitionSets.entries.flatMap(_._2.map(_.row.set.path)))
     // Files of Iceberg exports, which a truncated log may no longer reference, and the files of
     // export folders that no export names
-    val (exported, exportFiles) = IcebergExport.unnamed(storage, live.map(IcebergExport.scopeOf))
+    val (exported, exportFiles, exports) = IcebergExport.unnamed(
+      storage,
+      live.map(IcebergExport.scopeOf)
+    )
     named ++= exported
     // The roots this process adopted, which its reads use
     live.flatMap(_.root).foreach(r => named ++= setsOf(r))
@@ -158,6 +173,20 @@ object CatalogOrphans extends LogSupport:
         }
     def isRootFile(path: String): Boolean =
       path.startsWith("partition_sets/") || path.startsWith("segments/")
+    val branchIds = live.map(_.branchId).toSet
+    val since     = last.filter(r => r.branches.subsetOf(branchIds) && r.exports.subsetOf(exports))
+    // Data files to look up in the partition sets, which few passes have
+    val data = found(folders.indexOf("data/")).filter { (p, info) =>
+      since.forall(r =>
+        r.held.contains(p) || info.forall(_.modifiedMillis >= r.cutoffMillis - marginMillis)
+      )
+    }
+    listed ++= data
+    val unknown = data
+      .map(_._1)
+      .filter(p => !named.contains(p) && !isStaged(p, openTx) && old(p).isDefined)
+    named ++= namedAmong(unknown, live, pass, since.map(_ => p => listed(p).map(_.modifiedMillis)))
+    val candidates = data.map(_._1) ++ paths("partition_sets/") ++ paths("segments/")
     def isNamed(path: String): Boolean =
       named.contains(path) || isStaged(path, openTx) ||
         (isRootFile(path) && rootSets.forall(_.contains(path)))
@@ -215,17 +244,74 @@ object CatalogOrphans extends LogSupport:
     )
     // Records pin objects for a whole grace period, whatever shorter one this pass uses
     val merges  = StagedMerges.collect(storage, workspaceCutoff)
+    val checked = PassRecord(cutoff, now, branchIds, exports)
     val deleted =
       files ++ exportOrphans ++ rootFiles_ ++ setFiles ++ staleRecords_ ++ subscriptions ++ merges
-    Orphans(
+    val orphans_ = Orphans(
       deleted.size + dropped._2,
       deleted.map(_._2).sum + droppedBytes,
       stale.size,
       dropped._1,
       objects
     )
+    (orphans_, checked)
 
-  end remove
+  end removeSince
+
+  // Which of the data files `files` the log of a branch in `live` references. With their times
+  // (`timeOf`), first looks in the partition sets with files committed since the oldest of them,
+  // where a live file is; only a file found in none of those needs every set
+  private def namedAmong(
+      files: Seq[String],
+      live: Seq[LogCatalog],
+      pass: PassPartitionSets,
+      timeOf: Option[String => Option[Long]]
+  ): Set[String] =
+    def among(paths: Seq[String], skipped: LogCatalog => Set[String]): Set[String] =
+      if paths.isEmpty then
+        Set.empty
+      else
+        val wanted = paths.toSet
+        live
+          .flatMap(b =>
+            CatalogExpiry
+              .referenced(b, Long.MaxValue, pass, skipped(b))
+              .keysIterator
+              .filter(wanted.contains)
+          )
+          .toSet
+    val recent =
+      timeOf match
+        case Some(f) if files.nonEmpty =>
+          val from = files.flatMap(p => f(p)).minOption.getOrElse(0L) - 3600 * 1000
+          among(files, setsBefore(_, from))
+        case _ =>
+          Set.empty[String]
+    recent ++ among(files.filterNot(recent.contains), _ => Set.empty)
+
+  // The partition sets of branch `b` whose files were all committed before time `from`
+  private def setsBefore(b: LogCatalog, from: Long): Set[String] =
+    val head  = b.head
+    val first = CatalogExpiry
+      .timesOf(b, head)
+      .collectFirst {
+        case (seq, t) if t >= from =>
+          seq
+      }
+      .getOrElse(head + 1)
+    val own = b
+      .relations
+      .partitionSets
+      .entries
+      .flatMap(_._2.filter(_.addedSeq < first).map(_.row.set.path))
+    val inRoot = b
+      .relations
+      .root
+      .toSeq
+      .flatMap(_.sets)
+      .filter(_.index.exists(_.last.seq < first))
+      .map(_.set.path)
+    own.toSet ++ inRoot
 
   // The partition sets and segments a root names
   private def setsOf(r: CatalogRoot): Set[String] = r.partitionSetPaths ++ r.segments.map(_.path)
