@@ -126,7 +126,16 @@ class ObjectLogStorage(
     Int.MaxValue
   ).map((p, i) => p -> fileInfo(i))
 
+  // uni returns the whole listing, which is garbage once the entries to keep are out of it
+  override def listInfoWhere(
+      prefix: String
+  )(keep: (String, Option[LogFileInfo]) => Boolean): Seq[(String, Option[LogFileInfo])] =
+    objectsOf(prefix).map((p, o) => p -> fileInfo(o)).filter((p, i) => keep(p, i)).toIndexedSeq
+
   private def listed(prefix: String, after: Option[String], limit: Int): Seq[(String, ObjectInfo)] =
+    objectsOf(prefix).filter((p, _) => after.forall(p > _)).toSeq.sortBy(_._1).take(limit)
+
+  private def objectsOf(prefix: String): Iterator[(String, ObjectInfo)] =
     LogStorage.checkPrefix(prefix)
     val objects = call("list", prefix)(store.list(uriOf(prefix), recursive = true))
     objects
@@ -134,10 +143,7 @@ class ObjectLogStorage(
       .filter(o => !o.isDirectory && o.uri.key.startsWith(base))
       .map(o => o.uri.key.stripPrefix(base) -> o)
       // Names another tool made under the prefix that the format never uses, such as `a//b`
-      .filter((p, _) => p.startsWith(prefix) && after.forall(p > _) && isStoragePath(p))
-      .toSeq
-      .sortBy(_._1)
-      .take(limit)
+      .filter((p, _) => p.startsWith(prefix) && isStoragePath(p))
 
   private def isStoragePath(path: String): Boolean =
     try
