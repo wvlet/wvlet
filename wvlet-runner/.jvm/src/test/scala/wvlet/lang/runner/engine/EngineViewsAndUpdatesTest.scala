@@ -202,7 +202,8 @@ class EngineViewsAndUpdatesTest extends UniTest:
   test("refuse an update of an in-memory table in a transaction block") {
     val path = s"target/engine-views/${System.nanoTime()}"
     withSession(s"create database '${path}' as stored", items) { db =>
-      db.failure("transaction {\n  from items update price = 0\n}") shouldContain "transaction block"
+      db.failure("transaction {\n  from items update price = 0\n}") shouldContain
+        "transaction block"
       db.rows("from items select price order by price") shouldBe List(List("10"), List("20"))
     }
   }
