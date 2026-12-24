@@ -133,14 +133,17 @@ class QueryServiceTest extends UniTest:
   test("save and test the rows of each group on a screen that shows samples") {
     val saved = QueryRequest(
       query =
-        s"${grouped.stripSuffix(" order by k")} save to grouped_rows\nfrom grouped_rows select k, array_length(_) as n order by k",
+        s"${grouped.stripSuffix(
+            " order by k"
+          )} save to grouped_rows\nfrom grouped_rows select k, array_length(_) as n order by k",
       querySelection = QuerySelection.All,
       groupPreview = true
     )
-    val rows = awaitCompletion(service.enqueue(saved).queryId)
-      .result
-      .getOrElse(fail("result was not populated"))
-      .rows
+    val rows =
+      awaitCompletion(service.enqueue(saved).queryId)
+        .result
+        .getOrElse(fail("result was not populated"))
+        .rows
     rows.map(_.map(v => Option(v).map(_.toString).orNull)) shouldBe
       List(List("a", "2"), List("b", "1"))
     val tested = QueryRequest(
