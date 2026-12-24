@@ -46,7 +46,8 @@ import scala.collection.mutable
   * `wvlet-oltp/scripts/pg-host-bench.sh` runs both.
   *
   * Options (`--name=value`): target (wvlet, api, server, load), url (server), workload (ycsb-a,
-  * ycsb-b, tpcc), clients, seconds, warmup (seconds), records (YCSB), warehouses, customers (per
+  * ycsb-b, tpcc), clients, seconds, warmup (seconds), transactions (of each kind per client, run
+  * instead of the warm-up and measured seconds), records (YCSB), warehouses, customers (per
   * district), items (TPC-C), iso (si or ssi), dir (the OLTP store folder; in memory without it),
   * plan-cache (wvlet: true or false), and fixed-width (wvlet: pad numbers so each kind of statement
   * has one shape).
@@ -59,6 +60,7 @@ object O1Bench extends LogSupport:
       clients: Int = 16,
       seconds: Int = 30,
       warmup: Int = 5,
+      transactions: Option[Int] = None,
       records: Int = 1000000,
       warehouses: Int = 4,
       customersPerDistrict: Int = 3000,
@@ -91,6 +93,8 @@ object O1Bench extends LogSupport:
           o.copy(seconds = v.toInt)
         case Array("warmup", v) =>
           o.copy(warmup = v.toInt)
+        case Array("transactions", v) =>
+          o.copy(transactions = Some(v.toInt))
         case Array("records", v) =>
           o.copy(records = v.toInt)
         case Array("warehouses", v) =>
@@ -123,6 +127,8 @@ object O1Bench extends LogSupport:
     *   the latency of one statement call
     * @param retries
     *   tries that failed with a commit conflict or an expired read version
+    * @param seconds
+    *   the measured time: `options.seconds`, or how long a fixed number of transactions took
     */
   case class Result(
       options: Options,
@@ -130,19 +136,26 @@ object O1Bench extends LogSupport:
       kinds: Seq[Latency],
       attempts: Seq[Latency],
       retries: Long,
+      seconds: Double,
       consistent: Option[Boolean]
   ):
-    def commitsPerSecond: Double = commits / options.seconds.toDouble
+    def commitsPerSecond: Double = commits / seconds
 
     /** The share of tries that failed and were retried */
     def abortRate: Double = retries.toDouble / (commits + retries).max(1)
 
     def report: String =
-      val o = options
+      val o           = options
+      val secondsText =
+        if o.transactions.isEmpty then
+          o.seconds.toString
+        else
+          f"${seconds}%.1f"
       (
         Seq(
           s"target=${o.target} workload=${o.workload} iso=${o.isolation} clients=${o
-              .clients} seconds=${o.seconds} plan-cache=${o.planCache} fixed-width=${o.fixedWidth}",
+              .clients} seconds=${secondsText} plan-cache=${o.planCache} fixed-width=${o
+              .fixedWidth}",
           f"commits=${commits} commits/s=${commitsPerSecond}%.0f retries=${retries} abort-rate=${abortRate *
               100}%.2f%%${consistent.map(c => s" consistent=${c}").getOrElse("")}"
         ) ++ kinds.map(k => s"  ${k}") ++ attempts.map(a => s"  try ${a}")
@@ -241,7 +254,10 @@ object O1Bench extends LogSupport:
 
   end run
 
-  /** Runs `o.clients` threads, each with its own client, for the warm-up and measured seconds */
+  /**
+    * Runs `o.clients` threads, each with its own client, for the warm-up and measured seconds, or
+    * until each has committed `o.transactions` of each kind
+    */
   def run(o: Options, workload: O1Workload, newClient: () => O1Client): Result =
     val kinds    = Array.fill(o.clients)(mutable.HashMap.empty[String, LongBuffer])
     val attempts = Array.fill(o.clients)(mutable.HashMap.empty[String, LongBuffer])
@@ -250,6 +266,7 @@ object O1Bench extends LogSupport:
     val go       = CountDownLatch(1)
     val done     = CountDownLatch(o.clients)
     val error    = AtomicReference[Throwable]()
+    val timed    = o.transactions.isEmpty
     @volatile
     var measureAt = 0L
     @volatile
@@ -262,10 +279,16 @@ object O1Bench extends LogSupport:
             client = newClient()
             ready.countDown()
             go.await()
-            val rnd = ThreadLocalRandom.current()
+            val rnd  = ThreadLocalRandom.current()
+            val txns =
+              o.transactions match
+                case Some(n) =>
+                  workload.ofEachKind(c, rnd, n)
+                case None =>
+                  Iterator.continually(workload.next(c, rnd))
             var now = System.nanoTime()
-            while now < endAt && error.get() == null do
-              val txn       = workload.next(c, rnd)
+            while (!timed || now < endAt) && txns.hasNext && error.get() == null do
+              val txn       = txns.next()
               val start     = now
               var committed = false
               while !committed do
@@ -303,10 +326,15 @@ object O1Bench extends LogSupport:
     threads.foreach(_.start())
     ready.await()
     val start = System.nanoTime()
-    measureAt = start + TimeUnit.SECONDS.toNanos(o.warmup)
+    measureAt =
+      if timed then
+        start + TimeUnit.SECONDS.toNanos(o.warmup)
+      else
+        start
     endAt = measureAt + TimeUnit.SECONDS.toNanos(o.seconds)
     go.countDown()
     done.await()
+    val elapsed = (System.nanoTime() - start) / 1e9
     Option(error.get()).foreach(e => throw e)
 
     def latencies(per: Array[mutable.HashMap[String, LongBuffer]]): Seq[Latency] = per
@@ -319,7 +347,19 @@ object O1Bench extends LogSupport:
         Latency(kind, s.length, percentile(s, 0.50), percentile(s, 0.99))
       }
     val ks = latencies(kinds)
-    Result(o, ks.map(_.count).sum, ks, latencies(attempts), retries.sum, None)
+    Result(
+      o,
+      ks.map(_.count).sum,
+      ks,
+      latencies(attempts),
+      retries.sum,
+      if timed then
+        o.seconds.toDouble
+      else
+        elapsed
+      ,
+      None
+    )
 
   end run
 

@@ -20,9 +20,9 @@ import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.lstore.ColumnStatistics
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.lstore.LogFileFormat
 import wvlet.lang.engine.catalog.lstore.LogFiles
 import wvlet.lang.engine.catalog.lstore.LogProtocol
-import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.*
@@ -118,11 +118,12 @@ object WriteSink:
   )
 
   /**
-    * Write `rows`, which aren't empty, to files named `<prefix><n>.parquet`. `writeOne` writes the
+    * Write `rows`, which aren't empty, to files named `<prefix><n><suffix>`. `writeOne` writes the
     * first rows left to a file at a path; an error takes every file back with `delete`
     */
   private[engine] def writeParts(
       prefix: String,
+      suffix: String,
       rows: Iterator[Batch],
       delete: Seq[String] => Unit
   )(writeOne: String => WrittenFile): Seq[WrittenFile] =
@@ -130,7 +131,7 @@ object WriteSink:
     var paths = List.empty[String]
     try
       while rows.hasNext do
-        val path = s"${prefix}${paths.size}.parquet"
+        val path = s"${prefix}${paths.size}${suffix}"
         paths ::= path
         files += writeOne(path)
       files.result()
@@ -181,7 +182,9 @@ final case class DatabaseSink(
       rows: Iterator[Batch]
   ): Seq[WrittenFile] =
     val storage = store.fold[LogStorage](LocalLogStorage(root))(LogDatabases.storage)
-    WriteSink.writeParts(prefix, rows, storage.deleteAll)(writeOne(storage, _, schema, rows))
+    WriteSink.writeParts(prefix, LogFileFormat.default.suffix, rows, storage.deleteAll)(
+      writeOne(storage, _, schema, rows)
+    )
 
   private def writeOne(
       storage: LogStorage,
@@ -190,14 +193,7 @@ final case class DatabaseSink(
       rows: Iterator[Batch]
   ): WrittenFile =
     def write(hasRoom: Long => Boolean) =
-      DatabaseSink.writeFile(
-        storage,
-        path,
-        schema,
-        columnIds.map(Some(_)),
-        columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype)),
-        rows
-      )(hasRoom)
+      DatabaseSink.writeFile(storage, path, schema, columnIds, rows)(hasRoom)
     if store.isEmpty then
       write(_ < fileBytes)
     else
@@ -213,18 +209,16 @@ object DatabaseSink:
   /**
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
-    * columns to collect statistics of, and `fieldIds` the Parquet field ids, as
-    * [[DataFileWriter.writeParquet]] takes them
+    * table's ids of the columns
     */
   private[engine] def writeFile(
       storage: LogStorage,
       path: String,
       schema: Schema,
-      columnIds: IndexedSeq[Option[Int]],
-      fieldIds: Seq[Int],
+      columnIds: IndexedSeq[Int],
       rows: Iterator[Batch]
   )(hasRoom: Long => Boolean): WrittenFile =
-    val stats                          = ColumnStatistics.Collector(schema, columnIds)
+    val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
     var written                        = 0L
     var bytes: LogFiles.ChecksumStream = null
     storage.putStream(path) { out =>
@@ -238,7 +232,7 @@ object DatabaseSink:
             written += b.size
             b
       // The writer closes `bytes`, which closes `out`
-      DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
+      LogFileFormat.default.write(bytes, schema, columnIds, part)
     }
     WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 
@@ -282,7 +276,7 @@ final case class IcebergSink(
     store match
       case Some(d) =>
         val storage = LogDatabases.unregistered(d)
-        WriteSink.writeParts(prefix, rows, storage.deleteAll) { path =>
+        WriteSink.writeParts(prefix, IcebergSink.Suffix, rows, storage.deleteAll) { path =>
           WriteSink.whileInMemory(fileBytes) { hasRoom =>
             var file: WrittenFile = null
             storage.putStream(path)(out => file = writeOne(out, path, schema, rows)(hasRoom))
@@ -290,9 +284,13 @@ final case class IcebergSink(
           }
         }
       case None =>
-        WriteSink.writeParts(prefix, rows, _.foreach(p => FileSystem.deleteIfExists(at(p)))) {
-          path =>
-            writeOne(FileSystem.writeStream(at(path)), path, schema, rows)(_ < fileBytes)
+        WriteSink.writeParts(
+          prefix,
+          IcebergSink.Suffix,
+          rows,
+          _.foreach(p => FileSystem.deleteIfExists(at(p)))
+        ) { path =>
+          writeOne(FileSystem.writeStream(at(path)), path, schema, rows)(_ < fileBytes)
         }
 
   // Writes at least one batch to `to`, then more while `hasRoom` of the bytes written so far
@@ -314,6 +312,8 @@ final case class IcebergSink(
 end IcebergSink
 
 object IcebergSink:
+  private val Suffix = ".parquet"
+
   // Whether this process has no valid credentials, or they don't allow the request
   private def isDenied(e: Throwable): Boolean =
     e match

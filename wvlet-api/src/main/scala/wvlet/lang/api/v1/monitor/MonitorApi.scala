@@ -73,6 +73,9 @@ case class MachineLoad(
   *   `exclusive` if it needs the machine alone, else `shared`
   * @param result
   *   `passed`, `failed`, `canceled`, or `lost`; None if nobody recorded it
+  * @param name
+  *   what people call it. The monitor records none, but tasks of the job queue may have one, and
+  *   `labels`
   */
 case class MachineTask(
     id: String,
@@ -88,7 +91,9 @@ case class MachineTask(
     queuedAt: Option[Long] = None,
     startedAt: Option[Long] = None,
     endedAt: Option[Long] = None,
-    lastSeenAt: Option[Long] = None
+    lastSeenAt: Option[Long] = None,
+    name: Option[String] = None,
+    labels: Map[String, String] = Map.empty
 )
 
 /** A container that runs on a machine. 100% CPU is one core */

@@ -15,7 +15,6 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ColumnPartRange
-import wvlet.lang.engine.catalog.ParquetFolder
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
@@ -27,6 +26,7 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 
+import java.util.BitSet
 import scala.collection.mutable
 
 /** The keys of one delete file, read with the table's current column types */
@@ -155,13 +155,15 @@ class DeleteKeyCache(maxFiles: Int = 256):
     val names = d.keyColumns.map(_.name)
     cached(cache, maxFiles, nameOf(d)) {
       val t = LogTable(
-        path,
-        location,
-        IndexedSeq(d.file),
-        d.keyColumns,
-        Nil,
-        Map.empty,
-        olderFiles = Set(path)
+        LogTableVersion(
+          path,
+          location,
+          IndexedSeq(d.file),
+          d.keyColumns,
+          Nil,
+          Map.empty,
+          olderFiles = Set(path)
+        )
       )
       Seq(DeleteKeys(names, DeleteKeySet.of(LogDeletes.read(t, ScanSpec(columns = Some(names))))))
     }.head
@@ -283,8 +285,7 @@ object LogDeletes:
 end LogDeletes
 
 /** One data file of an L-Store table, with the delete files that apply to it */
-class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFilter)
-    extends WarehousePart:
+class DeletedLogPart(val base: LogPart, val applied: () => RowFilter) extends WarehousePart:
   override def name: String                          = base.name
   override def schema: Schema                        = base.schema
   override def filePath: String                      = base.filePath
@@ -292,12 +293,30 @@ class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFi
   override def scan(spec: ScanSpec): Iterator[Batch] = LogDeletes.scan(base, spec, applied())
 
   /** The data file, and whether it holds other columns than the table's */
-  def file: (DataFile, Boolean) =
-    base match
-      case m: MappedLogPart =>
-        (m.logFiles.head, true)
-      case l: LogPart =>
-        (l.file, false)
+  def file: (DataFile, Boolean) = (base.file, base.isOlder)
+
+  /** The rows that the delete files hide, by their number in the file; None when it hides none */
+  lazy val hiddenRows: Option[BitSet] =
+    val filter = applied()
+    if filter.isEmpty then
+      None
+    else
+      val names = filter.columns
+      val out   = BitSet()
+      var from  = 0
+      base
+        .scan(ScanSpec(columns = Some(names)))
+        .foreach { b =>
+          val kept = filter.kept(b, names)
+          kept
+            .indices
+            .foreach(i =>
+              if !kept(i) then
+                out.set(from + i)
+            )
+          from += b.size
+        }
+      Option.when(!out.isEmpty)(out)
 
   /** The key columns that hiding its rows reads; none when no delete file applies to it */
   def keyColumns: Seq[String] =
@@ -348,7 +367,7 @@ class DeletedLogTable(
     keys: Seq[Seq[String]],
     val properties: Map[String, String],
     val parts: IndexedSeq[DeletedLogPart],
-    columns: Seq[LogColumn],
+    val columns: Seq[LogColumn],
     sizes: Option[LogTable.SizeCheck] = None,
     val fileScans: Boolean = true,
     val catalogStats: Boolean = true,
@@ -363,33 +382,28 @@ class DeletedLogTable(
     LogTable.SizeCheck(name, parts.map(_.file._1))
   )
 
+  private[lstore] def checkSizes(): Unit = sizeCheck.run()
+
   // The data files with the rows that delete files hide
   private lazy val files: LogTable = LogTable(
-    name,
-    path,
-    parts.map(_.file._1),
-    columns,
-    keys,
-    properties,
-    catalogStats,
-    sizes = Some(sizeCheck),
-    olderFiles =
-      parts
-        .map(_.file)
-        .collect { case (f, true) =>
-          f.path
-        }
-        .toSet,
-    parallelOpen = parallelOpen
+    LogTableVersion(
+      name,
+      path,
+      parts.map(_.base.file),
+      columns,
+      keys,
+      properties,
+      catalogStats,
+      sizes = Some(sizeCheck),
+      olderFiles = parts.map(_.base).filter(_.isOlder).map(_.filePath).toSet,
+      parallelOpen = parallelOpen
+    )
   )
 
-  /** The tasks of a distributed query share this table ([[ParquetFolder.sharedPlanning]]) */
+  /** The tasks of a distributed query share this table ([[LogTable.sharePlanning]]) */
   private[catalog] def sharePlanning(): Unit =
     if fileScans then
-      files.folder match
-        case Some(f: ParquetFolder) =>
-          f.sharedPlanning = true
-        case _ =>
+      files.sharePlanning()
 
   private def like(
       parts: IndexedSeq[DeletedLogPart] = parts,
@@ -455,7 +469,7 @@ class DeletedLogTable(
       else
         all.withParts(kept)
 
-  private def withParts(kept: IndexedSeq[DeletedLogPart]): TableSource =
+  private[lstore] def withParts(kept: IndexedSeq[DeletedLogPart]): TableSource =
     if kept.size == parts.size then
       this
     else

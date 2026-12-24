@@ -472,7 +472,7 @@ private[distributed] class FragmentReader(
       case T.Search =>
         val child = plan()
         val spec  = SearchSpec(opt(str()).orNull, seq(str()).toIndexedSeq, TextAnalyzer.of(str()))
-        P.SearchText(child, spec, bexprs(), columns().head, bool(), bool())
+        P.SearchText(child, spec, bexprs(), columns().head, bool(), bool(), bool())
       case T.Nearest =>
         val child  = plan()
         val query  = opt(seq(double())).map(q => FlatDoubleList(q.toArray, 0, q.size)).orNull

@@ -17,6 +17,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskLabels
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.compiler.transform.ShellNeeds
 import wvlet.lang.compiler.transform.ShellStage
@@ -29,6 +30,7 @@ import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.ActivityRequest
 import wvlet.lang.runner.activity.ActivityResult
 import wvlet.lang.runner.activity.CancelAck
+import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.CommandOutcome
 import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.StageCommand
@@ -123,7 +125,7 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
           if CommandSecrets.isIn(command.text) then
             Some(ActivityResult.Failed(MachineTasks.SecretInCommand))
           else
-            tasks.submit(MachineCommands.taskOf(command.script, needs), owner, ULID.fromString(id))
+            tasks.submit(MachineCommands.taskOf(command, needs), owner, ULID.fromString(id))
             None
         catch
           case e: WvletLangException =>
@@ -147,8 +149,9 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
 end MachineCommands
 
 object MachineCommands:
-  private def taskOf(script: String, needs: ShellNeeds): TaskSpec =
-    val default = TaskSpec(script)
+  private def taskOf(command: StageCommand, needs: ShellNeeds): TaskSpec =
+    val default        = TaskSpec(command.script)
+    val (name, labels) = namesOf(command.origin)
     default.copy(
       folder = needs.folder,
       machine = needs.machine,
@@ -159,8 +162,32 @@ object MachineCommands:
         .timeoutMillis
         .map(ms => (ms + 999) / 1000)
         .getOrElse(default.timeLimitSeconds),
-      exclusive = needs.exclusive
+      exclusive = needs.exclusive,
+      name = name,
+      labels = labels
     )
+
+  /**
+    * The name and labels of a command. Its author didn't write them as such, so what doesn't fit is
+    * cut or left out, and never fails the command
+    */
+  private[job] def namesOf(origin: CommandOrigin): (Option[String], Map[String, String]) =
+    // Checked as it will be stored: cutting a text can make it look like a secret
+    def fits(name: Option[String], labels: Map[String, String]) =
+      TaskLabels.problem(name, labels).isEmpty && !CommandSecrets.isInLabels(name, labels)
+    val labels =
+      for
+        (key, value) <-
+          Seq("flow" -> origin.flow, "stage" -> origin.stage) ++ origin.item.map("item" -> _)
+        text <- TaskLabels.clean(value, TaskLabels.MaxValueLength)
+        if fits(None, Map(key -> text)) && !CommandSecrets.isInLabels(None, Map(key -> value))
+      yield key -> text
+    val stage = s"${origin.flow}.${origin.stage}"
+    val name  = (origin.item.map(i => s"${stage}: ${i}").toSeq :+ stage)
+      .filterNot(CommandSecrets.isIn)
+      .flatMap(TaskLabels.clean(_, TaskLabels.MaxNameLength))
+      .find(n => fits(Some(n), Map.empty))
+    (name, labels.toMap)
 
   /**
     * The machines that the `sh"..."` stages in a source file name, with None for a stage that may

@@ -474,6 +474,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // LogIcebergExportTest checks that writes refresh a following export only with the flag
     Optimization.LogIcebergExportRefresh ->
       "Changes when L-Store writes refresh Iceberg exports, not plans",
+    // TextIndexesTest checks that writes build a text index only with the flag
+    Optimization.LogTextIndexBuild -> "Changes when L-Store writes build text indexes, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off
@@ -793,8 +795,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.ParallelReachable ->
       "Changes how reachable computes; no TPC-H or TPC-DS query has one",
     // SearchQueryPlanTest checks the rows and scores with and without them
-    Optimization.ParallelSearch -> "Changes how search computes; no TPC-H or TPC-DS query has one",
-    Optimization.SearchTopK     ->
+    Optimization.ParallelSearch  -> "Changes how search computes; no TPC-H or TPC-DS query has one",
+    Optimization.SearchTextIndex -> "Changes how search computes; no TPC-H or TPC-DS query has one",
+    Optimization.SearchTopK      ->
       "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
     // NearestQueryTest checks the rows with and without it
     Optimization.ParallelNearest -> "Changes how nearest computes; no TPC-H or TPC-DS query has one"

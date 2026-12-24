@@ -388,7 +388,8 @@ class RuntimeBinder(planner: Planner):
       texts,
       newColumn(Field(TextSearch.scoreColumn, PType.Float64)),
       planner.enabled(Optimization.ParallelSearch),
-      planner.enabled(Optimization.SearchTopK)
+      planner.enabled(Optimization.SearchTopK),
+      planner.enabled(Optimization.SearchTextIndex)
     )
 
   end textSearch

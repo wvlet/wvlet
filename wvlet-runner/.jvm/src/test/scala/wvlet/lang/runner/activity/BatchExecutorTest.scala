@@ -731,4 +731,35 @@ class BatchExecutorTest extends UniTest:
     store.close()
   }
 
+  test("admit no item when a completion arrives with an interruption") {
+    // Interrupts the thread of the batch while it records the first result
+    val store =
+      new InMemoryItemStore():
+        override def reportResult(
+            itemId: String,
+            attemptId: String,
+            state: String,
+            output: Option[String],
+            error: Option[String],
+            finishedAtMillis: Long
+        ): Boolean =
+          Thread.currentThread().interrupt()
+          super.reportResult(itemId, attemptId, state, output, error, finishedAtMillis)
+    val executor =
+      new ControlledExecutor():
+        override def outlivesBatch: Boolean = true
+    intercept[InterruptedException] {
+      BatchExecutor(executor, store, BatchConfig(concurrency = 1)).execute(
+        "run",
+        "stage",
+        "test",
+        List("a", "b")
+      )
+    }
+    // For the next start of the batch, which would take a running one for uncertain
+    store.listItems("run", "stage").map(r => r.itemKey -> r.state).toMap shouldBe
+      Map("a" -> "succeeded", "b" -> "queued")
+    executor.startedItems.contains("b") shouldBe false
+  }
+
 end BatchExecutorTest

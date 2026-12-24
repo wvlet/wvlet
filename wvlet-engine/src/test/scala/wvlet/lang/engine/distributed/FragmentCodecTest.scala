@@ -137,7 +137,8 @@ class FragmentCodecTest extends UniTest:
         IndexedSeq.fill(2)(BExpr(CastExpr(n, PType.Str))),
         col(20, "score", PType.Float64),
         true,
-        false
+        false,
+        true
       )
       val bytes   = FragmentCodec.encode(search)
       val decoded = FragmentCodec.decode(bytes)
@@ -145,6 +146,7 @@ class FragmentCodecTest extends UniTest:
         s.spec shouldBe spec
         s.parallel shouldBe true
         s.topK shouldBe false
+        s.index shouldBe true
       }
       decoded.explain shouldBe search.explain
       FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq

@@ -4208,13 +4208,48 @@ button.wv-segment__item--on {
     outline-offset: 2px;
 }
 
+.wv-machines .wv-machines__tools, .wv-machines__find {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
 .wv-machines .wv-machines__tools {
     float: right;
 }
 
+.wv-machines__find > span:empty {
+    display: none;
+}
+
+.wv-machines__text {
+    box-sizing: border-box;
+    width: 220px;
+    padding: 5px 9px;
+    border: 1px solid var(--uni-line);
+    border-radius: var(--uni-radius);
+    background: var(--uni-surface);
+    color: inherit;
+    font: inherit;
+    font-size: var(--uni-font-size-sm);
+}
+
+.wv-machines button.wv-machines__label {
+    max-width: 320px;
+    padding: 3px 10px;
+    border: 1px solid var(--uni-accent);
+    border-radius: 14px;
+    background: var(--uni-accent-soft);
+    font-size: var(--uni-font-size-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .wv-track, .wv-ci__rows {
     display: grid;
-    grid-template-columns: 140px minmax(0, 1fr) 250px;
+    grid-template-columns: 140px minmax(0, 1fr) clamp(250px, 32vw, 450px);
     column-gap: 18px;
 }
 
@@ -4305,6 +4340,12 @@ button.wv-segment__item--on {
     background: color-mix(in srgb, var(--uni-canvas) 78%, transparent);
 }
 
+.wv-track__label .wv-muted {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .wv-track__name {
     font-weight: 600;
     white-space: nowrap;
@@ -4378,24 +4419,66 @@ button.wv-segment__item--on {
     overflow: hidden;
 }
 
-.wv-machines button.wv-track__waiter {
+.wv-track__waiter, .wv-track__title {
     display: flex;
     align-items: center;
     gap: 8px;
-    box-sizing: border-box;
-    width: 100%;
+}
+
+.wv-track__waiter {
     padding-left: 8px;
 }
 
-.wv-track__waiter .wv-track__name {
-    font-weight: 400;
+.wv-machines button.wv-track__name {
+    flex: 0 1 auto;
+    min-width: 60px;
+    font-weight: 600;
 }
 
-.wv-machines button.wv-track__waiter:hover, .wv-machines button.wv-ci__title:hover, .wv-sheet__job:hover {
+.wv-machines button.wv-track__tag {
+    flex: 0 10 auto;
+    min-width: 40px;
+    max-width: 100%;
+    color: var(--uni-accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wv-track__need {
+    flex: none;
+    color: var(--uni-muted);
+    white-space: nowrap;
+}
+
+.wv-track--faded {
+    opacity: 0.25;
+}
+
+.wv-sheet__labels {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px 16px;
+    margin: 0 0 8px;
+}
+
+.wv-sheet__labels dt {
+    color: var(--uni-muted);
+}
+
+.wv-sheet__labels dd {
+    margin: 0;
+}
+
+.wv-machines button.wv-track__name:hover, .wv-machines button.wv-track__tag:hover, .wv-machines button.wv-ci__title:hover, .wv-sheet__job:hover {
     text-decoration: underline;
 }
 
-.wv-machines button.wv-track__waiter.wv-track--open, .wv-machines button.wv-ci__title.wv-track--open {
+.wv-machines button.wv-track__name.wv-track--open {
+    text-decoration: underline;
+}
+
+.wv-machines button.wv-ci__title.wv-track--open {
     font-weight: 600;
 }
 

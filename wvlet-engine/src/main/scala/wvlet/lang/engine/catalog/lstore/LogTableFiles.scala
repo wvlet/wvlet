@@ -85,16 +85,18 @@ case class LogTableFiles(
       )
     else
       LogTable(
-        name,
-        location,
-        files.map(_.file),
-        columns,
-        keys,
-        Map.empty,
-        catalogStats,
-        olderFiles = files.filter(_.older).map(_.file.path).toSet,
-        tableFiles = Some(tableFiles),
-        parallelOpen = parallelFooters
+        LogTableVersion(
+          name,
+          location,
+          files.map(_.file),
+          columns,
+          keys,
+          Map.empty,
+          catalogStats,
+          olderFiles = files.filter(_.older).map(_.file.path).toSet,
+          tableFiles = Some(tableFiles),
+          parallelOpen = parallelFooters
+        )
       )
     end if
 
@@ -115,11 +117,11 @@ object LogTableFiles:
       file: DataFile,
       older: Boolean,
       columns: => Seq[LogColumn]
-  ): LogPart | MappedLogPart =
+  ): LogPart =
     if older then
-      MappedLogPart(name, location, file, columns)
+      LogFileFormat.default.olderPart(name, location, file, columns)
     else
-      LogPart(name, file)
+      LogFileFormat.default.part(name, file)
 
   private def bound(v: LogValue): LogValue =
     v match

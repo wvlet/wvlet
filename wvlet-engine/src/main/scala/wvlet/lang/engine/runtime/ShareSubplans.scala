@@ -114,7 +114,7 @@ object ShareSubplans:
           ("rows", rows.size)
         case RuntimePlan.Values(_, _) | RuntimePlan.CTERef(_, _) | RuntimePlan.Sample(_, _) |
             RuntimePlan.Components(_, _, _, _, _, _) | RuntimePlan.Reach(_, _, _, _, _, _, _) |
-            RuntimePlan.TableFunction(_, _, _, _) | RuntimePlan.SearchText(_, _, _, _, _, _) |
+            RuntimePlan.TableFunction(_, _, _, _) | RuntimePlan.SearchText(_, _, _, _, _, _, _) |
             RuntimePlan.Nearest(_, _, _, _, _) =>
           // A sample draws its own random numbers, so two of them aren't shared. Two graph
           // computations over the same edges are rare enough not to be keyed

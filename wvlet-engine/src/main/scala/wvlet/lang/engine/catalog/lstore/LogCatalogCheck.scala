@@ -25,14 +25,16 @@ import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
+import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.json.JSON
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /**
-  * A problem `check` found: `kind` is `log`, `data_file`, `partition_set`, `root`, or `state`, and
-  * `path` the file it is about
+  * A problem `check` found: `kind` is `log`, `data_file`, `partition_set`, `root`, `index`, or
+  * `state`, and `path` the file it is about
   */
 case class CheckIssue(kind: String, path: String, detail: String)
 
@@ -186,9 +188,42 @@ object LogCatalogCheck:
           .foreach(issues += _)
       )
     checkWorkspaces(database, retention._2, replays, issues)
+    checkIndexes(database, files, issues)
     CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
 
   end run
+
+  // Every text segment reads as it was written, and has the rows of its data file. A missing one is
+  // no issue, nor is one of another kind or version
+  private def checkIndexes(
+      database: LogStorage,
+      files: collection.Map[String, DataFile],
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Unit = listAll(database, IndexFiles.Folder).foreach { path =>
+    IndexFiles
+      .parse(path)
+      .filter((_, suffix) => IndexFiles.isCurrentText(suffix))
+      .foreach { (data, suffix) =>
+        def issue(detail: String) =
+          issues +=
+            CheckIssue("index", path, s"${detail}. Rebuild it with build_text_index(rebuild: true)")
+        try
+          TextSegment
+            .read(database, path)
+            .foreach { s =>
+              s.verify()
+              if s.settings.suffix != suffix then
+                issue("has other settings than its name")
+              files
+                .get(data)
+                .filter(_.rows != s.rowCount)
+                .foreach(f => issue(s"has ${s.rowCount} rows, but its data file has ${f.rows}"))
+            }
+        catch
+          case NonFatal(e) =>
+            issue(s"can't be read: ${e.getMessage}")
+      }
+  }
 
   // Every workspace object a retained version of any branch names exists, and each entry's bytes
   // in it match the entry's size, CRC32, and SHA-256; every workspace mark can be read

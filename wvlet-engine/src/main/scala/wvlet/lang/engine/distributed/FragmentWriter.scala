@@ -608,7 +608,7 @@ private[distributed] class FragmentWriter(
         int(T.CTERef)
         local("shared CTE", cte)
         columns(cols)
-      case P.SearchText(child, spec, texts, score, parallel, topK) =>
+      case P.SearchText(child, spec, texts, score, parallel, topK, index) =>
         int(T.Search)
         plan(child)
         opt(Option(spec.query))(str)
@@ -618,6 +618,7 @@ private[distributed] class FragmentWriter(
         columns(IndexedSeq(score))
         bool(parallel)
         bool(topK)
+        bool(index)
       case P.Nearest(child, spec, vector, distance, parallel) =>
         int(T.Nearest)
         plan(child)

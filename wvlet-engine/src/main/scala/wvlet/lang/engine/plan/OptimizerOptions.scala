@@ -329,6 +329,13 @@ enum Optimization(val name: String):
   case SearchTopK extends Optimization("search_top_k")
 
   /**
+    * `search` over an L-Store table reads the text index of the files that have one, and other
+    * columns only of the row groups with matches. Off, it scans every file
+    * ([[wvlet.lang.engine.exec.SearchIndexOp]])
+    */
+  case SearchTextIndex extends Optimization("search_text_index")
+
+  /**
     * The tasks of the scan below `nearest` compute the distances, and each keeps only its nearest
     * rows. Off, one thread does ([[wvlet.lang.engine.exec.NearestOp]])
     */
@@ -882,6 +889,12 @@ enum Optimization(val name: String):
     * export_iceberg()`
     */
   case LogIcebergExportRefresh extends Optimization("log_iceberg_export_refresh")
+
+  /**
+    * A write to an L-Store table with a text index builds the index for the files it adds. Off,
+    * only `call build_text_index(...)` builds it, and searches scan the other files
+    */
+  case LogTextIndexBuild extends Optimization("log_text_index_build")
 
   /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only

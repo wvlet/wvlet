@@ -26,6 +26,46 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - A row whose text is NULL has length 0 and still counts in `liveRowCount`.
 - `SearchMatcherTest` compares sources split and deleted at random with one scan. A new source gets the same test.
 
+## Segments of L-Store files
+
+`TextSegment` (`wvlet.lang.lstore.index`) is the index of one data file. [lstore-format.md](lstore-format.md#index-files) owns its bytes, names, declaration, and garbage collection.
+
+- `TextIndexes` builds segments, and `LogWarehouse.createTextIndex`, `buildTextIndex`, and `dropTextIndex` are the procedures. A write builds the segments of its files after its commit (`log_text_index_build`), looking from the newest file back. A failure there only logs a warning, as the file is scanned.
+- A build encodes groups of up to 2^20 rows on several threads, as many as half the heap allows at 512 MB each. The bytes may depend on how the scan cuts its batches, but the postings don't.
+- `TextSegmentTest` compares a segment with `ScannedPostings` over random rows, and changes every byte. `TextIndexesTest` runs random histories of writes, column changes, branches, restores, and expiry, and compares every segment with its data file after each step; after a change to garbage collection or builds, run more with `LSTORE_INDEX_SEEDS=0-199`.
+
+## Searches through the index
+
+- `SearchIndexOp` (`search_text_index`) replaces the scan and both search operators when the search is directly over all rows of an L-Store table whose declared index has the searched columns and the tokenizer. A filter below the search changes the statistics, so then the rows are scanned.
+- `TextIndexLookup` computes the segment names and asks for each once per query, or finds it among the opened segments the process keeps. Files next to each other without a segment are one scan, a `SearchMatchOp` that is a child of the operator. A segment that is damaged or gone while it is read turns its file into a scan too, and the statistics are added again.
+- Deleted rows: a segment has them, and `DeletedLogPart.hiddenRows` reads the file's key columns once to find them. They don't count in the statistics.
+- The rows come in the order of the scan, so that a limit cuts ties the same way.
+- With a limit on a sort by score, `SearchMatcher.nextAtLeast` passes over blocks whose bound is below the k-th best score so far. It keeps ties. The bound of an unknown block is that of an endless frequency and an empty row.
+- The other columns are read last, only from the row groups that have a returned row.
+- To return few rows of a row group, `IndexedTextFile.fewRows` reads the integer column with the widest range, filters by the values it has in those rows, and picks them out, so that the reader skips the other pages and strings. The Parquet reader takes no row numbers. Without an integer column, or with NULL in it for a returned row, the row group is decoded whole.
+- In a distributed query, search runs as before, by scanning.
+- `TextIndexesTest` compares every search with the scan, bit by bit and in order, over its random histories.
+
+### Measured
+
+Warm top-10 queries that return id, text, and score, in ms: medians of 5 interleaved rounds on one DGX Spark with nothing else running (2026-12-24). DuckDB 2.0.1 with `fts`, without stemming and stopwords, and SQLite 3.45.1 with FTS5. DuckDB `fts` has no phrases and prefixes. The queries' best rows agree, apart from ties. The rare word runs first in each process, so its times include some warm-up of the JVM. SQLite was measured in rounds of its own on the same day.
+
+| Query | Orders: index | scan | DuckDB | SQLite | Corpus: index | scan | DuckDB | SQLite |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rare word | 227 | 1531 | 131 | 71 | 56 | 1229 | 106 | 0.1 |
+| less common word | 146 | 1569 | 135 | 68 | 51 | 1145 | 104 | 4 |
+| common word | 161 | 1649 | 333 | 2017 | 54 | 1229 | 175 | 606 |
+| two words | 137 | 1648 | 240 | 465 | 49 | 1164 | 113 | 62 |
+| three words with OR | 171 | 1922 | 443 | 2953 | 59 | 1350 | 180 | 636 |
+| phrase | 162 | 1637 | - | 291 | 69 | 1232 | - | 170 |
+| prefix | 229 | 1730 | - | 2585 | 51 | 1069 | - | 24 |
+
+- Each index was built once, while other tasks used the machine, so the build times are rough.
+- Orders: `o_comment` of TPC-H SF10, 15M short texts. The index takes 3.6 s to build and 235 MB, next to 348 MB of data (DuckDB 2.8 s and 284 MB, SQLite 20.4 s and 523 MB).
+- Corpus: 1M generated documents with 107M words, by Zipf over a dictionary. The index takes 3.0 s and 226 MB, next to 457 MB of data (DuckDB 3.7 s and 253 MB, SQLite 22.4 s and 315 MB).
+- In a new process with nothing in the page cache (measured on a build just before the last change to the row lookup), opening the database and one query take 1.3 to 1.5 s, against 2.6 to 3.3 s with the scan, 0.3 to 0.5 s in DuckDB, and 0.04 to 9 s in SQLite. That includes the start of the JVM's code without an AOT cache.
+- Most of the time on orders goes to fetching the 10 rows: a row group has 5.8M rows, and its key column and text pages are read for them.
+
 ## Scores
 
 - Scoring takes two passes: the `SearchStatistics` of all sources are added, and only then is a row scored. They are integers over the live rows, so scores are the same bits however the rows are split. A phrase's row count includes rows that don't match the query.

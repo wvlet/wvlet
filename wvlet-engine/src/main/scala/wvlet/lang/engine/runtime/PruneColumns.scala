@@ -149,7 +149,7 @@ object PruneColumns extends Pass:
       case TableFunction(child, _, args, _) =>
         // Every column of the function is kept: it returns them all
         p.withChildren(Seq(prune(child, needed ++ args.flatMap(_.refs), ctx, narrow, onCTE)))
-      case SearchText(child, _, texts, _, _, _) =>
+      case SearchText(child, _, texts, _, _, _, _) =>
         p.withChildren(Seq(prune(child, needed ++ texts.flatMap(_.refs), ctx, narrow, onCTE)))
       case Nearest(child, _, vector, _, _) =>
         p.withChildren(Seq(prune(child, needed ++ vector.refs, ctx, narrow, onCTE)))

@@ -879,24 +879,28 @@ object Lowering:
         case TableFunction(child, fn, args, _) =>
           val pos = positions(child)
           UserTableFunctionOp(lower(child), fn, args.map(expr(_, pos)), p.schema)
-        case SearchText(child, spec, texts, _, parallel, _) =>
-          val pos        = positions(child)
-          val statistics = SearchStatisticsSum(spec)
-          val matches    = SearchMatchOp(
-            lower(child),
-            spec,
-            texts.map(expr(_, pos)),
-            statistics,
-            child.output.indices.toArray,
-            parallel
-          )
-          SearchScoreOp(
-            matches,
-            spec,
-            statistics,
-            p.schema,
-            Option(searchTops.get(p)).map(_.longValue)
-          )
+        case SearchText(child, spec, texts, _, parallel, _, index) =>
+          val pos     = positions(child)
+          val columns = texts.map(expr(_, pos))
+          val top     = Option(searchTops.get(p)).map(_.longValue)
+          val input   = lower(child)
+          val indexed =
+            if index then
+              SearchIndexOp.of(input, spec, columns, p.schema, parallel, top)
+            else
+              None
+          indexed.getOrElse {
+            val statistics = SearchStatisticsSum(spec)
+            val matches    = SearchMatchOp(
+              input,
+              spec,
+              columns,
+              statistics,
+              child.output.indices.toArray,
+              parallel
+            )
+            SearchScoreOp(matches, spec, statistics, p.schema, top)
+          }
         case Nearest(child, spec, vector, distance, parallel) =>
           val rows = NearestOp(
             lower(child),

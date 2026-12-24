@@ -128,12 +128,14 @@ object MachineQueue:
         "shared"
       ,
       waitsFor = j.waitingReason,
-      command = spec.map(_.command).getOrElse(""),
+      command = spec.map(_.shownCommand).getOrElse(""),
       folder = spec.flatMap(_.folder),
       result = Option.when(j.state.isFinished)(resultOf(j)),
       queuedAt = Some(j.createdAt.toEpochMilli),
       startedAt = j.startedAt.map(_.toEpochMilli),
-      endedAt = j.finishedAt.map(_.toEpochMilli)
+      endedAt = j.finishedAt.map(_.toEpochMilli),
+      name = spec.flatMap(_.name),
+      labels = spec.map(_.labels).getOrElse(Map.empty)
     )
 
   private def resultOf(j: JobInfo): String =

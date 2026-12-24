@@ -52,6 +52,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private val error     = Rx.variable(Option.empty[String])
   private val selection = Rx.variable(live.monitored.get)
   private val allCi     = Rx.variable(false)
+  private val filter    = Rx.variable(TaskFilter())
 
   private var machines = Option.empty[Received[MonitoredMachines]]
   private var ci       = Option.empty[Received[MonitoredCi]]
@@ -221,7 +222,10 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private def drawNow(m: Received[MonitoredMachines]): Unit =
     val now   = m.now
     val known = queue.copy(knownAt = now - (System.currentTimeMillis() - queue.knownAt))
-    val data  = known.addTo(m.data.copy(nowMillis = now))
+    val all   = known.addTo(m.data.copy(nowMillis = now))
+    val data  = all.copy(tasks =
+      TaskLabel.withPullRequests(all.tasks, ci.toSeq.flatMap(_.data.runs))
+    )
     Widgets.keepFocus {
       drawing :=
         Some(
@@ -330,6 +334,30 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     content
   )
 
+  private def find(f: TaskFilter): Unit =
+    filter := f
+    draw()
+
+  // Tasks that the reader doesn't look for stay in their place, but fade
+  private def faded(t: MachineTask): Option[String] =
+    Option.when(!filter.get.accepts(t))("wv-track--faded")
+
+  private def labelButton(area: String, key: String, value: String): RxElement = button(
+    tpe         -> "button",
+    cls         -> "wv-track__tag",
+    data("key") -> s"${area}:${key}=${value}",
+    titleAttr   -> s"Find tasks with ${key}=${value}",
+    onclick     -> { (_: dom.MouseEvent) =>
+      find(filter.get.withLabel(key, value))
+    },
+    TaskLabel(key, value)
+  )
+
+  private def mainLabel(area: String, t: MachineTask): Seq[RxElement] = TaskLabel
+    .main(t.labels)
+    .toSeq
+    .map((k, v) => labelButton(s"${area}:${t.id}", k, v))
+
   private def waited(t: MachineTask, now: Long): Long =
     t.startedAt.orElse(t.endedAt).getOrElse(now) - t.queuedAt.orElse(t.startedAt).getOrElse(now)
 
@@ -388,20 +416,19 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       Seq(
         Some("wv-track__hold"),
         Option.when(t.state == "ended")("wv-track__hold--ended"),
-        Option.when(!TaskText.isExclusive(t))("wv-track__hold--shared")
+        Option.when(!TaskText.isExclusive(t))("wv-track__hold--shared"),
+        faded(t)
       ).flatten.mkString(" "),
-      s"${name}, ${where(d, t)}, ran ${time}${
-          if TaskText.isExclusive(t) then
-            ", alone"
-          else
-            ""
-        }",
+      s"${name}, ${where(d, t)}, ran ${time}",
       place(d, from, end),
       if wide then
         span(
           cls -> "wv-track__label",
           span(cls -> "wv-track__name", name),
-          span(cls -> "wv-muted", time)
+          span(
+            cls -> "wv-muted",
+            (time +: TaskLabel.main(t.labels).map(TaskLabel(_, _)).toSeq).mkString(", ")
+          )
         )
       else
         span()
@@ -423,18 +450,20 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         Seq(span(cls -> "wv-muted", "Free"))
       else
         val more = running.size - MaxRunning
-        running
-          .take(MaxRunning)
+        filter
+          .get
+          .first(MaxRunning, running)
           .map { t =>
             div(
-              div(cls -> "wv-track__name", TaskText.name(t)),
+              faded(t).map(c => cls -> c),
+              div(
+                cls -> "wv-track__title",
+                span(cls -> "wv-track__name", titleAttr -> TaskText.name(t), TaskText.name(t)),
+                mainLabel("running", t)
+              ),
               div(
                 cls -> "wv-muted",
-                Seq(
-                  Some(where(d, t)),
-                  Some(s"for ${Fmt.duration(ran(t, d.knownUntil(m, t)))}"),
-                  Option.when(TaskText.isExclusive(t))("alone")
-                ).flatten.mkString(", ")
+                s"${where(d, t)}, for ${Fmt.duration(ran(t, d.knownUntil(m, t)))}"
               )
             )
           } ++ Option.when(more > 0)(div(cls -> "wv-muted", s"and ${more} more"))
@@ -469,7 +498,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       waited(t, d.now) > MinWaitMillis && t.startedAt.exists(_ > d.window.from)
     )
     val waiting = m.waitingNow
-    val shown   = waiting.take(MaxWaiting)
+    val shown   = filter.get.first(MaxWaiting, waiting)
     val use     = Seq(
       m.load
         .flatMap(_.memoryUsedBytes)
@@ -507,7 +536,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         ,
         shown.map(t =>
           div(
-            cls -> "wv-track__row",
+            cls -> ("wv-track__row" +: faded(t).toSeq).mkString(" "),
             div(
               cls       -> "wv-track__wait",
               styleAttr -> s"left: ${percent(d.window.at(t.queuedAt.getOrElse(d.now)))}"
@@ -530,12 +559,22 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         ,
         shown.map { t =>
           val time = Fmt.duration(waited(t, d.now))
-          opener(
-            MonitorSelection.Task(t.id),
-            "wv-track__row wv-track__waiter",
-            s"${TaskText.name(t)} waits for ${time}",
-            "",
-            span(cls -> "wv-track__name", TaskText.name(t)),
+          val need =
+            if TaskText.isExclusive(t) then
+              "needs it alone"
+            else
+              where(d, t)
+          div(
+            cls -> ("wv-track__row wv-track__waiter" +: faded(t).toSeq).mkString(" "),
+            opener(
+              MonitorSelection.Task(t.id),
+              "wv-track__name",
+              s"${TaskText.name(t)} waits for ${time}, ${need}",
+              "",
+              TaskText.name(t)
+            ),
+            mainLabel("waiting", t),
+            span(cls -> "wv-track__need", titleAttr -> need, need),
             span(cls -> "wv-track__time", time)
           )
         },
@@ -785,12 +824,26 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     else
       m.name
 
-  /** Where a task runs, or what one of the queue set aside there */
+  /**
+    * Where a task runs, or what one of the queue set aside there. The CPUs and memory of one that
+    * has the machine alone say nothing
+    */
   private def where(d: Drawing, t: MachineTask): String = d
     .queue
     .job(t.id)
-    .map(needs)
-    .getOrElse(TaskText.place(t))
+    .map(j =>
+      if TaskText.isExclusive(t) then
+        "alone"
+      else
+        needs(j)
+    )
+    .getOrElse {
+      val place = TaskText.place(t)
+      if TaskText.isExclusive(t) then
+        s"${place}, alone"
+      else
+        place
+    }
 
   private def needs(j: JobInfo): String = j
     .spec
@@ -803,18 +856,23 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     val until = d.knownUntil(m, t)
     val facts = Seq(
       heading(m),
-      where(d, t),
       if job.isDefined && TaskText.isExclusive(t) then
-        "the machine alone"
+        if t.startedAt.isEmpty then
+          "needs the machine alone"
+        else if t.endedAt.isEmpty then
+          "has the machine alone"
+        else
+          "had the machine alone"
       else
-        // Its benchmark cores, which are a part of the machine in the heading
-        job
-          .flatMap(_.spec.task)
-          .flatMap(_.machine)
-          .filter(_ != t.host)
-          .map(m => s"on ${m}")
-          .getOrElse("")
+        where(d, t)
       ,
+      // Its benchmark cores, which are a part of the machine in the heading
+      job
+        .flatMap(_.spec.task)
+        .flatMap(_.machine)
+        .filter(_ != t.host)
+        .map(m => s"on ${m}")
+        .getOrElse(""),
       if t.startedAt.isEmpty && t.endedAt.isDefined then
         s"waited ${Fmt.duration(waited(t, until))}"
       else if t.startedAt.isEmpty then
@@ -832,6 +890,14 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     sheet(
       TaskText.name(t),
       facts,
+      if t.labels.isEmpty then
+        span()
+      else
+        dl(
+          cls -> "wv-sheet__labels",
+          t.labels.toSeq.sorted.flatMap((k, v) => Seq(dt(k), dd(labelButton("sheet", k, v))))
+        )
+      ,
       if t.state == "waiting" && (m.isFresh || job.isDefined) then
         p(TaskText.whyWaiting(t, m.running))
       else
@@ -958,6 +1024,41 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     }
   )
 
+  private def finder: RxElement = div(
+    cls -> "wv-machines__find",
+    filter
+      .map(_.label)
+      .map {
+        case Some((k, v)) =>
+          button(
+            tpe         -> "button",
+            cls         -> "wv-machines__label",
+            data("key") -> "filter:label",
+            ariaLabel   -> s"Stop looking for ${k}=${v}",
+            onclick     -> { (_: dom.MouseEvent) =>
+              find(filter.get.noLabel())
+              // The button is gone, and the focus with it
+              dom.document.querySelector(".wv-machines__text") match
+                case e: dom.HTMLElement =>
+                  e.focus()
+                case _ =>
+            },
+            s"${k}=${v} ✕"
+          )
+        case None =>
+          span()
+      },
+    input(
+      tpe         -> "search",
+      cls         -> "wv-machines__text",
+      placeholder -> "Find by name or label",
+      ariaLabel   -> "Find tasks by name or label",
+      oninput     -> { (e: dom.Event) =>
+        find(filter.get.withText(e.target.asInstanceOf[dom.html.Input].value))
+      }
+    )
+  )
+
   private def lede(d: Drawing): String =
     val longest = d
       .hosts
@@ -996,7 +1097,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   override def render: RxElement = div(
     cls -> "wv-machines",
-    div(cls -> "wv-machines__tools", ranges),
+    div(cls -> "wv-machines__tools", finder, ranges),
     Widgets.errorLine(error),
     drawing.map {
       case None =>
