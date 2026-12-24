@@ -481,7 +481,7 @@ class TextIndexesTest extends UniTest:
     w.alter(
       "t",
       Seq(
-        TableAlteration.SetProperty(TextIndexes.Property, """{"columns":[1],"tokenizer":"newer"}""")
+        TableAlteration.SetProperty(TextIndexes.property, """{"columns":[1],"tokenizer":"newer"}""")
       ),
       () => Nil,
       rewriteFiles = false
@@ -615,7 +615,7 @@ class TextIndexesTest extends UniTest:
 
   test("should ignore a declaration it doesn't know") {
     val ok = """{"columns":[1],"tokenizer":"words"}"""
-    TextIndexes.declared(Map(TextIndexes.Property -> ok)).isDefined shouldBe true
+    TextIndexes.declared(Map(TextIndexes.property -> ok)).isDefined shouldBe true
     Seq(
       "",
       "x",
@@ -623,7 +623,7 @@ class TextIndexesTest extends UniTest:
       """{"columns":[],"tokenizer":"words"}""",
       """{"columns":["a"],"tokenizer":"words"}""",
       """{"columns":[1],"tokenizer":"newer"}"""
-    ).foreach(v => TextIndexes.declared(Map(TextIndexes.Property -> v)) shouldBe None)
+    ).foreach(v => TextIndexes.declared(Map(TextIndexes.property -> v)) shouldBe None)
   }
 
 end TextIndexesTest

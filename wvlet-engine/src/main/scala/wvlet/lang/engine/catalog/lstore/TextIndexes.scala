@@ -29,17 +29,14 @@ import wvlet.uni.json.JSON
 import scala.collection.mutable
 
 /**
-  * Text indexes of L-Store tables: a table declares one in its property [[TextIndexes.Property]],
-  * and each of its data files gets a segment ([[TextSegment]]) under `indexes/`. A segment is only
-  * an access path: a file without one is scanned (`WvletFormal/LogCatalog/IndexSegments.lean`)
+  * Text indexes of L-Store tables: a table declares one in its property [[property]], and each of
+  * its data files gets a segment ([[TextSegment]]) under `indexes/`. A segment is only an access
+  * path: a file without one is scanned (`WvletFormal/LogCatalog/IndexSegments.lean`)
   */
 object TextIndexes extends TableIndex:
   type Settings = TextIndexSettings
 
   val kind: String = IndexFiles.TextKind
-
-  /** The table property that declares a text index: its column ids and its tokenizer, as JSON */
-  val Property: String = property
 
   def encode(settings: TextIndexSettings): String =
     JSON
