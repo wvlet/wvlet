@@ -19,8 +19,10 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
+import java.util.concurrent.Flow
 
-/** The time the cluster's HTTP servers take to send a reply of more than one write */
+/** How the cluster's HTTP servers and clients write large bodies */
 class ClusterHttpDelayTest extends UniTest:
   test("should answer 20 KB without waiting for a delayed ACK") {
     // In a JVM of its own, as another test's server may be the first one of this JVM
@@ -40,6 +42,54 @@ class ClusterHttpDelayTest extends UniTest:
     // Linux delays an ACK by 40 ms
     if !millis.exists(_ < 30L) then
       fail(out)
+  }
+
+  test("should send bodies of any size whole, in large pieces and in the JDK's") {
+    val server = ClusterHttp.Server(
+      "127.0.0.1",
+      0,
+      ClusterToken("t"),
+      "test",
+      (_, _, _, body) => ClusterHttp.Reply(200, body)
+    )
+    try
+      val uri = URI.create(s"http://127.0.0.1:${server.boundPort}/x")
+      for
+        large <- Seq(true, false)
+        client = ClusterHttp.Client(ClusterToken("t"), writesLarge = large)
+        size <- Seq(0, 1, 65_535, 65_536, 65_537, 131_072, 1_000_000)
+      do
+        val body = Array.tabulate(size)(i => (i * 31 + i / 257).toByte)
+        java.util.Arrays.equals(client.send("POST", uri, body, 10_000), body) shouldBe true
+    finally
+      server.close()
+  }
+
+  test("should publish a large body in pieces as they are asked for") {
+    val body   = Array.tabulate(ClusterHttp.WriteBytes * 2 + 5)(_.toByte)
+    val pieces = Seq.newBuilder[Array[Byte]]
+    var done   = 0
+    var sub    = Option.empty[Flow.Subscription]
+    val p      = ClusterHttp.largeWrites(body)
+    p.contentLength() shouldBe body.length.toLong
+    p.subscribe(
+      new Flow.Subscriber[ByteBuffer]:
+        def onSubscribe(s: Flow.Subscription): Unit = sub = Some(s)
+        def onNext(b: ByteBuffer): Unit             =
+          val a = new Array[Byte](b.remaining())
+          b.get(a)
+          pieces += a
+        def onError(e: Throwable): Unit = throw e
+        def onComplete(): Unit          = done += 1
+    )
+    sub.get.request(1)
+    pieces.result().map(_.length) shouldBe Seq(ClusterHttp.WriteBytes)
+    done shouldBe 0
+    // Must end, though its demand never does
+    sub.get.request(Long.MaxValue)
+    pieces.result().map(_.length) shouldBe Seq(ClusterHttp.WriteBytes, ClusterHttp.WriteBytes, 5)
+    pieces.result().flatten shouldBe body.toSeq
+    done shouldBe 1
   }
 
 end ClusterHttpDelayTest
