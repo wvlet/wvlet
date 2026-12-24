@@ -1,0 +1,61 @@
+-- Hybrid retrieval: chunks found by their words and by their embedding, fused by reciprocal rank,
+-- among the rows of one tenant, with their document joined back
+val hy_docs(doc_id, tenant, title) = [
+  ['guide', 1, 'Engine guide'],
+  ['notes', 1, 'Release notes'],
+  ['other', 2, 'Guide of another tenant']
+]
+
+val hy_chunks(id, doc_id, tenant, body, embedding) = [
+  [1, 'guide', 1, 'A columnar engine reads only the columns of a query', [0.9, 0.1, 0.0]],
+  [2, 'guide', 1, 'Vectors of similar text are near each other', [0.1, 0.9, 0.1]],
+  [3, 'notes', 1, 'The engine now stores data by column', [0.8, 0.3, 0.0]],
+  [4, 'notes', 1, 'Fixed typos in the manual', [0.0, 0.1, 0.9]],
+  [5, 'other', 2, 'A columnar engine for tenant two', [0.9, 0.1, 0.0]]
+]
+
+model hy_by_words(words: string, t: int) = {
+  from hy_chunks
+  where tenant = t
+  apply search(words, body)
+  order by score desc, id
+  limit 50
+  select id, row_number() over (order by score desc, id) as rank
+}
+
+model hy_by_meaning(query: array, t: int) = {
+  from hy_chunks
+  where tenant = t
+  apply nearest(embedding, query, 50)
+  select id, row_number() over (order by distance, id) as rank
+}
+
+model hy_hits(words: string, query: array, t: int) = {
+  from hy_by_words(words, t)
+  concat { from hy_by_meaning(query, t) }
+  group by id
+  agg (1.0 / (60 + rank)).sum as rrf
+}
+
+from hy_hits('columnar OR engine', [1.0, 0.2, 0.0], 1) as h
+join hy_chunks as c on h.id = c.id
+join hy_docs as d on c.doc_id = d.doc_id
+where c.tenant = 1
+order by h.rrf desc, c.id
+limit 3
+select c.id, d.title, h.rrf.round(5) as rrf
+test _.rows should be [
+  [1, 'Engine guide', 0.03279],
+  [3, 'Release notes', 0.03226],
+  [2, 'Engine guide', 0.01587]
+]
+;
+
+-- Without a word in common, the ranks by meaning decide
+from hy_hits('missing', [0.0, 1.0, 0.0], 1) as h
+join hy_chunks as c on h.id = c.id
+order by h.rrf desc, c.id
+limit 1
+select c.id
+test _.rows should be [[2]]
+;
