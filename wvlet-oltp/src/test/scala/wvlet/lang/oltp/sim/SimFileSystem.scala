@@ -101,9 +101,15 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       case _ =>
         throw NoSuchFileException(s"No file ${p}")
 
+  // Set by an injected crash: the clean-up code of a dead process changes nothing
+  private var dead = false
+
   private def crashPoint(what: String): Option[CrashAt] =
+    if dead then
+      throw SimCrash(s"${what} after the crash")
     if armed && rng.nextDouble() < crashRate then
       injectedCrashes += 1
+      dead = true
       Some(CrashAt.fromOrdinal(rng.nextInt(CrashAt.values.length)))
     else
       None
@@ -161,6 +167,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       out
     end dir
     root = dir(root)
+    dead = false
     // What survived is now durable
     copies.values.foreach(f => f.synced = f.data)
 

@@ -15,6 +15,8 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.Executors
@@ -299,6 +301,59 @@ class OltpStoreTest extends UniTest:
     while bytes > 50000 && System.currentTimeMillis() < deadline do
       Thread.sleep(20)
     (bytes <= 50000) shouldBe true
+    store.close()
+  }
+
+  test("should flush while it replays a log larger than a memtable") {
+    val dir   = OltpTestDirs.newDir("replay")
+    val store = OltpStore.open(dir)
+    for i <- 0 until 100 do
+      val t = store.begin()
+      t.put(k(f"r${i % 60}%02d"), Bytes(s"${i}-" + "x" * 1000))
+      t.commit()
+    store.stats.runs shouldBe 0
+    store.close()
+    val reopened = OltpStore.open(dir, OltpConfig().withMemtableBytes(20000))
+    (reopened.stats.runs > 2) shouldBe true
+    (reopened.stats.lsm.active.sizeBytes < 20000) shouldBe true
+    reopened.stats.lsm.frozen shouldBe Vector.empty
+    reopened.currentVersion shouldBe 100L
+    val t = reopened.begin()
+    t.scanPrefix(k("r")).map((_, v) => v.utf8.takeWhile(_ != '-').toInt).sorted shouldBe
+      (40 until 100)
+    t.close()
+    reopened.close()
+  }
+
+  test("should refuse a log that starts after the runs end") {
+    val dir   = OltpTestDirs.newDir("gap")
+    val store = OltpStore.open(dir)
+    store.close()
+    val log = SegmentCommitLog(dir / "log")
+    log.append((5L to 6L).map(v => TxnRecord(v, IndexedSeq(Write(k("a"), Some(Bytes("x")))))))
+    log.close()
+    intercept[WvletLangException](OltpStore.open(dir)).statusCode shouldBe
+      StatusCode.CORRUPTED_LOG_RECORD
+  }
+
+  test("should keep a limited number of bytes of recent records for replicas") {
+    val checkpoints = CheckpointStore(MemoryObjectStore(), ObjectUri("test", "tail"))
+    val store       = OltpStore.inMemory(
+      OltpConfig().withTailBytes(20000),
+      checkpoints = Some(checkpoints)
+    )
+    for i <- 1 to 50 do
+      val t = store.begin()
+      t.put(k(s"r${i}"), Bytes("x" * 1000))
+      t.commit()
+    // About 1,170 bytes each
+    (store.tailSize > 10 && store.tailSize <= 20) shouldBe true
+    // Older records come from the log
+    store.tailFrom(1, 1000).map(_.map(_.version)) shouldBe Some(1L to 50L)
+    store.tailFrom(45, 1000).map(_.map(_.version)) shouldBe Some(45L to 50L)
+    // An answer has at least one record, however large
+    store.tailFrom(1, 1000, maxBytes = 1).map(_.map(_.version)) shouldBe Some(Seq(1L))
+    store.tailFrom(45, 1000, maxBytes = 2500).map(_.map(_.version)) shouldBe Some(45L to 47L)
     store.close()
   }
 

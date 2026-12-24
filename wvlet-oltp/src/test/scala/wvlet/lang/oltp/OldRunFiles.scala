@@ -15,14 +15,21 @@ package wvlet.lang.oltp
 
 import wvlet.uni.io.CRC32
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteOptions
 
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 
 /** Writes run files and manifests as the builds before [[RunFile]] did */
 object OldRunFiles:
-  def write(path: IOPath, maxVersion: Long, entries: Seq[Versioned]): Unit =
+  def write(
+      path: IOPath,
+      maxVersion: Long,
+      entries: Seq[Versioned],
+      fs: FileSystemBase = FileSystem
+  ): Unit =
     val bytes = ByteArrayOutputStream()
     val out   = DataOutputStream(bytes)
     out.writeInt(0x57564f52)
@@ -30,7 +37,7 @@ object OldRunFiles:
     out.writeInt(entries.size)
     entries.foreach(writeEntry(out, _))
     out.writeInt(CRC32.compute(bytes.toByteArray, 0, bytes.size()))
-    FileSystem.writeBytes(path, bytes.toByteArray)
+    fs.writeBytes(path, bytes.toByteArray, WriteOptions.default.withSync(true))
 
   /** A run as older builds published it: data blocks of `perBlock` entries, then one flat index */
   def published(maxVersion: Long, entries: Seq[Versioned], perBlock: Int): Array[Byte] =
@@ -70,10 +77,15 @@ object OldRunFiles:
     e.value.foreach(v => out.write(v.toArray))
 
   /** `files` are newest first */
-  def writeManifest(dir: IOPath, flushedVersion: Long, files: Seq[String]): Unit = FileSystem
-    .writeString(
-      dir / LsmStore.manifestName,
-      (flushedVersion.toString +: files).mkString("", "\n", "\n")
-    )
+  def writeManifest(
+      dir: IOPath,
+      flushedVersion: Long,
+      files: Seq[String],
+      fs: FileSystemBase = FileSystem
+  ): Unit = fs.writeBytes(
+    dir / LsmStore.manifestName,
+    (flushedVersion.toString +: files).mkString("", "\n", "\n").getBytes("UTF-8"),
+    WriteOptions.default.withSync(true)
+  )
 
 end OldRunFiles

@@ -31,8 +31,13 @@ package wvlet.lang.oltp
   * @param resolverWindow
   *   the number of recent versions the resolvers keep writes for; a transaction reading at an older
   *   version is rejected
+  * @param resolverBytes
+  *   the memory for the resolvers' recent writes. A transaction that reads at a version before the
+  *   writes that fit is rejected; a sixteenth of the maximum heap (at least 32 MB) when not set
   * @param tailRecords
   *   the number of recent committed records kept in memory for client replicas following the tail
+  * @param tailBytes
+  *   the memory for those records; a sixteenth of the maximum heap (at least 32 MB) when not set
   * @param checkpointRetention
   *   which published checkpoints and runs the store keeps for client replicas
   * @param bufferBytes
@@ -49,7 +54,9 @@ case class OltpConfig(
     resolverWindow: Long = 1000000L,
     tailRecords: Int = 100000,
     checkpointRetention: CheckpointRetention = CheckpointRetention(),
-    bufferBytes: Option[Long] = None
+    bufferBytes: Option[Long] = None,
+    resolverBytes: Option[Long] = None,
+    tailBytes: Option[Long] = None
 ):
   def withIsolation(iso: Isolation): OltpConfig                   = copy(isolation = iso)
   def withResolvers(n: Int): OltpConfig                           = copy(resolvers = n)
@@ -58,6 +65,10 @@ case class OltpConfig(
   def withMaxFrozenMemtables(n: Int): OltpConfig                  = copy(maxFrozenMemtables = n)
   def withMergeWidth(n: Int): OltpConfig                          = copy(mergeWidth = n)
   def withMaxGroupSize(n: Int): OltpConfig                        = copy(maxGroupSize = n)
+  def withResolverBytes(n: Long): OltpConfig                      = copy(resolverBytes = Some(n))
+  def noResolverBytes(): OltpConfig                               = copy(resolverBytes = None)
+  def withTailBytes(n: Long): OltpConfig                          = copy(tailBytes = Some(n))
+  def noTailBytes(): OltpConfig                                   = copy(tailBytes = None)
   def withTailRecords(n: Int): OltpConfig                         = copy(tailRecords = n)
   def withCheckpointRetention(r: CheckpointRetention): OltpConfig = copy(checkpointRetention = r)
   def withBufferBytes(n: Long): OltpConfig                        = copy(bufferBytes = Some(n))

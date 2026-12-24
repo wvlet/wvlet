@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteOptions
 
@@ -80,7 +81,8 @@ class LsmStore private (
     dir: Option[IOPath],
     initial: LsmState,
     val cache: BlockCache,
-    maxFileBytes: Long
+    maxFileBytes: Long,
+    fs: FileSystemBase
 ) extends AutoCloseable
     with LogSupport:
   import LsmStore.*
@@ -88,12 +90,21 @@ class LsmStore private (
   private val state        = AtomicReference(Held(initial))
   private val closed       = AtomicBoolean(false)
   private val manifestLock = Object()
+  // Runs that merges replaced, until a manifest without them is on disk. Under manifestLock
+  private var replaced = Vector.empty[Run]
   @volatile
   private var stopping = false
 
   def current: LsmState = state.get().state
 
   def flushedVersion: Long = current.flushedVersion
+
+  // The flushed version of the last manifest on disk; behind flushedVersion after a failed save
+  @volatile
+  private var saved = initial.flushedVersion
+
+  /** The version up to which the runs survive a restart, so that the log may drop its records */
+  def savedVersion: Long = saved
 
   /** Applies committed records, in version order, to the active memtable */
   def apply(records: Iterable[TxnRecord]): Unit =
@@ -149,7 +160,7 @@ class LsmStore private (
     .lastOption
     .map { m =>
       val run = newRun(m.entries, m.maxVersion)
-      updateRuns { s =>
+      updateRuns() { s =>
         s.copy(frozen = s.frozen.dropRight(1), runs = run +: s.runs, flushedVersion = m.maxVersion)
       }
       m.maxVersion
@@ -158,7 +169,7 @@ class LsmStore private (
   /** Adds `entries`, all newer than the runs' versions, as the newest run, without a memtable */
   private[oltp] def addRun(entries: Iterator[Versioned], maxVersion: Long): Unit =
     val run = newRun(entries, maxVersion)
-    updateRuns(s => s.copy(runs = run +: s.runs, flushedVersion = maxVersion))
+    updateRuns()(s => s.copy(runs = run +: s.runs, flushedVersion = maxVersion))
 
   /** Merges every run into one. See [[merge]] */
   def compact(minVersion: Long): Unit =
@@ -203,12 +214,11 @@ class LsmStore private (
       }
     try
       val run = newRun(merged, runs.head.maxVersion)
-      updateRuns { s =>
+      updateRuns(replacing = runs) { s =>
         // Runs flushed meanwhile are in front, so count from the oldest
         val until = s.runs.size - older
         s.copy(runs = s.runs.patch(until - runs.size, Vector(run), runs.size))
       }
-      retire(runs)
     catch
       case _: CompactionStopped =>
         debug("Stopped a compaction, since the store is closing")
@@ -235,10 +245,20 @@ class LsmStore private (
     try body(h.state)
     finally h.release()
 
-  // The flush and the compaction change the runs, and the manifest on disk must be the last change's
-  private def updateRuns(f: LsmState => LsmState): Unit = manifestLock.synchronized {
-    saveManifest(update(f))
-  }
+  // The flush and the compaction change the runs, and the manifest on disk must be the last change's.
+  // When the save fails, the manifest may still name the runs in `replacing`, so they stay until the
+  // next save
+  private def updateRuns(replacing: Vector[Run] = Vector.empty)(f: LsmState => LsmState): Unit =
+    val unlisted = manifestLock.synchronized {
+      val next = update(f)
+      replaced ++= replacing
+      saveManifest(next)
+      saved = next.flushedVersion
+      val rs = replaced
+      replaced = Vector.empty
+      rs
+    }
+    retire(unlisted)
 
   private def update(f: LsmState => LsmState): LsmState =
     var done: Option[LsmState] = None
@@ -255,7 +275,10 @@ class LsmStore private (
   private def newRun(entries: Iterator[Versioned], maxVersion: Long): Run =
     dir match
       case Some(d) =>
-        val run = FileRun(RunFile.write(entries, maxVersion, d, cache, maxFileBytes), maxVersion)
+        val run = FileRun(
+          RunFile.write(entries, maxVersion, d, cache, maxFileBytes, fs),
+          maxVersion
+        )
         // The store's own hold, until retire() or close()
         run.retain()
         run
@@ -263,7 +286,7 @@ class LsmStore private (
         SortedRun.fromSorted(entries, maxVersion)
 
   private def saveManifest(s: LsmState): Unit = dir.foreach { d =>
-    writeManifest(d, Manifest(s.flushedVersion, s.runs.map(_.files.map(_.path.fileName))))
+    writeManifest(fs, d, Manifest(s.flushedVersion, s.runs.map(_.files.map(_.path.fileName))))
   }
 
   /** Closes the run files once the reads in flight end. Reads after it fail */
@@ -271,14 +294,13 @@ class LsmStore private (
     if closed.compareAndSet(false, true) then
       val h = state.get()
       h.release()
-      h.state
-        .runs
-        .foreach {
-          case r: FileRun =>
-            r.release()
-          case _ =>
-            ()
-        }
+      val old = manifestLock.synchronized(replaced)
+      (h.state.runs ++ old).foreach {
+        case r: FileRun =>
+          r.release()
+        case _ =>
+          ()
+      }
 
 end LsmStore
 
@@ -326,7 +348,8 @@ object LsmStore:
     None,
     LsmState(Memtable(), Vector.empty, Vector.empty, 0L),
     BlockCache(0),
-    RunFile.defaultMaxBytes
+    RunFile.defaultMaxBytes,
+    FileSystem
   )
 
   /**
@@ -342,11 +365,12 @@ object LsmStore:
   def open(
       dir: IOPath,
       cache: BlockCache = BlockCache(),
-      maxFileBytes: Long = RunFile.defaultMaxBytes
+      maxFileBytes: Long = RunFile.defaultMaxBytes,
+      fs: FileSystemBase = FileSystem
   ): LsmStore =
-    val fs = FileSystem
-    fs.createDirectoryIfNotExists(dir)
-    var manifest = readManifest(dir)
+    // The log drops what the runs hold, so the folder's name must survive a power loss too
+    SegmentCommitLog.createDirectoryDurably(fs, dir)
+    var manifest = readManifest(fs, dir)
     val listed   = manifest.runs.flatten.toSet
     fs.list(dir)
       .foreach { p =>
@@ -362,12 +386,12 @@ object LsmStore:
         if names.exists(_.endsWith(OldRunFile.suffix)) then
           val old   = dir / names.head
           val files =
-            OldRunFile.read(old) { (maxVersion, entries) =>
-              RunFile.write(entries, maxVersion, dir, cache, maxFileBytes)
+            OldRunFile.read(old, fs) { (maxVersion, entries) =>
+              RunFile.write(entries, maxVersion, dir, cache, maxFileBytes, fs)
             }
           files.foreach(_.close())
           manifest = manifest.copy(runs = manifest.runs.updated(i, files.map(_.path.fileName)))
-          writeManifest(dir, manifest)
+          writeManifest(fs, dir, manifest)
           fs.deleteIfExists(old)
       }
     val opened = scala.collection.mutable.ArrayBuffer.empty[RunFile]
@@ -376,7 +400,7 @@ object LsmStore:
         .runs
         .map { names =>
           val files = names.map { n =>
-            val f = RunFile.open(dir / n, cache)
+            val f = RunFile.open(dir / n, cache, fs)
             opened += f
             f
           }
@@ -388,7 +412,8 @@ object LsmStore:
         Some(dir),
         LsmState(Memtable(), Vector.empty, runs, manifest.flushedVersion),
         cache,
-        maxFileBytes
+        maxFileBytes,
+        fs
       )
     catch
       case e: Throwable =>
@@ -397,12 +422,12 @@ object LsmStore:
 
   end open
 
-  private def readManifest(dir: IOPath): Manifest =
+  private def readManifest(fs: FileSystemBase, dir: IOPath): Manifest =
     val path = dir / manifestName
-    if !FileSystem.exists(path) then
+    if !fs.exists(path) then
       Manifest(0L, Vector.empty)
     else
-      val lines = FileSystem.readString(path).split("\n").map(_.trim).toVector
+      val lines = fs.readString(path).split("\n").map(_.trim).toVector
       if lines.head == manifestHeader then
         Manifest(
           lines(1).toLong,
@@ -412,18 +437,14 @@ object LsmStore:
         // An older build's: the flushed version, then one file per run
         Manifest(lines.head.toLong, lines.tail.filter(_.nonEmpty).map(Vector(_)))
 
-  private def writeManifest(dir: IOPath, m: Manifest): Unit =
+  private def writeManifest(fs: FileSystemBase, dir: IOPath, m: Manifest): Unit =
     // A run without entries has no file
     val runs = m.runs.filter(_.nonEmpty).map(_.mkString(" "))
     val text = (manifestHeader +: m.flushedVersion.toString +: runs).mkString("", "\n", "\n")
     val tmp  = dir / (manifestName + ".tmp")
-    FileSystem.writeBytes(
-      tmp,
-      text.getBytes(StandardCharsets.UTF_8),
-      WriteOptions.default.withSync(true)
-    )
-    FileSystem.atomicReplace(tmp, dir / manifestName)
-    FileSystem.syncDirectory(dir)
+    fs.writeBytes(tmp, text.getBytes(StandardCharsets.UTF_8), WriteOptions.default.withSync(true))
+    fs.atomicReplace(tmp, dir / manifestName)
+    fs.syncDirectory(dir)
 
   /**
     * The value of `key` at version `v` in `sources`, newest first: the first source with an entry

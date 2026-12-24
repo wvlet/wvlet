@@ -16,6 +16,7 @@ package wvlet.lang.oltp
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOOperationException
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenMode
@@ -24,14 +25,17 @@ import wvlet.uni.util.ULID
 
 import java.nio.channels.ClosedChannelException
 import java.util.concurrent.atomic.AtomicInteger
+import wvlet.uni.log.LogSupport
+
 import scala.util.control.NonFatal
 
 /**
   * One local file of a run, in the layout of [[BlockRun]]. It stays open until [[close]], so its
   * bytes stay readable after the file is deleted.
   */
-class RunFile private (val path: IOPath, cache: BlockCache) extends PagedRun(path.fileName, cache):
-  private var handle: FileHandle = FileSystem.openFile(path, OpenOptions.readOnly)
+class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
+    extends PagedRun(path.fileName, cache):
+  private var handle: FileHandle = fs.openFile(path, OpenOptions.readOnly)
   private var closed             = false
 
   override protected val fileSize: Long = handle.size
@@ -63,7 +67,7 @@ class RunFile private (val path: IOPath, cache: BlockCache) extends PagedRun(pat
   // finds it closed opens the file again
   private def reopen(failed: FileHandle): Unit = synchronized {
     if !closed && (handle eq failed) then
-      val next = FileSystem.openFile(path, OpenOptions.readOnly)
+      val next = fs.openFile(path, OpenOptions.readOnly)
       try failed.close()
       finally handle = next
   }
@@ -97,6 +101,9 @@ class RunFile private (val path: IOPath, cache: BlockCache) extends PagedRun(pat
       handle.close()
   }
 
+  /** Deletes the file. Reads through this open file go on until [[close]] */
+  def delete(): Unit = fs.deleteIfExists(path)
+
 end RunFile
 
 object RunFile:
@@ -106,7 +113,11 @@ object RunFile:
   val defaultMaxBytes: Long = 128L << 20
 
   /** Opens the file at `path`, reading its root */
-  def open(path: IOPath, cache: BlockCache): RunFile = RunFile(path, cache)
+  def open(path: IOPath, cache: BlockCache, fs: FileSystemBase = FileSystem): RunFile = RunFile(
+    path,
+    cache,
+    fs
+  )
 
   /**
     * Writes `entries`, in (key, newest version first) order, to new files of about `maxBytes` in
@@ -118,7 +129,8 @@ object RunFile:
       maxVersion: Long,
       dir: IOPath,
       cache: BlockCache,
-      maxBytes: Long = defaultMaxBytes
+      maxBytes: Long = defaultMaxBytes,
+      fs: FileSystemBase = FileSystem
   ): Vector[RunFile] =
     val in     = entries.buffered
     var out    = Vector.empty[RunFile]
@@ -128,7 +140,7 @@ object RunFile:
         val name = s"run-${ULID.newULIDString}${suffix}"
         val tmp  = dir / s"${name}.tmp"
         unused = Some(tmp)
-        val h = FileSystem.openFile(tmp, OpenOptions.default.withMode(OpenMode.Truncate))
+        val h = fs.openFile(tmp, OpenOptions.default.withMode(OpenMode.Truncate))
         try
           val buffer = Appender(h)
           val w      = BlockRun.Writer(buffer.append, maxVersion)
@@ -140,12 +152,12 @@ object RunFile:
         finally
           h.close()
         // Run names are unique, so an existing one means a bug, not a retry
-        if !FileSystem.moveIfAbsent(tmp, dir / name) then
+        if !fs.moveIfAbsent(tmp, dir / name) then
           throw StatusCode.UNEXPECTED_STATE.newException(s"Sorted run ${dir / name} already exists")
         unused = Some(dir / name)
-        out :+= RunFile(dir / name, cache)
+        out :+= RunFile(dir / name, cache, fs)
         unused = None
-      FileSystem.syncDirectory(dir)
+      fs.syncDirectory(dir)
       out
     catch
       case e: Throwable =>
@@ -153,7 +165,7 @@ object RunFile:
         out.foreach(_.close())
         (unused ++ out.map(_.path)).foreach { p =>
           try
-            FileSystem.deleteIfExists(p)
+            fs.deleteIfExists(p)
           catch
             case NonFatal(x) =>
               e.addSuppressed(x)
@@ -184,7 +196,9 @@ end RunFile
   * it ([[retain]], [[release]]). When the last one lets go, the files are closed, and deleted if
   * the run was [[retire]]d.
   */
-final class FileRun(override val files: Vector[RunFile], override val maxVersion: Long) extends Run:
+final class FileRun(override val files: Vector[RunFile], override val maxVersion: Long)
+    extends Run
+    with LogSupport:
   private val holders = AtomicInteger(0)
   @volatile
   private var retired = false
@@ -223,11 +237,16 @@ final class FileRun(override val files: Vector[RunFile], override val maxVersion
 
   private[oltp] def release(): Unit =
     if holders.decrementAndGet() == 0 then
-      files.foreach { f =>
-        f.close()
-        if retired then
-          FileSystem.deleteIfExists(f.path)
-      }
+      files.foreach(_.close())
+      if retired then
+        files.foreach { f =>
+          try
+            f.delete()
+          catch
+            case NonFatal(e) =>
+              // The next open deletes it, since the manifest doesn't name it
+              warn(s"Could not delete ${f.path}: ${e.getMessage}")
+        }
 
   /** Marks the files for deletion: another run, already in the manifest, replaces this one */
   private[oltp] def retire(): Unit = retired = true

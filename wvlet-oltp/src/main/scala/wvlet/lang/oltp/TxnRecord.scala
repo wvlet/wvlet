@@ -23,7 +23,10 @@ case class Write(key: Bytes, value: Option[Bytes]):
   def isDelete: Boolean = value.isEmpty
 
 /** A committed transaction as the log holds it: its commit version and its writes */
-case class TxnRecord(version: Long, writes: IndexedSeq[Write])
+case class TxnRecord(version: Long, writes: IndexedSeq[Write]):
+  /** The memory that the record takes, about */
+  def sizeBytes: Long =
+    writes.iterator.map(w => w.key.length + w.value.fold(0)(_.length) + 96L).sum + 64
 
 /**
   * The log's framing of a [[TxnRecord]]: the body's length and CRC32 (4 bytes each), then the body:

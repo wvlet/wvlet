@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * A single-process log-as-database key-value store. Transactions read a snapshot at a version
@@ -59,7 +60,11 @@ class OltpStore(
   private var applied: Long = 0L
 
   private val commitCheck: CommitCheck = check.getOrElse(
-    Resolver.evenSplits(config.resolvers, Some(config.resolverWindow))
+    Resolver.evenSplits(
+      config.resolvers,
+      Some(config.resolverWindow),
+      Some(config.resolverBytes.getOrElse(OltpStore.defaultRecentBytes))
+    )
   )
 
   // Compaction dropped versions shadowed at or below this, so reads below it may be wrong
@@ -77,8 +82,10 @@ class OltpStore(
   private var failure: Option[Throwable] = None
 
   // Recent committed records for client replicas, oldest first
-  private val tail     = mutable.ArrayDeque.empty[TxnRecord]
-  private val progress = Object()
+  private val tail      = mutable.ArrayDeque.empty[TxnRecord]
+  private val maxTail   = config.tailBytes.getOrElse(OltpStore.defaultRecentBytes)
+  private var tailBytes = 0L
+  private val progress  = Object()
   // Before any thread starts, since it rejects a bad setting
   private val policy = CompactionPolicy(config.mergeWidth)
 
@@ -113,6 +120,11 @@ class OltpStore(
   // Notified after each flush, for commits that wait for one
   private val flushes = Object()
 
+  // The replay may have left runs to merge, and memtables it could not flush
+  if lsm.current.frozen.nonEmpty then
+    submit(background)(flush())
+
+  scheduleCompaction()
   schedulePublish()
 
   private def recover(): Unit =
@@ -123,18 +135,40 @@ class OltpStore(
       throw StatusCode
         .CORRUPTED_LOG_RECORD
         .newException(s"The log starts after its checkpoint, but the runs end at ${flushed}")
-    val base    = checkpoint.fold(flushed)(_.version)
-    val records = log.readFrom(base + 1).toIndexedSeq
-    lsm.apply(checkpoint)
-    lsm.apply(records)
-    applied = records.lastOption.map(_.version).getOrElse(base)
+    val base = checkpoint.fold(flushed)(_.version)
+    applied = base
+    // Flushes on the way, so that a long log doesn't have to fit in memory
+    def replay(r: TxnRecord): Unit =
+      lsm.apply(Seq(r))
+      applied = r.version
+      if lsm.freezeIfAbove(config.memtableBytes) then
+        try
+          while lsm.flushOldest().nonEmpty do
+            (
+          )
+        catch
+          case NonFatal(e) =>
+            // The log still has the records, so a full disk must not keep the store from opening
+            warn(s"Could not flush while replaying the log: ${e.getMessage}")
+    checkpoint.foreach(replay)
+    log
+      .readFrom(base + 1)
+      .foreach { r =>
+        if r.version != applied + 1 then
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"The log continues at ${r.version}, but the runs end at ${applied}")
+        replay(r)
+      }
     // Runs may have been compacted before the restart, and a checkpoint holds one version
     horizon = base
     if log.lastVersion > applied then
       throw StatusCode
         .CORRUPTED_LOG_RECORD
         .newException(s"The log ends at ${log.lastVersion} but replay reached ${applied}")
-    debug(s"Recovered at version ${applied} (${records.size} records replayed)")
+    debug(s"Recovered at version ${applied} (${applied - base} records replayed)")
+
+  end recover
 
   /** Whether a commit failed in a way that stopped the store: it still reads, but never commits */
   def hasFailed: Boolean = failure.nonEmpty
@@ -210,7 +244,7 @@ class OltpStore(
 
   private def truncateLog(): Unit =
     try
-      val v = truncationPoint(lsm.flushedVersion + 1)
+      val v = truncationPoint(lsm.savedVersion + 1)
       if v > 1 then
         log.truncateBefore(v)
     catch
@@ -277,6 +311,9 @@ class OltpStore(
     listener
   )
 
+  /** The number of recent records in memory for client replicas */
+  private[oltp] def tailSize: Int = tail.synchronized(tail.size)
+
   /** Waits until version `v` is committed; false on a timeout */
   private[oltp] def waitFor(v: Long, timeoutMillis: Long): Boolean =
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -289,10 +326,25 @@ class OltpStore(
     applied >= v
 
   /**
-    * Up to `max` committed records from version `from` on, from the recent records in memory or
-    * else the log; None when neither holds `from` any more
+    * Up to `max` committed records from version `from` on, and at most about `maxBytes` of them,
+    * from the recent records in memory or else the log; None when neither holds `from` any more
     */
-  private[oltp] def tailFrom(from: Long, max: Int): Option[IndexedSeq[TxnRecord]] =
+  private[oltp] def tailFrom(
+      from: Long,
+      max: Int,
+      maxBytes: Long = 16L << 20
+  ): Option[IndexedSeq[TxnRecord]] =
+    // At least one record, so that a reader always moves on
+    def fit(records: Iterator[TxnRecord]): IndexedSeq[TxnRecord] =
+      var bytes = 0L
+      records
+        .take(max)
+        .takeWhile { r =>
+          val more = bytes < maxBytes
+          bytes += r.sizeBytes
+          more
+        }
+        .toIndexedSeq
     val upTo = applied
     if from > upTo then
       Some(IndexedSeq.empty)
@@ -302,14 +354,14 @@ class OltpStore(
         if tail.nonEmpty && tail.head.version <= from then
           val start = (from - tail.head.version).toInt
           val end   = (start.toLong + max).min(upTo - tail.head.version + 1).min(tail.size).toInt
-          Some(tail.slice(start, end).toIndexedSeq)
+          Some(fit(tail.view.slice(start, end).iterator))
         else
           None
       }
       recent.orElse {
         val rs =
           try
-            log.readFrom(from).takeWhile(_.version <= upTo).take(max).toIndexedSeq
+            fit(log.readFrom(from).takeWhile(_.version <= upTo))
           catch
             case e: Throwable =>
               // A truncation may remove a segment while it is read
@@ -320,6 +372,8 @@ class OltpStore(
         else
           None
       }
+
+  end tailFrom
 
   /** Counters for benchmarks */
   def stats: Stats = Stats(
@@ -416,9 +470,12 @@ class OltpStore(
           lsm.apply(records)
           if checkpoints.nonEmpty then
             tail.synchronized {
-              tail ++= records
-              if tail.size > config.tailRecords then
-                tail.dropInPlace(tail.size - config.tailRecords)
+              records.foreach { r =>
+                tail += r
+                tailBytes += r.sizeBytes
+              }
+              while tail.size > config.tailRecords || tailBytes > maxTail do
+                tailBytes -= tail.removeHead().sizeBytes
             }
           publishLock.synchronized {
             progress.synchronized {
@@ -438,6 +495,7 @@ class OltpStore(
           case e: Throwable =>
             // The log may or may not hold the group; only a restart, which replays the log, knows
             fail(e, accepted.map(_._1))
+      end if
 
   private def fail(e: Throwable, pending: Iterable[Pending]): Unit =
     val first = failure.isEmpty
@@ -538,6 +596,9 @@ class OltpStore(
 end OltpStore
 
 object OltpStore:
+  /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
+  private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
+
   private def daemonThread(name: String): ExecutorService = Executors.newSingleThreadExecutor { r =>
     val t = Thread(r, name)
     t.setDaemon(true)
