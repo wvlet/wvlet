@@ -79,21 +79,31 @@ class AnsiReader:
     * after a carriage return, as by a progress bar, these are the parts of the last time
     */
   def read(line: String): List[AnsiSpan] =
-    val spans     = List.newBuilder[AnsiSpan]
     val text      = StringBuilder()
     var isWritten = false
-    var all       = spans
+    var all       = List.newBuilder[AnsiSpan]
 
     def endSpan(): Unit =
       if text.nonEmpty then
         all += AnsiSpan(text.toString, style)
         text.clear()
 
+    def clear(): Unit =
+      text.clear()
+      all = List.newBuilder[AnsiSpan]
+
     var i = 0
     while i < line.length do
       val c = line.charAt(i)
       if c == Escape || c >= '\u0080' && c <= '\u009f' then
         val s = sequenceAt(line, i)
+        s.control match
+          // Programs also write a line again after a move to its first column
+          case Some('G') if s.codes.isEmpty || s.codes == "0" || s.codes == "1" =>
+            isWritten = true
+          case Some('K') if s.codes == "2" || isWritten && (s.codes.isEmpty || s.codes == "0") =>
+            clear()
+          case _ =>
         s.style
           .foreach { codes =>
             val next = styled(style, codes)
@@ -107,8 +117,7 @@ class AnsiReader:
           isWritten = true
         else if c == '\t' || c >= ' ' && c != '\u007f' then
           if isWritten then
-            text.clear()
-            all = List.newBuilder[AnsiSpan]
+            clear()
             isWritten = false
           text.append(c)
         i += 1
@@ -123,8 +132,16 @@ object AnsiReader:
   private val Escape = '\u001b'
   private val Bell   = '\u0007'
 
-  /** An escape sequence that ends before `end`, with the codes of one that sets a style */
-  private case class Sequence(end: Int, style: Option[String] = None)
+  /**
+    * An escape sequence that ends before `end`. One that starts with `ESC [` has a final character
+    * and the codes before it
+    */
+  private case class Sequence(end: Int, control: Option[Char] = None, codes: String = ""):
+    /** The codes of one that sets a style */
+    def style: Option[String] =
+      Option.when(
+        control.contains('m') && codes.forall(c => c >= '0' && c <= '9' || c == ';' || c == ':')
+      )(codes)
 
   /** The text of a line without what is for the terminal */
   def plainText(spans: Seq[AnsiSpan]): String = spans.map(_.text).mkString
@@ -150,7 +167,14 @@ object AnsiReader:
         case '[' =>
           controlAt(line, at + 1)
         case ']' | 'P' | 'X' | '^' | '_' =>
-          Sequence(endOfString(line, at + 1))
+          endOfString(line, at + 1) match
+            case Some(end) =>
+              Sequence(end)
+            // A character of a text in a wrong encoding rather than a string for the terminal
+            case None if isShort =>
+              Sequence(at + 1)
+            case None =>
+              Sequence(line.length)
         case _ if isShort =>
           Sequence(at + 1)
         case _ =>
@@ -162,6 +186,7 @@ object AnsiReader:
             Sequence(i + 1)
           else
             Sequence(i)
+    end if
 
   end sequenceAt
 
@@ -175,25 +200,23 @@ object AnsiReader:
     while i < line.length && line.charAt(i) >= ' ' && line.charAt(i) <= '/' do
       i += 1
     if i < line.length && line.charAt(i) >= '@' && line.charAt(i) <= '~' then
-      val isStyle =
-        line.charAt(i) == 'm' && i == rest &&
-          codes.forall(c => c >= '0' && c <= '9' || c == ';' || c == ':')
-      Sequence(i + 1, Option.when(isStyle)(codes))
+      // With intermediate characters it is another one
+      Sequence(i + 1, Option.when(i == rest)(line.charAt(i)), codes)
     else
       Sequence(i)
 
   /** A string for the terminal, such as a link or a title, ends with a bell or `ESC \` */
-  private def endOfString(line: String, start: Int): Int =
+  private def endOfString(line: String, start: Int): Option[Int] =
     var i = start
     while i < line.length do
       line.charAt(i) match
         case Bell | '\u009c' =>
-          return i + 1
+          return Some(i + 1)
         case Escape if i + 1 < line.length && line.charAt(i + 1) == '\\' =>
-          return i + 2
+          return Some(i + 2)
         case _ =>
           i += 1
-    line.length
+    None
 
   /** `style` after the codes of `ESC [ codes m` */
   private def styled(style: AnsiStyle, codes: String): AnsiStyle =

@@ -82,8 +82,16 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
           .map { p =>
             val before = logged.filter(_.nextOffset == p.offset)
             val all    = before.map(_.text).getOrElse("") + p.text
-            val text   = all.takeRight(MaxLogChars)
-            val isCut  = before.map(_.offset).getOrElse(p.offset) > 0 || text.length < all.length
+            val end    = all.takeRight(MaxLogChars)
+            // Starts within a line, and maybe within an escape sequence
+            val isPart = before.isEmpty && p.offset > 0 || end.length < all.length
+            val next   = end.indexOf('\n') + 1
+            val text   =
+              if isPart && next < end.length then
+                end.drop(next)
+              else
+                end
+            val isCut = isPart || before.exists(_.offset > 0)
             // The offset tells from here on only whether the beginning is missing
             logged = Some(
               p.copy(
@@ -253,7 +261,7 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
   end styled
 
   private def text(l: MonitorLog): RxElement =
-    val all    = LogLine.parse(l.text, isCut = l.truncated)
+    val all    = LogLine.parse(l.text)
     val lines  = all.takeRight(MaxLines)
     val errors = lines.count(_.isError)
     val timed  = lines.exists(_.at.isDefined)
@@ -279,22 +287,27 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
         tabindex  -> "0",
         role      -> "region",
         ariaLabel -> "Log",
-        lines.map(line =>
-          div(
-            cls -> (
-              if line.isError then
-                "wv-mlog__line wv-mlog__line--bad"
+        lines
+          .zip(LogLine.styled(lines, MaxSpans))
+          .map((line, isStyled) =>
+            div(
+              cls -> (
+                if line.isError then
+                  "wv-mlog__line wv-mlog__line--bad"
+                else
+                  "wv-mlog__line"
+              ),
+              if timed then
+                span(cls -> "wv-mlog__time", lineTime(line))
               else
-                "wv-mlog__line"
-            ),
-            if timed then
-              span(cls -> "wv-mlog__time", lineTime(line))
-            else
-              span()
-            ,
-            span(cls -> "wv-mlog__text", line.spans.map(styled))
+                span()
+              ,
+              if isStyled then
+                span(cls -> "wv-mlog__text", line.spans.map(styled))
+              else
+                span(cls -> "wv-mlog__text", line.text)
+            )
           )
-        )
       )
     )
 
@@ -331,6 +344,9 @@ end MonitorLogPane
 object MonitorLogPane:
   /** The lines drawn at once, the last ones of a longer log */
   private val MaxLines = 3000
+
+  /** The parts of lines drawn in their own style at once */
+  private val MaxSpans = 20000
 
   /** The end that is kept of the log of a task that runs */
   private val MaxLogChars = 256 * 1024

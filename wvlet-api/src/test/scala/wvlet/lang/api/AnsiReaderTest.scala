@@ -76,10 +76,12 @@ class AnsiReaderTest extends UniTest:
     // A link, whose target is not shown either
     plain(s"${e}]8;;https://example.com${e}\\here${e}]8;;${e}\\!") shouldBe "here!"
     plain(s"${e}]0;title\u0007a") shouldBe "a"
-    plain(s"a${e}[2K${e}[1;5Hb${e}[?25lc") shouldBe "abc"
+    plain(s"a${e}[2J${e}[1;5Hb${e}[?25lc") shouldBe "abc"
     plain(s"a${e}Pq#0;1${e}\\b${e}(Bc${e}7d${e}=e") shouldBe "abcde"
     plain("a\u009b31mb\u009d0;title\u009cc\u0085d") shouldBe "abcd"
     plain("a\u0000\u0007\b\u007fb") shouldBe "ab"
+    // A quotation mark in a wrong encoding
+    plain("\u00e2\u0080\u009d: disk full") shouldBe "\u00e2: disk full"
     // Private codes with the same end as a style are none
     read(s"${e}[>4;1mx") shouldBe List(AnsiSpan("x"))
   }
@@ -96,6 +98,11 @@ class AnsiReaderTest extends UniTest:
     plain("10%\r50%\r100%") shouldBe "100%"
     plain("100%\r") shouldBe "100%"
     plain(s"working\r${e}[Kdone") shouldBe "done"
+    plain(s"working\r${e}[K") shouldBe ""
+    plain(s"[1/2] a${e}[2K${e}[1G[2/2] b") shouldBe "[2/2] b"
+    // These erase what is after the text, or nothing that shows
+    plain(s"a${e}[Kb${e}[0K") shouldBe "ab"
+    plain(s"a${e}[5Gb") shouldBe "ab"
     read(s"${e}[33m10%${e}[0m\r${e}[32mok") shouldBe
       List(AnsiSpan("ok", none.withColor(AnsiColor.Named(2))))
   }

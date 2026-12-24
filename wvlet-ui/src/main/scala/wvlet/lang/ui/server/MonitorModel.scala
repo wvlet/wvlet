@@ -495,25 +495,14 @@ object LogLine:
   private val Command = """^##\[(\w+)\]""".r
   private val Error   = """\[error\]|^Error: |\bFAILED\b|^\*\*\* |^\S*(Exception|Error): """.r
 
-  /**
-    * The lines of a log that aren't empty.
-    *
-    * @param isCut
-    *   whether the beginning of the log is missing. The first line can then start within an escape
-    *   sequence, so it is left out
-    */
-  def parse(log: String, isCut: Boolean = false): Seq[LogLine] =
+  /** The lines of a log that aren't empty */
+  def parse(log: String): Seq[LogLine] =
     val reader = AnsiReader()
-    // Not `linesIterator`, which also ends a line at a carriage return
-    val lines = log.stripPrefix("\uFEFF").split('\n')
-    lines
+    log
+      .stripPrefix("\uFEFF")
+      // Not `linesIterator`, which also ends a line at a carriage return
+      .split('\n')
       .iterator
-      .drop(
-        if isCut && lines.size > 1 then
-          1
-        else
-          0
-      )
       .map {
         case Stamped(at, text) =>
           (Some(s"${at}Z"), text)
@@ -537,6 +526,15 @@ object LogLine:
       .toSeq
 
   end parse
+
+  /**
+    * Which lines are drawn with their styles: the last ones that have at most `max` parts together.
+    * A page can't draw a log that changes its color at every character
+    */
+  def styled(lines: Seq[LogLine], max: Int): Seq[Boolean] = lines
+    .scanRight(0)((l, n) => n + l.spans.size)
+    .init
+    .map(_ <= max)
 
   private def dropChars(spans: List[AnsiSpan], n: Int): List[AnsiSpan] =
     spans match

@@ -203,9 +203,8 @@ class MonitorModelTest extends UniTest:
         line(None, "end", false)
       )
     lines.head.text shouldBe "[error] bad"
-    // Cut within a color
-    LogLine.parse("1mhalf\nb", isCut = true) shouldBe Seq(line(None, "b", false))
-    LogLine.parse("one line", isCut = true) shouldBe Seq(line(None, "one line", false))
+    LogLine.styled(lines, 5) shouldBe Seq(false, true, true, true, true)
+    LogLine.styled(lines, 8) shouldBe Seq(true, true, true, true, true)
   }
 
   test("should leave gaps where no load was recorded") {
