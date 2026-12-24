@@ -90,6 +90,22 @@ private[catalog] object ParquetTypes:
         case _ =>
           None
 
+  /**
+    * Whether the field is a list of UBIGINT, whose values the scan leaves as the reader gives them
+    */
+  def isUnsignedLongList(f: ParquetField): Boolean =
+    f match
+      case g: ParquetField.Group if g.logicalType.contains(LogicalType.List) =>
+        g.children match
+          case Seq(r: ParquetField.Group) if r.isRepeated =>
+            r.children.size == 1 && ParquetSource.isUnsignedLong(r.children.head)
+          case Seq(r) =>
+            r.isRepeated && ParquetSource.isUnsignedLong(r)
+          case _ =>
+            false
+      case _ =>
+        false
+
   private object MapOf:
     def unapply(f: ParquetField): Option[(Boolean => DataType, Boolean => DataType)] =
       f match

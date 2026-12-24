@@ -29,7 +29,7 @@ import scala.util.Random
   * SQL with QUALIFY returns the rows that DuckDB returns for it: on the engine, as the SQL
   * generated for DuckDB and for a target without QUALIFY, and converted to Wvlet
   */
-class QualifyConformanceTest extends UniTest:
+class QualifyConformanceTest extends UniTest with SqlRoutesConformance:
 
   private val t =
     """(values (1, 'a', 10, 3), (2, 'a', 30, 3), (3, 'b', 20, 1), (4, 'b', NULL, 2), (5, 'b', 5, 2),
@@ -37,66 +37,13 @@ class QualifyConformanceTest extends UniTest:
 
   private val u = "(values (1, 'p'), (2, 'q'), (3, 'p'), (8, 'q')) u(id, z)"
 
-  private def show(r: Rows, ordered: Boolean): List[Seq[String]] =
-    val rows = r.rows.map(_.map(v => String.valueOf(v))).toList
-    if ordered then
-      rows
-    else
-      rows.sortBy(_.mkString("\n"))
-
-  private lazy val conn = DuckDB.connect()
-
-  override def afterAll: Unit = conn.close()
-
-  private def duckdb(sql: String): Rows =
-    DifferentialRunner.duckdb(conn, sql, 10000) match
-      case Ran.Ok(r) =>
-        r
-      case other =>
-        throw IllegalStateException(s"${other}: ${sql}")
-
-  private def compiled[A](unit: CompilationUnit, db: DBType)(body: Context => A): A =
-    val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    body(r.context)
-
-  private def onEngine(unit: CompilationUnit): Rows =
-    compiled(unit, DBType.Wvlet) { ctx =>
-      val rel = GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx)
-      DifferentialRunner.engineRows(WvletEngine().execute(rel)(using ctx))
-    }
-
-  private def generated(unit: CompilationUnit, db: DBType): String =
-    compiled(unit, db)(ctx => GenSQL.generateSQL(unit)(using ctx))
+  override def afterAll: Unit = closeDuckDB()
 
   private def check(query: String): Unit =
-    val sql      = query.replace("FROM t", s"FROM ${t}").replace("JOIN u", s"JOIN ${u}")
-    val ordered  = "ORDER BY [^)]*$".r.findFirstIn(sql).isDefined
-    val expected = show(duckdb(sql), ordered)
-    def flow     = WvletGenerator().print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
-    def same(route: String, text: => String)(rows: => Rows): Unit =
-      val actual =
-        try
-          show(rows, ordered)
-        catch
-          case e: Exception =>
-            throw IllegalStateException(s"${route} failed: ${query}\n${text}\n${e.getMessage}", e)
-      if actual != expected then
-        fail(s"${route}: ${query}\n${text}\n${actual}\nexpected ${expected}")
-
-    same("engine", sql)(onEngine(CompilationUnit.fromSqlString(sql)))
-    Seq(DBType.DuckDB, DBType.PostgreSQL).foreach { db =>
-      val text = generated(CompilationUnit.fromSqlString(sql), db)
+    val sql = query.replace("FROM t", s"FROM ${t}").replace("JOIN u", s"JOIN ${u}")
+    checkRoutes(sql, query) { (db, text) =>
       "(?<!_)qualify".r.findFirstIn(text).isDefined shouldBe db == DBType.DuckDB
-      same(s"SQL for ${db}", text)(duckdb(text))
     }
-    same("flow on the engine", flow)(onEngine(CompilationUnit.fromWvletString(flow)))
-    same("flow on DuckDB", flow)(
-      duckdb(generated(CompilationUnit.fromWvletString(flow), DBType.DuckDB))
-    )
-
-  end check
 
   private val queries = List(
     "SELECT id, k FROM t QUALIFY row_number() OVER (PARTITION BY k ORDER BY id) = 1",

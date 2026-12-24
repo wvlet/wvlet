@@ -233,10 +233,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         keywordFunctionCall
 
-  /** `left(s, n)` and `right(s, n)`: functions named by a join keyword */
+  /** `left(s, n)`, `right(s, n)`, and `unnest(list)`: functions named by a reserved keyword */
   private def keywordFunctionCall: Boolean =
     scanner.peekTokens(2) match
-      case List(SqlToken.LEFT | SqlToken.RIGHT, SqlToken.L_PAREN) =>
+      case List(SqlToken.LEFT | SqlToken.RIGHT | SqlToken.UNNEST, SqlToken.L_PAREN) =>
         true
       case _ =>
         false
@@ -1784,8 +1784,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end selectItem
 
-  /** A SELECT up to its HAVING clause */
+  /** A SELECT up to its QUALIFY clause */
   def select(): Relation =
+    val outer = windowReferences
+    windowReferences = Some(Nil)
+    try selectBody()
+    finally windowReferences = outer
+
+  private def selectBody(): Relation =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.SELECT =>
@@ -1807,18 +1813,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         r = whereClause(r)
         val g = groupBy(r)
         r = having(g)
+        val windows = windowClause()
 
         val p = Project(r, items, spanFrom(t))
-        qualify(p) match
+        qualify(p).map(q => resolveWindows(q, windows)) match
           case Some(q) if isDistinct =>
             val w = SingleColumn(NameExpr.EmptyName, Wildcard(q.span), q.span)
             r = Distinct(Project(q, List(w), spanFrom(t)), spanFrom(t))
           case Some(q) =>
             r = q
           case None if isDistinct =>
-            r = Distinct(p, spanFrom(t))
+            r = Distinct(resolveWindows(p, windows), spanFrom(t))
           case None =>
-            r = p
+            r = resolveWindows(p, windows)
 
 //        g match
 //            case g: GroupBy =>
@@ -1835,7 +1842,102 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         unexpected(t)
     end match
 
-  end select
+  end selectBody
+
+  /**
+    * The windows that the SELECT being parsed names, as in `over w`, until its WINDOW clause
+    * defines them. None outside of a SELECT
+    */
+  private var windowReferences: Option[List[NameExpr]] = None
+
+  private def windowName(): NameExpr =
+    val t = scanner.lookAhead()
+    if !t.token.isIdentifier && t.token != SqlToken.DOUBLE_QUOTE_STRING then
+      unexpected(t)
+    identifier()
+
+  private def windowReference(): NameExpr =
+    val name = windowName()
+    windowReferences match
+      case Some(names) =>
+        windowReferences = Some(name :: names)
+      case None =>
+        undefinedWindow(name)
+    name
+
+  private def undefinedWindow(name: NameExpr): Nothing = unexpected(
+    name,
+    s"window ${name.leafName} is not defined in the WINDOW clause of this SELECT"
+  )
+
+  /** `WINDOW w AS (...), ...`: the windows by their names in lower case */
+  private def windowClause(): Map[String, Window] =
+    def define(windows: Map[String, Window]): Map[String, Window] =
+      val name = windowName()
+      val key  = name.leafName.toLowerCase
+      if windows.contains(key) then
+        unexpected(name, s"window ${name.leafName} is already defined")
+      consume(SqlToken.AS)
+      val start = scanner.lookAhead()
+      if start.token != SqlToken.L_PAREN then
+        unexpected(start)
+      val saved = windowReferences
+      windowReferences = Some(Nil)
+      val spec = windowSpec(start)
+      // A window reads only those before it
+      val window =
+        spec.base match
+          case Some(b) =>
+            mergeWindow(spec, b, windows)
+          case None =>
+            spec
+      windowReferences
+        .getOrElse(Nil)
+        .filterNot(n => spec.base.exists(_ eq n))
+        .foreach(n => unexpected(n, "A window can't be defined over another window function"))
+      windowReferences = saved
+      val defined = windows + (key -> window)
+      if consumeIfExist(SqlToken.COMMA) then
+        define(defined)
+      else
+        defined
+    end define
+
+    if consumeIfExist(SqlToken.WINDOW) then
+      define(Map.empty)
+    else
+      Map.empty
+
+  end windowClause
+
+  /** `w`, which refers to the window `base`, with the definition of that window in it */
+  private def mergeWindow(w: Window, base: NameExpr, windows: Map[String, Window]): Window =
+    val name = base.leafName
+    val b    = windows.getOrElse(name.toLowerCase, undefinedWindow(base))
+    if w.isReference then
+      b.copy(span = w.span)
+    else
+      // As in DuckDB: a window adds the clauses that the one it extends doesn't have
+      if b.frame.nonEmpty then
+        unexpected(base, s"window ${name} can't be extended because it has a frame")
+      if b.partitionBy.nonEmpty && w.partitionBy.nonEmpty then
+        unexpected(base, s"PARTITION BY is given twice: window ${name} has its own")
+      if b.orderBy.nonEmpty && w.orderBy.nonEmpty then
+        unexpected(base, s"ORDER BY is given twice: window ${name} has its own")
+      Window(b.partitionBy ++ w.partitionBy, b.orderBy ++ w.orderBy, w.frame, w.span)
+
+  /** Replace the windows that the SELECT `r` refers to by name with their definitions */
+  private def resolveWindows[R <: Relation](r: R, windows: Map[String, Window]): R =
+    val references = windowReferences.getOrElse(Nil)
+    if references.isEmpty then
+      r
+    else
+      references.find(n => !windows.contains(n.leafName.toLowerCase)).foreach(undefinedWindow)
+      r.transformUpExpressions {
+          case w: Window if w.base.nonEmpty =>
+            mergeWindow(w, w.base.get, windows)
+        }
+        .asInstanceOf[R]
 
   private def handleTableSample(r: Relation): Relation =
     def samplingSize(method: Option[SamplingMethod] = None): SamplingSize =
@@ -2049,9 +2151,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         r
       case d if d.isQueryDelimiter =>
         EmptyRelation(spanFrom(t))
-      case SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING | SqlToken.ORDER | SqlToken.LIMIT |
-          SqlToken.OFFSET | SqlToken.FETCH | SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken
-            .SORT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken.EXCEPT | SqlToken.WITH =>
+      case SqlToken.WHERE | SqlToken.GROUP | SqlToken.HAVING | SqlToken.WINDOW | SqlToken.QUALIFY |
+          SqlToken.ORDER | SqlToken.LIMIT | SqlToken.OFFSET | SqlToken.FETCH | SqlToken.CLUSTER |
+          SqlToken.DISTRIBUTE | SqlToken.SORT | SqlToken.UNION | SqlToken.INTERSECT | SqlToken
+            .EXCEPT | SqlToken.WITH =>
         // SELECT without FROM clause, followed by WHERE/GROUP BY/HAVING/ORDER BY/LIMIT/etc.
         EmptyRelation(spanFrom(t))
       case _ =>
@@ -3524,7 +3627,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               .DOUBLE_LITERAL | SqlToken.FLOAT_LITERAL | SqlToken.DECIMAL_LITERAL | SqlToken
               .EXP_LITERAL | SqlToken.SINGLE_QUOTE_STRING | SqlToken.TRIPLE_QUOTE_STRING =>
           literal()
-        case SqlToken.LEFT | SqlToken.RIGHT if keywordFunctionCall =>
+        case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.UNNEST if keywordFunctionCall =>
           consumeToken()
           primaryExpressionRest(UnquotedIdentifier(t.str, spanFrom(t)))
         case SqlToken.CASE =>
@@ -4124,7 +4227,24 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end sortItems
 
+  /** `OVER w` or `OVER (...)` */
   def window(): Option[Window] =
+    scanner.lookAhead().token match
+      case SqlToken.OVER =>
+        val t = consume(SqlToken.OVER)
+        scanner.lookAhead().token match
+          case SqlToken.L_PAREN =>
+            Some(windowSpec(t))
+          case _ =>
+            val name = windowReference()
+            Some(Window(Nil, Nil, None, spanFrom(t), base = Some(name), isReference = true))
+      case _ =>
+        None
+
+  /**
+    * `([w] [PARTITION BY ...] [ORDER BY ...] [frame])`, where `w` is the window that this extends
+    */
+  private def windowSpec(start: TokenData[SqlToken]): Window =
 
     def partitionKeys(): List[Expression] =
       val t = scanner.lookAhead()
@@ -4301,18 +4421,20 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       end match
     end windowFrame
 
-    scanner.lookAhead().token match
-      case SqlToken.OVER =>
-        val t = consume(SqlToken.OVER)
-        consume(SqlToken.L_PAREN)
-        val partition = partitionBy()
-        val order     = orderBy()
-        val frame     = windowFrame()
-        consume(SqlToken.R_PAREN)
-        Some(Window(partition, order, frame, spanFrom(t)))
-      case _ =>
-        None
-  end window
+    consume(SqlToken.L_PAREN)
+    val base =
+      scanner.lookAhead().token match
+        case SqlToken.PARTITION | SqlToken.ORDER | SqlToken.RANGE | SqlToken.ROWS | SqlToken
+              .R_PAREN =>
+          None
+        case _ =>
+          Some(windowReference())
+    val partition = partitionBy()
+    val order     = orderBy()
+    val frame     = windowFrame()
+    consume(SqlToken.R_PAREN)
+    Window(partition, order, frame, spanFrom(start), base)
+  end windowSpec
 
   def relation(): Relation =
     val r = relationPrimary()

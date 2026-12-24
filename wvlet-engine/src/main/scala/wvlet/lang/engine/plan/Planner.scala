@@ -1539,7 +1539,9 @@ class Planner(
         unnestArg(t.child)
       case f: FunctionApply if f.window.isEmpty && Binder.functionName(f) == "unnest" =>
         f.args match
-          case List(a) =>
+          case List(a)
+              if !a.isDistinct && a.orderBy.isEmpty && f.filter.isEmpty &&
+                f.columnAliases.isEmpty =>
             Some(a.value)
           case _ =>
             throw StatusCode.NOT_IMPLEMENTED.newException("unnest expects a single list argument")
@@ -1562,7 +1564,7 @@ class Planner(
     val fields = lists
       .indices
       .map { i =>
-        Field(names.lift(i).getOrElse("unnest"), Binder.listElementType(lists(i)), q)
+        Field(names.lift(i).getOrElse("unnest"), unnestedType(lists(i)), q)
       }
     (lists, fields)
 
@@ -1584,21 +1586,43 @@ class Planner(
     }
     val binder = Binder(this, BindScope(schema))
     val bound  = replaced.map(r => bindItems(binder, List(r)))
-    val exprs  = bound.flatMap(_._1).toIndexedSeq
     val fields = bound.flatMap(_._2).toIndexedSeq
     val isList =
       items
         .zip(bound)
         .flatMap((item, b) => Seq.fill(b._2.size)(unnestArg(item).isDefined))
         .toIndexedSeq
+    val exprs = bound
+      .flatMap(_._1)
+      .toIndexedSeq
+      .zip(isList)
+      .map {
+        case (c: ColRef, true) if schema(c.index).narrow.contains(Field.UnsignedLongs) =>
+          CastExpr(c, PType.ListT(PType.UInt64))
+        case (e, _) =>
+          e
+      }
     (exprs, fields, fields.indices.filter(isList))
+
+  end bindUnnestItems
 
   /** The element field of the list item at position i of [[bindUnnestItems]] */
   private[engine] def unnestElementField(
       exprs: IndexedSeq[VExpr],
       fields: IndexedSeq[Field],
       i: Int
-  ): Field = fields(i).copy(ptype = Binder.listElementType(exprs(i)))
+  ): Field = fields(i).copy(ptype = unnestedType(exprs(i)))
+
+  private def unnestedType(list: VExpr): PType =
+    list.ptype match
+      // A struct would unnest to a column per field, not to rows
+      case _: PType.StructT =>
+        throw StatusCode.NOT_IMPLEMENTED.newException("unnest of a struct is not supported")
+      // A list of only NULLs
+      case PType.ListT(PType.Null) =>
+        PType.Null
+      case _ =>
+        Binder.listElementType(list)
 
   /**
     * Bind expressions over an input of schema `schema`. When they contain window functions, the
