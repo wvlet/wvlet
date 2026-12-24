@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.CommitBackoff
+import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
@@ -90,7 +91,7 @@ class LogExpiryModelTest extends UniTest:
   // A random change: `stage` prepares it on a copy of the database and returns what commits it, and
   // `names` is the version it names, of one table or of all
   private class Change(
-      val stage: LogCatalog => () => Unit,
+      val stage: LogCatalog => () => Boolean,
       val names: Option[(Option[LogId], Long)] = None
   )
 
@@ -140,9 +141,7 @@ class LogExpiryModelTest extends UniTest:
         x =>
           val tx = x.begin()
           tx.stage(ops.map(_(x.database)))
-          () =>
-            tx.commit()
-            ()
+          () => tx.commit().isInstanceOf[CommitResult.Committed]
         ,
         names
       )
@@ -217,6 +216,7 @@ class LogExpiryModelTest extends UniTest:
                     .Exported(t.toString, name, v.seq, false, 1, v.files(t).map(_._2.file.path))
                     .encode
                 )
+              true
           )
         case 11 if tables.nonEmpty =>
           val (t, _) = pick(tables).get
@@ -307,15 +307,15 @@ class LogExpiryModelTest extends UniTest:
               val b = onEach(main, h)
               (b.branch, h.next(b))
             }
-          val late                              = h.rnd.nextBoolean()
-          def staged(s: LogStorage): () => Unit =
-            during.fold(() => ())((b, f) =>
+          val late                                 = h.rnd.nextBoolean()
+          def staged(s: LogStorage): () => Boolean =
+            during.fold(() => true)((b, f) =>
               f.stage(LogCatalog.open(s, branch = b, backoff = CommitBackoff.none))
             )
           val (commitHere, commitOracle) = (staged(storage), staged(oracle))
           if !late then
-            storage.onRecord = Some(commitHere)
-            oracle.onRecord = Some(commitOracle)
+            storage.onRecord = Some(() => commitHere())
+            oracle.onRecord = Some(() => commitOracle())
           val expected = FullExpiry.expire(
             LogCatalog.open(oracle),
             policy,
@@ -339,7 +339,12 @@ class LogExpiryModelTest extends UniTest:
           if storage.rootsPut == roots && pass.logBatches == 0 then
             (at, storage.reads.filter(_._2 > 1).toSeq) shouldBe (at, Nil)
           if late then
-            commitHere()
+            // Truncation may have passed the version the change names, whose files are gone then
+            val below = during.exists((b, f) =>
+              f.names.exists((_, seq) => !main.onBranch(b).latest.readable(seq))
+            )
+            val committed = commitHere()
+            (at, below && committed) shouldBe (at, false)
           (at, FullExpiry.missing(storage)) shouldBe (at, Nil)
         end if
       }

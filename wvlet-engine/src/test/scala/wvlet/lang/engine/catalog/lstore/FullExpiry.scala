@@ -154,9 +154,13 @@ object FullExpiry:
         .toSeq
     storage.deleteAll(gone.map(_.path))
     CatalogTruncation.truncate(main, record, now)
+    // A change that names a version below the horizon can't commit any more
+    val committable = staged.forall((branch, _, seq) =>
+      current.map(_._1).find(_.branch == branch).forall(_.latest.readable(seq))
+    )
     val named =
       CatalogExpiry.branchesOf(main).flatMap(b => referenced(b, Long.MaxValue).keys).toSet ++
-        pinned ++ IcebergExport.exportedPaths(storage, scopes)
+        pinned.filter(_ => committable) ++ IcebergExport.exportedPaths(storage, scopes)
     val garbage = files(storage).filter(p =>
       !named.contains(p) && storage.info(p).exists(_.modifiedMillis < now - LogStorage.GraceMillis)
     )
