@@ -51,3 +51,24 @@ apply search('engine', body)
 agg _.count as n
 test _.rows should be [[1]]
 ;
+
+-- Show why the rows match
+from sr_articles
+apply search('engine OR 港区', title, body)
+order by id
+select id, body.highlight('engine OR 港区', '[', ']') as marked, body.snippet('engine OR 港区', 3, '[', ']') as part
+test _.rows should be [
+  [1, 'A columnar [engine] reads only the columns of a query', '…columnar [engine] reads…'],
+  [2, 'An [engine] for many small writes', 'An [engine] for…'],
+  [4, '東京都[港区]にある', '…[港区]に…']
+]
+;
+
+-- Accented letters, stems, and the default marks; NULL stays NULL
+from [['Un Café noir'], [null]] as sr_t(s)
+select s.highlight('cafe') as a, 'She reads'.highlight('reading', '[', ']', 'words+porter') as b, s.snippet('noir') as c
+test _.rows should be [
+  ['Un <b>Café</b> noir', 'She [reads]', 'Un Café <b>noir</b>'],
+  [null, 'She [reads]', null]
+]
+;

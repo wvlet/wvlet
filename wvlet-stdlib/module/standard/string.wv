@@ -430,6 +430,25 @@ trait string in wvlet = {
   -- The UUID of a 22-character Base62 text made by uuid.to_base62
   -- @example '7n42DGM5Tflk9n8mt7Fhc7'.from_base62
   def from_base62: uuid = sql"from_base62(${this})"
+
+  -- The text with the words that a full-text search query finds in it between <b> and </b>, or the
+  -- given marks. The query and the tokenizer are those of the search operator. The text isn't
+  -- escaped for HTML
+  -- @example 'A columnar engine reads columns'.highlight('colum*')
+  def highlight(query:string): string = sql"highlight(${this}, ${query}, '<b>', '</b>', 'words')"
+  -- @example '東京都港区にある'.highlight('港区', '[', ']')
+  def highlight(query:string, open:string, close:string): string = sql"highlight(${this}, ${query}, ${open}, ${close}, 'words')"
+  -- @example 'She reads a book'.highlight('reading', '[', ']', 'words+porter')
+  def highlight(query:string, open:string, close:string, tokenizer:string): string = sql"highlight(${this}, ${query}, ${open}, ${close}, ${tokenizer})"
+  -- The part of the text with the most words of a full-text search query, of at most 20 or the
+  -- given number of words, marked as by highlight. Text that is left out becomes …. A Chinese,
+  -- Japanese, or Korean character counts as a word, and so does every character with trigrams
+  -- @example 'The quick brown fox jumps over the lazy dog'.snippet('fox', 5)
+  def snippet(query:string): string = sql"snippet(${this}, ${query}, 20, '<b>', '</b>', 'words')"
+  def snippet(query:string, words:int): string = sql"snippet(${this}, ${query}, ${words}, '<b>', '</b>', 'words')"
+  -- @example 'The quick brown fox jumps over the lazy dog'.snippet('fox', 5, '[', ']')
+  def snippet(query:string, words:int, open:string, close:string): string = sql"snippet(${this}, ${query}, ${words}, ${open}, ${close}, 'words')"
+  def snippet(query:string, words:int, open:string, close:string, tokenizer:string): string = sql"snippet(${this}, ${query}, ${words}, ${open}, ${close}, ${tokenizer})"
 }
 
 -- Text as bytes (see binary.wv)

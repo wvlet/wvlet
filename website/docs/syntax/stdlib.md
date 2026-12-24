@@ -138,7 +138,7 @@ BigQuery).
 
 | Category | Functions |
 |----------|-----------|
-| [Text](#text) | 27 |
+| [Text](#text) | 34 |
 | [Pattern Matching](#pattern-matching) | 10 |
 | [Numeric](#numeric) | 39 |
 | [Date and Time](#date-time) | 40 |
@@ -157,7 +157,7 @@ BigQuery).
 
 Functions of string values.
 
-<StdlibIndex items={[["text-length", "length"], ["text-upper", "upper"], ["text-lower", "lower"], ["text-trim", "trim"], ["text-ltrim", "ltrim"], ["text-rtrim", "rtrim"], ["text-reverse", "reverse"], ["text-concat", "concat(other)"], ["text-replace", "replace(search, replacement)"], ["text-lpad", "lpad(length, pad)"], ["text-rpad", "rpad(length, pad)"], ["text-strpos", "strpos(substr)"], ["text-substring", "substring(start)"], ["text-substring", "substring(start, length)"], ["text-translate", "translate(source, target)"], ["text-contains", "contains(substr)"], ["text-split", "split(separator)"], ["text-octet_length", "octet_length"], ["text-normalize", "normalize"], ["text-hamming_distance", "hamming_distance(other)"], ["text-jaro_winkler_similarity", "jaro_winkler_similarity(other)"], ["text-levenshtein", "levenshtein(other)"], ["text-format", "format(a)"], ["text-format", "format(a, b)"], ["text-format", "format(a, b, c)"], ["text-format", "format(a, b, c, d)"], ["text-format", "format(a, b, c, d, e)"]]} />
+<StdlibIndex items={[["text-length", "length"], ["text-upper", "upper"], ["text-lower", "lower"], ["text-trim", "trim"], ["text-ltrim", "ltrim"], ["text-rtrim", "rtrim"], ["text-reverse", "reverse"], ["text-concat", "concat(other)"], ["text-replace", "replace(search, replacement)"], ["text-lpad", "lpad(length, pad)"], ["text-rpad", "rpad(length, pad)"], ["text-strpos", "strpos(substr)"], ["text-substring", "substring(start)"], ["text-substring", "substring(start, length)"], ["text-translate", "translate(source, target)"], ["text-contains", "contains(substr)"], ["text-split", "split(separator)"], ["text-octet_length", "octet_length"], ["text-normalize", "normalize"], ["text-hamming_distance", "hamming_distance(other)"], ["text-jaro_winkler_similarity", "jaro_winkler_similarity(other)"], ["text-levenshtein", "levenshtein(other)"], ["text-format", "format(a)"], ["text-format", "format(a, b)"], ["text-format", "format(a, b, c)"], ["text-format", "format(a, b, c, d)"], ["text-format", "format(a, b, c, d, e)"], ["text-highlight", "highlight(query)"], ["text-highlight", "highlight(query, open, close)"], ["text-highlight", "highlight(query, open, close, tokenizer)"], ["text-snippet", "snippet(query)"], ["text-snippet", "snippet(query, words)"], ["text-snippet", "snippet(query, words, open, close)"], ["text-snippet", "snippet(query, words, open, close, tokenizer)"]]} />
 
 <StdlibFn id={"text-length"}>
 
@@ -428,6 +428,33 @@ printf-style formatting with this string as the format. Each specifier takes the
 - `'%s, %s, %s'.format('Kyoto', 'Osaka', 'Nara')` → `'Kyoto, Osaka, Nara'`
 - `'%s ordered %d x %s at $%.2f'.format('Ada', 3, 'tea', 4.5)` → `'Ada ordered 3 x tea at $4.50'`
 - `'%d-%02d-%02d %02d:%02d'.format(2024, 3, 15, 9, 5)` → `'2024-03-15 09:05'`
+
+</StdlibFn>
+
+<StdlibFn id={"text-highlight"}>
+
+`highlight(query: string): string`<br/>`highlight(query: string, open: string, close: string): string`<br/>`highlight(query: string, open: string, close: string, tokenizer: string): string`
+
+The text with the words that a full-text search query finds in it between \<b> and \</b>, or the given marks. The query and the tokenizer are those of the search operator. The text isn't escaped for HTML
+
+<StdlibMeta on={"string"} engines={"wvlet"} />
+
+- `'A columnar engine reads columns'.highlight('colum*')` → `'A <b>columnar</b> engine reads <b>columns</b>'`
+- `'東京都港区にある'.highlight('港区', '[', ']')` → `'東京都[港区]にある'`
+- `'She reads a book'.highlight('reading', '[', ']', 'words+porter')` → `'She [reads] a book'`
+
+</StdlibFn>
+
+<StdlibFn id={"text-snippet"}>
+
+`snippet(query: string): string`<br/>`snippet(query: string, words: int): string`<br/>`snippet(query: string, words: int, open: string, close: string): string`<br/>`snippet(query: string, words: int, open: string, close: string, tokenizer: string): string`
+
+The part of the text with the most words of a full-text search query, of at most 20 or the given number of words, marked as by highlight. Text that is left out becomes …. A Chinese, Japanese, or Korean character counts as a word, and so does every character with trigrams
+
+<StdlibMeta on={"string"} engines={"wvlet"} />
+
+- `'The quick brown fox jumps over the lazy dog'.snippet('fox', 5)` → `'…quick brown <b>fox</b> jumps over…'`
+- `'The quick brown fox jumps over the lazy dog'.snippet('fox', 5, '[', ']')` → `'…quick brown [fox] jumps over…'`
 
 </StdlibFn>
 

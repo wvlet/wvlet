@@ -78,7 +78,7 @@ class SearchFts5Test extends UniTest:
           b.append(pick(words)).append(pick(separators))
         b.result()
 
-    private def phrase(): String =
+    def phrase(): String =
       val star =
         if random.nextInt(4) == 0 then
           "*"
@@ -156,6 +156,17 @@ class SearchFts5Test extends UniTest:
       found.result()
     }
 
+  private def fts5Highlights(conn: Connection, query: String): Seq[(String, String)] =
+    val sql = "select highlight(t, 0, '[', ']'), highlight(t, 1, '[', ']') from t where t match ?"
+    Using.resource(conn.prepareStatement(sql)) { stmt =>
+      stmt.setString(1, query)
+      val rs    = stmt.executeQuery()
+      val found = Seq.newBuilder[(String, String)]
+      while rs.next() do
+        found += ((rs.getString(1), rs.getString(2)))
+      found.result()
+    }
+
   private def compare(
       tokenizer: String,
       analyzer: TextAnalyzer,
@@ -219,6 +230,42 @@ class SearchFts5Test extends UniTest:
     }
 
   private val plain = "a b c ab abc abcd bcd Zebra x1 42".split(' ').toVector
+
+  test("should mark the same parts of the texts as highlight") {
+    for (tokenizer, analyzer, words) <- Seq(
+        ("unicode61 remove_diacritics 2", TextAnalyzer.default, plain ++ accented),
+        ("porter unicode61 remove_diacritics 2", TextAnalyzer(stemming = true), english)
+      )
+    do
+      Using.resource(DriverManager.getConnection("jdbc:sqlite::memory:")) { conn =>
+        val generator = Generator(Random(20261225), words, 1)
+        Using.resource(conn.createStatement())(
+          _.execute(s"create virtual table t using fts5(title, body, tokenize = '${tokenizer}')")
+        )
+        val rows = Seq.fill(200)((generator.text(), generator.text()))
+        Using.resource(conn.prepareStatement("insert into t(title, body) values (?, ?)")) { stmt =>
+          for (title, body) <- rows do
+            stmt.setString(1, title)
+            stmt.setString(2, body)
+            stmt.executeUpdate()
+        }
+        var marked = 0
+        for _ <- 0 until 200 do
+          // Without column names, which SearchMarker ignores
+          val query                          = s"${generator.phrase()} ${generator.phrase()}"
+          val marker                         = SearchMarker(query, analyzer)
+          def unmarked(text: String): String = text.filterNot("[]".contains(_))
+          for
+            (title, body) <- fts5Highlights(conn, query)
+            text          <- Seq(title, body)
+            if text != null
+          do
+            marked += 1
+            marker.highlight(unmarked(text), "[", "]") shouldBe text
+        debug(s"${tokenizer}: ${marked} texts")
+        (marked > 500) shouldBe true
+      }
+  }
 
   test("should agree with unicode61 on words") {
     compare("unicode61 remove_diacritics 2", TextAnalyzer.default, plain ++ accented)
