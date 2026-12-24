@@ -55,7 +55,7 @@ object SourceIO extends SourceIOCompat with LogSupport:
   )
 
   // Bounds the traversal depth as a symlink-cycle guard
-  private val maxScanDepth = 32
+  private[compiler] val maxScanDepth = 32
 
   private def listSourceFilesRecursively(path: VirtualFile, level: Int): Seq[VirtualFile] =
     val lst = Seq.newBuilder[VirtualFile]

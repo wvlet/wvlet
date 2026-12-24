@@ -43,6 +43,17 @@ trait SourceIOCompat:
     else
       0L
 
+  /**
+    * The time of the last change of the entries of a folder. None for a link, whose own time says
+    * nothing about the folder it leads to
+    */
+  def folderUpdatedAt(path: String): Option[Long] =
+    val info = IO.info(IOPath.parse(path))
+    if info.isSymbolicLink then
+      None
+    else
+      info.lastModified.map(_.toEpochMilli)
+
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
 
   def writeString(path: String, content: String): Unit =

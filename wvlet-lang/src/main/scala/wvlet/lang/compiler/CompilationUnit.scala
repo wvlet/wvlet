@@ -160,7 +160,8 @@ case class CompilationUnit(
     lastError = Some(e)
     lastCompiledAt = Some(System.currentTimeMillis())
 
-  def needsRecompile: Boolean = lastCompiledAt.exists(sourceFile.lastUpdatedAt > _)
+  /** Whether the file changed since it was compiled, also to an older one that was moved here */
+  def needsRecompile: Boolean = lastCompiledAt.isDefined && sourceFile.isChanged
 
   def reload(): CompilationUnit =
     sourceFile.reload()
@@ -215,14 +216,57 @@ case class CompilationUnit(
 
 end CompilationUnit
 
+/** The compilation units of the source files that a compiler finds in its source folders */
 class CompilationUnitCache:
-  import scala.jdk.CollectionConverters.*
-  private var cache = ConcurrentHashMap[String, CompilationUnit]().asScala
+  import CompilationUnitCache.*
 
-  def getOrElseUpdate(path: String, factory: => CompilationUnit): CompilationUnit = cache
-    .getOrElseUpdate(path, factory)
+  private val folders = SourceFolders()
+  private val units   = scala.collection.mutable.Map.empty[String, CompilationUnit]
+  @volatile
+  private var current: Listing = Listing(Nil, Nil)
+
+  /**
+    * The units of the files that are now in `sourceFolders` and their `catalog/` folders, in the
+    * order of their paths. A file has the same unit as long as it is there; `onRemoved` gets the
+    * units whose files are gone
+    */
+  def unitsIn(sourceFolders: List[String])(
+      onRemoved: CompilationUnit => Unit
+  ): List[CompilationUnit] =
+    val files =
+      sourceFolders.flatMap(folders.listSourceFiles) ++
+        // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
+        // schema-bound table types are available for offline query validation. The regular source
+        // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
+        sourceFolders.flatMap(path => folders.listSourceFilesRecursively(s"${path}/catalog"))
+    val last = current
+    // A kept listing has the same objects
+    if files.corresponds(last.files)(_ eq _) then
+      last.units
+    else
+      synchronized {
+        val byPath = files.distinctBy(_.path)
+        val paths  = byPath.iterator.map(_.path).toSet
+        units.keys.filterNot(paths.contains).toList.foreach(units.remove(_).foreach(onRemoved))
+        val sorted =
+          byPath
+            .map(f =>
+              units.getOrElseUpdate(
+                f.path,
+                CompilationUnit(SourceFile.fromFile(f), isPreset = false)
+              )
+            )
+            .sorted
+        current = Listing(files, sorted)
+        sorted
+      }
+
+  end unitsIn
 
 end CompilationUnitCache
+
+object CompilationUnitCache:
+  private case class Listing(files: List[VirtualFile], units: List[CompilationUnit])
 
 object CompilationUnit extends LogSupport:
   val empty: CompilationUnit = CompilationUnit(NoSourceFile)
@@ -238,34 +282,21 @@ object CompilationUnit extends LogSupport:
 
   def fromFile(path: String) = CompilationUnit(SourceFile.fromFile(path))
 
-  def fromPath(
-      path: String,
-      cache: CompilationUnitCache = CompilationUnitCache()
-  ): List[CompilationUnit] =
+  def fromPath(path: String): List[CompilationUnit] =
     // List all *.wv and .sql files under the path
-    toUnits(SourceIO.listSourceFiles(path), cache)
+    toUnits(SourceIO.listSourceFiles(path))
 
   /**
     * Load all source files of a `catalog/` folder (#1881). Unlike [[fromPath]], every subfolder is
     * scanned, since the catalog layout (`catalog/<name>/<schema>.wv`) has no source files at the
     * intermediate levels
     */
-  def fromCatalogPath(
-      path: String,
-      cache: CompilationUnitCache = CompilationUnitCache()
-  ): List[CompilationUnit] = toUnits(SourceIO.listSourceFilesRecursively(path), cache)
+  def fromCatalogPath(path: String): List[CompilationUnit] = toUnits(
+    SourceIO.listSourceFilesRecursively(path)
+  )
 
-  private def toUnits(files: Seq[VirtualFile], cache: CompilationUnitCache): List[CompilationUnit] =
-    val units =
-      files
-        .map { file =>
-          cache.getOrElseUpdate(
-            file.path,
-            CompilationUnit(SourceFile.fromFile(file), isPreset = false)
-          )
-        }
-        .toList
-    units.sorted
+  private def toUnits(files: Seq[VirtualFile]): List[CompilationUnit] =
+    files.map(f => CompilationUnit(SourceFile.fromFile(f), isPreset = false)).toList.sorted
 
   def stdLib: List[CompilationUnit] =
     StdLib
