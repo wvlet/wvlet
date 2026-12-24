@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.analyzer.JSONAnalyzer
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
@@ -25,12 +26,9 @@ import scala.collection.mutable
 
 /**
   * Infers column types from sampled values (DuckDB-like: integers, doubles, booleans, strings, and
-  * structs of them). Lists have type any
+  * lists and structs of them). `JSONAnalyzer` finds the same types at compile time
   */
 private[catalog] object TypeInference:
-  // An object with more keys than this holds data in its keys, and has type any
-  private val MaxStructFields = 200
-
   def typeOf(v: Any): PType =
     v match
       case null =>
@@ -45,6 +43,8 @@ private[catalog] object TypeInference:
         PType.Str
       case m: Map[?, ?] =>
         structOf(m.iterator.map((k, x) => k.toString -> typeOf(x)).toList)
+      case xs: Seq[?] =>
+        listOf(xs.iterator.map(typeOf))
       case _ =>
         PType.AnyT
 
@@ -57,17 +57,25 @@ private[catalog] object TypeInference:
         PType.Str
       case _: JSONDouble =>
         PType.Float64
-      case _: JSONArray =>
-        PType.AnyT
+      case a: JSONArray =>
+        listOf(a.v.iterator.map(typeOfJson))
       case other =>
         typeOf(JsonRows.toValue(other))
 
+  private def listOf(elements: Iterator[PType]): PType = PType.ListT(
+    elements.foldLeft(PType.Null: PType)(merge)
+  )
+
   private def structOf(fields: List[(String, PType)]): PType =
-    if fields.sizeIs > MaxStructFields then
+    if fields.sizeIs > JSONAnalyzer.MaxStructFields then
       PType.AnyT
     else
       PType.StructT(fields)
 
+  /**
+    * The type that holds the values of both. Associative, as the parts of a file are typed on their
+    * own
+    */
   def merge(a: PType, b: PType): PType =
     (a, b) match
       case (x, y) if x == y =>
@@ -84,35 +92,35 @@ private[catalog] object TypeInference:
         val types = mutable.LinkedHashMap.from(xs)
         ys.foreach((n, t) => types.update(n, types.get(n).fold(t)(merge(_, t))))
         structOf(types.toList)
+      case (PType.ListT(x), PType.ListT(y)) =>
+        PType.ListT(merge(x, y))
       case _ =>
         PType.AnyT
 
-  /**
-    * The type of a column whose values have the merged type `t`: no struct is empty, or only null
-    */
+  /** The type of a column whose values have the merged type `t`: a column of only nulls is text */
   def columnType(t: PType): PType =
+    if t == PType.Null then
+      PType.Str
+    else
+      valueType(t)
+
+  // A field or an element that is only null stays Null, which combines with any other type. No
+  // struct is empty
+  private def valueType(t: PType): PType =
     t match
       case PType.StructT(Nil) =>
         PType.AnyT
       case PType.StructT(fields) =>
-        // A field of only nulls is unknown rather than text, so that its struct combines with one
-        // that has a value there
-        PType.StructT(
-          fields.map((n, f) =>
-            n -> (
-              if f == PType.Null then
-                PType.AnyT
-              else
-                columnType(f)
-            )
-          )
-        )
-      case PType.Null =>
-        PType.Str
+        PType.StructT(fields.map((n, f) => n -> valueType(f)))
+      case PType.ListT(e) =>
+        PType.ListT(valueType(e))
       case other =>
         other
 
-  /** The value `v` of a column or field of type `t`: a struct has all its fields, in order */
+  /**
+    * The value `v` of a column, field, or element of type `t`: a struct has all its fields, in
+    * order
+    */
   def valueAs(v: Any, t: PType): Any =
     (v, t) match
       case (null, _) =>
@@ -121,6 +129,8 @@ private[catalog] object TypeInference:
         // A ListMap finds a key by a scan
         val values = mutable.HashMap.from(m.asInstanceOf[Map[String, Any]])
         ListMap.from(fields.map((n, f) => n -> valueAs(values.getOrElse(n, null), f)))
+      case (xs: Seq[?], PType.ListT(e)) =>
+        xs.map(valueAs(_, e))
       case (l: Long, PType.Float64) =>
         l.toDouble
       case (_: String, PType.Str) =>

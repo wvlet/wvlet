@@ -14,9 +14,11 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.analyzer.JSONAnalyzer
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.json.JSON
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
@@ -162,6 +164,77 @@ class JsonSourceTest extends UniTest:
       }
     }
     inParts > 100 shouldBe true
+  }
+
+  test("give arrays the type that all their elements have in common") {
+    val text =
+      """{"s": ["a", null], "n": [1, 2], "d": [1, 2.5], "o": [{"x": 1}, {"y": [true]}], "ll": [[1], []]}
+        |{"s": [], "n": null, "d": [3], "o": [{"x": 0.5, "z": null}], "ll": [[2.5], null]}
+        |{"e": [], "t": [1, "a"], "m": [1, true], "f": {"a": null, "b": []}}""".stripMargin
+    val s = JsonSource("x", "x.json", Some(text.getBytes("UTF-8")))
+    s.schema.fields.map(f => s"${f.name} ${f.ptype}") shouldBe
+      Vector(
+        "s string[]",
+        "n long[]",
+        "d double[]",
+        "o struct(x double, y boolean[], z null)[]",
+        "ll double[][]",
+        "e null[]",
+        "t string[]",
+        "m any[]",
+        "f struct(a null, b null[])"
+      )
+    val rows =
+      s.scan(ScanSpec())
+        .flatMap(b => (0 until b.size).map(i => b.row(i).map(shown).mkString(" ")))
+        .toList
+    rows(0) shouldBe
+      "[a:String,null] [1:Long,2:Long] [1.0:Double,2.5:Double] " +
+      "[{x=1.0:Double,y=null,z=null},{x=null,y=[true:Boolean],z=null}] " +
+      "[[1.0:Double],[]] null null null null"
+    rows(2) shouldBe
+      "null null null null null [] [1:String,a:String] [1:Long,true:Boolean] {a=null,b=[]}"
+  }
+
+  test("merge types in any grouping to the same type") {
+    val r               = Random(7)
+    def typeOf(): PType =
+      TypeInference.typeOfJson(JSON.parse(s"[${randomValue(r, 3)}]")) match
+        case PType.ListT(t) =>
+          t
+        case other =>
+          other
+    (0 until 5000).foreach { _ =>
+      val (a, b, c) = (typeOf(), typeOf(), typeOf())
+      val left      = TypeInference.merge(TypeInference.merge(a, b), c)
+      val right     = TypeInference.merge(a, TypeInference.merge(b, c))
+      (a, b, c, left) shouldBe (a, b, c, right)
+    }
+  }
+
+  test("find the types at compile time that the rows are read with") {
+    (0 until 200).foreach { seed =>
+      val r = Random(seed)
+      // Each name once: the compiler sees every value of a repeated name, and a row the last one
+      val rows = Seq
+        .fill(1 + r.nextInt(6))(JsonRows.toRow(JSON.parse(randomObject(r, 3, r.nextInt(5)))))
+        .map(TypeInference.jsonText)
+      withFile(rows.mkString("[", ",\n", "]").getBytes("UTF-8")) { path =>
+        val compiled                    = JSONAnalyzer.analyzeJSONFile(path).fields
+        val read                        = JsonSource("x", path).schema.fields
+        def shownType(t: PType): String =
+          t match
+            // A column of only nulls is read as text
+            case PType.Null =>
+              PType.Str.name
+            case other =>
+              other.name
+        (
+          seed,
+          compiled.map(f => (f.name.name, shownType(PType.fromDataType(f.dataType)))).toList
+        ) shouldBe (seed, read.map(f => (f.name, f.ptype.name)).toList)
+      }
+    }
   }
 
   test("read an array or a single object whole, whatever its size") {

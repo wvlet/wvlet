@@ -122,6 +122,23 @@ class JSONAnalyzerTest extends UniTest:
       )
   }
 
+  test("type mixed values by all of them, not by the most frequent") {
+    val json =
+      """{"t": [1, 2, "a"], "a": [1, true], "n": 1, "s": 1, "e": [], "l": [1]}
+        |{"t": [], "a": [], "n": 2.5, "s": "x", "e": [null], "l": 1}
+        |{"t": [], "a": [], "n": 3, "s": 2, "e": [], "l": 2}""".stripMargin
+    val rel = JSONAnalyzer.analyzeJSONContent(json, isJsonLines = true)
+    rel.fields.map(f => f.name.name -> f.dataType.typeDescription).toList shouldBe
+      List(
+        "t" -> "array(string)",
+        "a" -> "array(any)",
+        "n" -> "double",
+        "s" -> "string",
+        "e" -> "array(null)",
+        "l" -> "any"
+      )
+  }
+
   test("type a file by its start as by the whole file") {
     val records = (0 until 60).map(i =>
       if i < 40 then
