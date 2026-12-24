@@ -13,6 +13,8 @@
  */
 package wvlet.lang.ui.server
 
+import wvlet.lang.api.AnsiReader
+import wvlet.lang.api.AnsiSpan
 import wvlet.lang.api.v1.monitor.CiJob
 import wvlet.lang.api.v1.monitor.CiRun
 import wvlet.lang.api.v1.monitor.LoadPoint
@@ -289,8 +291,16 @@ object TaskText:
   )
 
   // What a command of the queue does before the program it is about
-  private val Preparations = Set("export", "cd", "source", ".", "set", "mkdir")
-  private val TestRun      = """^python3 \S*host\.py'? [0-9a-f]{40} refs/runs/\S+ ?(.*)$""".r
+  private val Preparations = Set("export", "cd", "source", ".", "set", "mkdir", "grep", "test", "[")
+
+  // `A=1 B="x y" ` before a command
+  private val Assignments =
+    """^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|\$(?!\()|[^\s"'$])*\s+)+(?=\S)""".r
+
+  // The commands between `;`, `&&`, `||`, and line breaks, unless these are in quotes
+  private val Steps = """(?:"[^"]*"|'[^']*'|&(?!&)|\|(?!\|)|[^;&|\n])+""".r
+
+  private val TestRun = """^python3 \S*host\.py'? [0-9a-f]{40} refs/runs/\S+ ?(.*)$""".r
 
   private val Shells = Set("bash", "sh", "zsh", "python3", "python")
 
@@ -307,9 +317,15 @@ object TaskText:
         case TestRun(args) =>
           testRun(args.replace("\\", ""))
         case command =>
-          val steps = command.split("""\s*(;|&&|\n)\s*""").toSeq.filter(_.nonEmpty)
+          val steps = Steps
+            .findAllIn(command)
+            // The second character of `&&` and `||`
+            .map(_.dropWhile(c => c == '&' || c == '|').trim)
+            .toSeq
+            .filter(_.nonEmpty)
+            .map(Assignments.replaceFirstIn(_, ""))
           val about = steps
-            .find(s => !Preparations.contains(s.takeWhile(!_.isWhitespace)))
+            .find(s => s.contains('|') || !Preparations.contains(s.takeWhile(!_.isWhitespace)))
             .getOrElse(command)
           nameOfCommand(t.copy(kind = "lock", command = about))
     else if MachineQueue.supervised(t).isDefined then
@@ -485,35 +501,62 @@ object LogRequest:
       s"{ from [[${id}, 'requested', ${now}]] as t(${key}, state, requested_at) }"
 
 /** A line of a log. `at` is the time the runner wrote in front of it */
-case class LogLine(at: Option[String], text: String, isError: Boolean)
+case class LogLine(at: Option[String], spans: List[AnsiSpan], isError: Boolean):
+  def text: String = AnsiReader.plainText(spans)
 
 object LogLine:
   private val Stamped = """(?s)^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z ?(.*)$""".r
   private val Command = """^##\[(\w+)\]""".r
   private val Error   = """\[error\]|^Error: |\bFAILED\b|^\*\*\* |^\S*(Exception|Error): """.r
 
+  /** The lines of a log that aren't empty */
   def parse(log: String): Seq[LogLine] =
+    val reader = AnsiReader()
     log
       .stripPrefix("\uFEFF")
-      .linesIterator
+      // Not `linesIterator`, which also ends a line at a carriage return
+      .split('\n')
+      .iterator
       .map {
         case Stamped(at, text) =>
           (Some(s"${at}Z"), text)
         case text =>
           (None, text)
       }
-      .map { (at, text) =>
+      .map { (at, line) =>
+        val spans = reader.read(line)
+        val text  = AnsiReader.plainText(spans)
         val shown =
-          Command.findFirstMatchIn(text).map(_.group(1)) match
-            case Some("error") =>
-              s"Error: ${text.stripPrefix("##[error]")}"
-            case Some(_) =>
-              Command.replaceFirstIn(text, "")
+          Command.findFirstMatchIn(text) match
+            case Some(m) if m.group(1) == "error" =>
+              AnsiSpan("Error: ") :: dropChars(spans, m.end)
+            case Some(m) =>
+              dropChars(spans, m.end)
             case None =>
-              text
-        LogLine(at, shown, Error.findFirstIn(shown).isDefined)
+              spans
+        LogLine(at, shown, Error.findFirstIn(AnsiReader.plainText(shown)).isDefined)
       }
       .filter(_.text.nonEmpty)
       .toSeq
+
+  end parse
+
+  /**
+    * Which lines are drawn with their styles: the last ones that have at most `max` parts together.
+    * A page can't draw a log that changes its color at every character
+    */
+  def styled(lines: Seq[LogLine], max: Int): Seq[Boolean] = lines
+    .scanRight(0)((l, n) => n + l.spans.size)
+    .init
+    .map(_ <= max)
+
+  private def dropChars(spans: List[AnsiSpan], n: Int): List[AnsiSpan] =
+    spans match
+      case s :: rest if n >= s.text.length =>
+        dropChars(rest, n - s.text.length)
+      case s :: rest if n > 0 =>
+        s.copy(text = s.text.drop(n)) :: rest
+      case _ =>
+        spans
 
 end LogLine

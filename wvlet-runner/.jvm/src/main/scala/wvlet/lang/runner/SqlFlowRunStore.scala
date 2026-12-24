@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
@@ -172,7 +173,7 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
       record: FlowRunRecord,
       concurrencyLimit: Int,
       seen: Option[FlowRunRecord]
-  ): Boolean = synchronized {
+  ): SlotClaim = synchronized {
     // Running records whose liveness lease has expired belong to dead processes and do not occupy
     // a slot
     inTransaction {
@@ -191,7 +192,12 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
             rs.getInt(1)
           }
         }
-      running < concurrencyLimit && writeIf(record)(FlowRunStore.mayStart(_, seen, record))
+      if running < concurrencyLimit then
+        SlotClaim.started(writeIf(record)(FlowRunStore.mayStart(_, seen, record)))
+      else if FlowRunStore.mayStart(get(record.runId), seen, record) then
+        SlotClaim.NoFreeSlot
+      else
+        SlotClaim.RunLost
     }
   }
 

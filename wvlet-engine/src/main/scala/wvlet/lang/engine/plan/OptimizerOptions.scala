@@ -928,6 +928,13 @@ enum Optimization(val name: String):
   case LStoreDeleteFileScans extends Optimization("lstore_delete_file_scans")
 
   /**
+    * Scans of L-Store data files that share several delete files look each row up once in the
+    * merged keys of the delete files, after enough lookups to make up for merging them. Off, they
+    * look each row up in every delete file's keys
+    */
+  case LStoreMergedDeleteKeys extends Optimization("lstore_merged_delete_keys")
+
+  /**
     * An open L-Store catalog moves on to the latest root another process wrote, so that a process
     * that only reads keeps bounded history in memory. Off, it keeps the root it opened from until
     * it compacts the catalog itself. Reads give the same rows either way

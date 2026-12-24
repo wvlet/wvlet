@@ -241,6 +241,7 @@ private[distributed] class FragmentWriter(
         bool(t.deletable)
         opt(t.database)(database)
         bool(t.fileScans)
+        bool(t.mergedKeys)
       case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
         str(name)
         str(path)

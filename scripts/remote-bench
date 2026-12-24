@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Runs a benchmark of pushed commits on whichever test machine has room first. See design/testing.md
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/remote-bench [options] A=<commit> [B=<commit>...] -- '<command>'
+
+  scripts/remote-bench A=origin/develop B=HEAD -- \
+    'engine-bench tpch --sf 10 --data-dir $TPCH_SF10 --engine-only --heap 24g --out-dir $OUT'
+
+Each machine builds the commits beside other work. The first free one then runs the command alone,
+in turns: A B A B ... All sides run in one task, as times of two tasks don't compare.
+
+--rounds <n>      measured rounds (default: 5), after one that isn't measured
+--time-limit <t>  stop the benchmark after this time (default: 30m). Close to what it needs, please
+--smoke           try the command once per side, beside other work. Its times say nothing
+--name <text>     what it measures, for people who look at the queue
+-m <machine>      only this one, such as m1, or m1-bench for its benchmark cores (default: any)
+
+The command runs in the folder of a side's build, which has spec/, with engine-bench and cdp-bench
+in the PATH. $OUT is a folder for its reports, $SIDE, $COMMIT, and $ROUND tell the run, and
+$TPCH_SF10 and $TPCDS_SF10 are the folders of the data. Quote the command so that your shell leaves
+them alone. The results come back to target/remote-bench/<job>.
+
+The queue and the machines are those of scripts/remote-test: WVLET_TEST_QUEUE, WVLET_TEST_MACHINES,
+WVLET_SERVER_TOKEN, WVLET_CLI, and ~/.config/wvlet/remote-test.env.
+EOF
+  exit 2
+}
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+smoke="" machine="" limit=30m name="" options=() sides=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -m | --time-limit | --name | --rounds)
+      [ $# -ge 2 ] || usage
+      case "$1" in
+        -m) machine="$2" ;;
+        --time-limit) limit="$2" ;;
+        --name) name="$2" ;;
+        --rounds) options+=(--rounds "$2") ;;
+      esac
+      shift 2
+      ;;
+    --smoke) options+=(--smoke); smoke=1; shift ;;
+    --) shift; break ;;
+    -*) usage ;;
+    *=?*) sides+=("$1"); shift ;;
+    *) usage ;;
+  esac
+done
+[ $# = 1 ] && [ -n "$1" ] && [ ${#sides[@]} -gt 0 ] || usage
+command="$1"
+
+settings="${WVLET_TEST_SETTINGS:-$HOME/.config/wvlet/remote-test.env}"
+# shellcheck disable=SC1090
+[ ! -f "$settings" ] || . "$settings"
+machines="${WVLET_TEST_MACHINES:-}"
+[ -n "${WVLET_TEST_QUEUE:-}" ] && [ -n "$machines" ] || fail "Set WVLET_TEST_QUEUE and WVLET_TEST_MACHINES"
+cd "$(git rev-parse --show-toplevel)"
+cli=("${WVLET_CLI:-wvlet}" job)
+server=(--server "$WVLET_TEST_QUEUE")
+
+# The ids of now: a branch may move before the task starts. The machines fetch from GitHub
+git fetch -q origin
+commits=()
+for s in "${sides[@]}"; do
+  commit=$(git rev-parse --verify -q "${s#*=}^{commit}" || git rev-parse --verify -q "origin/${s#*=}^{commit}") ||
+    fail "No commit ${s#*=}"
+  [ -n "$(git branch -r --contains "$commit" --list 'origin/*')" ] || fail "Push ${s#*=} first: the machines fetch $commit"
+  commits+=("${s%%=*}=$commit")
+  echo "${s%%=*} is $(git log -1 --format='%h %s' "$commit")" >&2
+done
+
+connected=$("${cli[@]}" machines "${server[@]}" | awk -F '\t' '$2 == "connected" { print $1 }')
+builders=()
+for m in $machines; do
+  m="${m%%=*}"
+  [ -z "$machine" ] || [ "${machine%-bench}" = "$m" ] || continue
+  ! printf '%s\n' "$connected" | grep -qxF -- "$m" || builders+=("$m")
+done
+[ ${#builders[@]} -gt 0 ] || fail "No runner answers for ${machine:-any of the machines}"
+
+# A CLI from before names and labels doesn't take them
+named=""
+! "${cli[@]}" submit --help 2>&1 | grep -e --label > /dev/null || named=1
+# submit <name> <options of job submit>... <command>
+submit() {
+  local names=()
+  [ -z "$named" ] || names=(--name "${1:0:100}" --label tool=remote-bench)
+  shift
+  "${cli[@]}" submit "${server[@]}" ${names[@]+"${names[@]}"} -C '~' "$@" | cut -f1
+}
+name="${name:-Benchmark ${command%% --*}}"
+# Often not in the PATH of a service, which a runner is
+# shellcheck disable=SC2016
+run='PATH="$HOME/.local/bin:$PATH" bench-commits'
+quoted=$(printf ' %q' "${commits[@]}")
+jobs=() follower=""
+cancel() {
+  trap - INT TERM HUP
+  [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
+  for j in ${jobs[@]+"${jobs[@]}"}; do "${cli[@]}" cancel "${server[@]}" "$j" >&2 || true; done
+  exit "${1:-130}"
+}
+trap 'cancel 130' INT TERM HUP
+
+# Older in the line than the benchmark, so they are done before a machine is kept free for it. If one
+# failed or was canceled, the benchmark's own task builds
+for m in "${builders[@]}"; do
+  job=$(submit "Build for: $name" -m "$m" --cpus 6 --memory 12GB --time-limit 30m "$run --build-only$quoted")
+  [ -n "$job" ] || exit 1
+  jobs+=("$job")
+  echo "Job $job builds on $m" >&2
+done
+on=()
+if [ -n "$machine" ]; then
+  on=(-m "$machine")
+elif [ "$(printf '%s\n' "$connected" | grep -c .)" -gt "${#builders[@]}" ]; then
+  fail "The server has machines that aren't in WVLET_TEST_MACHINES. Name one with -m"
+fi
+case "$smoke$machine" in
+  1*) on+=(--cpus 6 --memory 32GB) ;;
+  *-bench) ;;
+  *) on+=(--exclusive) ;;
+esac
+job=$(submit "$name" ${on[@]+"${on[@]}"} --time-limit "$limit" \
+  "$run$(printf ' %q' ${options[@]+"${options[@]}"} "${commits[@]}") -- $(printf '%q' "$command")") || cancel 1
+[ -n "$job" ] || cancel 1
+jobs+=("$job")
+echo "Job $job measures on ${machine:-the first free machine}" >&2
+
+show() { "${cli[@]}" show "${server[@]}" "$job" | sed -n "s/^$1: *//p"; }
+state=""
+for _ in $(seq 60); do
+  # In the background, as a trap waits for a command in the foreground
+  "${cli[@]}" logs "${server[@]}" -f "$job" &
+  follower=$!
+  wait "$follower" || true
+  state=$(show state || true)
+  case "$state" in FINISHED | FAILED | CANCELED | LOST) break ;; esac
+  echo "Lost the server, but the job may still run. Following it again" >&2
+  sleep 10
+done
+ran=$(show machine || true)
+results=$("${cli[@]}" logs "${server[@]}" "$job" | sed -n 's/^Results: //p' | head -n 1)
+for m in $machines; do
+  if [ "${m%%=*}" = "${ran%-bench}" ] && [ -n "$results" ]; then
+    mkdir -p "target/remote-bench/$job"
+    # Also those of a run that failed
+    rsync -a "${m#*=}:$results/" "target/remote-bench/$job/" && echo "target/remote-bench/$job has the results of $ran" >&2
+  fi
+done
+[ "$state" = FINISHED ] || fail "The job ended as ${state:-unknown}: wvlet job show $job"

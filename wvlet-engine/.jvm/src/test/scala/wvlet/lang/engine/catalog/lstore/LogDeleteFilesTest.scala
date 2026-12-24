@@ -545,13 +545,57 @@ class LogDeleteFilesTest extends UniTest:
   private def scannedWith(t: TableSource, spec: ScanSpec): Seq[(Long, Long)] = pairs(t.scan(spec))
 
   test("read whole files without statistics with lstore_delete_file_scans off") {
-    val t = deleted(largeAndSmall()).planned(fileScans = false, catalogStats = true)
+    val t = deleted(largeAndSmall()).planned(
+      fileScans = false,
+      catalogStats = true,
+      mergedKeys = true
+    )
     t.estimatedRows shouldBe None
     t.supportsFilter shouldBe false
     t.supportsRowFilter shouldBe false
     val (found, s) = viaSplits(t, ScanSpec())
     s.parts.size shouldBe 4
     found shouldBe scanned(deleted(largeAndSmall()))
+  }
+
+  test("merge the keys of delete files once enough rows were looked up") {
+    val sets                         = Seq.tabulate(3)(i => DeleteKeySet.of(keys(i, i + 10)))
+    val room                         = MergingKeySet.Room(max = 1)
+    def look(s: MergingKeySet): Unit =
+      val b   = keys((0L until 5L).toSeq*).head
+      val out = Array.fill(b.size)(false)
+      s.mark(b.columns, out)
+      out.toSeq shouldBe Seq(true, true, true, false, false)
+    val s = MergingKeySet(sets, room)
+    // 6 keys take 12 rows of two more lookups each
+    look(s)
+    look(s)
+    s.isMerged shouldBe false
+    look(s)
+    s.isMerged shouldBe true
+    look(s)
+    // Another set takes the room once it is used more
+    val t = MergingKeySet(sets, room)
+    (0 until 20).foreach(_ => look(t))
+    (t.isMerged, s.isMerged) shouldBe (true, false)
+    look(s)
+  }
+
+  test("hide the same rows with the keys of several delete files merged") {
+    val w = largeAndSmall()
+    // Keys upserted again, deleted for good, and outside the range of the other files' keys
+    w.upsertByKey("t", schema, Seq("id"), keys(7, 8, 500001), rows((7, 100)))
+    w.upsertByKey("t", schema, Seq("id"), keys(8, 9, -5), rows((8, 200), (-5, 300)))
+    w.refresh()
+    val t      = deleted(w)
+    val merged = viaSplits(t, ScanSpec())._1
+    merged shouldBe scanned(t)
+    merged shouldBe
+      viaSplits(t.planned(fileScans = true, catalogStats = true, mergedKeys = false), ScanSpec())._1
+    merged.size shouldBe 300018
+    merged.filter((id, v) => id < 10 && v != id * 10) shouldBe
+      Seq((-5L, 300L), (7L, 100L), (8L, 200L))
+    merged.exists(_._1 == 9L) shouldBe false
   }
 
   test("scan an altered table with delete files by row group") {
@@ -598,7 +642,13 @@ class LogDeleteFilesTest extends UniTest:
       Seq(Seq(11L)),
       Seq(Seq(100L))
     )
-    Seq("", "lstore_delete_file_scans", "log_catalog_pruning", "scan_row_filters").foreach { off =>
+    Seq(
+      "",
+      "lstore_delete_file_scans",
+      "lstore_merged_delete_keys",
+      "log_catalog_pruning",
+      "scan_row_filters"
+    ).foreach { off =>
       val found = answers(off).asInstanceOf[Seq[Seq[Seq[Any]]]]
       found.head.map(_.take(3)) shouldBe expected.head
       found.tail shouldBe expected.tail
@@ -651,6 +701,18 @@ class LogDeleteFilesTest extends UniTest:
         val found = Array.fill(probe.size)(false)
         p.mark(probe.columns, found)
         found.toSeq shouldBe out.toSeq
+      }
+      // Merged sets hold the keys of each
+      val sets   = Seq.fill(3)(DeleteKeySet.of(Seq(batch(50))))
+      val inEach = Array.fill(probe.size)(false)
+      sets.foreach(_.mark(probe.columns, inEach))
+      val all = DeleteKeySet.merged(sets)
+      if bitmap.isDefined then
+        all.isDefined shouldBe true
+      all.foreach { m =>
+        val found = Array.fill(probe.size)(false)
+        m.mark(probe.columns, found)
+        found.toSeq shouldBe inEach.toSeq
       }
     }
     // Decimals too wide for a Long in some batches stay boxed

@@ -30,16 +30,8 @@ case class MachineCapacity(cpus: Int, memoryBytes: Long, benchCores: Int = 0)
   *   whether it needs its machine alone
   * @param bench
   *   whether it runs on the benchmark cores. It gets all of them, however few CPUs it asks for
-  * @param asksForOne
-  *   whether it asks for one machine, and can't run on another
   */
-case class TaskNeeds(
-    cpus: Int,
-    memoryBytes: Long,
-    alone: Boolean = false,
-    bench: Boolean = false,
-    asksForOne: Boolean = false
-):
+case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false, bench: Boolean = false):
   /** The CPUs it takes on a machine */
   def cpusOn(c: MachineCapacity): Int =
     if bench then
@@ -81,7 +73,8 @@ enum TaskWait:
   *     the machine drains until the task fits.
   *   - At most one task has a machine's benchmark cores, and the others share the rest of its CPUs.
   *   - A task that needs its machine alone lets others pass for `passMillis`, from the first one
-  *     on: those that share, and ask for one machine. So they run together before it.
+  *     on, so that they run together before it: those that share, once such a task has each of
+  *     their machines.
   *
   * The rules are modeled in `formal/WvletFormal/JobQueue/Placement.lean`: change the model first.
   * This class only decides, and isn't thread-safe.
@@ -187,7 +180,9 @@ class TaskPlacement(
     val now  = clock()
     val held = mutable.HashSet.empty[String]
     // Those that let others pass, by the machine they wait for
-    val over  = mutable.HashMap.empty[String, Vector[String]]
+    val over = mutable.HashMap.empty[String, Vector[String]]
+    // Where a task that needs its machine alone runs, or waits and lets no one pass
+    val taken = mutable.HashSet.from(machines.keysIterator.filter(on(_).exists(_.alone)))
     var start = Option.empty[Start]
     // The first that could start but lets others pass. It starts if no other one does
     var later = Option.empty[Start]
@@ -197,7 +192,7 @@ class TaskPlacement(
       val usable = allowed(e.taskId).filter(m => machines.get(m).exists(e.needs.fitsIn))
       val open   = usable.filterNot(held.contains)
       val free   =
-        if e.needs.asksForOne && !e.needs.alone then
+        if !e.needs.alone && usable.forall(m => over.contains(m) || taken.contains(m)) then
           open
         else
           open.filterNot(over.contains)
@@ -219,6 +214,8 @@ class TaskPlacement(
           later = later.orElse(best.map(Start(e, _)))
         else
           held ++= hold
+          if e.needs.alone then
+            taken ++= hold
         val why =
           if best.isDefined then
             TaskWait.Turn

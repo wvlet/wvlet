@@ -12,6 +12,7 @@
 - Module tests: `./sbt "langJVM/test"`, `"runnerJVM/test"`, `"engineJVM/test"`, `"langJS/test"`. One class: `./sbt "langJVM/testOnly *DataTypeParserTest"` (keep the quotes so the shell does not glob `*`).
 - Spec files: `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"` (wildcards like `query*.wv` work). More runners are in [testing](design/testing.md).
 - On another machine (`WVLET_TEST_HOST=<ssh host>`): `scripts/remote-test 'runnerJVM/testOnly *FlowTest'`, or `scripts/remote-test --full` for the format and CI's Scala 3 tests. With `WVLET_TEST_QUEUE` set, runs wait in the job queue. See [testing](design/testing.md#tests-on-another-machine).
+- Benchmark A/B of pushed commits on whichever test machine is free: `scripts/remote-bench A=origin/develop B=HEAD -- '<command>'`.
 - Debug logs: append `-- -l debug`; SQL generator trace: `-L *GenSQL=trace`.
 - CLI: `./sbt cli/packInstall` installs `wvlet` (`WvletMain`) and its `wv` alias of `wvlet repl` (`WvletREPLMain`) to `~/local/bin`. Shared commands and options live in `wvlet-cli-core` (`WvletCliCommands`, `WvletCliOptions.scala`), so the npm, Native, and JVM `wvlet` accept the same command lines. `./sbt cli/pack` (or `cli/packQuick`) builds under `wvlet-cli/target/pack/bin/`. After adding a `@command` method to a CLI command class, run `./sbt cli/clean` once: the `Launcher.of/addModule` macro is not re-expanded incrementally, so the new subcommand fails with "Unknown command" until a clean build.
 - Server: `./sbt server/reStart` (stop with `server/reStop`).

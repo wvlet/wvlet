@@ -220,4 +220,18 @@ class WvletJobCommandTest extends UniTest:
       .mkString(" ") shouldContain "need a wvlet server"
   }
 
+  test("print colors on a terminal, or when they are asked for") {
+    def uses(isTerminal: Boolean, env: (String, String)*) = WvletJobCommand.usesColors(
+      isTerminal,
+      env.toMap.get
+    )
+    uses(true) shouldBe true
+    uses(false) shouldBe false
+    uses(false, "CLICOLOR_FORCE" -> "1") shouldBe true
+    uses(false, "CLICOLOR_FORCE" -> "0") shouldBe false
+    uses(true, "NO_COLOR" -> "1") shouldBe false
+    uses(true, "NO_COLOR" -> "") shouldBe true
+    uses(false, "NO_COLOR" -> "1", "CLICOLOR_FORCE" -> "1") shouldBe false
+  }
+
 end WvletJobCommandTest

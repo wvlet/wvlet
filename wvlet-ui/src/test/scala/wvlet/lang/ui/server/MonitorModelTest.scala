@@ -13,6 +13,9 @@
  */
 package wvlet.lang.ui.server
 
+import wvlet.lang.api.AnsiColor
+import wvlet.lang.api.AnsiSpan
+import wvlet.lang.api.AnsiStyle
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobSpec
@@ -153,6 +156,12 @@ class MonitorModelTest extends UniTest:
       )
   }
 
+  private def line(at: Option[String], text: String, isError: Boolean) = LogLine(
+    at,
+    List(AnsiSpan(text)),
+    isError
+  )
+
   test("should split a log into lines with their times and errors") {
     val lines = LogLine.parse(
       "\uFEFF2026-12-24T05:29:40.7239482Z Current runner\r\n" +
@@ -161,13 +170,41 @@ class MonitorModelTest extends UniTest:
     )
     lines shouldBe
       Seq(
-        LogLine(Some("2026-12-24T05:29:40Z"), "Current runner", false),
-        LogLine(Some("2026-12-24T05:29:41Z"), "Run it", false),
-        LogLine(Some("2026-12-24T05:29:41Z"), "Error: Exit code 1.", true),
-        LogLine(None, "[error] bad <b>", true),
-        LogLine(None, "[info] 0 errors", false),
-        LogLine(None, "x.y.FooException: no", true)
+        line(Some("2026-12-24T05:29:40Z"), "Current runner", false),
+        line(Some("2026-12-24T05:29:41Z"), "Run it", false),
+        LogLine(
+          Some("2026-12-24T05:29:41Z"),
+          List(AnsiSpan("Error: "), AnsiSpan("Exit code 1.")),
+          true
+        ),
+        line(None, "[error] bad <b>", true),
+        line(None, "[info] 0 errors", false),
+        line(None, "x.y.FooException: no", true)
       )
+  }
+
+  test("should find errors in the text of a log without its colors") {
+    val e     = "\u001b"
+    val red   = AnsiStyle.plain.withColor(AnsiColor.Named(1))
+    val lines = LogLine.parse(
+      s"[${e}[31merror${e}[0m] bad\n2026-12-24T05:29:41Z ${e}[31m##[error]Exit\n" +
+        s"code 1${e}[0m\n2026-12-24T05:29:42Z 10%\r100%\r\n${e}[31m${e}[0m\nend"
+    )
+    lines shouldBe
+      Seq(
+        LogLine(None, List(AnsiSpan("["), AnsiSpan("error", red), AnsiSpan("] bad")), true),
+        LogLine(
+          Some("2026-12-24T05:29:41Z"),
+          List(AnsiSpan("Error: "), AnsiSpan("Exit", red)),
+          true
+        ),
+        LogLine(None, List(AnsiSpan("code 1", red)), false),
+        line(Some("2026-12-24T05:29:42Z"), "100%", false),
+        line(None, "end", false)
+      )
+    lines.head.text shouldBe "[error] bad"
+    LogLine.styled(lines, 5) shouldBe Seq(false, true, true, true, true)
+    LogLine.styled(lines, 8) shouldBe Seq(true, true, true, true, true)
   }
 
   test("should leave gaps where no load was recorded") {
@@ -383,14 +420,38 @@ class MonitorModelTest extends UniTest:
   test("should name a task of the queue by what it runs") {
     val host = s"python3 'wvlet-test/bin/1e3d/host.py' ${"0a" * 20} refs/runs/17-28"
     Seq(
-      s"${host} --full"                                           -> "All tests",
-      s"${host} runnerJVM/testOnly\\ \\*FlowTest"                 -> "Tests FlowTest",
-      "export A=1 PATH=$HOME/bin:$PATH; cd x && ./sbt bench/pack" -> "sbt bench/pack",
-      "cd wvlet"                                                  -> "cd wvlet",
-      "make --jobs 4"                                             -> "make 4"
+      s"${host} --full"                                             -> "All tests",
+      s"${host} runnerJVM/testOnly\\ \\*FlowTest"                   -> "Tests FlowTest",
+      "export A=1 PATH=$HOME/bin:$PATH; cd x && ./sbt bench/pack"   -> "sbt bench/pack",
+      "cd wvlet"                                                    -> "cd wvlet",
+      "PATH=\"$HOME/.local/bin:$PATH\" bench-commits A=0a0a B=1b1b" -> "bench-commits A=0a0a",
+      "N=trial REC='1 2' bash scan.sh"                              -> "scan.sh",
+      "grep -q ALLDONE a.log && N=4 bash scan.sh"                   -> "scan.sh",
+      "A=1 B=\"x y\""                                               -> "B=\"x y\"",
+      "test -f out.jar || ./sbt pack; echo done"                    -> "sbt pack",
+      "grep foo a.log | python3 b.py; echo done"                    -> "grep foo",
+      "grep -q \"a;b\" run.log && bash scan.sh"                     -> "scan.sh",
+      "T=$(date +%s) H=$HOME bash scan.sh"                          -> "scan.sh",
+      "echo it's; make"                                             -> "echo it's",
+      "make --jobs 4"                                               -> "make 4"
     ).foreach((command, name) =>
       TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, command))) shouldBe name
     )
+  }
+
+  test("should title long commands quickly") {
+    Seq(
+      "\"" * 65535,
+      "A=" * 30000,
+      "A=$(" * 15000,
+      "a & " * 16000,
+      " " * 60000 + "x",
+      "A=1 " * 16000
+    ).foreach { c =>
+      val start = System.nanoTime()
+      TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, c)))
+      (System.nanoTime() - start) / 1000000 < 2000 shouldBe true
+    }
   }
 
 end MonitorModelTest

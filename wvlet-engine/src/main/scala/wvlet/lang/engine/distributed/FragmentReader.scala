@@ -222,6 +222,7 @@ private[distributed] class FragmentReader(
             bool(),
             bool(),
             opt(database()),
+            bool(),
             bool()
           )
         )

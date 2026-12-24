@@ -24,7 +24,7 @@ append to monitor.ci_logs on job_id { from monitor.ci_jobs where conclusion = 'f
 ---
 from monitor.ci_logs where state = 'requested' select job_id order by job_id desc limit 20
 ---
-append to monitor.ci_log_parts on job_id, part { from [[30, 0, 8640000000, 'error: it''s broken
+append to monitor.ci_log_parts on job_id, part { from [[30, 0, 8640000000, '[31merror[0m: it''s broken
 ']] as t(job_id, part, fetched_at, text) }
 ---
 append to monitor.ci_logs on job_id { from [[30, 'stored', 8640000000, '', 1, false]] as t(job_id, state, fetched_at, error, parts, truncated) }

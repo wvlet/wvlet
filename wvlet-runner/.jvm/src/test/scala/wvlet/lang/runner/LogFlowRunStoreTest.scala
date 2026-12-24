@@ -1,5 +1,6 @@
 package wvlet.lang.runner
 
+import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogCatalog
@@ -51,8 +52,9 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
       (1 to 20).foreach { i =>
         val id    = s"run${i}"
         val store = stores(i % 2)
-        retrying(store.claimRunSlot(running(id), concurrencyLimit = 1)) shouldBe true
-        retrying(stores((i + 1) % 2).claimRunSlot(running(s"late${i}"), 1)) shouldBe false
+        retrying(store.claimRunSlot(running(id), concurrencyLimit = 1)) shouldBe SlotClaim.Claimed
+        retrying(stores((i + 1) % 2).claimRunSlot(running(s"late${i}"), 1)) shouldBe
+          SlotClaim.NoFreeSlot
         retrying(store.save(record(id, "FlowA", FlowRunRecord.STATE_SUCCESS, 100L)))
       }
       val after = LogFlowRunStore(storage).list()
@@ -63,10 +65,11 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
 
   test("let a run claim again when the answer to its first claim was lost") {
     val storage = MemoryLogStorage()
-    LogFlowRunStore(storage).claimRunSlot(running("run1"), concurrencyLimit = 1) shouldBe true
+    LogFlowRunStore(storage).claimRunSlot(running("run1"), concurrencyLimit = 1) shouldBe
+      SlotClaim.Claimed
     val again = LogFlowRunStore(storage)
-    again.claimRunSlot(running("run1"), concurrencyLimit = 1) shouldBe true
-    again.claimRunSlot(running("run2"), concurrencyLimit = 1) shouldBe false
+    again.claimRunSlot(running("run1"), concurrencyLimit = 1) shouldBe SlotClaim.Claimed
+    again.claimRunSlot(running("run2"), concurrencyLimit = 1) shouldBe SlotClaim.NoFreeSlot
   }
 
   test("go on after an error that stopped a commit") {
@@ -325,6 +328,8 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
       objects.requests
     val lease = running("run1").copy(leaseExpiresAtMillis = Some(Long.MaxValue))
     requests(store.claimRunSlot(lease, 2)) shouldBe Map("get" -> 2L, "putIfAbsent" -> 1L)
+    // The end of the log, and the lease of the run that holds the slot
+    requests(store.claimRunSlot(lease.copy(runId = "run2"), 1)) shouldBe Map("get" -> 2L)
     requests(store.save(lease)) shouldBe Map("get" -> 1L, "putIfAbsent" -> 1L)
     requests(store.refreshLease("run1", None, 1L)) shouldBe Map("get" -> 1L, "put" -> 1L)
     requests(store.cancelRequested("run1")) shouldBe Map("get" -> 1L)
