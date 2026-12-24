@@ -353,10 +353,46 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     TaskLabel(key, value)
   )
 
+  private def pageOf(key: String, value: String): Option[String] = Option
+    .when(key == TaskLabel.PullRequest)(value)
+    .flatMap(GitHubPage.ofPullRequest)
+
+  private def pullRequestLink(area: String, page: String, pr: String, shown: String): RxElement = a(
+    href        -> page,
+    target      -> "_blank",
+    rel         -> "noopener noreferrer",
+    cls         -> "wv-track__tag",
+    data("key") -> s"${area}:open:${pr}",
+    titleAttr   -> s"Open ${pr} on GitHub",
+    shown
+  )
+
   private def mainLabel(area: String, t: MachineTask): Seq[RxElement] = TaskLabel
     .main(t.labels)
     .toSeq
-    .map((k, v) => labelButton(s"${area}:${t.id}", k, v))
+    .map { (k, v) =>
+      val place = s"${area}:${t.id}"
+      pageOf(k, v).fold(labelButton(place, k, v))(pullRequestLink(place, _, v, TaskLabel(k, v)))
+    }
+
+  // With room for both the page of a pull request and the tasks of it
+  private def sheetLabel(key: String, value: String): Seq[RxElement] =
+    pageOf(key, value) match
+      case Some(page) =>
+        Seq(
+          pullRequestLink("sheet", page, value, value),
+          button(
+            tpe         -> "button",
+            cls         -> "wv-track__tag",
+            data("key") -> s"sheet:${key}=${value}",
+            onclick     -> { (_: dom.MouseEvent) =>
+              find(filter.get.withLabel(key, value))
+            },
+            "Find its tasks"
+          )
+        )
+      case None =>
+        Seq(labelButton("sheet", key, value))
 
   private def waited(t: MachineTask, now: Long): Long =
     t.startedAt.orElse(t.endedAt).getOrElse(now) - t.queuedAt.orElse(t.startedAt).getOrElse(now)
@@ -895,7 +931,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       else
         dl(
           cls -> "wv-sheet__labels",
-          t.labels.toSeq.sorted.flatMap((k, v) => Seq(dt(k), dd(labelButton("sheet", k, v))))
+          t.labels.toSeq.sorted.flatMap((k, v) => Seq(dt(k), dd(sheetLabel(k, v))))
         )
       ,
       if t.state == "waiting" && (m.isFresh || job.isDefined) then
@@ -919,16 +955,17 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   end taskSheet
 
   private def gitHub(r: CiRun, path: String, label: String): RxElement =
-    if r.repository.matches("""[\w.-]+/[\w.-]+""") then
-      a(
-        href        -> s"https://github.com/${r.repository}/${path}",
-        target      -> "_blank",
-        data("key") -> "sheet:github",
-        rel         -> "noopener noreferrer",
-        label
+    GitHubPage
+      .of(r.repository, path)
+      .fold(span())(page =>
+        a(
+          href        -> page,
+          target      -> "_blank",
+          data("key") -> "sheet:github",
+          rel         -> "noopener noreferrer",
+          label
+        )
       )
-    else
-      span()
 
   private def jobTimes(j: CiJob, now: Long): String =
     val end   = j.endedAt.getOrElse(now)
