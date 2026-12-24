@@ -145,7 +145,7 @@ Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and enco
 
 - CI runs a fixed seed set plus the seeds of past bugs (`OltpSimulationTest.regressions`). A failure prints its seed and `OLTP_SIM_SEEDS=<seed> ./sbt "oltpJVM/testOnly *OltpSimulationTest"`; a bug fix adds its seed to `regressions`.
 - The simulator re-implements the orchestration of `ReplicatedCommitLog` and `OltpStore` (quorum waits, truncation, group commit) as events. A change to those keeps `LogTierSim` and `TxnSim` in step, and a change to an Epoch or Commit model step updates `EpochModel` or `TxnSim.finalCheck`.
-- Long sweeps run on a DGX Spark: `wvlet-oltp/scripts/sim-sweep.sh <from> <to> [chunk] [--records]` takes `~/wvlet-bench.lock` per chunk, so it doesn't overlap benchmarks.
+- Long sweeps run on a DGX Spark: `wvlet-oltp/scripts/sim-sweep.sh <from> <to> [chunk] [--records]` shares `~/wvlet-bench.lock` per chunk: it runs beside other tests, but not beside benchmarks.
 
 ## Known limits
 

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Runs a command that isn't a timing beside others on a machine with a lock file: a build, data
+# generation, a correctness sweep, a smoke test.
+#
+#   scripts/runner/share-machine ~/wvlet-bench.lock <command> [<argument>...]
+#
+# Unlike a plain `flock -s`, it doesn't overtake a benchmark that waits for the machine. In a task of
+# the job queue the runner has the lock already.
+set -euo pipefail
+lock="$1"
+shift
+[ -z "${WVLET_TASK_LOCK:-}" ] || exec "$@"
+exec 9>> "$lock"
+# Lines of /proc/locks: "3: FLOCK ADVISORY READ <pid> <device>:<inode> 0 EOF", with "->" for a waiting one
+inode=$(ls -i "$lock" | awk '{ print $1 }')
+while awk -v end=":$inode" '
+    { i = $2 == "->" ? 3 : 2; at = $(i + 4) }
+    $i == "FLOCK" && substr(at, length(at) - length(end) + 1) == end {
+      if (i == 3 && $5 == "WRITE") waits = 1
+      if (i == 2 && $4 == "READ") shared = 1
+    }
+    END { exit !(waits && shared) }' /proc/locks 2> /dev/null; do
+  sleep 1
+done
+flock -s 9
+exec "$@"
