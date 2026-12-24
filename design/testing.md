@@ -171,7 +171,7 @@ A failure of a lower tier is found after `main` moved. A failed scheduled daily 
 
 ## develop and main
 
-PRs go to `develop`, and `main` is always a commit that passed full CI.
+PRs go to `develop`, except docs-only ones, and `main` is always a commit that passed full CI.
 
 - A PR into `develop` or a series' `topic/<name>` branch runs one job, "Develop check" (`develop.yml`): the format, and the JVM projects compiled with their tests. Workflows with path filters of their own (`native.yml`, `formal.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native or run any test, so run those your change can affect first.
 - A push to `develop` runs full CI (`test.yml`), one run at a time. PRs merged during a run are tested together by the next one.
@@ -183,7 +183,9 @@ sha=$(gh run list -R wvlet/wvlet -w CI -b develop -e push -s success -L 1 --json
 git push origin "${sha:?no passing develop run}:refs/heads/main"
 ```
 
-- Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, `main` can't be fast-forwarded until it is merged into `develop` with a merge commit. A squash or a rebase of it doesn't help. Open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
+- Docs-only PRs (only `website/`, about what `main` already does) target `main`, which deploys the site (`website.yml`). Dependabot, Scala Steward, and forks open PRs into `main` too. They run full CI, whose path filters skip what a docs change can't affect.
+- After one of them is merged, `main` can't be fast-forwarded until it is merged into `develop` with a merge commit. A squash or a rebase of it doesn't help. `merge-main.yml` does that on each push to `main`: it runs "Develop check" on the merge commit in a `merge-main/<run id>` branch, then pushes that same commit to `develop`. `main` can move again once a `develop` run that includes the merge passes.
+- `merge-main.yml` fails when `main` and `develop` conflict, when the check fails, or when the merge changes a workflow file, which its app may not push. Then merge by hand: open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
 - To move a PR from `main` to `develop`, change its base (`gh pr edit <n> --base develop`), then merge `origin/develop` into its branch and push. Without the push, GitHub keeps the merge with the old base, and the required "Develop check" doesn't start.
 - A failure on `develop` holds back every later PR. Fix it within about 30 minutes, or revert the PR that caused it.
 

@@ -2,6 +2,8 @@
 
 These pages are for people who use Wvlet. Show what they can do with it, and how. Maintainers read [`design/`](../design/README.md) and [`adr/`](../adr/README.md) instead.
 
+A docs-only PR targets `main`, which deploys the site when it is merged. Docs of a feature that isn't in `main` yet go to `develop` with the feature.
+
 - **Lead with the outcome.** Open with what the reader can do and why it is useful, then the shortest working example. Order sections by the reader's tasks, with no-setup uses before configuration.
 - **Include a detail only if it changes what readers type, the results they get, the safety of their data, or a choice they make** (such as a speed or cost they can act on). Leave out how the engine does it, optimizer rules, test results, and PR history; put contracts in `design/` and reasons in an ADR.
 - **Keep what protects readers.** Data loss, wrong results, security, and compatibility limits stay, in an admonition next to the feature when they can hurt. Say what works before what doesn't.
