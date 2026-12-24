@@ -307,7 +307,7 @@ class FlowApiImpl(
           FlowApiImpl.graphOf(c.loaded).copy(project = Some(c.project), revision = Some(c.revision))
         case None =>
           requireWorkFolderAdmin(principal)
-          FlowApiImpl.graphOf(FlowRunLauncher.loadFlows(workEnv.path, workEnv))
+          FlowApiImpl.graphOf(workFolderRuns.load())
     catch
       case e: WvletLangException =>
         FlowGraph(Nil, List(e.getMessage), project = request.project)

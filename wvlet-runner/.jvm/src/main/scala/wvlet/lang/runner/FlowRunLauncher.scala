@@ -101,7 +101,11 @@ object FlowRunLauncher extends LogSupport:
       principal: Principal = Principal.admin,
       accessControl: AccessControl = AccessControl.allowAll
   ): LoadedFlows =
-    val compiler = Compiler(CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv))
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv).withSchemaFiles(
+        profile.toList.flatMap(_.schemaFiles)
+      )
+    )
     compiler.setAccessControl(principal, accessControl)
     profile
       .map(_.defaultEngine)
