@@ -34,7 +34,7 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 | `host_samples` | `sampled_at`, `host` | The load of a machine every 10 s |
 | `tasks` | `id` | Holders and waiters of a machine's lock, and runs of `scripts/remote-test` |
 | `containers` | `host`, `container_id` | Docker containers, with the CPU (100 is one core) and memory of the last sample. `ended_at` is null while one runs. |
-| `ci_runs` | `run_id` | Workflow runs. `state` is as in `tasks`; `conclusion` is GitHub's (`success`, `failure`, …), empty before the end. |
+| `ci_runs` | `run_id` | Workflow runs. `state` is as in `tasks`; `conclusion` is GitHub's (`success`, `failure`, …), empty before the end, and `deleted` for a run that GitHub no longer has. |
 | `ci_jobs` | `job_id` | The jobs of a run, one row per attempt. `started_at - queued_at` is the wait for a runner. |
 | `ci_steps` | `job_id`, `number` | The steps of a job |
 | `ci_logs` | `job_id` | Which logs are stored: `requested`, `stored`, or `missing` (GitHub has none) |
@@ -46,7 +46,7 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 - `tasks.step` and `log_path` are a test run's current step and its log folder on the machine.
 
 - A run's jobs are complete when `jobs_recorded_at` equals `updated_at`. Skipped runs have no jobs, and the backfill records the newest runs first.
-- Insert a `ci_logs` row with the state `requested` to have a log fetched, within about a minute. The collector asks for the logs of failed jobs itself. It keeps the last 512 KB of a log, and `truncated` says that the start is missing. The log of a running job is `missing` until the job ends.
+- Insert a `ci_logs` row with the state `requested` to have a log fetched, within about a minute. The collector asks for the logs of failed jobs itself. It keeps the last 512 KB of a log, and `truncated` says that the start is missing. A log stays `requested` while its job runs, and `error` says why a try failed.
 
 Rules for readers:
 

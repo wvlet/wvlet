@@ -7,6 +7,7 @@ WVLET_TOKEN  the API key, when the server asks for one
 """
 import argparse
 import collections
+import http.client
 import json
 import os
 import random
@@ -151,6 +152,8 @@ class Server:
         try:
             with urllib.request.urlopen(urllib.request.Request(self.url + path, body, headers), timeout=60) as answer:
                 return answer.status, answer.headers, answer.read()
+        except http.client.HTTPException as e:
+            raise OSError(f"incomplete answer: {e!r}")
         except urllib.error.HTTPError as e:
             message = e.read().decode(errors="replace")[:500]
             if e.code == 429 or "COMMIT_CONFLICT" in message:
@@ -282,9 +285,11 @@ def main():
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
+    ci = None
     if "github" in config:
         import github  # it uses this module
-        github.GitHub(config["github"], server).start()
+        ci = github.GitHub(config["github"], server, stopping)
+        ci.start()
     begin, cleaned = time.time(), 0
     while not stopping.wait(1) and (not args.seconds or time.time() - begin < args.seconds):
         if time.time() - cleaned > 86400:
@@ -295,6 +300,8 @@ def main():
                 say("can't delete old rows:", e)
                 cleaned = time.time() - 86400 + 600
     stopping.set()
+    if ci:
+        ci.workers.shutdown(wait=False, cancel_futures=True)
     for host in hosts:
         host.writer.drain(10)
         if host.process:

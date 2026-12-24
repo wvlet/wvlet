@@ -3,6 +3,7 @@ UPDATE=1 rewrites ci.wv, which MonitorScriptsTest runs on a real store."""
 import json
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 
@@ -57,7 +58,7 @@ class FakeApi:
     def get(self, path, *options):
         job_id = int(path.split("/")[2])
         if job_id not in self.logs:
-            raise github.Unavailable("gh: Not Found (HTTP 404)")
+            raise github.NotFound("gh: Not Found (HTTP 404)")
         return self.logs[job_id]
 
 
@@ -81,7 +82,7 @@ class GitHubTest(unittest.TestCase):
         self.addCleanup(setattr, github, "now", clock)
 
     def collector(self, server, api):
-        collector = github.GitHub({"repository": "o/r", "days": 14}, server, api)
+        collector = github.GitHub({"repository": "o/r", "days": 14}, server, threading.Event(), api)
         self.addCleanup(collector.workers.shutdown)
         # One worker, for the same order each time
         collector.workers = github.concurrent.futures.ThreadPoolExecutor(1)
@@ -117,6 +118,40 @@ class GitHubTest(unittest.TestCase):
         collector.follow_live_runs()
         self.assertIn("actions/runs/9", api.calls)
         self.assertIn("jobs_recorded_at", collector.server.statements[-1])
+
+    def test_a_broken_run_or_log_does_not_hold_back_the_others(self):
+        api = FakeApi()
+        first = api.json
+
+        def answer(path):
+            if "runs/9" in path:
+                raise github.NotFound("HTTP 404")
+            if "runs/1/jobs" in path:
+                raise github.Unavailable("HTTP 502")
+            return first(path)
+        api.json = answer
+        server = FakeServer()
+        collector = self.collector(server, api)
+        collector.known = {9: (NOW, "running")}  # deleted on GitHub
+        collector.follow_live_runs()
+        self.assertTrue(any("'deleted'" in s for s in server.statements))
+        self.assertNotIn(9, collector.known)
+        ended = {"workflow": "CI", "state": "ended", "conclusion": "failure", "updated_at": NOW}
+        server.statements.clear()
+        collector.record_jobs([{**ended, "run_id": 1}, {**ended, "run_id": 3}])
+        self.assertIn("[[3, ", server.statements[-1])
+        with self.assertRaises(github.Unavailable):
+            collector.record_jobs([{**ended, "run_id": 1}])
+        # No longer asked for after three failures
+        server.answers = [[]]
+        collector.fetch_older_jobs(NOW)
+        self.assertIn("run_id not in (0, 1)", server.statements[-1])
+
+    def test_a_log_that_is_not_there_yet_stays_requested(self):
+        for ended_at, state in ((NOW - 1000, None), (NOW - DAY, "'missing'")):
+            server = FakeServer([[{"state": "ended", "ended_at": ended_at}]])
+            self.collector(server, FakeApi()).fetch_log(77)
+            self.assertEqual("'missing'" if "'missing'" in server.statements[-1] else None, state)
 
     def test_older_runs_leave_calls_to_others(self):
         api = FakeApi()
