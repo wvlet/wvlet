@@ -19,6 +19,7 @@ import wvlet.lang.catalog.Catalog
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.RelationAliasSymbolInfo
@@ -509,7 +510,16 @@ object RelationRefResolver extends ContextLogSupport:
       case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
         asWritten.orElse(analyzeDataFile(f, dataFile))
       case Some(dataFile) =>
-        analyzeDataFile(f, dataFile) match
+        // The engine tells a Parquet file's columns without loading DuckDB. Asking another
+        // connector's catalog would open that connector
+        def fromEngine =
+          if dataFile.format == DataFilePath.Format.PARQUET &&
+            context.catalog.dbType == DBType.Wvlet
+          then
+            scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
+          else
+            None
+        fromEngine.orElse(analyzeDataFile(f, dataFile)) match
           case Some(a) if a.schema == EmptyRelationType =>
             // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
             // the analyzed path, which is resolved against the working folder
@@ -522,6 +532,8 @@ object RelationRefResolver extends ContextLogSupport:
       case None =>
         // A folder, a glob, or an Iceberg table
         asWritten
+
+  end resolveDataFileRef
 
   // An Iceberg table's metadata, which is not a JSON data file
   private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")
