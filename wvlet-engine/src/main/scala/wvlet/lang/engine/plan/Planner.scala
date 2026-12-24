@@ -1586,14 +1586,25 @@ class Planner(
     }
     val binder = Binder(this, BindScope(schema))
     val bound  = replaced.map(r => bindItems(binder, List(r)))
-    val exprs  = bound.flatMap(_._1).toIndexedSeq
     val fields = bound.flatMap(_._2).toIndexedSeq
     val isList =
       items
         .zip(bound)
         .flatMap((item, b) => Seq.fill(b._2.size)(unnestArg(item).isDefined))
         .toIndexedSeq
+    val exprs = bound
+      .flatMap(_._1)
+      .toIndexedSeq
+      .zip(isList)
+      .map {
+        case (c: ColRef, true) if schema(c.index).narrow.contains(Field.UnsignedLongs) =>
+          CastExpr(c, PType.ListT(PType.UInt64))
+        case (e, _) =>
+          e
+      }
     (exprs, fields, fields.indices.filter(isList))
+
+  end bindUnnestItems
 
   /** The element field of the list item at position i of [[bindUnnestItems]] */
   private[engine] def unnestElementField(
@@ -1607,6 +1618,9 @@ class Planner(
       // A struct would unnest to a column per field, not to rows
       case _: PType.StructT =>
         throw StatusCode.NOT_IMPLEMENTED.newException("unnest of a struct is not supported")
+      // A list of only NULLs
+      case PType.ListT(PType.Null) =>
+        PType.Null
       case _ =>
         Binder.listElementType(list)
 

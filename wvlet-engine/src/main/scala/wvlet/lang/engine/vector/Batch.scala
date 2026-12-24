@@ -32,6 +32,10 @@ case class Field(
   def noQualifier: Field              = copy(qualifiers = Nil)
   def withName(n: String): Field      = copy(name = n)
 
+object Field:
+  /** [[Field.narrow]] of a column of UBIGINT lists, whose elements the scan doesn't type */
+  val UnsignedLongs: String = "ubigint[]"
+
 case class Schema(fields: IndexedSeq[Field]):
   def size: Int                            = fields.size
   def names: IndexedSeq[String]            = fields.map(_.name)

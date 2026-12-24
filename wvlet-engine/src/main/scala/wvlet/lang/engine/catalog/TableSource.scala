@@ -1112,6 +1112,8 @@ class ParquetSource(
                   case LogicalType.Integer(32, false) =>
                     "uinteger"
                 }
+            case g if ParquetTypes.isUnsignedLongList(g) =>
+              Some(Field.UnsignedLongs)
             case _ =>
               None
         Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant, narrow)
