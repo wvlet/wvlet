@@ -23,9 +23,14 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.connector.Connector
+import wvlet.lang.connector.ConnectorFactory
+import wvlet.lang.connector.ToolResult
+import wvlet.lang.connector.ToolSpec
 import wvlet.lang.runner.*
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.uni.json.JSON
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -50,16 +55,46 @@ class StagedSourceAccessTest extends UniTest:
     schema = Some("main")
   )
 
+  private val bots = Seq("bot", "other_bot").map(n => ConnectorConfig(name = n, `type` = "bot"))
+
+  // The texts that the bots were given, which is the start of a table's rows when a flow delivers one
+  private val delivered = scala.collection.mutable.ListBuffer.empty[String]
+
+  private object BotFactory extends ConnectorFactory:
+    override def connectorType: String                                        = "bot"
+    override def isEngine: Boolean                                            = false
+    override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
+      new Connector:
+        override def name: String          = config.name
+        override def connectorType: String = "bot"
+        override def close(): Unit         = ()
+        override def tools: Seq[ToolSpec]  = Seq(
+          ToolSpec(
+            "ping",
+            "",
+            JSON
+              .parse("""{"properties": {"text": {"type": "string"}}}""")
+              .asInstanceOf[JSON.JSONObject]
+          )
+        )
+        override def invoke(tool: String, args: JSON.JSONObject): ToolResult =
+          args.get("text").foreach(t => delivered += t.toString)
+          ToolResult(JSON.JSONString("pong"))
+
   private val alice = Principal("alice", org = Some("acme"))
 
   /** Runs statements with `default` as the engine */
   private class Runner(default: ConnectorConfig):
     private val profile = Profile(
       "staged",
-      Seq(engine, duckdb, app).map(c => c.withDefault(c.name == default.name))
+      (Seq(engine, duckdb, app) ++ bots).map(c => c.withDefault(c.name == default.name))
     )
 
-    private val provider = ConnectorProvider(workEnv)
+    private val provider = ConnectorProvider(
+      workEnv,
+      factories = ConnectorProvider.defaultFactories :+ BotFactory
+    )
+
     private val executor = QueryExecutor(provider, profile, workEnv)
     private val compiler = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = default.dbType)
@@ -104,6 +139,7 @@ class StagedSourceAccessTest extends UniTest:
             SecurableObject.table("app", "main", "accounts"),
             Grantee.User("alice")
           ),
+          Grant(Privilege.usage, SecurableObject.connection("bot"), Grantee.User("alice")),
           Grant(Privilege.usage, SecurableObject.catalog("memory"), Grantee.User("alice")),
           Grant(Privilege.usage, SecurableObject.schema("memory", "main"), Grantee.User("alice")),
           Grant(
@@ -194,18 +230,73 @@ class StagedSourceAccessTest extends UniTest:
 
   test("should not find another statement's table, even with read on its schema") {
     withRunner(engine) { r =>
-      Seq("__wv_src_app_secrets_01", "__WV_SRC_app_secrets_01", "__wv_part_dw_01").foreach { t =>
+      Seq(
+        "__wv_src_app_secrets_01",
+        "__WV_SRC_app_secrets_01",
+        "__wv_part_dw_01",
+        "__wv_flow_01_stage",
+        "__wv_flow_01_stage__src1",
+        "__wv_call_01",
+        "_wv_copy_01"
+      ).foreach { t =>
         r.run(Principal.admin, s"from [[1]] as t(id) save to `${t}`")
         r.failure(s"from `${t}`") shouldBe StatusCode.TABLE_NOT_FOUND
         r.failure(s"from main.`${t}`") shouldBe StatusCode.TABLE_NOT_FOUND
+        r.failure(s"describe `${t}`") shouldBe StatusCode.TABLE_NOT_FOUND
+        r.failure(s"from `${t}` describe") shouldBe StatusCode.TABLE_NOT_FOUND
         r.failure(s"append to `${t}` { from [[2]] as t(id) }") shouldBe StatusCode.TABLE_NOT_FOUND
         r.failure(s"drop table `${t}`") shouldBe StatusCode.TABLE_NOT_FOUND
         r.run(Principal.admin, s"from `${t}`") shouldBe Seq(Seq(1))
       }
       r.run(Principal.admin, "from [[1]] as t(id) save to shared")
       r.run(alice, "from shared") shouldBe Seq(Seq(1))
+      r.run(alice, "from shared describe") shouldBe Seq(Seq("id", "int"))
       r.run(alice, "show tables").flatten shouldBe Seq("shared")
-      r.run(Principal.admin, "show tables").flatten.size shouldBe 3
+      r.run(Principal.admin, "show tables").flatten.size shouldBe 7
+    }
+  }
+
+  Seq(engine, duckdb).foreach { default =>
+    test(s"should read the summary of a flow run on ${default.name}") {
+      withRunner(default) { r =>
+        val flow =
+          """flow rich = {
+            |  stage big = from app.accounts where balance > 10
+            |  stage ids = from big select id
+            |}
+            |flow leak = {
+            |  stage all = from app.secrets
+            |}
+            |""".stripMargin
+        r.run(alice, s"${flow}\nrun flow rich\nselect stage, state") shouldBe
+          Seq(Seq("big", "success"), Seq("ids", "success"))
+        r.run(alice, s"${flow}\nrun flow leak\nselect state") shouldBe Seq(Seq("failed"))
+      }
+    }
+
+    test(s"should deliver a stage and a run summary on ${default.name}") {
+      withRunner(default) { r =>
+        delivered.clear()
+        r.run(
+          alice,
+          """flow told with { on_finish: activate('bot', tool: 'ping') } = {
+            |  stage big = from app.accounts where balance > 10
+            |  stage send = from big | activate('bot', tool: 'ping')
+            |}
+            |run flow told
+            |select state""".stripMargin
+        ) shouldBe Seq(Seq("success"), Seq("success"))
+        delivered.size shouldBe 2
+        delivered.head shouldContain "20"
+        delivered.last shouldContain "told"
+      }
+    }
+
+    test(s"should read the result of a tool call on ${default.name}") {
+      withRunner(default) { r =>
+        r.run(alice, "call bot.ping()\nselect status") shouldBe Seq(Seq("ok"))
+        r.failure("call other_bot.ping()") shouldBe StatusCode.PERMISSION_DENIED
+      }
     }
   }
 

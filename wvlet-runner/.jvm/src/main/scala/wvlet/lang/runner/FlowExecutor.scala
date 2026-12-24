@@ -24,7 +24,6 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
-import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowParams
@@ -518,12 +517,13 @@ class FlowExecutor(
 
     // Stages materialize into run-scoped tables so that concurrent runs and real tables with the
     // same name never collide
-    def tableFor(stageName: String): String =
-      val table = FlowExecutor.stageTableName(runId, stageName)
-      // Stage bodies read the run tables of earlier stages, which the run created itself
-      AccessCheck.allowOwnTable(
-        TableName.parse(DoubleQuotedIdentifier(table, Span.NoSpan).fullName)
-      )
+    def tableFor(stageName: String): String = FlowExecutor.stageTableName(runId, stageName)
+
+    // Stage bodies read the run tables of earlier stages, which the run created itself. A stage
+    // that reads remote files runs in a context of its own
+    def tableIn(stageContext: Context)(stageName: String): String =
+      val table = tableFor(stageName)
+      AccessCheck.allowOwnTable(table)(using stageContext)
       table
 
     // In-flight attempt tracking, keyed by (stage, attempt). Worker threads register their
@@ -660,7 +660,7 @@ class FlowExecutor(
                     val poll                  = FlowExecutor.sensorPollRelation(
                       stage.waitUntil(i),
                       stageNames,
-                      tableFor,
+                      tableIn(typedContext),
                       routeFilters,
                       ls.name
                     )
@@ -685,7 +685,7 @@ class FlowExecutor(
                 materializeStage(
                   stage,
                   stageNames,
-                  tableFor,
+                  tableIn(typedContext),
                   routeFilters,
                   registerStatement =
                     stmt =>
@@ -1087,7 +1087,8 @@ class FlowExecutor(
                     beat((name, attempt))
                     wait.end()
                   }
-                  runBody(ls, tableFor(name), (name, attempt))
+                  // Sinks read the table in the context of the run
+                  runBody(ls, tableIn(ctx)(name), (name, attempt))
                   AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
                 catch
                   case NonFatal(e) =>
@@ -1513,7 +1514,8 @@ class FlowExecutor(
   private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult)(using Context): Unit =
     val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(result.hasError)
     if hooks.nonEmpty then
-      val summaryTable = s"__wv_flow_notify_${result.runId.toLowerCase}"
+      val summaryTable = s"${AccessCheck.FlowTablePrefix}notify_${result.runId.toLowerCase}"
+      AccessCheck.allowOwnTable(summaryTable)
       try
         val source = defaultEngine.activationSource
         defaultEngine.replaceTableWithRows(
@@ -2090,7 +2092,7 @@ object FlowExecutor:
 
   /** The run-scoped table name holding the materialized result of a stage */
   def stageTableName(runId: String, stageName: String): String =
-    s"__wv_flow_${runId.toLowerCase}_${stageName}"
+    s"${AccessCheck.FlowTablePrefix}${runId.toLowerCase}_${stageName}"
 
   /** Drop the run-scoped tables of the given stages (best-effort cleanup) */
   def dropRunTables(connector: Connector, runId: String, stageNames: Seq[String]): Unit =

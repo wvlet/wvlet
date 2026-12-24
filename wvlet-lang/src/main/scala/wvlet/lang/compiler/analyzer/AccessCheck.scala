@@ -171,9 +171,11 @@ object AccessCheck extends Phase("access-check"):
       Checker().checkSink(target, params, span)
 
   /** Let the run read and write a table it created itself, such as a flow's run-scoped tables */
-  def allowOwnTable(name: TableName)(using ctx: Context): Unit =
+  def allowOwnTable(name: String)(using ctx: Context): Unit =
     if ctx.global.isAccessControlled then
-      ctx.global.addCheckedTable(name)
+      ctx
+        .global
+        .addCheckedTable(TableName.parse(DoubleQuotedIdentifier(name, Span.NoSpan).fullName))
 
   /** Starts the name of a table that holds another connector's rows while a statement runs */
   val StagedSourcePrefix = "__wv_src_"
@@ -181,9 +183,26 @@ object AccessCheck extends Phase("access-check"):
   /** Starts the name of a table that reads a statement's part from its SQL connector */
   val RemotePartPrefix = "__wv_part_"
 
+  /** Starts the names of a flow run's tables: its stages, their inputs, and its summary */
+  val FlowTablePrefix = "__wv_flow_"
+
+  /** Starts the name of a table that holds the result of a tool call */
+  val CallResultPrefix = "__wv_call_"
+
+  /** Starts the name of a copy of a pinned model's input on the model's connector */
+  val PinnedCopyPrefix = "_wv_copy_"
+
+  private val statementTablePrefixes = List(
+    StagedSourcePrefix,
+    RemotePartPrefix,
+    FlowTablePrefix,
+    CallResultPrefix,
+    PinnedCopyPrefix
+  )
+
   private def isStatementTable(name: String): Boolean =
     val n = name.toLowerCase
-    n.startsWith(StagedSourcePrefix) || n.startsWith(RemotePartPrefix)
+    statementTablePrefixes.exists(n.startsWith)
 
   private def denied(obj: SecurableObject, privilege: Privilege, span: Span)(using
       ctx: Context
@@ -543,8 +562,8 @@ object AccessCheck extends Phase("access-check"):
           true
         case d: Describe =>
           d.child match
-            case _: TableScan =>
-              // Resolving the name already required `usage`; describing reads no rows
+            case s: TableScan =>
+              readTable(s)
               false
             case _ =>
               true

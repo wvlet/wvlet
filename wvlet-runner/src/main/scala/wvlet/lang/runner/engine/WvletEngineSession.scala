@@ -37,6 +37,7 @@ import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.TableWriter
@@ -2136,8 +2137,10 @@ class WvletEngineSession private (
           CallTool.resultType.fields.map(f => f.name.name -> f.dataType)
         )
         val row  = callProcedure(c).map(Some(_))
-        val name = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        val name =
+          s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
         registerTemporary(MemTable(name, schema, Seq(StringRows.toBatch(schema, List(row)))))
+        AccessCheck.allowOwnTable(name)
         TableRef(DoubleQuotedIdentifier(name, c.span), c.span)
     }
     .asInstanceOf[Relation]
