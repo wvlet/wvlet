@@ -78,13 +78,26 @@ object SelectOverGroups:
         }
       }
     }
-    .map { _ =>
-      val star  = AllColumns(Wildcard(NoSpan), None, NoSpan)
+    .map { g =>
+      def nameOf(c: Attribute): Option[String] = SqlGenerator.outputName(c).map(_.toLowerCase)
+      // As in any `add`, a column with the name of a key takes its place
+      val keys                = GroupedRows.keyItems(g, textOf)
+      val keyNames            = keys.flatMap(nameOf).toSet
+      val (replacing, others) = columns.partition(c => nameOf(c).exists(keyNames.contains))
+      val star: Attribute     = AllColumns(Wildcard(NoSpan), None, NoSpan)
+      val existing            =
+        if replacing.isEmpty then
+          List(star)
+        else
+          GroupedRows.expandStars(
+            List(star),
+            keys.map(k => replacing.find(nameOf(_) == nameOf(k)).getOrElse(k))
+          )
       val items =
         if prepend then
-          columns :+ star
+          others ++ existing
         else
-          star :: columns
+          existing ++ others
       Project(child, items, span)
     }
 

@@ -762,13 +762,31 @@ class RuntimeBinder(planner: Planner):
       fields.map(newColumn)
     )
 
+  /** The joins inside of joins whose inputs are named, since a name depends on the outer inputs */
+  private val namedJoins = java.util.IdentityHashMap[Join, Join]()
+
+  private def withInputNames(j: Join): Join =
+    def register(r: Relation): Unit =
+      r match
+        case nested: Join =>
+          namedJoins.put(nested, nested)
+          register(nested.left)
+          register(nested.right)
+        case _ =>
+    if namedJoins.containsKey(j) then
+      j
+    else
+      val named = JoinInput.withHiddenNames(j)
+      register(named)
+      named
+
   /** A join and filter conditions over it */
   private def join(j: Join, filters: List[Expression]): RuntimePlan =
     planner.lateralUnnest(j) match
       case Some(u) =>
         lateralUnnest(j, u, filters)
       case None =>
-        nonLateralJoin(JoinInput.withHiddenNames(j), filters)
+        nonLateralJoin(withInputNames(j), filters)
 
   /**
     * A lateral unnest over the left input and the conditions over it (its ON conjuncts, then the

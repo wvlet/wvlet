@@ -227,8 +227,13 @@ private[lang] object JoinInput:
     subqueryInput(x).flatMap(source)
   end hiddenName
 
+  /** The [[hiddenName]] of a join input, unless it is one of the other inputs' `names` */
+  def addedName(x: Relation, names: Set[String]): Option[NameExpr] = hiddenName(x).filterNot(n =>
+    names.contains(n.leafName.toLowerCase)
+  )
+
   /**
-    * `j` with the [[hiddenName]] of each input as its alias, unless another input has the name
+    * `j` with the [[addedName]] of each input as its alias
     *
     * @param outerNames
     *   the names, in lower case, of the inputs that `j` itself is joined to
@@ -240,9 +245,7 @@ private[lang] object JoinInput:
         case nested: Join =>
           withHiddenNames(nested, names)
         case _ =>
-          hiddenName(side)
-            .filterNot(n => names.contains(n.leafName.toLowerCase))
-            .fold(side)(n => AliasedRelation(side, n, None, side.span))
+          addedName(side, names).fold(side)(n => AliasedRelation(side, n, None, side.span))
     val left  = input(j.left, j.right)
     val right = input(j.right, j.left)
     if (left eq j.left) && (right eq j.right) then

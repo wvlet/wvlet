@@ -158,6 +158,26 @@ class GroupedRowsTest extends UniTest:
         "select g.k, x, u.k, w from (select k, sum(n) as x from t group by k) g join u on g.k = u.k"
       ),
       (
+        "read a column list through an inlined cast",
+        "from t\ngroup by k\nselect k, array_length(s).to_string as c",
+        "select k, count(*)::varchar from t group by k"
+      ),
+      (
+        "replace a key by an added column of its name",
+        "from t\ngroup by k\nadd concat(k, '-', _.count) as k",
+        "select concat(k, '-', count(*)), list({k: k, s: s, n: n}) from t group by k"
+      ),
+      (
+        "replace a key by an added column of its name above a limit",
+        "from t\ngroup by k\nlimit 9\nadd concat(k, '-', _.count) as k",
+        "select concat(k, '-', count(*)), list({k: k, s: s, n: n}) from t group by k"
+      ),
+      (
+        "tell apart a grouped table and the same table in a later join",
+        "from t\ngroup by k\nleft join u on u.k = 'a'\nleft join t on t.k = u.k",
+        "select g.k, r, u.k, w, t.k, t.s, t.n from (select k, list({k: k, s: s, n: n}) as r from t group by k) g left join u on u.k = 'a' left join t on t.k = u.k"
+      ),
+      (
         "count groups",
         "from t\ngroup by k\ncount",
         "select count(*) from (select distinct k from t)"
@@ -641,7 +661,14 @@ class GroupedRowsTest extends UniTest:
       "must appear in the GROUP BY clause"
   }
 
-  for (key, sqlKey) <- List("_.count desc" -> "count(*) desc", "n.max" -> "max(n)", "t.k" -> "t.k")
+  for (key, sqlKey) <- List(
+      "_.count desc"         -> "count(*) desc",
+      "n.max"                -> "max(n)",
+      "t.k"                  -> "t.k",
+      "array_length(n) desc" -> "count(*) desc",
+      "array_length(_) desc" -> "count(*) desc",
+      "n desc"               -> "list(n) desc"
+    )
   do
     test(s"sort groups by a value of the group: ${key}") {
       // One row per group, so that the order of the rows doesn't matter
