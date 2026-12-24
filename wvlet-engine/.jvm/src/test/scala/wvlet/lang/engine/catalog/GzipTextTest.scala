@@ -22,6 +22,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.uni.io.Gzip
 import wvlet.uni.test.UniTest
 
+import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
@@ -157,7 +158,14 @@ class GzipTextTest extends UniTest:
     threads.foreach(_.start())
     threads.foreach(_.join())
     inflated.get shouldBe 401
-    eventually(files.size == 0 && filesIn(folder).isEmpty)
+    eventually {
+      // The files may be deleted while they are listed
+      try
+        files.size == 0 && filesIn(folder).isEmpty
+      catch
+        case _: UncheckedIOException =>
+          false
+    }
     files.reading(path, "c", unchecked(_))(textOf).sameElements(csv) shouldBe true
   }
 
