@@ -115,8 +115,8 @@ class EngineUuidScanTest extends UniTest:
     val d = vectors(ScanSpec(cols, dictionaryCodes = true, lazyStrings = true)).head.head
     d.holdsEntries shouldBe true
     d.dictSize shouldBe 4
-    vectors(ScanSpec(cols, dictionaryCodes = true)).head.head.codes.take(5).toSeq shouldBe
-      Seq(0, 1, 2, 3, 0)
+    // One string per row, which the memory estimate of codes doesn't count
+    vectors(ScanSpec(cols, dictionaryCodes = true)).head.head.codes shouldBe null
   }
 
 end EngineUuidScanTest
