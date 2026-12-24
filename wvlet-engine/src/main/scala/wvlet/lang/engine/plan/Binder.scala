@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.compiler.analyzer.AggregationFunctions.followsOrder
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
@@ -189,7 +190,16 @@ class AggContext(
   /** Add an aggregate call of the query's text */
   def addAggregate(c: AggCall): VExpr =
     aggregated = true
-    addCall(c)
+    if !followsOrder(c.name) || c.distinct || c.order.nonEmpty then
+      addCall(c)
+    else
+      val keys = listOrder
+      addCall(
+        c.copy(
+          args = c.args ++ keys.map(_.expr),
+          order = keys.map(k => SortDir(k.ascending, k.nullsFirst))
+        )
+      )
 
   def addCall(c: AggCall): VExpr =
     val i =

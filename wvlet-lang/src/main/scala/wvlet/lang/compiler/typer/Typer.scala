@@ -1157,6 +1157,19 @@ object Typer extends Phase("typer") with LogSupport:
         n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
+      case g: GroupBy if !g.isInSqlText =>
+        GroupedRows
+          .keyItems(g, _.toString)
+          .find(_.nameExpr.leafName == GroupedRows.ColumnName)
+          .foreach { key =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                "A key of group by can't have the name _, which is the rows of each group: give it " +
+                  "another name, as in `group by _ as items`",
+                g.sourceLocation
+              )
+          }
       case r: Reachable
           if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
             r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>

@@ -14,8 +14,11 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.analyzer.AggregationFunctions.followsOrder
 import wvlet.lang.compiler.analyzer.GroupedRows
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -37,15 +40,15 @@ trait PlannerAggregations:
 
   /**
     * Plan an aggregation of `input` (a GROUP BY, possibly with HAVING, or a global aggregation)
-    * selecting `items`, whose input is planned with `plan`. With grouping sets, one aggregation per
-    * set reads a shared evaluation of the input, and a union combines them. A correlated scalar
+    * selecting `selected`, whose input is planned with `plan`. With grouping sets, one aggregation
+    * per set reads a shared evaluation of the input, and a union combines them. A correlated scalar
     * subquery (or EXISTS) in a select item is a left join over the aggregation's output
     * (`rewriteSubqueries`), so that its outer references read the group's keys, NULL in a grouping
     * set without them; `filter` plans the subquery's conditions
     */
   private[engine] def aggregation[P](
       input: Relation,
-      items: Option[List[Attribute]],
+      selected: Option[List[Attribute]],
       defaultItems: Boolean,
       plan: Relation => P,
       filter: Filter => P,
@@ -59,10 +62,14 @@ trait PlannerAggregations:
           (Some(g), Some(cond))
         case _ =>
           (None, None)
-    // A `group by` without a selection, or one with `_`, returns the rows of each group
+    val items = groupBy.fold(selected)(g => selected.map(GroupedRows.expandStars(_, g, exprName)))
+    // A `group by` without a selection, or one with `_`, returns the rows of each group. Their
+    // order also matters to the lists of columns and to aggregates such as string_agg
     val rowsOf =
       if (defaultItems && items.isEmpty) || items.exists(_.exists(GroupedRows.isRows)) then
-        groupBy.map(g => GroupedRows.sourceOf(g.child, inSql = false))
+        groupBy.map(g => GroupedRows.sourceOf(g.child))
+      else if groupBy.exists(g => (items.getOrElse(Nil) ++ having).exists(readsOrder(_, g))) then
+        groupBy.map(g => GroupedRows.sourceOf(g.child)).filter(_.order.nonEmpty)
       else
         None
     val source           = rowsOf.map(_.child).orElse(groupBy.map(_.child)).getOrElse(input)
@@ -181,15 +188,11 @@ trait PlannerAggregations:
         else
           IndexedSeq.empty
       ,
-      groupedRow = rowsOf.map(r => groupedRow(inOp.schema, r.joinInputs.map(_.name))),
-      listOrder = sortKeys(
-        binder,
-        rowsOf
-          .orElse(groupBy.map(g => GroupedRows.sourceOf(g.child, inSql = false)))
-          .toList
-          .flatMap(_.order),
-        inOp.schema
-      )
+      groupedRow = rowsOf.map(r =>
+        r.joinRow.foreach(GroupedRows.checkFieldNames(_, SourceLocation.NoSourceLocation))
+        groupedRow(inOp.schema, r.joinRow.toList.flatMap(_.inputs.map(_.name)))
+      ),
+      listOrder = sortKeys(binder, rowsOf.toList.flatMap(_.order), inOp.schema)
     )
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {
@@ -315,7 +318,7 @@ trait PlannerAggregations:
     val extraItems = mutable.ArrayBuffer.empty[(VExpr, Field)]
     if groupBy.exists(_.isPreview) && rowsOf.isDefined then
       val shown                   = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isHidden(f))
-      val inputs                  = rowsOf.toList.flatMap(_.joinInputs.map(_.name))
+      val inputs                  = rowsOf.toList.flatMap(_.joinRow).flatMap(_.inputs.map(_.name))
       def label(f: Field): String =
         val isUnique = shown.count(_._1.name.equalsIgnoreCase(f.name)) == 1
         inputs
@@ -553,6 +556,60 @@ trait PlannerAggregations:
         None
 
   /**
+    * Whether `e` over the groups of `g` may depend on the order of the rows in each: it has a
+    * column list, or an aggregate that follows the order
+    */
+  private def readsOrder(e: Expression, g: GroupBy): Boolean =
+    def isKey(x: Expression): Boolean = GroupedRows
+      .keysOf(g.groupingKeys)
+      .exists { k =>
+        SourceKey.of(k.child) == SourceKey.of(x) || (
+          x match
+            case i: Identifier =>
+              k.name.leafName.equalsIgnoreCase(i.leafName)
+            case _ =>
+              false
+        )
+      }
+    def reads(x: Expression): Boolean =
+      x match
+        case s: InterpolatedString if Binder.isSqlTemplate(s) =>
+          s.parts
+            .exists {
+              case p: StringPart =>
+                """\w+(?=\s*\()""".r.findAllIn(p.value).exists(followsOrder)
+              case _ =>
+                false
+            } || (!SqlGenerator.isAggregateCall(s) && s.parts.exists(reads))
+        case f: FunctionApply =>
+          val isCall = f.base.isInstanceOf[Identifier]
+          (isCall && followsOrder(f.base.asInstanceOf[Identifier].leafName)) || (
+            !SqlGenerator.isAggregateCall(f) && (
+              (
+                if isCall then
+                  Nil
+                else
+                  List(f.base)
+              ) ++ f.args.map(_.value)
+            ).exists(reads)
+          )
+        case _ if isKey(x) || SqlGenerator.isAggregateCall(x) =>
+          false
+        case c: SingleColumn =>
+          reads(c.expr)
+        case a: Alias =>
+          reads(a.expr)
+        case _: Identifier | _: DotRef =>
+          true
+        case _: SubQueryExpression =>
+          false
+        case other =>
+          other.children.exists(reads)
+    reads(e)
+
+  end readsOrder
+
+  /**
     * A row of `schema` as a struct of its columns or, with the names of the inputs of a join, of a
     * struct per input
     */
@@ -572,10 +629,15 @@ trait PlannerAggregations:
         case (f, i) if !isHidden(f) && p(f) =>
           f.name -> ColRef(i, f.ptype, f.name)
       }
+    def isOf(f: Field, input: String) = f.qualifiers.exists(_.equalsIgnoreCase(input))
     if joinInputs.isEmpty then
       struct(columns(_ => true))
     else
-      struct(joinInputs.map(n => n -> struct(columns(_.qualifiers.exists(_.equalsIgnoreCase(n))))))
+      struct(
+        joinInputs.map(n => n -> struct(columns(isOf(_, n)))) ++
+          // Columns that operators after the join added
+          columns(f => !joinInputs.exists(isOf(f, _)))
+      )
 
   /**
     * The groups of an aggregation whose input has a filter `target in (sub)` ([[inSubqueryShare]]),

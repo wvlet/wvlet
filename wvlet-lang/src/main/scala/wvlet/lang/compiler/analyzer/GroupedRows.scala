@@ -13,7 +13,11 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -26,59 +30,432 @@ object GroupedRows:
   /** The column with the rows, a placeholder until it has a name */
   val ColumnName: String = "_"
 
+  /** The columns that only carry a value to a `group by`, which the engine hides by this prefix */
+  private val HiddenPrefix = "__wv_"
+
   /**
-    * An input of a join whose rows are grouped
+    * The rows below a `group by`, which `child` returns
     *
-    * @param name
-    *   the name that the columns of the input are qualified with
+    * @param joinRow
+    *   the structs of a row, over a join
+    * @param carried
+    *   the columns of `child` with those structs, by the name of the input. Empty if `child` is the
+    *   join itself, possibly filtered, whose inputs can be read by name
+    * @param order
+    *   the sort keys that the rows of each group are in the order of, as read over `child`
     */
-  case class GroupedInput(name: String, relationType: RelationType)
+  case class Source(
+      child: Relation,
+      joinRow: Option[JoinRow],
+      carried: Map[String, String],
+      order: List[SortItem]
+  ):
+    /** Whether `child` has columns that aren't the rows' */
+    def hasHiddenColumns: Boolean = order.exists(k => isHidden(k.sortKey))
 
-  /**
-    * The rows below a `group by`, as `child` with a name for each input of a join, and those inputs
-    * (none unless `child` is a join, possibly filtered). A sort of the rows is taken out of `child`
-    * into `order`, which the rows of each group keep
-    */
-  case class Source(child: Relation, joinInputs: List[GroupedInput], order: List[SortItem])
+  /** How SQL writes the columns that carry values to a `group by` */
+  trait SqlColumns:
+    /** `s` over the input `child`, with `columns` next to those it returns */
+    def selectWith(s: Selection, child: Relation, columns: List[Attribute]): Relation
 
-  /** The source of the rows that a `group by` over `child` returns */
-  def sourceOf(sorted: Relation, inSql: Boolean): Source =
-    val (child, order)                   = withoutSort(sorted, inSql)
-    val inputs                           = List.newBuilder[GroupedInput]
-    var position                         = 0
-    def nameInput(r: Relation): Relation =
-      r match
-        case _: Join =>
-          nameInputs(r)
-        case f: Filter if joins(f) =>
-          nameInputs(f)
-        case _ =>
-          position += 1
-          val name = JoinInput.visibleName(r)
-          inputs += GroupedInput(name.getOrElse(s"input${position}"), r.relationType)
-          if name.isDefined then
-            r
-          else
-            AliasedRelation(r, NameExpr.fromString(s"input${position}"), None, r.span)
-    def nameInputs(r: Relation): Relation =
-      r match
-        case f: Filter =>
-          f.copy(child = nameInputs(f.child))
-        case j: Join =>
-          j.copy(left = nameInput(j.left), right = nameInput(j.right))
-        case _ =>
-          r
-    if joins(child) then
-      val named = nameInputs(child)
-      Source(named, inputs.result(), order)
+    /** A row of an input of a join as a struct, in the SELECT of the join */
+    def structOf(input: JoinRow.Input, columns: List[JoinRow.Column]): Expression
+
+  /** The source of the rows, for the engine, where columns keep the names of the join inputs */
+  def sourceOf(rows: Relation): Source =
+    val (unsorted, order) = withoutSort(rows).getOrElse((rows, Nil))
+    val named             = withNamedInputs(unsorted)
+    if order.nonEmpty then
+      Source(named, JoinRow.of(rows), Map.empty, order)
     else
-      Source(child, Nil, order)
-
-  end sourceOf
+      val carrier            = OrderCarrier(None, hasStructs = false)
+      val (carrying, sorted) = carrier.carry(named)
+      Source(carrying, JoinRow.of(rows), Map.empty, sorted)
 
   /**
-    * Whether a select item is the rows of the group: `_` or `_ as items`
+    * The source of the rows, for SQL, where a subquery hides the names of the join inputs and the
+    * columns that it drops
     */
+  def sourceOf(rows: Relation, sql: SqlColumns): Source =
+    val joinRow = JoinRow.of(rows)
+    withoutSort(rows) match
+      case Some((join, order)) if JoinRow.isJoin(join) =>
+        Source(JoinRow.withNamedInputs(join), joinRow, Map.empty, order)
+      case _ if JoinRow.isJoin(rows) =>
+        Source(JoinRow.withNamedInputs(rows), joinRow, Map.empty, Nil)
+      case _ =>
+        val structs        = joinRow.map(StructCarrier(rows, _, sql))
+        val carrier        = OrderCarrier(Some(sql), hasStructs = structs.isDefined)
+        val (child, order) = carrier.carry(structs.fold(rows)(_.carry))
+        Source(
+          child,
+          joinRow,
+          structs.map(_.rowColumns).getOrElse(Map.empty),
+          structs.fold(order)(c => order.map(c.readInputs))
+        )
+
+  /** The filters and the sort of `rows` without the sort, and its keys, if it has one */
+  private def withoutSort(rows: Relation): Option[(Relation, List[SortItem])] =
+    rows match
+      case s: Sort if keepsOrder(s) =>
+        Some((s.child, sortKeysOf(s)))
+      case f: Filter =>
+        withoutSort(f.child).map((child, order) => (f.copy(child = child), order))
+      case _ =>
+        None
+
+  private def withNamedInputs(rows: Relation): Relation =
+    if JoinRow.isJoin(rows) then
+      JoinRow.withNamedInputs(rows)
+    else
+      childOf(rows).fold(rows)(c => withChild(rows, withNamedInputs(c)))
+
+  /** The operators that keep the order of their input */
+  private def childOf(r: Relation): Option[Relation] =
+    r match
+      case p: Project
+          if p.child.relationType.isInstanceOf[DataType.AggregationType] ||
+            p.selectItems.exists(aggregates) =>
+        None
+      case _: Filter | _: Sort | _: Limit | _: Offset | _: BracedRelation | _: Project |
+          _: AddColumnsToRelation | _: PrependColumnsToRelation | _: ExcludeColumnsFromRelation |
+          _: RenameColumnsFromRelation | _: ShiftColumns =>
+        r.children
+          .collectFirst { case c: Relation =>
+            c
+          }
+      case _ =>
+        None
+
+  private def withChild(r: Relation, child: Relation): Relation =
+    r match
+      case x: Filter =>
+        x.copy(child = child)
+      case x: Sort =>
+        x.copy(child = child)
+      case x: Limit =>
+        x.copy(child = child)
+      case x: Offset =>
+        x.copy(child = child)
+      case x: BracedRelation =>
+        x.copy(child = child)
+      case x: Project =>
+        x.copy(child = child)
+      case x: AddColumnsToRelation =>
+        x.copy(child = child)
+      case x: PrependColumnsToRelation =>
+        x.copy(child = child)
+      case x: ExcludeColumnsFromRelation =>
+        x.copy(child = child)
+      case x: RenameColumnsFromRelation =>
+        x.copy(child = child)
+      case x: ShiftColumns =>
+        x.copy(child = child)
+      case _ =>
+        r
+
+  private def aggregates(e: Expression): Boolean =
+    e match
+      case _: WindowApply | _: SubQueryExpression =>
+        false
+      case f: FunctionApply if f.window.isDefined =>
+        false
+      case _ =>
+        SqlGenerator.isAggregateCall(e) || e.children.exists(aggregates)
+
+  /**
+    * Carries the structs of a join out of its SELECT, as extra columns of `rows`. The struct of an
+    * input has the name of the input, so that `a.k` reads the same column as in the join
+    */
+  private class StructCarrier(rows: Relation, row: JoinRow, sql: SqlColumns):
+    /**
+      * Whether a selection over `r` shares the SELECT of the join, which reads the inputs by name
+      */
+    private def sharesSelect(r: Relation): Boolean =
+      r match
+        case l: Limit =>
+          JoinRow.isJoin(l.child)
+        case _ =>
+          JoinRow.isJoin(r)
+
+    @scala.annotation.tailrec
+    private def firstSelection(r: Relation, found: Option[Selection] = None): Option[Selection] =
+      childOf(r) match
+        case Some(c) if !JoinRow.isJoin(r) =>
+          val next =
+            r match
+              case s: Selection =>
+                Some(s)
+              case _ =>
+                found
+          firstSelection(c, next)
+        case _ =>
+          found
+
+    private val isInSelection = firstSelection(rows).exists(s => sharesSelect(childOf(s).get))
+
+    /** The columns of an input in the join, before a selection drops or renames some */
+    private def inputColumns(in: JoinRow.Input): List[JoinRow.Column] = in
+      .relationType
+      .fields
+      .map(f => JoinRow.Column(Some(in.name), f.name.name, f.name.name, f.dataType))
+
+    private def isEdited(in: JoinRow.Input): Boolean =
+      !isInSelection && row.columnsOf(in).map(_.name) != inputColumns(in).map(_.name)
+
+    private def isTaken(name: String): Boolean =
+      row.columns.exists(_.name.equalsIgnoreCase(name)) ||
+        row.inputs.flatMap(inputColumns).exists(_.name.equalsIgnoreCase(name))
+
+    /** The columns with the structs of the row, by the name of the input */
+    val rowColumns: Map[String, String] =
+      row
+        .inputs
+        .map { in =>
+          in.name -> (
+            if isEdited(in) || isTaken(in.name) then
+              s"${HiddenPrefix}${in.name}"
+            else
+              in.name
+          )
+        }
+        .toMap
+
+    /** The columns that `a` of `a.k` reads, by the name of the input */
+    private val inputNames: Map[String, String] =
+      row
+        .inputs
+        .map { in =>
+          in.name -> (
+            if isTaken(in.name) then
+              s"${HiddenPrefix}input_${in.name}"
+            else
+              in.name
+          )
+        }
+        .toMap
+
+    private val structs: List[(String, Expression)] = row
+      .inputs
+      .flatMap { in =>
+        val ofRow   = rowColumns(in.name) -> sql.structOf(in, row.columnsOf(in))
+        val ofInput = inputNames(in.name) -> sql.structOf(in, inputColumns(in))
+        if isInSelection || !isEdited(in) && !isTaken(in.name) then
+          List(ofRow)
+        else
+          List(ofRow, ofInput)
+      }
+
+    def carry: Relation =
+      val added  = structs.map((name, e) => SingleColumn(NameExpr.fromString(name), e, NoSpan))
+      val passed = structs.map((name, _) =>
+        SingleColumn(NameExpr.EmptyName, NameExpr.fromString(name), NoSpan)
+      )
+      def go(r: Relation): Relation =
+        r match
+          case _ if JoinRow.isJoin(r) =>
+            AddColumnsToRelation(JoinRow.withNamedInputs(r), added, r.span)
+          case s: Selection if childOf(s).exists(sharesSelect) =>
+            sql.selectWith(s, withNamedInputs(childOf(s).get), added)
+          case s: Selection =>
+            val child = go(childOf(s).get)
+            sql.selectWith(withInputNames(s), child, passed)
+          case _ =>
+            val child = go(childOf(r).get)
+            withChild(withInputNames(r), child)
+      go(rows)
+
+    /**
+      * `r` over the columns with the structs, where a column of the join can have an input's name
+      */
+    private def withInputNames[R <: Relation](r: R): R =
+      if isInSelection || inputNames.forall((in, name) => in == name) then
+        r
+      else
+        r.transformChildExpressions { case e =>
+            e.transformExpression(readInput)
+          }
+          .asInstanceOf[R]
+
+    private val readInput: PartialFunction[Expression, Expression] = {
+      case d @ DotRef(q: Identifier, _, _, _)
+          if !isInSelection && inputNames.get(q.leafName).exists(_ != q.leafName) =>
+        d.copy(qualifier = NameExpr.fromString(inputNames(q.leafName)))
+    }
+
+    def readInputs(key: SortItem): SortItem = key.copy(sortKey =
+      key.sortKey.transformExpression(readInput)
+    )
+
+  end StructCarrier
+
+  /**
+    * Carries the keys of a sort to the `group by`, as extra columns where an operator in between
+    * drops or changes a column that they read
+    *
+    * @param sql
+    *   None for the engine, whose columns keep the names of their inputs
+    * @param hasStructs
+    *   whether the inputs of the join can be read by name through the selections
+    */
+  private class OrderCarrier(sql: Option[SqlColumns], hasStructs: Boolean):
+    private var hiddenColumns = 0
+
+    def carry(r: Relation): (Relation, List[SortItem]) =
+      r match
+        case s: Sort if keepsOrder(s) =>
+          val keys = sortKeysOf(s)
+          if sql.isEmpty || hasStructs || JoinRow.of(s.child).isDefined then
+            (s, keys)
+          else
+            (s, unqualified(keys, s))
+        case _: Sort =>
+          (r, Nil)
+        case s: Selection if childOf(s).isDefined =>
+          val (child, keys) = carry(childOf(s).get)
+          if keys.isEmpty then
+            (s, Nil)
+          else
+            val (order, extra) = keys.map(through(s, _)).unzip
+            (withColumns(s, child, extra.flatten), order)
+        case _ =>
+          childOf(r) match
+            case Some(c) =>
+              val (child, keys) = carry(c)
+              if keys.isEmpty then
+                (r, Nil)
+              else
+                (withChild(r, child), keys)
+            case None =>
+              (r, Nil)
+
+    /** The key as read over `s`, and the column that `s` has to return for it, if any */
+    private def through(s: Selection, key: SortItem): (SortItem, Option[SingleColumn]) =
+      def reading(name: NameExpr) = key.copy(sortKey = name)
+      val column                  =
+        key.sortKey match
+          case k: Identifier =>
+            Some(k)
+          case d @ DotRef(_: Identifier, _, _, _) if sql.isEmpty || hasStructs =>
+            Some(d)
+          case _ =>
+            None
+      column.flatMap(outputOf(s, _)) match
+        case Some(name) =>
+          (reading(name), None)
+        case None if isHidden(key.sortKey) =>
+          (key, Some(SingleColumn(NameExpr.EmptyName, key.sortKey, NoSpan)))
+        case None =>
+          hiddenColumns += 1
+          val name = NameExpr.fromString(s"${HiddenPrefix}order${hiddenColumns}")
+          (reading(name), Some(SingleColumn(name, key.sortKey, NoSpan)))
+
+    /** The name of the column of `s` that has the values of the column `c` of its input */
+    private def outputOf(s: Selection, c: NameExpr): Option[NameExpr] =
+      def isNamed(n: NameExpr)                          = n.leafName.equalsIgnoreCase(c.leafName)
+      def keptUnless(changed: Iterable[NameExpr])       = Option.when(!changed.exists(isNamed))(c)
+      def namesOf(items: List[Attribute], in: Relation) = items.map(i =>
+        NameExpr.fromString(Project.columnName(i, in.relationType))
+      )
+      s match
+        case _ if isHidden(c) =>
+          None
+        case p: Project =>
+          val sameColumn = p
+            .selectItems
+            .collectFirst {
+              case SingleColumn(name, i: Identifier, _) if i.leafName == c.leafName =>
+                if name.isEmpty then
+                  i
+                else
+                  name
+            }
+          sameColumn.orElse {
+            Option
+              .when(p.selectItems.exists(isStar) && c.isInstanceOf[Identifier])(c)
+              .filter(_ => !namesOf(p.selectItems, p.child).exists(isNamed))
+          }
+        case a: AddColumnsToRelation =>
+          keptUnless(namesOf(a.newColumns, a.child))
+        case a: PrependColumnsToRelation =>
+          keptUnless(namesOf(a.newColumns, a.child))
+        case e: ExcludeColumnsFromRelation =>
+          keptUnless(e.columnNames)
+        case r: RenameColumnsFromRelation =>
+          keptUnless(r.renames.flatMap((from, to) => List(from, to)))
+        case _: ShiftColumns =>
+          Some(c)
+        case _ =>
+          None
+      end match
+
+    end outputOf
+
+    private def withColumns(s: Selection, child: Relation, columns: List[SingleColumn]): Relation =
+      sql match
+        case Some(sql) =>
+          sql.selectWith(s, child, columns)
+        case None =>
+          s match
+            case p: Project =>
+              p.copy(child = child, selectItems = selectAlso(p.selectItems, columns))
+            case _ =>
+              // The engine's operators keep the columns that they don't name
+              val added = columns.filter(_.nameExpr.nonEmpty)
+              if added.isEmpty then
+                withChild(s, child)
+              else
+                withChild(s, AddColumnsToRelation(child, added, s.span))
+
+  end OrderCarrier
+
+  /** `items` and those of `columns` that a star in them doesn't include */
+  def selectAlso(items: List[Attribute], columns: List[Attribute]): List[Attribute] =
+    if items.exists(isStar) then
+      items ++
+        columns.filter {
+          case SingleColumn(name, _, _) =>
+            name.nonEmpty
+          case _ =>
+            true
+        }
+    else
+      items ++ columns
+
+  private def isStar(item: Attribute): Boolean =
+    item match
+      case _: AllColumns | _: AllColumnsWithModifiers =>
+        true
+      case SingleColumn(_, _: Wildcard, _) =>
+        true
+      case _ =>
+        false
+
+  private def isHidden(e: Expression): Boolean =
+    e match
+      case i: Identifier =>
+        i.leafName.startsWith(s"${HiddenPrefix}order")
+      case _ =>
+        false
+
+  /** Fail if a row over a join has two fields with one name, which a struct can't have */
+  def checkFieldNames(row: JoinRow, at: SourceLocation): Unit = row
+    .fieldNames
+    .groupBy(_.toLowerCase)
+    .collectFirst { case (_, name :: _ :: _) =>
+      name
+    }
+    .foreach { name =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The rows of each group have two fields named ${name}: give the input of the join, or " +
+            "the column added after it, another name",
+          at
+        )
+    }
+
+  /** Whether a select item is the rows of the group: `_` or `_ as items` */
   def isRows(item: Attribute): Boolean =
     item match
       case SingleColumn(_, _: ContextInputRef, _) =>
@@ -86,32 +463,7 @@ object GroupedRows:
       case _ =>
         false
 
-  /**
-    * `r` without the sort of its rows, and the keys of that sort, as read over the result. A sort
-    * below a limit stays, since it also chooses the rows, and so does one in SQL (`inSql`), where
-    * the fold model gives it a SELECT of its own, unless that would hide the inputs of a join
-    */
-  private def withoutSort(r: Relation, inSql: Boolean): (Relation, List[SortItem]) =
-    def outside(order: List[SortItem], input: Relation): List[SortItem] =
-      val names = sourceNames(input)
-      order.map(s => s.copy(sortKey = unqualified(s.sortKey, names, r)))
-    r match
-      case s: Sort if keepsOrder(s) =>
-        val order = s.orderBy.map(k => k.copy(sortKey = namedKey(k.sortKey, r)))
-        if inSql && !joins(s.child) then
-          (s, outside(order, s.child))
-        else
-          (s.child, order)
-      case f: Filter =>
-        val (child, order) = withoutSort(f.child, inSql)
-        (f.copy(child = child), order)
-      case l: Limit =>
-        val (below, order) = withoutSort(l.child, inSql)
-        (l, outside(order, below))
-      case _ =>
-        (r, Nil)
-
-  /** A sort of groups (`group by k | order by _.count`) reads aggregates, not columns */
+  /** A sort of groups by an aggregate (`group by k | order by _.count`) has no column for it */
   private def keepsOrder(s: Sort): Boolean =
     def isGrouping(r: Relation): Boolean =
       r match
@@ -121,19 +473,22 @@ object GroupedRows:
           isGrouping(f.child)
         case _ =>
           false
-    !s.readsInput && !isGrouping(s.child)
+    !s.readsInput && (!isGrouping(s.child) || s.orderBy.forall(_.sortKey.isInstanceOf[Identifier]))
 
-  /** The column that `order by 1` stands for */
-  private def namedKey(key: Expression, r: Relation): Expression =
-    key match
-      case l: LongLiteral =>
-        r.relationType
-          .fields
-          .lift(l.value.toInt - 1)
-          .map(f => NameExpr.fromString(f.name.name, l.span))
-          .getOrElse(key)
-      case _ =>
-        key
+  /** The keys of `s`, with the columns that positions (`order by 1`) stand for */
+  private def sortKeysOf(s: Sort): List[SortItem] = s
+    .orderBy
+    .map { k =>
+      k.sortKey match
+        case l: LongLiteral =>
+          s.relationType
+            .fields
+            .lift(l.value.toInt - 1)
+            .map(f => k.copy(sortKey = NameExpr.fromString(f.name.name, l.span)))
+            .getOrElse(k)
+        case _ =>
+          k
+    }
 
   private def sourceNames(r: Relation): Set[String] =
     r match
@@ -144,18 +499,17 @@ object GroupedRows:
       case _ =>
         JoinInput.visibleName(r).map(_.toLowerCase).toSet
 
-  /** `key` without the names of the tables, which a subquery around them hides */
-  private def unqualified(key: Expression, tables: Set[String], r: Relation): Expression = key
-    .transformExpression {
-      case d @ DotRef(q: Identifier, column, _, _) if tables.contains(q.leafName.toLowerCase) =>
-        if r.relationType.fields.count(_.name.name.equalsIgnoreCase(column.leafName)) > 1 then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"Can't keep the order by ${d.fullName} in each group, since two columns are named " +
-                s"${column.leafName}: rename one before the limit"
-            )
-        column
+  /** The keys of `s` without the names of the tables, which a subquery around them hides */
+  private def unqualified(keys: List[SortItem], s: Sort): List[SortItem] =
+    val tables = sourceNames(s.child)
+    keys.map { k =>
+      k.copy(sortKey =
+        k.sortKey
+          .transformExpression {
+            case DotRef(q: Identifier, column, _, _) if tables.contains(q.leafName.toLowerCase) =>
+              column
+          }
+      )
     }
 
   /** The keys of a grouping, with those of ROLLUP, CUBE, and GROUPING SETS listed one by one */
@@ -173,6 +527,43 @@ object GroupedRows:
           args.map(a => UnresolvedGroupingKey(NameExpr.EmptyName, a.value, a.span))
         case _ =>
           List(k)
+  }
+
+  /** The keys of `g` as columns, where `nameOf` names those that the query doesn't */
+  def keyItems(g: GroupBy, nameOf: Expression => String): List[Attribute] = keysOf(g.groupingKeys)
+    .distinctBy(k => nameOf(k.child))
+    .map { k =>
+      val name =
+        if k.name.nonEmpty && !k.name.leafName.startsWith("<") then
+          k.name
+        else
+          k.child match
+            case i: Identifier =>
+              i
+            case d: DotRef =>
+              d.name
+            case other =>
+              NameExpr.fromString(nameOf(other), k.span)
+      SingleColumn(name, k.child, NoSpan)
+    }
+
+  /** `items` over `g`, where a star is all that `g` returns: the keys and the rows */
+  def expandStars(
+      items: List[Attribute],
+      g: GroupBy,
+      nameOf: Expression => String
+  ): List[Attribute] =
+    if g.isInSqlText || !items.exists(isStar) then
+      items
+    else
+      expandStars(items, keyItems(g, nameOf))
+
+  def expandStars(items: List[Attribute], keys: List[Attribute]): List[Attribute] = items.flatMap {
+    case _: AllColumns | SingleColumn(_, _: Wildcard, _) =>
+      keys :+
+        SingleColumn(NameExpr.EmptyName, ContextInputRef(DataType.UnknownType, NoSpan), NoSpan)
+    case item =>
+      List(item)
   }
 
   /** The columns of `r` when each has a name of its own, so that a struct can list them */
@@ -202,14 +593,5 @@ object GroupedRows:
         r.mapChildren(preview)
       case other =>
         other
-
-  private def joins(r: Relation): Boolean =
-    r match
-      case _: Join =>
-        true
-      case f: Filter =>
-        joins(f.child)
-      case _ =>
-        false
 
 end GroupedRows

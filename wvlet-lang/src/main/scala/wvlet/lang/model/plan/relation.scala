@@ -500,7 +500,7 @@ object Project:
     * reference such as `t.id` or `s.field`, as in SQL. A method call has no name, also without
     * parentheses (`name.trim`). `t.*` is `*`, as an unqualified star is
     */
-  private[plan] def columnName(item: Attribute, input: RelationType): String =
+  private[lang] def columnName(item: Attribute, input: RelationType): String =
     def isReference(e: Expression): Boolean =
       e match
         case _: ContextInputRef =>
@@ -1000,7 +1000,8 @@ case class GroupBy(
         NamedType(Name.NoName, k.dataType)
     },
     child.relationType,
-    groupingKeys.flatMap(k => keyColumn(k.child))
+    groupingKeys.flatMap(k => keyColumn(k.child)),
+    joinRowType = JoinRow.of(child).map(_.relationType)
   )
 
   private def keyColumn(key: Expression): Option[DataType.KeyColumn] =

@@ -145,7 +145,7 @@ BigQuery).
 | [Units](#units) | 34 |
 | [Type Conversion](#conversion) | 10 |
 | [Comparison and Null Handling](#comparison) | 7 |
-| [Aggregate](#aggregate) | 23 |
+| [Aggregate](#aggregate) | 25 |
 | [Statistical Aggregate](#statistical-aggregate) | 15 |
 | [Window](#window) | 15 |
 | [Array](#array) | 24 |
@@ -2078,7 +2078,7 @@ True if this value is between l and r, both inclusive (SQL between)
 
 Aggregate the values of a column after `group by`, or of the whole table with `agg`.
 
-<StdlibIndex items={[["aggregate-count", "count"], ["aggregate-count_distinct", "count_distinct"], ["aggregate-count_if", "count_if(cond)"], ["aggregate-count_approx_distinct", "count_approx_distinct"], ["aggregate-arbitrary", "arbitrary"], ["aggregate-any", "any"], ["aggregate-min", "min"], ["aggregate-max", "max"], ["aggregate-min_by", "min_by(expr)"], ["aggregate-max_by", "max_by(expr)"], ["aggregate-map_agg", "map_agg(value)"], ["aggregate-to_array", "to_array"], ["aggregate-to_array-2", "to_array(order_by)"], ["aggregate-bool_and", "bool_and"], ["aggregate-bool_or", "bool_or"], ["aggregate-string_agg", "string_agg(separator)"], ["aggregate-sum", "sum"], ["aggregate-avg", "avg"], ["aggregate-median", "median"], ["aggregate-bit_and", "bit_and"], ["aggregate-bit_or", "bit_or"], ["aggregate-bit_xor", "bit_xor"], ["aggregate-approx_quantile", "approx_quantile(pos)"]]} />
+<StdlibIndex items={[["aggregate-count", "count"], ["aggregate-count_distinct", "count_distinct"], ["aggregate-count_if", "count_if(cond)"], ["aggregate-count_approx_distinct", "count_approx_distinct"], ["aggregate-arbitrary", "arbitrary"], ["aggregate-any", "any"], ["aggregate-first", "first"], ["aggregate-last", "last"], ["aggregate-min", "min"], ["aggregate-max", "max"], ["aggregate-min_by", "min_by(expr)"], ["aggregate-max_by", "max_by(expr)"], ["aggregate-map_agg", "map_agg(value)"], ["aggregate-to_array", "to_array"], ["aggregate-to_array-2", "to_array(order_by)"], ["aggregate-bool_and", "bool_and"], ["aggregate-bool_or", "bool_or"], ["aggregate-string_agg", "string_agg(separator)"], ["aggregate-sum", "sum"], ["aggregate-avg", "avg"], ["aggregate-median", "median"], ["aggregate-bit_and", "bit_and"], ["aggregate-bit_or", "bit_or"], ["aggregate-bit_xor", "bit_xor"], ["aggregate-approx_quantile", "approx_quantile(pos)"]]} />
 
 <StdlibFn id={"aggregate-count"}>
 
@@ -2149,6 +2149,30 @@ Any non-NULL value of the group, or NULL when all are NULL
 <StdlibMeta on={"array"} />
 
 - `from [[7], [7]] as t(x) agg x.any` → `7`
+
+</StdlibFn>
+
+<StdlibFn id={"aggregate-first"}>
+
+`first: A`
+
+Value of the first row of the group, which may be NULL. The rows are in the order of an `order by` before the `group by`, and otherwise in any order
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
+
+- `from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.first` → `'a'`
+
+</StdlibFn>
+
+<StdlibFn id={"aggregate-last"}>
+
+`last: A`
+
+Value of the last row of the group, which may be NULL. The rows are in the order of an `order by` before the `group by`, and otherwise in any order
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
+
+- `from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.last` → `'b'`
 
 </StdlibFn>
 

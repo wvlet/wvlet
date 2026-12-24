@@ -13,6 +13,11 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 /**
@@ -198,6 +203,62 @@ class GroupedRowsTest extends UniTest:
         "a sort below a limit",
         "order by t.n desc\nlimit 10\ngroup by k\nselect k, _ as items, n",
         s"select k, list(${row} order by n desc), list(n order by n desc)"
+      ),
+      (
+        "a select that drops the sort key",
+        "order by n desc\nselect k, s\ngroup by k\nselect k, _ as items, s",
+        "select k, list({k: k, s: s} order by n desc), list(s order by n desc)"
+      ),
+      (
+        "a select that renames the sort key",
+        "order by n desc\nselect k, n as m\ngroup by k",
+        "select k, list({k: k, m: n} order by n desc)"
+      ),
+      (
+        "a dropped expression",
+        "order by 0 - n\nselect k, s\ngroup by k",
+        "select k, list({k: k, s: s} order by n desc)"
+      ),
+      (
+        "an added column",
+        "order by n desc\nadd n + 1 as m\ngroup by k",
+        "select k, list({k: k, s: s, n: n, m: n + 1} order by n desc)"
+      ),
+      (
+        "an added column that replaces the sort key",
+        "order by n desc\nadd 5 as n\ngroup by k",
+        "select k, list({k: k, s: s, n: 5} order by n desc)"
+      ),
+      (
+        "an excluded sort key",
+        "order by n desc\nexclude n\ngroup by k",
+        "select k, list({k: k, s: s} order by n desc)"
+      ),
+      (
+        "a renamed sort key",
+        "order by n desc\nrename n as m\ngroup by k",
+        "select k, list({k: k, s: s, m: n} order by n desc)"
+      ),
+      (
+        "several operators and a limit",
+        "order by n desc\nexclude n\nrename s as r\nadd 1 as one\nlimit 10\ngroup by k",
+        "select k, list({k: k, r: s, one: 1} order by n desc)"
+      ),
+      (
+        "aggregates that depend on the order",
+        "order by n desc\ngroup by k\nagg s.first as f, s.last as l, s.string_agg(',') as j, n.to_array as a",
+        "select k, first(s order by n desc), last(s order by n desc), " +
+          "string_agg(s, ',' order by n desc), list(n order by n desc)"
+      ),
+      (
+        "such an aggregate after the sort key is dropped",
+        "order by n desc\nexclude n\ngroup by k\nagg s.first as f",
+        "select k, first(s order by n desc)"
+      ),
+      (
+        "values read after a limit on the groups",
+        "order by n desc\ngroup by k\nlimit 10\nselect k, _ as items, s, s.first as f",
+        s"select k, list(${row} order by n desc), list(s order by n desc), first(s order by n desc)"
       )
     )
   do
@@ -217,6 +278,144 @@ class GroupedRowsTest extends UniTest:
     )
     FlowRows.engine(defs + flow) shouldBe expected
     FlowRows.generated(defs + flow) shouldBe expected
+  }
+
+  private val aStruct = "a: {k: a.k, s: a.s, n: a.n}"
+  private val bStruct = "b: {k: b.k, w: b.w}"
+
+  for (name, flow, rows) <- List(
+      ("limit", "limit 10\ngroup by a.k", s"{${aStruct}, ${bStruct}}"),
+      (
+        "a filter after a limit",
+        "limit 10\nwhere a.n > 0\ngroup by a.k",
+        s"{${aStruct}, ${bStruct}}"
+      ),
+      ("add", "add n + 1 as m\ngroup by a.k", s"{${aStruct}, ${bStruct}, m: a.n + 1}"),
+      (
+        "a replaced column",
+        "add n + 1 as n\ngroup by a.k",
+        s"{a: {k: a.k, s: a.s}, ${bStruct}, n: a.n + 1}"
+      ),
+      ("exclude", "exclude w\ngroup by a.k", s"{${aStruct}, b: {k: b.k}}"),
+      ("rename", "rename a.n as m\ngroup by a.k", s"{a: {k: a.k, s: a.s, m: a.n}, ${bStruct}}"),
+      (
+        "exclude after a limit",
+        "limit 10\nexclude s\ngroup by a.k",
+        s"{a: {k: a.k, n: a.n}, ${bStruct}}"
+      )
+    )
+  do
+    test(s"keep the structs of a join, and the order of its rows, through ${name}") {
+      for order <- List("", "order by a.n desc\n") do
+        val flowText = s"${defs}from t as a\njoin u as b on a.k = b.k\n${order}${flow}"
+        val expected = FlowRows.duckdb(
+          s"${cte}select a.k, list(${rows} order by a.n desc) " +
+            "from t as a join u as b on a.k = b.k group by a.k"
+        )
+        if order.isEmpty then
+          unordered(FlowRows.engine(flowText)) shouldBe unordered(expected)
+          unordered(FlowRows.generated(flowText)) shouldBe unordered(expected)
+        else
+          FlowRows.engine(flowText) shouldBe expected
+          FlowRows.generated(flowText) shouldBe expected
+    }
+
+  end for
+
+  test("keep the structs of a join whose input has the name of a column") {
+    val flow =
+      s"${defs}from t as k\njoin u as b on k.k = b.k\norder by k.n desc\nexclude n\ngroup by w"
+    val expected = FlowRows.duckdb(
+      s"${cte}select b.w, list({k: {k: a.k, s: a.s}, ${bStruct}} order by a.n desc) " +
+        "from t as a join u as b on a.k = b.k group by b.w"
+    )
+    FlowRows.engine(flow) shouldBe expected
+    FlowRows.generated(flow) shouldBe expected
+  }
+
+  test("reject a column that has the name of a join input, unless the rows are not read") {
+    val flow = s"${defs}from t as a\njoin u as b on a.k = b.k\nadd 1 as b\ngroup by s"
+    for run <- List(FlowRows.engine, FlowRows.generated) do
+      intercept[Exception](run(flow)).getMessage shouldContain "two fields named b"
+      run(s"${flow}\nagg n.sum as total").size shouldBe 3
+  }
+
+  for key <- List("k as _", "_") do
+    test(s"reject a key named _: ${key}") {
+      intercept[Exception] {
+        FlowRows.sql(s"${defs}from t\ngroup by k\ngroup by ${key}")
+      }.getMessage shouldContain "can't have the name _"
+    }
+
+  for (name, flow, sql) <- List(
+      ("a star", "group by k\nselect *", s"select k, list(${row}) from t group by k"),
+      (
+        "a star after a sort",
+        "group by k\norder by k\nselect *, _.count as c",
+        s"select k, list(${row}), count(*) from t group by k"
+      ),
+      (
+        "an aggregate in a sort and a filter after a limit",
+        "group by k\nlimit 10\nwhere n.sum > 2\norder by n.sum desc, k\nselect k, n.sum as x",
+        "select k, sum(n) from t group by k having sum(n) > 2"
+      )
+    )
+  do
+    test(s"read the groups through later operators: ${name}") {
+      val expected = unordered(FlowRows.duckdb(cte + sql))
+      unordered(FlowRows.engine(s"${defs}from t\n${flow}")) shouldBe expected
+      unordered(FlowRows.generated(s"${defs}from t\n${flow}")) shouldBe expected
+    }
+
+  end for
+
+  private def sqlFor(dbType: DBType, flow: String): String = FlowRows
+    .compiled(CompilationUnit.fromWvletString(defs + flow), dbType)((u, c) =>
+      GenSQL.generateSQL(u)(using c)
+    )
+    .replaceAll("\\s+", " ")
+
+  private val withoutRows = List(DBType.Snowflake, DBType.Hive, DBType.BigQuery)
+
+  for dbType <- withoutRows do
+    for flow <- List(
+        "from t\ngroup by k",
+        "from t\ngroup by k\nselect k, n",
+        "from t\ngroup by k\nselect k, _ as items",
+        "from t\ngroup by k\norder by k\nlimit 3",
+        "from t\ngroup by k\nlimit 3\nselect k, n",
+        "from t\ngroup by k\nselect *"
+      )
+    do
+      test(s"reject reading the rows of a group on ${dbType}: ${flow.replace("\n", " | ")}") {
+        val e = intercept[WvletLangException](sqlFor(dbType, flow))
+        e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+        e.getMessage shouldContain "add agg after the group by"
+      }
+
+    for flow <- List(
+        "from t\ngroup by k\nselect k",
+        "from t\ngroup by k\ncount",
+        "from t\ngroup by k\norder by k\nlimit 3\nselect k",
+        "from t\ngroup by k\nwhere _.count > 1\norder by k\nlimit 3\ncount",
+        "from t\ngroup by k\nagg _.count as c, n.sum as total",
+        "from t\ngroup by k\nlimit 3\nselect k, n.sum as total"
+      )
+    do
+      test(s"compile what reads no rows of a group on ${dbType}: ${flow.replace("\n", " | ")}") {
+        sqlFor(dbType, flow) shouldContain "group by"
+      }
+  end for
+
+  test("return the rows of each group on Trino as rows with named fields") {
+    sqlFor(DBType.Trino, "from t\norder by n desc\ngroup by k") shouldContain
+      """array_agg(row(k as "k", s as "s", n as "n") order by n desc) as _"""
+    sqlFor(DBType.Trino, "from t\ngroup by k\nselect k, n") shouldContain "array_agg(n) as n"
+  }
+
+  test("sort the input of an aggregation without a group by inside the calls") {
+    sqlFor(DBType.Trino, "from t\norder by n desc\nagg s.first as f") shouldContain
+      "element_at(array_agg(s order by n desc), 1)"
   }
 
   test("sort the groups of an inner grouping without sorting the rows of the outer one") {

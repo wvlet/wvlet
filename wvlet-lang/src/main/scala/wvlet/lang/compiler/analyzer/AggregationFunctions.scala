@@ -29,6 +29,8 @@ object AggregationFunctions:
     "count_approx_distinct",
     "arbitrary",
     "any",
+    "first",
+    "last",
     "min",
     "max",
     "min_by",
@@ -91,14 +93,12 @@ object AggregationFunctions:
     "decimal_average",
     "entropy",
     "favg",
-    "first",
     "fsum",
     "group_concat",
     "histogram",
     "histogram_exact",
     "kahan_sum",
     "kurtosis_pop",
-    "last",
     "list",
     "listagg",
     "lttb",
@@ -147,6 +147,21 @@ object AggregationFunctions:
 
   /** Whether a call `f(expr)` of this name aggregates rows */
   def isAggregateCall(name: String): Boolean = callNames(name.toLowerCase)
+
+  /** The aggregates whose value depends on the order of the rows, lowercase */
+  private val orderedAggregates: Set[String] = Set(
+    "array_agg",
+    "collect_list",
+    "first",
+    "group_concat",
+    "last",
+    "list",
+    "listagg",
+    "string_agg"
+  )
+
+  /** Whether the value of the aggregate `name` depends on the order of the rows */
+  def followsOrder(name: String): Boolean = orderedAggregates(name.toLowerCase)
 
   private def isMember(d: DotRef): Boolean =
     val n = d.name.leafName

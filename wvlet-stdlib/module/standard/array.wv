@@ -59,6 +59,17 @@ trait array[A] = {
   def any in snowflake: A = sql"any_value(${this})"
   def any in bigquery: A = sql"any_value(${this})"
 
+  -- Value of the first row of the group, which may be NULL. The rows are in the order of an
+  -- `order by` before the `group by`, and otherwise in any order
+  -- @example from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.first
+  def first in duckdb: A = sql"first(${this})"
+  def first in trino: A = sql"element_at(array_agg(${this}), 1)"
+  -- Value of the last row of the group, which may be NULL. The rows are in the order of an
+  -- `order by` before the `group by`, and otherwise in any order
+  -- @example from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.last
+  def last in duckdb: A = sql"last(${this})"
+  def last in trino: A = sql"element_at(array_agg(${this}), -1)"
+
   -- Smallest value
   -- @example from [[3], [1], [2]] as t(x) agg x.min
   def min: A = sql"min(${this})"

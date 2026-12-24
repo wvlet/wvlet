@@ -1,0 +1,194 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.analyzer
+
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.compiler.codegen.SqlGenerator
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+
+/**
+  * A selection with a sort, a limit, or a later filter between it and the `group by` whose groups
+  * it reads, as in `group by k | limit 10 | select k, price.sum`. Those operators keep the rows of
+  * a group as they are, so the values that the selection reads are computed where the groups are,
+  * and the operators pass them on
+  */
+object SelectOverGroups:
+
+  /**
+    * `s` with its values computed at the `group by`, or None if it can read them as it is
+    *
+    * @param textOf
+    *   the text of an expression, which names a key or an item without a name
+    * @param returnsRows
+    *   whether a grouping without a selection can return its rows. If not, a selection that reads
+    *   only the keys needs them computed too
+    */
+  def rewrite(s: Selection, textOf: Expression => String, returnsRows: Boolean): Option[Relation] =
+    def rewriter = Rewriter(textOf, returnsRows)
+    s match
+      case c: Count if !returnsRows =>
+        rewriter.over(c.child, Nil).map((r, _) => c.copy(child = r))
+      case _ if isGrouping(s.child) =>
+        None
+      case a: Agg if !returnsRows =>
+        rewriter
+          .over(a.child, a.selectItems)
+          .collect {
+            case (r, items) if items == a.selectItems =>
+              a.copy(child = r)
+          }
+      case p: Project =>
+        rewriter
+          .over(p.child, p.selectItems)
+          .map((r, items) => p.copy(child = r, selectItems = items))
+      case _ =>
+        None
+
+  /** Whether a selection over `r` shares the SELECT of a grouping */
+  private def isGrouping(r: Relation): Boolean =
+    r match
+      case _: GroupBy | Filter(_: GroupBy, _, _) =>
+        true
+      case _ =>
+        false
+
+  @scala.annotation.tailrec
+  private def groupingBelow(r: Relation): Option[GroupBy] =
+    r match
+      case g: GroupBy =>
+        Some(g)
+      case _: Filter | _: Limit | _: Offset =>
+        groupingBelow(r.children.head.asInstanceOf[Relation])
+      case s: Sort if !s.readsInput =>
+        groupingBelow(s.child)
+      case _ =>
+        None
+
+  private class Rewriter(textOf: Expression => String, returnsRows: Boolean):
+    private var values = List.empty[SingleColumn]
+
+    def over(child: Relation, items: List[Attribute]): Option[(Relation, List[Attribute])] =
+      groupingBelow(child)
+        .filterNot(_.isInSqlText)
+        .flatMap { g =>
+          val keys    = GroupedRows.keyItems(g, textOf)
+          val columns = Keys(
+            keys.map(_.nameExpr.leafName.toLowerCase).toSet,
+            keys
+              .collect { case SingleColumn(name, key, _) =>
+                textOf(key) -> name
+              }
+              .toMap
+          )
+          // A window reads the rows that the operators below it leave
+          if items.exists(readsOtherRows) then
+            None
+          else
+            val selected = GroupedRows
+              .expandStars(items, keys.map(keyColumn))
+              .map(readItem(_, columns))
+            val replaced = operators(child, columns)
+            Option.when(values.nonEmpty || !returnsRows) {
+              (replaced(r => Project(r, keys ++ values, g.span)), selected)
+            }
+        }
+
+    /** The operators over the grouping, as a function of what computes the values at it */
+    private def operators(r: Relation, keys: Keys): (Relation => Relation) => Relation =
+      r match
+        case _ if isGrouping(r) =>
+          compute => compute(r)
+        case f: Filter =>
+          val cond  = readValue(f.filterExpr, keys)
+          val below = operators(f.child, keys)
+          compute => f.copy(child = below(compute), filterExpr = cond)
+        case s: Sort =>
+          val order = s.orderBy.map(k => k.copy(sortKey = readValue(k.sortKey, keys)))
+          val below = operators(s.child, keys)
+          compute => s.copy(child = below(compute), orderBy = order)
+        case l: Limit =>
+          val below = operators(l.child, keys)
+          compute => l.copy(child = below(compute))
+        case o: Offset =>
+          val below = operators(o.child, keys)
+          compute => o.copy(child = below(compute))
+        case _ =>
+          _ => r
+
+    private def readItem(item: Attribute, keys: Keys): Attribute =
+      item match
+        case c: SingleColumn if readsRows(c.expr, keys.names) =>
+          val name =
+            if c.nameExpr.isEmpty && c.expr.isInstanceOf[ContextInputRef] then
+              GroupedRows.ColumnName
+            else
+              SqlGenerator.outputName(c).getOrElse(textOf(c.expr))
+          c.copy(nameExpr = NameExpr.fromString(name), expr = readValue(c.expr, keys))
+        case _ =>
+          item
+
+    private def readValue(e: Expression, keys: Keys): Expression =
+      if !readsRows(e, keys.names) then
+        e
+      else if keys.byText.contains(textOf(e)) then
+        keys.byText(textOf(e))
+      else
+        val name = NameExpr.fromString(s"__wv_value${values.size + 1}")
+        values = values :+ SingleColumn(name, e, NoSpan)
+        name
+
+  end Rewriter
+
+  /** The names of the keys of a grouping, and the name of each by the text of its expression */
+  private case class Keys(names: Set[String], byText: Map[String, NameExpr])
+
+  private def keyColumn(key: Attribute): Attribute = SingleColumn(
+    NameExpr.EmptyName,
+    key.nameExpr,
+    NoSpan
+  )
+
+  private def readsOtherRows(e: Expression): Boolean =
+    e match
+      case _: WindowApply | _: SubQueryExpression =>
+        true
+      case f: FunctionApply if f.window.isDefined =>
+        true
+      case _ =>
+        e.children.exists(readsOtherRows)
+
+  /** Whether `e` reads more of a group than its keys */
+  private def readsRows(e: Expression, keys: Set[String]): Boolean =
+    e match
+      case _: ContextInputRef =>
+        true
+      case _ if SqlGenerator.isAggregateCall(e) =>
+        true
+      case d: DotRef =>
+        !keys.contains(d.leafName.toLowerCase)
+      case i: Identifier =>
+        i.nonEmpty && !keys.contains(i.leafName.toLowerCase)
+      case f: FunctionApply =>
+        val receiver =
+          f.base match
+            case d: DotRef =>
+              Some(d.qualifier)
+            case _ =>
+              None
+        (receiver ++ f.args.map(_.value)).exists(readsRows(_, keys))
+      case _ =>
+        e.children.exists(readsRows(_, keys))
+
+end SelectOverGroups
