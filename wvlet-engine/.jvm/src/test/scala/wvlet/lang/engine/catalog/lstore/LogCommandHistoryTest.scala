@@ -800,8 +800,6 @@ object LogCommandHistoryTest:
                 true
               case StatusCode.VERSION_EXPIRED | StatusCode.TABLE_NOT_FOUND =>
                 expired
-              case StatusCode.NOT_IMPLEMENTED =>
-                w.getMessage.contains("has delete files at version")
               case _ =>
                 disturbed
           Option.when(expected || disturbed)(w.statusCode.toString)

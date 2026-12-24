@@ -210,6 +210,7 @@ test _.rows should be [[2]]
 - Rows aren't sorted: add `order by score desc` and a `limit`.
 - The query is a constant string, `val`, or model argument. Cast columns that aren't strings, and rename an input column named `score`.
 - A `where` before `search` changes the scores, which count all rows read; one after it doesn't.
+- `body.highlight(q)` puts the words that the query finds between `<b>` and `</b>` (`highlight(q, '[', ']')` for other marks), and `body.snippet(q, 20)` returns the 20 words around them.
 - `tokenizer = 'words+porter'` matches English stems, and `'trigrams'` parts of words. Chinese, Japanese, and Korean text needs no setting.
 - Runs on the wvlet engine only; DuckDB, Trino, Snowflake, and Hive fail at compile time.
 

@@ -712,7 +712,7 @@ restore table orders as orders_old               -- under another name, when ord
 restore table orders at version 120              -- the table named orders at version 120, dropped or not
 ```
 
-A restored table keeps its id, so `show versions in orders` and `from orders at version …` continue across the drop, and the restore shows as a `restore` version. `restore table orders at version 120` also undoes a bad `save to` or `delete` of a live table. Later versions stay readable. `at snapshot` works too.
+A restored table keeps its id, so `show versions in orders` and `from orders at version …` continue across the drop, and the restore shows as a `restore` version. `restore table orders at version 120` also undoes a bad `save to` or `delete` of a live table. Later versions stay readable. `at snapshot` works too. A restore copies no data files, except for a table that mirrors an [OLTP table](../connectors/oltp.md), where the rows left of files with deleted rows are written to new files.
 
 `system.dropped_tables` lists each dropped table with its `name`, `table_id`, `dropped_version`, `dropped_at`, `row_count`, and `restorable_until`, the time after which expiry may delete its files. A table dropped and re-created several times appears once per drop, while each is still readable.
 

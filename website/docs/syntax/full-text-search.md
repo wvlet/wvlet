@@ -60,6 +60,35 @@ apply search('engine', title, body)
 where score > 1.0                         -- drop weak matches
 ```
 
+## Show why a row matches
+
+`highlight` marks the words that a query finds in a text, and `snippet` returns the part of a long text with the most of them. Give them the same query as `search`:
+
+```wvlet run
+val notes(id, body) = [
+  [1, 'The scan reads each column on its own, so a columnar engine skips the columns that a query does not name'],
+  [2, 'An engine for many small writes keeps the values of a row together'],
+]
+
+val words = 'columnar engine'
+
+from notes
+apply search(words, body)
+select id, body.highlight(words, '[', ']') as marked, body.snippet(words, 6, '[', ']') as part
+```
+
+| Function | Gives |
+|----------|-------|
+| `s.highlight(query)` | the text with each match between `<b>` and `</b>` |
+| `s.highlight(query, open, close)` | the same with your own marks |
+| `s.snippet(query)` | at most 20 words of the text around the matches, with `…` where text is left out |
+| `s.snippet(query, words)`, `s.snippet(query, words, open, close)` | the same with another number of words and your own marks |
+
+- If you search with a `tokenizer`, pass it last: `s.highlight(query, '[', ']', 'words+porter')`.
+- Column names in the query are ignored: `title: engine` marks `engine` in any text. Words after `NOT` aren't marked.
+- In `snippet`, a Chinese, Japanese, or Korean character counts as one word. With the `trigrams` tokenizer, every character does.
+- The text isn't escaped. Escape it yourself before you put the result in a web page, for example by marking with characters that the text doesn't have and replacing them after escaping.
+
 ## Chinese, Japanese, and Korean text
 
 Text in these languages has no spaces between words, so any part of it can be found: `港区` and `京都` both find `東京都港区`. No setting is needed, and one text can mix languages.

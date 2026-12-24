@@ -196,7 +196,7 @@ private class ShellLexer(texts: List[String]):
           startCommand()
         else if !isAssignment(word) && !Prefixes.contains(word) && !word.startsWith("-") then
           startProgram(word)
-      else if program == "set" && !SafeSetting.matches(word) then
+      else if program == "set" && !isSafeSetting(word) then
         lose("a setting that can change how the next lines are read")
       else if program == "for" && Keywords.contains(word) then
         lose(s"a for without a ; or a line break before ${word}")
@@ -538,8 +538,13 @@ private object ShellLexer:
   // $x and ${x} in a path
   private val PathWithNames = """(?:\$\w+|\$\{\w+\}|[\w./~-])+""".r
 
+  private val Setting = """--|[-+][a-zA-Z]+|\w+""".r
+
   // Not the history, whose !! is replaced before the shell reads a line
-  private val SafeSetting = """--|[-+][a-zA-Z&&[^H]]+|(?!hist|posix)\w+""".r
+  private def isSafeSetting(word: String): Boolean =
+    val isOption = word.startsWith("-") || word.startsWith("+")
+    Setting.matches(word) &&
+    !(isOption && word.contains('H')) && !word.startsWith("hist") && !word.startsWith("posix")
 
   // Variables of the shell that are integers without a declaration
   private val Integers = Set("OPTIND", "HISTCMD", "RANDOM", "SRANDOM")

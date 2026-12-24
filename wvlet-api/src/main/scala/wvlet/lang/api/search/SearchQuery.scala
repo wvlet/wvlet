@@ -121,7 +121,23 @@ object SearchQuery:
     SearchQueryParser(query, fields.toIndexedSeq, analyzer).parse()
   )
 
-private class SearchQueryParser(query: String, fields: IndexedSeq[String], analyzer: TextAnalyzer):
+  /** Parses a query for one text, which stands for every column that the query names */
+  def parseForText(query: String, analyzer: TextAnalyzer = TextAnalyzer.default): SearchQuery =
+    val fields = IndexedSeq("text")
+    SearchQuery(
+      analyzer,
+      fields,
+      SearchQueryParser(query, fields, analyzer, ignoresFieldNames = true).parse()
+    )
+
+end SearchQuery
+
+private class SearchQueryParser(
+    query: String,
+    fields: IndexedSeq[String],
+    analyzer: TextAnalyzer,
+    ignoresFieldNames: Boolean = false
+):
   import SearchNode.*
 
   private enum Token:
@@ -382,7 +398,9 @@ private class SearchQueryParser(query: String, fields: IndexedSeq[String], analy
   private def fieldOf(name: String, at: Int): Int =
     val exact = fields.indexOf(name)
     val field =
-      if exact >= 0 then
+      if ignoresFieldNames then
+        0
+      else if exact >= 0 then
         exact
       else
         fields.indexWhere(_.equalsIgnoreCase(name))

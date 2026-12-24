@@ -415,6 +415,57 @@ class LogCatalog private (
       relations.root
     end if
 
+  // When this catalog last looked for a newer root, and its inline bytes then
+  @volatile
+  private var rootLookup: (Long, Long) = (System.currentTimeMillis(), 0L)
+
+  /**
+    * Adopts the latest root when another process wrote it after the one adopted here, so that a
+    * process that only reads drops the history the root covers from memory, and doesn't read files
+    * of a superseded root that garbage collection may delete. It looks for one every
+    * [[LogCatalog.RootLookupMillis]], and once the inline rows since its root take `tailBytes` of
+    * the log. Returns whether it adopted one
+    */
+  private[lstore] def followRootIfDue(
+      tailBytes: Long,
+      now: Long = System.currentTimeMillis()
+  ): Boolean =
+    // Without the lock, so that a statement waits for a running compaction only when it is due
+    def isDue: Boolean =
+      val bytes      = inlineBytes
+      val (at, seen) = rootLookup
+      // A look that found nothing newer isn't repeated for every commit after it
+      val tailIsLong = bytes > tailBytes && bytes - seen.min(bytes) > tailBytes / 4
+      maxRootSeq == Long.MaxValue && (now - at >= LogCatalog.RootLookupMillis || tailIsLong)
+    isDue &&
+    compactLock.synchronized {
+      isDue && {
+        rootLookup = (now, inlineBytes)
+        LogRootCodec
+          .hint(storage)
+          .filter(seq => seq > 0 && seq <= appliedSeq && relations.root.forall(_.seq < seq))
+          .flatMap(CatalogRoots.readOnly(storage, database, _))
+          .filter(_.columnar)
+          .exists { r =>
+            // Read before appliers are excluded, since there may be many
+            val chunks = relations.chunksNotIn(r)
+            LogCatalog.parallelCalls(chunks.size)(i => chunks(i).load())
+            state.exclusive {
+              val covered =
+                if r.seq == appliedSeq then
+                  inlineBytes
+                else
+                  relations.inlineBytesUpTo(r.seq)
+              relations.adopt(r, covered)
+            }
+            rootLookup = (now, inlineBytes)
+            true
+          }
+      }
+    }
+
+  end followRootIfDue
+
   // ---- Retention ----
 
   /** The database's retention policy and the floor of each branch */
@@ -571,6 +622,9 @@ class LogCatalog private (
 end LogCatalog
 
 object LogCatalog:
+  /** How often a catalog looks for a root of another process ([[LogCatalog.followRootIfDue]]) */
+  private[lstore] val RootLookupMillis: Long = 10L * 60 * 1000
+
   /** The versions after `from` up to `to`, held by the log of the branch with id `branchId` */
   private[lstore] case class LogRange(branchId: String, from: Long, to: Long)
 
