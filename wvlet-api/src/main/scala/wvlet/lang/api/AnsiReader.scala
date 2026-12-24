@@ -129,14 +129,19 @@ class AnsiReader:
 end AnsiReader
 
 object AnsiReader:
-  private val Escape = '\u001b'
-  private val Bell   = '\u0007'
+  private[api] val Escape = '\u001b'
+  private val Bell        = '\u0007'
 
   /**
     * An escape sequence that ends before `end`. One that starts with `ESC [` has a final character
     * and the codes before it
     */
-  private case class Sequence(end: Int, control: Option[Char] = None, codes: String = ""):
+  private[api] case class Sequence(
+      end: Int,
+      control: Option[Char] = None,
+      codes: String = "",
+      isComplete: Boolean = true
+  ):
     /** The codes of one that sets a style */
     def style: Option[String] =
       Option.when(
@@ -147,7 +152,7 @@ object AnsiReader:
   def plainText(spans: Seq[AnsiSpan]): String = spans.map(_.text).mkString
 
   /** One that isn't complete goes to the end of the line */
-  private def sequenceAt(line: String, start: Int): Sequence =
+  private[api] def sequenceAt(line: String, start: Int): Sequence =
     // The characters from U+0080 on stand for an escape and the character 0x40 below
     val isShort = line.charAt(start) != Escape
     val at      =
@@ -156,7 +161,7 @@ object AnsiReader:
       else
         start + 1
     if at >= line.length then
-      Sequence(line.length)
+      Sequence(line.length, isComplete = false)
     else
       val kind =
         if isShort then
@@ -174,7 +179,7 @@ object AnsiReader:
             case None if isShort =>
               Sequence(at + 1)
             case None =>
-              Sequence(line.length)
+              Sequence(line.length, isComplete = false)
         case _ if isShort =>
           Sequence(at + 1)
         case _ =>
@@ -185,7 +190,7 @@ object AnsiReader:
           if i < line.length && line.charAt(i) >= '0' && line.charAt(i) <= '~' then
             Sequence(i + 1)
           else
-            Sequence(i)
+            Sequence(i, isComplete = i < line.length)
     end if
 
   end sequenceAt
@@ -203,7 +208,7 @@ object AnsiReader:
       // With intermediate characters it is another one
       Sequence(i + 1, Option.when(i == rest)(line.charAt(i)), codes)
     else
-      Sequence(i)
+      Sequence(i, isComplete = i < line.length)
 
   /** A string for the terminal, such as a link or a title, ends with a bell or `ESC \` */
   private def endOfString(line: String, start: Int): Option[Int] =
@@ -319,3 +324,80 @@ object AnsiReader:
         style
 
 end AnsiReader
+
+/**
+  * Makes the output of a program that isn't trusted safe for a terminal, as it comes. It drops what
+  * [[AnsiReader]] drops.
+  *
+  * @param keepsStyles
+  *   whether colors, font styles, and the parts of a line that a progress bar erases are for a
+  *   terminal. If not, the result has no escape sequences at all
+  */
+class AnsiFilter(keepsStyles: Boolean):
+  import AnsiReader.*
+
+  // The start of a sequence whose end hasn't come yet
+  private var held     = ""
+  private var isStyled = false
+
+  def read(part: String): String =
+    val text  = held + part
+    val out   = StringBuilder()
+    var start = 0
+    held = ""
+    while start < text.length do
+      val lineEnd = text.indexOf('\n', start)
+      if lineEnd < 0 then
+        readLine(text.substring(start), isEnded = false, out)
+        start = text.length
+      else
+        readLine(text.substring(start, lineEnd), isEnded = true, out)
+        out.append('\n')
+        start = lineEnd + 1
+    out.toString
+
+  /** What ends the output, so that its last style doesn't go on after it */
+  def end(): String =
+    held = ""
+    if isStyled then
+      s"${Escape}[0m"
+    else
+      ""
+
+  private def readLine(line: String, isEnded: Boolean, out: StringBuilder): Unit =
+    var i = 0
+    while i < line.length do
+      val c = line.charAt(i)
+      if c == Escape || c >= '\u0080' && c <= '\u009f' then
+        val s = sequenceAt(line, i)
+        if !s.isComplete && !isEnded && line.length - i <= AnsiFilter.MaxHeld then
+          held = line.substring(i)
+        else if keepsStyles then
+          write(s, out)
+        i = s.end
+      else
+        if c == '\r' || c == '\t' || c >= ' ' && c != '\u007f' then
+          out.append(c)
+        i += 1
+
+  private def write(s: Sequence, out: StringBuilder): Unit =
+    s.control match
+      case Some('m') =>
+        s.style
+          .filter(_.length <= AnsiFilter.MaxCodes)
+          .foreach { codes =>
+            isStyled = true
+            out.append(s"${Escape}[${codes}m")
+          }
+      case Some('K') if Set("", "0", "1", "2").contains(s.codes) =>
+        out.append(s"${Escape}[${s.codes}K")
+      case Some('G') if Set("", "0", "1").contains(s.codes) =>
+        out.append('\r')
+      case _ =>
+
+end AnsiFilter
+
+object AnsiFilter:
+  /** A longer sequence isn't waited for, so that output without an end of it isn't held back */
+  private val MaxHeld  = 4096
+  private val MaxCodes = 200

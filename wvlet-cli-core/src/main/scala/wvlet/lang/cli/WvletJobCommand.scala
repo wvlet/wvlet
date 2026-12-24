@@ -13,6 +13,8 @@
  */
 package wvlet.lang.cli
 
+import wvlet.lang.api.AnsiFilter
+import wvlet.uni.cli.TerminalIO
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobInfo
@@ -259,12 +261,19 @@ object WvletJobCommand:
 
   // Prints what the log has now, and returns the last page
   private def printLog(client: FrontendRPC.RPCSyncClient, id: String): TaskLogPage =
-    var page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
-    print(page.text)
+    val filter = logFilter
+    var page   = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
+    print(filter.read(page.text))
     while page.nextOffset < page.size do
       page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(page.nextOffset)))
-      print(page.text)
+      print(filter.read(page.text))
+    print(filter.end())
     page
+
+  // The output of a command isn't trusted, so a terminal gets its colors and nothing else to act on
+  private def logFilter: AnsiFilter = AnsiFilter(keepsStyles =
+    TerminalIO.default.isTTY && !sys.env.get("NO_COLOR").exists(_.nonEmpty)
+  )
 
   /**
     * Repeats a read while the server doesn't answer, such as during its restart, which a task
@@ -306,7 +315,8 @@ object WvletJobCommand:
         untilAnswered(firstPage())
       else
         firstPage()
-    print(page.text)
+    val filter = logFilter
+    print(filter.read(page.text))
     while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
       if page.state.contains(JobState.QUEUED) then
         val now = untilAnswered(client.JobApi.getJob(JobRequest(id))).waitingReason
@@ -319,7 +329,8 @@ object WvletJobCommand:
             TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
           )
       )
-      print(page.text)
+      print(filter.read(page.text))
+    print(filter.end())
     val job = untilAnswered(client.JobApi.getJob(JobRequest(id)))
     if job.state != JobState.FINISHED then
       throw StatusCode
