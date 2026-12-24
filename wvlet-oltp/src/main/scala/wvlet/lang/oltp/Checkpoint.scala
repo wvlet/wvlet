@@ -33,9 +33,10 @@ case class RunRef(name: String, size: Long, maxVersion: Long, firstKey: Bytes, l
     lastKey >= from && until.forall(firstKey < _)
 
 /**
-  * The store's sorted runs at `version`: a read at v reads them as the log prefix 1..v when
-  * `horizon` ≤ v ≤ `version`, since compaction dropped only versions shadowed at or below the
-  * horizon (`Replica.lean`, `checkpoint_valid`). Runs are newest first.
+  * The files of the store's sorted runs at `version`: a read at v reads them as the log prefix 1..v
+  * when `horizon` ≤ v ≤ `version`, since compaction dropped only versions shadowed at or below the
+  * horizon (`Replica.lean`, `checkpoint_valid`). Runs are newest first, and a run's files are in
+  * key order.
   */
 case class Checkpoint(version: Long, horizon: Long, runs: IndexedSeq[RunRef])
 
@@ -55,8 +56,8 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   def runUri(name: String): ObjectUri = root.resolve(s"runs/${name}")
 
   /**
-    * Uploads a run's entries in the block layout and returns its reference. With `name`, a run
-    * already published under it is kept: the encoding is deterministic, so it holds the same bytes.
+    * Uploads a run's entries in the block layout, as the object `name` or a new one, and returns
+    * its reference
     */
   def publishRun(
       entries: Iterator[Versioned],
@@ -69,6 +70,15 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
     if store.putIfAbsent(runUri(n), run.bytes).isEmpty && name.isEmpty then
       throw StatusCode.UNEXPECTED_STATE.newException(s"Published run ${n} already exists")
     RunRef(n, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
+
+  /**
+    * Uploads a run's file under its own name, unless it was published before, such as before a
+    * restart: names are unique and files never change, so the object has the same bytes
+    */
+  def publishFile(f: RunFile): RunRef =
+    if store.head(runUri(f.name)).isEmpty then
+      store.putIfAbsent(runUri(f.name), f.readAll())
+    RunRef(f.name, f.bytes, f.maxVersion, f.firstKey, f.lastKey)
 
   /**
     * Publishes `c` and points `checkpoints/latest` at it. Returns false when a checkpoint at its
@@ -123,7 +133,7 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   /**
     * Deletes every checkpoint below `floor` but the newest, then every run no remaining checkpoint
     * names (`Checkpoints.lean`, `collect`). Checkpoints go first, so a remaining checkpoint never
-    * names a deleted run. Called by one thread, the store's flush thread, between publishes.
+    * names a deleted run. Called by one thread, the store's publishing thread, between publishes.
     */
   def collect(floor: Long): CollectedObjects =
     val vs      = versions
@@ -141,35 +151,41 @@ case class CollectedObjects(checkpoints: Seq[Long], runs: Seq[String])
 
 /**
   * Publishes a store's runs and checkpoints to `checkpoints`, uploading each run once. Called by
-  * one thread, the store's flush thread.
+  * one thread, the store's publishing thread.
   */
 class CheckpointPublisher(val checkpoints: CheckpointStore):
-  private var published = java.util.IdentityHashMap[SortedRun, RunRef]()
+  private var published = java.util.IdentityHashMap[Run, IndexedSeq[RunRef]]()
   private var last      = Option.empty[Checkpoint]
 
-  /** Publishes the runs of `s` as the checkpoint at its flushed version with `horizon` */
-  def publish(s: LsmState, horizon: Long): Checkpoint =
-    val next = java.util.IdentityHashMap[SortedRun, RunRef]()
+  /**
+    * Publishes the runs of `s` as the checkpoint at its flushed version with `horizon`, or returns
+    * the one published at that version before. Runs compacted since are then not uploaded: no
+    * checkpoint would name them, so the collector would delete them.
+    */
+  def publish(s: LsmState, horizon: Long): Checkpoint = last
+    .filter(_.version == s.flushedVersion)
+    .orElse(checkpoints.readOption(s.flushedVersion))
+    .getOrElse(upload(s, horizon))
+
+  private def upload(s: LsmState, horizon: Long): Checkpoint =
+    val next = java.util.IdentityHashMap[Run, IndexedSeq[RunRef]]()
     val refs = s
       .runs
       .filter(_.size > 0)
-      .map { r =>
-        // A run file keeps its name, so a restarted store does not upload its runs again
-        val ref = Option(published.get(r)).getOrElse(
-          checkpoints.publishRun(
-            r.entries,
-            r.maxVersion,
-            name = r.file.map(f => s"${f.fileName.stripSuffix(".sst")}.run")
-          )
+      .flatMap { r =>
+        val rs = Option(published.get(r)).getOrElse(
+          if r.files.isEmpty then
+            IndexedSeq(checkpoints.publishRun(r.entries, r.maxVersion))
+          else
+            r.files.map(checkpoints.publishFile)
         )
-        next.put(r, ref)
-        ref
+        next.put(r, rs)
+        rs
       }
     published = next
     val c = Checkpoint(s.flushedVersion, horizon, refs)
-    if !last.contains(c) then
-      checkpoints.publish(c)
-      last = Some(c)
+    checkpoints.publish(c)
+    last = Some(c)
     c
 
 end CheckpointPublisher

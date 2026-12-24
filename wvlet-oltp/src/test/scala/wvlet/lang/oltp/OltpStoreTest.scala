@@ -245,4 +245,32 @@ class OltpStoreTest extends UniTest:
     reopened.close()
   }
 
+  test("should make commits wait for flushes, and serve reads meanwhile and after a restart") {
+    val dir    = OltpTestDirs.newDir("behind")
+    val config = OltpConfig()
+      .withMemtableBytes(2000)
+      .withMaxFrozenMemtables(1)
+      .withMaxRuns(2)
+      .withBufferBytes(20000)
+    val store = OltpStore.open(dir, config)
+    // One group may freeze a memtable after the check, so at most two wait
+    for i <- 0 until 400 do
+      val t = store.begin()
+      t.put(k(f"r${i % 150}%04d"), Bytes(s"${i}-" + "x" * 1000))
+      t.commit()
+      (store.stats.lsm.frozen.size <= 2) shouldBe true
+    def check(s: OltpStore): Unit =
+      val t = s.begin()
+      try
+        t.scanPrefix(k("r")).map((_, v) => v.utf8.takeWhile(_ != '-').toInt).sorted shouldBe
+          (250 until 400)
+      finally t.close()
+    check(store)
+    store.close()
+    val reopened = OltpStore.open(dir, config)
+    check(reopened)
+    (reopened.stats.buffer.misses > 0) shouldBe true
+    reopened.close()
+  }
+
 end OltpStoreTest

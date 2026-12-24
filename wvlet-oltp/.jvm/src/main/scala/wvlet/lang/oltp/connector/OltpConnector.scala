@@ -59,6 +59,7 @@ class OltpConnectorFactories extends ConnectorFactoryProvider:
   *     themselves
   *   - `path`: the store folder; without it the store is in memory
   *   - `isolation`: `ssi` (the default) or `si`
+  *   - `buffer`: the memory for data read from the store folder, such as `512MB` or `4GB`
   */
 object OltpConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "oltp"
@@ -76,8 +77,8 @@ object OltpConnectorFactory extends ConnectorFactory:
               "statements) or `ddl`"
           )
       )
-    val tables      = OltpConnector.translate(TableDdl.parse(ddl))
-    val storeConfig = OltpConfig().withIsolation(
+    val tables    = OltpConnector.translate(TableDdl.parse(ddl))
+    val isolation = OltpConfig().withIsolation(
       property("isolation")
         .map { v =>
           Isolation
@@ -93,6 +94,10 @@ object OltpConnectorFactory extends ConnectorFactory:
         }
         .getOrElse(Isolation.SSI)
     )
+    val storeConfig =
+      property("buffer").fold(isolation)(v =>
+        isolation.withBufferBytes(bufferBytes(config.name, v))
+      )
     property("path") match
       case Some(path) =>
         val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig))
@@ -102,6 +107,20 @@ object OltpConnectorFactory extends ConnectorFactory:
         OltpConnector(config.name, () => store, tables, () => store.close())
 
   end create
+
+  private def bufferBytes(name: String, v: String): Long =
+    val size = "([1-9][0-9]{0,5}) ?(MB|GB)".r
+    v.trim.toUpperCase match
+      case size(n, "MB") =>
+        n.toLong << 20
+      case size(n, _) =>
+        n.toLong << 30
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"OLTP connector '${name}' has buffer '${v}': use a size such as 512MB or 4GB"
+          )
 
 end OltpConnectorFactory
 
@@ -200,7 +219,7 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
         .INVALID_ARGUMENT
         .newException(
           s"The OLTP store at ${path} is already open in this process with other tables or " +
-            "another isolation: use the same schema and isolation, or close it first"
+            "another isolation or buffer: use the same settings, or close it first"
         )
     reopenIfFailed(entry)
     entry.users += 1

@@ -73,10 +73,10 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
       points += key -> value
       value
 
-    override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+    override def scan(range: KeyRange, v: Long): SnapshotScan =
       val entries = replica.lsm.scan(range.from, range.until, v).toVector
       ranges += range -> entries
-      entries.iterator
+      SnapshotScan(entries.iterator)
 
     override private[oltp] def commit(req: CommitRequest): Long =
       sent = Some(req)

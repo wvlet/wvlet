@@ -146,7 +146,7 @@ class Replica private[oltp] (store: OltpStore)
     checkReadable(v)
     lsm.get(key, v)
 
-  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
     lsm.scan(range.from, range.until, v)
 

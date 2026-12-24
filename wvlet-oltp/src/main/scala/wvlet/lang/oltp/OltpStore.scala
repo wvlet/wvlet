@@ -20,6 +20,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.io.IOPath
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -32,13 +33,13 @@ import scala.collection.mutable
   * without locks. At commit, one sequencer thread checks them in order (by default with a
   * [[Resolver]] built from the config), gives the accepted ones consecutive versions, appends them
   * to the [[CommitLog]] as one group with one sync, applies them to the LSM, and then acknowledges
-  * them. A background thread flushes memtables into sorted runs, truncates the log behind them, and
-  * compacts the runs.
+  * them. A background thread flushes memtables into sorted runs and truncates the log behind them,
+  * and another one compacts the runs. Commits wait only when memtables are frozen faster than they
+  * are flushed, so that they don't fill the heap.
   *
-  * With `checkpoints`, the background thread also publishes the runs and a [[Checkpoint]] after
-  * each flush or compaction, so client replicas can start without the whole database, and then
-  * deletes the checkpoints and runs no replica needs ([[CheckpointCollector]]). Commits never wait
-  * for it.
+  * With `checkpoints`, a third thread publishes the runs and a [[Checkpoint]] after flushes, so
+  * client replicas can start without the whole database, and then deletes the checkpoints and runs
+  * no replica needs ([[CheckpointCollector]]). Commits never wait for it.
   */
 class OltpStore(
     val config: OltpConfig,
@@ -100,14 +101,16 @@ class OltpStore(
   sequencer.setDaemon(true)
   sequencer.start()
 
-  private val background = Executors.newSingleThreadExecutor { r =>
-    val t = Thread(r, "oltp-flush")
-    t.setDaemon(true)
-    t
-  }
+  private val background = daemonThread("oltp-flush")
+  private val compactor  = daemonThread("oltp-compact")
+  private val uploader   = daemonThread("oltp-publish")
+  private val compacting = AtomicBoolean(false)
+  // Whether a publish is queued, which will see the runs of every flush until it starts
+  private val publishQueued = AtomicBoolean(false)
+  // Notified after each flush, for commits that wait for one
+  private val flushes = Object()
 
-  if publisher.nonEmpty then
-    background.execute(() => publishCheckpoint())
+  schedulePublish()
 
   private def recover(): Unit =
     val flushed    = lsm.flushedVersion
@@ -134,7 +137,8 @@ class OltpStore(
   def hasFailed: Boolean = failure.nonEmpty
 
   /** Whether the store is closed and no longer writes to its folder */
-  private[oltp] def hasStopped: Boolean = !running.get() && background.isTerminated
+  private[oltp] def hasStopped: Boolean =
+    !running.get() && Seq(background, compactor, uploader).forall(_.isTerminated)
 
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
@@ -185,11 +189,15 @@ class OltpStore(
   // A closed store truncates nothing more; the pins are saved either way
   private def scheduleTruncation(): Unit =
     if running.get() then
-      try
-        background.execute(() => truncateLog())
-      catch
-        case _: java.util.concurrent.RejectedExecutionException =>
-          ()
+      submit(background)(truncateLog())
+
+  // Drops the task when the store is closing
+  private def submit(executor: ExecutorService)(task: => Unit): Unit =
+    try
+      executor.execute(() => task)
+    catch
+      case _: java.util.concurrent.RejectedExecutionException =>
+        ()
 
   /** Every pin and its version */
   def pinned: Map[String, Long] = pins.all
@@ -230,7 +238,7 @@ class OltpStore(
     lsm.get(key, v)
 
   /** The live entries in `range` at version `v`, in key order */
-  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
     lsm.scan(range.from, range.until, v)
 
@@ -311,9 +319,22 @@ class OltpStore(
       }
 
   /** Counters for benchmarks */
-  def stats: Stats = Stats(commitCount.get(), groupCount.get(), abortCount.get(), lsm.current)
+  def stats: Stats = Stats(
+    commitCount.get(),
+    groupCount.get(),
+    abortCount.get(),
+    lsm.current,
+    lsm.cache.stats
+  )
 
-  override private[oltp] def closeSnapshot(v: Long): Unit = snapshots.close(v)
+  override private[oltp] def closeSnapshot(v: Long): Unit =
+    snapshots.close(v)
+    closeRunsIfUnused()
+
+  // Transactions begun before close() still read, so the last of them closes the run files
+  private def closeRunsIfUnused(): Unit =
+    if hasStopped && snapshots.isEmpty then
+      lsm.close()
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
   override private[oltp] def commit(req: CommitRequest): Long =
@@ -338,6 +359,7 @@ class OltpStore(
       if first != null && !(first eq wakeUp) then
         group += first
         try
+          awaitFlushes()
           drainInto(group)
           commitGroup(group.toIndexedSeq)
         catch
@@ -345,6 +367,18 @@ class OltpStore(
             // A throwing check leaves the store's state unknown; stop as a failed append does
             fail(e, group)
         group.clear()
+
+  // A flush that failed, such as on a full disk, is tried again each second meanwhile
+  private def awaitFlushes(): Unit =
+    def behind: Boolean =
+      lsm.current.frozen.size > config.maxFrozenMemtables && running.get() && failure.isEmpty
+    if behind then
+      flushes.synchronized {
+        while behind do
+          flushes.wait(1000)
+          if behind then
+            submit(background)(flush())
+      }
 
   private def drainInto(group: mutable.ArrayBuffer[Pending]): Unit =
     var next = queue.poll()
@@ -396,39 +430,66 @@ class OltpStore(
             p.result.complete(r.version)
           }
           if lsm.freezeIfAbove(config.memtableBytes) then
-            background.execute(() => flushAndCompact())
+            submit(background)(flush())
         catch
           case e: Throwable =>
             // The log may or may not hold the group; only a restart, which replays the log, knows
             fail(e, accepted.map(_._1))
 
   private def fail(e: Throwable, pending: Iterable[Pending]): Unit =
-    if failure.isEmpty then
-      error("Commit failed; the store stops accepting commits", e)
+    val first = failure.isEmpty
+    if first then
       failure = Some(e)
+    // Before logging, which may fail too when the heap is full
     pending.foreach(_.result.completeExceptionally(e))
+    if first then
+      error("Commit failed; the store stops accepting commits", e)
 
-  private def flushAndCompact(): Unit =
+  private def flush(): Unit =
     try
       var flushed = lsm.flushOldest()
       while flushed.nonEmpty do
+        flushes.synchronized(flushes.notifyAll())
         log.truncateBefore(truncationPoint(flushed.get + 1))
         flushed = lsm.flushOldest()
-      if lsm.current.runs.size > config.maxRuns then
-        val minVersion = snapshots.oldest(applied)
-        horizon = minVersion
-        lsm.compact(minVersion)
-      publishCheckpoint()
+      scheduleCompaction()
+      schedulePublish()
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze
-        error("Flush or compaction failed", e)
+        error("Flush failed", e)
+
+  private def scheduleCompaction(): Unit =
+    if lsm.current.runs.size > config.maxRuns.max(1) && compacting.compareAndSet(false, true) then
+      submit(compactor)(compact())
+
+  private def compact(): Unit =
+    var done = false
+    try
+      val minVersion = snapshots.oldest(applied)
+      horizon = minVersion
+      lsm.compact(minVersion)
+      done = true
+    catch
+      case e: Throwable =>
+        error("Compaction failed", e)
+    finally
+      compacting.set(false)
+    // Flushes meanwhile may have added enough runs for another one. A failed one waits for a flush
+    if done && running.get() then
+      scheduleCompaction()
+
+  private def schedulePublish(): Unit =
+    if publisher.nonEmpty && publishQueued.compareAndSet(false, true) then
+      submit(uploader) {
+        publishQueued.set(false)
+        publishCheckpoint()
+      }
 
   /** Publishes the current runs as a checkpoint; reads at or above its horizon stay right */
   private def publishCheckpoint(): Unit = publisher.foreach { p =>
     try
-      val s = lsm.current
-      p.publish(s, horizon.min(s.flushedVersion))
+      lsm.holding(s => p.publish(s, horizon.min(s.flushedVersion)))
       collector.foreach(_.collect())
     catch
       case e: Throwable =>
@@ -453,6 +514,7 @@ class OltpStore(
   override def close(): Unit =
     if running.compareAndSet(true, false) then
       progress.synchronized(progress.notifyAll())
+      flushes.synchronized(flushes.notifyAll())
       // Not put, which throws on an interrupted thread
       queue.offer(wakeUp)
       uninterruptibly(sequencer.join())
@@ -460,17 +522,35 @@ class OltpStore(
         _.result
           .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
       )
+      lsm.stopCompaction()
       background.shutdown()
       uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
+      compactor.shutdown()
+      uninterruptibly(compactor.awaitTermination(1, TimeUnit.MINUTES))
+      uploader.shutdown()
+      uninterruptibly(uploader.awaitTermination(1, TimeUnit.MINUTES))
       log.close()
+      closeRunsIfUnused()
 
 end OltpStore
 
 object OltpStore:
+  private def daemonThread(name: String): ExecutorService = Executors.newSingleThreadExecutor { r =>
+    val t = Thread(r, name)
+    t.setDaemon(true)
+    t
+  }
+
   private case class Pending(req: CommitRequest, result: CompletableFuture[Long])
 
-  /** Store counters, for benchmarks */
-  case class Stats(commits: Long, groups: Long, aborts: Long, lsm: LsmState):
+  /** Store counters. `buffer` counts the reads of run files; a store in memory has none */
+  case class Stats(
+      commits: Long,
+      groups: Long,
+      aborts: Long,
+      lsm: LsmState,
+      buffer: BlockCache.Stats
+  ):
     def runs: Int = lsm.runs.size
 
   /** A store whose log and runs stay in memory. `leaseClock` times the replicas' leases */
@@ -504,17 +584,17 @@ object OltpStore:
       cutAfter: Option[Long] = None
   ): OltpStore =
     val log = SegmentCommitLog(dir.resolve("log"), cutAfter = cutAfter)
+    var lsm = Option.empty[LsmStore]
     try
-      OltpStore(
-        config,
-        log,
-        LsmStore.open(dir.resolve("runs")),
-        check,
-        LogPins.open(dir.resolve("pins")),
-        checkpoints
+      val runs = LsmStore.open(
+        dir.resolve("runs"),
+        BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes))
       )
+      lsm = Some(runs)
+      OltpStore(config, log, runs, check, LogPins.open(dir.resolve("pins")), checkpoints)
     catch
       case e: Throwable =>
+        lsm.foreach(_.close())
         log.close()
         throw e
 
@@ -541,6 +621,8 @@ private[oltp] class SnapshotTracker:
     else
       counts.put(v, n - 1)
   }
+
+  def isEmpty: Boolean = synchronized(counts.isEmpty)
 
   def oldest(current: => Long): Long = synchronized {
     if counts.isEmpty then

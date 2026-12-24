@@ -19,6 +19,8 @@ import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+
 class CheckpointGcTest extends UniTest:
   private def k(i: Int): Bytes = Bytes(f"key-${i}%05d")
 
@@ -212,6 +214,48 @@ class CheckpointGcTest extends UniTest:
       server.stop()
       store.close()
     end try
+  }
+
+  test("should not publish runs compacted since the checkpoint at the same version") {
+    val cs                = newStore()
+    val publisher         = CheckpointPublisher(cs)
+    def run(v: Long)      = SortedRun.fromSorted(Iterator(Versioned(k(0), v, Some(k(1)))), v)
+    def state(runs: Run*) = LsmState(Memtable(), Vector.empty, runs.toVector, 2)
+    val c                 = publisher.publish(state(run(2), run(1)), 1)
+    publisher.publish(state(run(2)), 2) shouldBe c
+    // Nor after a restart
+    CheckpointPublisher(cs).publish(state(run(2)), 2) shouldBe c
+    cs.runNames.toSet shouldBe c.runs.map(_.name).toSet
+  }
+
+  test("should keep committing while a checkpoint's upload hangs") {
+    val release = CountDownLatch(1)
+    val objects =
+      new MemoryObjectStore():
+        override def putIfAbsent(uri: ObjectUri, content: Array[Byte], contentType: String) =
+          release.await()
+          super.putIfAbsent(uri, content, contentType)
+    val cs     = CheckpointStore(objects, ObjectUri("test", "hang"))
+    val config = OltpConfig().withMemtableBytes(2000).withMaxFrozenMemtables(1).withMaxRuns(2)
+    val store  = OltpStore.inMemory(config, checkpoints = Some(cs))
+    try
+      val writer = Thread { () =>
+        for i <- 0 until 100 do
+          val t = store.begin()
+          t.put(k(i), Bytes("x" * 1000))
+          t.commit()
+      }
+      writer.setDaemon(true)
+      writer.start()
+      writer.join(20000)
+      store.currentVersion shouldBe 100L
+      cs.runNames shouldBe Nil
+    finally
+      release.countDown()
+      store.close()
+    val latest = cs.latest.get
+    (latest.version > 0) shouldBe true
+    latest.runs.map(_.name).toSet.subsetOf(cs.runNames.toSet) shouldBe true
   }
 
 end CheckpointGcTest
