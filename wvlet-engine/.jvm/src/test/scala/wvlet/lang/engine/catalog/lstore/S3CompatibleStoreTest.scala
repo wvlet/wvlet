@@ -50,6 +50,12 @@ class S3CompatibleStoreTest extends UniTest with wvlet.uni.log.LogSupport:
       listings.incrementAndGet()
       super.listInfo(prefix)
 
+    override def listInfoWhere(prefix: String)(
+        keep: (String, Option[LogFileInfo]) => Boolean
+    ): Seq[(String, Option[LogFileInfo])] =
+      listings.incrementAndGet()
+      super.listInfoWhere(prefix)(keep)
+
   private def withDatabase[A](body: Counted => A): A =
     if prefix.isEmpty || endpoint.isEmpty then
       skip("Set WVLET_LSTORE_S3_TEST and WVLET_LSTORE_S3_ENDPOINT to run")

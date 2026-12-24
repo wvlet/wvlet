@@ -86,6 +86,10 @@ class ObjectLogStorageTest extends UniTest:
         "data/t/b.parquet" -> Some(LogFileInfo(3, now))
       )
     store.requests shouldBe Map("list" -> 1L)
+    store.resetRequests()
+    db.listInfoWhere("data/")((p, i) => p.contains("/b") && i.exists(_.modifiedMillis == now))
+      .shouldBe(Seq("data/t/b.parquet" -> Some(LogFileInfo(3, now))))
+    store.requests shouldBe Map("list" -> 1L)
     // HEAD answers have whole seconds
     db.info("data/t/a.parquet") shouldBe Some(LogFileInfo(10, now - 123))
     db.info("data/t/c.parquet") shouldBe None
