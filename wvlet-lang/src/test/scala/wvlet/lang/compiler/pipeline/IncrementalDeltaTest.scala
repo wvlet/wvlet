@@ -6,13 +6,16 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.plan.Dedup
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.AliasedRelation
+import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.plan.TableRef
+import wvlet.lang.api.Span
 import wvlet.uni.test.UniTest
 
 /** Which queries of incremental models have a delta rule, and the delta plan's source scans */
@@ -97,6 +100,19 @@ class IncrementalDeltaTest extends UniTest:
     val rank = "from t select x, y, rank() over"
     KeyedDelta.usesDeclaredKey(queryOf(s"${rank} (partition by x order by y) as r")) shouldBe true
     KeyedDelta.usesDeclaredKey(queryOf(s"${rank} (order by y) as r")) shouldBe true
+  }
+
+  test("read each changed key value once, however many keys share it") {
+    // Keys repeat the values of a column with few of them, and a join walks every copy
+    val filter = KeyedDelta.keyFilter(List("x", "y"), "keys", Set(1), Set(0, 1), Span.NoSpan)
+    val ins    = List.newBuilder[InRelation]
+    filter
+      .get
+      .traverseExpressions { case i: InRelation =>
+        ins += i
+      }
+    ins.result().map(_.in) shouldMatch { case List(Dedup(_: Project, _), Dedup(_: Project, _)) =>
+    }
   }
 
   test("name the operator that has no delta rule yet") {
