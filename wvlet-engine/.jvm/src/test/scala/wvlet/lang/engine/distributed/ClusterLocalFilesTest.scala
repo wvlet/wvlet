@@ -535,6 +535,24 @@ class ClusterLocalFilesTest extends UniTest:
     }
   }
 
+  test("should read linked folders inside a folder as a single process does") {
+    val d = folder()
+    withPlan(d.toString) { (plan, run) =>
+      plan.processBound shouldBe Map.empty
+      run().size shouldBe 4 * PerFile
+    }
+    // Also when the link comes after a query has read the folder
+    val source = ParquetSource("t", d.toString, footerCache = true)
+    rowsOf(source.pinned()) shouldBe 4 * PerFile
+    Files.createSymbolicLink(d.resolve("more"), folder())
+    rowsOf(source.pinned()) shouldBe 8 * PerFile
+    rowsOf(ParquetSource("t", d.toString)) shouldBe 8 * PerFile
+    withPlan(d.toString) { (plan, run) =>
+      plan.processBound.values.mkString shouldContain "ParquetSource"
+      run().size shouldBe 8 * PerFile
+    }
+  }
+
   test("should keep an Iceberg table with files outside its location on the server") {
     val t        = iceberg(deletes = false)
     val metadata = metadataFile(t)
