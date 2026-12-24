@@ -306,6 +306,11 @@ object DataType extends LogSupport:
     def toSQLAttributeName: String   = name.toSQLAttributeName
     def toWvletAttributeName: String = name.toWvletAttributeName
 
+  /** Whether `t` is a struct with named fields, or holds one */
+  def hasNamedField(t: DataType): Boolean = t
+    .typeParams
+    .exists(p => p.isInstanceOf[NamedType] || hasNamedField(p))
+
   case class VarArgType(elemType: DataType) extends DataType(elemType.typeName, List(elemType)):
     override def isResolved: Boolean     = elemType.isResolved
     override def typeDescription: String = s"${elemType.typeDescription}*"
