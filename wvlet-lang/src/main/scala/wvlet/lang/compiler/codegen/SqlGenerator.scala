@@ -2508,7 +2508,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             )
           )
         case Filter(g: GroupBy, cond, span) =>
-          val h              = Filter(g, havingOver(cond, g, s.selectItems), span)
+          val h = Filter(g, havingOver(cond, g, s.selectItems), span)
           relation(
             input,
             merged.copy(
@@ -3019,8 +3019,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   )
 
   /**
-    * The select list of the aggregation `s`, with the named keys of its GroupBy written out, and the
-    * input that it reads
+    * The select list of the aggregation `s`, with the named keys of its GroupBy written out, and
+    * the input that it reads
     */
   private def aggregationItems(s: Selection): (List[Attribute], Relation) =
     def itemsOver(g: GroupBy): (List[Attribute], Relation) =
