@@ -434,14 +434,15 @@ object WvletJobCommand:
     .spec
     .task
     .map { t =>
-      val alone =
+      // The CPUs and memory that it asked for say little then: it can use all of them
+      val size =
         if t.exclusive then
-          ", the machine alone"
+          "the machine alone"
         else
-          ""
+          s"${t.cpus} CPUs, ${gigabytes(t.memoryBytes)}"
       // Its machine is another line
       val part = t.machine.filter(_ != j.target).map(m => s", on ${m}").getOrElse("")
-      s"${t.cpus} CPUs, ${gigabytes(t.memoryBytes)}, at most ${t.timeLimitSeconds} s${alone}${part}"
+      s"${size}, at most ${t.timeLimitSeconds} s${part}"
     }
 
   /** One line of `wvlet job list` */
@@ -452,7 +453,11 @@ object WvletJobCommand:
     j.ownerUser,
     WvletProjectCommand.utcTime(j.createdAt.toEpochMilli),
     titleOf(j)
-  ).appendedAll(j.waitingReason.map(r => s"waiting: ${r}")).mkString("\t")
+  ).appendedAll(
+      Option.when(!j.state.isFinished && j.spec.task.exists(_.exclusive))("needs the machine alone")
+    )
+    .appendedAll(j.waitingReason.map(r => s"waiting: ${r}"))
+    .mkString("\t")
 
   /** The text of `wvlet job show` */
   def details(j: JobInfo): String =

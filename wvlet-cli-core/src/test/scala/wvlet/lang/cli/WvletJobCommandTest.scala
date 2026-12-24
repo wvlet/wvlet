@@ -72,9 +72,11 @@ class WvletJobCommandTest extends UniTest:
       )
     )
     WvletJobCommand.describe(task) shouldContain "make test"
+    WvletJobCommand.describe(task.copy(state = JobState.QUEUED)) shouldContain
+      "needs the machine alone"
     val text = WvletJobCommand.details(task)
     text shouldContain "machine:   bench-1"
-    text shouldContain "needs:     4 CPUs, 8.0 GB, at most 3600 s, the machine alone"
+    text shouldContain "needs:     the machine alone, at most 3600 s"
     text shouldContain "exit code: 2"
     WvletJobCommand.describe(
       MachineInfo("bench-1", 20, 100L << 30, true, None, 4, 8L << 30, 1)

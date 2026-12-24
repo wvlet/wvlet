@@ -866,17 +866,13 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       else
         where(d, t)
       ,
-      if job.isDefined && TaskText.isExclusive(t) then
-        ""
-      else
-        // Its benchmark cores, which are a part of the machine in the heading
-        job
-          .flatMap(_.spec.task)
-          .flatMap(_.machine)
-          .filter(_ != t.host)
-          .map(m => s"on ${m}")
-          .getOrElse("")
-      ,
+      // Its benchmark cores, which are a part of the machine in the heading
+      job
+        .flatMap(_.spec.task)
+        .flatMap(_.machine)
+        .filter(_ != t.host)
+        .map(m => s"on ${m}")
+        .getOrElse(""),
       if t.startedAt.isEmpty && t.endedAt.isDefined then
         s"waited ${Fmt.duration(waited(t, until))}"
       else if t.startedAt.isEmpty then
