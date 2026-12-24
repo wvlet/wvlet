@@ -26,13 +26,14 @@ import java.util.concurrent.atomic.AtomicLong
   *   - `lsm`: builds runs of `records` rows, compacts them, and reports the live heap at each step
   *     and the highest live heap during the compaction
   *   - `open`: opens the folder `lsm` left and reports the time and the live heap
-  *   - `update`: inserts `records` rows through an [[OltpStore]], updates twice as many random
-  *     ones, and reports the bytes written (log, flushes, and compactions) per byte of rows, the
-  *     most disk space used, and then point reads and scans of 100 rows by one thread
+  *   - `update`: inserts `records` rows through an [[OltpStore]], updates `updates` random ones,
+  *     and reports the bytes written (log, flushes, and compactions) per byte of rows and the most
+  *     disk space used; then, once the merges are done, point reads and scans of 100 rows by one
+  *     thread
   *   - `load`, `read`: writes `runs` runs whose key ranges overlap, then reads random keys
   *
-  * Options (`--name=value`): records, value-bytes, dir, runs, clients, seconds, warmup, buffer-mb,
-  * dist (uniform or zipf).
+  * Options (`--name=value`): records, updates, value-bytes, dir, runs, clients, seconds, warmup,
+  * buffer-mb, dist (uniform or zipf).
   */
 object StorageProbe:
   private def key(i: Long): Bytes = Bytes("user") ++ Bytes.ofLong(i)
@@ -85,7 +86,7 @@ object StorageProbe:
       case "open" =>
         open(dir)
       case "update" =>
-        update(dir, records, vbytes)
+        update(dir, records, o.getOrElse("updates", s"${2 * records}").toLong, vbytes)
       case "load" =>
         load(dir, records, vbytes, o.getOrElse("runs", "1").toInt)
       case "read" =>
@@ -145,7 +146,7 @@ object StorageProbe:
           .sum} open_s=${took} heap_mb=${mb(heap)}"
     )
 
-  private def update(dir: IOPath, records: Long, vbytes: Int): Unit =
+  private def update(dir: IOPath, records: Long, updates: Long, vbytes: Int): Unit =
     val store = OltpStore.open(dir)
     val rnd   = java.util.Random(1)
     val most  = AtomicLong(0)
@@ -182,7 +183,7 @@ object StorageProbe:
               .runs} max_runs=${runs.get()} max_runs_mb=${mb(most.get())}"
       )
     write("insert", records)(identity)
-    write("update", 2 * records)(_ => (rnd.nextDouble() * records).toLong)
+    write("update", updates)(_ => (rnd.nextDouble() * records).toLong)
     def timed(name: String, n: Int)(body: Long => Unit): Unit =
       val t0 = System.nanoTime()
       for _ <- 0 until n do
@@ -191,6 +192,18 @@ object StorageProbe:
         f"update phase=${name} us_per_op=${(System.nanoTime() - t0) / 1e3 / n}%.1f " +
           s"runs=${store.stats.runs}"
       )
+    // Lets the merges finish, so that the reads below have the device for themselves
+    var last  = fileBytes(dir.resolve("runs"))
+    var quiet = 0
+    while quiet < 5 do
+      Thread.sleep(1000)
+      val now = fileBytes(dir.resolve("runs"))
+      quiet =
+        if now == last then
+          quiet + 1
+        else
+          0
+      last = now
     val v = store.currentVersion
     timed("get", 200000)(i => require(store.get(key(i), v).isDefined))
     timed("scan100", 20000) { i =>
