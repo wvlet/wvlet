@@ -38,8 +38,8 @@ class LocalClusterDurableTest extends UniTest:
 
   private val root = ObjectUri("bucket", "exchange")
 
-  private def engine(): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
+  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
+    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
     EngineTPCHBench
       .tables
       .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
@@ -153,24 +153,40 @@ class LocalClusterDurableTest extends UniTest:
         |    group by l_orderkey having count(*) > 1
         |  )
         |group by o_orderpriority""".stripMargin
-    resumes("merge-", options(_).withAdaptiveEstimateRows(0), crashAt = 10) { e =>
-      val unit   = CompilationUnit(SourceFile.fromString("q.sql", sql))
-      val result = Compiler(
-        CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
-      ).compileSingleUnit(unit)
-      result.reportAllErrors
-      given Context = result.context
-      e.execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context])).toExternalRows()
-    }
+    def resume(decision: String, first: OptimizerOptions, second: OptimizerOptions) =
+      resumes(decision, options(_).withAdaptiveEstimateRows(0), crashAt = 10, first, second) { e =>
+        val unit   = CompilationUnit(SourceFile.fromString("q.sql", sql))
+        val result = Compiler(
+          CompilerOptions(
+            sourceFolders = Nil,
+            workEnv = WorkEnv("spec/tpch"),
+            dbType = DBType.Wvlet
+          )
+        ).compileSingleUnit(unit)
+        result.reportAllErrors
+        given Context = result.context
+        e.execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]))
+          .toExternalRows()
+      }
+    val on  = OptimizerOptions()
+    val off = on.withDisabled(Optimization.DistributedCopartitionedJoins)
+    resume("merge-", on, on)
+    // The second coordinator runs the stages as the first did, whatever its own setting
+    resume("merge-", on, off)
+    resume("", off, on)
   }
 
   // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
   // `decision` the first one recorded
-  private def resumes(decision: String, options: MemoryObjectStore => ClusterOptions, crashAt: Int)(
-      run: WvletEngine => Any
-  ): Unit =
+  private def resumes(
+      decision: String,
+      options: MemoryObjectStore => ClusterOptions,
+      crashAt: Int,
+      firstOptimizer: OptimizerOptions = OptimizerOptions(),
+      secondOptimizer: OptimizerOptions = OptimizerOptions()
+  )(run: WvletEngine => Any): Unit =
     val store = MemoryObjectStore()
-    val e     = engine()
+    val e     = engine(firstOptimizer)
     val first = LocalCluster(e, options(store))
     val query = AtomicReference[String]()
     val seen  = java.util.concurrent.atomic.AtomicInteger()
@@ -201,7 +217,7 @@ class LocalClusterDurableTest extends UniTest:
     objects(store).exists(_.key.contains(s"/_journal/decision/${decision}")) shouldBe true
     val plan = QueryJournal(store, root, query.get).recorded(ClusterCoordinator.PlanRecord).get
 
-    val second = LocalCluster(engine(), options(store))
+    val second = LocalCluster(engine(secondOptimizer), options(store))
     try
       val ran      = ConcurrentHashMap.newKeySet[String]()
       val attempts = ConcurrentHashMap.newKeySet[Integer]()

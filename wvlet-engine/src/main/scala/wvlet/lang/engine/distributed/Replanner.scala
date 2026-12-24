@@ -342,7 +342,7 @@ object Replanner:
         .consumerOf(p.id)
         .collect {
           case (c, ExchangeMode.Hash)
-              if readsUnsorted(c.plan, p.id) &&
+              if joinsUnsorted(c.plan, p.id) &&
                 p.inputs.forall(in => !c.inputs.exists(_.stage == in.stage)) =>
             p.id -> c.id
         }
@@ -414,12 +414,25 @@ object Replanner:
       case _ =>
         None
 
-  private def readsUnsorted(p: RuntimePlan, stage: Int): Boolean = leaves(p).exists {
-    case Scan(e: ExchangeInput, _, _, _) =>
-      e.stage == stage && e.mergeKey < 0
-    case _ =>
-      false
-  }
+  // Whether a join of `p` reads `stage`, unsorted. A final aggregation or DISTINCT that reads it
+  // must keep doing so directly, as over a join it would look like a partial one, whose input's hot
+  // bucket [[splitInputs]] may split
+  private def joinsUnsorted(p: RuntimePlan, stage: Int): Boolean =
+    def input(x: RuntimePlan): Boolean =
+      x match
+        case Scan(e: ExchangeInput, _, _, _) =>
+          e.stage == stage && e.mergeKey < 0
+        case f: Filter =>
+          input(f.child)
+        case y: Project =>
+          input(y.child)
+        case _ =>
+          false
+    p match
+      case j: Join if input(j.left) || input(j.right) =>
+        true
+      case other =>
+        other.children.exists(joinsUnsorted(_, stage))
 
   // The probe stage of the join in stage `c` that reads `build` by hash, if the join can broadcast
   // it, and the probe stage can merge into `c`: `c` is its only reader, and reads none of its

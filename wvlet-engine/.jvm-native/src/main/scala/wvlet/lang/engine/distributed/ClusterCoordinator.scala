@@ -1602,6 +1602,8 @@ class ClusterCoordinator(
         JoinFilters
           .candidates(stages, maxBuildRows)
           .filter(fs => !inBroadcast(fs.head.build))
+          // A build an earlier coordinator merged into its reader has no keys to wait for
+          .filter(fs => !(resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)))
           .filter(fs => !inBroadcast(fs.head.probe) || candidateFilters && waitsForSwitch(fs.head))
           .foreach { fs =>
             val f    = fs.head
@@ -1794,7 +1796,7 @@ class ClusterCoordinator(
                 decided(probe)
               case _ =>
           }
-        if copartitionedJoins then
+        if mergesStages then
           Replanner
             .copartitioned(stages, (p, c) => mergesUnexchanged(p, c) && decidesMerge(p, true))
             .foreach { (p, c) =>
@@ -1842,7 +1844,7 @@ class ClusterCoordinator(
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
               (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage))) &&
-              !(copartitionedJoins && mayMerge(s.id) && decidesMerge(s.id, false))
+              !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
             then
               queued += s.id
               changed = true
@@ -1888,16 +1890,20 @@ class ClusterCoordinator(
         !pendingFilters.contains(p) && !pendingFilters.contains(c) && !inBroadcast(p) &&
         !broadcastStages.exists(_._3 == c)
 
+    // A resumed run follows the merges its first run recorded, whatever the toggle says now
+    private def mergesStages: Boolean = copartitionedJoins || resumed
+
     private def mayMerge(stage: Int): Boolean =
       Replanner.copartitioned(stages, (p, _) => p == stage).nonEmpty
 
-    // Whether stage `p` merges into its consumer: `merge`, or as an earlier coordinator recorded
+    // Whether stage `p` merges into its consumer: `merge`, or as an earlier coordinator recorded.
+    // Without a record, the earlier one may have run both stages, before it could merge them
     private def decidesMerge(p: Int, merge: Boolean): Boolean = mergeDecisions.getOrElseUpdate(
       p, {
         val made =
           decide(s"merge-${p}")(
             Array(
-              if merge then
+              if merge && !resumed then
                 1.toByte
               else
                 0.toByte

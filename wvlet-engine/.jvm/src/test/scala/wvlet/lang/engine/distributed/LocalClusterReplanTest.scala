@@ -224,6 +224,26 @@ class LocalClusterReplanTest extends UniTest:
     off.bucketSplits.get() shouldBe 0L
   }
 
+  test("should not split the groups of a final aggregation over a join on its key") {
+    // 9 in 10 rows have key 1, and count(distinct) has no partial step
+    val sql =
+      """select l.k, count(distinct l_partkey) as c
+        |from (
+        |  select l_partkey,
+        |    case when l_orderkey % 10 < 9 then 1 else l_linenumber end as k
+        |  from lineitem
+        |) l join (
+        |  select l_linenumber as k from lineitem group by l_linenumber
+        |) n on l.k = n.k
+        |group by l.k""".stripMargin
+    val stats = onCluster(
+      sql,
+      base.withAdaptiveEstimateRows(0).withWaitForJoinInputs(true).withMinTaskBytes(1),
+      OptimizerOptions()
+    )
+    stats.copartitionedJoins.get() shouldBe 0L
+  }
+
   test("should split a hot bucket on the right side of an inner join with distributed_skew_join") {
     // As in TPC-H q8 on skewed data: a small build on the left, a hot key on the right
     val sql =
