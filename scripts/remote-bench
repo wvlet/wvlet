@@ -106,9 +106,9 @@ cancel() {
   trap - INT TERM HUP
   [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
   for j in ${jobs[@]+"${jobs[@]}"}; do "${cli[@]}" cancel "${server[@]}" "$j" >&2 || true; done
-  exit 130
+  exit "${1:-130}"
 }
-trap cancel INT TERM HUP
+trap 'cancel 130' INT TERM HUP
 
 # Older in the line than the benchmark, so they are done before a machine is kept free for it. If one
 # failed or was canceled, the benchmark's own task builds
@@ -130,8 +130,8 @@ case "$smoke$machine" in
   *) on+=(--exclusive) ;;
 esac
 job=$(submit "$name" ${on[@]+"${on[@]}"} --time-limit "$limit" \
-  "$run$(printf ' %q' ${options[@]+"${options[@]}"} "${commits[@]}") -- $(printf '%q' "$command")")
-[ -n "$job" ] || exit 1
+  "$run$(printf ' %q' ${options[@]+"${options[@]}"} "${commits[@]}") -- $(printf '%q' "$command")") || cancel 1
+[ -n "$job" ] || cancel 1
 jobs+=("$job")
 echo "Job $job measures on ${machine:-the first free machine}" >&2
 

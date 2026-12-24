@@ -119,10 +119,10 @@ class BenchCommitsTest extends UniTest:
       val order = """ ([AB]-\d): exit code 0""".r.findAllMatchIn(out).map(_.group(1)).toList
       order shouldBe List("A-0", "B-0", "A-1", "B-1", "A-2", "B-2", "A-3", "B-3")
       out shouldContain "B/A, round by round: 0.800"
-      out shouldContain "tpch q1: 0.800 (of 100.0 ms)"
+      out shouldContain "tpch-sf10 q1: 0.800 (of 100.0 ms)"
       val rows = Files.readString(e.output)
       rows shouldContain
-        s""""side": "B", "commit": "${b}", "round": 3, "query": "tpch q2", "ms": 80.0"""
+        s""""side": "B", "commit": "${b}", "round": 3, "query": "tpch-sf10 q2", "ms": 80.0"""
     }
   }
 
@@ -136,6 +136,29 @@ class BenchCommitsTest extends UniTest:
       e.bench("exclusive")("--rounds", "1", "A=main", "B=main", "--", "engine-bench q1")._1 shouldBe
         0
       e.numberOfBuilds shouldBe 1
+    }
+  }
+
+  test("should use a build that a running benchmark uses, without waiting for its end") {
+    withRepo { e =>
+      e.commit(100)
+      e.bench("shared")("--build-only", "A=main")._1 shouldBe 0
+      val go      = e.home.resolve("go")
+      val running = e.start(
+        "shared",
+        script.toString,
+        "--smoke",
+        "A=main",
+        "--",
+        "touch $HOME/started; until [ -e $HOME/go ]; do sleep 0.1; done"
+      )
+      val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+      while !Files.exists(e.home.resolve("started")) && System.nanoTime() < until do
+        Thread.sleep(50)
+      e.bench("shared")("--build-only", "A=main")._1 shouldBe 0
+      running.isAlive shouldBe true
+      Files.createFile(go)
+      e.end(running)._1 shouldBe 0
     }
   }
 
@@ -165,6 +188,7 @@ class BenchCommitsTest extends UniTest:
       e.git("rm", "-q", "sbt")
       e.git("commit", "-q", "-m", "no build")
       e.bench("shared")("--build-only", "A=main")._1 shouldBe 1
+      Files.list(e.builds).iterator().asScala.count(_.toString.endsWith(".new")) shouldBe 0
       e.bench("shared")("--build-only", "A=nothing")._1 shouldBe 1
     }
   }

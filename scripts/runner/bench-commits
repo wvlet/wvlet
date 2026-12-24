@@ -68,15 +68,19 @@ def build(commit, env):
     folder.parent.mkdir(parents=True, exist_ok=True)
     # Beside the folder, so that deleting the build doesn't take the lock away
     with open(folder.with_suffix(".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
         marker = folder / MARKER
-        if marker.exists():
-            os.utime(marker)
-            say(f"{commit[:12]}: built before")
-            return folder
+        # Shared first: a benchmark that runs with this build holds the lock until it ends
+        for mode in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+            fcntl.flock(lock, mode)
+            if marker.exists():
+                os.utime(marker)
+                say(f"{commit[:12]}: built before")
+                return folder
         work = folder.with_suffix(".new")
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir()
+        # So that clean_up finds what a killed build left
+        (work / MARKER).write_text(json.dumps({"commit": commit}))
         start = time.time()
         say(f"{commit[:12]}: building")
         archive = subprocess.Popen(["git", "--git-dir", str(repository()), "archive", commit], stdout=subprocess.PIPE)
@@ -89,6 +93,7 @@ def build(commit, env):
                                   stdout=out, stderr=out).returncode
         pack = "wvlet-bench/target/pack"
         if code != 0 or not (work / pack / "bin" / "engine-bench").exists():
+            shutil.rmtree(work, ignore_errors=True)
             say("".join(log.read_text(errors="replace").splitlines(True)[-60:]))
             sys.exit(f"{commit}: the build failed with exit code {code}: {log}")
         shutil.rmtree(folder, ignore_errors=True)
@@ -107,8 +112,14 @@ def build(commit, env):
 def clean_up(now):
     """Deletes what this script made and nobody used for weeks"""
     for kind, days in (("builds", KEEP_BUILDS_DAYS), ("results", KEEP_RESULTS_DAYS)):
+        def is_old(marker):
+            try:
+                return now - marker.stat().st_mtime >= days * 86400
+            except FileNotFoundError:  # another task deleted it
+                return False
+
         for marker in (ROOT / kind).glob(f"*/{MARKER}"):
-            if now - marker.stat().st_mtime < days * 86400:
+            if not is_old(marker):
                 continue
             folder = marker.parent
             with open(folder.with_suffix(".lock"), "a") as lock:
@@ -117,7 +128,7 @@ def clean_up(now):
                 except OSError:
                     continue  # in use
                 # Someone may have used it since the first look
-                if now - marker.stat().st_mtime >= days * 86400:
+                if is_old(marker):
                     shutil.rmtree(folder)
                     say(f"Deleted {folder}, unused for {days} days")
 
@@ -138,11 +149,15 @@ def query_times(folder):
     """{query: median ms} of engine-bench's reports, and the errors in them"""
     times, errors = {}, []
     for file in sorted(folder.rglob("*.tsv")):
+        report_name = str(file.relative_to(folder).with_suffix(""))
+        # With --jvms, engine-bench merges the reports of these folders into one beside them
+        if re.search(r"(^|/)jvm\d+/", report_name):
+            continue
         lines = [line.split("\t") for line in file.read_text().splitlines()]
         if not lines or not {"query", "engine_median_ms", "error"} <= set(lines[0]):
             continue
         for row in (dict(zip(lines[0], line)) for line in lines[1:]):
-            name = f"{file.name.split('-')[0]} {row['query']}"
+            name = f"{report_name} {row['query']}"
             if row["error"]:
                 errors.append(f"{name}: {row['error']}")
             else:
@@ -183,7 +198,9 @@ def report(sides, runs):
                 moved.append((statistics.median(r), q, statistics.median(a["queries"][q] for a, _ in pairs)))
         for ratio, q, ms in sorted(moved):
             lines.append(f"  {q}: {ratio:.3f} (of {ms:.1f} ms)")
-        if queries and not moved:
+        if queries and len(pairs) < 3:
+            lines.append("  too few rounds to tell which queries moved")
+        elif queries and not moved:
             lines.append("  no query moved by 5% or more in every round")
     return lines
 
