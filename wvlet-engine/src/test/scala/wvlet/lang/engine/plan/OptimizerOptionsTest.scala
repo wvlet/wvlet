@@ -287,6 +287,7 @@ class OptimizerOptionsTest extends UniTest:
         "release_input_before_spill",
         "parallel_spill_stages",
         "spilled_routing_remix",
+        "merge_spilled_partials",
         "filter_spilled_groups",
         "bound_hash_joins",
         "spill_part_output",

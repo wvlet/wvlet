@@ -544,6 +544,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // PartitionedAggOpTest checks that a spilled partition's rows reach several partitions
     Optimization.SpilledRoutingRemix ->
       "Changes which partition task aggregates a spilled partition's rows, not the plan",
+    // AggSpillTest checks that a spilling aggregation writes fewer rows with it
+    Optimization.MergeSpilledPartials ->
+      "Changes which rows a spilling aggregation writes, not the plan",
     // SpilledGroupFilterTest checks which groups a spilled aggregation emits
     Optimization.FilterSpilledGroups ->
       "Changes which groups a spilled aggregation emits below a filter, not the plan",

@@ -295,6 +295,8 @@ trait PhysicalSteps:
       Planner.disableCompactBufferedAggInput(physical)
     if !enabled(Optimization.SpilledRoutingRemix) then
       Planner.disableSpilledRoutingRemix(physical)
+    if !enabled(Optimization.MergeSpilledPartials) then
+      Planner.disableMergeSpilledPartials(physical)
     if !enabled(Optimization.FilterSpilledGroups) then
       Planner.disableFilterSpilledGroups(physical)
     if !enabled(Optimization.SpillSort) || !enabled(Optimization.SpillWindow) then
@@ -677,6 +679,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableSpilledRoutingRemix)
     op.sharedInputs.foreach(disableSpilledRoutingRemix)
+
+  /** Make spilling aggregations write their input rows without merging equal keys */
+  private[engine] def disableMergeSpilledPartials(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withMergeSpilledPartials(false)
+      case _ =>
+    op.children.foreach(disableMergeSpilledPartials)
+    op.sharedInputs.foreach(disableMergeSpilledPartials)
 
   /** Make spilled aggregations emit every group, also those the filter above drops */
   private[engine] def disableFilterSpilledGroups(op: Operator): Unit =

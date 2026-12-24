@@ -210,6 +210,35 @@ class PartitionedAggOp(
     this
 
   /**
+    * Whether the rows of a spilled chunk that share their keys are merged before they are written
+    * (`merge_spilled_partials`, [[SpilledPartials]])
+    */
+  var mergeSpilledPartials: Boolean = true
+
+  /** Set [[mergeSpilledPartials]] */
+  def withMergeSpilledPartials(enabled: Boolean): this.type =
+    mergeSpilledPartials = enabled
+    this
+
+  private def withKernelOptions(op: HashAggOp): HashAggOp = op
+    .withFusedAccumulators(fuseAccumulators)
+    .withColumnMajorSums(columnMajorSums)
+    .withLongGroupTables(longGroupTables)
+    .withSortedGroupRuns(sortedGroupRuns)
+    .withStringKeyBytes(stringKeyBytes)
+
+  private def spilledPartials: Option[SpilledPartials] =
+    if mergeSpilledPartials then
+      SpilledPartials.of(
+        child.schema,
+        keys,
+        aggs,
+        op => withKernelOptions(op.withKeyOptions(pack = packKeys, longDecimals = longDecimalKeys))
+      )
+    else
+      None
+
+  /**
     * The condition of the filter above, over this aggregation's output, that a spilled input's
     * groups are tested by as each file is aggregated (`filter_spilled_groups`,
     * [[SpilledGroupFilter]]); null for none
@@ -270,7 +299,8 @@ class PartitionedAggOp(
       longDecimalKeys,
       memory,
       runner,
-      countCopies = countRouting
+      countCopies = countRouting,
+      partials = spilledPartials
     )
     inputMemory.release()
     var i = 0
@@ -292,7 +322,8 @@ class PartitionedAggOp(
         memory,
         runner,
         seed = 1,
-        countCopies = countRouting
+        countCopies = countRouting,
+        partials = spilledPartials
       )
       try
         f.read().foreach(sub.add)
@@ -363,11 +394,7 @@ class PartitionedAggOp(
           .withCurrent(ctx)(HashAggOp(BatchesOp(in, bs), ks, aggs, out, presize))
           // The keys are packed here from the partition's exact ranges, when they can be
           .withKeyOptions(pack = false, longDecimals = longDecimalKeys)
-          .withFusedAccumulators(fuseAccumulators)
-          .withColumnMajorSums(columnMajorSums)
-          .withLongGroupTables(longGroupTables)
-          .withSortedGroupRuns(sortedGroupRuns)
-          .withStringKeyBytes(stringKeyBytes)
+        withKernelOptions(op)
         // The partition's table returns its groups once drained; its output counts here
         try ctx.drain(op)
         finally op.close()

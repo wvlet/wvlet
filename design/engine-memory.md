@@ -43,6 +43,7 @@ Rules for a holder that spills:
 - **Same rows.** Spilling changes no plan and no result, including the order of a sort's ties. Runtime filters of a spilled join build come from every build key, not only from the partitions kept in memory.
 - **Progress.** Other holders may take the whole threshold, so aggregation waves and sort runs have a minimum size of their own. A partition of an aggregation, join, or window that is too large is split once, by another seed; deeper, it runs anyway and meets the query limit.
 - **Hashes.** The hash that picks a spill file must not also pick the in-memory partition or the split: all rows of a file would land in one.
+- **Merged partials.** A spilling aggregation merges equal keys within a chunk before writing it (`merge_spilled_partials`) only for aggregates that `SpilledPartials.of` accepts: their result must be the same when some of the input is already merged.
 - **Files.** No task may read or write after the query's spill files close: wait for them on failure too.
 - **Full heap.** Code that ends a wait (a pool taking a task, `ComputeOnce` recording a failure) must not depend on an allocation: if it fails, the waiting query never ends.
 - **Settled state.** `JoinBuild.spilled` is assigned once, when reading ends. A build refused memory for a moment that wrote nothing out is an in-memory build.

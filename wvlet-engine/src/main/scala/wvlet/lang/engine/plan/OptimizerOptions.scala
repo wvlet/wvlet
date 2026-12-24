@@ -2002,6 +2002,14 @@ enum Optimization(val name: String):
   case SpilledRoutingRemix extends Optimization("spilled_routing_remix")
 
   /**
+    * A spilling aggregation (`spill_aggregation`) merges the rows of a chunk that share their keys
+    * before writing it, when its input holds sums, minimums, and maximums that merge into
+    * themselves (as partial aggregates do) and at most half of the chunk's rows have distinct keys.
+    * Changes no plan
+    */
+  case MergeSpilledPartials extends Optimization("merge_spilled_partials")
+
+  /**
     * A spilled aggregation (`spill_aggregation`) drops the groups that the filter directly above it
     * drops as it aggregates each file. The pipeline above holds the aggregation's whole output
     * (`parallel_above_breakers`), which nothing counts: without declared keys, TPC-DS q23 at SF100
