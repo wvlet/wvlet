@@ -22,6 +22,7 @@ import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.io.CRC32
 
 import java.util.Arrays
+import java.util.BitSet
 
 /**
   * The parts of one field of a chunk, by their offsets in the chunk
@@ -66,6 +67,14 @@ class TextSegment private (
 
   /** The number of rows of the data file */
   def rowCount: Long = infos.map(_.rows.toLong).sum
+
+  /** The most memory that the chunks keep once they are read, in bytes */
+  def retainedBytes: Long =
+    infos
+      .map(c =>
+        1024L + 4L * c.pageChecksums.length + c.fields.map(f => f.postingsAt - f.lengthsAt).sum
+      )
+      .sum
 
   /** The index of a column in the fields of a chunk, or -1 */
   def fieldOf(columnId: Int): Int = settings.columnIds.indexOf(columnId)
@@ -361,18 +370,34 @@ class TextChunk private[index] (
     *
     * @param fieldIndexes
     *   for each field of a query, the index of its column in the segment
+    * @param hidden
+    *   the deleted rows, by their number in the data file
     */
-  def source(fieldIndexes: IndexedSeq[Int]): PostingsSource =
+  def source(fieldIndexes: IndexedSeq[Int], hidden: Option[BitSet] = None): PostingsSource =
     val used = fieldIndexes.map(fields(_)).toArray
+    // The hidden rows of the chunk, by their number in the file
+    val first      = firstRow.toInt
+    val hiddenRows = hidden
+      .toArray
+      .flatMap(h =>
+        Iterator
+          .iterate(h.nextSetBit(first))(r => h.nextSetBit(r + 1))
+          .takeWhile(r => r >= 0 && r < first + info.rows)
+      )
+      .map(_ - first)
+    val hiddenLengths = used.map(f => hiddenRows.iterator.map(f.length(_).toLong).sum)
     new PostingsSource:
-      override def rowCount: Int                     = info.rows
-      override def isLive(row: Int): Boolean         = true
-      override def liveRowCount: Long                = info.rows
+      override def rowCount: Int             = info.rows
+      override def isLive(row: Int): Boolean = hiddenRows.isEmpty || !hidden.get.get(first + row)
+      override def liveRowCount: Long        = info.rows - hiddenRows.length
       override def length(field: Int, row: Int): Int = used(field).length(row)
-      override def totalLength(field: Int): Long     = used(field).info.length
+      override def totalLength(field: Int): Long = used(field).info.length - hiddenLengths(field)
       override def postings(field: Int, term: String, isPrefix: Boolean): PostingsCursor = used(
         field
       ).postings(term, isPrefix)
+      override def termRowCount(field: Int, term: String): Option[Long] = Some(
+        used(field).find(term).fold(0L)(_.rows.toLong)
+      )
 
 end TextChunk
 
@@ -550,6 +575,9 @@ private[index] class BlockCursor extends PostingsCursor:
   private var lastRows    = new Array[Int](1)
   private var rowStarts   = new Array[Int](1)
   private var placeStarts = new Array[Int](1)
+  private var frequencies = new Array[Int](1)
+  private var shortest    = new Array[Int](1)
+  private var foundBlock  = 0
 
   private var block  = -1
   private val rows   = new Array[Int](BlockRows)
@@ -590,10 +618,15 @@ private[index] class BlockCursor extends PostingsCursor:
       lastRows = new Array[Int](blockCount)
       rowStarts = new Array[Int](blockCount)
       placeStarts = new Array[Int](blockCount)
+      frequencies = new Array[Int](blockCount)
+      shortest = new Array[Int](blockCount)
+    foundBlock = 0
     if blockCount == 1 then
       lastRows(0) = PostingsCursor.End - 1
       rowStarts(0) = at
       placeStarts(0) = 0
+      frequencies(0) = Int.MaxValue
+      shortest(0) = 0
     else
       var last    = -1
       var rowAt   = 0
@@ -606,9 +639,8 @@ private[index] class BlockCursor extends PostingsCursor:
         placeStarts(b) = placeAt
         rowAt += in.varint()
         placeAt += in.varint()
-        // The highest frequency and the smallest length
-        in.varint()
-        in.varint()
+        frequencies(b) = in.varint()
+        shortest(b) = in.varint()
         b += 1
       b = 0
       while b < blockCount do
@@ -639,6 +671,26 @@ private[index] class BlockCursor extends PostingsCursor:
         else
           PostingsCursor.End
     now
+
+  override def findBlock(target: Int): Int =
+    while foundBlock < blockCount && lastRows(foundBlock) < target do
+      foundBlock += 1
+    if foundBlock < blockCount then
+      lastRows(foundBlock)
+    else
+      PostingsCursor.End
+
+  override def maxFrequency: Int =
+    if foundBlock < blockCount then
+      frequencies(foundBlock)
+    else
+      0
+
+  override def minLength: Int =
+    if foundBlock < blockCount then
+      shortest(foundBlock)
+    else
+      0
 
   private def read(b: Int): Unit =
     in.at = rowStarts(b)

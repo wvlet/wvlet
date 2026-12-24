@@ -27,6 +27,7 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 
+import java.util.BitSet
 import scala.collection.mutable
 
 /** The keys of one delete file, read with the table's current column types */
@@ -274,6 +275,29 @@ class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFi
       case l: LogPart =>
         (l.file, false)
 
+  /** The rows that the delete files hide, by their number in the file; None when it hides none */
+  lazy val hiddenRows: Option[BitSet] =
+    val filter = applied()
+    if filter.isEmpty then
+      None
+    else
+      val names = filter.columns
+      val out   = BitSet()
+      var from  = 0
+      base
+        .scan(ScanSpec(columns = Some(names)))
+        .foreach { b =>
+          val kept = filter.kept(b, names)
+          kept
+            .indices
+            .foreach(i =>
+              if !kept(i) then
+                out.set(from + i)
+            )
+          from += b.size
+        }
+      Option.when(!out.isEmpty)(out)
+
   /** The key columns that hiding its rows reads; none when no delete file applies to it */
   def keyColumns: Seq[String] =
     applied match
@@ -316,7 +340,7 @@ class DeletedLogTable(
     keys: Seq[Seq[String]],
     val properties: Map[String, String],
     val parts: IndexedSeq[DeletedLogPart],
-    columns: Seq[LogColumn],
+    val columns: Seq[LogColumn],
     sizes: Option[LogTable.SizeCheck] = None,
     val fileScans: Boolean = true,
     val catalogStats: Boolean = true,
@@ -413,7 +437,7 @@ class DeletedLogTable(
       else
         all.withParts(kept)
 
-  private def withParts(kept: IndexedSeq[DeletedLogPart]): TableSource =
+  private[lstore] def withParts(kept: IndexedSeq[DeletedLogPart]): TableSource =
     if kept.size == parts.size then
       this
     else

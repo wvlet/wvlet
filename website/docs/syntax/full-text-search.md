@@ -4,7 +4,7 @@ description: Find rows by the words in their text columns and rank them by relev
 
 # Full-Text Search
 
-`search('words', column, ...)` returns the rows whose text columns contain the words, each with a relevance `score`. It works on any rows: tables, Parquet, CSV, and JSON files, and the result of a query. There is no index to build.
+`search('words', column, ...)` returns the rows whose text columns contain the words, each with a relevance `score`. It works on any rows: tables, Parquet, CSV, and JSON files, and the result of a query. No index is needed, but one makes searches of a large table much faster.
 
 ```wvlet run
 val articles(id, title, body) = [
@@ -115,6 +115,17 @@ apply search('reading queries', body, tokenizer = 'words+porter')
 - NULL text matches nothing.
 - The columns must be strings. Cast others, for example `search('2026', id::string)`.
 
-Every search reads the text of all rows, so narrow a large table with `where` on other columns first when you can.
+## Search a large table faster
+
+Without an index, every search reads the text of all rows. For a table of an [L-Store database](../engines/wvlet-engine-lstore.md), build a text index once, and later writes keep it up to date:
+
+```wvlet
+call create_text_index('articles', columns: 'title, body')
+```
+
+- The search doesn't change: `search` uses the index when all its columns are indexed with its tokenizer, and gives the same rows and scores.
+- Put filters after `search`. With a `where` before it, the index isn't used, so do that only when the filter leaves few rows.
+
+See [Index text columns](../engines/wvlet-engine-lstore.md#text-index) for the tokenizer, rebuilding, and dropping an index.
 
 A partial query of your own named `search` takes precedence over this operator.

@@ -197,6 +197,12 @@ object ColumnPruner:
           kept
         )
 
+      case s: SearchIndexOp =>
+        val last     = s.schema.size - 1
+        val keep     = required.filter(_ < last)
+        val children = s.children.map(c => prune(c, keep :+ last)._1)
+        (s.withColumns(keep, children), keep :+ last)
+
       case s: SearchMatchOp =>
         val last = s.schema.size - 1
         val keep = required.filter(_ < last)

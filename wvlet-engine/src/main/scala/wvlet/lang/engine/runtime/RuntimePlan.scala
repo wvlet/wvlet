@@ -443,7 +443,8 @@ enum RuntimePlan:
     * column `score`. The scores depend on all rows of `child`, so no filter or limit moves below
     * it. With `parallel`, the rows are matched in the tasks of the scan below; with `topK`, a sort
     * by score with a limit above it leaves the rows that can't be in its result
-    * ([[wvlet.lang.engine.exec.SearchMatchOp]])
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]]). With `index`, files with a text index aren't
+    * scanned ([[wvlet.lang.engine.exec.SearchIndexOp]])
     */
   case SearchText(
       child: RuntimePlan,
@@ -451,7 +452,8 @@ enum RuntimePlan:
       texts: IndexedSeq[BExpr],
       score: Column,
       parallel: Boolean,
-      topK: Boolean
+      topK: Boolean,
+      index: Boolean
   )
 
   /**
@@ -523,7 +525,7 @@ enum RuntimePlan:
         columns
       case TableFunction(child, _, _, columns) =>
         child.output ++ columns
-      case SearchText(child, _, _, score, _, _) =>
+      case SearchText(child, _, _, score, _, _, _) =>
         child.output :+ score
       case Nearest(child, _, _, distance, _) =>
         child.output :+ distance
@@ -566,7 +568,7 @@ enum RuntimePlan:
         Seq(child)
       case TableFunction(child, _, _, _) =>
         Seq(child)
-      case SearchText(child, _, _, _, _, _) =>
+      case SearchText(child, _, _, _, _, _, _) =>
         Seq(child)
       case Nearest(child, _, _, _, _) =>
         Seq(child)
@@ -733,7 +735,7 @@ enum RuntimePlan:
         s"CTERef[${cte.name}]"
       case TableFunction(_, fn, args, _) =>
         s"TableFunction[${fn.name}](${args.mkString(", ")})"
-      case SearchText(_, spec, _, _, _, _) =>
+      case SearchText(_, spec, _, _, _, _, _) =>
         s"SearchText(${spec.display})"
       case Nearest(_, spec, vector, _, _) =>
         s"Nearest(${vector}, ${spec.display})"

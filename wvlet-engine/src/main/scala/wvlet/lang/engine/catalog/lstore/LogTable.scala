@@ -143,7 +143,10 @@ class LogTable(
     */
   def pruned(filter: ParquetFilter): TableSource =
     val predicate = ColumnStatistics.ranges(filter, columnOf)
-    val kept = query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate))
+    over(query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate)))
+
+  /** This table over only `kept` of its files */
+  private[lstore] def over(kept: IndexedSeq[DataFile]): TableSource =
     if kept.map(_.path) == logFiles.map(_.path) then
       this
     else
@@ -174,7 +177,10 @@ class LogTable(
         )
       }
 
-  end pruned
+  end over
+
+  /** Whether `f` holds other columns than the table's */
+  private[lstore] def isOlder(f: DataFile): Boolean = olderFiles.contains(f.path)
 
   override def explainDetail(indent: Int): Option[String] =
     Option.when(logFiles.size < versionFiles)(

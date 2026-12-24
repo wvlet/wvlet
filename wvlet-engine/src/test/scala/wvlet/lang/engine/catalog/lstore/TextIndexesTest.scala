@@ -23,7 +23,9 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
-import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.exec.*
+import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -140,6 +142,43 @@ class TextIndexesTest extends UniTest:
 
   private val words = IndexedSeq.tabulate(30)(i => s"w${i}")
 
+  private def rowsOf(op: Operator): Seq[Seq[Any]] = op
+    .drain()
+    .flatMap(b => (0 until b.size).map(r => b.columns.map(_.get(r)).toSeq))
+
+  /**
+    * The rows of a search through the index, checked to equal those of the scan. None without a
+    * segment
+    */
+  private def search(
+      table: TableSource,
+      columns: Seq[String],
+      query: String,
+      analyzer: TextAnalyzer,
+      top: Option[Long] = None
+  ): Option[Seq[Seq[Any]]] =
+    val scan   = ScanOp(table, table.schema, None, None)
+    val spec   = SearchSpec(query, columns.toIndexedSeq, analyzer)
+    val texts  = columns.map(c => ColRef(table.schema.names.indexOf(c), PType.Str, c)).toIndexedSeq
+    val schema = Schema(table.schema.fields :+ Field("score", PType.Float64))
+    SearchIndexOp
+      .of(scan, spec, texts, schema, parallel = false, top)
+      .map { op =>
+        val sum     = SearchStatisticsSum(spec)
+        val matches = SearchMatchOp(
+          scan,
+          spec,
+          texts,
+          sum,
+          table.schema.fields.indices.toArray,
+          false
+        )
+        val expected = rowsOf(SearchScoreOp(matches, spec, sum, schema, top))
+        val found    = rowsOf(op.withChildren(op.children, TaskRunner.default))
+        (query, top, found) shouldBe (query, top, expected)
+        found
+      }
+
   private class History(seed: Int):
     val random      = Random(seed)
     val w           = newWarehouse()
@@ -237,6 +276,53 @@ class TextIndexesTest extends UniTest:
 
     end step
 
+    private def query(): String =
+      def word() = words(random.nextInt(words.size))
+      random.nextInt(8) match
+        case 0 | 1 =>
+          word()
+        case 2 =>
+          s"${word()} ${word()}"
+        case 3 =>
+          s"${word()} OR ${word()} OR ${word()}"
+        case 4 =>
+          s"\"${word()} ${word()}\""
+        case 5 =>
+          s"${word()} NOT ${word()}"
+        case 6 =>
+          "w1*"
+        case _ =>
+          s"\"${word()} w*\" OR (${word()} ${word()})"
+
+    /** Searches a table at the latest or an older version, and returns how many used the index */
+    def searches(): Int =
+      val table = tables.toSeq.sorted.apply(random.nextInt(tables.size))
+      val v     = w.catalog.latest
+      val id    = v.tableId(table).get
+      TextIndexes
+        .of(v.table(id).get.properties, v.schema(id))
+        .map { settings =>
+          val columns = v
+            .schema(id)
+            .collect {
+              case (c, column) if settings.columnIds.contains(c) =>
+                column.name
+            }
+          if random.nextBoolean() then
+            TextIndexLookup.clear()
+          (0 until 4).count { _ =>
+            val top = Option.when(random.nextBoolean())(1L + random.nextInt(6))
+            search(
+              w.table(table),
+              random.shuffle(columns).take(1 + random.nextInt(columns.size)),
+              query(),
+              settings.analyzer,
+              top
+            ).isDefined
+          }
+        }
+        .getOrElse(0)
+
     /** The live files of all branches */
     def live: Set[String] = (w.catalog.branches.map(_.name) :+ "main")
       .flatMap { b =>
@@ -248,8 +334,9 @@ class TextIndexesTest extends UniTest:
   end History
 
   test("should keep every index file right over random histories") {
-    val total = java.util.concurrent.atomic.AtomicInteger()
-    val seeds = TextIndexesTest.seeds
+    val searched = java.util.concurrent.atomic.AtomicInteger()
+    val total    = java.util.concurrent.atomic.AtomicInteger()
+    val seeds    = TextIndexesTest.seeds
     TaskRunner.inParallel(TaskRunner.default, seeds.size) { i =>
       val seed  = seeds(i)
       var built = 0
@@ -270,6 +357,7 @@ class TextIndexesTest extends UniTest:
           h.tables = w.catalog.latest.tables.map(_._2.name).toSet
         h.step(n)
         val before = checkFiles(w, at)
+        searched.addAndGet(h.searches())
         if h.random.nextInt(8) == 0 then
           val soon = h.random.nextBoolean()
           val now  =
@@ -309,6 +397,7 @@ class TextIndexesTest extends UniTest:
       total.addAndGet(built)
     }
     (total.get > 50 * seeds.size) shouldBe true
+    (searched.get > 20 * seeds.size) shouldBe true
   }
 
   private def indexed(): LogWarehouse =
@@ -424,6 +513,103 @@ class TextIndexesTest extends UniTest:
     w.buildTextIndex("t").built shouldBe 0
     w.buildTextIndex("t", rebuild = true).built shouldBe 1
     w.checkNow().issues shouldBe Nil
+  }
+
+  test("should skip rows that can't be among the best, over many blocks and files") {
+    val w            = newWarehouse()
+    val random       = Random(7)
+    def rows(n: Int) = batch(
+      schema,
+      Seq.fill(n) {
+        val common =
+          Seq.fill(1 + random.nextInt(12))(
+            if random.nextInt(9) == 0 then
+              "rare"
+            else
+              "common"
+          )
+        Seq(
+          random.nextLong(),
+          common.mkString(" "),
+          if random.nextInt(500) == 0 then
+            "odd"
+          else
+            null
+        )
+      }
+    )
+    w.replace("t", schema, rows(5000))
+    w.append("t", schema, rows(3000))
+    w.refresh()
+    w.createTextIndex("t", Seq("title", "body"), TextAnalyzer.default)
+    w.append("t", schema, rows(1000))
+    w.append("t", schema, rows(2000))
+    w.refresh()
+    w.buildNewTextIndex("t") shouldBe 2
+    w.catalog.database.delete(indexFiles(w).last)
+    TextIndexLookup.clear()
+    for
+      q <- Seq(
+        "common",
+        "rare",
+        "odd",
+        "rare OR odd",
+        "common rare",
+        "\"rare rare\"",
+        "rar*",
+        "common NOT odd",
+        "title: rare",
+        "missing"
+      )
+      top <- Seq(None, Some(1L), Some(10L), Some(100000L))
+    do
+      search(w.table("t"), Seq("title", "body"), q, TextAnalyzer.default, top).isDefined shouldBe
+        true
+    // Not these columns, or not this tokenizer
+    search(w.table("t"), Seq("title"), "rare", TextAnalyzer.of("trigrams")) shouldBe None
+  }
+
+  test("should scan a file whose segment is damaged or gone") {
+    val w = indexed()
+    w.append("t", schema, batch(schema, Seq(Seq(3L, "a", "c c"), Seq(4L, "z", null))))
+    w.refresh()
+    w.buildNewTextIndex("t") shouldBe 1
+    val storage = w.catalog.database
+    val paths   = indexFiles(w)
+    val files   = paths.map(p => storage.read(p).get)
+    for
+      p  <- paths.indices
+      at <- 4 until files(p).length
+    do
+      files(p)(at) = (files(p)(at) ^ 0x10).toByte
+      storage.put(paths(p), files(p))
+      files(p)(at) = (files(p)(at) ^ 0x10).toByte
+      TextIndexLookup.clear()
+      search(w.table("t"), Seq("title", "body"), "\"c c\" OR a", TextAnalyzer.default).map(
+        _.map(_.head)
+      ) shouldBe Some(Seq(1L, 2L, 3L))
+      storage.put(paths(p), files(p))
+    // Opened, and deleted before it is read
+    TextIndexLookup.clear()
+    val table = w.table("t")
+    val scan  = ScanOp(table, table.schema, None, None)
+    val spec  = SearchSpec("a", IndexedSeq("title"), TextAnalyzer.default)
+    val op    =
+      SearchIndexOp
+        .of(
+          scan,
+          spec,
+          IndexedSeq(ColRef(1, PType.Str, "title")),
+          Schema(table.schema.fields :+ Field("score", PType.Float64)),
+          false,
+          None
+        )
+        .get
+    paths.foreach(storage.delete)
+    rowsOf(op).map(_.head) shouldBe Seq(1L, 3L)
+    search(table, Seq("title"), "a", TextAnalyzer.default).isDefined shouldBe true
+    TextIndexLookup.clear()
+    search(table, Seq("title"), "a", TextAnalyzer.default) shouldBe None
   }
 
   test("should ignore a declaration it doesn't know") {
