@@ -281,13 +281,17 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
 
   /** A field of a struct type: `k varchar`, `"k" varchar`, or the type alone */
   private def structField(): DataType =
-    val t = scanner.lookAhead()
-    if t.token.isIdentifier || t.token.isKeyword then
+    val t        = scanner.lookAhead()
+    val isQuoted = t.token.isStringLiteral
+    if isQuoted || t.token.isIdentifier || t.token.isKeyword then
       consumeToken()
       val next       = scanner.lookAhead()
       val startsType = next.token.isStringLiteral || next.token.isIdentifier || next.token.isKeyword
       if startsType && !isZoneOption(next) then
         NamedType(Name.termName(t.str), dataType())
+      else if isQuoted && t.str.equalsIgnoreCase("null") then
+        // DuckDB quotes the type of NULL
+        arraysOf(NullType)
       else
         dataTypeOf(t.str)
     else

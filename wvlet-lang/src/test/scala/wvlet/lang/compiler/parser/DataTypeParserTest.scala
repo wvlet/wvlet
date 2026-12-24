@@ -139,6 +139,8 @@ class DataTypeParserTest extends UniTest:
       "record(first name:string,xs:array(int))"
     describe("STRUCT(at TIMESTAMP WITH TIME ZONE, \"date\" DATE)") shouldBe
       "record(at:timestamp,date:date)"
+    describe("STRUCT(\"firstName\" VARCHAR, \"null\" INTEGER, n \"NULL\")") shouldBe
+      "record(firstName:string,null:int,n:null)"
     describe("struct(integer, timestamp without time zone)") shouldBe "record(int,timestamp)"
   }
 

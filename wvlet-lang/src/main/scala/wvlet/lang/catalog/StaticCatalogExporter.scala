@@ -350,9 +350,11 @@ object StaticCatalogExporter extends LogSupport:
     * comment) when the type does not round-trip through the Wvlet field-type grammar
     */
   private def fieldType(dataType: DataType, typeCache: mutable.Map[String, Boolean]): String =
-    val expr    = dataType.wvExpr
-    val isValid = typeCache.getOrElseUpdate(expr, parseProbe(s"type t = {\n  c: ${expr}\n}\n"))
-    if isValid then
+    val expr = dataType.wvExpr
+    // The field-type grammar has no names for the fields of a struct
+    if DataType.hasNamedField(dataType) then
+      s"any -- original type: ${dataType.typeDescription}"
+    else if typeCache.getOrElseUpdate(expr, parseProbe(s"type t = {\n  c: ${expr}\n}\n")) then
       expr
     else
       s"any -- original type: ${expr}"
