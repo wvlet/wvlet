@@ -71,15 +71,14 @@ trait FlowRunStore extends AutoCloseable:
 
   /**
     * Atomically [[start]] the given (running) record if fewer than `concurrencyLimit` other runs of
-    * the same flow of the same project are currently in the running state. Returns true when the
-    * slot was claimed and the record was saved. Schedulers use this to enforce flow-level
-    * `concurrency:` limits
+    * the same flow of the same project are currently in the running state. The record is saved only
+    * when the slot was claimed. Schedulers use this to enforce flow-level `concurrency:` limits
     */
   def claimRunSlot(
       record: FlowRunRecord,
       concurrencyLimit: Int,
       seen: Option[FlowRunRecord] = None
-  ): Boolean
+  ): FlowRunStore.SlotClaim
 
   /**
     * Extend the liveness lease of a running run. The executor refreshes the lease periodically
@@ -112,6 +111,23 @@ trait FlowRunStore extends AutoCloseable:
 end FlowRunStore
 
 object FlowRunStore:
+  /** The answer of [[FlowRunStore.claimRunSlot]] */
+  enum SlotClaim:
+    case Claimed
+
+    /** The flow is at its limit; a later claim may succeed */
+    case NoFreeSlot
+
+    /** [[FlowRunStore.start]] would refuse the run too, so waiting for a slot is no use */
+    case RunLost
+
+  object SlotClaim:
+    private[runner] def started(applied: Boolean): SlotClaim =
+      if applied then
+        Claimed
+      else
+        RunLost
+
   /** Whether [[FlowRunStore.start]] may write `record` over `stored` */
   private[runner] def mayStart(
       stored: Option[FlowRunRecord],

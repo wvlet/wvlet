@@ -1297,12 +1297,13 @@ class FlowExecutor(
         case (Some(reg), Some(limit)) if resumeFrom.isEmpty =>
           // A run that can't be started any more would wait for a slot forever
           def claim(): Boolean =
-            val record = currentRecord(finished = false)
-            reg.claimRunSlot(record, limit, seen) || {
-              if !FlowRunStore.mayStart(reg.get(runId), seen, record) then
+            reg.claimRunSlot(currentRecord(finished = false), limit, seen) match
+              case FlowRunStore.SlotClaim.Claimed =>
+                true
+              case FlowRunStore.SlotClaim.NoFreeSlot =>
+                false
+              case FlowRunStore.SlotClaim.RunLost =>
                 stopLostRun()
-              false
-            }
           try
             var claimed = claim()
             if !claimed && waitForRunSlot then

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.log.LogSupport
@@ -250,7 +251,7 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
       record: FlowRunRecord,
       concurrencyLimit: Int,
       seen: Option[FlowRunRecord]
-  ): Boolean =
+  ): SlotClaim =
     // File-based claims cannot be made atomic across processes without lock files; this
     // best-effort implementation is atomic within a single process only
     synchronized {
@@ -259,7 +260,12 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
         !r.runId.equalsIgnoreCase(record.runId) && r.flowName == record.flowName &&
           r.project == record.project && !r.isTerminal && !r.isStaleAt(now)
       )
-      running < concurrencyLimit && start(record, seen)
+      if running < concurrencyLimit then
+        SlotClaim.started(start(record, seen))
+      else if FlowRunStore.mayStart(stored(record.runId), seen, record) then
+        SlotClaim.NoFreeSlot
+      else
+        SlotClaim.RunLost
     }
 
   override def requestCancel(runId: String): Unit =

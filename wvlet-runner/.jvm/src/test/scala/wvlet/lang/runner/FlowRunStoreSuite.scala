@@ -1,5 +1,6 @@
 package wvlet.lang.runner
 
+import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
@@ -113,9 +114,9 @@ abstract class FlowRunStoreSuite extends UniTest:
     withStore { store =>
       store.save(record("run1", "FlowA", FlowRunRecord.STATE_CANCELLED, 100L))
       val again = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 200L)
-      store.claimRunSlot(again, concurrencyLimit = 0) shouldBe false
+      store.claimRunSlot(again, concurrencyLimit = 0) shouldBe SlotClaim.NoFreeSlot
       store.get("run1").get.state shouldBe FlowRunRecord.STATE_CANCELLED
-      store.claimRunSlot(again, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(again, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
       store.get("run1").get.state shouldBe FlowRunRecord.STATE_RUNNING
     }
   }
@@ -123,30 +124,30 @@ abstract class FlowRunStoreSuite extends UniTest:
   test("claim run slots up to the concurrency limit") {
     withStore { store =>
       val first = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L)
-      store.claimRunSlot(first, concurrencyLimit = 2) shouldBe true
+      store.claimRunSlot(first, concurrencyLimit = 2) shouldBe SlotClaim.Claimed
       store.get("run1").get.stages.map(_.name) shouldBe List("src", "out")
       store.claimRunSlot(
         record("run2", "FlowA", FlowRunRecord.STATE_RUNNING, 200L),
         concurrencyLimit = 2
-      ) shouldBe true
+      ) shouldBe SlotClaim.Claimed
       // The limit is reached: the third concurrent run of FlowA is rejected
       store.claimRunSlot(
         record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L),
         concurrencyLimit = 2
-      ) shouldBe false
+      ) shouldBe SlotClaim.NoFreeSlot
       store.get("run3") shouldBe None
       // Other flows have their own slots
       store.claimRunSlot(
         record("runB", "FlowB", FlowRunRecord.STATE_RUNNING, 300L),
         concurrencyLimit = 1
-      ) shouldBe true
+      ) shouldBe SlotClaim.Claimed
 
       // Finishing a run frees its slot
       store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
       store.claimRunSlot(
         record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L),
         concurrencyLimit = 2
-      ) shouldBe true
+      ) shouldBe SlotClaim.Claimed
     }
   }
 
@@ -195,14 +196,14 @@ abstract class FlowRunStoreSuite extends UniTest:
           Some(now + 60000)
         ),
         concurrencyLimit = 1
-      ) shouldBe true
+      ) shouldBe SlotClaim.Claimed
       // A run holding a live lease still occupies its slot
       store.claimRunSlot(
         record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L).copy(leaseExpiresAtMillis =
           Some(now + 60000)
         ),
         concurrencyLimit = 1
-      ) shouldBe false
+      ) shouldBe SlotClaim.NoFreeSlot
     }
   }
 
@@ -230,7 +231,7 @@ abstract class FlowRunStoreSuite extends UniTest:
         args = Map("segment" -> "'b'"),
         runTimeMillis = Some(5678L)
       )
-      store.claimRunSlot(claimed, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(claimed, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
       store.get("run3").get.args shouldBe Map("segment" -> "'b'")
       store.get("run3").get.runTimeMillis shouldBe Some(5678L)
     }
@@ -318,14 +319,16 @@ abstract class FlowRunStoreSuite extends UniTest:
   test("claim run slots per project") {
     withStore { store =>
       val running = record("w1", "daily", FlowRunRecord.STATE_RUNNING, 100L)
-      store.claimRunSlot(running, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(running, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
       // Another project's flow of the same name has its own slots
       val sales = record("p1", "daily", FlowRunRecord.STATE_RUNNING, 200L).copy(project =
         Some("sales")
       )
-      store.claimRunSlot(sales, concurrencyLimit = 1) shouldBe true
-      store.claimRunSlot(sales.copy(runId = "p2"), concurrencyLimit = 1) shouldBe false
-      store.claimRunSlot(running.copy(runId = "w2"), concurrencyLimit = 1) shouldBe false
+      store.claimRunSlot(sales, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
+      store.claimRunSlot(sales.copy(runId = "p2"), concurrencyLimit = 1) shouldBe
+        SlotClaim.NoFreeSlot
+      store.claimRunSlot(running.copy(runId = "w2"), concurrencyLimit = 1) shouldBe
+        SlotClaim.NoFreeSlot
       store.get("p1").get.project shouldBe Some("sales")
     }
   }
@@ -360,7 +363,7 @@ abstract class FlowRunStoreSuite extends UniTest:
       store.save(run.copy(stages = Nil))
       store.refreshLease("run1", None, 1000L)
       store.cancelRequested("run1") shouldBe true
-      store.claimRunSlot(run.copy(leaseExpiresAtMillis = Some(1L)), 2) shouldBe true
+      store.claimRunSlot(run.copy(leaseExpiresAtMillis = Some(1L)), 2) shouldBe SlotClaim.Claimed
       store.cancelRequested("run1") shouldBe true
     }
   }
@@ -419,7 +422,7 @@ abstract class FlowRunStoreSuite extends UniTest:
         (1 to 10).foreach { round =>
           val start  = CountDownLatch(1)
           val claims = (0 until claimers).map { i =>
-            pool.submit[Boolean] { () =>
+            pool.submit[SlotClaim] { () =>
               start.await()
               stores(i % stores.size).claimRunSlot(
                 record(s"run${round}-${i}", s"Flow${round}", FlowRunRecord.STATE_RUNNING, i.toLong)
@@ -429,7 +432,7 @@ abstract class FlowRunStoreSuite extends UniTest:
             }
           }
           start.countDown()
-          claims.count(_.get(60, TimeUnit.SECONDS)) shouldBe limit
+          claims.map(_.get(60, TimeUnit.SECONDS)).count(_ == SlotClaim.Claimed) shouldBe limit
           stores.head.list().count(_.flowName == s"Flow${round}") shouldBe limit
         }
       finally
@@ -513,9 +516,10 @@ abstract class FlowRunStoreSuite extends UniTest:
   test("count a run's own slot as free when it claims again") {
     withStore { store =>
       val run = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(owner = Some("a"))
-      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe true
-      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe true
-      store.claimRunSlot(run.copy(runId = "run2"), concurrencyLimit = 1) shouldBe false
+      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
+      store.claimRunSlot(run, concurrencyLimit = 1) shouldBe SlotClaim.Claimed
+      store.claimRunSlot(run.copy(runId = "run2"), concurrencyLimit = 1) shouldBe
+        SlotClaim.NoFreeSlot
     }
   }
 
@@ -643,7 +647,27 @@ abstract class FlowRunStoreSuite extends UniTest:
   }
 
   test("check the owner when a run claims a slot, as the Lean model does") {
-    replayOwnership((store, record, seen) => store.claimRunSlot(record, 1, seen))
+    replayOwnership { (store, record, seen) =>
+      val claim = store.claimRunSlot(record, 1, seen)
+      // No other run of the flow holds a slot
+      claim shouldNotBe SlotClaim.NoFreeSlot
+      claim == SlotClaim.Claimed
+    }
+  }
+
+  test("tell a run that waits for a slot from one that another process took") {
+    withStore { store =>
+      val lease                              = Some(Long.MaxValue)
+      def running(id: String, owner: String) = record(id, "FlowA", FlowRunRecord.STATE_RUNNING, 1L)
+        .copy(owner = Some(owner), leaseExpiresAtMillis = lease)
+      store.claimRunSlot(running("run1", "a"), 1) shouldBe SlotClaim.Claimed
+      store.claimRunSlot(running("run2", "a"), 1) shouldBe SlotClaim.NoFreeSlot
+      store.start(running("run2", "b"), None) shouldBe true
+      // Both without and with a free slot
+      store.claimRunSlot(running("run2", "a"), 1) shouldBe SlotClaim.RunLost
+      store.claimRunSlot(running("run2", "a"), 2) shouldBe SlotClaim.RunLost
+      store.get("run2").flatMap(_.owner) shouldBe Some("b")
+    }
   }
 
 end FlowRunStoreSuite
