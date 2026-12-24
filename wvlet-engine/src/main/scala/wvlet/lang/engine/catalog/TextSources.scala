@@ -349,13 +349,21 @@ class JsonSource(
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
     partBytes: Int = CsvLayout.PartBytes,
-    val fromBytes: Boolean = true
+    val fromBytes: Boolean = true,
+    known: Option[JsonLayout] = None
 ) extends TextSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
-      SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version, parallel, fromBytes)
+      SourceDescriptor.Json(
+        name,
+        SourceDescriptor.absolute(path),
+        version,
+        parallel,
+        fromBytes,
+        version.flatMap(_ => parts).map(_.layout)
+      )
     )
 
   protected def isLocalFile: Boolean =
@@ -367,7 +375,8 @@ class JsonSource(
     version = Some(v),
     parallel = parallel,
     partBytes = partBytes,
-    fromBytes = fromBytes
+    fromBytes = fromBytes,
+    known = known.filter(_ => version.contains(v))
   )
 
   override private[engine] def isReadInParts: Boolean =
@@ -390,7 +399,12 @@ class JsonSource(
     TextInput.isGzip(path) &&
       SourceIO.readGzipPrefix(path, 4096).find(b => b < 0 || b > ' ').contains('['.toByte)
 
-  private lazy val parts: Option[Parts] =
+  private lazy val parts: Option[Parts] = known
+    .zip(version)
+    .map((layout, v) => Parts(layout, TextInput.ofFile(path, v)))
+    .orElse(findParts)
+
+  private def findParts: Option[Parts] =
     val fileVersion =
       if isLocalFile then
         TextInput.versionInParts(path, version, partBytes)
@@ -497,13 +511,23 @@ class CsvSource(
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
-    partBytes: Int = CsvLayout.PartBytes
+    partBytes: Int = CsvLayout.PartBytes,
+    known: Option[CsvLayout] = None
 ) extends TextSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
-      SourceDescriptor.Csv(name, SourceDescriptor.absolute(path), version, parallel)
+      SourceDescriptor.Csv(
+        name,
+        SourceDescriptor.absolute(path),
+        version,
+        parallel,
+        TextInput
+          .versionInParts(path, version, partBytes)
+          .filter(version.contains)
+          .map(_ => loaded.layout)
+      )
     )
 
   protected def isLocalFile: Boolean =
@@ -514,7 +538,8 @@ class CsvSource(
     path,
     version = Some(v),
     parallel = parallel,
-    partBytes = partBytes
+    partBytes = partBytes,
+    known = known.filter(_ => version.contains(v))
   )
 
   override private[engine] def isReadInParts: Boolean =
@@ -523,7 +548,12 @@ class CsvSource(
   // The parts of a large file, or the batches of any other text
   private case class Loaded(layout: CsvLayout, input: Option[TextInput], batches: IndexedSeq[Batch])
 
-  private lazy val loaded: Loaded =
+  private lazy val loaded: Loaded = known
+    .zip(version)
+    .map((layout, v) => Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty))
+    .getOrElse(load())
+
+  private def load(): Loaded =
     val fileVersion =
       if held.isEmpty then
         TextInput.versionInParts(path, version, partBytes)

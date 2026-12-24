@@ -20,14 +20,14 @@ import wvlet.lang.engine.vector.*
 import java.nio.charset.StandardCharsets
 
 /** The records that start from byte `start` until `end` of a CSV text, `rows` of them */
-private[catalog] case class CsvPart(start: Long, end: Long, rows: Int)
+private[engine] case class CsvPart(start: Long, end: Long, rows: Int)
 
 /**
   * What one pass over a CSV text finds: the names in its header, the type that all values of each
   * column have in common, and the parts that can be read on their own. The parts depend only on the
   * text and `partBytes`, so that every process cuts a file alike
   */
-private[catalog] case class CsvLayout(
+private[engine] case class CsvLayout(
     header: IndexedSeq[String],
     types: IndexedSeq[PType],
     parts: IndexedSeq[CsvPart],
@@ -93,7 +93,7 @@ private[catalog] case class CsvLayout(
 
 end CsvLayout
 
-private[catalog] object CsvLayout:
+private[engine] object CsvLayout:
   /** The bytes of a part: enough rows for a batch, and few enough to have many parts in flight */
   val PartBytes: Int = 4 * 1024 * 1024
 

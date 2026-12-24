@@ -24,14 +24,14 @@ import java.nio.charset.StandardCharsets
 import scala.collection.mutable
 
 /** The lines that start from byte `start` until `end` of a JSON Lines text, `rows` of them */
-private[catalog] case class JsonPart(start: Long, end: Long, rows: Int)
+private[engine] case class JsonPart(start: Long, end: Long, rows: Int)
 
 /**
   * What one pass over a JSON Lines text finds: its columns in the order they first appear, with the
   * type that all their values have in common ([[TypeInference]]), and the parts that can be read on
   * their own
   */
-private[catalog] case class JsonLayout(
+private[engine] case class JsonLayout(
     columns: IndexedSeq[(String, PType)],
     parts: IndexedSeq[JsonPart]
 ):
@@ -124,7 +124,7 @@ private[catalog] case class JsonLayout(
 
 end JsonLayout
 
-private[catalog] object JsonLayout:
+private[engine] object JsonLayout:
   private def window(p: JsonPart): Int = math.min(p.end - p.start, 1L << 28).toInt + 1
 
   // Add field `f` to a column of type `t` when it can be read from its bytes
