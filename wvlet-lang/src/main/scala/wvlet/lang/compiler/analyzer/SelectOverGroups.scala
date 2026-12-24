@@ -85,18 +85,23 @@ object SelectOverGroups:
       groupingBelow(child)
         .filterNot(_.isSql)
         .flatMap { g =>
-          val keys    = GroupedRows.keyItems(g, textOf)
-          val columns = GroupedRows.GroupKeys(g, textOf)
+          val keys = GroupedRows.GroupKeys(g, textOf)
           // A window reads the rows that the operators below it leave
           if items.exists(readsOtherRows) then
             None
           else
+            val ofStar   = keys.outputItems
             val selected = GroupedRows
-              .expandStars(items, keys.map(keyColumn))
-              .map(readItem(_, columns))
-            val replaced = operators(child, columns)
+              .expandStars(items, ofStar)
+              .map { item =>
+                if ofStar.exists(_ eq item) then
+                  item
+                else
+                  readItem(item, keys)
+              }
+            val replaced = operators(child, keys)
             Option.when(values.nonEmpty || readsTables || !returnsRows) {
-              (replaced(r => Project(r, keys ++ values, g.span)), selected)
+              (replaced(r => Project(r, keys.columnItems ++ values, g.span)), selected)
             }
         }
 
@@ -158,12 +163,6 @@ object SelectOverGroups:
         }
 
   end Rewriter
-
-  private def keyColumn(key: Attribute): Attribute = SingleColumn(
-    NameExpr.EmptyName,
-    key.nameExpr,
-    NoSpan
-  )
 
   private def readsOtherRows(e: Expression): Boolean =
     e match

@@ -197,18 +197,7 @@ trait PlannerAggregations:
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {
       // GroupBy without a selection: the keys, then the rows of the group
-      val keyItems =
-        baseKeyExprs
-          .indices
-          .map(i =>
-            SingleColumn(
-              NameExpr.fromString(baseKeyExprs(i)._1),
-              UnquotedIdentifier(baseKeyExprs(i)._1, NoSpan),
-              NoSpan
-            )
-          )
-          .toList
-      keyItems
+      List(AllColumns(Wildcard(NoSpan), None, NoSpan))
     }
     // Bind select items in aggregation mode
     def bindSelectItems(

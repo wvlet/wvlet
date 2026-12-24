@@ -531,9 +531,18 @@ object GroupedRows:
   }
 
   /** The keys of `g` as columns, where `nameOf` names those that the query doesn't */
-  def keyItems(g: GroupBy, nameOf: Expression => String): List[Attribute] = keysOf(g.groupingKeys)
-    .distinctBy(k => nameOf(k.child))
+  def keyItems(g: GroupBy, nameOf: Expression => String): List[Attribute] = distinctKeys(g, nameOf)
     .map(k => SingleColumn(keyName(k, nameOf), k.child, NoSpan))
+
+  private def distinctKeys(g: GroupBy, textOf: Expression => String): List[GroupingKey] = keysOf(
+    g.groupingKeys
+  ).distinctBy(k =>
+    k.child match
+      case q: QualifiedName =>
+        q.fullName
+      case other =>
+        textOf(other)
+  )
 
   /**
     * The keys of `g`, found by the expressions that read them above it
@@ -543,7 +552,33 @@ object GroupedRows:
     */
   class GroupKeys(g: GroupBy, textOf: Expression => String):
     private val columns  = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
-    private lazy val all = keysOf(g.groupingKeys).map(k => (k, textOf(k.child)))
+    private lazy val all =
+      val keys  = distinctKeys(g, textOf)
+      val names = keys.map(keyName(_, textOf))
+      keys
+        .zip(names)
+        .zipWithIndex
+        .map { case ((k, name), i) =>
+          val isUnique = names.count(isSame(_, name)) == 1
+          Key(
+            k,
+            textOf(k.child),
+            name,
+            if isUnique then
+              name
+            else
+              NameExpr.fromString(s"__wv_key${i + 1}")
+          )
+        }
+
+    /** A key with its text, its name, and the column that has it below other operators */
+    private case class Key(key: GroupingKey, text: String, name: NameExpr, column: NameExpr)
+
+    /** The keys as columns that each have a name of their own */
+    def columnItems: List[SingleColumn] = all.map(k => SingleColumn(k.column, k.key.child, NoSpan))
+
+    /** The keys by their names, read from [[columnItems]] */
+    def outputItems: List[SingleColumn] = all.map(k => SingleColumn(k.name, k.column, NoSpan))
 
     private def isColumn(e: Expression): Boolean =
       e match
@@ -554,7 +589,7 @@ object GroupedRows:
 
     private def isSame(a: NameExpr, b: NameExpr): Boolean = a.leafName.equalsIgnoreCase(b.leafName)
 
-    /** The name of the column of `g` that has the key `e`, if it is one */
+    /** The column of [[columnItems]] that has the key `e`, if it is one */
     def nameOf(e: Expression): Option[NameExpr] =
       def reads(k: GroupingKey, text: String): Boolean =
         (k.child, e) match
@@ -574,13 +609,13 @@ object GroupedRows:
           case _ =>
             text == textOf(e)
       all.collectFirst {
-        case (k, text) if reads(k, text) =>
-          keyName(k, textOf)
+        case k if reads(k.key, k.text) =>
+          k.column
       }
 
     /** Whether a key is the name that a select gives a column: `group by x select x = n` */
-    def isSelectAlias(name: String): Boolean = all.exists { (k, _) =>
-      k.child match
+    def isSelectAlias(name: String): Boolean = all.exists { k =>
+      k.key.child match
         case i: Identifier =>
           !isColumn(i) && i.leafName.equalsIgnoreCase(name)
         case _ =>

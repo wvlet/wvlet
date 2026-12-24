@@ -521,6 +521,35 @@ class GroupedRowsTest extends UniTest:
     sql shouldNotContain "last("
   }
 
+  for (op, columns) <- List(
+      ""                  -> "a.k, b.k, list({a: {k: a.k, s: a.s, n: a.n}, b: {k: b.k, w: b.w}})",
+      "select *"          -> "a.k, b.k, list({a: {k: a.k, s: a.s, n: a.n}, b: {k: b.k, w: b.w}})",
+      "limit 9\nselect *" -> "a.k, b.k, list({a: {k: a.k, s: a.s, n: a.n}, b: {k: b.k, w: b.w}})",
+      "limit 9\nselect a.k, b.k"                             -> "a.k, b.k",
+      "limit 9\nselect b.k, a.n.sum as x"                    -> "b.k, sum(a.n)",
+      "order by b.k\nselect a.k, b.k"                        -> "a.k, b.k",
+      "limit 9\nwhere b.k is null\nselect a.k, a.n.sum as x" -> ""
+    )
+  do
+    test(s"tell apart two keys of the same name: ${op.replace("\n", " | ")}") {
+      val flow =
+        s"""${defs}from t as a
+           |left join { from u | where w = 10 } as b on a.k = b.k
+           |where a.k is not null
+           |group by a.k, b.k
+           |${op}""".stripMargin
+      val expected =
+        if columns.isEmpty then
+          FlowRows.duckdb("select 'b', 3")
+        else
+          FlowRows.duckdb(
+            s"${cte}select ${columns} from t as a left join (select * from u where w = 10) as b " +
+              "on a.k = b.k where a.k is not null group by a.k, b.k"
+          )
+      unordered(FlowRows.engine(flow)) shouldBe unordered(expected)
+      unordered(FlowRows.generated(flow)) shouldBe unordered(expected)
+    }
+
   for q <- List(
       "select * from t group by s, k, n",
       "select distinct * from t group by s, k, n",
