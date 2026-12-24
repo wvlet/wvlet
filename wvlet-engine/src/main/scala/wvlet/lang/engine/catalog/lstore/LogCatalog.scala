@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
@@ -479,10 +480,19 @@ class LogCatalog private (
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
-    CatalogExpiry.checkRetained(this, None, at, s"branch ${branch}")
+    val what = s"branch ${branch}"
+    CatalogExpiry.checkRetained(this, None, at, what)
     val created = LogBranches.create(database, name, branch, at)
-    // The branch starts with this branch's floors, so its reads of expired versions fail too
+    // Check again now that expiry passes find the branch: one that didn't has recorded its floors
+    // (`Reuse.lean`)
     val f = floor
+    try
+      CatalogExpiry.checkRetained(this, f, None, at, what)
+    catch
+      case e: WvletLangException =>
+        dropBranch(name)
+        throw e
+    // The branch starts with this branch's floors, so its reads of expired versions fail too
     if f != BranchFloor() then
       RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f)))
     created

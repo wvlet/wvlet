@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBatch
 import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
 import wvlet.uni.util.ULID
 
@@ -114,6 +115,7 @@ class StagedChanges private (
         checkNotDiscarded()
         // Staged only once it is durable
         persist(nextOps, nextConds)
+        checkReused(staged)
         ops = nextOps
         conditions = nextConds
         overlayState = trial
@@ -128,6 +130,44 @@ class StagedChanges private (
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("Putting workspace files in a transaction with a request id isn't supported")
+
+  // Checks that the versions `staged` names are retained, now that expiry passes find them in
+  // `staging/` and keep their files (`Reuse.lean`). Any pass that didn't has recorded its floors
+  private def checkReused(staged: Seq[CatalogOp]): Unit =
+    val reused =
+      if trial then
+        Nil
+      else
+        staged.flatMap(StagedChanges.reusedBy(branch, _))
+    if reused.nonEmpty then
+      val floor = catalog.floor
+      try
+        reused.foreach { r =>
+          val view   = catalog.at(r.seq)
+          val tables =
+            r.table.fold((view.tables.map(_._1) ++ view.workspaces.map(_._1)).toSeq)(Seq(_))
+          if r.table.isEmpty then
+            CatalogExpiry.checkRetained(catalog, floor, None, r.seq, s"branch ${branch}")
+          tables.foreach { id =>
+            val name = view
+              .table(id)
+              .map(_.name)
+              .orElse(view.workspace(id).map(_.name))
+              .getOrElse(id.toString)
+            CatalogExpiry.checkRetained(catalog, floor, Some(id), r.seq, name)
+          }
+        }
+      catch
+        case e: WvletLangException =>
+          // Not staged, so it pins nothing
+          if ops.isEmpty then
+            catalog.storage.delete(stagingPath)
+          else
+            persist(ops, conditions)
+          throw e
+    end if
+
+  end checkReused
 
   private def refs(op: CatalogOp): CatalogOp =
     op match
@@ -432,6 +472,33 @@ object StagedChanges:
     "wvlet",
     trial = true
   )
+
+  /** A version that a changeset of `branch` names: of one table or workspace, or of all */
+  private[lstore] case class Reused(branch: String, table: Option[LogId], seq: Long)
+
+  private def reusedBy(branch: String, op: CatalogOp): Option[Reused] =
+    op match
+      case RestoreTable(t, _, seq, _) =>
+        Some(Reused(branch, Some(t), seq))
+      case CloneTable(_, parent, forkSeq, _) =>
+        Some(Reused(branch, Some(parent), forkSeq))
+      case CreateSnapshot(_, t, seq) =>
+        Some(Reused(branch, t, seq))
+      case _ =>
+        None
+
+  /** The versions that the open changesets of the database in `storage` name */
+  private[lstore] def reused(storage: LogStorage): Seq[Reused] =
+    val paths = storage.list("staging/", limit = Int.MaxValue).toIndexedSeq
+    LogCatalog
+      .parallelCalls(paths.size)(i => storage.read(paths(i)))
+      .flatten
+      .map(LogBatchCodec.decode)
+      .flatMap(b =>
+        b.transactions
+          .flatMap(_.operations)
+          .flatMap(op => reusedBy(b.batchId, CatalogCodec.decode(op)))
+      )
 
   /** The attempt ids of changesets staged and neither committed nor discarded */
   def pending(catalog: LogCatalog): Seq[String] = catalog

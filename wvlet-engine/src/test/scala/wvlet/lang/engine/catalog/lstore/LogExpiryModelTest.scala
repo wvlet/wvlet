@@ -14,12 +14,15 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
+
+import java.util.concurrent.atomic.AtomicInteger
 
 import scala.collection.mutable
 import scala.util.Random
@@ -30,7 +33,8 @@ import scala.util.Random
   * clones, branches, snapshots, roots, subscriptions, Iceberg exports, and commits during a pass
   */
 class LogExpiryModelTest extends UniTest:
-  private val cols = Seq(ColumnDef("id", "long"))
+  private val cols  = Seq(ColumnDef("id", "long"))
+  private val types = Seq(0 -> PType.Int64)
 
   // Runs `onRecord` once, right after the next pass recorded its floors, and counts the reads of
   // each partition set
@@ -64,7 +68,13 @@ class LogExpiryModelTest extends UniTest:
       if put && path.startsWith(RetentionRecord.folder) then
         val f = onRecord
         onRecord = None
+        // The reads of another process don't count
+        val before = synchronized(reads.toMap)
         f.foreach(_())
+        synchronized {
+          reads.clear()
+          reads ++= before
+        }
       put
 
     def copy(): PassStorage =
@@ -76,8 +86,14 @@ class LogExpiryModelTest extends UniTest:
 
   end PassStorage
 
-  // Random commits. A clone or restore checks the floor when it commits, so none reads a version
-  // that the pass it lands in expires
+  // A random change: `stage` prepares it on a copy of the database and returns what commits it, and
+  // `names` is the version it names, of one table or of all
+  private class Change(
+      val stage: LogCatalog => () => Unit,
+      val names: Option[(Option[LogId], Long)] = None
+  )
+
+  // Random commits, staged as commands stage theirs
   private class History(seed: Int):
     val rnd           = Random(seed)
     private var paths = 0
@@ -96,10 +112,10 @@ class LogExpiryModelTest extends UniTest:
       else
         paths += 1
         val path = s"partition_sets/${t}/${paths}.parquet"
-        val set  = PartitionSets.encode(t.toString, version, Nil, files)
+        val set  = PartitionSets.encode(t.toString, version, types, files)
         storage =>
           storage.put(path, set)
-          AttachPartitionSet(t, version, PartitionSets.pointer(path, set, Nil, files))
+          AttachPartitionSet(t, version, PartitionSets.pointer(path, set, types.map(_._1), files))
 
     private def newFiles(t: LogId): Seq[DataFile] =
       val n =
@@ -113,11 +129,22 @@ class LogExpiryModelTest extends UniTest:
       }
 
     /** A random commit on the state of `c`, to run on any copy of its database */
-    def next(c: LogCatalog): LogCatalog => Unit =
-      val v                                                             = c.latest
-      val tables                                                        = v.tables.toSeq
-      def commit(ops: Seq[LogStorage => CatalogOp]): LogCatalog => Unit =
-        x => x.commit(ops.map(_(x.database)))
+    def next(c: LogCatalog): Change =
+      val v      = c.latest
+      val tables = v.tables.toSeq
+      def commit(
+          ops: Seq[LogStorage => CatalogOp],
+          names: Option[(Option[LogId], Long)] = None
+      ): Change = Change(
+        x =>
+          val tx = x.begin()
+          tx.stage(ops.map(_(x.database)))
+          () =>
+            tx.commit()
+            ()
+        ,
+        names
+      )
       def append(t: LogId, version: Int): Seq[LogStorage => CatalogOp] =
         val files = newFiles(t)
         val op    = adding(t, version, files)
@@ -152,7 +179,7 @@ class LogExpiryModelTest extends UniTest:
               if seq >= floor.of(id).max(1L) && seq < v.seq && v.readable(seq) &&
                 c.at(seq).table(id).isDefined
             yield (id, seq)
-          pick(choices).fold((_: LogCatalog) => ()) { (id, seq) =>
+          pick(choices).fold(commit(Nil)) { (id, seq) =>
             val name  = nextName()
             val want  = c.at(seq).files(id)
             val last  = c.relations.tables.versions(id).last
@@ -163,32 +190,33 @@ class LogExpiryModelTest extends UniTest:
                 Nil
               else
                 Seq((_: LogStorage) => RetireAll(id), adding(id, 1, files))
-            val restore = commit((_ => RestoreTable(id, name, seq, None)) +: again)
-            x =>
-              if seq >= x.floor.of(id) then
-                restore(x)
+            commit((_ => RestoreTable(id, name, seq, None)) +: again, Some((Some(id), seq)))
           }
         case 9 if tables.nonEmpty =>
           val (t, _) = pick(tables).get
           val name   = nextName()
           val at     = v.seq - rnd.nextInt(3)
-          x =>
-            if at >= x.floor.of(t) then
-              x.commit(Seq(CloneTable(name, t, at)))
+          if at >= c.floor.of(t) && c.at(at).table(t).isDefined then
+            commit(Seq(_ => CloneTable(name, t, at)), Some((Some(t), at)))
+          else
+            commit(Nil)
         case 10 if rnd.nextInt(4) == 0 =>
           val name = nextName()
           val of   = pick(tables).filter(_ => rnd.nextBoolean()).map(_._1)
-          commit(Seq(_ => CreateSnapshot(name, of, v.seq)))
+          commit(Seq(_ => CreateSnapshot(name, of, v.seq)), Some((of, v.seq)))
         case 10 if tables.nonEmpty =>
           val (t, _) = pick(tables).get
           val name   = nextName()
-          _.database
-            .put(
-              s"${IcebergExport.folderOf(IcebergExport.scopeOf(c), name)}export.json",
-              IcebergExport
-                .Exported(t.toString, name, v.seq, false, 1, v.files(t).map(_._2.file.path))
-                .encode
-            )
+          Change(x =>
+            () =>
+              x.database
+                .put(
+                  s"${IcebergExport.folderOf(IcebergExport.scopeOf(c), name)}export.json",
+                  IcebergExport
+                    .Exported(t.toString, name, v.seq, false, 1, v.files(t).map(_._2.file.path))
+                    .encode
+                )
+          )
         case 11 if tables.nonEmpty =>
           val (t, _) = pick(tables).get
           val days   = rnd.nextInt(3)
@@ -196,7 +224,7 @@ class LogExpiryModelTest extends UniTest:
             Seq(_ => SetProperties(t, Map(RetentionPolicy.VersionsProperty -> (days + 1).toString)))
           )
         case _ =>
-          _ => ()
+          commit(Nil)
       end match
 
     end next
@@ -241,9 +269,11 @@ class LogExpiryModelTest extends UniTest:
   end administer
 
   test("should delete the files that expiry by its definition deletes") {
-    var expired     = 0
-    var expiredSets = 0
-    (0 until LogExpiryModelTest.histories).foreach { seed =>
+    val expired     = AtomicInteger()
+    val expiredSets = AtomicInteger()
+    val seeds       = LogExpiryModelTest.seeds
+    TaskRunner.inParallel(TaskRunner.default, seeds.size) { i =>
+      val seed    = seeds(i)
       val h       = History(seed)
       val storage = PassStorage()
       val main    = LogCatalog.create(storage)
@@ -252,7 +282,7 @@ class LogExpiryModelTest extends UniTest:
           administer(main, h, step)
         else
           val c = onEach(main, h)
-          h.next(c)(c)
+          h.next(c).stage(c)()
         if h.rnd.nextInt(8) == 0 then
           val policy = RetentionPolicy(
             0,
@@ -268,20 +298,30 @@ class LogExpiryModelTest extends UniTest:
             storage.ahead += 2 * LogStorage.GraceMillis
           val now    = System.currentTimeMillis() + storage.ahead + 1000L
           val oracle = storage.copy()
+          // A command that staged its change before the pass commits during it, or after it
           val during =
             Option.when(h.rnd.nextInt(3) == 0) {
               val b = onEach(main, h)
-              val f = h.next(b)
-              (s: LogStorage) => f(LogCatalog.open(s, branch = b.branch))
+              (b.branch, h.next(b))
             }
-          storage.onRecord = during.map(f => () => f(storage))
-          oracle.onRecord = during.map(f => () => f(oracle))
-          val expected = FullExpiry.expire(LogCatalog.open(oracle), policy, now)
+          val late                              = h.rnd.nextBoolean()
+          def staged(s: LogStorage): () => Unit =
+            during.fold(() => ())((b, f) => f.stage(LogCatalog.open(s, branch = b)))
+          val (commitHere, commitOracle) = (staged(storage), staged(oracle))
+          if !late then
+            storage.onRecord = Some(commitHere)
+            oracle.onRecord = Some(commitOracle)
+          val expected = FullExpiry.expire(
+            LogCatalog.open(oracle),
+            policy,
+            now,
+            during.filter(_ => late).flatMap((b, f) => f.names.map((table, seq) => (b, table, seq)))
+          )
           storage.reads.clear()
           val roots = storage.rootsPut
           val pass  = main.expire(Some(policy), now)
-          expired += pass.files
-          expiredSets += pass.partitionSets
+          expired.addAndGet(pass.files)
+          expiredSets.addAndGet(pass.partitionSets)
           val at = s"seed ${seed}, step ${step}"
           (at, pass.files, pass.partitionSets) shouldBe (at, expected._1, expected._2)
           (at, FullExpiry.files(storage).diff(FullExpiry.files(oracle))) shouldBe (at, Nil)
@@ -289,15 +329,23 @@ class LogExpiryModelTest extends UniTest:
           // Truncating the log may read the sets a new root merges, or those of a newer root
           if storage.rootsPut == roots && pass.logBatches == 0 then
             (at, storage.reads.filter(_._2 > 1).toSeq) shouldBe (at, Nil)
+          if late then
+            commitHere()
+          (at, FullExpiry.missing(storage)) shouldBe (at, Nil)
         end if
       }
     }
     info(s"Expired ${expired} files and ${expiredSets} partition sets")
-    (expired > 1000 && expiredSets > 10) shouldBe true
+    (expired.get > 60 * seeds.size && expiredSets.get > seeds.size / 2) shouldBe true
   }
 
 end LogExpiryModelTest
 
 object LogExpiryModelTest:
-  /** Histories one test run replays */
-  val histories: Int = 16
+  /** The histories a run replays: 16, or those of `LSTORE_EXPIRY_SEEDS`, such as `0-4999` */
+  def seeds: IndexedSeq[Int] =
+    sys.env.get("LSTORE_EXPIRY_SEEDS").map(_.split("-").map(_.toInt)) match
+      case Some(bounds) =>
+        bounds.head to bounds.last
+      case None =>
+        0 until 16

@@ -807,10 +807,12 @@ object CatalogExpiry:
     // after the latest record and before the next one is put: a subscription created after this
     // read puts that record first (LogSubscriptions.create), so the put fails and reads them again
     var subscriptions = Map.empty[String, Seq[(Long, SubscriptionRecord)]]
+    var previous      = before
     val mergeBases    = LogMerges.pins(branches, now)
     val record        =
       RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
+        previous = current
         subscriptions = LogSubscriptions.byBranch(storage)
         val pins   = pinsOf(subscriptions, now)
         val merges = StagedMerges.pins(storage, branches, now)
@@ -828,18 +830,17 @@ object CatalogExpiry:
         )
       }
     markStale(branches, subscriptions, now)
-    // Read the exports after recording the floors: an export pins its files before it checks that
-    // its version is retained (IcebergExport.write), so one of the two sees the other
-    val exported = IcebergExport.exportedPaths(
-      storage,
-      branches.map((b, _) => IcebergExport.scopeOf(b))
-    )
-    val scope = ExpiryScope(
-      branches.map((b, h) => ExpiryBranch(b, record.floorOf(b.branchId), h)).toIndexedSeq,
-      sets,
-      readAbsorbed = last.forall(!_.held.subsetOf(exported))
-    )
-    val (unread, pinned) = scope.gone(exported)
+    // What names an old version pins it before it checks that the version is retained, so of the
+    // check and these reads, one sees the other (`Reuse.lean`). In this order: a changeset goes
+    // from `staging/` only after its commit, which the heads read next then show
+    val reused  = StagedChanges.reused(storage)
+    val current = withNewBranches(c, branches, previous, record)
+    // An export pins its files the same way (IcebergExport.write)
+    val held_ =
+      IcebergExport.exportedPaths(storage, current.map(b => IcebergExport.scopeOf(b.catalog))) ++
+        reusedPaths(current, reused, sets)
+    val scope = ExpiryScope(current, sets, readAbsorbed = last.forall(!_.held.subsetOf(held_)))
+    val (unread, pinned) = scope.gone(held_)
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
     val gone = unread.values.toSeq.sortBy(r => (r.isSet, r.path))
     // Files an earlier pass deleted are not counted again
@@ -863,10 +864,64 @@ object CatalogExpiry:
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)
         )
       }
-    val held = pinned ++ last.toSeq.flatMap(_.held).filter(exported.contains)
+    val held = pinned ++ last.toSeq.flatMap(_.held).filter(held_.contains)
     (Expiry(now_.floor, tables, goneSets.size), record, held)
 
   end expireFiles
+
+  // The branches of a pass at their heads now, and those created since it listed them. A new
+  // branch's creator checked its fork against the floors of `previous`, the record before this
+  // pass's, so those are its floors until it has its own
+  private def withNewBranches(
+      c: LogCatalog,
+      known: Seq[(LogCatalog, Long)],
+      previous: RetentionRecord,
+      record: RetentionRecord
+  ): IndexedSeq[ExpiryBranch] =
+    val listed                           = LogBranches.list(c.database, LogCatalog.parallelCalls)
+    val ids                              = known.map(_._1.branchId).toSet
+    val byId                             = listed.map(b => b.id -> b).toMap
+    def floorOf(id: String): BranchFloor =
+      byId.get(id) match
+        case Some(b) if !previous.branches.contains(id) =>
+          floorOf(b.parentId)
+        case _ =>
+          previous.floorOf(id)
+    val added = listed
+      .filterNot(b => ids.contains(b.id))
+      .map(b => ExpiryBranch(c.onBranch(b.name, listed), floorOf(b.id), 0L))
+    (known.map((b, _) => ExpiryBranch(b, record.floorOf(b.branchId), 0L)) ++ added)
+      .map(b => b.copy(head = b.catalog.head))
+      .toIndexedSeq
+
+  // The files and partition sets that the versions `reused` read. One whose partition sets are
+  // gone expired before its changeset was staged, which then fails its check
+  private def reusedPaths(
+      branches: Seq[ExpiryBranch],
+      reused: Seq[StagedChanges.Reused],
+      sets: PassPartitionSets
+  ): Set[String] =
+    val out = collection.mutable.Set.empty[String]
+    for
+      r <- reused
+      b <- branches.find(_.catalog.branch == r.branch)
+      if r.seq <= b.head && b.catalog.latest.readable(r.seq)
+    do
+      val relations = b.catalog.relations
+      val view      = CatalogView(relations, r.seq, sets)
+      val setPaths  =
+        relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+      r.table
+        .fold(view.tables.map(_._1).toSeq)(Seq(_))
+        .filter(view.table(_).isDefined)
+        .foreach { id =>
+          val needed = view.liveSets(id).flatMap(setPaths.get).toSet
+          if needed.subsetOf(present(b.catalog.database, needed)) then
+            readAt(view, id, setPaths, out)
+        }
+    out.toSet
+
+  end reusedPaths
 
   /**
     * The subscriptions that pin a branch's floors at `now`, from [[LogSubscriptions.byBranch]], and
@@ -907,8 +962,17 @@ object CatalogExpiry:
     * below the floor of branch `c` and no named snapshot pins it
     */
   def checkRetained(c: LogCatalog, table: Option[LogId], seq: Long, what: String): Unit =
-    val floor = c.retention.floorOf(c.branchId)
-    val f     = table.fold(floor.floor)(floor.of)
+    checkRetained(c, c.floor, table, seq, what)
+
+  /** [[checkRetained]] against `floor`, the branch's floor as just read */
+  private[lstore] def checkRetained(
+      c: LogCatalog,
+      floor: BranchFloor,
+      table: Option[LogId],
+      seq: Long,
+      what: String
+  ): Unit =
+    val f = table.fold(floor.floor)(floor.of)
     if seq < f then
       val pinned = c
         .latest

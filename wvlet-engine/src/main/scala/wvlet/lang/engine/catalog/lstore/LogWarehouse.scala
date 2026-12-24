@@ -978,8 +978,10 @@ class LogWarehouse(
     val table =
       committed(target) { (tx, view) =>
         // The schema named by the target wins over the table's schema at `at`
-        val in   = requireSchema(view, target).map(tx.ref)
-        val t    = tx.ref(id)
+        val in = requireSchema(view, target).map(tx.ref)
+        val t  = tx.ref(id)
+        // Before reading the version's files, which expiry keeps only once it is staged
+        tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
         val want = c.at(at).files(id)
         if c.at(at).deleteFiles(id).nonEmpty then
           throw StatusCode
@@ -992,7 +994,6 @@ class LogWarehouse(
             (view.files(id), view.deleteFiles(id))
           else
             (c.at(last).files(id), c.at(last).deleteFiles(id))
-        tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
         if want.map(_._1) != now.map(_._1) || deletes.nonEmpty then
           tx.stage(Seq(RetireAll(t)))
           want

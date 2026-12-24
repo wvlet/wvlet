@@ -110,9 +110,15 @@ object FullExpiry:
   /**
     * A whole pass at `now` over `main`: records the floors, deletes the expired files, truncates
     * the logs, then deletes the data files and partition sets of tables that nothing names. Returns
-    * how many files and partition sets expired
+    * how many files and partition sets expired. `staged` is the version an open changeset of a
+    * branch names, of one table or all of them, whose files stay
     */
-  def expire(main: LogCatalog, policy: RetentionPolicy, now: Long): (Int, Int) =
+  def expire(
+      main: LogCatalog,
+      policy: RetentionPolicy,
+      now: Long,
+      staged: Option[(String, Option[LogId], Long)] = None
+  ): (Int, Int) =
     val storage  = main.database
     val branches = CatalogExpiry.branchesOf(main).map(b => b -> b.head)
     def scopes   = CatalogExpiry.branchesOf(main).map(IcebergExport.scopeOf)
@@ -121,11 +127,26 @@ object FullExpiry:
         val pins = CatalogExpiry.pinsOf(LogSubscriptions.byBranch(storage), now)
         RetentionRecord(policy, CatalogExpiry.floorsOf(branches, policy, current, now, pins))
       }
+    // Commits that landed since the floors were computed count too
+    val current = branches.map((b, _) => b -> b.head)
+    val pinned  = mutable.Set.empty[String]
+    staged.foreach { (branch, table, seq) =>
+      current
+        .map(_._1)
+        .find(_.branch == branch)
+        .foreach { b =>
+          val setPaths =
+            b.relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+          table
+            .fold(b.at(seq).tables.map(_._1).toSeq)(Seq(_))
+            .foreach(readAt(b.at(seq), _, setPaths, pinned))
+        }
+    }
     val keep =
-      branches.flatMap((b, h) => kept(b, record.floorOf(b.branchId), h)).toSet ++
+      current.flatMap((b, h) => kept(b, record.floorOf(b.branchId), h)).toSet ++ pinned ++
         IcebergExport.exportedPaths(storage, scopes)
     val gone =
-      branches
+      current
         .flatMap((b, h) => referenced(b, h))
         .toMap
         .values
@@ -145,6 +166,40 @@ object FullExpiry:
     (gone.count(!_.isSet), gone.count(_.isSet))
 
   end expire
+
+  /** The files that a retained version of some branch reads and `storage` doesn't have */
+  def missing(storage: LogStorage): Seq[String] =
+    val stored = storage.list("", limit = Int.MaxValue).toSet
+    val main   = LogCatalog.open(storage)
+    CatalogExpiry
+      .branchesOf(main)
+      .flatMap { c =>
+        val head     = c.head
+        val floor    = c.floor
+        val setPaths =
+          c.relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+        def check(at: Long, table: Option[LogId], retained: LogId => Boolean): Seq[String] =
+          val v = c.at(at)
+          v.tables
+            .toSeq
+            .filter((id, _) => table.forall(_ == id) && retained(id))
+            .flatMap { (id, t) =>
+              val sets  = v.liveSets(id).flatMap(setPaths.get).toSeq
+              val files =
+                if sets.forall(stored.contains) then
+                  (v.files(id) ++ v.deleteFiles(id)).map(_._2.file.path)
+                else
+                  Nil
+              (sets ++ files)
+                .filterNot(stored.contains)
+                .map(p => s"${t.name} of ${c.branch} at version ${at}: ${p}")
+            }
+        val from = (floor.floor +: floor.tables.values.toSeq).min.min(head).max(1L)
+        (from to head).flatMap(at => check(at, None, id => at >= floor.of(id).min(head))) ++
+          c.latest.snapshots.toSeq.flatMap((_, s) => check(s.seq, s.table, _ => true))
+      }
+
+  end missing
 
   /** The data files and the partition sets of tables in `storage`, without those of roots */
   def files(storage: LogStorage): Seq[String] =
