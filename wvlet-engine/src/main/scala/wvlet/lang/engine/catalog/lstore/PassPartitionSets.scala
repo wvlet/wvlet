@@ -15,7 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.lstore.RowVersion
 
-import scala.collection.concurrent.TrieMap
+import java.util.concurrent.ConcurrentHashMap
+import scala.jdk.CollectionConverters.*
 
 /**
   * The partition sets of one pass over a whole database, such as expiry: each is read once from
@@ -24,8 +25,8 @@ import scala.collection.concurrent.TrieMap
   * for the object's lifetime, so keep one only as long as the pass
   */
 private[lstore] class PassPartitionSets(source: PartitionSetSource) extends PartitionSetSource:
-  private val own   = TrieMap.empty[String, IndexedSeq[(Int, PartitionRow)]]
-  private val roots = TrieMap.empty[String, IndexedSeq[RootFile]]
+  private val own   = ConcurrentHashMap[String, IndexedSeq[(Int, PartitionRow)]]().asScala
+  private val roots = ConcurrentHashMap[String, IndexedSeq[RootFile]]().asScala
 
   /**
     * Reads those of the tables' partition sets `sets` and of the root partition sets `rootSets`
