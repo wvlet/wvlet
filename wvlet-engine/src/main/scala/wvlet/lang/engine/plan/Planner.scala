@@ -28,6 +28,7 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.DBType
+import wvlet.lang.engine.catalog.lstore.DeletedLogTable
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
@@ -1044,6 +1045,11 @@ class Planner(
     */
   private def withFolderFiles(s: TableSource): TableSource =
     pinned(s) match
+      case d: DeletedLogTable =>
+        d.planned(
+          enabled(Optimization.LStoreDeleteFileScans),
+          enabled(Optimization.LogCatalogPruning)
+        )
       case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
         withFolderFiles(l.withoutCatalogStats)
       case l: LogTable if l.mapsColumns =>

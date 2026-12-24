@@ -282,7 +282,8 @@ end TableSource
   * row count of each part when the source knows it (e.g. from Parquet row-group metadata), and is
   * empty otherwise. `bytes` holds the estimated bytes reading each part holds at once (a Parquet
   * row group's decode, [[ScanDecodeBudget.rowGroupBytes]]) when the source knows them, and is empty
-  * otherwise. `remote` tells that reading a part waits for requests to another host
+  * otherwise. `remote` tells that reading a part waits for requests to another host. Without
+  * `exactRows`, a part may return fewer rows than `rows` says
   */
 case class ScanSplits(
     parts: IndexedSeq[() => Iterator[Batch]],
@@ -291,7 +292,8 @@ case class ScanSplits(
     bytes: IndexedSeq[Long] = IndexedSeq.empty,
     ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None,
     buckets: IndexedSeq[Int] = IndexedSeq.empty,
-    remote: Boolean = false
+    remote: Boolean = false,
+    exactRows: Boolean = true
 )
 
 object ScanSplits:
@@ -1665,6 +1667,21 @@ class ParquetSource(
       None
     else
       folder.flatMap(_.bucketSplits(spec, column))
+
+  /**
+    * The parts of [[scanSplits]] of the files whose path `keep` accepts, even a single one or none,
+    * with each part's position in `paths` as its bucket. None when the files aren't read one by one
+    */
+  private[catalog] def fileScanSplits(
+      spec: ScanSpec,
+      paths: IndexedSeq[String],
+      keep: Int => Boolean
+  ): Option[ScanSplits] =
+    folder match
+      case Some(f: ParquetFolder) =>
+        f.splitsOfFiles(spec, paths, keep)
+      case _ =>
+        None
 
   /** One part per row group the filter doesn't skip (in every file of a [[folder]]) */
   override def scanSplits(spec: ScanSpec): Option[ScanSplits] =

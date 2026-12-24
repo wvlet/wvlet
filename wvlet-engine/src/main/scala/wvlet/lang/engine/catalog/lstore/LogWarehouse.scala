@@ -3037,7 +3037,7 @@ class LogWarehouse(
       id: LogId,
       key: String,
       files: Seq[(FileId, PartitionRow)]
-  ): Seq[WarehousePart] =
+  ): Seq[LogPart | MappedLogPart] =
     val older     = olderFiles(view, id, files)
     lazy val cols = columnsOf(view, id)
     files.map { (_, p) =>

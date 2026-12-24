@@ -350,6 +350,28 @@ private[catalog] final class ParquetFolder(
     else
       fileSplits(spec)
 
+  /**
+    * The parts of [[scanSplits]] of the files that `keep` accepts by their positions in `paths`,
+    * with that position as each part's bucket. None when `paths` aren't this folder's files
+    */
+  def splitsOfFiles(
+      spec: ScanSpec,
+      paths: IndexedSeq[String],
+      keep: Int => Boolean
+  ): Option[ScanSplits] =
+    // uni lists local files by absolute path
+    val at       = paths.map(SourceDescriptor.absolute).zipWithIndex.toMap
+    val position = listing.files.map((p, _) => at.getOrElse(SourceDescriptor.absolute(p), -1))
+    Option.when(!position.contains(-1)) {
+      val kept: Int => Boolean = i => keep(position(i))
+      (
+        if listing.isPartitioned || evolved then
+          partitionSplits(spec, Some(position), keep = kept)
+        else
+          fileSplits(spec, Some(position), Some(kept))
+      ).getOrElse(ScanSplits(IndexedSeq.empty, () => ()))
+    }
+
   override def bucketCount(column: String): Option[Int] = dataset.bucketCounts.get(column)
 
   override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = dataset
@@ -385,7 +407,8 @@ private[catalog] final class ParquetFolder(
   private def partitionSplits(
       spec: ScanSpec,
       bucketOf: Option[Int => Int] = None,
-      minParts: Int = 1
+      minParts: Int = 1,
+      keep: Int => Boolean = _ => true
   ): Option[ScanSplits] =
     val keys = listing.keys
     val cols = spec.columns.getOrElse(schema.names)
@@ -427,7 +450,7 @@ private[catalog] final class ParquetFolder(
           ParquetFolder.decideKeys(f, partitionValue(i, _))
     val selected = files
       .indices
-      .filter(i => chosen(listing.files(i)._1))
+      .filter(i => keep(i) && chosen(listing.files(i)._1))
       .flatMap(i => decided(i).map(i -> _))
       .map { (i, rf) =>
         val fs = fileSpec(i, rf)
@@ -495,7 +518,7 @@ private[catalog] final class ParquetFolder(
         val read = selected.map(_._1).toSet
         files
           .indices
-          .filterNot(read)
+          .filter(i => keep(i) && !read(i))
           .foreach(i => OperatorStats.recordRowGroups(0, files(i).rowGroupCount, 0))
       Some(
         ScanSplits(
@@ -541,14 +564,31 @@ private[catalog] final class ParquetFolder(
     Option.when(k >= 0)(listing.values(i)(k))
 
   /** One part per row group of every file of a plain folder that `spec` doesn't skip */
-  private def fileSplits(spec: ScanSpec, bucketOf: Option[Int => Int] = None): Option[ScanSplits] =
-    val groups   = selectedRowGroups(spec)
+  private def fileSplits(
+      spec: ScanSpec,
+      bucketOf: Option[Int => Int] = None,
+      keep: Option[Int => Boolean] = None
+  ): Option[ScanSplits] =
+    val groups =
+      keep match
+        case None =>
+          selectedRowGroups(spec)
+        case Some(k) =>
+          eachFooter(files.size)(i =>
+            if k(i) then
+              files(i).selectedRowGroups(spec)
+            else
+              IndexedSeq.empty
+          )
     val selected = files.indices.map(i => i -> groups(i))
     val total    = selected.map(_._2.size).sum
     if total <= 1 && bucketOf.isEmpty then
       None
     else
-      selected.foreach((i, groups) => files(i).recordRead(spec, groups))
+      selected.foreach((i, groups) =>
+        if keep.forall(_(i)) then
+          files(i).recordRead(spec, groups)
+      )
       val kept    = selected.filter(_._2.nonEmpty)
       val holders = kept.map((i, groups) => ParquetFolder.FileHolder(files(i), spec, groups))
       Some(
@@ -567,6 +607,8 @@ private[catalog] final class ParquetFolder(
           remote = isRemote
         )
       )
+
+  end fileSplits
 
 end ParquetFolder
 
