@@ -191,7 +191,10 @@ def place (f : Fleet) : Nat → Placement.State → List Placed × Placement.Sta
       let (ps, s'') := place f fuel s'
       (p :: ps, s'')
 
-def randomTaskOp (r : Nat) (s : Placement.State) (next : Nat) : String × Placement.State × Nat :=
+/-- How long a task that needs its machine alone lets others pass. -/
+def window : Nat := 10
+
+def randomTaskOp (r : Nat) (s : Placement.State) (next now : Nat) : String × Placement.State × Nat :=
   let kind := r / 65536 % 12
   let r1 := nextRandom r
   let c1 := r1 / 65536
@@ -211,8 +214,8 @@ def randomTaskOp (r : Nat) (s : Placement.State) (next : Nat) : String × Placem
       Placement.submit t s, next + 1)
   else if kind < 8 then
     let live := (List.range machines.length).filter fun m => c1 / 6 ^ m % 6 != 0
-    let (ps, s') := place ⟨machineOf, live.contains⟩ s.waiting.length s
-    (jobj [("op", jstr "dispatch"), ("live", jnats live),
+    let (ps, s') := place ⟨machineOf, live.contains, now, window⟩ s.waiting.length s
+    (jobj [("op", jstr "dispatch"), ("now", toString now), ("live", jnats live),
       ("started", jarr (ps.map fun p => jnats [p.1.id, p.2]))], s', next)
   else if kind < 10 then
     let i := id ((nth s.running c1).map (·.1.id))
@@ -227,12 +230,12 @@ def randomTaskOp (r : Nat) (s : Placement.State) (next : Nat) : String × Placem
 def randomTaskRun : Nat → Nat → Placement.State → Nat → List String
   | 0, _, _, _ => []
   | n + 1, r, s, next =>
-    let (json, s', next') := randomTaskOp r s next
+    let (json, s', next') := randomTaskOp r s next (3 * (40 - n))
     json :: randomTaskRun n (nextRandom (nextRandom (nextRandom r))) s' next'
 
 def taskRuns : List String :=
   (List.range 100).map fun i =>
-    jarr (randomTaskRun 40 (nextRandom (i * 104729 + 31)) ⟨[], []⟩ 0)
+    jarr (randomTaskRun 40 (nextRandom (i * 104729 + 31)) ⟨[], [], []⟩ 0)
 
 def machineJson (m : Machine) : String :=
   jobj [("cpus", toString m.cpus), ("memory", toString m.memory),
@@ -246,6 +249,7 @@ def fixture : String :=
     ",\n  " ++ jstr "runs" ++ ": " ++ jlines runs ++
     ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++
     ",\n  " ++ jstr "machines" ++ ": " ++ jarr (machines.map machineJson) ++
+    ",\n  " ++ jstr "window" ++ ": " ++ toString window ++
     ",\n  " ++ jstr "taskRuns" ++ ": " ++ jlines taskRuns ++ "\n}\n"
 
 end Wvlet.JobQueue.Traces

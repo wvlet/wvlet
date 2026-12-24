@@ -260,6 +260,7 @@ class JobQueueConformanceTest extends UniTest:
     val runs     = fixture.list("taskRuns")
     runs.size shouldBe 100
     var starts                                                         = 0
+    var now                                                            = 0L
     def indexes(op: Map[String, JSONValue], key: String): List[String] = op.list(key).map(_.toJSON)
     runs
       .zipWithIndex
@@ -270,7 +271,9 @@ class JobQueueConformanceTest extends UniTest:
             .map((m, n) =>
               n.toString -> MachineCapacity(m.int("cpus"), m.int("memory"), m.int("benchCores"))
             )
-            .toMap
+            .toMap,
+          fixture.int("window"),
+          () => now
         )
         val asked = scala.collection.mutable.Map.empty[String, List[String]]
         Map("run" -> run)
@@ -284,9 +287,16 @@ class JobQueueConformanceTest extends UniTest:
                 asked(id) = indexes(op, "machines")
                 placement.submit(
                   id,
-                  TaskNeeds(op.int("cpus"), op.int("memory"), op.bool("alone"), op.bool("bench"))
+                  TaskNeeds(
+                    op.int("cpus"),
+                    op.int("memory"),
+                    op.bool("alone"),
+                    op.bool("bench"),
+                    asksForOne = asked(id).size == 1
+                  )
                 )
               case "dispatch" =>
+                now = op.int("now")
                 val live                = indexes(op, "live").toSet
                 def allowed(id: String) = asked(id).filter(live.contains)
                 val started             =
@@ -308,7 +318,7 @@ class JobQueueConformanceTest extends UniTest:
                 placement.giveBack(op.int("id").toString)
           }
       }
-    starts shouldBe 750
+    starts shouldBe 752
   }
 
 end JobQueueConformanceTest
