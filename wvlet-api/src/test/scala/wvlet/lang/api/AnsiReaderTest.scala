@@ -107,4 +107,40 @@ class AnsiReaderTest extends UniTest:
       List(AnsiSpan("ok", none.withColor(AnsiColor.Named(2))))
   }
 
+  test("should pass only styles and progress on to a terminal") {
+    def terminal(text: String): String = AnsiFilter(keepsStyles = true).read(text)
+    terminal(s"${e}[1;31mred${e}[0m\n10%\r${e}[K100%") shouldBe
+      s"${e}[1;31mred${e}[0m\n10%\r${e}[K100%"
+    terminal(s"a${e}[1Gb") shouldBe "a\rb"
+    // Links, titles, moves, a cleared screen, and requests that a terminal would answer
+    terminal(s"${e}]8;;https://example.com${e}\\x${e}]8;;${e}\\") shouldBe "x"
+    terminal(s"${e}]0;t\u0007a${e}[2J${e}[5Ab${e}[6nc${e}cd\u0007\b") shouldBe "abcd"
+    // One without an end in its line ends there
+    terminal(s"a${e}]0;title\nb") shouldBe "a\nb"
+  }
+
+  test("should drop all sequences of a text for a file") {
+    val f = AnsiFilter(keepsStyles = false)
+    f.read(s"${e}[31mred${e}[0m\tx\r\n${e}[Kb") shouldBe "red\tx\r\nb"
+    f.reset() shouldBe ""
+  }
+
+  test("should read a sequence that is split between two parts") {
+    val text = s"a${e}[1;31mb${e}]8;;https://example.com${e}\\c${e}(Bd${e}[0me\nf"
+    (0 to text.length).foreach { n =>
+      val f = AnsiFilter(keepsStyles = true)
+      f.read(text.take(n)) + f.read(text.drop(n)) shouldBe s"a${e}[1;31mbcd${e}[0me\nf"
+    }
+    val f = AnsiFilter(keepsStyles = true)
+    text.map(c => f.read(c.toString)).mkString shouldBe s"a${e}[1;31mbcd${e}[0me\nf"
+    f.reset() shouldBe s"${e}[0m"
+    // Without an end, only so much is held back
+    val g = AnsiFilter(keepsStyles = true)
+    g.read(s"a${e}]0;" + "x" * 5000) shouldBe "a"
+    g.read("b") shouldBe "b"
+    g.reset() shouldBe ""
+    // A line of characters that each start a string without an end
+    plain("\u009d" * 100000 + "x") shouldBe "x"
+  }
+
 end AnsiReaderTest
