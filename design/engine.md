@@ -169,6 +169,8 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 - Yielding between batches was measured and not shipped ([plan](../plans/2026-11-27-fair-cpu-follow-ups.md)): SF10 lineitem morsel parts are one batch each, and the fair queue already gives a waiting short query the next free thread within about 1 ms, so running its tasks inline in a long query's task (even with batches cut into 16K-row slices) didn't move the mixed bench beyond its noise.
 - `FairPool` submitters only append to a concurrent inbox and release a semaphore permit; workers drain the inbox into the queue under its lock, so submitters never wait for the workers. A single monitor shared by submitters and workers measured 2–7% slower on TPC-H SF1 wall.
 - `FairTaskQueueTest` (shared, also on JS) checks levels, shares, and the within-level order with explicit times; `ThreadPoolRunnerFairTest` checks group propagation and that a short group's tasks run ahead of a long group's queued ones.
+- `EngineConcurrentQueriesTest` runs the TPC-H queries from several threads on one engine, in memory and spilling, and compares their rows with one query at a time.
+- Between queries, an engine thread keeps the Parquet buffers it read with: at most 56 MB per thread, by the limits of uni's `PageBuffers`, `FetchBuffers`, and `LevelBuffers`. They are nearly all of the heap left after a suite, and no query's `MemoryContext` counts them.
 
 ## Accelerators (GPU offload)
 
