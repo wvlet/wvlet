@@ -1,3 +1,7 @@
+---
+sidebar_label: C, C++, and Rust
+---
+
 # C / C++ / Rust (embedded engine)
 
 :::info Preview

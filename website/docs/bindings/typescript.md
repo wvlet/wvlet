@@ -1,3 +1,7 @@
+---
+sidebar_label: TypeScript and JavaScript
+---
+
 # TypeScript/JavaScript SDK
 
 The Wvlet TypeScript SDK compiles Wvlet queries to SQL in Node.js or in the browser. The compiler is pure JavaScript, with no native library or server.

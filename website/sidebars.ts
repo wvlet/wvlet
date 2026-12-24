@@ -1,8 +1,8 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
 /**
- * The docs sidebar follows a reader's tasks: get started, learn the language, keep tables, build
- * pipelines, connect other databases and tools, then internals. Doc ids are file paths under docs/
+ * The docs sidebar follows a reader's tasks: get started, choose where to run, learn the language,
+ * keep tables, build pipelines, connect data sources, then tools and internals. Doc ids are file paths under docs/
  * without the extension, so a page can sit in any category without moving its file (and changing
  * its URL). List every new page here: docusaurus.config.ts derives the llms-full.txt order from
  * this list. When a page moves, add a redirect from its old URL in docusaurus.config.ts.
@@ -15,12 +15,55 @@ const sidebars: SidebarsConfig = {
       collapsed: false,
       items: [
         'index',
+        'why-wvlet',
         'usage/install',
         'syntax/quick-start',
         'syntax/coming-from-sql',
         'usage/playground',
         'usage/repl',
         'for-ai-agents',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Run Wvlet Anywhere',
+      collapsed: false,
+      items: [
+        'engines/index',
+        {
+          type: 'category',
+          label: 'Wvlet Engine',
+          link: {type: 'doc', id: 'engines/wvlet-engine'},
+          items: ['engines/wvlet-engine-performance', 'engines/wvlet-engine-gpu'],
+        },
+        'engines/duckdb',
+        'engines/trino',
+        'engines/snowflake',
+        'usage/cli',
+        {
+          type: 'category',
+          label: 'Your Application',
+          link: {type: 'doc', id: 'bindings/index'},
+          items: [
+            'engines/wvlet-engine-embedding',
+            'bindings/python',
+            'bindings/jvm',
+            'bindings/jdbc',
+            'bindings/c',
+            'bindings/typescript',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Server and Cluster',
+          link: {type: 'doc', id: 'usage/remote-server'},
+          items: [
+            'usage/server-setup',
+            'usage/ui',
+            'engines/wvlet-engine-cluster',
+            'engines/wvlet-engine-cluster-deploy',
+          ],
+        },
       ],
     },
     {
@@ -84,66 +127,35 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
-      label: 'Connectors',
+      label: 'Connect Data Sources',
       link: {type: 'doc', id: 'connectors/index'},
       items: [
-        'usage/cli',
-        'engines/duckdb',
-        'engines/trino',
-        'engines/snowflake',
-        'connectors/iceberg-rest',
-        'connectors/unity-catalog',
-        'connectors/oltp',
         'usage/connectors',
         'usage/federated-queries',
         'usage/federated-queries-reference',
+        'connectors/iceberg-rest',
+        'connectors/unity-catalog',
+        'connectors/oltp',
+        'usage/slack',
         'usage/catalog-import',
       ],
     },
     {
       type: 'category',
-      label: 'Tools and Integrations',
-      items: [
-        'usage/cli-reference',
-        'usage/ui',
-        'usage/vscode',
-        'development/syntax-highlighting',
-        'usage/slack',
-        'usage/server-setup',
-        'usage/remote-server',
-        'engines/wvlet-engine-cluster',
-        'engines/wvlet-engine-cluster-deploy',
-        {
-          type: 'category',
-          label: 'Language Bindings',
-          link: {type: 'doc', id: 'bindings/index'},
-          items: [
-            'engines/wvlet-engine-embedding',
-            'bindings/jvm',
-            'bindings/jdbc',
-            'bindings/c',
-            'bindings/python',
-            'bindings/typescript',
-          ],
-        },
-      ],
+      label: 'CLI and Editors',
+      items: ['usage/cli-reference', 'usage/vscode', 'development/syntax-highlighting'],
     },
     {
       type: 'category',
       label: 'Internals',
       items: [
-        {type: 'doc', id: 'engines/wvlet-engine', label: 'Wvlet Engine'},
-        'development/compiler-internals',
         'development/design',
+        'development/compiler-internals',
         'development/grammar',
         'development/sql-grammar',
-        'engines/wvlet-engine-performance',
-        'engines/wvlet-engine-gpu',
-        {
-          type: 'category',
-          label: 'Contributing',
-          items: ['development/build', 'development/benchmark', 'development/release'],
-        },
+        'development/build',
+        'development/benchmark',
+        'development/release',
       ],
     },
   ],

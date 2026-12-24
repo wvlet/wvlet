@@ -1,3 +1,8 @@
+---
+sidebar_label: Catalog Import
+description: "Save your database's table schemas as Wvlet declarations, so that queries type-check in an editor or CI without connecting to the database."
+---
+
 # Importing Database Catalogs
 
 `wvlet catalog import` scans your database once and saves each table's schema as Wvlet `table`
