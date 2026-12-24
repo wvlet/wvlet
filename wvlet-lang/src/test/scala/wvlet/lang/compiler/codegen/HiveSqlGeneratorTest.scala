@@ -94,6 +94,8 @@ class HiveSqlGeneratorTest extends UniTest:
       "from table(values (1, 10)) as t(id, x)"
     printSQL("select * from (values (1, 10)) as t") shouldContain "from (values (1, 10)) as t"
     printSQL("select * from (values (1, 10))") shouldContain "from (values (1, 10)) as wv_values"
+    printSQL("select * from (values (1)) cross join (values (2))") shouldContain
+      "(values (2)) as wv_values2"
     printSQL("select * from (values 1, 2) as t(id)") shouldContain
       "from table(values (1), (2)) as t(id)"
     generateSQL("from [[1, 10]] as t(id, x)").replaceAll("\\s+", " ") shouldContain

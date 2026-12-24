@@ -3853,6 +3853,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
+  private var unnamedValues = 0
+
+  // Table values joined in one FROM need different aliases
+  private def nextValuesAlias(): String =
+    unnamedValues += 1
+    if unnamedValues == 1 then
+      "wv_values"
+    else
+      s"wv_values${unnamedValues}"
+
   /** A table value in FROM, with its alias and the names of its columns */
   private def tableValue(v: Values, alias: Option[NameExpr], columns: Option[List[NamedType]])(using
       sc: SyntaxContext
@@ -3861,7 +3871,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     dbType match
       case DBType.Hive if columns.isEmpty || v.rows.isEmpty =>
         // Hive requires an alias, and rejects one that starts with an underscore
-        group(wl(rows, "as", alias.map(expr).getOrElse(text("wv_values"))))
+        group(wl(rows, "as", alias.map(expr).getOrElse(text(nextValuesAlias()))))
       case DBType.Hive =>
         // The alias of a table function can name the columns, that of a subquery can't
         group(wl(text("table") + rows, "as", alias.map(tableAliasOf(_, columns))))
