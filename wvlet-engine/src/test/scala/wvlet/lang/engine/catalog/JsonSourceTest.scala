@@ -126,6 +126,9 @@ class JsonSourceTest extends UniTest:
               " \t"
             case 2 =>
               "[1, 2]"
+            case 4 =>
+              // What the parser takes beyond strict JSON, and an integer of 19 digits
+              "{\"a\": 1234567890123456789, /* x */ \"b\": 1e3,}"
             case 3 =>
               "  " + randomObject(r, 2, 2) + " "
             case _ =>
@@ -153,7 +156,13 @@ class JsonSourceTest extends UniTest:
           // Every part opens the file, so that a long text has at most about 30 of them
           val least = 1 + bytes.length / 30
           Seq(least, least + 1 + r.nextInt(10), 40 + r.nextInt(100)).foreach { partBytes =>
-            val s = JsonSource("x", path, parallel = r.nextBoolean(), partBytes = partBytes)
+            val s = JsonSource(
+              "x",
+              path,
+              parallel = r.nextBoolean(),
+              partBytes = partBytes,
+              fromBytes = r.nextInt(4) > 0
+            )
             (clue, shown(s, s.scan(ScanSpec()))) shouldBe (clue, want)
             (clue, shown(s, splits(s, ScanSpec()))) shouldBe (clue, want)
             if s.scanSplits(ScanSpec()).isDefined then
@@ -161,6 +170,8 @@ class JsonSourceTest extends UniTest:
             val columns = r.shuffle(whole.schema.names.toList).take(2)
             val spec    = ScanSpec(columns = Some(columns))
             (clue, shown(s, splits(s, spec))) shouldBe (clue, shown(whole, whole.scan(spec)))
+            val asBytes = spec.copy(plainStringBytes = true)
+            (clue, shown(s, splits(s, asBytes))) shouldBe (clue, shown(whole, whole.scan(spec)))
           }
         }
       }
@@ -359,6 +370,8 @@ class JsonSourceTest extends UniTest:
       Seq(true, false).foreach { parallel =>
         val d = JsonSource("x", path, parallel = parallel).descriptor.get
         SourceDescriptor.open(d).asInstanceOf[JsonSource].parallel shouldBe parallel
+        val f = JsonSource("x", path, fromBytes = parallel).descriptor.get
+        SourceDescriptor.open(f).asInstanceOf[JsonSource].fromBytes shouldBe parallel
       }
     }
   }

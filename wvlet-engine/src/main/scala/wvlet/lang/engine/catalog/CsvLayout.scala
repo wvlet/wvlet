@@ -241,13 +241,16 @@ private[catalog] object CsvLayout:
 
 end CsvLayout
 
-/** The values of one column of a [[CsvPart]] */
+/** The values of one column of a [[CsvPart]] or a [[JsonPart]] */
 private[catalog] sealed abstract class CsvColumn(rows: Int):
   protected var n                     = 0
   protected var nulls: Array[Boolean] = null
 
   /** Add the cell in bytes `from` until `to` of `b`, not empty and of the column's type */
   def add(b: Array[Byte], from: Int, to: Int, escaped: Boolean): Unit
+
+  /** Add a value of the column's type, not null */
+  def addValue(v: Any): Unit
   def result(): Vec
 
   def addNull(): Unit =
@@ -277,12 +280,20 @@ private[catalog] object CsvColumn:
       values(n) = CsvCell.longOf(b, from, to)
       n += 1
 
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[Long]
+      n += 1
+
     def result(): Vec = LongVec(PType.Int64, values, nulls)
 
   private final class Doubles(rows: Int) extends CsvColumn(rows):
     private val values                                                  = new Array[Double](rows)
     def add(b: Array[Byte], from: Int, to: Int, escaped: Boolean): Unit =
       values(n) = CsvCell.doubleOf(b, from, to)
+      n += 1
+
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[Double]
       n += 1
 
     def result(): Vec = DoubleVec(values, nulls)
@@ -296,6 +307,10 @@ private[catalog] object CsvColumn:
           s.replace("\"\"", "\"")
         else
           s
+      n += 1
+
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[String]
       n += 1
 
     def result(): Vec = StrVec(values, nulls)
@@ -338,6 +353,10 @@ private[catalog] object CsvColumn:
       n += 1
       offsets(n) = used
 
+    def addValue(v: Any): Unit =
+      val b = v.asInstanceOf[String].getBytes(StandardCharsets.UTF_8)
+      add(b, 0, b.length, escaped = false)
+
     override def addNull(): Unit =
       super.addNull()
       offsets(n) = used
@@ -353,6 +372,7 @@ private[catalog] object CsvColumn:
       CsvCell.valueOf(b, from, to)
     )
 
+    def addValue(v: Any): Unit   = values.add(v)
     override def addNull(): Unit = values.addNull()
     def result(): Vec            = values.result()
 

@@ -42,41 +42,79 @@ private[catalog] case class JsonLayout(
     val p = parts(k)
     4 * (p.end - p.start) + 8L * p.rows * columns
 
-  /** The rows of part `k` of `input`, with the columns at positions `read` */
-  def read(input: TextInput, k: Int, read: IndexedSeq[Int]): Batch =
+  /**
+    * The rows of part `k` of `input`, with the columns at positions `read`. With `stringBytes`,
+    * strings are held as their bytes ([[StrVec.ofBytes]]). With `fromBytes`, values are read from
+    * the bytes of a line where [[JsonFields]] accepts it
+    */
+  def read(
+      input: TextInput,
+      k: Int,
+      read: IndexedSeq[Int],
+      stringBytes: Boolean,
+      fromBytes: Boolean
+  ): Batch =
     val part  = parts(k)
     val names = JsonColumns(columns.map(_._1))
     val types = read.map(columns(_)._2).toArray
-    val out   = types.map(VecBuilder(_, part.rows))
-    val row   = new Array[JSONValue](columns.size)
+    val out   = types.map(
+      CsvColumn(_, part.rows, (part.end - part.start) / math.max(1, columns.size), stringBytes)
+    )
+    // By column: the value of a line, and the field of a line that is read from its bytes
+    val row    = new Array[JSONValue](columns.size)
+    val at     = new Array[Int](columns.size)
+    val fields = JsonFields()
+
+    def add(c: Int, v: JSONValue): Unit =
+      TypeInference.valueAs(JsonRows.toValue(v), types(c)) match
+        case null =>
+          out(c).addNull()
+        case x =>
+          out(c).addValue(x)
+
     input.reading { r =>
-      val lines = JsonLines(r, input.size, part.start, JsonLayout.window(part))
-      var n     = 0
+      val lines                     = JsonLines(r, input.size, part.start, JsonLayout.window(part))
+      def checked(column: Int): Int =
+        if column < 0 then
+          throw r.changed
+        column
+
+      var n = 0
       while lines.next(part.end) do
         if (n & 1023) == 0 then
           QueryToken.check()
         n += 1
         if n > part.rows then
           throw r.changed
-        java.util.Arrays.fill(row.asInstanceOf[Array[AnyRef]], null)
-        JsonLayout.fieldsOf(lines.value) { (i, name, v) =>
-          val c = names.indexOf(name, i)
-          if c < 0 then
-            throw r.changed
-          row(c) = v
-        }
-        var c = 0
-        while c < out.length do
-          row(read(c)) match
-            case null =>
+        if fromBytes && lines.scan(fields) then
+          val b = lines.data
+          java.util.Arrays.fill(at, -1)
+          var i = 0
+          while i < fields.count do
+            at(checked(names.indexOf(b, fields.nameStarts(i), fields.nameEnds(i), i))) = i
+            i += 1
+          var c = 0
+          while c < out.length do
+            val f = at(read(c))
+            if f < 0 || fields.kinds(f) == JsonFields.Null then
               out(c).addNull()
-            case v =>
-              TypeInference.valueAs(JsonRows.toValue(v), types(c)) match
-                case null =>
-                  out(c).addNull()
-                case x =>
-                  out(c).add(x)
-          c += 1
+            else if !JsonLayout.addBytes(out(c), types(c), b, fields, f) then
+              add(c, JsonLines.parseValue(b, fields.starts(f), fields.ends(f)))
+            c += 1
+        else
+          java.util.Arrays.fill(row.asInstanceOf[Array[AnyRef]], null)
+          JsonLayout.fieldsOf(lines.value) { (i, name, v) =>
+            row(checked(names.indexOf(name, i))) = v
+          }
+          var c = 0
+          while c < out.length do
+            row(read(c)) match
+              case null =>
+                out(c).addNull()
+              case v =>
+                add(c, v)
+            c += 1
+      end while
       if n != part.rows then
         throw r.changed
     }
@@ -89,21 +127,53 @@ end JsonLayout
 private[catalog] object JsonLayout:
   private def window(p: JsonPart): Int = math.min(p.end - p.start, 1L << 28).toInt + 1
 
+  // Add field `f` to a column of type `t` when it can be read from its bytes
+  private def addBytes(
+      column: CsvColumn,
+      t: PType,
+      b: Array[Byte],
+      fields: JsonFields,
+      f: Int
+  ): Boolean =
+    val from  = fields.starts(f)
+    val to    = fields.ends(f)
+    val kind  = fields.kinds(f)
+    val reads =
+      t match
+        case PType.Int64 =>
+          kind == JsonFields.Integer
+        case PType.Float64 =>
+          kind == JsonFields.Integer || kind == JsonFields.Decimal
+        case PType.Bool =>
+          kind == JsonFields.Bool
+        case PType.Str =>
+          kind == JsonFields.PlainString
+        case _ =>
+          false
+    if reads then
+      if kind == JsonFields.PlainString then
+        column.add(b, from + 1, to - 1, escaped = false)
+      else
+        column.add(b, from, to, escaped = false)
+    reads
+
   /**
-    * The layout of `input`, whose parts are typed as tasks with `parallel`. None for a text that is
-    * one JSON array or object, which only a reader of the whole text can parse
+    * The layout of `input`, whose parts are typed as tasks with `parallel`, and from the bytes of a
+    * line where [[JsonFields]] accepts it with `fromBytes`. None for a text that is one JSON array
+    * or object, which only a reader of the whole text can parse
     */
   def of(
       input: TextInput,
       parallel: Boolean = true,
-      partBytes: Int = CsvLayout.PartBytes
+      partBytes: Int = CsvLayout.PartBytes,
+      fromBytes: Boolean = true
   ): Option[JsonLayout] =
     Option.when(isLines(input)) {
       val step    = CsvLayout.stepOf(input.size, partBytes)
       val n       = ((input.size + step - 1) / step).toInt
       val scanned =
         CsvLayout.each(n, parallel) { k =>
-          scan(input, step * k, math.min(input.size, step * (k + 1)))
+          scan(input, step * k, math.min(input.size, step * (k + 1)), fromBytes)
         }
       val types = mutable.LinkedHashMap.empty[String, PType]
       scanned.foreach { (_, columns) =>
@@ -144,43 +214,78 @@ private[catalog] object JsonLayout:
   }
 
   // The lines that start from `from` until `until`, and the types of their values by column
-  private def scan(input: TextInput, from: Long, until: Long): (JsonPart, Seq[(String, PType)]) =
-    input.reading { r =>
-      val lines = JsonLines(
-        r,
-        input.size,
-        math.max(0L, from - 1),
-        math.min(until - from, 1L << 28).toInt + 1
-      )
-      if from > 0 then
-        lines.skipLine(until)
-      val start = lines.position
-      val names = JsonColumns(Nil)
-      val types = mutable.ArrayBuffer.empty[PType]
-      // The types of a line, of which only the last value of a name counts
-      val row  = mutable.ArrayBuffer.empty[PType]
-      var rows = 0
-      while lines.next(until) do
-        if (rows & 1023) == 0 then
-          QueryToken.check()
-        rows += 1
+  private def scan(
+      input: TextInput,
+      from: Long,
+      until: Long,
+      fromBytes: Boolean
+  ): (JsonPart, Seq[(String, PType)]) = input.reading { r =>
+    val lines = JsonLines(
+      r,
+      input.size,
+      math.max(0L, from - 1),
+      math.min(until - from, 1L << 28).toInt + 1
+    )
+    if from > 0 then
+      lines.skipLine(until)
+    val start = lines.position
+    val names = JsonColumns(Nil)
+    val types = mutable.ArrayBuffer.empty[PType]
+    // The types of a line, of which only the last value of a name counts
+    val row = mutable.ArrayBuffer.empty[PType]
+
+    def added(c: Int): Int =
+      if c == types.size then
+        types += PType.Null
+        row += PType.Null
+      c
+
+    val fields = JsonFields()
+    var rows   = 0
+    while lines.next(until) do
+      if (rows & 1023) == 0 then
+        QueryToken.check()
+      rows += 1
+      if fromBytes && lines.scan(fields) then
+        val b = lines.data
+        var i = 0
+        while i < fields.count do
+          val c = added(names.indexOrAdd(b, fields.nameStarts(i), fields.nameEnds(i), i))
+          row(c) = typeOf(b, fields, i, types(c))
+          i += 1
+      else
         fieldsOf(lines.value) { (i, name, v) =>
-          val c = names.indexOrAdd(name, i)
-          if c == types.size then
-            types += PType.Null
-            row += PType.Null
-          row(c) = TypeInference.typeOf(v)
+          row(added(names.indexOrAdd(name, i))) = TypeInference.typeOf(v)
         }
-        var c = 0
-        while c < row.size do
-          val t = row(c)
-          if t ne PType.Null then
-            if t ne types(c) then
-              types(c) = TypeInference.merge(types(c), t)
-            row(c) = PType.Null
-          c += 1
-      (JsonPart(start, lines.position, rows), names.names.zip(types))
-    }
+      var c = 0
+      while c < row.size do
+        val t = row(c)
+        if t ne PType.Null then
+          if t ne types(c) then
+            types(c) = TypeInference.merge(types(c), t)
+          row(c) = PType.Null
+        c += 1
+    (JsonPart(start, lines.position, rows), names.names.zip(types))
+  }
+
+  // The type of field `i`, or `known`, the type of its column so far, when that holds the value
+  private def typeOf(b: Array[Byte], fields: JsonFields, i: Int, known: PType): PType =
+    fields.kinds(i) match
+      case JsonFields.Null =>
+        PType.Null
+      case JsonFields.Bool =>
+        PType.Bool
+      case JsonFields.Integer =>
+        PType.Int64
+      case JsonFields.Decimal =>
+        PType.Float64
+      case JsonFields.Nested =>
+        if fields.fits(fields.starts(i), known) then
+          known
+        else
+          TypeInference.typeOf(JsonLines.parseValue(b, fields.starts(i), fields.ends(i)))
+      case _ =>
+        PType.Str
 
   /** Call `f` with the position, name, and value of each field of the row that `line` is */
   private inline def fieldsOf(line: JSONValue)(inline f: (Int, String, JSONValue) => Unit): Unit =
@@ -201,6 +306,9 @@ end JsonLayout
 private final class JsonColumns(initial: Seq[String]):
   private val list      = mutable.ArrayBuffer.from(initial)
   private val positions = mutable.HashMap.from(initial.zipWithIndex)
+  private val bytes     = mutable.ArrayBuffer.from(initial.map(utf8))
+
+  private def utf8(name: String): Array[Byte] = name.getBytes(StandardCharsets.UTF_8)
 
   def names: Seq[String] = list.toSeq
 
@@ -218,7 +326,33 @@ private final class JsonColumns(initial: Seq[String]):
     else
       positions(name) = list.size
       list += name
+      bytes += utf8(name)
       list.size - 1
+
+  private def isAt(i: Int, b: Array[Byte], from: Int, to: Int): Boolean =
+    i < bytes.size && {
+      val name = bytes(i)
+      var n    = 0
+      if name.length == to - from then
+        while n < name.length && name(n) == b(from + n) do
+          n += 1
+      n == to - from && n == name.length
+    }
+
+  /** The position of the name in bytes `from` until `to` of `b`, probably `guess`, or -1 */
+  def indexOf(b: Array[Byte], from: Int, to: Int, guess: Int): Int =
+    if isAt(guess, b, from, to) then
+      guess
+    else
+      indexOf(String(b, from, to - from, StandardCharsets.UTF_8), guess)
+
+  def indexOrAdd(b: Array[Byte], from: Int, to: Int, guess: Int): Int =
+    if isAt(guess, b, from, to) then
+      guess
+    else
+      indexOrAdd(String(b, from, to - from, StandardCharsets.UTF_8), guess)
+
+end JsonColumns
 
 /**
   * The lines of a text from the one at `start`, read through a window of about `window` bytes that
@@ -273,17 +407,12 @@ private[catalog] final class JsonLines(
         found = true
 
   /** The line that `next` found, parsed */
-  def value: JSONValue =
-    var ascii = true
-    var i     = from
-    while ascii && i < to do
-      ascii = buf(i) >= 0
-      i += 1
-    if ascii then
-      JSON.parse(JSONSource.fromBytes(buf, from, to - from))
-    else
-      // Malformed UTF-8 reads as replacement characters, as in a text that is read whole
-      JSON.parse(String(buf, from, to - from, StandardCharsets.UTF_8))
+  def value: JSONValue = JsonLines.parse(buf, from, to)
+
+  /** Find the fields of the line that `next` found, in the bytes of [[data]] */
+  def scan(fields: JsonFields): Boolean = fields.scan(buf, from, to)
+
+  def data: Array[Byte] = buf
 
   // The offset in the window of the line break that ends the line at `pos`, or of the text's end
   private def endOfLine(): Int =
@@ -329,5 +458,32 @@ private object JsonLines:
   private val LookAhead = 4 * 1024
   private val MaxLine   = 1 << 29
 
+  /** The JSON value in bytes `from` until `to` of `b`, of any kind */
+  def parseValue(b: Array[Byte], from: Int, to: Int): JSONValue =
+    if b(from) == '{' || b(from) == '[' then
+      parse(b, from, to)
+    else
+      // The parser takes only an object or an array on its own
+      JSON.parse(s"[${String(b, from, to - from, StandardCharsets.UTF_8)}]") match
+        case a: JSONArray =>
+          a.v.head
+        case other =>
+          other
+
+  /** The JSON object or array in bytes `from` until `to` of `b` */
+  def parse(b: Array[Byte], from: Int, to: Int): JSONValue =
+    var ascii = true
+    var i     = from
+    while ascii && i < to do
+      ascii = b(i) >= 0
+      i += 1
+    if ascii then
+      JSON.parse(JSONSource.fromBytes(b, from, to - from))
+    else
+      // Malformed UTF-8 reads as replacement characters, as in a text that is read whole
+      JSON.parse(String(b, from, to - from, StandardCharsets.UTF_8))
+
   // What String.trim removes
   private def isSpace(b: Byte): Boolean = b >= 0 && b <= ' '
+
+end JsonLines
