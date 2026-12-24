@@ -111,6 +111,41 @@ class GroupedRowsTest extends UniTest:
         "read a key by its column or by the name that the select gives it",
         "from t\ngroup by total\nselect total = n, k",
         "select n, list(k) from t group by n"
+      ),
+      (
+        "read a qualified key and an aggregate above a limit",
+        "from t as a\njoin u as b on a.k = b.k\ngroup by a.k\nlimit 10\nselect a.k, a.n.sum as total",
+        "select a.k, sum(a.n) from t as a join u as b on a.k = b.k group by a.k"
+      ),
+      (
+        "filter and sort by a qualified key above a limit",
+        "from t as a\njoin u as b on a.k = b.k\ngroup by a.k\nlimit 10\nwhere a.k = 'a'\norder by a.k\nselect a.k, a.n.sum as total",
+        "select 'a', 3"
+      ),
+      (
+        "filter groups by an aggregate that follows the order of the input",
+        "from t\norder by n desc\ngroup by k\nwhere s.first = 'y'\nselect k, s.last as l",
+        "select 'a', 'x'"
+      ),
+      (
+        "read the other table's column of the key's name as a list",
+        "from t as a\nleft join u as b on a.k = b.k\ngroup by a.k\nselect a.k, b.k as bk",
+        "select a.k, list(b.k) from t as a left join u as b on a.k = b.k group by a.k"
+      ),
+      (
+        "read the other table's column of the key's name above a limit",
+        "from t as a\nleft join u as b on a.k = b.k\ngroup by a.k\nlimit 10\nselect b.k as bk, a.n.sum as x",
+        "select list(b.k), sum(a.n) from t as a left join u as b on a.k = b.k group by a.k"
+      ),
+      (
+        "name a list as a key",
+        "from t\ngroup by k\nselect s as k",
+        "select list(s) from t group by k"
+      ),
+      (
+        "read an ordered aggregate over a window without the order of the input",
+        "from t\norder by n desc\ngroup by k\nselect k, k.last over (order by k) as l",
+        "select k, k from t group by k"
       )
     )
   do
@@ -459,6 +494,31 @@ class GroupedRowsTest extends UniTest:
   test("don't build the rows for an aggregation") {
     FlowRows.sql(s"${defs}from t\ngroup by k\nagg n.sum as total") shouldNotContain "list("
     FlowRows.sql(s"${defs}from t\ngroup by k\nselect k") shouldNotContain "list("
+  }
+
+  test("keep the order through a select with a star") {
+    val flow =
+      s"${defs}from t\norder by n desc\nselect k, s\nselect *, 1 as one\ngroup by k\nwhere k = 'a'"
+    val rows = FlowRows.duckdb(
+      s"${cte}select k, list({k: k, s: s, one: 1} order by n desc) from t where k = 'a' group by k"
+    )
+    FlowRows.engine(flow) shouldBe rows
+    FlowRows.generated(flow) shouldBe rows
+  }
+
+  test("sort within the group on Snowflake") {
+    val sql = sqlFor(
+      DBType.Snowflake,
+      "from t\norder by n\ngroup by k\nagg array_agg(s) as a, string_agg(s, ',') as b"
+    )
+    sql shouldContain "array_agg(s) within group (order by n)"
+    sql shouldContain "string_agg(s, ',') within group (order by n)"
+  }
+
+  test("read first and last of a table without a known schema as its columns") {
+    val sql = FlowRows.sql("from people as p\nselect p.first, p.last")
+    sql shouldNotContain "first("
+    sql shouldNotContain "last("
   }
 
 end GroupedRowsTest

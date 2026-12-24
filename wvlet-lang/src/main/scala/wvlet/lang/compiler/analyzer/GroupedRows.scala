@@ -398,7 +398,8 @@ object GroupedRows:
         case None =>
           s match
             case p: Project =>
-              p.copy(child = child, selectItems = selectAlso(p.selectItems, columns))
+              // A star of the engine leaves the hidden columns out
+              p.copy(child = child, selectItems = p.selectItems ++ columns)
             case _ =>
               // The engine's operators keep the columns that they don't name
               val added = columns.filter(_.nameExpr.nonEmpty)
@@ -532,20 +533,73 @@ object GroupedRows:
   /** The keys of `g` as columns, where `nameOf` names those that the query doesn't */
   def keyItems(g: GroupBy, nameOf: Expression => String): List[Attribute] = keysOf(g.groupingKeys)
     .distinctBy(k => nameOf(k.child))
-    .map { k =>
-      val name =
-        if k.name.nonEmpty && !k.name.leafName.startsWith("<") then
-          k.name
-        else
-          k.child match
-            case i: Identifier =>
-              i
-            case d: DotRef =>
-              d.name
-            case other =>
-              NameExpr.fromString(nameOf(other), k.span)
-      SingleColumn(name, k.child, NoSpan)
+    .map(k => SingleColumn(keyName(k, nameOf), k.child, NoSpan))
+
+  /**
+    * The keys of `g`, found by the expressions that read them above it
+    *
+    * @param textOf
+    *   the text of an expression, which names a key without a name
+    */
+  class GroupKeys(g: GroupBy, textOf: Expression => String):
+    private val columns  = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
+    private lazy val all = keysOf(g.groupingKeys).map(k => (k, textOf(k.child)))
+
+    private def isColumn(e: Expression): Boolean =
+      e match
+        case i: Identifier =>
+          columns.contains(i.leafName.toLowerCase)
+        case _ =>
+          false
+
+    private def isSame(a: NameExpr, b: NameExpr): Boolean = a.leafName.equalsIgnoreCase(b.leafName)
+
+    /** The name of the column of `g` that has the key `e`, if it is one */
+    def nameOf(e: Expression): Option[NameExpr] =
+      def reads(k: GroupingKey, text: String): Boolean =
+        (k.child, e) match
+          case (_, i: Identifier) if k.name.nonEmpty && isSame(k.name, i) =>
+            true
+          case (key: Identifier, i: Identifier) =>
+            isSame(key, i)
+          case (key: DotRef, i: Identifier) =>
+            // `k` is the key `a.k` of a table a, but not the field of a column a when k is a column
+            isSame(key.name, i) && !(isColumn(key.qualifier) && isColumn(i))
+          case (key: Identifier, DotRef(q: Identifier, name, _, _)) =>
+            isSame(key, name) && !isColumn(q)
+          case (DotRef(q1: Identifier, key, _, _), DotRef(q2: Identifier, name, _, _)) =>
+            isSame(q1, q2) && isSame(key, name)
+          case (_, _: Identifier) =>
+            false
+          case _ =>
+            text == textOf(e)
+      all.collectFirst {
+        case (k, text) if reads(k, text) =>
+          keyName(k, textOf)
+      }
+
+    /** Whether a key is the name that a select gives a column: `group by x select x = n` */
+    def isSelectAlias(name: String): Boolean = all.exists { (k, _) =>
+      k.child match
+        case i: Identifier =>
+          !isColumn(i) && i.leafName.equalsIgnoreCase(name)
+        case _ =>
+          false
     }
+
+  end GroupKeys
+
+  private def keyName(k: GroupingKey, textOf: Expression => String): NameExpr =
+    if k.name.nonEmpty && !k.name.leafName.startsWith("<") then
+      k.name
+    else
+      k.child match
+        case i: Identifier =>
+          i
+        case d: DotRef =>
+          d.name
+        case other =>
+          NameExpr.fromString(textOf(other), k.span)
 
   /** `items` over `g`, where a star is all that `g` returns: the keys and the rows */
   def expandStars(

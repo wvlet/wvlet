@@ -78,20 +78,15 @@ object SelectOverGroups:
 
   private class Rewriter(textOf: Expression => String, returnsRows: Boolean):
     private var values = List.empty[SingleColumn]
+    // Whether a key is read by the name of its table, which only the grouping can read
+    private var readsTables = false
 
     def over(child: Relation, items: List[Attribute]): Option[(Relation, List[Attribute])] =
       groupingBelow(child)
         .filterNot(_.isInSqlText)
         .flatMap { g =>
           val keys    = GroupedRows.keyItems(g, textOf)
-          val columns = Keys(
-            keys.map(_.nameExpr.leafName.toLowerCase).toSet,
-            keys
-              .collect { case SingleColumn(name, key, _) =>
-                textOf(key) -> name
-              }
-              .toMap
-          )
+          val columns = GroupedRows.GroupKeys(g, textOf)
           // A window reads the rows that the operators below it leave
           if items.exists(readsOtherRows) then
             None
@@ -100,13 +95,16 @@ object SelectOverGroups:
               .expandStars(items, keys.map(keyColumn))
               .map(readItem(_, columns))
             val replaced = operators(child, columns)
-            Option.when(values.nonEmpty || !returnsRows) {
+            Option.when(values.nonEmpty || readsTables || !returnsRows) {
               (replaced(r => Project(r, keys ++ values, g.span)), selected)
             }
         }
 
     /** The operators over the grouping, as a function of what computes the values at it */
-    private def operators(r: Relation, keys: Keys): (Relation => Relation) => Relation =
+    private def operators(
+        r: Relation,
+        keys: GroupedRows.GroupKeys
+    ): (Relation => Relation) => Relation =
       r match
         case _ if isGrouping(r) =>
           compute => compute(r)
@@ -127,32 +125,39 @@ object SelectOverGroups:
         case _ =>
           _ => r
 
-    private def readItem(item: Attribute, keys: Keys): Attribute =
+    private def readItem(item: Attribute, keys: GroupedRows.GroupKeys): Attribute =
       item match
-        case c: SingleColumn if readsRows(c.expr, keys.names) =>
-          val name =
-            if c.nameExpr.isEmpty && c.expr.isInstanceOf[ContextInputRef] then
-              GroupedRows.ColumnName
-            else
-              SqlGenerator.outputName(c).getOrElse(textOf(c.expr))
-          c.copy(nameExpr = NameExpr.fromString(name), expr = readValue(c.expr, keys))
+        case c: SingleColumn =>
+          val value = readValue(c.expr, keys)
+          if value eq c.expr then
+            c
+          else
+            val name =
+              if c.nameExpr.isEmpty && c.expr.isInstanceOf[ContextInputRef] then
+                GroupedRows.ColumnName
+              else
+                SqlGenerator.outputName(c).getOrElse(textOf(c.expr))
+            c.copy(nameExpr = NameExpr.fromString(name), expr = value)
         case _ =>
           item
 
-    private def readValue(e: Expression, keys: Keys): Expression =
-      if !readsRows(e, keys.names) then
-        e
-      else if keys.byText.contains(textOf(e)) then
-        keys.byText(textOf(e))
+    private def readValue(e: Expression, keys: GroupedRows.GroupKeys): Expression =
+      if readsRows(e, keys) then
+        keys
+          .nameOf(e)
+          .getOrElse {
+            val name = NameExpr.fromString(s"__wv_value${values.size + 1}")
+            values = values :+ SingleColumn(name, e, NoSpan)
+            name
+          }
       else
-        val name = NameExpr.fromString(s"__wv_value${values.size + 1}")
-        values = values :+ SingleColumn(name, e, NoSpan)
-        name
+        e.transformExpression {
+          case d: DotRef if keys.nameOf(d).isDefined =>
+            readsTables = true
+            keys.nameOf(d).get
+        }
 
   end Rewriter
-
-  /** The names of the keys of a grouping, and the name of each by the text of its expression */
-  private case class Keys(names: Set[String], byText: Map[String, NameExpr])
 
   private def keyColumn(key: Attribute): Attribute = SingleColumn(
     NameExpr.EmptyName,
@@ -170,16 +175,16 @@ object SelectOverGroups:
         e.children.exists(readsOtherRows)
 
   /** Whether `e` reads more of a group than its keys */
-  private def readsRows(e: Expression, keys: Set[String]): Boolean =
+  private def readsRows(e: Expression, keys: GroupedRows.GroupKeys): Boolean =
     e match
       case _: ContextInputRef =>
         true
       case _ if SqlGenerator.isAggregateCall(e) =>
         true
       case d: DotRef =>
-        !keys.contains(d.leafName.toLowerCase)
+        keys.nameOf(d).isEmpty && readsRows(d.qualifier, keys)
       case i: Identifier =>
-        i.nonEmpty && !keys.contains(i.leafName.toLowerCase)
+        i.nonEmpty && keys.nameOf(i).isEmpty
       case f: FunctionApply =>
         val receiver =
           f.base match

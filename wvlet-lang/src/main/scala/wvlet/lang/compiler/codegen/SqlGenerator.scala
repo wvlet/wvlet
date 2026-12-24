@@ -2511,7 +2511,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             )
           )
         case Filter(g: GroupBy, cond, span) =>
-          val h = Filter(g, havingOver(cond, g, s.selectItems), span)
+          val h = sortedHaving(Filter(g, havingOver(cond, g, s.selectItems), span), g)
           relation(
             input,
             merged.copy(
@@ -2542,19 +2542,31 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     isOwned = isAggregateCall
   )
 
+  /** `having` with the order of a sorted input in its aggregates that depend on it */
+  private def sortedHaving(having: Filter, g: GroupBy)(using SyntaxContext): Filter =
+    if OrderedAggregates.isIn(having.filterExpr) && !g.isInSqlText then
+      having.copy(filterExpr =
+        OrderedAggregates.sorted(having.filterExpr, rowsBelow(g.child).order, dbType)
+      )
+    else
+      having
+
   /**
-    * `selected` over the groups of `g`, and the input that they read: `_` is the rows of the group,
-    * and `price`, a column that isn't a key, the list of its values. The lists, and the aggregates
-    * that depend on it, keep the order of a sorted input
+    * `selected` over the groups of `g`, and the input that they and the conditions `having` read:
+    * `_` is the rows of the group, and `price`, a column that isn't a key, the list of its values.
+    * The lists, and the aggregates that depend on it, keep the order of a sorted input
     */
-  private def groupedItems(selected: List[Attribute], g: GroupBy)(using
+  private def groupedItems(selected: List[Attribute], g: GroupBy, having: List[Expression])(using
       sc: SyntaxContext
   ): (List[Attribute], Relation) =
     val items     = GroupedRows.expandStars(selected, g, e => formatter.render(0, expr(e)))
     val readsRows = !g.isInSqlText && items.exists(isGroupedItem(_, g))
     if readsRows && !returnsGroupedRows then
       groupedRowsNotSupported(g)
-    if !readsRows && !items.exists(OrderedAggregates.isIn) then
+    if !readsRows && !(
+        items ++ having
+      ).exists(OrderedAggregates.isIn)
+    then
       (items, g.child)
     else
       val rows  = Option.when(readsRows && items.exists(GroupedRows.isRows))(groupedRows(g.child))
@@ -2592,31 +2604,24 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           structOfInput(in, columns)
     )
 
-  private def isGroupedItem(item: Attribute, g: GroupBy): Boolean =
+  private def isGroupedItem(item: Attribute, g: GroupBy)(using SyntaxContext): Boolean =
     GroupedRows.isRows(item) || !(
       columnList(item, g, Nil) eq item
     )
 
   /** `price` over a `group by` whose key it isn't: the list of its values in each group */
-  private def columnList(item: Attribute, g: GroupBy, order: List[SortItem]): Attribute =
-    def isKey(name: NameExpr): Boolean = GroupedRows
-      .keysOf(g.groupingKeys)
-      .exists { k =>
-        val names =
-          k.name :: (
-            k.child match
-              case q: QualifiedName =>
-                List(q)
-              case _ =>
-                Nil
-          )
-        names.exists(n => n.nonEmpty && n.leafName.equalsIgnoreCase(name.leafName))
-      }
+  private def columnList(item: Attribute, g: GroupBy, order: List[SortItem])(using
+      SyntaxContext
+  ): Attribute =
+    lazy val keys = GroupedRows.GroupKeys(g, e => formatter.render(0, expr(e)))
     item match
       case c @ SingleColumn(_, column: (Identifier | DotRef), _)
-          if !g.isInSqlText && !c.isInSqlText && !isKey(column) &&
-            !SqlGenerator.outputName(c).exists(n => isKey(NameExpr.fromString(n))) &&
-            g.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(column.leafName)) =>
+          if !g.isInSqlText && !c.isInSqlText && keys.nameOf(column).isEmpty &&
+            !SqlGenerator.outputName(c).exists(keys.isSelectAlias) && g
+              .child
+              .relationType
+              .fields
+              .exists(_.name.name.equalsIgnoreCase(column.leafName)) =>
         val name =
           if c.nameExpr.isEmpty then
             NameExpr.fromString(column.leafName)
@@ -3052,9 +3057,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * the input that it reads
     */
   private def aggregationItems(s: Selection)(using SyntaxContext): (List[Attribute], Relation) =
-    def itemsOver(g: GroupBy): (List[Attribute], Relation) =
+    def itemsOver(g: GroupBy, having: List[Expression]): (List[Attribute], Relation) =
       def over(keys: List[Attribute], items: List[Attribute]): (List[Attribute], Relation) =
-        val (lists, input) = groupedItems(items, g)
+        val (lists, input) = groupedItems(items, g, having)
         (keys ++ lists.map(readGroupingKeys(_, g)), input)
       s match
         case p: Project =>
@@ -3065,9 +3070,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           (s.selectItems, g.child)
     s.child match
       case g: GroupBy =>
-        itemsOver(g)
-      case Filter(g: GroupBy, _, _) =>
-        itemsOver(g)
+        itemsOver(g, Nil)
+      case Filter(g: GroupBy, cond, _) =>
+        itemsOver(g, List(cond))
       case child if s.selectItems.exists(OrderedAggregates.isIn) =>
         val rows = rowsBelow(child)
         if rows.order.isEmpty then
@@ -3569,7 +3574,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val source = rowsBelow(child)
     source.joinRow match
       case None =>
-        val listed = columnsOf(child.relationType, None)
+        // The type of a select with a star doesn't list its columns
+        val listed = columnsOf(child.relationType, None).orElse {
+          GenSQL
+            .outputColumnNamesOf(child)(using ctx)
+            .filter(names =>
+              names.nonEmpty && names.forall(n => n.nonEmpty && !n.startsWith("<")) &&
+                names.map(_.toLowerCase).distinct.size == names.size
+            )
+            .map(_.map(c => GroupedColumn(None, c, NameExpr.fromString(c))))
+        }
         if listed.isEmpty && source.hasHiddenColumns then
           throw StatusCode
             .NOT_IMPLEMENTED
@@ -3707,7 +3721,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     if block.selectItems.isEmpty then
       defaultGroupItems(g)
     else
-      groupedItems(block.selectItems, g)
+      groupedItems(block.selectItems, g, block.having.map(_.filterExpr))
 
   private def groupBy(g: GroupBy, block: SQLBlock)(using sc: SyntaxContext): Doc =
     // Translate GroupBy node without any projection (select) to Agg node
@@ -3716,7 +3730,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       val newBlock = block.copy(
         selectItems = items,
         groupingKeys = g.groupingKeys,
-        groupByDistinct = g.distinct
+        groupByDistinct = g.distinct,
+        having = block.having.map(sortedHaving(_, g))
       )
       relation(input, newBlock)
     else
@@ -3986,16 +4001,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                   text(id.unquotedValue)
                 case other =>
                   expr(other)
-            val isListAgg =
+            val sortsWithinGroup =
               f.base match
                 case id: Identifier =>
-                  id.unquotedValue.equalsIgnoreCase("listagg")
+                  id.unquotedValue.toLowerCase match
+                    case "listagg" =>
+                      dbType == DBType.Trino || dbType == DBType.Snowflake
+                    case "array_agg" | "string_agg" =>
+                      dbType == DBType.Snowflake
+                    case _ =>
+                      false
                 case _ =>
                   false
             val stem =
-              if isListAgg && f.args.exists(_.orderBy.nonEmpty) &&
-                (dbType == DBType.Trino || dbType == DBType.Snowflake)
-              then
+              if sortsWithinGroup && f.args.exists(_.orderBy.nonEmpty) then
                 val ordering = f.args.flatMap(_.orderBy)
                 val args     = paren(cl(f.args.map(a => expr(a.copy(orderBy = Nil)))))
                 wl(

@@ -28,19 +28,31 @@ private[codegen] object OrderedAggregates:
 
   /** Whether `e` has such an aggregate without an ORDER BY of its own */
   def isIn(e: Expression): Boolean =
-    var found = false
-    e.traverseExpressions {
+    e match
       case f: FunctionApply if isUnordered(f) =>
-        found = true
+        true
       case i: InterpolatedString if callsOf(i).nonEmpty =>
-        found = true
-    }
-    found
+        true
+      case w: WindowApply =>
+        w.base.children.exists(isIn)
+      case _ =>
+        e.children.exists(isIn)
 
-  /** `item` with the keys `order` in its aggregates that depend on the order */
-  def sorted(item: Attribute, order: List[SortItem], dbType: DBType): Attribute =
-    if order.isEmpty || !isIn(item) then
-      item
+  /** `e` with the keys `order` in its aggregates that depend on the order */
+  def sorted[E <: Expression](e: E, order: List[SortItem], dbType: DBType): E =
+    // The function of a window call has the order of its window
+    def go(x: Expression): Expression =
+      x match
+        case f: FunctionApply if isUnordered(f) =>
+          f.copy(args = f.args.init :+ f.args.last.copy(orderBy = order))
+        case i: InterpolatedString if callsOf(i).nonEmpty =>
+          i.copy(parts = sortedParts(i, order, dbType))
+        case w: WindowApply =>
+          w.copy(base = w.base.mapChildExpressions(go))
+        case _ =>
+          x.mapChildExpressions(go)
+    if order.isEmpty || !isIn(e) then
+      e
     else if dbType == DBType.Hive then
       throw StatusCode
         .NOT_IMPLEMENTED
@@ -49,14 +61,7 @@ private[codegen] object OrderedAggregates:
             "remove the order by, or sort the values"
         )
     else
-      item
-        .transformExpression {
-          case f: FunctionApply if isUnordered(f) =>
-            f.copy(args = f.args.init :+ f.args.last.copy(orderBy = order))
-          case i: InterpolatedString if callsOf(i).nonEmpty =>
-            i.copy(parts = sortedParts(i, order, dbType))
-        }
-        .asInstanceOf[Attribute]
+      go(e).asInstanceOf[E]
 
   private def isUnordered(f: FunctionApply): Boolean =
     f.window.isEmpty && f.args.nonEmpty &&
