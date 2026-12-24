@@ -353,15 +353,35 @@ private[catalog] object CsvColumn:
       n += 1
       offsets(n) = used
 
+    // Strings that UTF-8 can't hold (half a surrogate pair), by row
+    private var unencodable = Map.empty[Int, String]
+
     def addValue(v: Any): Unit =
-      val b = v.asInstanceOf[String].getBytes(StandardCharsets.UTF_8)
+      val s = v.asInstanceOf[String]
+      val b = s.getBytes(StandardCharsets.UTF_8)
+      if String(b, StandardCharsets.UTF_8) != s then
+        unencodable += n -> s
       add(b, 0, b.length, escaped = false)
 
     override def addNull(): Unit =
       super.addNull()
       offsets(n) = used
 
-    def result(): Vec = StrVec.ofBytes(bytes, offsets, nulls, rows, ascii)
+    def result(): Vec =
+      if unencodable.isEmpty then
+        StrVec.ofBytes(bytes, offsets, nulls, rows, ascii)
+      else
+        val values =
+          Array.tabulate(rows) { i =>
+            if nulls != null && nulls(i) then
+              null
+            else
+              unencodable.getOrElse(
+                i,
+                String(bytes, offsets(i), offsets(i + 1) - offsets(i), StandardCharsets.UTF_8)
+              )
+          }
+        StrVec(values, nulls)
 
   end StringBytes
 

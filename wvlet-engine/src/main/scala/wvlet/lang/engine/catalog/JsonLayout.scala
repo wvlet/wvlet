@@ -308,7 +308,13 @@ private final class JsonColumns(initial: Seq[String]):
   private val positions = mutable.HashMap.from(initial.zipWithIndex)
   private val bytes     = mutable.ArrayBuffer.from(initial.map(utf8))
 
-  private def utf8(name: String): Array[Byte] = name.getBytes(StandardCharsets.UTF_8)
+  // Null for a name that UTF-8 can't hold (half a surrogate pair), which only an escape can write
+  private def utf8(name: String): Array[Byte] =
+    val b = name.getBytes(StandardCharsets.UTF_8)
+    if String(b, StandardCharsets.UTF_8) == name then
+      b
+    else
+      null
 
   def names: Seq[String] = list.toSeq
 
@@ -330,7 +336,7 @@ private final class JsonColumns(initial: Seq[String]):
       list.size - 1
 
   private def isAt(i: Int, b: Array[Byte], from: Int, to: Int): Boolean =
-    i < bytes.size && {
+    i < bytes.size && bytes(i) != null && {
       val name = bytes(i)
       var n    = 0
       if name.length == to - from then

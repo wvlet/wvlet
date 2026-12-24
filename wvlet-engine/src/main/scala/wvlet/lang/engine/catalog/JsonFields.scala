@@ -18,8 +18,8 @@ import wvlet.lang.engine.vector.PType
 /**
   * The fields of one JSON object, found in its bytes without building its values. Only common,
   * strict JSON is accepted. [[scan]] is false for the rest (comments, trailing commas, integers of
-  * 19 digits, escapes in names, malformed text), which the caller gives to the JSON parser, so that
-  * what is read, and what fails, is as the parser has it.
+  * 19 digits or -0, escapes in names, malformed text), which the caller gives to the JSON parser,
+  * so that what is read, and what fails, is as the parser has it.
   *
   * Field `i` has its name in bytes `nameStarts(i)` until `nameEnds(i)`, and its value of kind
   * `kinds(i)` in `starts(i)` until `ends(i)`, with the quotes of a string
@@ -230,7 +230,8 @@ private[catalog] final class JsonFields:
             -1
           else
             expEnd
-      if kind == Integer && intEnd - start > 18 then
+      // As a double, the integer -0 is 0.0
+      if kind == Integer && (intEnd - start > 18 || (start > from && b(start) == '0')) then
         -1
       else
         end

@@ -179,6 +179,28 @@ class JsonSourceTest extends UniTest:
     inParts > 100 shouldBe true
   }
 
+  test("read what bytes can't tell as the parser does") {
+    val lines = Seq(
+      """{"d": 1.5, "s": "a", "\ud800": 1}""",
+      """{"d": -0, "s": "\ud83d", "?": 2}""",
+      """{"d": -0.0, "s": "\ud83c", "?": 3}""",
+      """{"d": null, "s": null}""",
+      """{"d": 7, "s": "?"}"""
+    )
+    val bytes = lines.mkString("\n").getBytes("UTF-8")
+    val whole = JsonSource("x", "x.json", Some(bytes))
+    withFile(bytes) { path =>
+      for
+        partBytes <- Seq(1, 40, bytes.length - 1)
+        asBytes   <- Seq(true, false)
+      do
+        val s = JsonSource("x", path, partBytes = partBytes)
+        s.schema.names shouldBe whole.schema.names
+        val rows = splits(s, ScanSpec(plainStringBytes = asBytes))
+        shown(s, rows) shouldBe shown(whole, whole.scan(ScanSpec()))
+    }
+  }
+
   private def uniqueNames(v: JSONValue): JSONValue =
     v match
       case o: JSONObject =>
