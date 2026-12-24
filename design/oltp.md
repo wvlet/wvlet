@@ -11,13 +11,17 @@
 flowchart LR
   T[Transaction<br/>reads at its version] -->|CommitRequest| S[Sequencer]
   S --> R[Key-range resolvers]
-  R -->|accepted, next versions| L[Commit log<br/>one append + sync per group]
-  L --> M[LSM keyed by key, version]
+  R -->|accepted, next versions| L[Log thread<br/>one append + sync per group]
+  L -->|durable| M[LSM keyed by key, version]
   M --> A[Acknowledge]
   L -.->|truncateBefore| AR[(Object-store archive)]
 ```
 
-- `OltpStore` runs one sequencer thread. It checks requests in order, gives the accepted ones consecutive versions, appends them to the `CommitLog` as one group with one sync, applies them to the LSM, and only then acknowledges them. A commit is acknowledged only after it is durable in the log.
+- `OltpStore` runs one sequencer thread, which checks requests in order, gives the accepted ones consecutive versions, and hands them to `LogWriter`. Its thread appends them to the `CommitLog`, one group with one sync at a time, while the sequencer checks the commits of the next group. While commits come one at a time, the sequencer appends them itself. Once a group is durable, the sequencer applies it to the LSM, makes it readable, and then acknowledges it. The model is `Pipeline.lean`.
+  - Checks run against every version given out, durable or not; reads see only applied ones. So a commit is neither visible nor acknowledged before it is durable.
+  - A group is written only after the one before it is synced. Keep it so: recovery expects one unsynced group at the end of the log.
+  - A rejection is answered once the versions it was checked against are readable. Answered earlier, its retry would read the same snapshot and fail again until the sync ends.
+  - When an append, a check, or an apply fails, the store stops and fails every unacknowledged commit. The log may then hold several unacknowledged groups, each in a segment of its own, so opening it with `cutAfter` deletes the later segments before it cuts.
 - `Resolver` splits the key space into key ranges. Each range checks its part of a request: the read set under SSI, the write set under SI. A request commits only when every range accepts it, and only then do the ranges record its writes, so any split decides as one resolver would (`resolvers_decide_same`). Don't let a range record writes before the others decide.
 - The resolvers keep the writes of the last `resolverWindow` versions, and of those the newest that fit in `resolverBytes`. Dropping writes for lack of memory only rejects more transactions, which keeps every guarantee (`extra_rejections`). A read version older than the writes they keep, or older than the resolvers' first check (such as before a restart), is rejected like a conflict: both fail with `COMMIT_CONFLICT`, and the client retries the transaction, or the server does for a whole block ([language path](#language-path)).
 - The log is `SegmentCommitLog` (local segment files), `ReplicatedCommitLog` on 3 `LogNode`s over uni HTTP, whose append returns once a majority synced it, or [`ObjectCommitLog`](#log-on-an-object-store).
@@ -26,7 +30,7 @@ flowchart LR
   - Builds before this layout read the zero tail of a rolled segment as damage, so they can't open a log written by a newer build. The OLTP store has no release yet, so there is no protocol feature for it.
 - Epochs fence old writers. A writer takes epoch e by creating `epochs/<e>` in the `LogArchive` with put-if-absent, after `epochs/<e-1>` exists, so each epoch has one writer. It then seals a majority of the nodes, recovers from the most up-to-date log among them, and makes that log durable in the new epoch. A node sealed by a later epoch answers "fenced", and an append that can't reach a majority stops the store. `EpochWriter` has the steps of `Epoch.step` as methods.
 - The archive holds only acknowledged prefixes, as segments created once with put-if-absent. Truncation archives the records below the cut first, then each node drops them on its sender once it took this epoch's log through the cut, so a lagging node isn't skipped; reads of old versions read the archive first, one segment at a time and only as far as the range they read.
-- `LsmStore` keys entries by (key, version): a memtable, then sorted runs with non-overlapping, decreasing version ranges, so a point read stops at the first source with an entry. A background thread flushes and truncates the log behind the flushed version, another one compacts, and a third one publishes checkpoints, so neither a long compaction nor a slow upload holds up flushes. A version is published once: runs compacted since then wait for the next flushed version, because the collector would delete runs no checkpoint names. Commits wait for none of them, except while more than `maxFrozenMemtables` (2) frozen memtables wait for their flush: the sequencer then pauses before it takes the next group, so a load can't fill the heap. The simulator leaves this pause out, since it only delays a group. [Runs on disk](#runs-on-disk) has the files and the buffer.
+- `LsmStore` keys entries by (key, version): a memtable, then sorted runs with non-overlapping, decreasing version ranges, so a point read stops at the first source with an entry. A background thread flushes and truncates the log behind the flushed version, another one compacts, and a third one publishes checkpoints, so neither a long compaction nor a slow upload holds up flushes. A version is published once: runs compacted since then wait for the next flushed version, because the collector would delete runs no checkpoint names. Commits wait for none of them, except while more than `maxFrozenMemtables` (2) frozen memtables wait for their flush: the sequencer then pauses before it checks more commits, so a load can't fill the heap. The simulator leaves this pause out, since it only delays a group. [Runs on disk](#runs-on-disk) has the files and the buffer.
 - Secondary indexes (`IndexedTable`, `SecondaryIndex`) are entries in the same key space, written in the same write set as their row. There is no asynchronous index maintenance; a row write that skips its index entries breaks `index_consistent`.
 
 ## Runs on disk
@@ -56,7 +60,7 @@ What a store keeps on the heap has a limit that doesn't depend on the database's
 | Part | Limit |
 | --- | --- |
 | Data blocks and leaves | `bufferBytes`: a quarter of the maximum heap, at least 64 MB |
-| Memtables | about `memtableBytes` × (`maxFrozenMemtables` + 2): 256 MB, plus one group of commits |
+| Memtables | about `memtableBytes` × (`maxFrozenMemtables` + 2): 256 MB, plus the commits checked or synced when a flush falls behind |
 | The resolvers' recent writes | `resolverBytes`: a sixteenth of the maximum heap, at least 32 MB |
 | Recent records for client replicas, only with checkpoints | `tailBytes`: a sixteenth of the maximum heap, at least 32 MB. Older records come from the log |
 | Roots of the runs | about 0.05% of the data |
@@ -134,7 +138,7 @@ Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and enco
 
 ## Gates
 
-- **Protocol changes start in Lean.** A change to the resolvers or their check sets, the version window, replica reads or GC, client replica checkpoints, tail batches, read-your-writes, or checkpoint collection and leases, index maintenance, the log tier's epochs (seal, recover, fencing), or the mirror's cuts, compaction, and change feed updates `formal/WvletFormal/Oltp/` first, then regenerates `oltp-traces.json` with `cd formal && lake build && lake exe oltp-traces`, then runs the conformance tests that replay it. The model-to-test map is in [formal verification](formal-verification.md).
+- **Protocol changes start in Lean.** A change to the resolvers or their check sets, the order of checks, syncs, and answers, the version window, replica reads or GC, client replica checkpoints, tail batches, read-your-writes, or checkpoint collection and leases, index maintenance, the log tier's epochs (seal, recover, fencing), or the mirror's cuts, compaction, and change feed updates `formal/WvletFormal/Oltp/` first, then regenerates `oltp-traces.json` with `cd formal && lake build && lake exe oltp-traces`, then runs the conformance tests that replay it. The model-to-test map is in [formal verification](formal-verification.md).
 - **Run the simulator.** A change to the commit path, the log tier, replicas, or recovery also runs `./sbt "oltpJVM/testOnly *OltpSimulationTest"` (the CI seed set plus the regression seeds), and keeps the simulator's re-implementation in step ([OLTP simulation](#simulation)).
 - **I/O goes through uni.** File and object-store access uses uni (`FileSystem`, `IOPath`, `ObjectStore`), so the module builds on Native ([platforms](platforms.md)). Keep `oltpJVM/Test/compile` and `oltpNative/Test/compile` green.
 - **L-Store format changes** to the mirror's properties, `reads` keys, or the `oltp_mirror` rule follow the [L-Store format gate](lstore-format.md).
@@ -149,7 +153,7 @@ Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and enco
 
 ## Known limits
 
-- Commit latency is bound by the log's sync: one sync per group locally, a majority of syncs when replicated. Group commit amortizes it; nothing hides it.
+- Commit latency is bound by the log's sync: one sync per group locally, a majority of syncs when replicated. Group commit amortizes it; nothing hides it. `CommitProbe` in the benchmarks shows the parts of an append, how long the log is idle, and what a bare sync of the disk costs.
 - The segment log writes about 1.8 bytes to the device per byte of records, since it fills its region with zeros first. Measure device writes with `/proc/diskstats`: `write_bytes` in `/proc/self/io` counts more than reaches the disk.
 - After a large load, merges of its runs go on in the background and slow down reads until they end.
 - A range scan reads blocks of every run that overlaps the range, so scans slow down after updates until the runs are merged.

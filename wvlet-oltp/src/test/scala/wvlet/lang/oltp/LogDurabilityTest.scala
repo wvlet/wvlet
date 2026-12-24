@@ -82,6 +82,31 @@ class LogDurabilityTest extends UniTest:
     }
   }
 
+  test("should leave a log that opens when a crash interrupts a cut of several segments") {
+    (0 until 200).foreach { seed =>
+      val fs = SimFileSystem(Random(seed), crashRate = 0.2, keepUnsynced = 0.5)
+      def open(cutAfter: Option[Long]) = SegmentCommitLog(
+        IOPath.parse("/store/log"),
+        segmentBytes = 1,
+        fs = fs,
+        cutAfter = cutAfter
+      )
+      val log = open(None)
+      (1 to 6).foreach(v => log.append(records(v to v)))
+      log.close()
+      fs.armed = true
+      try
+        open(Some(2L)).close()
+      catch
+        case _: SimCrash =>
+      fs.armed = false
+      fs.crash()
+      val versions = open(None).readFrom(1).map(_.version).toList
+      versions shouldBe (1L to versions.size.toLong).toList
+      (versions.size >= 2) shouldBe true
+    }
+  }
+
   test("should keep every acknowledged group of a segment log through crashes in any write") {
     (0 until 300).foreach { seed =>
       val rng                      = Random(seed)

@@ -38,6 +38,9 @@ and log entries are natural numbers.
   the horizon or not applied yet (`replica_reads`, `read_your_writes`). The cases are hand-written
   (repeated, overlapping, and gapped batches, switches, tokens) and, for every checkpoint of a
   six-version log, a run of batches and a switch with reads of every key at every version.
+- `pipelines`: commits that arrive during syncs (`Pipeline.arrive`, `synced`): after each step, the
+  newest checked, written, and applied versions, the rejections held back, and the number of
+  transactions answered. The cases are hand-written, and three updates of two keys around syncs.
 - `compactions`: a store's flushes and merges of neighbouring runs (`mrun`), with the number of runs
   and the value of every key at every version from the highest horizon to the flushed version
   after each step (`mrun_valid`). A flush is `[upTo]` and a merge `[h, i, n]`, of the n runs from
@@ -51,6 +54,7 @@ and log entries are natural numbers.
   one to three of the newest.
 -/
 import WvletFormal.Oltp.Commit
+import WvletFormal.Oltp.Pipeline
 import WvletFormal.Oltp.Replica
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
@@ -167,6 +171,53 @@ def commitGenerated : List (String × Option Nat × List TTx) :=
       (s!"{isoName}: {a.1} at 1, then {b.1} at {rv2}", none,
         [setup, ⟨iso, 1, a.2.1, a.2.2.map fun k => (k, some (10 + k))⟩,
           ⟨iso, rv2, b.2.1, b.2.2.map fun k => (k, some (20 + k))⟩])
+
+/-! ### Pipeline -/
+
+/-- A transaction arrives, or the append in flight becomes durable. -/
+inductive PTrace where
+  | submit (t : TTx)
+  | synced
+
+def pipelineJson (name : String) (steps : List PTrace) : String :=
+  let (_, _, items) := steps.foldl (fun (acc : PState Nat Nat × Nat × List String) st =>
+    let (s, answered, items) := acc
+    let (s', input) := match st with
+      | .submit t => (arrive none s t.toTxn, ("submit", jtx t))
+      | .synced => (synced s, ("synced", "true"))
+    let answered' := answered + (s'.applied - s.applied) + (s.rejected.length +
+      (match st with
+        | .submit _ => if s'.hist.length = s.hist.length then 1 else 0
+        | .synced => 0) - s'.rejected.length)
+    (s', answered', items ++ [jobj [input, ("checked", toString s'.hist.length),
+      ("written", toString s'.written), ("applied", toString s'.applied),
+      ("held", toString s'.rejected.length), ("answered", toString answered')]]))
+    (PState.empty, 0, [])
+  jobj [("name", jstr name), ("steps", jarr items)]
+
+/-- An update of key k that read it at version rv. -/
+private def upd1 (rv k : Nat) : PTrace := .submit ⟨.ssi, rv, [(k, k + 1)], [(k, some (10 * rv + k))]⟩
+
+def pipelineScenarios : List (String × List PTrace) :=
+  [("commits that arrive during a sync form the next group",
+      [upd1 0 0, upd1 0 1, upd1 0 2, .synced, upd1 1 3, .synced, .synced]),
+    ("a conflict with the append in flight is answered after it",
+      [upd1 0 0, upd1 0 0, .synced, upd1 1 0, .synced]),
+    ("a conflict with a commit that waits for the log is answered after its own sync",
+      [upd1 0 0, upd1 0 1, upd1 0 1, .synced, .synced, upd1 2 1, .synced]),
+    ("a retry at the published version still conflicts with a later unpublished one",
+      [upd1 0 0, upd1 0 1, .synced, upd1 1 1, .synced, upd1 2 1, .synced]),
+    ("a conflict with nothing in flight is answered at once",
+      [upd1 0 0, .synced, upd1 0 0, upd1 1 0, .synced])]
+
+/-- Every way to put three updates of two keys, each at version 0, before or after two syncs. -/
+def pipelineGenerated : List (String × List PTrace) :=
+  (List.range 8).flatMap fun ks => (List.range 4).map fun gaps =>
+    let key := fun i => (ks / 2 ^ i) % 2
+    let gap := fun i => if (gaps / 2 ^ i) % 2 = 1 then [PTrace.synced] else []
+    (s!"keys {(List.range 3).map key}, syncs {gaps}",
+      [upd1 0 (key 0)] ++ gap 0 ++ [upd1 0 (key 1)] ++ gap 1 ++ [upd1 0 (key 2)] ++
+        [.synced, .synced, .synced])
 
 /-! ### Index -/
 
@@ -687,6 +738,7 @@ def objectLogGenerated : List (String × List ObjectLog.Action) :=
 
 def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts
+  let pipelines := (pipelineScenarios ++ pipelineGenerated).map fun (n, st) => pipelineJson n st
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
   let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
@@ -700,6 +752,7 @@ def fixture : String :=
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe oltp-traces (do not edit by hand)\",\n" ++
   "  \"commits\": [\n" ++ ",\n".intercalate (commits.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"pipelines\": [\n" ++ ",\n".intercalate (pipelines.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++

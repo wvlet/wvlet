@@ -19,7 +19,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 
-import java.lang.management.ManagementFactory
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
@@ -35,20 +34,18 @@ import scala.collection.mutable
   * --seconds per case).
   */
 object CommitProbe:
-  /** One append of a group by the sequencer; times in nanoseconds */
+  /** One append of a group; times in nanoseconds */
   private class Group(val records: Int):
-    var gap, gapCpu, check, write, zeroFill, sync, total, bytes = 0L
+    var idle, write, zeroFill, sync, total, bytes = 0L
 
   private class Timings:
     @volatile
     var measuring = false
 
     val groups = mutable.ArrayBuffer.empty[Group]
-    // Used by the sequencer thread only, once the store is open
+    // Used by the log's thread only, once the store is open
     var current = Group(0)
-    var checkNs = 0L
     var lastEnd = 0L
-    var lastCpu = 0L
 
   private def timed[A](add: Long => Unit)(body: => A): A =
     val t = System.nanoTime()
@@ -100,19 +97,13 @@ object CommitProbe:
     }
 
   private class TimedLog(log: CommitLog, t: Timings) extends CommitLog:
-    private val threads = ManagementFactory.getThreadMXBean
-
     override def append(records: IndexedSeq[TxnRecord]): Unit =
       val start = System.nanoTime()
       val g     = Group(records.size)
-      g.gap = start - t.lastEnd
-      g.gapCpu = threads.getCurrentThreadCpuTime - t.lastCpu
-      g.check = t.checkNs
+      g.idle = start - t.lastEnd
       g.bytes = records.iterator.map(_.sizeBytes.toLong).sum
       t.current = g
       log.append(records)
-      t.checkNs = 0
-      t.lastCpu = threads.getCurrentThreadCpuTime
       t.lastEnd = System.nanoTime()
       g.total = t.lastEnd - start
       if t.measuring then
@@ -135,17 +126,10 @@ object CommitProbe:
     val dir    = IOPath.parse(o.dir.getOrElse(throw IllegalArgumentException("Set --dir")))
     val t      = Timings()
     val config = OltpConfig().withIsolation(o.isolation).withResolvers(o.resolvers)
-    val check  = Resolver.evenSplits(
-      config.resolvers,
-      Some(config.resolverWindow),
-      Some((Runtime.getRuntime.maxMemory() / 16).max(32L << 20))
-    )
-    val timedCheck: CommitCheck = (r, v) => timed(t.checkNs += _)(check.check(r, v))
-    val store                   = OltpStore(
+    val store  = OltpStore(
       config,
       TimedLog(SegmentCommitLog(dir.resolve("log"), fs = timedFiles(t)), t),
-      LsmStore.open(dir.resolve("runs"), BlockCache(BlockCache.defaultStoreBytes)),
-      Some(timedCheck)
+      LsmStore.open(dir.resolve("runs"), BlockCache(BlockCache.defaultStoreBytes))
     )
     val target   = OltpTarget("oltp-disk", store, false)
     val workload = OltpBench.newWorkload(o)
@@ -169,13 +153,11 @@ object CommitProbe:
           n.toDouble}%.1f KB/group=${gs.map(_.bytes).sum / 1024.0 / n}%.1f"
     )
     Seq[(String, Group => Long)](
-      "append"                 -> (_.total),
-      "  write"                -> (_.write),
-      "  zero fill"            -> (_.zeroFill),
-      "  sync"                 -> (_.sync),
-      "between appends"        -> (_.gap),
-      "  cpu"                  -> (_.gapCpu),
-      "  of it conflict check" -> (_.check)
+      "append"      -> (_.total),
+      "  write"     -> (_.write),
+      "  zero fill" -> (_.zeroFill),
+      "  sync"      -> (_.sync),
+      "log idle"    -> (_.idle)
     ).foreach((name, f) => println(summary(name, gs.map(f), n)))
     val (filled, plain) = gs.partition(_.zeroFill > 0)
     println(summary("sync without a zero fill", plain.map(_.sync), plain.size))
