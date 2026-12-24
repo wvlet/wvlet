@@ -92,7 +92,7 @@ object TaskLabels:
           }…"
       else
         line
-    Option.when(cut.nonEmpty)(cut)
+    Option.when(!cut.isBlank)(cut)
 
   /** The key and value of `key=value`, if `text` is one */
   def parse(text: String): Option[(String, String)] =

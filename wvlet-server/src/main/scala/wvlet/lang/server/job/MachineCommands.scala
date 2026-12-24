@@ -172,18 +172,21 @@ object MachineCommands:
     * cut or left out, and never fails the command
     */
   private[job] def namesOf(origin: CommandOrigin): (Option[String], Map[String, String]) =
-    val stage  = s"${origin.flow}.${origin.stage}"
+    // Checked as it will be stored: cutting a text can make it look like a secret
+    def fits(name: Option[String], labels: Map[String, String]) =
+      TaskLabels.problem(name, labels).isEmpty && !CommandSecrets.isInLabels(name, labels)
     val labels =
       for
         (key, value) <-
           Seq("flow" -> origin.flow, "stage" -> origin.stage) ++ origin.item.map("item" -> _)
         text <- TaskLabels.clean(value, TaskLabels.MaxValueLength)
-        if !CommandSecrets.isInLabels(None, Map(key -> value))
+        if fits(None, Map(key -> text)) && !CommandSecrets.isInLabels(None, Map(key -> value))
       yield key -> text
-    val name = (origin.item.map(i => s"${stage}: ${i}").toSeq :+ stage)
+    val stage = s"${origin.flow}.${origin.stage}"
+    val name  = (origin.item.map(i => s"${stage}: ${i}").toSeq :+ stage)
       .filterNot(CommandSecrets.isIn)
       .flatMap(TaskLabels.clean(_, TaskLabels.MaxNameLength))
-      .headOption
+      .find(n => fits(Some(n), Map.empty))
     (name, labels.toMap)
 
   /**

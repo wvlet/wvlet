@@ -114,7 +114,7 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
       if [ "$1" = --full ]; then
         name="All tests"
       else
-        name="Tests $(printf '%s ' "$@" | sed -E 's#[A-Za-z0-9]+/testOnly +##g; s/[*]//g; s/ -- .*//; s/ +$//')"
+        name="Tests $(printf '%s\n' "$@" | sed -E 's#^[A-Za-z0-9]+/testOnly +##; s/[*]//g; s/ -- .*//' | paste -s -d ' ' -)"
       fi
       head=$(git rev-parse --short HEAD)
       [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] || head="$head-dirty"

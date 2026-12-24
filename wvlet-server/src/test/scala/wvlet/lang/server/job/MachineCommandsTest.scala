@@ -288,7 +288,16 @@ class MachineCommandsTest extends UniTest:
       Map("flow" -> "nightly", "stage" -> "shard", "item" -> "langJVM/test")
     )
     MachineCommands.namesOf(CommandOrigin("nightly", "full"))._1 shouldBe Some("nightly.full")
-    for item <- Seq("a\nb\u202ec", "x" * 1000, " ", "password=hunter2", "\ud83d\ude00" * 150) do
+    for item <- Seq(
+        "a\nb\u202ec",
+        "x" * 1000,
+        " ",
+        "password=hunter2",
+        "\ud83d\ude00" * 150,
+        "\u3000",
+        s"${"word " * 9}  IncrementalAggregate2MergeConformanceTest.scala"
+      )
+    do
       val (name, labels) = names(item)
       TaskLabels.problem(name, labels) shouldBe None
       CommandSecrets.isInLabels(name, labels) shouldBe false

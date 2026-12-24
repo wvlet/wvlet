@@ -368,11 +368,12 @@ object WvletJobCommand:
     def hasLabels(j: JobInfo) = request
       .labels
       .forall((k, v) => j.spec.task.exists(_.labels.get(k).contains(v)))
-    var page = ask(limit, None)
-    if !page.jobs.forall(hasLabels) then
+    var page     = ask(limit, None)
+    val isTooOld = !page.jobs.forall(hasLabels)
+    if isTooOld then
       System.err.println("The server is too old to keep labels, so no job has any")
     var jobs = page.jobs.filter(hasLabels)
-    while jobs.size < limit && page.nextPageToken.isDefined do
+    while jobs.size < limit && page.nextPageToken.isDefined && !isTooOld do
       page = ask(limit - jobs.size, page.nextPageToken)
       jobs ++= page.jobs.filter(hasLabels)
     jobs

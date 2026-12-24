@@ -111,7 +111,7 @@ class WvletJobCommandTest extends UniTest:
   test("should filter by label also when the server is too old to") {
     val a = job.copy(spec = JobSpec(task = Some(TaskSpec("x").withLabels(Map("pr" -> "1")))))
     WvletJobCommand.firstJobs(5, JobListRequest(labels = Map("pr" -> "1")))(_ =>
-      JobList(Seq(job, a))
+      JobList(Seq(job, a), Some("the same again"))
     ) shouldBe Seq(a)
   }
 
