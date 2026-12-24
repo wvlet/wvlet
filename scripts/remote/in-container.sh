@@ -4,6 +4,8 @@ set -uo pipefail
 set -f
 cd /work || exit 1
 export CUDF_JAR=/work/target/cudf-classes.jar
+# fsync does nothing: the sources are thrown away, and the disk is shared with the other runs
+export LD_PRELOAD=libeatmydata.so
 exclude="--exclude-tags integration"
 
 # The shards of the "Scala 3" job in test.yml

@@ -556,7 +556,8 @@ class ParquetSource(
     * A source for one query that reads these local files at the versions they have now, whichever
     * process reads them, or fails (`distributed_local_versions`). This source itself for a table
     * that uni opens only from a file system, such as an Iceberg table with files outside its
-    * location or a Delta table that lists `file:` URIs, which only this process then reads
+    * location or a Delta table that lists `file:` URIs, and for a folder that holds links to
+    * folders. Only this process then reads it
     */
   private[engine] def pinned(): ParquetSource =
     val last = lastPinned

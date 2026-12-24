@@ -34,6 +34,7 @@ import java.io.BufferedWriter
 import java.io.FilterOutputStream
 import java.io.OutputStreamWriter
 import java.sql.SQLException
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.util.control.NonFatal
 
 case class WvletScriptRunnerConfig(
@@ -78,7 +79,8 @@ class WvletScriptRunner(
 ) extends ScriptRunner
     with LogSupport:
 
-  private var units: List[CompilationUnit] = Nil
+  // What the running statement compiled
+  private val compiledUnits = ConcurrentLinkedQueue[CompilationUnit]()
 
   // A CLI shows every result, while other clients ask per request
   private val previewsGroups = queryExecutor.isGroupPreview
@@ -162,6 +164,7 @@ class WvletScriptRunner(
       else
         CompilationUnit.fromWvletString(text)
     newUnit.dbTypeOverride = Some(dbType)
+    compiledUnits.add(newUnit)
     val result = compiler.compileSingleUnit(contextUnit = newUnit)
     if result.hasFailures then
       // Another statement of the unit may not compile for the dialect
@@ -211,7 +214,7 @@ class WvletScriptRunner(
   private val plans = StatementPlans(
     compiler,
     compiler.compileSingleUnit,
-    _ => (),
+    compiler.releaseUnit,
     queryExecutor.touchesOnlyKeyedTables
   )
 
@@ -245,7 +248,7 @@ class WvletScriptRunner(
       catch
         case NonFatal(e) =>
           return ErrorResult(e)
-    units = newUnit :: units
+    compiledUnits.add(newUnit)
 
     try
       queryProgressMonitor.startCompile(newUnit)
@@ -284,10 +287,22 @@ class WvletScriptRunner(
       case NonFatal(e) =>
         ErrorResult(e)
     finally
+      releaseCompiled()
       queryProgressMonitor.close()
     end try
 
   end runStatement
+
+  // A session can run statements for months, so it keeps only those that later ones may refer to
+  private def releaseCompiled(): Unit =
+    var unit = compiledUnits.poll()
+    while unit != null do
+      if !unit.leavesNames then
+        compiler.releaseUnit(unit)
+      unit = compiledUnits.poll()
+
+  /** The number of compilation units the session holds, those of its source folder included */
+  private[runner] def heldUnitCount: Int = compiler.heldUnitCount
 
   override def runStatementInto(
       request: QueryRequest,

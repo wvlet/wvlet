@@ -354,6 +354,13 @@ class ClusterLocalFilesTest extends UniTest:
       shouldFailAsChanged("Delta data file")(run())
     }
     write(t.resolve("part-1.parquet"), PerFile, 0)
+    // Without the log, the files that aren't in the table would be read too
+    val log = Files.move(t.resolve("_delta_log"), newDir().resolve("log"))
+    Files.createSymbolicLink(t.resolve("_delta_log"), log)
+    withPlan(t.toString) { (plan, run) =>
+      plan.processBound.values.mkString shouldContain "ParquetSource"
+      run().size shouldBe 3 * PerFile
+    }
     // As a shallow clone lists its files, which uni doesn't read from an object store
     add(3, s"file://${folder().resolve("part-3.parquet")}")
     withPlan(t.toString) { (plan, run) =>
@@ -532,6 +539,24 @@ class ClusterLocalFilesTest extends UniTest:
         replace(filesUnder(d).last)
         shouldFailAsChanged("file of a linked folder")(run())
       }
+    }
+  }
+
+  test("should read linked folders inside a folder as a single process does") {
+    val d = folder()
+    withPlan(d.toString) { (plan, run) =>
+      plan.processBound shouldBe Map.empty
+      run().size shouldBe 4 * PerFile
+    }
+    // Also when the link comes after a query has read the folder
+    val source = ParquetSource("t", d.toString, footerCache = true)
+    rowsOf(source.pinned()) shouldBe 4 * PerFile
+    Files.createSymbolicLink(d.resolve("more"), folder())
+    rowsOf(source.pinned()) shouldBe 8 * PerFile
+    rowsOf(ParquetSource("t", d.toString)) shouldBe 8 * PerFile
+    withPlan(d.toString) { (plan, run) =>
+      plan.processBound.values.mkString shouldContain "ParquetSource"
+      run().size shouldBe 8 * PerFile
     }
   }
 

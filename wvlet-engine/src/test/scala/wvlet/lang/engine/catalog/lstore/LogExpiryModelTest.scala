@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
@@ -276,7 +277,9 @@ class LogExpiryModelTest extends UniTest:
       val seed    = seeds(i)
       val h       = History(seed)
       val storage = PassStorage()
-      val main    = LogCatalog.create(storage)
+      LogCatalog.create(storage)
+      // The writers take turns in one thread, so the wait of contended committers has no use
+      val main = LogCatalog.open(storage, backoff = CommitBackoff.none)
       (1 to 60).foreach { step =>
         if h.rnd.nextInt(5) == 0 then
           administer(main, h, step)
@@ -306,7 +309,9 @@ class LogExpiryModelTest extends UniTest:
             }
           val late                              = h.rnd.nextBoolean()
           def staged(s: LogStorage): () => Unit =
-            during.fold(() => ())((b, f) => f.stage(LogCatalog.open(s, branch = b)))
+            during.fold(() => ())((b, f) =>
+              f.stage(LogCatalog.open(s, branch = b, backoff = CommitBackoff.none))
+            )
           val (commitHere, commitOracle) = (staged(storage), staged(oracle))
           if !late then
             storage.onRecord = Some(commitHere)
