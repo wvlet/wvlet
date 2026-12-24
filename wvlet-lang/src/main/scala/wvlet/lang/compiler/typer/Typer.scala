@@ -38,6 +38,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.analyzer.TypeClasses
@@ -1260,6 +1261,10 @@ object Typer extends Phase("typer") with LogSupport:
       val contextType = u.inputRelation.relationType
       u.transformChildExpressions { case expr: Expression =>
         expr.transformExpression {
+          case item @ SingleColumn(_, ref: ContextInputRef, _) if !ref.dataType.isResolved =>
+            // The rows of a group, a column of the grouping, rather than the receiver of `_.count`
+            val rows = contextType.find(_.name == GroupedRows.ColumnName).map(_.dataType)
+            item.copy(expr = ContextInputRef(rows.getOrElse(contextType), ref.span))
           case ref: ContextInputRef if !ref.dataType.isResolved =>
             ContextInputRef(givenDataType = contextType, ref.span)
         }

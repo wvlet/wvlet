@@ -15,6 +15,7 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -58,7 +59,13 @@ trait PlannerAggregations:
           (Some(g), Some(cond))
         case _ =>
           (None, None)
-    val source           = groupBy.map(_.child).getOrElse(input)
+    // A `group by` without a selection, or one with `_`, returns the rows of each group
+    val rowsOf =
+      if (defaultItems && items.isEmpty) || items.exists(_.exists(GroupedRows.isRows)) then
+        groupBy.map(g => GroupedRows.sourceOf(g.child, inSql = false))
+      else
+        None
+    val source           = rowsOf.map(_.child).orElse(groupBy.map(_.child)).getOrElse(input)
     val hiddenSeqAtStart = hiddenSeq
     // A filter `key in (subquery)` whose subquery aggregates the same input: the input is planned
     // without it, and the groups are filtered instead (`share_in_subquery_groups`)
@@ -72,7 +79,7 @@ trait PlannerAggregations:
     // An IN subquery grouping one of the input's tables by the join key: the table is replaced by
     // the subquery's groups, whose totals the aggregation merges (`reuse_in_subquery_aggregates`)
     val reused =
-      if inShare.isEmpty && enabled(Optimization.ReuseInSubqueryAggregates) then
+      if inShare.isEmpty && rowsOf.isEmpty && enabled(Optimization.ReuseInSubqueryAggregates) then
         for
           g   <- groupBy
           its <- items
@@ -173,10 +180,20 @@ trait PlannerAggregations:
             .toIndexedSeq
         else
           IndexedSeq.empty
+      ,
+      groupedRow = rowsOf.map(r => groupedRow(inOp.schema, r.joinInputs.map(_.name))),
+      listOrder = sortKeys(
+        binder,
+        rowsOf
+          .orElse(groupBy.map(g => GroupedRows.sourceOf(g.child, inSql = false)))
+          .toList
+          .flatMap(_.order),
+        inOp.schema
+      )
     )
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {
-      // GroupBy without a selection: keys, then an arbitrary value of every input column
+      // GroupBy without a selection: the keys, then the rows of the group
       val keyItems =
         baseKeyExprs
           .indices
@@ -296,22 +313,29 @@ trait PlannerAggregations:
       finally
         windowCollector = saved
     val extraItems = mutable.ArrayBuffer.empty[(VExpr, Field)]
-    if defaultItems && items.isEmpty then
-      // arbitrary(c) for every input column
-      inOp
-        .schema
-        .fields
-        .indices
-        .foreach { i =>
-          val f = inOp.schema(i)
-          if !isHidden(f) then
-            val c = ColRef(i, f.ptype, f.name)
-            val e = aggCtx.addCall(
-              AggCall("arbitrary", Seq(c), distinct = false, filter = None, f.ptype)
-            )
-            extraItems +=
-              ((e, Field(s"arbitrary(${f.name})", f.ptype, variant = f.variant, narrow = f.narrow)))
-        }
+    if groupBy.exists(_.isPreview) && rowsOf.isDefined then
+      val shown                   = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isHidden(f))
+      val inputs                  = rowsOf.toList.flatMap(_.joinInputs.map(_.name))
+      def label(f: Field): String =
+        val isUnique = shown.count(_._1.name.equalsIgnoreCase(f.name)) == 1
+        inputs
+          .find(n => !isUnique && f.qualifiers.exists(_.equalsIgnoreCase(n)))
+          .fold(f.name)(n => s"${n}.${f.name}")
+      shown.foreach { (f, i) =>
+        val e = aggCtx.addCall(
+          AggCall(
+            "arbitrary",
+            Seq(ColRef(i, f.ptype, f.name)),
+            distinct = false,
+            filter = None,
+            f.ptype
+          )
+        )
+        extraItems +=
+          ((e, Field(s"arbitrary(${label(f)})", f.ptype, variant = f.variant, narrow = f.narrow)))
+      }
+    else if items.isEmpty then
+      aggCtx.rows.foreach(list => extraItems += ((list, Field(GroupedRows.ColumnName, list.ptype))))
     // The groups, computed at plan time when scalar subqueries of the condition total them
     // (`having_totals_from_groups`), with the number of calls they compute
     val computedGroups =
@@ -527,6 +551,31 @@ trait PlannerAggregations:
         }
       case _ =>
         None
+
+  /**
+    * A row of `schema` as a struct of its columns or, with the names of the inputs of a join, of a
+    * struct per input
+    */
+  private def groupedRow(schema: Schema, joinInputs: List[String]): VExpr =
+    def struct(fields: Seq[(String, VExpr)]): VExpr =
+      val names = fields.map(_._1).toList
+      RowFns(
+        "struct",
+        fields.map(_._2),
+        PType.StructT(names.zip(fields.map(_._2.ptype))),
+        nullSafe = true
+      )("struct", names)
+    def columns(p: Field => Boolean): Seq[(String, VExpr)] = schema
+      .fields
+      .zipWithIndex
+      .collect {
+        case (f, i) if !isHidden(f) && p(f) =>
+          f.name -> ColRef(i, f.ptype, f.name)
+      }
+    if joinInputs.isEmpty then
+      struct(columns(_ => true))
+    else
+      struct(joinInputs.map(n => n -> struct(columns(_.qualifiers.exists(_.equalsIgnoreCase(n))))))
 
   /**
     * The groups of an aggregation whose input has a filter `target in (sub)` ([[inSubqueryShare]]),

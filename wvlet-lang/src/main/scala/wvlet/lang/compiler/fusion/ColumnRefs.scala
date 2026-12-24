@@ -69,6 +69,8 @@ object ColumnRefs:
               f.filter.foreach(go)
             case d: DotRef =>
               go(d.qualifier)
+            case SingleColumn(_, _: ContextInputRef, _) =>
+              throw Opaque("the rows of a group")
             case s: SingleColumn =>
               go(s.expr)
             case a: Alias =>

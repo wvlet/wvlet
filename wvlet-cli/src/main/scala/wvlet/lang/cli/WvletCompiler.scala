@@ -182,6 +182,7 @@ class WvletCompiler(
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
+        executor.setGroupPreview(!allRows)
         val inputUnit     = getInputUnit(forSQL = false)
         val compileResult = compile(inputUnit)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do

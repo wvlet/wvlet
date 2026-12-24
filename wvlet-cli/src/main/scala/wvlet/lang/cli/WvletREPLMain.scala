@@ -106,7 +106,7 @@ class WvletREPLMain(
             currentProfile,
             workEnv,
             QueryExecutorConfig().withItemStore(itemStore)
-          )
+          ).setGroupPreview(true)
       }
       .bindInstance[WvletScriptRunnerConfig](
         WvletScriptRunnerConfig(

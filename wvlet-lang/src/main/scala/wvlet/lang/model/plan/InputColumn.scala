@@ -224,6 +224,22 @@ private[lang] object JoinInput:
     subqueryInput(x).flatMap(source)
   end hiddenName
 
+  /** The name that the columns of a join input `x` can be qualified with in SQL */
+  def visibleName(x: Relation): Option[String] =
+    val name =
+      x match
+        case a: AliasedRelation =>
+          Some(a.alias)
+        case t: TableRef =>
+          Some(t.name)
+        case t: TableScan =>
+          Some(NameExpr.fromString(t.name.name))
+        case v: Values =>
+          tableNameOf(v)
+        case _ =>
+          hiddenName(x)
+    name.map(_.leafName)
+
   /** The name of a table val, which its rows are printed with */
   def tableNameOf(v: Values): Option[NameExpr] =
     v.relationType match

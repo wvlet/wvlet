@@ -979,12 +979,15 @@ end ShiftColumns
   * @param distinct
   *   `GROUP BY DISTINCT`: drop duplicate grouping sets. Set only when the keys contain ROLLUP,
   *   CUBE, or GROUPING SETS, since it changes nothing otherwise
+  * @param isPreview
+  *   show any value of each column instead of the rows of each group ([[GroupedRows.preview]])
   */
 case class GroupBy(
     child: Relation,
     groupingKeys: List[GroupingKey],
     span: Span,
-    distinct: Boolean = false
+    distinct: Boolean = false,
+    isPreview: Boolean = false
 ) extends UnaryRelation:
   override def toString: String = s"GroupBy[${groupingKeys.mkString(",")}](${child})"
 
