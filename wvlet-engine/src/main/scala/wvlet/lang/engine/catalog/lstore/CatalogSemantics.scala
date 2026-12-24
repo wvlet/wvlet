@@ -1631,11 +1631,18 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
               .UNEXPECTED_STATE
               .newException(s"Committed transaction ${tx.txId} at seq ${seq} fails: ${reason}")
           }
-        if !relations.root.exists(_.seq >= seq) then
-          tx.operations
-            .filter(op => CatalogCodec.isAddFiles(op) || CatalogCodec.changesPaths(op))
-            .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op), seq))
       }
+    // Once per batch, since the marks of the inline bytes lie between batches
+    if !relations.root.exists(_.seq >= seq) then
+      relations.addInlineBytes(
+        batch
+          .transactions
+          .flatMap(_.operations)
+          .filter(op => CatalogCodec.isAddFiles(op) || CatalogCodec.changesPaths(op))
+          .map(LogBatchCodec.encodedSize(_).toLong)
+          .sum,
+        seq
+      )
 
   // The bytes and number of the data files that the batch's retires and drops make unreadable at
   // `seq`; a file of a partition set or an inherited one counts as `retiredFileBytes`

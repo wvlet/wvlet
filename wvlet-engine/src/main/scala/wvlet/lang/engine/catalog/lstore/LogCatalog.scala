@@ -446,7 +446,17 @@ class LogCatalog private (
           .flatMap(CatalogRoots.readOnly(storage, database, _))
           .filter(_.columnar)
           .exists { r =>
-            state.exclusive(relations.adopt(r, relations.inlineBytesUpTo(r.seq)))
+            // Read before appliers are excluded, since there may be many
+            val chunks = relations.chunksNotIn(r)
+            LogCatalog.parallelCalls(chunks.size)(i => chunks(i).load())
+            state.exclusive {
+              val covered =
+                if r.seq == appliedSeq then
+                  inlineBytes
+                else
+                  relations.inlineBytesUpTo(r.seq)
+              relations.adopt(r, covered)
+            }
             rootLookup = (now, inlineBytes)
             true
           }

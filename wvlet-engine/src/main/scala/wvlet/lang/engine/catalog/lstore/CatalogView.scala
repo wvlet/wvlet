@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogRelation
 import wvlet.lang.lstore.RowVersion
+import wvlet.lang.lstore.Unloaded
 
 import scala.collection.immutable.SortedSet
 import scala.collection.mutable
@@ -190,6 +191,11 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     retired = n
     retiredCount = files
 
+  /** The unread workspace chunks root `r` doesn't name, which [[adopt]] reads */
+  private[lstore] def chunksNotIn(r: CatalogRoot): Seq[Unloaded[(LogId, String), WorkspaceEntry]] =
+    val named = r.state.segments.map(_.path).toSet
+    workspaceFiles.unloadedRanges.filterNot(u => named(u.source)).toSeq
+
   /**
     * Makes `r` the root, then drops the rows of the files it covers, which reads take from its
     * partition sets from then on ([[stable]]). `covered`: the [[inlineBytes]] when `r.seq` was the
@@ -197,8 +203,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     */
   private[lstore] def adopt(r: CatalogRoot, covered: Long): Unit =
     // Orphan removal keeps only the adopted root's chunks
-    val named = r.state.segments.map(_.path).toSet
-    workspaceFiles.unloadedRanges.filterNot(u => named(u.source)).foreach(_.load())
+    chunksNotIn(r).foreach(_.load())
     // A covered file retired after the root's seq gets the removal row it would have now
     if r.columnar then
       partitions
