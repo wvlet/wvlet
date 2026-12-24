@@ -291,8 +291,16 @@ object TaskText:
   )
 
   // What a command of the queue does before the program it is about
-  private val Preparations = Set("export", "cd", "source", ".", "set", "mkdir")
-  private val TestRun      = """^python3 \S*host\.py'? [0-9a-f]{40} refs/runs/\S+ ?(.*)$""".r
+  private val Preparations = Set("export", "cd", "source", ".", "set", "mkdir", "grep", "test", "[")
+
+  // `A=1 B="x y" ` before a command
+  private val Assignments =
+    """^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\$\([^)]*\)|\$(?!\()|[^\s"'$])*\s+)+(?=\S)""".r
+
+  // The commands between `;`, `&&`, `||`, and line breaks, unless these are in quotes
+  private val Steps = """(?:"[^"]*"|'[^']*'|&(?!&)|\|(?!\|)|[^;&|\n])+""".r
+
+  private val TestRun = """^python3 \S*host\.py'? [0-9a-f]{40} refs/runs/\S+ ?(.*)$""".r
 
   private val Shells = Set("bash", "sh", "zsh", "python3", "python")
 
@@ -309,9 +317,15 @@ object TaskText:
         case TestRun(args) =>
           testRun(args.replace("\\", ""))
         case command =>
-          val steps = command.split("""\s*(;|&&|\n)\s*""").toSeq.filter(_.nonEmpty)
+          val steps = Steps
+            .findAllIn(command)
+            // The second character of `&&` and `||`
+            .map(_.dropWhile(c => c == '&' || c == '|').trim)
+            .toSeq
+            .filter(_.nonEmpty)
+            .map(Assignments.replaceFirstIn(_, ""))
           val about = steps
-            .find(s => !Preparations.contains(s.takeWhile(!_.isWhitespace)))
+            .find(s => s.contains('|') || !Preparations.contains(s.takeWhile(!_.isWhitespace)))
             .getOrElse(command)
           nameOfCommand(t.copy(kind = "lock", command = about))
     else if MachineQueue.supervised(t).isDefined then
