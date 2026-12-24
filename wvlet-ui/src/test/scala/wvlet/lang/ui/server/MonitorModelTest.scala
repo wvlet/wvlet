@@ -324,6 +324,62 @@ class MonitorModelTest extends UniTest:
     MachineNow.of(queue.addTo(seen), now).head.runningNow.map(_.id) shouldBe Seq("a")
   }
 
+  test("should call a task what its submitter called it") {
+    val spec = TaskSpec("bash compare.sh").withName("TPC-H A/B").withLabels(Map("pr" -> "12"))
+    val t = MachineQueue.taskOf(job("a", JobState.RUNNING).copy(spec = JobSpec(task = Some(spec))))
+    TaskText.name(t) shouldBe "TPC-H A/B"
+    t.labels shouldBe Map("pr" -> "12")
+    // Not by the lines that the server adds to the command of a stage
+    val stage = TaskSpec("set -eo pipefail\n__wv_1='a b'\nmake \"${__wv_1}\"")
+    val s = MachineQueue.taskOf(job("a", JobState.RUNNING).copy(spec = JobSpec(task = Some(stage))))
+    TaskText.name(s) shouldBe "make a"
+  }
+
+  test("should find tasks by name or label") {
+    def named(name: String, labels: (String, String)*) = task("x", "queue").copy(
+      id = name,
+      name = Some(name),
+      labels = labels.toMap
+    )
+    val a                    = named("TPC-H A/B", "pr" -> "12", "branch" -> "feature/x")
+    val b                    = named("All tests", "pr" -> "123")
+    def found(f: TaskFilter) = Seq(a, b).filter(f.accepts).map(_.id)
+    TaskFilter().isEmpty shouldBe true
+    found(TaskFilter()) shouldBe Seq("TPC-H A/B", "All tests")
+    found(TaskFilter(" tpc-h")) shouldBe Seq("TPC-H A/B")
+    found(TaskFilter("#12")) shouldBe Seq("TPC-H A/B", "All tests")
+    found(TaskFilter("branch=feature")) shouldBe Seq("TPC-H A/B")
+    found(TaskFilter().withLabel("pr", "12")) shouldBe Seq("TPC-H A/B")
+    found(TaskFilter("tests").withLabel("pr", "12")) shouldBe Nil
+    // One that is looked for isn't cut off
+    TaskFilter("tests").first(1, Seq(a, b)) shouldBe Seq(b)
+    TaskFilter().first(1, Seq(a, b)) shouldBe Seq(a)
+  }
+
+  test("should take the pull request of a task from the CI of its branch") {
+    def run(id: Long, branch: String, pr: Int) = CiRun(
+      id,
+      "o/r",
+      "CI",
+      branch = branch,
+      state = "ended"
+    ).copy(pr = Some(pr))
+    // The last one is of a fork
+    val runs = Seq(run(1, "feature/x", 11), run(2, "feature/x", 12), run(3, "main", 13))
+    def pr(labels: (String, String)*) = TaskLabel
+      .withPullRequests(Seq(task("x").copy(labels = labels.toMap)), runs)
+      .head
+      .labels
+      .get("pr")
+    pr("branch" -> "feature/x") shouldBe Some("12")
+    pr("branch" -> "main") shouldBe None
+    pr("branch" -> "feature/x", "pr" -> "#7") shouldBe Some("7")
+    pr() shouldBe None
+    TaskLabel.main(Map("flow" -> "f", "branch" -> "b", "commit" -> "c")) shouldBe
+      Some("branch" -> "b")
+    TaskLabel("pr", "#7") shouldBe "#7"
+  }
+
   test("should name a task of the queue by what it runs") {
     val host = s"python3 'wvlet-test/bin/1e3d/host.py' ${"0a" * 20} refs/runs/17-28"
     Seq(
