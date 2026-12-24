@@ -122,6 +122,7 @@ class ShellCommandTest extends UniTest:
     refusal("show ${x:-@}") shouldContain "${ }"
     refusal("show $[@]") shouldContain "$[ ]"
     refusal("((x = @))") shouldContain "(( ))"
+    refusal("OPTIND=@; show a") shouldContain "calculate"
     refusal("[[ @ -eq 1 ]]") shouldContain "[["
     refusal("a[@]=1") shouldContain "follows a ["
     refusal("show [@]*") shouldContain "follows a ["
@@ -226,6 +227,11 @@ class ShellCommandTest extends UniTest:
       "\"alias\" x=eval; x @",
       "${x}eval @",
       "E=eval; $E @",
+      "x=a/eval; ${x##*/} @",
+      "$(echo eval : a/b) @",
+      "set -o history -o histexpand\nshow eval :\n!!:1-2 @",
+      "set -H; show @",
+      "set $o; show @",
       "$'eval' @",
       "$'\\145val' @",
       "$\"eval\" @",
@@ -247,6 +253,8 @@ class ShellCommandTest extends UniTest:
 
   test("accept values next to constructs that the lexer follows") {
     run("show $((16#ff)) $((1<<2)) @", "a") shouldBe (0, "<255><4><a>")
+    run("d=/bin; $d/echo @; \"${d}/echo\" @", "a  b", "c") shouldBe (0, "a  b\nc\n")
+    run("set -euo pipefail; set -x +x 2> /dev/null; show @", "a") shouldBe (0, "<a>")
     run("export A=@; show \"$A\"", "a  b") shouldBe (0, "<a  b>")
     run("show @ 2> /dev/null > /dev/stdout", "a") shouldBe (0, "<a>")
     run("((1 < 2)) && show \"${#x}\" @", "a") shouldBe (0, "<0><a>")

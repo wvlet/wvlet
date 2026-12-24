@@ -161,6 +161,8 @@ private class ShellLexer(texts: List[String]):
       refuse("it follows a [ in a word")
     else if isRedirect then
       accept(inQuotes)
+    else if isAssignment(word) && Integers.contains(word.takeWhile(isNamePart)) then
+      refuse("the shell would calculate it")
     else if isCommand && !isAssignment(word) then
       refuse("it would choose the program to run")
     else if !isCommand && blocker.nonEmpty then
@@ -194,6 +196,8 @@ private class ShellLexer(texts: List[String]):
           startCommand()
         else if !isAssignment(word) && !Prefixes.contains(word) && !word.startsWith("-") then
           startProgram(word)
+      else if program == "set" && !SafeSetting.matches(word) then
+        lose("a setting that can change how the next lines are read")
       else if program == "for" && Keywords.contains(word) then
         lose(s"a for without a ; or a line break before ${word}")
       else if Declarations.contains(program) && !isAssignment(word) && !isName(word) then
@@ -214,7 +218,7 @@ private class ShellLexer(texts: List[String]):
     else if word != "[" && word.replaceAll("\\$\\{[^}]*\\}", "").exists("{}[]*?".contains(_)) then
       lose("a program name with { }, [ ], *, or ?")
     // One with a slash is a file, whatever the variable holds
-    else if word.contains('$') && !word.contains('/') then
+    else if program.contains('$') && !(program.contains('/') && PathWithNames.matches(program)) then
       lose("a program name in a variable")
 
   private def startCommand(): Unit =
@@ -530,6 +534,15 @@ private object ShellLexer:
     "unset",
     "wait"
   )
+
+  // $x and ${x} in a path
+  private val PathWithNames = """(?:\$\w+|\$\{\w+\}|[\w./~-])+""".r
+
+  // Not the history, whose !! is replaced before the shell reads a line
+  private val SafeSetting = """--|[-+][a-zA-Z&&[^H]]+|(?!hist|posix)\w+""".r
+
+  // Variables of the shell that are integers without a declaration
+  private val Integers = Set("OPTIND", "HISTCMD", "RANDOM", "SRANDOM")
 
   // Programs of the shell that take assignments
   private val Declarations = Set("declare", "export", "local", "readonly", "typeset")
