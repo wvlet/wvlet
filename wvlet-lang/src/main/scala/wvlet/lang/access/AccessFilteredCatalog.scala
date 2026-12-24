@@ -115,6 +115,9 @@ class AccessFilteredCatalog(
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)
 
+  override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] = underlying
+    .findRemoteFileSchema(path)
+
   override def builtInCatalogNames: Seq[String] = underlying.builtInCatalogNames
 
   override def builtInCatalog(name: String): Option[Catalog] = underlying

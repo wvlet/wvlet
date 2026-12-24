@@ -440,7 +440,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.ParquetFooterCache -> "Changes how often Parquet footers are parsed, not the plan",
     // CsvSourceTest checks that a file reads the same rows with the flag off
     Optimization.ParallelTextScans ->
-      "Changes how a CSV file is read, not the plan of the golden queries",
+      "Changes how a CSV or JSON Lines file is read, not the plan of the golden queries",
     // Folder scans and estimates read the same footers, only on more threads
     Optimization.ParallelFolderFooters ->
       "Changes how many threads parse a folder's footers, not the plan",
@@ -719,6 +719,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",
+    // RangeJoinIndexTest checks the rows with and without it
+    Optimization.RangeJoinIndex -> "No TPC-H or TPC-DS join has only inequalities",
     // EnginePushScanFiltersTest checks the keyed scan's filter, and OltpSourceQueryTest (runner)
     // the rows read with and without it
     Optimization.KeyRangeScans -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",
@@ -733,6 +735,11 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineRemoteFilesTest and EngineRemoteIcebergTest check the rows with and without it
     Optimization.RemoteFileScans ->
       "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.LimitFirstParts -> "Changes how many parts a limit reads at once, not the plan",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.RowCountScans ->
+      "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",
     // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
     Optimization.UnionFindComponents ->
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",
@@ -765,10 +772,12 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.EagerJoinOrder,
     Optimization.LateColumns,
     Optimization.PruneAggregates,
+    Optimization.RowCountScans,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,
-    Optimization.PartitionProbeScanCost
+    Optimization.PartitionProbeScanCost,
+    Optimization.RangeJoinIndex
   )
 
   /** Optimizations of how operators execute, which no plan shows */

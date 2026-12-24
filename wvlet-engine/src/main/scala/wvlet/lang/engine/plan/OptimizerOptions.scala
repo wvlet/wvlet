@@ -98,9 +98,9 @@ enum Optimization(val name: String):
   case ParallelFolderFooters extends Optimization("parallel_folder_footers")
 
   /**
-    * A local CSV file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]]) is typed and
-    * read as parts in parallel, instead of one part after another on the thread of its query. Set
-    * by the engine's options for the files a query names
+    * A local CSV or JSON Lines file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]])
+    * is typed and read as parts in parallel, instead of one part after another on the thread of its
+    * query. Set by the engine's options for the files a query names
     */
   case ParallelTextScans extends Optimization("parallel_text_scans")
 
@@ -534,6 +534,13 @@ enum Optimization(val name: String):
     * use, so an overflow in another one doesn't fail the query
     */
   case PruneAggregates extends Optimization("prune_aggregates")
+
+  /**
+    * With [[PruneColumns]], a scan that no operator reads a column of, as under `count(*)`, reads
+    * none, so that Parquet row counts come from the footers with no data read. Off, it reads the
+    * first column for its row count
+    */
+  case RowCountScans extends Optimization("row_count_scans")
 
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
@@ -1087,6 +1094,13 @@ enum Optimization(val name: String):
     * that its manifests skip are never requested. Off, such a dataset is one stream again
     */
   case RemoteFileScans extends Optimization("remote_file_scans")
+
+  /**
+    * With `parallelize`, a LIMIT directly over a scan pipeline reads the first parts (row groups)
+    * that hold as many rows, then twice as many at a time until it has its rows, instead of as many
+    * as fit in the window: `limit 10` of a remote file reads one row group
+    */
+  case LimitFirstParts extends Optimization("limit_first_parts")
 
   /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
@@ -1923,6 +1937,14 @@ enum Optimization(val name: String):
     * pairs of a probe batch: a range join of 100K rows with 100K rows ran out of a 12 GB heap
     */
   case BoundNestedLoops extends Optimization("bound_nested_loops")
+
+  /**
+    * A nested-loop join whose condition has an inequality between its inputs (`ts >= lo and ts <
+    * hi`) sorts its build rows by one bound, keeps the largest value of a second one per subtree
+    * ([[wvlet.lang.engine.exec.RangeJoinIndex]]), and tests only the pairs a search of both finds,
+    * instead of every pair: 0.6M instead of 10 billion for 100K events in 100K intervals
+    */
+  case RangeJoinIndex extends Optimization("range_join_index")
 
   /**
     * A spilled hash join build (`spill_join`) with more than

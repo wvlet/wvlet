@@ -151,7 +151,8 @@ object Lowering:
       caseMapBytes: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
-      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
+      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
+      rangeJoins: Boolean = false
   ): Operator =
     val l = Lower(
       joinFilters,
@@ -204,7 +205,8 @@ object Lowering:
       caseMapBytes,
       mergeJoin,
       mergeAnyKey,
-      mergeMinBuildRows
+      mergeMinBuildRows,
+      rangeJoins
     )
     if inSet then
       l.markInSet(p)
@@ -276,7 +278,8 @@ object Lowering:
       caseMapBytes: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
-      mergeMinBuildRows: Double
+      mergeMinBuildRows: Double,
+      rangeJoins: Boolean
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -608,6 +611,26 @@ object Lowering:
                 kept.reduceOption(AndExpr(_, _)).map(filterOver(in, _)).getOrElse(in)
             case other =>
               filterOver(other, expr(cond, positions(s), compiled = true))
+        case Filter(j @ Join(left, _, JoinKind.Cross, _, _, None, _), cond, _) if rangeJoins =>
+          // The join planner makes an inner join on inequalities a filter over a cross join. The
+          // join takes the conjuncts its index searches by, and the filter keeps the others
+          val pos      = positions(j)
+          val conds    = ScanFilters.conjuncts(cond.expr)
+          val searched = RangeJoinIndex.searchedBy(conds.map(BExpr(_).lower(pos)), left.schema.size)
+          def allOf(es: List[VExpr]): Option[BExpr] = es.reduceOption(AndExpr(_, _)).map(BExpr(_))
+          lower(j) match
+            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.nonEmpty =>
+              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched(i))
+              val join       = NestedLoopJoinOp(
+                x.left,
+                x.right,
+                allOf(in.map(_._1)).map(_.lower(pos)),
+                JoinKind.Inner,
+                x.schema
+              )
+              allOf(rest.map(_._1)).fold(join)(c => filterOver(join, expr(c, pos, compiled = true)))
+            case other =>
+              filterOver(other, expr(cond, pos, compiled = true))
         case Filter(child, cond, _) =>
           filterOver(lower(child), expr(cond, positions(child), compiled = true))
         case Project(child, exprs, _) =>

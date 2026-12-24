@@ -301,6 +301,22 @@ class StageCutterTest extends UniTest:
     readsKeys(off) shouldBe true
   }
 
+  test("should scan no column for a row count with row_count_scans") {
+    def scanned(o: OptimizerOptions): Seq[Int] = StageCutter(CutOptions.of(o))
+      .cut(sqlPlan("select count(*) from nation", engine.withOptimizer(o)))
+      .stages
+      .map(s => FragmentCodec.decode(FragmentCodec.encode(s.plan)))
+      .flatMap { p =>
+        def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
+        all(p).collect {
+          case s: RuntimePlan.Scan if s.source.name == "nation" =>
+            s.output.size
+        }
+      }
+    scanned(OptimizerOptions()) shouldBe Seq(0)
+    scanned(OptimizerOptions().withDisabled(Optimization.RowCountScans)) shouldBe Seq(1)
+  }
+
   test("should keep every row in the producer tasks of an OFFSET without LIMIT") {
     val stages = StageCutter(CutOptions()).cut(sqlPlan("select n_name from nation offset 5"))
     val limits = nodes(stages).collect { case l: RuntimePlan.Limit =>

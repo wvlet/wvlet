@@ -941,6 +941,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val doc = expr(e)
     formatter.render(0, doc)
 
+  /** The WITH clause of `q`, without its body */
+  def printWithClause(q: WithQuery): String = formatter.render(0, withClause(q)(using InStatement))
+
   override def render(l: LogicalPlan): Doc =
     def iter(plan: LogicalPlan): Doc =
       plan match
@@ -1590,6 +1593,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         unsupportedNode(s"Update ${u.nodeName}", u.span)
 
+  private def withClause(q: WithQuery)(using sc: SyntaxContext): Doc =
+    val subQueries: List[Doc] = q
+      .queryDefs
+      .map { w =>
+        val subQuery = query(w.child, SQLBlock())(using InStatement)
+        wl(tableAliasOf(w), "as", indentedParen(subQuery))
+      }
+    wl("with", concat(subQueries, text(",") + linebreak))
+
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
@@ -1617,15 +1629,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case e: EmptyRelation =>
         selectAll(empty, block)
       case q: WithQuery =>
-        val subQueries: List[Doc] = q
-          .queryDefs
-          .map { w =>
-            val subQuery = query(w.child, SQLBlock())(using InStatement)
-            wl(tableAliasOf(w), "as", indentedParen(subQuery))
-          }
-        val body     = query(q.queryBody, SQLBlock())
-        val withStmt = wl("with", concat(subQueries, text(",") + linebreak))
-        selectExpr(withStmt + linebreak + body)
+        val body = query(q.queryBody, SQLBlock())
+        selectExpr(withClause(q) + linebreak + body)
       // A node whose clause cannot join the block falls through to the nested-relation case below
       case o: Offset if block.accepts(FoldOp.Offset) =>
         relation(o.child, block.copy(offset = Some(o.rows)))

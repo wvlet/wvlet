@@ -57,9 +57,10 @@ object PruneColumns extends Pass:
           p
         else
           ctx.fired(name)
-          // Keep at least one column, so that the scan still carries the row count
+          // A source that can't count its rows alone reads a column for them
+          val counts = s.source.countsRows && ctx.options.isEnabled(Optimization.RowCountScans)
           s.project(
-            if keep.isEmpty then
+            if keep.isEmpty && !counts then
               IndexedSeq(0)
             else
               keep

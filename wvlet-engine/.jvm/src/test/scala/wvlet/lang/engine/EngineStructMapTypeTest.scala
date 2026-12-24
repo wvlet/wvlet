@@ -92,6 +92,96 @@ class EngineStructMapTypeTest extends UniTest:
     )
   }
 
+  test("list columns of Parquet files have their elements' type") {
+    val dir = Paths.get("target/engine-test/parquet-list-type").toAbsolutePath
+    Files.createDirectories(dir)
+    val file = dir.resolve("lists.parquet").toString
+    Class.forName("org.duckdb.DuckDBDriver")
+    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
+      Using.resource(conn.createStatement()) { st =>
+        st.execute(s"""copy (
+             |select 1 as id, [1, 2, NULL]::int[] as i, [3000000000]::bigint[] as b,
+             |  ['a b', NULL, ''] as s, [date '2020-01-02', NULL] as d,
+             |  [timestamp '2020-01-01 01:02:03.5'] as t, [1.25, 2.5]::decimal(9, 2)[] as c,
+             |  [1.5::double] as f, [true, false] as o, [[1, 2], [], NULL]::int[][] as n,
+             |  [{'x': 1, 'd': [date '2020-01-03']}, NULL] as r, [MAP {'k': 1}] as m,
+             |  ['ab'::blob] as y, [time '01:02:03'] as h, [18446744073709551615::ubigint] as u
+             |union all
+             |select 2, [], [], [], [], [], [], [], [], [], [], [], [], [], []
+             |union all
+             |select 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+             |) to '${file}' (format parquet)""".stripMargin)
+      }
+    }
+    val columns = Seq("i", "b", "s", "d", "t", "c", "f", "o", "n", "r", "m", "h")
+    sql(
+      columns.map(c => s"select id, ${c}, ${c}[1] from '${file}' order by id") ++
+        columns.map(c => s"select id, ${c}::VARCHAR, typeof(${c}) from '${file}' order by id")*
+    )
+    sql(
+      s"select u::VARCHAR from '${file}' order by id",
+      s"select id, hex(y[1]) from '${file}' order by id",
+      s"select id, e from '${file}' cross join unnest(d) as u(e) order by id, e",
+      s"select sum(e) from '${file}' cross join unnest(c) as u(e)",
+      s"select i, count(*) from '${file}' group by i order by i",
+      s"select a.id, b.id from '${file}' a join '${file}' b on a.d = b.d order by a.id",
+      s"select max(d), min(t) from '${file}'",
+      s"select list_concat(i, [9]), list_contains(s, 'a b'), len(n) from '${file}' order by id",
+      s"select r[1].d[1], r[1].x + 1 from '${file}' order by id",
+      s"select id from '${file}' where d[1] = date '2020-01-02'",
+      s"select i from '${file}' union all select [1.5] order by 1"
+    )
+  }
+
+  /** A query over a folder of two files that hold `first` and `second` as column v */
+  private def folderQuery(name: String, first: String, second: String): String =
+    val dir = Paths.get(s"target/engine-test/mixed-nested/${name}").toAbsolutePath
+    Files.createDirectories(dir)
+    Class.forName("org.duckdb.DuckDBDriver")
+    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
+      Using.resource(conn.createStatement()) { st =>
+        st.execute(s"copy (select 1 as id, ${first} as v) to '${dir}/a.parquet'")
+        st.execute(s"copy (select 2 as id, ${second} as v) to '${dir}/b.parquet'")
+      }
+    }
+    s"select id, v, v::VARCHAR from '${dir}/*.parquet' order by id"
+
+  test("nested columns of a folder have the first file's type, and other files' values widen") {
+    sql(
+      folderQuery("double-int", "[1.5]::double[]", "[2]::int[]"),
+      folderQuery("bigint-int", "[3000000000]::bigint[]", "[2]::int[]"),
+      folderQuery("map", "MAP {'k': 1.5::double}", "MAP {'k': 2::int}"),
+      folderQuery("struct", "{'n': 1::bigint}", "{'n': 2::int}"),
+      folderQuery("null", "[NULL]", "[NULL, NULL]").replace("id, v,", "id, typeof(v),"),
+      folderQuery("same", "[date '2020-01-01']", "[date '2020-01-02']")
+    )
+  }
+
+  test("a folder whose files hold a column with types that don't widen is an error") {
+    val (day, time) = ("date '2020-01-02'", "timestamp '2020-01-01 00:00:00'")
+    for (name, first, second) <- Seq(
+        ("column", time, day),
+        ("list", s"[${time}]", s"[${day}]"),
+        ("struct-field", s"{'d': ${time}}", s"{'d': ${day}}")
+      )
+    do
+      val q           = folderQuery(s"error-${name}", first, second)
+      val (_, engine) = runner.results(
+        KnownDifferences.Entry("t", "", Language.Sql, q, "", "", None)
+      )
+      engine.toString shouldContain "different types"
+  }
+
+  test("search a list for the text of a date, or for a date among timestamps") {
+    sql("""select list_contains([date '2020-01-02'], '2020-01-02'),
+        |  list_position([date '2020-01-01', date '2020-01-02'], '2020-01-02'),
+        |  list_contains([1, 2], '2'), list_contains([time '01:00:00'], '01:00:00'),
+        |  list_contains([timestamp '2020-01-02'], date '2020-01-02'),
+        |  list_contains([date '2020-01-02'], timestamp '2020-01-02 01:00:00'),
+        |  list_contains([1.5], 1.5::double), list_contains(['a'], 'a'),
+        |  list_contains([date '2020-01-02'], NULL)""".stripMargin)
+  }
+
   test("struct and map columns of Parquet files have their fields' types") {
     val dir = Paths.get("target/engine-test/struct-map-type").toAbsolutePath
     Files.createDirectories(dir)

@@ -18,27 +18,20 @@ import wvlet.lang.model.DataType
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.format.LogicalType
 
-/**
-  * The compile-time types of Parquet columns. The engine holds nested values as `any`
-  * ([[ParquetSource.ptypeOf]]); the typer needs to know arrays and maps to resolve their methods.
-  */
+/** The types of Parquet columns, for the compiler and, for nested columns, the scan */
 private[catalog] object ParquetTypes:
 
-  /** The type of a field's values: an array of them when the field is repeated */
+  /**
+    * The type of a field's values: an array of them when the field is repeated. The scan converts
+    * nested values by their type, except those of a column that [[ParquetSource.untypedNested]]
+    * excludes, which stay as the reader gives them
+    */
   def dataTypeOf(f: ParquetField): DataType =
+    val typed = !ParquetSource.untypedNested(f)
     if f.isRepeated then
-      DataType.ArrayType(nestedValueType(f, typed = false))
+      DataType.ArrayType(nestedValueType(f, typed))
     else
-      f match
-        // The scan converts the values of a struct or map column by its type, and keeps those of
-        // a list column, or of one that [[ParquetSource.untypedNested]] excludes, as the reader
-        // gives them
-        case ListOf(_) =>
-          valueType(f, typed = false)
-        case g if ParquetSource.untypedNested(g) =>
-          valueType(f, typed = false)
-        case _ =>
-          valueType(f, typed = true)
+      valueType(f, typed)
 
   // The elements of nested values stay the signed longs that the reader gives
   private def nestedType(f: ParquetField, typed: Boolean): DataType =
@@ -50,6 +43,9 @@ private[catalog] object ParquetTypes:
   private def nestedValueType(f: ParquetField, typed: Boolean): DataType =
     if ParquetSource.isUnsignedLong(f) then
       DataType.LongType
+    // A column of only NULLs
+    else if f.logicalType.contains(LogicalType.Unknown) then
+      DataType.NullType
     // INTERVAL values that the scan doesn't convert stay `any`
     else if ParquetSource.isInterval(f) && !typed then
       DataType.AnyType

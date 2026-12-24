@@ -21,6 +21,9 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.FilterOp
@@ -123,6 +126,25 @@ class RuntimeBinder(planner: Planner):
         // E.g., a missing file
         throw SourceLocator.errorNode(r).map(TracedError.attach(x, _)).getOrElse(x)
 
+  /**
+    * A query typed with the columns of a remote file must run on the same columns, though it may
+    * read a later version of the file than the compiler did
+    */
+  private def checkColumns(f: FileScan, source: TableSource): Unit =
+    (f.schema, source) match
+      case (s: DataType.SchemaType, p: ParquetSource) if p.isRemote =>
+        val compiled = s.columnTypes.map(c => c.name.name -> c.dataType.typeDescription)
+        val current  = p.columnDataTypes.map((name, t) => name -> t.typeDescription)
+        if compiled != current then
+          throw StatusCode
+            .QUERY_EXECUTION_FAILURE
+            .newException(
+              s"The columns of ${UrlRedaction.redactUrl(f.filePath)} changed after the query was " +
+                "compiled. Run the query again"
+            )
+      case _ =>
+        ()
+
   private def bindRelation(r: Relation): RuntimePlan =
     // The case order decides which path a relation takes (e.g., Count over an aggregation input)
     r match
@@ -167,7 +189,9 @@ class RuntimeBinder(planner: Planner):
       case t: TableRef =>
         table(t.name.leafName, t.name.fullName)
       case f: FileScan =>
-        scan(planner.fileSource(f.filePath), None)
+        val source = planner.fileSource(f.filePath)
+        checkColumns(f, source)
+        scan(source, None)
       case f: FileRef =>
         scan(planner.fileSource(f.filePath), None)
       case r: RawSQL =>

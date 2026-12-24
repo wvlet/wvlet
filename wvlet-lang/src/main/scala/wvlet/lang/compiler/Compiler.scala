@@ -109,7 +109,9 @@ case class CompilerOptions(
     // reported as warning-level diagnostics
     failOnTypeErrors: Boolean = false,
     // Whether the host can run the query on another engine, so that errors can suggest one
-    hasOtherEngines: Boolean = true
+    hasOtherEngines: Boolean = true,
+    // Whether compiling may read the footers of the remote files that the context unit reaches
+    typeRemoteFiles: Boolean = false
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -118,9 +120,16 @@ case class CompilerOptions(
     hasOtherEngines
   )
 
+  /** Set to true only in a host that runs every unit it compiles: compiling then sends requests */
+  def withTypeRemoteFiles(typeRemoteFiles: Boolean): CompilerOptions = copy(typeRemoteFiles =
+    typeRemoteFiles
+  )
+
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
   )
+
+end CompilerOptions
 
 class Compiler(
     val compilerOptions: CompilerOptions,
@@ -255,10 +264,15 @@ class Compiler(
     compileInternal(lst, Some(contextUnit))
 
   def compileInternal(
-      units: List[CompilationUnit],
+      givenUnits: List[CompilationUnit],
       contextUnit: Option[CompilationUnit]
   ): CompileResult =
     globalContext.setContextUnit(contextUnit)
+    val units =
+      if compilerOptions.typeRemoteFiles then
+        earlierUnitsWithRemoteFiles(givenUnits) ++ givenUnits
+      else
+        givenUnits
     val rootContext = globalContext.getRootContext
 
     debug(s"Compiling ${units.size} units")
@@ -277,7 +291,7 @@ class Compiler(
 
     // reload if necessary
     var refinedUnits = units.map { unit =>
-      if unit.needsRecompile then
+      if unit.needsRecompile || unit.isTypedWithRemoteFiles then
         trace(s"Reloading ${unit.sourceFile.fileName} for recompilation")
         unit.reload()
       else
@@ -305,6 +319,24 @@ class Compiler(
     result
 
   end compileInternal
+
+  /**
+    * The units of earlier statements, which are in no source folder, whose definitions read remote
+    * files: a statement that uses one needs the files' current columns
+    */
+  private def earlierUnitsWithRemoteFiles(units: List[CompilationUnit]): List[CompilationUnit] =
+    val known   = units.toSet
+    val earlier = globalContext
+      .getAllCompilationUnits
+      .filter { u =>
+        !u.isPreset && !known.contains(u) && u.sourceFile.isInMemory && u.hasDefinitions &&
+        (!u.isFailed || u.isTypedWithRemoteFiles)
+      }
+    if earlier.isEmpty then
+      Nil
+    else
+      val remote = UnitNames.readingRemoteFiles(earlier ++ units.filterNot(_.isPreset))
+      earlier.filter(remote.contains)
 
 end Compiler
 

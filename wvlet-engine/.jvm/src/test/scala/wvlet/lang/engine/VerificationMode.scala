@@ -158,9 +158,10 @@ object VerificationMode:
   /**
     * Optimizations no mode turns off: without OR factoring, TPC-H q19's join has no equality key
     * and becomes a cross join of lineitem and part, so a run takes minutes.
-    * EngineOptimizerToggleTest turns it off for the other queries. The others change scheduling or
-    * accounting only, and without them an aggressive mode could exhaust the heap, or hang
-    * (SpillTailLocalBuilds: tasks that hold every worker wait for builds queued behind them)
+    * EngineOptimizerToggleTest turns it off for the other queries. Without RangeJoinIndex, a join
+    * on inequalities tests every pair of its rows, which takes minutes too. The others change
+    * scheduling or accounting only, and without them an aggressive mode could exhaust the heap, or
+    * hang (SpillTailLocalBuilds: tasks that hold every worker wait for builds queued behind them)
     */
   private val keptOn = Set(
     FactorOr,
@@ -170,6 +171,7 @@ object VerificationMode:
     BoundScanDecode,
     BoundNestedLoops,
     BoundHashJoins,
+    RangeJoinIndex,
     SpillPartOutput,
     SpillTailLocalBuilds
   )

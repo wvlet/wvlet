@@ -124,6 +124,60 @@ class WvletEngineFileWriteTest extends UniTest:
     error.getMessage shouldContain "the folder has files"
   }
 
+  test("save and append nested columns to Parquet files and folders") {
+    val rows   = "select id, [id, null] as l, {a: id, d: ['2024-01-02'::date]} as s"
+    val checks = "select id, l[1] as x, s.a as a, s.d[1]::string as d"
+    for (path, options) <- Seq(
+        ("out/nested.parquet", ""),
+        ("out/nested/", " with format: 'parquet'")
+      )
+    do
+      run(s"""from [[1]] as t(id)
+             |${rows}
+             |save to '${path}'${options}
+             |
+             |from [[2]] as t(id)
+             |${rows}
+             |append to '${path}'""".stripMargin).getError.foreach(e => throw e)
+      run(
+        s"""from '${path.stripSuffix("/")}'
+             |${checks}
+             |order by id
+             |test _.rows should be [[1, 1, 1, '2024-01-02'], [2, 2, 2, '2024-01-02']]"""
+          .stripMargin
+      ).getError.foreach(e => throw e)
+  }
+
+  test("reject an append that would lose a part of a nested value, keeping the file") {
+    val path = "out/nested-append.parquet"
+    run(s"""from [[1]] as t(id)
+           |select {a: id, b: 'x'} as s, [id] as l
+           |save to '${path}'""".stripMargin).getError.foreach(e => throw e)
+    for columns <- Seq(
+        "{a: id, b: 'x', c: 9} as s, [id] as l",
+        "{x: 5} as s, [id] as l",
+        "{A: 5, c: 1} as s, [id] as l",
+        "{a: id, b: 'x'} as s, id as l"
+      )
+    do
+      val error = intercept[WvletLangException] {
+        run(s"from [[2]] as t(id) select ${columns} append to '${path}'")
+          .getError
+          .foreach(e => throw e)
+      }
+      error.getMessage shouldContain "doesn't fit its type"
+    // Missing fields are NULL, and names match in any case
+    run(s"from [[3]] as t(id) select {A: id} as s, [id] as l append to '${path}'")
+      .getError
+      .foreach(e => throw e)
+    run(s"""from '${path}'
+           |select s.a as a, s.b as b, l[1] as x
+           |order by x
+           |test _.rows should be [[1, 'x', 1], [3, null, 3]]""".stripMargin)
+      .getError
+      .foreach(e => throw e)
+  }
+
   test("append rows to a CSV file without rewriting the existing text") {
     Files.createDirectories(Path.of(workDir, "out"))
     Files.writeString(Path.of(workDir, "out/codes.csv"), "code,name\n007,bond\n")

@@ -1,0 +1,333 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.vector.*
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
+import wvlet.uni.json.JSONSource
+
+import java.nio.charset.StandardCharsets
+import scala.collection.mutable
+
+/** The lines that start from byte `start` until `end` of a JSON Lines text, `rows` of them */
+private[catalog] case class JsonPart(start: Long, end: Long, rows: Int)
+
+/**
+  * What one pass over a JSON Lines text finds: its columns in the order they first appear, with the
+  * type that all their values have in common ([[TypeInference]]), and the parts that can be read on
+  * their own
+  */
+private[catalog] case class JsonLayout(
+    columns: IndexedSeq[(String, PType)],
+    parts: IndexedSeq[JsonPart]
+):
+  def rows: Long = parts.iterator.map(_.rows.toLong).sum
+
+  /** The bytes that reading part `k` holds at once: its text and `columns` vectors of its values */
+  def partMemory(k: Int, columns: Int): Long =
+    val p = parts(k)
+    4 * (p.end - p.start) + 8L * p.rows * columns
+
+  /** The rows of part `k` of `input`, with the columns at positions `read` */
+  def read(input: TextInput, k: Int, read: IndexedSeq[Int]): Batch =
+    val part  = parts(k)
+    val names = JsonColumns(columns.map(_._1))
+    val types = read.map(columns(_)._2).toArray
+    val out   = types.map(VecBuilder(_, part.rows))
+    val row   = new Array[JSONValue](columns.size)
+    input.reading { r =>
+      val lines = JsonLines(r, input.size, part.start, JsonLayout.window(part))
+      var n     = 0
+      while lines.next(part.end) do
+        if (n & 1023) == 0 then
+          QueryToken.check()
+        n += 1
+        if n > part.rows then
+          throw r.changed
+        java.util.Arrays.fill(row.asInstanceOf[Array[AnyRef]], null)
+        JsonLayout.fieldsOf(lines.value) { (i, name, v) =>
+          val c = names.indexOf(name, i)
+          if c < 0 then
+            throw r.changed
+          row(c) = v
+        }
+        var c = 0
+        while c < out.length do
+          row(read(c)) match
+            case null =>
+              out(c).addNull()
+            case v =>
+              TypeInference.valueAs(JsonRows.toValue(v), types(c)) match
+                case null =>
+                  out(c).addNull()
+                case x =>
+                  out(c).add(x)
+          c += 1
+      if n != part.rows then
+        throw r.changed
+    }
+    Batch(out.map(_.result()), part.rows)
+
+  end read
+
+end JsonLayout
+
+private[catalog] object JsonLayout:
+  private def window(p: JsonPart): Int = math.min(p.end - p.start, 1L << 28).toInt + 1
+
+  /**
+    * The layout of `input`, whose parts are typed as tasks with `parallel`. None for a text that is
+    * one JSON array or object, which only a reader of the whole text can parse
+    */
+  def of(
+      input: TextInput,
+      parallel: Boolean = true,
+      partBytes: Int = CsvLayout.PartBytes
+  ): Option[JsonLayout] =
+    Option.when(isLines(input)) {
+      val step    = CsvLayout.stepOf(input.size, partBytes)
+      val n       = ((input.size + step - 1) / step).toInt
+      val scanned =
+        CsvLayout.each(n, parallel) { k =>
+          scan(input, step * k, math.min(input.size, step * (k + 1)))
+        }
+      val types = mutable.LinkedHashMap.empty[String, PType]
+      scanned.foreach { (_, columns) =>
+        columns.foreach((name, t) =>
+          types.update(name, types.get(name).fold(t)(TypeInference.merge(_, t)))
+        )
+      }
+      JsonLayout(
+        types.iterator.map((name, t) => name -> TypeInference.columnType(t)).toIndexedSeq,
+        scanned.map(_._1).filter(_.rows > 0)
+      )
+    }
+
+  /** Whether each line of `input` is a record, by the rules of [[JsonSource]] for a whole text */
+  private def isLines(input: TextInput): Boolean = input.reading { r =>
+    val buf      = new Array[Byte](64 * 1024)
+    var position = 0L
+    // The first byte of the text, and the one before the next, once the first is found
+    var first    = 0
+    var previous = 0
+    var found    = false
+    while !found && first != '[' && (first == 0 || first == '{') && position < input.size do
+      val n = r.read(position, buf, 0, buf.length)
+      if n <= 0 then
+        throw r.changed
+      QueryToken.check()
+      position += n
+      var i = 0
+      while i < n && !found do
+        val b = buf(i)
+        if first == '{' then
+          found = b == '{' && previous == '\n'
+          previous = b
+        else if first == 0 && (b < 0 || b > ' ') then
+          first = b
+        i += 1
+    found || first != '[' && first != '{'
+  }
+
+  // The lines that start from `from` until `until`, and the types of their values by column
+  private def scan(input: TextInput, from: Long, until: Long): (JsonPart, Seq[(String, PType)]) =
+    input.reading { r =>
+      val lines = JsonLines(
+        r,
+        input.size,
+        math.max(0L, from - 1),
+        math.min(until - from, 1L << 28).toInt + 1
+      )
+      if from > 0 then
+        lines.skipLine(until)
+      val start = lines.position
+      val names = JsonColumns(Nil)
+      val types = mutable.ArrayBuffer.empty[PType]
+      // The types of a line, of which only the last value of a name counts
+      val row  = mutable.ArrayBuffer.empty[PType]
+      var rows = 0
+      while lines.next(until) do
+        if (rows & 1023) == 0 then
+          QueryToken.check()
+        rows += 1
+        fieldsOf(lines.value) { (i, name, v) =>
+          val c = names.indexOrAdd(name, i)
+          if c == types.size then
+            types += PType.Null
+            row += PType.Null
+          row(c) = TypeInference.typeOfJson(v)
+        }
+        var c = 0
+        while c < row.size do
+          val t = row(c)
+          if t ne PType.Null then
+            if t ne types(c) then
+              types(c) = TypeInference.merge(types(c), t)
+            row(c) = PType.Null
+          c += 1
+      (JsonPart(start, lines.position, rows), names.names.zip(types))
+    }
+
+  /** Call `f` with the position, name, and value of each field of the row that `line` is */
+  private inline def fieldsOf(line: JSONValue)(inline f: (Int, String, JSONValue) => Unit): Unit =
+    line match
+      case o: JSONObject =>
+        var i = 0
+        o.v
+          .foreach { (name, v) =>
+            f(i, name, v)
+            i += 1
+          }
+      case other =>
+        f(0, JsonRows.ValueColumn, other)
+
+end JsonLayout
+
+/** Positions of columns by name. Most lines have the same names in the same order */
+private final class JsonColumns(initial: Seq[String]):
+  private val list      = mutable.ArrayBuffer.from(initial)
+  private val positions = mutable.HashMap.from(initial.zipWithIndex)
+
+  def names: Seq[String] = list.toSeq
+
+  /** The position of `name`, probably `guess`, or -1 */
+  def indexOf(name: String, guess: Int): Int =
+    if guess < list.size && list(guess) == name then
+      guess
+    else
+      positions.getOrElse(name, -1)
+
+  def indexOrAdd(name: String, guess: Int): Int =
+    val i = indexOf(name, guess)
+    if i >= 0 then
+      i
+    else
+      positions(name) = list.size
+      list += name
+      list.size - 1
+
+/**
+  * The lines of a text from the one at `start`, read through a window of about `window` bytes that
+  * grows for a longer line
+  */
+private[catalog] final class JsonLines(
+    reader: TextInput.Reader,
+    size: Long,
+    start: Long,
+    window: Int
+):
+  import JsonLines.*
+
+  // The text from `base`, up to `limit`. The next line starts at `pos`
+  private var buf   = new Array[Byte](math.max(window, LookAhead))
+  private var base  = start
+  private var limit = 0
+  private var pos   = 0
+
+  // The line that `next` found, without the white space around it
+  private var from = 0
+  private var to   = 0
+
+  /** The position in the text of the next line */
+  def position: Long = base + pos
+
+  /** Go to the next line that isn't blank and starts before `until`. False if there is none */
+  def next(until: Long): Boolean =
+    var found = false
+    while !found && position < math.min(until, size) do
+      val end = endOfLine()
+      from = pos
+      to = end
+      while from < to && isSpace(buf(from)) do
+        from += 1
+      while from < to && isSpace(buf(to - 1)) do
+        to -= 1
+      found = from < to
+      pos = math.min(end + 1, limit)
+    found
+
+  /** Go past the end of this line, or at least to `until`, holding none of the text on the way */
+  def skipLine(until: Long): Unit =
+    var found = false
+    while !found && position < math.min(until, size) do
+      if pos == limit then
+        fill()
+      while pos < limit && buf(pos) != '\n' do
+        pos += 1
+      if pos < limit then
+        pos += 1
+        found = true
+
+  /** The line that `next` found, parsed */
+  def value: JSONValue =
+    var ascii = true
+    var i     = from
+    while ascii && i < to do
+      ascii = buf(i) >= 0
+      i += 1
+    if ascii then
+      JSON.parse(JSONSource.fromBytes(buf, from, to - from))
+    else
+      // Malformed UTF-8 reads as replacement characters, as in a text that is read whole
+      JSON.parse(String(buf, from, to - from, StandardCharsets.UTF_8))
+
+  // The offset in the window of the line break that ends the line at `pos`, or of the text's end
+  private def endOfLine(): Int =
+    var i     = pos
+    var found = false
+    while !found do
+      while i < limit && buf(i) != '\n' do
+        i += 1
+      if i < limit || base + limit >= size then
+        found = true
+      else
+        i -= pos
+        fill()
+    i
+
+  // Hold more of the text from `pos` on, which moves to the start of the window
+  private def fill(): Unit =
+    if pos > 0 then
+      System.arraycopy(buf, pos, buf, 0, limit - pos)
+      base += pos
+      limit -= pos
+      pos = 0
+    if limit == buf.length then
+      if limit > MaxLine then
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(s"A line of a JSON file is longer than ${MaxLine} bytes")
+      buf = java.util.Arrays.copyOf(buf, limit * 2)
+    // Past the first window only the rest of its last line is needed
+    val most =
+      if base + limit >= start + window then
+        math.max(limit, LookAhead)
+      else
+        buf.length
+    val want = math.min(math.min(buf.length - limit, most).toLong, size - base - limit).toInt
+    if reader.read(base + limit, buf, limit, want) < want then
+      throw reader.changed
+    limit += want
+
+end JsonLines
+
+private object JsonLines:
+  private val LookAhead = 4 * 1024
+  private val MaxLine   = 1 << 29
+
+  // What String.trim removes
+  private def isSpace(b: Byte): Boolean = b >= 0 && b <= ' '

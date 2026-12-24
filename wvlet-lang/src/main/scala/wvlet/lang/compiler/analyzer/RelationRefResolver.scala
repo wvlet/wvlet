@@ -19,6 +19,7 @@ import wvlet.lang.catalog.Catalog
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.RelationAliasSymbolInfo
@@ -509,7 +510,16 @@ object RelationRefResolver extends ContextLogSupport:
       case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
         asWritten.orElse(analyzeDataFile(f, dataFile))
       case Some(dataFile) =>
-        analyzeDataFile(f, dataFile) match
+        // The engine tells a Parquet file's columns without loading DuckDB. Asking another
+        // connector's catalog would open that connector
+        def fromEngine =
+          if dataFile.format == DataFilePath.Format.PARQUET &&
+            context.catalog.dbType == DBType.Wvlet
+          then
+            scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
+          else
+            None
+        fromEngine.orElse(analyzeDataFile(f, dataFile)) match
           case Some(a) if a.schema == EmptyRelationType =>
             // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
             // the analyzed path, which is resolved against the working folder
@@ -523,20 +533,29 @@ object RelationRefResolver extends ContextLogSupport:
         // A folder, a glob, or an Iceberg table
         asWritten
 
+  end resolveDataFileRef
+
   // An Iceberg table's metadata, which is not a JSON data file
   private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")
 
   /**
     * The path is kept as asked, so that the engine that told its schema also looks it up again. The
     * schema is not kept in the FileSchemaCache: it depends on the catalog, and the engine keeps
-    * footers on its own. Compiling opens no remote path: a catalog tells the schema only of a
-    * remote file that its host already downloaded
+    * footers on its own. Compiling opens a remote path only for a host that runs what it compiles
+    * (`typeRemoteFiles`); otherwise a catalog tells the schema only of a remote file that its host
+    * already downloaded
     */
   private def scanOfCatalogFile(path: String, span: Span)(using
       context: Context
   ): Option[FileScan] = context
     .catalog
     .findFileSchema(path)
+    .orElse(
+      if DataFilePath.isRemote(path) && context.global.compilerOptions.typeRemoteFiles then
+        context.catalog.findRemoteFileSchema(path)
+      else
+        None
+    )
     .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
 
   private def analyzeDataFile(f: FileRef, dataFile: DataFilePath)(using
