@@ -195,7 +195,7 @@ final case class DatabaseSink(
         path,
         schema,
         columnIds.map(Some(_)),
-        columnIds.map(LogTable.fieldIdOf),
+        columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype)),
         rows
       )(hasRoom)
     if store.isEmpty then
@@ -213,7 +213,8 @@ object DatabaseSink:
   /**
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
-    * columns to collect statistics of, and `fieldIds` the Parquet field ids
+    * columns to collect statistics of, and `fieldIds` the Parquet field ids, as
+    * [[DataFileWriter.writeParquet]] takes them
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -223,14 +224,6 @@ object DatabaseSink:
       fieldIds: Seq[Int],
       rows: Iterator[Batch]
   )(hasRoom: Long => Boolean): WrittenFile =
-    schema
-      .fields
-      .find(_.ptype.isNested)
-      .foreach { f =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(s"L-Store can't store column ${f.name} of type ${f.ptype} yet")
-      }
     val stats                          = ColumnStatistics.Collector(schema, columnIds)
     var written                        = 0L
     var bytes: LogFiles.ChecksumStream = null

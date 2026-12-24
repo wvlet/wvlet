@@ -108,6 +108,20 @@ object CatalogCodec:
   /** Whether `op` is a `TransactionMetadata` */
   def isMetadata(op: LogOperation): Boolean = op.tag == OpTag.TransactionMetadata
 
+  /** Whether `op` gives a table a list, struct, or map column */
+  def hasNestedColumn(op: LogOperation): Boolean =
+    (op.tag == OpTag.CreateTable || op.tag == OpTag.SetSchema) && {
+      val types =
+        decode(op) match
+          case CreateTable(_, columns, _) =>
+            columns.map(_.dataType)
+          case SetSchema(_, _, columns) =>
+            columns.map(_.dataType)
+          case _ =>
+            Nil
+      types.exists(NestedTypeNames.isNested)
+    }
+
   /** Whether `op` changes a workspace's entries */
   def changesPaths(op: LogOperation): Boolean =
     op.tag == OpTag.PutFiles || op.tag == OpTag.DeleteFiles

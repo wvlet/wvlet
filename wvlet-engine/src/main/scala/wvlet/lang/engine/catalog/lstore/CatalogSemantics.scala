@@ -757,8 +757,12 @@ object CatalogSemantics:
 
   /** Whether a column of type `from` can be read as `to` */
   def widens(from: String, to: String): Boolean =
-    val (f, t) = (from.toLowerCase, to.toLowerCase)
-    f == t || widenings.contains(f -> t)
+    // The field names of a struct are case-sensitive
+    if NestedTypeNames.isNested(from) || NestedTypeNames.isNested(to) then
+      from == to
+    else
+      val (f, t) = (from.toLowerCase, to.toLowerCase)
+      f == t || widenings.contains(f -> t)
 
   /** Why a data file path can't be in the catalog: it must stay inside the catalog's folder */
   def checkFilePath(path: String): Option[String] =

@@ -24,6 +24,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.lstore.CatalogOrphans
@@ -185,6 +186,32 @@ class ClusterTableWriteTest extends UniTest:
       // One transaction, and no other files
       s.w.catalog.head shouldBe 1L
       stored(s.w) shouldBe fs.map(_.path).toSet
+    }
+  }
+
+  test("should write lists, structs and maps, which exports to Iceberg keep") {
+    val nested =
+      s"from '${source}' select id, [k, null] as l, {name: name, ks: [k]} as s, map {name: k} as m"
+    withSession { s =>
+      s.save(s"${nested}\nwhere id < 100")
+      s.append(s"${nested}\nwhere id >= 100")
+      s.cluster.stats.resultRows.get() shouldBe 0L
+      val expected = Seq(9L, Seq(2L, null), Map("name" -> "n9", "ks" -> Seq(2L)), Map("n9" -> 2L))
+      val found    = rows(s.w)
+      found.size shouldBe Rows
+      found(9) shouldBe expected
+      s.w.table("t").schema.types.tail shouldBe
+        Seq(
+          PType.ListT(PType.Int64),
+          PType.StructT(List("name" -> PType.Str, "ks" -> PType.ListT(PType.Int64))),
+          PType.MapT(PType.Str, PType.Int64)
+        )
+      // uni reads the exported table by the field ids of the files
+      val exported = ParquetSource("t", s.w.exportIceberg("t").path)
+      exported
+        .scan(ScanSpec())
+        .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+        .find(_.head == 9L) shouldBe Some(expected)
     }
   }
 

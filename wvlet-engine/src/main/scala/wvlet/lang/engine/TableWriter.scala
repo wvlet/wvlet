@@ -1804,13 +1804,47 @@ object TableWriter:
     * values filters don't read
     */
   private[engine] def stored(v: Any, from: PType, to: PType): Any =
-    if v != null && to == PType.Null then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"A column of type null can't hold the value ${v}. Give the column a type when creating the table, such as null::string"
+    val x = ValueOps.cast(v, from, to)
+    if x != null && (to == PType.Null || to.isNested) then
+      checkNullParts(x, to, to)
+    x
+
+  // Checks that the parts of type null in `v`, a value of type `t` in a column, are null
+  private def checkNullParts(v: Any, t: PType, column: PType): Unit =
+    (t, v) match
+      case (_, null)       =>
+      case (PType.Null, _) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A column of type ${column
+                .name} can't hold the value ${v}. Give the column a type when creating the table, such as null::string"
+          )
+      case (PType.ListT(e), xs: Seq[?]) if hasNullPart(e) =>
+        xs.foreach(checkNullParts(_, e, column))
+      case (PType.StructT(fields), m: Map[?, ?]) =>
+        val values = m.asInstanceOf[Map[Any, Any]]
+        fields.foreach((n, f) =>
+          if hasNullPart(f) then
+            checkNullParts(values.getOrElse(n, null), f, column)
         )
-    ValueOps.cast(v, from, to)
+      case (PType.MapT(k, x), m: Map[?, ?]) if hasNullPart(k) || hasNullPart(x) =>
+        m.foreach { (key, value) =>
+          checkNullParts(key, k, column)
+          checkNullParts(value, x, column)
+        }
+      case _ =>
+
+  private def hasNullPart(t: PType): Boolean =
+    t match
+      case PType.ListT(e) =>
+        hasNullPart(e)
+      case PType.StructT(fields) =>
+        fields.exists(f => hasNullPart(f._2))
+      case PType.MapT(k, v) =>
+        hasNullPart(k) || hasNullPart(v)
+      case other =>
+        other == PType.Null
 
   /** Rejects a default of a list, struct, or map column: defaults are scalar literals */
   private def checkDefaults(columns: Seq[ColumnSpec]): Unit = columns
