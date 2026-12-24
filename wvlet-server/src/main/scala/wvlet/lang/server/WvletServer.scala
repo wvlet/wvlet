@@ -779,8 +779,8 @@ object WvletServer extends LogSupport:
     .newSilentDesign
     .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
     .bindInstance[AccessControl](access)
-    .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
-      ProjectStore(projectsDir, authorizer)
+    .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks) =>
+      ProjectStore(projectsDir, authorizer, authorizeCommands = machines.requireDeploy)
     }
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
@@ -828,7 +828,8 @@ object WvletServer extends LogSupport:
           config: WvletScriptRunnerConfig,
           connectorProvider: ConnectorProvider,
           threadManager: ThreadManager,
-          taskQueue: TaskQueue
+          taskQueue: TaskQueue,
+          machines: MachineTasks
       ) =>
         ScriptRunnerSessions(
           workEnv,
@@ -836,7 +837,9 @@ object WvletServer extends LogSupport:
           connectorProvider,
           threadManager,
           taskQueue,
-          ScriptRunnerSessions.DefaultIdleTimeout
+          ScriptRunnerSessions.DefaultIdleTimeout,
+          // Canceling the query interrupts its flow
+          machines.commandsOf(_, outlivesRun = false)
         )
     }
     // Durable server state: a restart marks the queries it interrupted as failed
@@ -930,9 +933,17 @@ object WvletServer extends LogSupport:
           admission: JobAdmission,
           access: AccessControl,
           threads: ThreadManager,
-          cluster: StageCluster
+          cluster: StageCluster,
+          machines: MachineTasks
       ) =>
-        FlowJobs(store, admission, access, threads, cluster)
+        FlowJobs(
+          store,
+          admission,
+          access,
+          threads,
+          cluster,
+          machines.commandsOf(_, outlivesRun = true)
+        )
     }
     .onShutdown(_.close())
     .bindSingleton[QueueLimitStore]
@@ -942,8 +953,10 @@ object WvletServer extends LogSupport:
     .newSilentDesign
     .bindImpl[FrontendApi, FrontendApiImpl]
     .bindImpl[FileApi, FileApiImpl]
-    .bindImpl[FlowApi, FlowApiImpl]
     .bindImpl[TaskApi, TaskApiImpl]
+    .add(flowApiDesign)
+
+  private def flowApiDesign: Design = Design.newSilentDesign.bindImpl[FlowApi, FlowApiImpl]
 
   private def monitorDesign: Design = Design
     .newSilentDesign

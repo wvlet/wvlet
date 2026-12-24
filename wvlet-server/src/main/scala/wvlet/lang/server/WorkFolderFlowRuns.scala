@@ -74,11 +74,18 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
       Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
         FlowJobs.execute(
           spec,
-          () => (compiled.get(), profile, spec.runAsUser),
+          // Only server admins run these flows (see FlowApiImpl)
+          () =>
+            (
+              compiled.get(),
+              profile,
+              Principal(spec.runAsUser, org = spec.runAsOrg, isAdmin = true)
+            ),
           workEnv,
           runStore,
           taskQueue,
-          options
+          options,
+          jobs.commands
         )
       }
 

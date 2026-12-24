@@ -24,6 +24,7 @@ import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.job.JobEngine
@@ -52,7 +53,8 @@ class ScriptRunnerSessions(
     connectorProvider: ConnectorProvider,
     threadManager: ThreadManager,
     taskQueue: TaskQueue,
-    idleTimeout: Duration
+    idleTimeout: Duration,
+    commands: Principal => Option[CommandRunner] = _ => None
 ) extends AutoCloseable
     with LogSupport:
 
@@ -182,6 +184,7 @@ class ScriptRunnerSessions(
         QueryExecutorConfig()
           .withTaskQueue(taskQueue)
           .withOltpBlockRetries(ScriptRunnerSessions.OltpBlockRetries)
+          .copy(commandRunner = commands(principal))
       ),
       threadManager
     )

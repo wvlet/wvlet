@@ -39,6 +39,7 @@ import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.Connector
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -86,8 +87,16 @@ case class QueryExecutorConfig(
     finalQueryAllRows: Boolean = false,
     taskQueue: Option[TaskQueue] = None,
     itemStore: Option[ItemStore] = None,
-    oltpBlockRetries: Int = 0
+    oltpBlockRetries: Int = 0,
+    commandRunner: Option[CommandRunner] = None
 ):
+  /** Runs the commands of `sh"..."` stages of `run flow` */
+  def withCommandRunner(runner: CommandRunner): QueryExecutorConfig = copy(commandRunner =
+    Some(runner)
+  )
+
+  def noCommandRunner(): QueryExecutorConfig = copy(commandRunner = None)
+
   /**
     * Run a `transaction { … }` block of only OLTP statements again when its commit conflicts, up to
     * `n` times. With 0, the default, the conflict goes to the caller
@@ -690,7 +699,8 @@ class QueryExecutor(
           defaultEngineName = activeEngine.name,
           activationSinks = profileActivationSinks,
           taskQueue = config.taskQueue,
-          itemStore = config.itemStore
+          itemStore = config.itemStore,
+          commandRunner = config.commandRunner
         )
         flowExecutor.execute(flow)
       }
@@ -1089,7 +1099,8 @@ class QueryExecutor(
               defaultEngineName = activeEngine.name,
               activationSinks = profileActivationSinks,
               taskQueue = config.taskQueue,
-              itemStore = config.itemStore
+              itemStore = config.itemStore,
+              commandRunner = config.commandRunner
             ).execute(flow, args = rf.args)
           }
 
