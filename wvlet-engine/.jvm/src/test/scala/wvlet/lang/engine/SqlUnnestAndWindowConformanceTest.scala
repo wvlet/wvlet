@@ -88,6 +88,8 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
         "SELECT id FROM t WINDOW w AS (ORDER BY nope)",
         // Each SELECT has its own windows
         "SELECT id, sum(s) OVER w AS s FROM (SELECT id, sum(x) OVER w AS s FROM t WINDOW w AS (ORDER BY id)) q WINDOW w AS (ORDER BY id DESC)",
+        // but, as in DuckDB, a nested ORDER BY sees those of the enclosing SELECT
+        "SELECT id FROM (SELECT id FROM t ORDER BY sum(id) OVER w DESC LIMIT 2) q WINDOW w AS (ORDER BY id)",
         "SELECT sum(1) OVER w AS s WINDOW w AS ()"
       )
     )
