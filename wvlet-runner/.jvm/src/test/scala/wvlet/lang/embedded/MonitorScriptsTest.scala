@@ -133,4 +133,37 @@ class MonitorScriptsTest extends UniTest:
       )
   }
 
+  test("should record the logs of tasks") {
+    engine.query("""append to monitor.task_logs on task_id {
+      |  from [['m1/test-3-9', 'requested', 1000000], ['m1/1-1', 'requested', 1000000],
+      |    ['m1/test-8-7', 'stored', 899000], ['m1/test-8-6', 'missing', 950000]] as t(task_id, state, requested_at)
+      |}""".stripMargin)
+    engine.query("""append to monitor.tasks on id {
+      |  from [['m1/test-8-8', 'm1', 'failed', 900000], ['m1/test-8-9', 'm1', 'ok', 900000],
+      |    ['m1/test-8-7', 'm1', 'failed', 900000], ['m1/test-8-6', 'm1', 'failed', 900000]] as t(id, host, result, ended_at)
+      |}""".stripMargin)
+    val statements = script("test/task_logs.wv").split("\n---\n")
+    statements.foreach(engine.query(_))
+    rows("from monitor.task_logs order by task_id select task_id, state, parts, error") shouldBe
+      IndexedSeq(
+        IndexedSeq("m1/1-1", "missing", null, "no log is recorded for this task"),
+        IndexedSeq("m1/test-3-9", "stored", 1, ""),
+        IndexedSeq("m1/test-8-6", "missing", null, null),
+        // Asked for before the run ended
+        IndexedSeq("m1/test-8-7", "requested", null, null),
+        IndexedSeq("m1/test-8-8", "requested", null, null),
+        IndexedSeq("m2/test-1-1", null, null, "ssh: can't connect")
+      )
+    rows("from monitor.task_log_parts select task_id, part, text") shouldBe
+      IndexedSeq(IndexedSeq("m1/test-3-9", 0, "it's ✓\n"))
+
+    // Asked for again while the log was read: the text is there, and the request stays
+    engine.query("""append to monitor.task_logs on task_id {
+      |  from [['m1/test-3-9', 'requested', 1000001]] as t(task_id, state, requested_at)
+      |}""".stripMargin)
+    statements.filter(_.contains("append to monitor.task_logs")).foreach(engine.query(_))
+    rows("from monitor.task_logs where task_id = 'm1/test-3-9' select state, parts") shouldBe
+      IndexedSeq(IndexedSeq("requested", 1))
+  }
+
 end MonitorScriptsTest

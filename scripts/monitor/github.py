@@ -9,13 +9,12 @@ import subprocess
 import threading
 import time
 
-from collect import MAX_STATEMENT, now, say, upsert
+from collect import log_parts, now, say, statements
 
 STATES = {"completed": "ended", "in_progress": "running"}  # the others wait
 NO_JOBS = ("skipped", "startup_failure", "action_required", "deleted")
 MAX_ATTEMPTS = 3  # for one run or log, so that a broken one doesn't hold back the others
 SETTLE = 10 * 60_000  # GitHub may complete the jobs and the log of a run a little after its end
-MAX_LOG = 512 * 1024  # characters, from the end
 MAX_FOUND = 1000  # GitHub returns no more runs than this for one search
 PARALLEL = 6
 
@@ -59,37 +58,6 @@ def job_rows(job, workflow):
               "started_at": millis(s["started_at"]), "ended_at": millis(s["completed_at"])}
              for s in job.get("steps") or []]
     return row, steps
-
-
-def size(text):
-    """The bytes of a text in a request"""
-    return len(json.dumps(text, ensure_ascii=False).encode())
-
-
-def statements(table, keys, rows):
-    """Upserts that each fit in a request"""
-    if not rows:
-        return []
-    found = upsert(table, keys, rows)
-    if len(rows) > 1 and any(size(s) > MAX_STATEMENT - 1000 for s in found):
-        half = len(rows) // 2
-        return statements(table, keys, rows[:half]) + statements(table, keys, rows[half:])
-    return found
-
-
-def log_parts(text):
-    """(parts, whether the start was cut): text without colors, in pieces that fit in a request"""
-    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    cut = len(text) > MAX_LOG
-    parts, part, total = [], [], 0
-    for line in text[-MAX_LOG:].splitlines(keepends=True):
-        for piece in (line[i:i + 5000] for i in range(0, len(line), 5000)):
-            length = size(piece.replace("'", "''"))
-            if total + length > MAX_STATEMENT - 2000:
-                parts, part, total = parts + ["".join(part)], [], 0
-            part.append(piece)
-            total += length
-    return parts + (["".join(part)] if part else []), cut
 
 
 class GitHubApi:
@@ -261,7 +229,7 @@ class GitHub(threading.Thread):
                 return
             self.record_jobs(runs)
             # Those that aren't complete yet wait for the next cycle
-            tried = {r["run_id"] for r in runs}
+            tried |= {r["run_id"] for r in runs}
 
     def fetch_logs(self):
         """Fetches the logs that someone asked for, and those of jobs that failed in the last day"""
