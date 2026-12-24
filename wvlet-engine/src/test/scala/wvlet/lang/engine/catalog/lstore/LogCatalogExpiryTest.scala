@@ -282,4 +282,63 @@ class LogCatalogExpiryTest extends UniTest:
     LogCatalog.open(storage).latest.tables.map(_._2.name).toSeq shouldBe Seq("u")
   }
 
+  // Each test below leaves a file in a root partition set that expiry has no reason to read, while
+  // a set it reads names the same path for a file no version needs
+  private def expireNow(c: LogCatalog): Unit = c.expire(
+    Some(RetentionPolicy(0, 1, 0)),
+    now = System.currentTimeMillis() + 1000
+  )
+
+  test("should keep a file a branch still has after its parent removed it") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"), file(storage, "data/2"))))))
+    c.compact()
+    c.createBranch("b")
+    committed(c.commit(Seq(RetireFiles(t, c.latest.files(t).take(1).map(_._1)))))
+    // The root of main now lists the files in other sets than the branch's
+    c.compact()
+    expireNow(c)
+    storage.list("data/") shouldBe Seq("data/1", "data/2")
+    c.onBranch("b").compact()
+    paths(c.onBranch("b").latest, "t") shouldBe Seq("data/1", "data/2")
+  }
+
+  test("should keep a file that a restore added again") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t   = c.latest.tableId("t").get
+    val old = file(storage, "data/1")
+    val at  = committed(c.commit(Seq(AddFiles(t, 1, Seq(old)))))
+    committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, "data/2"))))))
+    committed(c.commit(Seq(RestoreTable(t, "t", at, None), RetireAll(t), AddFiles(t, 1, Seq(old)))))
+    c.compact()
+    expireNow(c)
+    storage.list("data/") shouldBe Seq("data/1")
+    paths(c.latest, "t") shouldBe Seq("data/1")
+  }
+
+  test("should keep a file that a dropped clone had added again by a restore") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t      = c.latest.tableId("t").get
+    val shared = file(storage, "data/1")
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(shared)))))
+    val at = committed(c.commit(Seq(CloneTable("u", t, c.head))))
+    val u  = c.latest.tableId("u").get
+    committed(c.commit(Seq(RetireAll(u), AddFiles(u, 1, Seq(file(storage, "data/2"))))))
+    committed(
+      c.commit(Seq(RestoreTable(u, "u", at, None), RetireAll(u), AddFiles(u, 1, Seq(shared))))
+    )
+    committed(c.commit(Seq(DropTable(u))))
+    c.compact()
+    expireNow(c)
+    storage.list("data/") shouldBe Seq("data/1")
+    paths(c.latest, "t") shouldBe Seq("data/1")
+  }
+
 end LogCatalogExpiryTest
