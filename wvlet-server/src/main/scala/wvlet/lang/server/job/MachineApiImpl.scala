@@ -31,10 +31,7 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
   override def leaseTask(
       request: TaskLeaseRequest,
       attributes: RequestAttributes
-  ): TaskLeaseResponse = TaskLeaseResponse(
-    answer(tasks.lease(principalOf(attributes), request.machine, request.waitMillis)),
-    tasks.heartbeatMillis
-  )
+  ): TaskLeaseResponse = answer(tasks.lease(principalOf(attributes), request))
 
   override def startTask(
       request: TaskStartRequest,
@@ -47,6 +44,9 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
       request: TaskHeartbeatRequest,
       attributes: RequestAttributes
   ): TaskHeartbeatResponse = answer(tasks.heartbeat(principalOf(attributes), request))
+
+  override def appendLog(request: TaskLogAppend, attributes: RequestAttributes): TaskLogAppended =
+    answer(tasks.appendLog(principalOf(attributes), request))
 
   override def finishTask(
       request: TaskFinishRequest,

@@ -424,7 +424,23 @@ List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet se
 | `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>` and `--state <state>` (such as `running` or `failed`); `--limit <n>` shows more than 20 |
 | `wvlet job show <id>` | One job with its times, its full statement, and its error |
 | `wvlet job cancel <id>` | Cancel a waiting or running job |
-| `wvlet job retry <id>` | Run a failed or canceled statement again, or resume a flow run, as a new job with your permissions, and print its id |
+| `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
+| `wvlet job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
+| `wvlet job logs <id>` | Print the output of a command. With `-f`, print new output until it ends |
+| `wvlet job machines` | The machines you may use, whether their runner is connected, and the CPUs and memory in use |
+
+Options of `wvlet job submit`:
+
+| Option | Description |
+|--------|-------------|
+| `-m`, `--machine <name>` | The machine to run on (default: any that has room) |
+| `--cpus <n>`, `--memory <size>` | What the command needs (default: 1 CPU and `1GB`). It waits until the machine has this much free |
+| `--exclusive` | Run with nothing else on the machine, for a benchmark |
+| `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |
+| `-C`, `--folder <path>` | The folder on the machine to run in |
+| `-f`, `--follow` | Print why the command waits and its output until it ends |
+
+With `-f`, `submit` and `logs` exit with a non-zero status unless the command succeeds. Ctrl-C stops following, not the command: use `wvlet job cancel`.
 
 `retry` refuses queries from the web UI that ran only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
 

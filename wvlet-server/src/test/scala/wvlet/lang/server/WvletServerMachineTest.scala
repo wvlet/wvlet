@@ -70,13 +70,14 @@ class WvletServerMachineTest extends WvletDITest:
     }
     val attempt =
       withRpc(daveKey) { runner =>
-        val a = runner.MachineApi.leaseTask(TaskLeaseRequest("box", 5000)).task.get.attempt
+        val a = runner.MachineApi.leaseTask(TaskLeaseRequest("box", "r1", 5000)).task.get.attempt
         runner.MachineApi.startTask(TaskStartRequest("box", a)).accepted shouldBe true
         a
       }
     withRpc(aliceKey)(_.JobApi.cancelJob(JobRequest(id))).state shouldBe JobState.RUNNING
     withRpc(daveKey) { runner =>
-      runner.MachineApi.heartbeat(TaskHeartbeatRequest("box", Seq(attempt))).cancel shouldBe Seq(id)
+      runner.MachineApi.heartbeat(TaskHeartbeatRequest("box", Seq(attempt))).cancel shouldBe
+        Seq(attempt)
       runner
         .MachineApi
         .finishTask(TaskFinishRequest("box", attempt, TaskOutcome.CANCELED))
@@ -102,14 +103,20 @@ class WvletServerMachineTest extends WvletDITest:
     withRpc(bobKey) { rpc =>
       intercept[Exception](rpc.JobApi.getJob(JobRequest(id))).getMessage.toLowerCase shouldContain
         "not found"
+      intercept[Exception](rpc.JobApi.getTaskLog(TaskLogRequest(id)))
+        .getMessage
+        .toLowerCase shouldContain "not found"
       rpc.MachineApi.listMachines().machines shouldBe Nil
     }
     withRpc(aliceKey) { rpc =>
-      intercept[Exception](rpc.MachineApi.leaseTask(TaskLeaseRequest("box")))
+      intercept[Exception](rpc.MachineApi.leaseTask(TaskLeaseRequest("box", "r1")))
         .getMessage shouldContain "serve"
       rpc.JobApi.cancelJob(JobRequest(id)).state shouldBe JobState.CANCELED
+      rpc.JobApi.getTaskLog(TaskLogRequest(id)).text shouldBe ""
     }
     withRpc(carolKey) { rpc =>
+      intercept[Exception](rpc.JobApi.getTaskLog(TaskLogRequest(id))).getMessage shouldContain
+        "run_task"
       intercept[Exception](rpc.JobApi.retryJob(JobRetryRequest(id))).getMessage shouldContain
         "run_task"
     }

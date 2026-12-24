@@ -32,8 +32,16 @@ import scala.util.control.NonFatal
   *
   * @param machines
   *   what the tasks of each machine may use together
+  * @param logs
+  *   how much of their output to keep
+  * @param leaseSeconds
+  *   how long a runner may be silent before its tasks are given up
   */
-case class MachineConfig(machines: Map[String, MachineCapacity] = Map.empty):
+case class MachineConfig(
+    machines: Map[String, MachineCapacity] = Map.empty,
+    logs: TaskLogLimits = TaskLogLimits(),
+    leaseSeconds: Long = MachineConfig.DefaultLeaseSeconds
+):
   def isEnabled: Boolean = machines.nonEmpty
 
   /** The machine names in a fixed order */
@@ -42,6 +50,8 @@ case class MachineConfig(machines: Map[String, MachineCapacity] = Map.empty):
 object MachineConfig:
   /** No machines: the server takes no tasks */
   val none: MachineConfig = MachineConfig()
+
+  val DefaultLeaseSeconds: Long = 60
 
   // Names of other targets of jobs
   private val reserved = Set(JobRecorder.LocalTarget, "cluster", MachineTasks.AnyMachine)
@@ -74,12 +84,23 @@ object MachineConfig:
 
     val top =
       try
-        fields(JSON.parse(text), "the file", Set("machines"))
+        fields(JSON.parse(text), "the file", Set("machines", "logs", "leaseSeconds"))
       catch
         case e: WvletLangException =>
           throw e
         case NonFatal(e) =>
           fail(s"malformed JSON (${e.getMessage})")
+    def bytes(v: Option[JSONValue], what: String): Long =
+      v match
+        case Some(JSONString(s)) =>
+          try
+            QueryManagerConfig.parseBytes(s)
+          catch
+            case e: WvletLangException =>
+              fail(s"${what}: ${e.getMessage}")
+        case _ =>
+          fail(s"${what} must be a size such as \"100GB\"")
+
     val machines = fields(
       top.getOrElse("machines", fail("it has no machines")),
       "machines",
@@ -98,21 +119,28 @@ object MachineConfig:
             n.toInt
           case _ =>
             fail(s"cpus of ${what} must be an integer of at least 1")
-      val memory =
-        m.get("memory") match
-          case Some(JSONString(s)) =>
-            try
-              QueryManagerConfig.parseBytes(s)
-            catch
-              case e: WvletLangException =>
-                fail(s"memory of ${what}: ${e.getMessage}")
-          case _ =>
-            fail(s"memory of ${what} must be a size such as \"100GB\"")
-      name -> MachineCapacity(cpus, memory)
+      name -> MachineCapacity(cpus, bytes(m.get("memory"), s"memory of ${what}"))
     }
     if machines.isEmpty then
       fail("it has no machines")
-    MachineConfig(machines)
+    val default                        = TaskLogLimits()
+    val limits: Map[String, JSONValue] =
+      top.get("logs").fold(Map.empty)(fields(_, "logs", Set("perTask", "total")))
+    def limit(key: String, default: Long): Long =
+      limits.get(key).fold(default)(v => bytes(Some(v), s"${key} of logs"))
+    if limit("perTask", default.perTask) < TaskLogLimits.MinPerTask then
+      fail("perTask of logs must be at least 1MB")
+    MachineConfig(
+      machines,
+      TaskLogLimits(limit("perTask", default.perTask), limit("total", default.total)),
+      top.get("leaseSeconds") match
+        case None =>
+          DefaultLeaseSeconds
+        case Some(JSONLong(n)) if n >= 6 && n <= 3600 =>
+          n
+        case _ =>
+          fail("leaseSeconds must be an integer within 6 and 3600")
+    )
 
   end parse
 

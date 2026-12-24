@@ -21,6 +21,11 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.MachineInfo
+import wvlet.lang.api.v1.job.TaskLogPage
+import wvlet.lang.api.v1.job.TaskLogRequest
+import wvlet.lang.api.v1.job.TaskSpec
+import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
@@ -35,7 +40,8 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
   @command(description = "Show the usage of job commands", isDefault = true)
   def help: Unit = println(
     "Usage: wvlet job list [-q queue] [--state state] [--limit n] | show <id> | cancel <id>" +
-      " | retry <id> (with --server <url> or -p <profile>)"
+      " | retry <id> | submit '<command>' | logs [-f] <id> | machines" +
+      " (with --server <url> or -p <profile>)"
   )
 
   @command(description = "List jobs, newest first")
@@ -102,9 +108,141 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       println(s"${r.jobId}\t${r.state}")
     }
 
+  @command(description = "Run a shell command on a machine of the server, once it has room")
+  def submit(
+      server: WvletProjectServerOption,
+      @argument(description = "The command line, in quotes")
+      commandLine: String,
+      @option(prefix = "-m,--machine", description = "The machine to run on (default: any)")
+      machine: Option[String] = None,
+      @option(prefix = "--cpus", description = "CPUs it needs (default: 1)")
+      cpus: Int = 1,
+      @option(prefix = "--memory", description = "Memory it needs, such as 8GB (default: 1GB)")
+      memory: String = "1GB",
+      @option(
+        prefix = "--time-limit",
+        description = "Stop it after this time, such as 90s, 30m, or 2h (default: 1h)"
+      )
+      timeLimit: String = "1h",
+      @option(prefix = "--exclusive", description = "Run it with nothing else on the machine")
+      exclusive: Boolean = false,
+      @option(prefix = "-C,--folder", description = "The folder on the machine to run in")
+      folder: Option[String] = None,
+      @option(
+        prefix = "-f,--follow",
+        description = "Print its output until it ends, and fail if it fails"
+      )
+      follow: Boolean = false
+  ): Unit =
+    val task = TaskSpec(
+      commandLine,
+      folder = folder,
+      machine = machine,
+      cpus = cpus,
+      memoryBytes = GitSyncTransport.parseSize(memory),
+      timeLimitSeconds = WvletJobCommand.parseSeconds(timeLimit),
+      exclusive = exclusive
+    )
+    WvletJobCommand.withClient(server) { client =>
+      val r = client.JobApi.submitTask(TaskSubmitRequest(task))
+      if follow then
+        // Apart from the output of the command
+        System.err.println(s"Job ${r.jobId}")
+        WvletJobCommand.follow(client, r.jobId)
+      else
+        println(s"${r.jobId}\t${r.state}")
+    }
+
+  end submit
+
+  @command(description = "Print the output of a task")
+  def logs(
+      server: WvletProjectServerOption,
+      @argument(description = "Job id")
+      id: String,
+      @option(
+        prefix = "-f,--follow",
+        description = "Print new output until the task ends, and fail if it fails"
+      )
+      follow: Boolean = false
+  ): Unit =
+    WvletJobCommand.withClient(server) { client =>
+      if follow then
+        WvletJobCommand.follow(client, id)
+      else
+        WvletJobCommand.printLog(client, id)
+    }
+
+  @command(description = "List the machines that run tasks, and what is in use on them")
+  def machines(server: WvletProjectServerOption): Unit =
+    WvletJobCommand.withClient(server) { client =>
+      val all = client.MachineApi.listMachines().machines
+      if all.isEmpty then
+        println("No machines found")
+      all.foreach(m => println(WvletJobCommand.describe(m)))
+    }
+
 end WvletJobCommand
 
 object WvletJobCommand:
+  private val FollowWaitMillis = 15000L
+
+  // Prints what the log has now, and returns the last page
+  private def printLog(client: FrontendRPC.RPCSyncClient, id: String): TaskLogPage =
+    var page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
+    print(page.text)
+    while page.nextOffset < page.size do
+      page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(page.nextOffset)))
+      print(page.text)
+    page
+
+  /** Prints a task's output, and why it waits, until it ends. Fails unless it FINISHED */
+  private def follow(client: FrontendRPC.RPCSyncClient, id: String): Unit =
+    var reason = Option.empty[String]
+    var page   = printLog(client, id)
+    while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
+      if page.state.contains(JobState.QUEUED) then
+        val now = client.JobApi.getJob(JobRequest(id)).waitingReason
+        now.filter(_ => now != reason).foreach(r => System.err.println(s"Waiting: ${r}"))
+        reason = now
+      page = client
+        .JobApi
+        .getTaskLog(
+          TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
+        )
+      print(page.text)
+    val job = client.JobApi.getJob(JobRequest(id))
+    if job.state != JobState.FINISHED then
+      throw StatusCode
+        .TASK_FAILED
+        .newException(s"Job ${id} is ${job.state}${job.error.map(e => s": ${e}").getOrElse("")}")
+
+  /** Seconds of a time such as `90s`, `30m`, `2h`, or `1d` */
+  def parseSeconds(s: String): Long =
+    val Pattern = "(\\d{1,9})([smhd])".r
+    s.trim match
+      case Pattern(n, unit) =>
+        n.toLong * Map("s" -> 1L, "m" -> 60L, "h" -> 3600L, "d" -> 86400L)(unit)
+      case _ =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Not a time (like 90s, 30m, or 2h): ${s}")
+
+  private def gigabytes(bytes: Long): String = f"${bytes.toDouble / (1L << 30)}%.1f GB"
+
+  /** One line of `wvlet job machines` */
+  def describe(m: MachineInfo): String =
+    val runner =
+      if m.isConnected then
+        "connected"
+      else
+        "no runner"
+    Seq(
+      m.name,
+      runner,
+      s"${m.tasks} tasks",
+      s"${m.usedCpus} of ${m.cpus} CPUs",
+      s"${gigabytes(m.usedMemoryBytes)} of ${gigabytes(m.memoryBytes)}"
+    ).mkString("\t")
+
   /**
     * The first `limit` jobs over the pages of `fetch`. A page may hold fewer jobs than asked for,
     * even none, and still have a next one: the server reads a bounded number of jobs per page
@@ -147,13 +285,12 @@ object WvletJobCommand:
     .spec
     .task
     .map { t =>
-      val memory = f"${t.memoryBytes.toDouble / (1L << 30)}%.1f GB"
-      val alone  =
+      val alone =
         if t.exclusive then
           ", the machine alone"
         else
           ""
-      s"${t.cpus} CPUs, ${memory}, at most ${t.timeLimitSeconds} s${alone}"
+      s"${t.cpus} CPUs, ${gigabytes(t.memoryBytes)}, at most ${t.timeLimitSeconds} s${alone}"
     }
 
   /** One line of `wvlet job list` */

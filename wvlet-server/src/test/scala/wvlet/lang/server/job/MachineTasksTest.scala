@@ -67,8 +67,10 @@ class MachineTasksTest extends UniTest:
       tasks.close()
       tasks = newTasks()
 
-    def submit(task: TaskSpec): String             = tasks.submit(task, alice, ULID.newULID).jobId
-    def lease(machine: String): Option[LeasedTask] = tasks.lease(runner, machine, 0)
+    def submit(task: TaskSpec): String = tasks.submit(task, alice, ULID.newULID).jobId
+    def lease(machine: String, runnerId: String = "r1"): Option[LeasedTask] =
+      tasks.lease(runner, TaskLeaseRequest(machine, runnerId)).task
+
     def start(l: LeasedTask, machine: String): Boolean = tasks.started(runner, machine, l.attempt)
     def run(machine: String): LeasedTask               =
       val l = lease(machine).get
@@ -168,7 +170,7 @@ class MachineTasksTest extends UniTest:
       e.pass(15)
       (e.state(id), e.job(id).statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
       // The runner comes back: it must stop the command, and its report comes too late
-      e.beat("big", l).unknown shouldBe Seq(id)
+      e.beat("big", l).unknown shouldBe Seq(l.attempt)
       e.finish(l, "big", TaskOutcome.EXITED, Some(0)) shouldBe false
       e.state(id) shouldBe JobState.LOST
       e.lease("big") shouldBe None
@@ -190,6 +192,78 @@ class MachineTasksTest extends UniTest:
     }
   }
 
+  test("should let a new runner take a machine over, and leave running tasks to the old one") {
+    withEnv { e =>
+      val runs =
+        e.submit(TaskSpec("runs").withMachine("big"))
+        e.run("big")
+      val waits  = e.submit(TaskSpec("waits").withMachine("big"))
+      val leased = e.lease("big").get
+      // The old one hadn't started it, so the new one gets it
+      val again = e.lease("big", "r2").get
+      again.attempt.jobId shouldBe waits
+      e.start(leased, "big") shouldBe false
+      e.start(again, "big") shouldBe true
+      e.submit(TaskSpec("more").withMachine("big"))
+      val old = e.tasks.lease(runner, TaskLeaseRequest("big", "r1", 60000))
+      (old.task, old.isReplaced) shouldBe (None, true)
+      e.finish(runs, "big", TaskOutcome.EXITED, Some(0)) shouldBe true
+      e.lease("big", "r2").isDefined shouldBe true
+    }
+  }
+
+  test("should keep a log that a runner may resend, and that only those who may run tasks read") {
+    withEnv { e =>
+      val id                          = e.submit(TaskSpec("make").withMachine("big"))
+      val l                           = e.lease("big").get
+      def add(at: Long, text: String) = e
+        .tasks
+        .appendLog(runner, TaskLogAppend("big", l.attempt, at, text))
+      add(0, "x").accepted shouldBe false // not started
+      e.start(l, "big")
+      add(0, "héllo") shouldBe TaskLogAppended(true, 6)
+      add(0, "héllo") shouldBe TaskLogAppended(true, 6)
+      add(0, "héllo wor") shouldBe TaskLogAppended(true, 10)
+      add(20, "gap") shouldBe TaskLogAppended(true, 10)
+      def read(p: Principal, at: Option[Long]) = e
+        .tasks
+        .readLog(e.job(id), p, TaskLogRequest(id, at))
+      read(alice, Some(0)) shouldBe TaskLogPage("héllo wor", 0, 10, 10, Some(JobState.RUNNING))
+      read(alice, Some(6)).text shouldBe " wor"
+      read(alice, None).text shouldBe "héllo wor"
+      codeOf(read(Principal("bob", org = Some("a")), None)) shouldBe StatusCode.PERMISSION_DENIED
+      e.finish(l, "big", TaskOutcome.EXITED, Some(0))
+      add(10, "late").accepted shouldBe false
+      read(alice, Some(10)) shouldBe TaskLogPage("", 10, 10, 10, Some(JobState.FINISHED))
+    }
+  }
+
+  test("should read a log in parts without cutting characters, and delete old logs") {
+    val dir  = FileSystem.createTempDirectory("logs", Some(base)).toString
+    val logs = TaskLogs(dir, TaskLogLimits(perTask = 100, total = 60))
+    val text = "aé漢😀" * 5
+    logs.append("j1", 0, text) shouldBe 50
+    logs.append("j1", 50, text + "x") shouldBe 50
+    val sb = StringBuilder()
+    var at = 0L
+    while at < 50 do
+      val page = logs.read("j1", Some(at), 7)
+      (page.offset, page.nextOffset > at) shouldBe (at, true)
+      sb ++= page.text
+      at = page.nextOffset
+    sb.toString shouldBe text
+    text.endsWith(logs.read("j1", None, 6).text) shouldBe true
+    logs.append("j2", 0, text)
+    logs.append("gone", 0, text)
+    logs.sweep {
+      case "gone" =>
+        None
+      case id =>
+        Some(id == "j1")
+    }
+    Seq("j1", "j2", "gone").map(logs.sizeOf) shouldBe Seq(50L, 0L, 0L)
+  }
+
   test("should go on with running tasks over a restart, and fence the leased ones") {
     withEnv { e =>
       val runs    = e.submit(TaskSpec("runs").withMachine("big").withCpus(15))
@@ -198,7 +272,7 @@ class MachineTasksTest extends UniTest:
       val leased  = e.lease("big").get
       e.restart()
       e.state(runs) shouldBe JobState.RUNNING
-      e.beat("big", running, leased) shouldBe TaskHeartbeatResponse(unknown = Seq(waits))
+      e.beat("big", running, leased) shouldBe TaskHeartbeatResponse(unknown = Seq(leased.attempt))
       e.start(leased, "big") shouldBe false
       e.run("big").attempt.jobId shouldBe waits
       e.finish(running, "big", TaskOutcome.EXITED, Some(0)) shouldBe true
@@ -215,7 +289,7 @@ class MachineTasksTest extends UniTest:
       e.job(id).cancelRequestedAt.isDefined shouldBe true
       // A restarted server still knows
       e.restart()
-      e.beat("big", l).cancel shouldBe Seq(id)
+      e.beat("big", l).cancel shouldBe Seq(l.attempt)
       e.finish(l, "big", TaskOutcome.CANCELED) shouldBe true
       e.state(id) shouldBe JobState.CANCELED
     }
@@ -233,12 +307,13 @@ class MachineTasksTest extends UniTest:
       codeOf(e.submit(TaskSpec("id").withMachine("unknown"))) shouldBe StatusCode.PERMISSION_DENIED
       val id = e.submit(TaskSpec("id").withMachine("big"))
       codeOf(e.tasks.cancel(e.job(id), admin)) shouldBe StatusCode.PERMISSION_DENIED
-      codeOf(e.tasks.lease(alice, "big", 0)) shouldBe StatusCode.PERMISSION_DENIED
+      codeOf(e.tasks.lease(alice, TaskLeaseRequest("big", "r"))) shouldBe
+        StatusCode.PERMISSION_DENIED
       val l = e.lease("big").get
       codeOf(e.tasks.started(alice, "big", l.attempt)) shouldBe StatusCode.PERMISSION_DENIED
       // The runner of another machine can't touch it
       e.start(l, "small") shouldBe false
-      e.beat("small", l).unknown shouldBe Seq(id)
+      e.beat("small", l).unknown shouldBe Seq(l.attempt)
       e.start(l, "big") shouldBe true
       e.finish(l, "small", TaskOutcome.EXITED, Some(0)) shouldBe false
       e.state(id) shouldBe JobState.RUNNING
@@ -309,7 +384,8 @@ class MachineTasksTest extends UniTest:
       val off = MachineTasks(e.store, MachineConfig.none, e.access, AccessAudit.none)
       codeOf(off.submit(TaskSpec("id"), Principal.admin, ULID.newULID)) shouldBe
         StatusCode.NOT_IMPLEMENTED
-      codeOf(off.lease(Principal.admin, "big", 0)) shouldBe StatusCode.NOT_IMPLEMENTED
+      codeOf(off.lease(Principal.admin, TaskLeaseRequest("big", "r"))) shouldBe
+        StatusCode.NOT_IMPLEMENTED
       off.close()
     }
   }
@@ -372,7 +448,9 @@ class MachineTasksTest extends UniTest:
         """{"machines": {"a": {"cpus": 1, "memory": "1GB", "gpus": 1}}}""",
         """{"machines": {"local": {"cpus": 1, "memory": "1GB"}}}""",
         """{"machines": {"A b": {"cpus": 1, "memory": "1GB"}}}""",
-        """{"machine": {}}"""
+        """{"machine": {}}""",
+        """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "logs": {"perTask": "1KB"}}""",
+        """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "leaseSeconds": 1}"""
       )
     do
       (text, codeOf(MachineConfig.parse(text))) shouldBe (text, StatusCode.INVALID_ARGUMENT)

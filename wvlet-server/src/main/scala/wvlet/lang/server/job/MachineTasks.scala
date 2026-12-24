@@ -41,23 +41,25 @@ import scala.util.control.NonFatal
   *     what it finds there.
   *   - Everyone needs `run_task` on a machine to run something there, and a runner needs `serve`.
   *     The owner's grant is checked again when its task is given to a runner and when it starts.
-  *
-  * @param leaseMillis
-  *   how long a silent runner keeps its tasks
   */
 class MachineTasks(
     store: JobStore,
     val config: MachineConfig,
     access: AccessControl,
     audit: AccessAudit,
-    leaseMillis: Long = MachineTasks.DefaultLeaseMillis,
     clock: () => Long = () => System.currentTimeMillis()
 ) extends AutoCloseable
     with LogSupport:
   import MachineTasks.*
 
+  // How long a silent runner keeps its tasks
+  private val leaseMillis = config.leaseSeconds * 1000
+
+  // The server waits for open calls when it stops
+  private val maxPollMillis = (leaseMillis / 3).min(MaxPollMillis)
+
   /** How often runners should send heartbeats */
-  val heartbeatMillis: Long = leaseMillis / 6
+  val heartbeatMillis: Long = leaseMillis / 12
 
   private class Live(var job: JobInfo, val task: TaskSpec):
     val owner: Principal = Principal(
@@ -79,12 +81,15 @@ class MachineTasks(
   private val placement = TaskPlacement(config.machines)
   private val tasks     = mutable.LinkedHashMap.empty[String, Live]
   private val lastSeen  = mutable.HashMap.empty[String, Long]
+  private val runners   = mutable.HashMap.empty[String, MachineRunner]
   private var lastTick  = clock()
   private var closed    = false
 
-  // Runners call every few seconds
-  private val runnerAudit = PeriodicAudit(audit, TimeUnit.HOURS.toMillis(1), clock)
-  private val timer       = Executors.newSingleThreadScheduledExecutor(
+  private val logs = TaskLogs(s"${store.config.dir}/${LogFolder}", config.logs)
+
+  // Runners, and readers that follow a log, call every few seconds
+  private val pollAudit = PeriodicAudit(audit, TimeUnit.HOURS.toMillis(1), clock)
+  private val timer     = Executors.newSingleThreadScheduledExecutor(
     ThreadUtil.newDaemonThreadFactory("wvlet-machine-tasks")
   )
 
@@ -109,6 +114,7 @@ class MachineTasks(
         }
     }
     timer.scheduleWithFixedDelay(() => tick(), TickMillis, TickMillis, TimeUnit.MILLISECONDS)
+    timer.scheduleWithFixedDelay(() => sweepLogs(), 0, LogSweepMinutes, TimeUnit.MINUTES)
 
   override def close(): Unit =
     timer.shutdownNow()
@@ -129,6 +135,13 @@ class MachineTasks(
       case NonFatal(e) =>
         warn(s"Could not check the tasks on machines: ${e.getMessage}")
 
+  private[job] def sweepLogs(): Unit =
+    try
+      logs.sweep(id => store.get(id).map(!_.state.isFinished))
+    catch
+      case NonFatal(e) =>
+        warn(s"Could not delete old logs of tasks: ${e.getMessage}")
+
   private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
     access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
 
@@ -142,17 +155,27 @@ class MachineTasks(
     .exists(clock() - _ < leaseMillis)
 
   // For the audit log: one decision per machine asked for
-  private def report(p: Principal, machines: Seq[String], allowed: Boolean): Unit = machines
-    .foreach(m => audit.decided(p, SecurableObject.machine(m), Privilege.run_task, allowed))
+  private def report(
+      p: Principal,
+      machines: Seq[String],
+      allowed: Boolean,
+      to: AccessAudit = audit
+  ): Unit = machines.foreach(m =>
+    to.decided(p, SecurableObject.machine(m), Privilege.run_task, allowed)
+  )
 
   /** Fails unless `p` may run tasks on one of `machines`, and returns those */
-  private def requireRunTask(p: Principal, machines: Seq[String]): Seq[String] =
+  private def requireRunTask(
+      p: Principal,
+      machines: Seq[String],
+      to: AccessAudit = audit
+  ): Seq[String] =
     access.refresh()
     // A name that isn't configured answers like a forbidden one
     val known   = machines.filter(config.machines.contains)
     val allowed = known.filter(isAllowed(p, _, Privilege.run_task))
     if allowed.isEmpty then
-      report(p, machines, allowed = false)
+      report(p, machines, allowed = false, to)
       throw StatusCode
         .PERMISSION_DENIED
         .newException(
@@ -160,7 +183,7 @@ class MachineTasks(
               .map(m => s"machine ${m}")
               .mkString(" or ")}"
         )
-    report(p, allowed, allowed = true)
+    report(p, allowed, allowed = true, to)
     allowed
 
   private def requireServe(p: Principal, machine: String): Unit =
@@ -174,7 +197,7 @@ class MachineTasks(
         machine
       else
         "unknown"
-    runnerAudit.decided(p, SecurableObject.machine(audited), Privilege.serve, allowed)
+    pollAudit.decided(p, SecurableObject.machine(audited), Privilege.serve, allowed)
     if !allowed then
       throw StatusCode
         .PERMISSION_DENIED
@@ -364,29 +387,55 @@ class MachineTasks(
         }
     }
 
-  /** Waits up to `waitMillis` for a task of `machine` */
-  def lease(runner: Principal, machine: String, waitMillis: Long): Option[LeasedTask] =
-    requireServe(runner, machine)
-    val until = System.nanoTime() + waitMillis.max(0).min(MaxPollMillis) * 1000000L
+  /** Waits up to `waitMillis` for a task of a machine */
+  def lease(runner: Principal, r: TaskLeaseRequest): TaskLeaseResponse =
+    requireServe(runner, r.machine)
+    val until = System.nanoTime() + r.waitMillis.max(0).min(maxPollMillis) * 1000000L
     lock.synchronized {
+      takeOver(r.machine, r.runnerId)
+      def isCurrent            = runners.get(r.machine).exists(_.current == r.runnerId)
       def next(): Option[Live] =
-        lastSeen(machine) = clock()
+        lastSeen(r.machine) = clock()
         dispatch()
         tasks
           .valuesIterator
           .find { t =>
-            !t.isDelivered && placement.machineOf(t.job.jobId).contains(machine)
+            !t.isDelivered && placement.machineOf(t.job.jobId).contains(r.machine)
           }
-      var found = next()
-      while found.isEmpty && !closed && System.nanoTime() < until do
-        lock.wait(((until - System.nanoTime()) / 1000000L).max(1L).min(TickMillis))
+      var found = Option.empty[Live]
+      if isCurrent then
         found = next()
-      found.map { t =>
+      while found.isEmpty && isCurrent && !closed && System.nanoTime() < until do
+        lock.wait(((until - System.nanoTime()) / 1000000L).max(1L).min(TickMillis))
+        // A runner that is gone must not keep the machine looking alive, or get a task
+        if isCurrent then
+          found = next()
+      val leased = found.map { t =>
         t.isDelivered = true
         t.leaseUntil = clock() + leaseMillis
         LeasedTask(TaskAttempt(t.job.jobId, t.job.attemptId), t.task)
       }
+      TaskLeaseResponse(leased, heartbeatMillis, config.logs.perTask, isReplaced = !isCurrent)
     }
+
+  // The first request of a new runner ends the wait of the one before, whose process may be gone,
+  // and takes back what that one hasn't started. Tasks it runs stay with it until their lease ends
+  private def takeOver(machine: String, runnerId: String): Unit =
+    val before = runners.get(machine)
+    if !before.exists(b => b.current == runnerId || b.replaced.contains(runnerId)) then
+      runners(machine) = MachineRunner(
+        runnerId,
+        before.map(b => (b.current +: b.replaced).take(MaxReplaced)).getOrElse(Nil)
+      )
+      if before.isDefined then
+        tasks
+          .valuesIterator
+          .filter { t =>
+            t.isDelivered && !t.isRunning && placement.machineOf(t.job.jobId).contains(machine)
+          }
+          .toSeq
+          .foreach(giveBack)
+        lock.notifyAll()
 
   // The task of an attempt that a runner of `machine` has
   private def held(machine: String, a: TaskAttempt): Option[Live] = tasks
@@ -432,10 +481,47 @@ class MachineTasks(
         t.waitsForMachine = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
       }
       TaskHeartbeatResponse(
-        cancel = live.filter(_.job.cancelRequestedAt.isDefined).map(_.job.jobId),
-        unknown = unknown.map(_.jobId)
+        cancel = known.filter(a => tasks(a.jobId).job.cancelRequestedAt.isDefined),
+        unknown = unknown
       )
     }
+
+  /** Adds output of a running task to its log */
+  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended =
+    requireServe(runner, r.machine)
+    if lock.synchronized(held(r.machine, r.attempt).exists(_.isRunning)) then
+      try
+        TaskLogAppended(true, logs.append(r.attempt.jobId, r.offset, r.text))
+      catch
+        // The runner would send it again and again, and never report the end of the task
+        case NonFatal(e) =>
+          warn(s"Could not keep the log of ${r.attempt.jobId}: ${e.getMessage}")
+          TaskLogAppended(false)
+    else
+      TaskLogAppended(false)
+
+  /** Reads the log of a task that `caller` may see, and may run on its machine */
+  def readLog(job: JobInfo, caller: Principal, r: TaskLogRequest): TaskLogPage =
+    if job.kind != JobKind.TASK then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Job ${job.jobId} has no log: it is no task")
+    // An admin can read it after its machine left the configuration
+    if !access.isAdmin(caller) then
+      val ranOn =
+        if job.target == AnyMachine then
+          config.names
+        else
+          Seq(job.target)
+      requireRunTask(caller, ranOn, pollAudit)
+    def state = store.get(job.jobId).map(_.state).getOrElse(JobState.LOST)
+    r.offset
+      .foreach { at =>
+        logs.await(job.jobId, at, r.waitMillis.max(0).min(maxPollMillis))(state.isFinished)
+      }
+    // Before the log is read: the last output comes before the final state
+    val stateBefore = state
+    logs
+      .read(job.jobId, r.offset, r.maxBytes.max(1024).min(TaskLogRequest.MaxBytes))
+      .copy(state = Some(stateBefore))
 
   /** Records how a running task ended; false if it had ended, or was given up */
   def finished(runner: Principal, r: TaskFinishRequest): Boolean =
@@ -501,6 +587,7 @@ class MachineTasks(
         .head
     tasks -= id
     placement.remove(id)
+    logs.wakeUp()
     applied
 
   private def reload(t: Live): Unit = store.get(t.job.jobId).foreach(j => t.job = j)
@@ -583,11 +670,16 @@ object MachineTasks:
   /** The target of a task that may run on any machine, until it starts */
   val AnyMachine: String = "any"
 
-  val DefaultLeaseMillis: Long = 60000L
+  /** The longest time a call waits */
+  val MaxPollMillis: Long = 5000L
 
-  /** The longest time a call waits for a task */
-  val MaxPollMillis: Long = 20000L
+  // The process that serves a machine, and those before it
+  private case class MachineRunner(current: String, replaced: Seq[String])
 
+  private val MaxReplaced = 100
+
+  private val LogFolder           = "task-logs"
+  private val LogSweepMinutes     = 10L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000
   private val MaxCommandLength    = 16 * 1024

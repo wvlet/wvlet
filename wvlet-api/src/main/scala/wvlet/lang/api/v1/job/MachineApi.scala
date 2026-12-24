@@ -53,8 +53,13 @@ case class MachineList(machines: Seq[MachineInfo] = Nil)
 /** A task that a runner has. Reports of another attempt change nothing */
 case class TaskAttempt(jobId: String, attemptId: String)
 
-/** Asks for a task of `machine`, for at most `waitMillis` */
-case class TaskLeaseRequest(machine: String, waitMillis: Long = 0)
+/**
+  * Asks for a task of `machine`, for at most `waitMillis`.
+  *
+  * @param runnerId
+  *   an id of the runner's process. A new one takes the machine over from the one before
+  */
+case class TaskLeaseRequest(machine: String, runnerId: String, waitMillis: Long = 0)
 
 /** A task for the runner. It must report the start, and be told to go on, before it runs it */
 case class LeasedTask(attempt: TaskAttempt, task: TaskSpec)
@@ -64,8 +69,17 @@ case class LeasedTask(attempt: TaskAttempt, task: TaskSpec)
   *   None when nothing came in time; ask again
   * @param heartbeatMillis
   *   how often to send heartbeats at least
+  * @param maxLogBytes
+  *   how much of a task's output the server keeps
+  * @param isReplaced
+  *   whether a newer runner serves the machine. This one should finish what it runs, and end
   */
-case class TaskLeaseResponse(task: Option[LeasedTask] = None, heartbeatMillis: Long)
+case class TaskLeaseResponse(
+    task: Option[LeasedTask] = None,
+    heartbeatMillis: Long,
+    maxLogBytes: Long,
+    isReplaced: Boolean = false
+)
 
 case class TaskStartRequest(machine: String, attempt: TaskAttempt)
 
@@ -91,11 +105,23 @@ case class TaskHeartbeatRequest(
   * What to do with the tasks of a heartbeat.
   *
   * @param cancel
-  *   job ids to stop, and to report as canceled
+  *   attempts to stop, and to report as canceled
   * @param unknown
-  *   job ids to stop without a report: the server gave them up
+  *   attempts to stop without a report: the server gave them up, and may run the job under another
   */
-case class TaskHeartbeatResponse(cancel: Seq[String] = Nil, unknown: Seq[String] = Nil)
+case class TaskHeartbeatResponse(cancel: Seq[TaskAttempt] = Nil, unknown: Seq[TaskAttempt] = Nil)
+
+/**
+  * More output of a running task. `offset` is where `text` begins, in bytes of UTF-8, counted from
+  * the start of the output
+  */
+case class TaskLogAppend(machine: String, attempt: TaskAttempt, offset: Long, text: String)
+
+/**
+  * @param size
+  *   the bytes the server has now: continue from there
+  */
+case class TaskLogAppended(accepted: Boolean, size: Long = 0)
 
 /** How a task ended */
 enum TaskOutcome:
@@ -136,7 +162,7 @@ trait MachineApi:
   /** The machines the caller may run tasks on or serve. Empty on a server without `--machines` */
   def listMachines(attributes: RequestAttributes = RequestAttributes.empty): MachineList
 
-  /** Waits for a task of a machine. Only one runner per machine should ask */
+  /** Waits for a task of a machine, which one runner serves at a time */
   def leaseTask(
       request: TaskLeaseRequest,
       attributes: RequestAttributes = RequestAttributes.empty
@@ -151,6 +177,12 @@ trait MachineApi:
       request: TaskHeartbeatRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): TaskHeartbeatResponse
+
+  /** Sends output of a running task. Send all of it before the end is reported */
+  def appendLog(
+      request: TaskLogAppend,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskLogAppended
 
   def finishTask(
       request: TaskFinishRequest,

@@ -21,6 +21,8 @@ import wvlet.lang.api.v1.job.TaskHeartbeatRequest
 import wvlet.lang.api.v1.job.TaskHeartbeatResponse
 import wvlet.lang.api.v1.job.TaskLeaseRequest
 import wvlet.lang.api.v1.job.TaskLeaseResponse
+import wvlet.lang.api.v1.job.TaskLogAppend
+import wvlet.lang.api.v1.job.TaskLogAppended
 import wvlet.lang.api.v1.job.TaskStartRequest
 import wvlet.lang.api.v1.job.TaskStartResponse
 import wvlet.uni.http.*
@@ -62,6 +64,12 @@ object MachineApiClient:
       Seq(request)
     )
 
+    def appendLog(request: TaskLogAppend): TaskLogAppended = rpc.callSync(
+      client,
+      "appendLog",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -88,6 +96,12 @@ object MachineApiClient:
     def finishTask(request: TaskFinishRequest): Rx[TaskFinishResponse] = rpc.callAsync(
       client,
       "finishTask",
+      Seq(request)
+    )
+
+    def appendLog(request: TaskLogAppend): Rx[TaskLogAppended] = rpc.callAsync(
+      client,
+      "appendLog",
       Seq(request)
     )
 
