@@ -316,8 +316,20 @@ object Binder:
     }
     .asInstanceOf[Relation]
 
-  // Parsed templates by their text
-  private val templateCache = mutable.HashMap.empty[String, Expression]
+  /** Up to how many templates stay parsed, for a process that runs ever new queries */
+  private[plan] val MaxTemplates: Int = 1024
+
+  // Parsed templates by their text, the least recently used first
+  private val templateCache =
+    new java.util.LinkedHashMap[String, Expression](64, 0.75f, true):
+      override def removeEldestEntry(e: java.util.Map.Entry[String, Expression]): Boolean =
+        size() > MaxTemplates
+
+  private[plan] def cachedTemplates: Int = templateCache.synchronized(templateCache.size())
+
+  private[plan] def parsedTemplate(text: String): Expression = templateCache.synchronized(
+    templateCache.computeIfAbsent(text, parseTemplateText(_))
+  )
 
   private val PlaceholderPrefix = "__wv_p"
 
@@ -435,9 +447,7 @@ object Binder:
             sb.append(name)
     }
     val text   = sb.toString
-    val parsed = templateCache.synchronized(
-      templateCache.getOrElseUpdate(text, parseTemplateText(text))
-    )
+    val parsed = parsedTemplate(text)
     (parsed, args.toMap)
 
   end parseTemplate
