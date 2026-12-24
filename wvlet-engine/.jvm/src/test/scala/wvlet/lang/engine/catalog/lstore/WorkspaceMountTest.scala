@@ -251,4 +251,37 @@ class WorkspaceMountTest extends UniTest:
     m.stop()
   }
 
+  // Holds the mount lock of `dir` for a moment, as a command that looks for a running mount does
+  private def holdLock(dir: IOPath, millis: Long): Thread =
+    val release = WorkingCopy.acquire(dir / ".wvlet/mount.lock", waitMillis = 0L)
+    val t       = Thread { () =>
+      Thread.sleep(millis)
+      release()
+    }
+    t.start()
+    t
+
+  test("should mount while a command looks for a running mount") {
+    val root = database()
+    val dir  = folder()
+    mount(root, dir).stop()
+    val probe = holdLock(dir, 200)
+    val m     = mount(root, dir)
+    probe.join()
+    // A second mount of the folder still fails
+    intercept[WvletLangException](mount(root, dir)).getMessage shouldContain "is busy"
+    m.stop()
+  }
+
+  test("should not wait for an answer when another command, not a mount, held the lock") {
+    val root = database()
+    val dir  = folder()
+    mount(root, dir).stop()
+    val probe = holdLock(dir, 200)
+    WorkspaceMount.request(dir, "checkpoint", waitMillis = 10000L) shouldBe None
+    probe.join()
+    // It takes its request back, so that a later mount doesn't answer it
+    FileSystem.list(dir / ".wvlet/requests") shouldBe Nil
+  }
+
 end WorkspaceMountTest
