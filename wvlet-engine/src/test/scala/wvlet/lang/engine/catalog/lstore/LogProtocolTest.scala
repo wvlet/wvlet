@@ -63,6 +63,28 @@ class LogProtocolTest extends UniTest:
     c.batches(1, 1).head._2.transactions.head.reads shouldBe Map.empty
   }
 
+  test("should add a reader feature with the first list, struct, or map column") {
+    val nested   = Set(LogProtocol.NestedColumns)
+    val older    = LogProtocol.Support(known = LogProtocol.current.known -- nested)
+    val s        = newStorage()
+    val c        = LogCatalog.create(s)
+    def names    = LogProtocol.read(s).readerFeatures.keySet
+    def olderCan = LogCatalog.open(s, support = older)
+    def table    = c.latest.tableId("t").get
+    committed(c.commit(Seq(CreateTable("t", cols :+ ColumnDef("x", "any")))))
+    names shouldBe Set.empty
+    olderCan
+    val added = SchemaColumn(None, "l", "struct(\"a\" long)[]")
+    committed(c.commit(Seq(SetSchema(table, 1, Seq(SchemaColumn(Some(0), "id", "long"), added)))))
+    names shouldBe Set("nested_columns")
+    unsupported(olderCan) shouldContain "nested_columns"
+
+    val created = newStorage()
+    val c2      = LogCatalog.create(created)
+    committed(c2.commit(Seq(CreateTable("t", Seq(ColumnDef("m", "map(string, long)"))))))
+    unsupported(LogCatalog.open(created, support = older)) shouldContain "nested_columns"
+  }
+
   test("should refuse to open a database of another format or with an unknown reader feature") {
     val s = newStorage()
     LogCatalog.create(s, support = knowsBoth).enableFeatures(Set(readerF))

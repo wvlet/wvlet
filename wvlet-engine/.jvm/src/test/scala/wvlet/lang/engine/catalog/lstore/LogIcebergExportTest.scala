@@ -455,10 +455,17 @@ class LogIcebergExportTest extends UniTest:
   }
 
   test("refuse types without an exact Iceberg type") {
-    IcebergExport.icebergType("null") shouldBe None
-    IcebergExport.icebergType("any") shouldBe None
-    IcebergExport.icebergType("decimal(10,2)") shouldBe Some("decimal(10, 2)")
-    IcebergExport.icebergType("bigint") shouldBe Some("long")
+    IcebergExport.icebergType(0, "null") shouldBe None
+    IcebergExport.icebergType(0, "any") shouldBe None
+    IcebergExport.icebergType(0, "decimal(10,2)") shouldBe Some("decimal(10, 2)")
+    IcebergExport.icebergType(0, "bigint") shouldBe Some("long")
+    IcebergExport.icebergType(0, "null[]") shouldBe None
+    IcebergExport.icebergType(1, "map(string, long[])") shouldBe
+      Some(
+        """{"type":"map","key-id":131073,"key":"string","value-id":131074,"value":""" +
+          """{"type":"list","element-id":131075,"element":"long","element-required":false},""" +
+          """"value-required":false}"""
+      )
   }
 
   test("encode bounds as Iceberg's single values, leaving out inexact ones") {

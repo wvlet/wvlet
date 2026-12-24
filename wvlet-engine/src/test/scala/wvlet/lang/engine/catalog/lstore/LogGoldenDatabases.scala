@@ -29,6 +29,7 @@ import wvlet.uni.util.ULID
 
 import java.math.BigDecimal as JBigDecimal
 import java.nio.charset.StandardCharsets
+import scala.collection.immutable.ListMap
 
 /**
   * The golden L-Store databases under `spec/lstore/` (`design/lstore-format.md`): how the current
@@ -47,7 +48,8 @@ object LogGoldenDatabases:
     "1.0-binary",
     "1.0-columnar",
     "1.0-columnar-truncated",
-    "1.0-metadata"
+    "1.0-metadata",
+    "1.0-nested"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -108,7 +110,8 @@ object LogGoldenDatabases:
     * column. Then a table of one-file commits under roots whose partition sets hold 4 files each,
     * with files retired after each root, a clone, a drop of every file, and a write after the last
     * root. Then an append under a request id with metadata, which adds a reader feature, and one
-    * more append
+    * more append. Then a table with list, struct, and map columns, which adds a reader feature: a
+    * save, a rename, an added list of structs, and an append
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -796,6 +799,43 @@ object LogGoldenDatabases:
     m.endTransaction(publish = true)
     m.refresh()
     tick("ticks", 15)
+
+    val point = PType.StructT(List("x" -> PType.Int32, "Y \"z\"" -> PType.ListT(PType.Str)))
+    val dates = PType.MapT(PType.Str, PType.Date)
+    val s1    = Schema(
+      IndexedSeq(
+        Field("id", PType.Int64),
+        Field("l", PType.ListT(PType.Decimal(9, 2))),
+        Field("p", point),
+        Field("m", dates)
+      )
+    )
+    def pointOf(x: Any, texts: Any*) = ListMap[String, Any]("x" -> x, "Y \"z\"" -> texts)
+    m.replace(
+      "nested",
+      s1,
+      batch(
+        s1,
+        Seq(
+          Seq(1L, Seq(dec("1.25"), null), pointOf(1, "a", null), ListMap("d" -> date(19000))),
+          Seq(2L, Nil, pointOf(null), ListMap.empty[String, Any]),
+          Seq(3L, null, null, null)
+        )
+      )
+    )
+    m.refresh()
+    val points = Field("ps", PType.ListT(point))
+    m.alter("nested", Seq(TableAlteration.RenameColumn("p", "q")), () => Nil, rewriteFiles = false)
+    m.refresh()
+    m.alter("nested", Seq(TableAlteration.AddColumn(points)), () => Nil, rewriteFiles = false)
+    m.refresh()
+    val s2 = Schema(IndexedSeq(s1(0), s1(1), Field("q", point), s1(3), points))
+    m.append(
+      "nested",
+      s2,
+      batch(s2, Seq(Seq(4L, Seq(dec("-3.00")), null, null, Seq(pointOf(5, "b"), null))))
+    )
+    m.refresh()
 
   end write
 

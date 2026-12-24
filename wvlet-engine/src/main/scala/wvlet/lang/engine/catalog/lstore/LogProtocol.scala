@@ -146,15 +146,21 @@ object LogProtocol:
   /** A database whose log holds a `TransactionMetadata`, an operation older builds reject */
   val TransactionMetadata: LogFeature = LogFeature("transaction_metadata", reader = true)
 
+  /** A database with a list, struct, or map column, whose type older builds can't read */
+  val NestedColumns: LogFeature = LogFeature("nested_columns", reader = true)
+
   /** What this build supports */
   val current: Support = Support(
-    known = Set(ColumnarRoots, TransactionMetadata),
+    known = Set(ColumnarRoots, TransactionMetadata, NestedColumns),
     requiredBy =
       tx =>
-        if tx.operations.exists(CatalogCodec.isMetadata) then
-          Set(TransactionMetadata)
-        else
-          Set.empty
+        Set(
+          TransactionMetadata -> CatalogCodec.isMetadata,
+          NestedColumns       -> CatalogCodec.hasNestedColumn
+        ).collect {
+          case (feature, needs) if tx.operations.exists(needs) =>
+            feature
+        }
   )
 
   /**

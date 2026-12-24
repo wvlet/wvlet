@@ -101,9 +101,7 @@ class LogTable(
   def allFiles: IndexedSeq[DataFile] = all.getOrElse(logFiles)
 
   // Whether every catalog type reads back as the engine type it was written from
-  private def typedColumns: Boolean = columns.forall(c =>
-    c.ptype != PType.AnyT && c.ptype.name.equalsIgnoreCase(c.dataType)
-  )
+  private def typedColumns: Boolean = columns.forall(c => LogWarehouse.isTyped(c.dataType))
 
   override protected def readSchema: Schema =
     if (catalogStats || mapsColumns) && typedColumns then
@@ -279,6 +277,49 @@ object LogTable:
     * The Parquet `field_id` of a column id: ids start at 0, and Iceberg readers reject field id 0
     */
   def fieldIdOf(columnId: Int): Int = columnId + 1
+
+  /**
+    * The Parquet `field_id`s of a column of type `t` and of the fields inside it, in the order of
+    * [[wvlet.lang.engine.catalog.DataFileWriter.fieldIdsOf]]. Field `k` (from 1) inside column id
+    * `c` has the id `(c + 1) * 65536 + k`, so the ids need no place in the catalog
+    */
+  def fieldIdsOf(columnId: Int, t: PType): IndexedSeq[Int] =
+    val id    = fieldIdOf(columnId)
+    val count = fieldsInside(t)
+    if count > 0 && (id >= MaxNestedFieldId || count >= NestedIds) then
+      tooManyFields(t)
+    id +: (1 to count).map(k => id * NestedIds + k)
+
+  /** Refuses columns whose [[fieldIdsOf]] don't exist or aren't distinct */
+  def checkFieldIds(columns: Seq[(Int, PType)]): Unit =
+    val nested = columns.filter(c => fieldsInside(c._2) > 0)
+    nested.foreach((id, t) => fieldIdsOf(id, t))
+    if columns.exists(c => fieldIdOf(c._1) >= NestedIds) then
+      nested.headOption.foreach(c => tooManyFields(c._2))
+
+  private def tooManyFields(t: PType): Nothing =
+    throw StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"L-Store can't store a column of type ${t
+            .name}: it has too many fields, or the table has " + "had too many columns"
+      )
+
+  // Field ids per nested column
+  private val NestedIds = 1 << 16
+  // The nested ids of columns below it stay under those that Iceberg reserves at the end of Int
+  private val MaxNestedFieldId = (1 << 15) - 1
+
+  private def fieldsInside(t: PType): Int =
+    t match
+      case PType.ListT(e) =>
+        1 + fieldsInside(e)
+      case PType.MapT(k, v) =>
+        2 + fieldsInside(k) + fieldsInside(v)
+      case PType.StructT(fields) =>
+        fields.map(f => 1 + fieldsInside(f._2)).sum
+      case _ =>
+        0
 
   /** A data file's path from its database's `data/` folder (`data/<table>/<file>`) */
   def dataPath(path: String): String =
