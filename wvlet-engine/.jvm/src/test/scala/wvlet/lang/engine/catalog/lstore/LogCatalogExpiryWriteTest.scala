@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.WvletEngine
@@ -71,6 +73,27 @@ class LogCatalogExpiryWriteTest extends UniTest:
     val walk = Files.walk(Paths.get(w.root, "data"))
     try walk.iterator().asScala.count(_.toString.endsWith(".parquet"))
     finally walk.close()
+
+  test("should fail changes() clearly when the files it needs have expired") {
+    val root = s"target/engine-lstore-expiry/changes-${System.nanoTime()}"
+    // Partition sets for every write, which expiry deletes with their files
+    val w = new LogWarehouse(root, LogWarehouse.openOrCreate(root), maxInlineFileBytes = 0)
+    w.replace("t", schema, rows(1))
+    w.append("t", schema, rows(2))
+    w.createSnapshot("s")
+    (3 to 5).foreach(i => w.replace("t", schema, rows(i)))
+    w.catalog.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000).partitionSets >
+      0 shouldBe true
+    val head                              = w.catalog.head
+    def expired(from: Long, net: Boolean) =
+      val e = intercept[WvletLangException](w.changesTable("t", from, head, net, Nil, "c"))
+      e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+      e.getMessage
+    expired(1, net = true) shouldContain "Version 1 of t has expired"
+    // The snapshot retains version 2, but not the files that came and went after it
+    expired(2, net = false) shouldContain "net: true"
+    w.changesTable("t", 2, head, net = true, Nil, "c").scan(ScanSpec()).map(_.size).sum shouldBe 3
+  }
 
   // A write through the engine, which changes only the table's properties
   private def write(engine: WvletEngine, w: LogWarehouse): Unit =

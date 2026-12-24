@@ -205,6 +205,48 @@ class LogCatalogCheckTest extends UniTest:
     issues.head.detail shouldContain s"records state hash ${"0" * 16}"
   }
 
+  test("should pass a branch whose own log was truncated and whose parent's was not") {
+    val storage = MemoryLogStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main, CreateTable("t", Seq(ColumnDef("id", "long"))))
+    main.createBranch("b")
+    val b = main.onBranch("b")
+    for i <- 1 to 5 do
+      committed(b, RetireAll(t), AddFiles(t, 1, Seq(stored(storage, s"b${i}", 10, i, i))))
+    val later = System.currentTimeMillis() + 2 * LogStorage.GraceMillis
+    main.expire(Some(RetentionPolicy(0, 1)), later).logBatches > 0 shouldBe true
+    storage.list("log/").nonEmpty shouldBe true
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+    // A batch missing after the horizon is still an issue
+    committed(b, SetProperties(t, Map("a" -> "1")))
+    committed(b, SetProperties(t, Map("a" -> "2")))
+    storage.delete(storage.list("branches/b/").filter(_.contains("/log/")).sorted.init.last)
+    LogCatalogCheck.run(storage).issues.exists(_.detail.contains("are missing")) shouldBe true
+  }
+
+  test("should pass an older root whose version lost its partition set to expiry") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c, CreateTable("t", Seq(ColumnDef("c0", "long"))))
+    val id                                        = c.latest.tableId("t").get
+    def attached(name: String, k: Int): CatalogOp =
+      val f     = stored(storage, name, k, k, k)
+      val types = Seq(0 -> PType.Int64)
+      val path  = s"partition_sets/${id}/${name}.parquet"
+      val set   = PartitionSets.encode(id.toString, 1, types, Seq(f))
+      storage.put(path, set)
+      AttachPartitionSet(id, 1, PartitionSets.pointer(path, set, types.map(_._1), Seq(f)))
+    committed(c, attached("a", 1))
+    c.compact()
+    committed(c, RetireAll(id), attached("b", 2))
+    c.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000).partitionSets shouldBe
+      1
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+    // The same root is an issue while its version is retained
+    storage.list(RetentionRecord.folder).foreach(storage.delete)
+    LogCatalogCheck.run(storage).issues.map(_.kind).toSet.contains("state") shouldBe true
+  }
+
   test("should check an older root at its own version, and the latest one at the head") {
     val (storage, c) = database()
     val older        = c.root.get
