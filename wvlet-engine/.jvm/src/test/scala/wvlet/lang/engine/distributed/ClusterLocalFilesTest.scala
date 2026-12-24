@@ -38,6 +38,7 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.Gzip
 import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
@@ -599,6 +600,18 @@ class ClusterLocalFilesTest extends UniTest:
       (0 until n).map(i => s"""{"id":${i},"v":"v${i}"}""").mkString("", "\n", "\n")
     )
     Files.writeString(d.resolve("small.csv"), "id,v\n1,2\n")
+    // Values that keep the file large when it is gzipped
+    val random = scala.util.Random(1)
+    Files.write(
+      d.resolve("x.csv.gz"),
+      Gzip.compress(
+        (0 until n)
+          .map(i => s"${i},${random.nextLong().toHexString}")
+          .mkString("id,v\n", "\n", "\n")
+          .getBytes("UTF-8")
+      )
+    )
+    (Files.size(d.resolve("x.csv.gz")) > 4 * 1024 * 1024) shouldBe true
 
     // The source that another process opens
     def sent(s: TableSource): TableSource =
@@ -611,7 +624,8 @@ class ClusterLocalFilesTest extends UniTest:
 
     val csv  = CsvSource("t", d.resolve("x.csv").toString).pinned()
     val json = JsonSource("t", d.resolve("x.jsonl").toString).pinned()
-    Seq(csv, json).foreach { s =>
+    val gzip = CsvSource("t", d.resolve("x.csv.gz").toString).pinned()
+    Seq(csv, json, gzip).foreach { s =>
       val source = sent(s)
       source.descriptor shouldBe s.descriptor
       val parts =
@@ -627,7 +641,7 @@ class ClusterLocalFilesTest extends UniTest:
       rowsOf(source) shouldBe n
     }
     // The parts are those sent, not found again: without the last one, its rows are missing
-    val fewer = Seq(csv, json).map(
+    val fewer = Seq(csv, json, gzip).map(
       _.descriptor.get match
         case c: SourceDescriptor.Csv =>
           val l = c.layout.get
