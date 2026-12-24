@@ -8,6 +8,8 @@ set -euo pipefail
 
 BRANCH="merge-main/${GITHUB_RUN_ID:?}"
 CHECK_INTERVAL="${CHECK_INTERVAL:-10}"
+# Ends before the job's timeout and the app token's one hour, so that fail can still report
+DEADLINE_SECONDS="${DEADLINE_SECONDS:-3000}"
 trap 'git push -q origin --delete "$BRANCH" 2>/dev/null || true' EXIT
 
 fail() {
@@ -21,7 +23,7 @@ conclusion() {
     --jq '[.check_runs[] | select(.status == "completed")][0].conclusion // ""'
 }
 
-for attempt in 1 2 3; do
+while true; do
   git fetch -q origin main develop
   if git merge-base --is-ancestor origin/main origin/develop; then
     echo "develop has every commit of main"
@@ -36,21 +38,23 @@ for attempt in 1 2 3; do
 
   # Start the branch at develop, so that the push of the merge adds only main's changes: GitHub
   # refuses an app's push that changes workflow files
-  git push -q --force origin "origin/develop:refs/heads/$BRANCH"
+  git push -q --force origin "origin/develop:refs/heads/$BRANCH" ||
+    fail "GitHub refused the push of $BRANCH."
   git push -q origin "HEAD:refs/heads/$BRANCH" || fail "GitHub refused the push of the merge."
   gh workflow run develop.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
   result=""
-  for _ in $(seq 150); do
+  while [ -z "$result" ] && [ "$SECONDS" -lt "$DEADLINE_SECONDS" ]; do
     sleep "$CHECK_INTERVAL"
     result=$(conclusion "$sha" || true)
-    [ -n "$result" ] && break
   done
   [ "$result" = "success" ] || fail "Develop check of $sha: ${result:-timed out}."
 
   if git push origin "$sha:refs/heads/develop"; then
     exit 0
   fi
-  echo "develop moved during the check (attempt $attempt)"
+  git fetch -q origin develop
+  [ "$(git rev-parse origin/develop)" != "$(git rev-parse "$sha^1")" ] ||
+    fail "GitHub refused the push to develop."
+  echo "develop moved during the check, so merge again"
 done
-fail "Couldn't push to develop."
