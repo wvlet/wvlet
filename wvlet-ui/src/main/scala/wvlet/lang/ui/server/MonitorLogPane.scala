@@ -14,6 +14,8 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import wvlet.lang.api.v1.job.TaskLogPage
+import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.monitor.MonitorLog
 import wvlet.lang.api.v1.monitor.MonitorLogRequest
 import wvlet.uni.dom.RxElement
@@ -26,20 +28,27 @@ import java.time.Instant
 import scala.util.Try
 
 /**
+  * Where a log of the Machines view comes from
+  */
+enum LogTarget:
+  /**
+    * One that the monitor's collector fetches when it is asked to.
+    *
+    * @param isRunning
+    *   whether the log can still grow
+    * @param endedAt
+    *   when the machine task ended. A log read earlier lacks its last lines
+    */
+  case Monitor(request: MonitorLogRequest, isRunning: Boolean, endedAt: Option[Long])
+
+  /** That of a task of the server's queue, which its runner sends while it runs */
+  case Queue(taskId: String)
+
+/**
   * The log of one machine task or CI job of the Machines view, and the button that asks the
   * collector for it
-  *
-  * @param isRunning
-  *   whether the log can still grow
-  * @param taskEndedAt
-  *   when the machine task ended. A log read earlier lacks its last lines
   */
-class MonitorLogPane(
-    conn: ServerConnection,
-    request: MonitorLogRequest,
-    isRunning: Boolean,
-    taskEndedAt: Option[Long]
-):
+class MonitorLogPane(conn: ServerConnection, target: LogTarget):
   import MonitorLogPane.*
 
   private val runner = StatementRunner(conn, "wvlet-ui-machines")
@@ -48,20 +57,54 @@ class MonitorLogPane(
   private val asking = Rx.variable(false)
 
   private var isReading = false
+  // What was read of the log of a queue's task, and whether there will be no more
+  private var logged     = Option.empty[TaskLogPage]
+  private val isComplete = Rx.variable(false)
+
+  private def isPartial(l: MonitorLog): Boolean =
+    target match
+      case LogTarget.Monitor(_, _, endedAt) =>
+        LogRequest.isPartial(l, endedAt)
+      case LogTarget.Queue(_) =>
+        !isComplete.get
+
+  private def read: Rx[MonitorLog] =
+    target match
+      case LogTarget.Monitor(request, _, _) =>
+        conn.rpc.MonitorApi.getLog(request)
+      case LogTarget.Queue(id) =>
+        conn
+          .rpc
+          .JobApi
+          .getTaskLog(TaskLogRequest(id, offset = logged.map(_.nextOffset)))
+          .map { p =>
+            val before = logged.filter(_.nextOffset == p.offset)
+            val all    = before.map(_.text).getOrElse("") + p.text
+            val text   = all.takeRight(MaxLogChars)
+            val isCut  = before.map(_.offset).getOrElse(p.offset) > 0 || text.length < all.length
+            // The offset tells from here on only whether the beginning is missing
+            logged = Some(
+              p.copy(
+                text = text,
+                offset =
+                  if isCut then
+                    1
+                  else
+                    0
+              )
+            )
+            isComplete := p.state.exists(_.isFinished) && p.nextOffset >= p.size
+            MonitorLog("stored", truncated = isCut, text = text)
+          }
 
   /** Reads the log again, unless it is complete. Called every few seconds */
   def refresh(): Unit =
     val isSettled = log
       .get
-      .exists(l =>
-        l.state == "missing" || l.state == "stored" && !LogRequest.isPartial(l, taskEndedAt)
-      )
+      .exists(l => l.state == "missing" || l.state == "stored" && !isPartial(l))
     if !isReading && !isSettled then
       isReading = true
-      conn
-        .rpc
-        .MonitorApi
-        .getLog(request)
+      read
         .map { l =>
           isReading = false
           error := None
@@ -105,7 +148,7 @@ class MonitorLogPane(
       val offset = e.getBoundingClientRect().top - b.getBoundingClientRect().top
       b.scrollTop = b.scrollTop + offset - b.clientHeight / 3
 
-  private def ask(): Unit =
+  private def ask(request: MonitorLogRequest): Unit =
     asking := true
     runner.run(LogRequest.statement(request, System.currentTimeMillis())) {
       case Left(e) =>
@@ -117,11 +160,28 @@ class MonitorLogPane(
         show(log.get.getOrElse(MonitorLog("requested")).copy(state = "requested"))
     }
 
-  private def askButton(label: String): RxElement = asking.map(a =>
-    Button(label).withSize(ButtonSize.Small).withDisabled(a).onClick(() => ask())
-  )
-
   private def status(l: MonitorLog): RxElement =
+    target match
+      case LogTarget.Monitor(request, isRunning, _) =>
+        monitorStatus(l, request, isRunning)
+      case LogTarget.Queue(_) if l.text.nonEmpty =>
+        span()
+      case LogTarget.Queue(_) =>
+        isComplete.map {
+          case true =>
+            p(cls -> "wv-note", "The task printed nothing.")
+          case false =>
+            p(cls -> "wv-note", role -> "status", "The task has printed nothing yet.")
+        }
+
+  private def monitorStatus(
+      l: MonitorLog,
+      request: MonitorLogRequest,
+      isRunning: Boolean
+  ): RxElement =
+    def askButton(label: String): RxElement = asking.map(a =>
+      Button(label).withSize(ButtonSize.Small).withDisabled(a).onClick(() => ask(request))
+    )
     val hidden = l.missing.filter(_.contains("_log"))
     if hidden.nonEmpty then
       p(cls -> "wv-note", s"You can’t read ${hidden.mkString(" and ")}, so the log may exist.")
@@ -134,7 +194,7 @@ class MonitorLogPane(
           p(cls -> "wv-note", role -> "status", s"The log is being fetched…${why}")
         case "missing" =>
           p(cls -> "wv-note", s"There is no log.${why}")
-        case _ if LogRequest.isPartial(l, taskEndedAt) =>
+        case _ if isPartial(l) =>
           p(
             cls -> "wv-note",
             "This log was read before the task ended. ",
@@ -148,6 +208,8 @@ class MonitorLogPane(
           )
         case _ =>
           span()
+
+  end monitorStatus
 
   private def lineTime(l: LogLine): String = l
     .at
@@ -233,3 +295,6 @@ end MonitorLogPane
 object MonitorLogPane:
   /** The lines drawn at once, the last ones of a longer log */
   private val MaxLines = 3000
+
+  /** The end that is kept of the log of a task that runs */
+  private val MaxLogChars = 256 * 1024

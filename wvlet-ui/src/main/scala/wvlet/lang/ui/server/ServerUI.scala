@@ -192,7 +192,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
                 span()
             },
           live
-            .hasMonitor
+            .hasMachines
             .map {
               case true =>
                 navItem(Page.Machines(), r, "Machines", "What runs, what waits?", "machines")
