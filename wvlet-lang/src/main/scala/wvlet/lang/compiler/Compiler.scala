@@ -202,6 +202,9 @@ class Compiler(
     */
   def releaseUnit(unit: CompilationUnit): Unit = globalContext.releaseUnit(unit)
 
+  /** The number of compilation units this compiler holds, the standard library's included */
+  def heldUnitCount: Int = globalContext.getAllContexts.size
+
   /**
     * Register a catalog under a connector name so queries can reference `<name>.<table>`. Engines
     * spanning multiple catalogs pass a catalogProvider so 4-part

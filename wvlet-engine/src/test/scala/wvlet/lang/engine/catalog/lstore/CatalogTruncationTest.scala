@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogBranches
@@ -125,8 +126,11 @@ class CatalogTruncationTest extends UniTest:
   test("should read every retained version after truncation as from the whole log") {
     for seed <- 1 to 6 do
       val storage = newStorage()
+      LogCatalog.create(storage)
+      // The writers take turns in one thread, so the wait of contended committers has no use
+      def open() = LogCatalog.open(storage, backoff = CommitBackoff.none)
       // Replays everything and never prunes in memory: the reference
-      val c = LogCatalog.create(storage)
+      val c = open()
       // Another node, reopened after each truncation from the pruned root
       var other = c
       val r     = Random(seed)
@@ -145,7 +149,7 @@ class CatalogTruncationTest extends UniTest:
           val h = c.latest.horizon
           h > 0 shouldBe true
           logSeqs(storage).head shouldBe h
-          other = LogCatalog.open(storage)
+          other = open()
           other.root.exists(_.seq >= h) shouldBe true
           for s <- retained(c) do
             read(other, s, h) shouldBe read(c, s, h)
