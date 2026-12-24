@@ -528,8 +528,10 @@ class TextIndexesTest extends UniTest:
             else
               "common"
           )
+        // Some keys are the same or null, which a lookup of rows by key has to tell apart
+        val key = Option.when(random.nextInt(40) > 0)(random.nextInt(3000).toLong)
         Seq(
-          random.nextLong(),
+          key.map(Long.box).orNull,
           common.mkString(" "),
           if random.nextInt(500) == 0 then
             "odd"

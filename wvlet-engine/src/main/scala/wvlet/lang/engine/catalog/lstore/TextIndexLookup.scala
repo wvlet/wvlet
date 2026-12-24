@@ -28,6 +28,8 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.index.TextSegment
+import wvlet.uni.cloud.parquet.ParquetFile
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.log.LogSupport
 
 import java.util.BitSet
@@ -82,8 +84,9 @@ class IndexedTextFile(
             def read(): Batch =
               val f = p.openForScan(spec)
               try
-                val at = Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
-                select(p.readRowGroup(f, g, spec), at)
+                val at  = Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
+                val few = IndexedTextFile.fewRows(p, f, g, groups(g).toInt, at, spec)
+                few.getOrElse(IndexedTextFile.select(p.readRowGroup(f, g, spec), at))
               finally
                 f.close()
             Option.when(until > from)((from, () => read()))
@@ -99,7 +102,7 @@ class IndexedTextFile(
             val until = IndexedTextFile.firstAtLeast(rows, from.toLong + b.size)
             if until > i then
               val first = from
-              out += select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
+              out += IndexedTextFile.select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
               i = until
             from += b.size
           val names = base.schema.names
@@ -109,14 +112,109 @@ class IndexedTextFile(
           )
         IndexedSeq((0, () => read()))
 
+end IndexedTextFile
+
+object IndexedTextFile:
+  /**
+    * A few integers that a filter looks for among many: most others fail the test of one bit
+    *
+    * @param sorted
+    *   the distinct integers in ascending order, at least one
+    */
+  private class FewIntegers(sorted: Array[Long]) extends ParquetFilter.IntegerSet:
+    private val shift = 64 - math.min(20, 38 - Integer.numberOfLeadingZeros(sorted.length))
+    private val bits  = new Array[Long](1 << (58 - shift))
+    sorted.foreach { v =>
+      val s = slot(v)
+      bits(s >>> 6) |= 1L << s
+    }
+
+    private inline def slot(v: Long): Int = ((v * 0x9e3779b97f4a7c15L) >>> shift).toInt
+
+    override def contains(v: Long): Boolean =
+      val s = slot(v)
+      (bits(s >>> 6) & (1L << s)) != 0 && java.util.Arrays.binarySearch(sorted, v) >= 0
+
+    override def min: Long = sorted.head
+    override def max: Long = sorted.last
+
+  /** How many integer columns [[fewRows]] tries */
+  private val MaxKeyColumns = 3
+
   private def select(b: Batch, rows: Array[Int]): Batch = Batch(
     Array.tabulate(b.numColumns)(b.column(_).gather(rows, rows.length)),
     rows.length
   )
 
-end IndexedTextFile
+  /**
+    * The rows `at` of a row group with `size` rows, without decoding the pages and strings of the
+    * others: the Parquet reader takes no row numbers, but a filter on an integer column. This reads
+    * such a column first, filters by the values it has in the rows, and picks these rows from the
+    * others with one of the values. None when that wouldn't save much, or no column fits
+    */
+  private def fewRows(
+      p: ParquetSource,
+      f: ParquetFile,
+      g: Int,
+      size: Int,
+      at: Array[Int],
+      spec: ScanSpec
+  ): Option[Batch] =
+    val maxRows                      = size / 20
+    val read                         = spec.columns.get
+    def isInteger(t: PType): Boolean = t == PType.Int64 || t == PType.Int32
+    val hasOthers = p.schema.fields.exists(c => read.contains(c.name) && !isInteger(c.ptype))
+    if at.length > maxRows || !hasOthers then
+      None
+    else
+      p.schema
+        .fields
+        .iterator
+        .filter(c => isInteger(c.ptype))
+        .take(MaxKeyColumns)
+        .flatMap { c =>
+          val keys = p.readRowGroup(f, g, ScanSpec(columns = Some(Seq(c.name)))).column(0)
+          val values: Array[Long] =
+            keys match
+              case v: LongVec =>
+                v.values
+              case v: IntVec =>
+                v.values.map(_.toLong)
+              case v =>
+                Array.tabulate(size)(i =>
+                  if v.isNull(i) then
+                    0L
+                  else
+                    v.get(i).asInstanceOf[Number].longValue
+                )
+          if at.exists(keys.isNull) then
+            None
+          else
+            val wanted = FewIntegers(at.map(values(_)).distinct.sorted)
+            // Where each of `at` is among the rows with one of the values
+            val places = new Array[Int](at.length)
+            var found  = 0
+            var next   = 0
+            var i      = 0
+            while i < size && found <= maxRows do
+              if wanted.contains(values(i)) && !keys.isNull(i) then
+                if next < at.length && at(next) == i then
+                  places(next) = found
+                  next += 1
+                found += 1
+              i += 1
+            Option.when(found <= maxRows)(
+              select(
+                p.readRowGroup(f, g, spec.copy(rowFilter = Some(ParquetFilter.In(c.name, wanted)))),
+                places
+              )
+            )
+        }
+        .nextOption()
+    end if
 
-object IndexedTextFile:
+  end fewRows
+
   private def firstAtLeast(rows: Array[Int], row: Long): Int =
     if row > Int.MaxValue then
       rows.length
@@ -126,6 +224,8 @@ object IndexedTextFile:
         i
       else
         -i - 1
+
+end IndexedTextFile
 
 /** Files of a table next to each other in its order: one with a segment, or some without */
 enum TextFiles:
