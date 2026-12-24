@@ -32,7 +32,6 @@ import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.http.HttpException
-import wvlet.uni.http.ServiceException
 
 import scala.util.control.NonFatal
 
@@ -153,7 +152,7 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       if follow then
         // Apart from the output of the command
         System.err.println(s"Job ${r.jobId}")
-        WvletJobCommand.follow(client, r.jobId)
+        WvletJobCommand.follow(client, r.jobId, isSubmitted = true)
       else
         println(s"${r.jobId}\t${r.state}")
     }
@@ -203,34 +202,45 @@ object WvletJobCommand:
 
   /**
     * Repeats a read while the server doesn't answer, such as during its restart, which a task
-    * survives. An error that the server answers with ends it
+    * survives. A 4xx answer ends it at once, and other failures end it after `limitMillis`
     */
   private[cli] def untilAnswered[A](
       read: => A,
-      attempts: Int = 120,
+      limitMillis: Long = 10 * 60 * 1000L,
+      clock: () => Long = () => System.currentTimeMillis(),
       sleep: Long => Unit = Sleep.sleepMillis
   ): A =
-    var left   = attempts
-    var answer = Option.empty[A]
+    val deadline = clock() + limitMillis
+    var isFirst  = true
+    var answer   = Option.empty[A]
     while answer.isEmpty do
-      left -= 1
       try
         answer = Some(read)
       catch
-        case e: ServiceException =>
-          throw e
         case e: HttpException if e.statusCode.exists(c => c >= 400 && c < 500) =>
           throw e
-        case NonFatal(e) if left > 0 =>
-          if left == attempts - 1 then
-            System.err.println("The server doesn't answer. Trying again")
+        case NonFatal(e) if clock() < deadline =>
+          if isFirst then
+            System.err.println(s"No answer from the server (${e}). Trying again")
+          isFirst = false
           sleep(RetryMillis)
     answer.get
 
   /** Prints a task's output, and why it waits, until it ends. Fails unless it FINISHED */
-  private def follow(client: FrontendRPC.RPCSyncClient, id: String): Unit =
-    var reason = Option.empty[String]
-    var page   = printLog(client, id)
+  private def follow(
+      client: FrontendRPC.RPCSyncClient,
+      id: String,
+      isSubmitted: Boolean = false
+  ): Unit =
+    var reason      = Option.empty[String]
+    def firstPage() = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
+    // A server that never answered, for example at a wrong URL, isn't worth waiting for
+    var page =
+      if isSubmitted then
+        untilAnswered(firstPage())
+      else
+        firstPage()
+    print(page.text)
     while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
       if page.state.contains(JobState.QUEUED) then
         val now = untilAnswered(client.JobApi.getJob(JobRequest(id))).waitingReason
@@ -249,6 +259,8 @@ object WvletJobCommand:
       throw StatusCode
         .TASK_FAILED
         .newException(s"Job ${id} is ${job.state}${job.error.map(e => s": ${e}").getOrElse("")}")
+
+  end follow
 
   /** Seconds of a time such as `90s`, `30m`, `2h`, or `1d` */
   def parseSeconds(s: String): Long =
