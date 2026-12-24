@@ -24,6 +24,8 @@ import wvlet.lang.api.v1.job.MachineInfo
 import wvlet.lang.api.v1.job.QueueInfo
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.http.HttpException
+import wvlet.uni.http.HttpStatus
 import wvlet.uni.test.UniTest
 
 import java.time.Instant
@@ -76,6 +78,31 @@ class WvletJobCommandTest extends UniTest:
     WvletJobCommand.describe(
       MachineInfo("bench-1", 20, 100L << 30, true, None, 4, 8L << 30, 1)
     ) shouldBe "bench-1\tconnected\t1 tasks\t4 of 20 CPUs\t8.0 GB of 100.0 GB"
+  }
+
+  test("should wait for a server that restarts, but not repeat a request that it refuses") {
+    var calls                                        = 0
+    var now                                          = 0L
+    def read(failures: Int, e: => Throwable): String =
+      calls = 0
+      WvletJobCommand.untilAnswered(
+        {
+          calls += 1
+          if calls <= failures then
+            throw e
+          "ok"
+        },
+        limitMillis = 10000,
+        clock = () => now,
+        sleep = now += _
+      )
+    read(2, NullPointerException("connection refused")) shouldBe "ok"
+    calls shouldBe 3
+    read(1, HttpException("starting", HttpStatus.ServiceUnavailable_503)) shouldBe "ok"
+    intercept[IllegalStateException](read(9, IllegalStateException("reset")))
+    calls shouldBe 3
+    intercept[HttpException](read(1, HttpException("no job", HttpStatus.NotFound_404)))
+    calls shouldBe 1
   }
 
   test("should read time limits") {
