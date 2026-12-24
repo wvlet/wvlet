@@ -480,22 +480,42 @@ class LogCatalog private (
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
-    val what = s"branch ${branch}"
-    CatalogExpiry.checkRetained(this, None, at, what)
+    checkForkable(floor, at)
     val created = LogBranches.create(database, name, branch, at)
     // Check again now that expiry passes find the branch: one that didn't has recorded its floors
     // (`Reuse.lean`)
     val f = floor
     try
-      CatalogExpiry.checkRetained(this, f, None, at, what)
+      checkForkable(f, at)
     catch
       case e: WvletLangException =>
         dropBranch(name)
         throw e
-    // The branch starts with this branch's floors, so its reads of expired versions fail too
+    // The branch starts with this branch's floors, so its reads of expired versions fail too, but
+    // for the fork, which a snapshot may retain below them
     if f != BranchFloor() then
-      RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f)))
+      RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
     created
+
+  // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
+  // snapshot retains after the log before the horizon is gone
+  private def checkForkable(floor: BranchFloor, at: Long): Unit =
+    CatalogExpiry.checkAllRetained(this, floor, at)
+    val start = logStart(at)
+    if at < start then
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(
+          s"A branch can't start at version ${at} of branch ${branch}: the log before version " +
+            s"${start} has expired"
+        )
+
+  // The horizon of the log that a replay up to version `at` reads, of this branch and its parents
+  private def logStart(at: Long): Long = branchInfo
+    .filter(at <= _.forkSeq)
+    .map(b => onBranch(b.parent).logStart(at))
+    .getOrElse(0L)
+    .max(latest.horizon)
 
   /** Drops branch `name` of the database; the data files and logs stay for now */
   def dropBranch(name: String): Unit = LogBranches.drop(database, name)

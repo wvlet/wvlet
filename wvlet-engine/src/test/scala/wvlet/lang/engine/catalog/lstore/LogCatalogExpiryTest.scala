@@ -188,6 +188,70 @@ class LogCatalogExpiryTest extends UniTest:
       .statusCode shouldBe StatusCode.VERSION_EXPIRED
   }
 
+  test("should name the versions of a branch forked at a snapshot below the floor") {
+    val storage = newStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t = main.latest.tableId("t").get
+    committed(main.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"))))))
+    committed(main.commit(Seq(CreateSnapshot("s", None, 2))))
+    for i <- 2 to 9 do
+      committed(main.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    main.expire(keepLast(1), now = System.currentTimeMillis() + 1000).floor shouldBe 11L
+    main.createBranch("b", Some(2))
+    val b = main.onBranch("b")
+    b.floor.floor shouldBe 2L
+    committed(b.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/b"))))))
+    val tx = b.begin()
+    tx.stage(Seq(CreateSnapshot("latest", None, 3)))
+    committed(tx.commit())
+    intercept[WvletLangException](CatalogExpiry.checkRetained(b, Some(t), 1, "t"))
+      .statusCode shouldBe StatusCode.VERSION_EXPIRED
+
+    // Once the log before the horizon is gone, a branch can't replay up to the snapshot
+    main.dropBranch("b")
+    main.expire(keepLast(1), now = later).logBatches > 0 shouldBe true
+    paths(main.at(2), "t") shouldBe Seq("data/1")
+    val e = intercept[WvletLangException](main.createBranch("c", Some(2)))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    main.branches shouldBe Nil
+  }
+
+  test("should not fork a branch at a version whose table expired by its own policy") {
+    val storage = newStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t = main.latest.tableId("t").get
+    committed(main.commit(Seq(SetProperties(t, Map(RetentionPolicy.VersionsProperty -> "1")))))
+    for i <- 1 to 3 do
+      committed(main.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    main.expire(keepLast(100), now = later).floor shouldBe 0L
+    storage.list("data/") shouldBe Seq("data/3")
+    val e = intercept[WvletLangException](main.createBranch("b", Some(3)))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    e.getMessage shouldContain "of t has expired"
+    main.branches shouldBe Nil
+    main.createBranch("b", Some(5))
+    paths(main.onBranch("b").latest, "t") shouldBe Seq("data/3")
+  }
+
+  test("should expire nothing while a changeset can't be read, until its grace period ends") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    for i <- 1 to 3 do
+      committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    storage.put("staging/newer", "not a changeset".getBytes("UTF-8"))
+    val now = System.currentTimeMillis() + 1000
+    c.expire(keepLast(1), now).files shouldBe 0
+    storage.list("data/").size shouldBe 3
+    // This pass discards the changeset, and the next one expires the files
+    c.expire(keepLast(1), later).orphans.staging shouldBe 1
+    c.expire(keepLast(1), later).files shouldBe 2
+    storage.list("data/") shouldBe Seq("data/3")
+  }
+
   test("should keep a partition set while a retained version holds its pointer") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)

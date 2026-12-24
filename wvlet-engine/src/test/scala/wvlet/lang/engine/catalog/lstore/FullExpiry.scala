@@ -110,8 +110,8 @@ object FullExpiry:
   /**
     * A whole pass at `now` over `main`: records the floors, deletes the expired files, truncates
     * the logs, then deletes the data files and partition sets of tables that nothing names. Returns
-    * how many files and partition sets expired. `staged` is the version an open changeset of a
-    * branch names, of one table or all of them, whose files stay
+    * how many of both expired, and how many were garbage. `staged` is the version an open changeset
+    * of a branch names, of one table or all of them, whose files stay
     */
   def expire(
       main: LogCatalog,
@@ -157,13 +157,11 @@ object FullExpiry:
     val named =
       CatalogExpiry.branchesOf(main).flatMap(b => referenced(b, Long.MaxValue).keys).toSet ++
         IcebergExport.exportedPaths(storage, scopes)
-    storage.deleteAll(
-      files(storage).filter(p =>
-        !named.contains(p) &&
-          storage.info(p).exists(_.modifiedMillis < now - LogStorage.GraceMillis)
-      )
+    val garbage = files(storage).filter(p =>
+      !named.contains(p) && storage.info(p).exists(_.modifiedMillis < now - LogStorage.GraceMillis)
     )
-    (gone.count(!_.isSet), gone.count(_.isSet))
+    storage.deleteAll(garbage)
+    (gone.size, garbage.size)
 
   end expire
 

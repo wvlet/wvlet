@@ -128,6 +128,11 @@ case class BranchFloor(
 ):
   def of(table: LogId): Long = tables.getOrElse(table, floor)
 
+  /** These floors, with those after version `seq` at it */
+  def atMost(seq: Long): BranchFloor =
+    val f = floor.min(seq)
+    copy(floor = f, tables = tables.view.mapValues(_.min(seq)).filter(_._2 != f).toMap)
+
   /** The later floor of each table: floors never move back */
   def merge(other: BranchFloor): BranchFloor =
     val f    = floor.max(other.floor)
@@ -766,27 +771,35 @@ object CatalogExpiry:
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
-    val sets              = PassPartitionSets(c.relations.setSource)
-    val last              = PassRecord.read(c.database, now)
-    val (e, record, held) = expireFiles(c, policy, now, sets, last)
-    // Before the log is truncated, which may leave only this record of them
-    last
-      .filter(_.held != held)
-      .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held)))
-    val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
-    val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
-    val (orphans, done) = CatalogOrphans.removeSince(
-      c,
-      now,
-      CatalogOrphans.DefaultGraceMillis,
-      sets,
-      last
-    )
-    PassRecord.write(
-      c.database,
-      done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result).withHeld(held)
-    )
-    e.copy(logBatches = batches, orphans = orphans)
+    val sets               = PassPartitionSets(c.relations.setSource)
+    val last               = PassRecord.read(c.database, now)
+    val (e, record, held_) = expireFiles(c, policy, now, sets, last)
+    held_ match
+      case None =>
+        // The versions an unreadable changeset names aren't known, so nothing expires until the
+        // changeset commits or is discarded here, after the grace period
+        e.copy(orphans = CatalogOrphans.remove(c, now, CatalogOrphans.DefaultGraceMillis))
+      case Some(held) =>
+        // Before the log is truncated, which may leave only this record of them
+        last
+          .filter(_.held != held)
+          .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held)))
+        val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
+        val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
+        val (orphans, done) = CatalogOrphans.removeSince(
+          c,
+          now,
+          CatalogOrphans.DefaultGraceMillis,
+          sets,
+          last
+        )
+        PassRecord.write(
+          c.database,
+          done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result).withHeld(held)
+        )
+        e.copy(logBatches = batches, orphans = orphans)
+
+  end expire
 
   private def expireFiles(
       c: LogCatalog,
@@ -794,7 +807,7 @@ object CatalogExpiry:
       now: Long,
       sets: PassPartitionSets,
       last: Option[PassRecord]
-  ): (Expiry, RetentionRecord, Set[String]) =
+  ): (Expiry, RetentionRecord, Option[Set[String]]) =
     val storage          = c.database
     val (listed, latest) = both(
       LogBranches.list(storage, LogCatalog.parallelCalls),
@@ -838,9 +851,13 @@ object CatalogExpiry:
     // An export pins its files the same way (IcebergExport.write)
     val held_ =
       IcebergExport.exportedPaths(storage, current.map(b => IcebergExport.scopeOf(b.catalog))) ++
-        reusedPaths(current, reused, sets)
+        reusedPaths(current, reused.getOrElse(Nil), sets)
     val scope = ExpiryScope(current, sets, readAbsorbed = last.forall(!_.held.subsetOf(held_)))
-    val (unread, pinned) = scope.gone(held_)
+    val (unread, pinned) =
+      if reused.isDefined then
+        scope.gone(held_)
+      else
+        (Map.empty[String, Ref], Set.empty[String])
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
     val gone = unread.values.toSeq.sortBy(r => (r.isSet, r.path))
     // Files an earlier pass deleted are not counted again
@@ -865,7 +882,7 @@ object CatalogExpiry:
         )
       }
     val held = pinned ++ last.toSeq.flatMap(_.held).filter(held_.contains)
-    (Expiry(now_.floor, tables, goneSets.size), record, held)
+    (Expiry(now_.floor, tables, goneSets.size), record, reused.map(_ => held))
 
   end expireFiles
 
@@ -901,24 +918,25 @@ object CatalogExpiry:
       reused: Seq[StagedChanges.Reused],
       sets: PassPartitionSets
   ): Set[String] =
+    val versions =
+      for
+        r <- reused
+        b <- branches.find(_.catalog.branch == r.branch).toSeq
+        if r.seq <= b.head && b.catalog.latest.readable(r.seq)
+        relations = b.catalog.relations
+        view      = CatalogView(relations, r.seq, sets)
+        setPaths  =
+          relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+        id <- r.table.fold(view.tables.map(_._1).toSeq)(Seq(_))
+        if view.table(id).isDefined
+      yield (view, id, setPaths, view.liveSets(id).flatMap(setPaths.get).toSet)
     val out = collection.mutable.Set.empty[String]
-    for
-      r <- reused
-      b <- branches.find(_.catalog.branch == r.branch)
-      if r.seq <= b.head && b.catalog.latest.readable(r.seq)
-    do
-      val relations = b.catalog.relations
-      val view      = CatalogView(relations, r.seq, sets)
-      val setPaths  =
-        relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
-      r.table
-        .fold(view.tables.map(_._1).toSeq)(Seq(_))
-        .filter(view.table(_).isDefined)
-        .foreach { id =>
-          val needed = view.liveSets(id).flatMap(setPaths.get).toSet
-          if needed.subsetOf(present(b.catalog.database, needed)) then
-            readAt(view, id, setPaths, out)
-        }
+    if versions.nonEmpty then
+      val stored = present(branches.head.catalog.database, versions.flatMap(_._4))
+      versions.foreach { (view, id, setPaths, needed) =>
+        if needed.subsetOf(stored) then
+          readAt(view, id, setPaths, out)
+      }
     out.toSet
 
   end reusedPaths
@@ -984,5 +1002,17 @@ object CatalogExpiry:
           .newException(
             s"Version ${seq} of ${what} has expired: the oldest readable version is ${f}"
           )
+
+  /** [[checkRetained]] for table or workspace `id`, named as at version `seq` */
+  private[lstore] def checkRetained(c: LogCatalog, floor: BranchFloor, id: LogId, seq: Long): Unit =
+    val view = c.at(seq)
+    val name = view.table(id).map(_.name).orElse(view.workspace(id).map(_.name))
+    checkRetained(c, floor, Some(id), seq, name.getOrElse(id.toString))
+
+  /** [[checkRetained]] for version `seq` of the whole catalog and of each table and workspace */
+  private[lstore] def checkAllRetained(c: LogCatalog, floor: BranchFloor, seq: Long): Unit =
+    checkRetained(c, floor, None, seq, s"branch ${c.branch}")
+    val view = c.at(seq)
+    (view.tables.map(_._1) ++ view.workspaces.map(_._1)).foreach(checkRetained(c, floor, _, seq))
 
 end CatalogExpiry
