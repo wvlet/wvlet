@@ -2406,6 +2406,12 @@ enum Optimization(val name: String):
     */
   case DistributedCopartitionedJoins extends Optimization("distributed_copartitioned_joins")
 
+  /**
+    * A distributed query's coordinator keeps a join partitioned, though its build fits as a
+    * broadcast, when the tasks' copies of the build cost far more than exchanging the probe side
+    */
+  case DistributedBroadcastProbeCheck extends Optimization("distributed_broadcast_probe_check")
+
 end Optimization
 
 object Optimization:

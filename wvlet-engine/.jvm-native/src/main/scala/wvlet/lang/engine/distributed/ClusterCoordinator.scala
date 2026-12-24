@@ -57,14 +57,15 @@ import scala.collection.mutable
   * `adaptiveEstimateRows` rows is a broadcast candidate, switched to broadcast when it has at most
   * `adaptiveBroadcastRows` rows, or, for a build the cut would have broadcast from its estimate
   * (`distributed_verified_broadcast`), when each worker's copies of its committed bytes are at most
-  * `broadcastWorkerBytes`; re-planned buckets map to tasks of at least `minTaskBytes` each; with
-  * `waitForJoinInputs`, a partitioned join also waits for its streaming inputs to commit so that a
-  * hot probe bucket can split (the per-edge choice of waiting over streaming); with `joinFilters`,
-  * a probe stage waits for a build estimated at most `joinFilterBuildRows` rows and reads only its
-  * keys ([[JoinFilters]]). With `mergeJoins` (off by default) and `distributed_merge_join`, a
-  * partitioned join of sorted sources merges its exchanges; with `distributed_sort_merge_join`, one
-  * whose build is estimated at least `sortMergeRows` rows (never by default) sorts its exchanges
-  * for a merge join.
+  * `broadcastWorkerBytes` (and, when all tasks' copies pass `probeCheckBytes`, not far more than
+  * the probe side: `distributed_broadcast_probe_check`); re-planned buckets map to tasks of at
+  * least `minTaskBytes` each; with `waitForJoinInputs`, a partitioned join also waits for its
+  * streaming inputs to commit so that a hot probe bucket can split (the per-edge choice of waiting
+  * over streaming); with `joinFilters`, a probe stage waits for a build estimated at most
+  * `joinFilterBuildRows` rows and reads only its keys ([[JoinFilters]]). With `mergeJoins` (off by
+  * default) and `distributed_merge_join`, a partitioned join of sorted sources merges its
+  * exchanges; with `distributed_sort_merge_join`, one whose build is estimated at least
+  * `sortMergeRows` rows (never by default) sorts its exchanges for a merge join.
   *
   * Durability (`design/distributed.md`, Durability levels): under `durable`, every page is written
   * behind to `exchangeStore` and tasks commit there, so a lost worker costs only its running tasks.
@@ -101,6 +102,7 @@ final case class ClusterOptions(
     adaptiveBroadcastRows: Double = 100_000,
     adaptiveEstimateRows: Double = 10_000_000,
     broadcastWorkerBytes: Long = 1L << 30,
+    probeCheckBytes: Long = 64L << 20,
     minTaskBytes: Long = 16L << 20,
     waitForJoinInputs: Boolean = false,
     joinFilters: Boolean = false,
@@ -147,6 +149,7 @@ final case class ClusterOptions(
   def withAdaptiveBroadcastRows(rows: Double): ClusterOptions = copy(adaptiveBroadcastRows = rows)
   def withAdaptiveEstimateRows(rows: Double): ClusterOptions  = copy(adaptiveEstimateRows = rows)
   def withBroadcastWorkerBytes(n: Long): ClusterOptions       = copy(broadcastWorkerBytes = n)
+  def withProbeCheckBytes(n: Long): ClusterOptions            = copy(probeCheckBytes = n)
   def withMinTaskBytes(n: Long): ClusterOptions               = copy(minTaskBytes = n)
   def withWaitForJoinInputs(b: Boolean): ClusterOptions       = copy(waitForJoinInputs = b)
   def withJoinFilters(b: Boolean): ClusterOptions             = copy(joinFilters = b)
@@ -512,6 +515,10 @@ class ClusterCoordinator(
   private val copartitionedJoins = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedCopartitionedJoins)
+
+  private val broadcastProbeCheck = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBroadcastProbeCheck)
 
   private val fairLeases = engine
     .optimizer
@@ -1778,13 +1785,13 @@ class ClusterCoordinator(
               case None =>
                 pendingBroadcast -= build
                 changed = true
-              case Some((probe, c)) if committed(build) =>
+              case Some((probe, c)) if committed(build) && !awaitsProbeInputs(build, probe) =>
                 pendingBroadcast -= build
                 changed = true
                 val switch =
                   decide(s"broadcast-${build}")(
                     Array(
-                      if fitsBroadcast(build) then
+                      if fitsBroadcast(build) && !copiesOutweighProbe(build, probe) then
                         1.toByte
                       else
                         0.toByte
@@ -1873,6 +1880,31 @@ class ClusterCoordinator(
           workerCopies <= options.broadcastWorkerBytes
       else
         out.totalRows <= options.adaptiveBroadcastRows
+
+    // Whether every task's copies of `build` are large enough to compare with `probe`'s rows
+    private def checksProbe(build: Int, probe: Int): Boolean =
+      broadcastProbeCheck &&
+        outputStats(build).totalBytes.toDouble * stages.stages(probe).tasks >=
+        options.probeCheckBytes
+
+    // Whether the decision for `build` needs rows that `probe`'s inputs haven't committed yet.
+    // `probe` can't end before them, so waiting holds back little
+    private def awaitsProbeInputs(build: Int, probe: Int): Boolean =
+      !stages.stages(probe).inputs.forall(i => committed(i.stage)) && checksProbe(build, probe) &&
+        fitsBroadcast(build)
+
+    // Whether every task reading `build` whole costs far more than exchanging `probe`'s rows
+    private def copiesOutweighProbe(build: Int, probe: Int): Boolean =
+      checksProbe(build, probe) &&
+        Replanner
+          .outputBytes(stages, probe, committedRows, engine.optimizer)
+          .exists(
+            Replanner.copiesOutweighProbe(
+              outputStats(build).totalBytes.toDouble,
+              stages.stages(probe).tasks,
+              _
+            )
+          )
 
     // Switch the join of stage `c` to read `build` broadcast, merging stage `probe` into it
     private def switchToBroadcast(build: Int, probe: Int, c: Int): Unit = Replanner

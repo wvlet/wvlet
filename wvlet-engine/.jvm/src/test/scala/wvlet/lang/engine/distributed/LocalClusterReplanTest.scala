@@ -99,6 +99,41 @@ class LocalClusterReplanTest extends UniTest:
     off.stagesPlanned.get() < tooLarge.stagesPlanned.get() shouldBe true
   }
 
+  test("should keep a join partitioned when its few probe rows cost less than the copies") {
+    val options = base
+      .withBroadcastBytes(64L << 20)
+      .withAdaptiveEstimateRows(0)
+      .withTasks(12)
+      .withBuckets(16)
+      .withProbeCheckBytes(1)
+    val unchecked = OptimizerOptions().withDisabled(Optimization.DistributedBroadcastProbeCheck)
+    def switches(sql: String, options: ClusterOptions, o: OptimizerOptions) = onCluster(
+      sql,
+      options,
+      o
+    ).broadcastSwitches.get()
+    // TPC-H q18: a few large orders probe with every customer
+    val fewOrders =
+      """select c_name, c_custkey, o_orderkey, sum(l_quantity) as q
+        |from customer, orders, lineitem
+        |where o_orderkey in (
+        |    select l_orderkey from lineitem group by l_orderkey having sum(l_quantity) > 300
+        |  )
+        |  and c_custkey = o_custkey and o_orderkey = l_orderkey
+        |group by c_name, c_custkey, o_orderkey""".stripMargin
+    switches(fewOrders, options, unchecked) shouldBe 2L
+    switches(fewOrders, options, OptimizerOptions()) shouldBe 1L
+    // Copies of few bytes aren't worth checking
+    switches(fewOrders, options.withProbeCheckBytes(1L << 30), OptimizerOptions()) shouldBe 2L
+    // Every order probes with every customer
+    val allOrders =
+      """select c_mktsegment, count(*) as c
+        |from orders join customer on o_custkey = c_custkey
+        |group by c_mktsegment""".stripMargin
+    switches(allOrders, options, unchecked) shouldBe 1L
+    switches(allOrders, options, OptimizerOptions()) shouldBe 1L
+  }
+
   test("should check a left build broadcast by its estimate and switch it when it fits") {
     // The filtered part builds the left input of its join with lineitem, which is past the byte
     // limit; part is within it
@@ -186,6 +221,9 @@ class LocalClusterReplanTest extends UniTest:
     declined.broadcastSwitches.get() shouldBe 0L
     declined.copartitionedJoins.get() shouldBe 1L
     onCluster(sql, verified, OptimizerOptions()).copartitionedJoins.get() shouldBe 0L
+    // Turned down as copying them costs more than exchanging the probe
+    val checked = onCluster(sql, verified.withProbeCheckBytes(1), OptimizerOptions())
+    checked.broadcastSwitches.get() + checked.copartitionedJoins.get() > 0L shouldBe true
   }
 
   test("should coalesce small buckets of an aggregation's input") {
