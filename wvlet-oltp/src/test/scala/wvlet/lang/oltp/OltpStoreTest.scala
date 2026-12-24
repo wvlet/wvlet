@@ -307,17 +307,22 @@ class OltpStoreTest extends UniTest:
   test("should flush while it replays a log larger than a memtable") {
     val dir   = OltpTestDirs.newDir("replay")
     val store = OltpStore.open(dir)
+    // Its run outweighs the later ones, so no merge in the background changes their number
+    val large = store.begin()
+    for i <- 0 until 400 do
+      large.put(k(s"large${i}"), Bytes("x" * 1000))
+    large.commit()
     for i <- 0 until 100 do
       val t = store.begin()
       t.put(k(f"r${i % 60}%02d"), Bytes(s"${i}-" + "x" * 1000))
       t.commit()
     store.stats.runs shouldBe 0
     store.close()
-    val reopened = OltpStore.open(dir, OltpConfig().withMemtableBytes(20000))
-    (reopened.stats.runs > 2) shouldBe true
+    val reopened = OltpStore.open(dir, OltpConfig().withMemtableBytes(20000).withMergeWidth(100))
+    (reopened.stats.runs > 3) shouldBe true
     (reopened.stats.lsm.active.sizeBytes < 20000) shouldBe true
     reopened.stats.lsm.frozen shouldBe Vector.empty
-    reopened.currentVersion shouldBe 100L
+    reopened.currentVersion shouldBe 101L
     val t = reopened.begin()
     t.scanPrefix(k("r")).map((_, v) => v.utf8.takeWhile(_ != '-').toInt).sorted shouldBe
       (40 until 100)

@@ -250,8 +250,11 @@ def main(args):
     say("logs:", logs)
     record(state="waiting", waits_for="a test slot", command=args, queued_at=now())
     # Before the machine lock: cached after the first build, and slow only when the Dockerfile changes
-    sh("docker", "build", "-q", "-t", image, "--build-arg", f"CI_UID={os.getuid()}", "--build-arg",
-       f"CI_GID={os.getgid()}", BIN)
+    with open(ROOT / "image.lock", "w") as f:
+        # Two builds of the same new image at once fail
+        wait_for(lambda: fcntl.flock(f, fcntl.LOCK_EX), "the image build of another run")
+        sh("docker", "build", "-q", "-t", image, "--build-arg", f"CI_UID={os.getuid()}", "--build-arg",
+           f"CI_GID={os.getgid()}", BIN)
     held = []
     # In a task of the job queue its runner has the lock, and the queue limits how many tests run
     if not os.environ.get("WVLET_TASK_LOCK"):

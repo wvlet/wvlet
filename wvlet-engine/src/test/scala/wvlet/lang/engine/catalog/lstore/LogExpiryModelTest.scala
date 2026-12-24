@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
@@ -246,7 +247,9 @@ class LogExpiryModelTest extends UniTest:
     (0 until LogExpiryModelTest.histories).foreach { seed =>
       val h       = History(seed)
       val storage = PassStorage()
-      val main    = LogCatalog.create(storage)
+      LogCatalog.create(storage)
+      // The writers take turns in one thread, so the wait of contended committers has no use
+      val main = LogCatalog.open(storage, backoff = CommitBackoff.none)
       (1 to 60).foreach { step =>
         if h.rnd.nextInt(5) == 0 then
           administer(main, h, step)
@@ -272,7 +275,8 @@ class LogExpiryModelTest extends UniTest:
             Option.when(h.rnd.nextInt(3) == 0) {
               val b = onEach(main, h)
               val f = h.next(b)
-              (s: LogStorage) => f(LogCatalog.open(s, branch = b.branch))
+              (s: LogStorage) =>
+                f(LogCatalog.open(s, branch = b.branch, backoff = CommitBackoff.none))
             }
           storage.onRecord = during.map(f => () => f(storage))
           oracle.onRecord = during.map(f => () => f(oracle))

@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue.*
@@ -44,16 +45,16 @@ class LogCatalogModelTest extends UniTest:
   }
 
   private def run(seeds: Seq[Int], compacting: Boolean): Unit =
-    def tuned(c: LogCatalog): LogCatalog =
+    // The processes take turns in one thread, so the wait of contended committers has no use
+    def process(storage: LogStorage): LogCatalog =
+      val c = LogCatalog.open(storage, backoff = CommitBackoff.none)
       c.rootSetFiles = 3
       c
     for seed <- seeds do
       val rnd     = Random(seed)
       val storage = newStorage()
-      val procs   = scala
-        .collection
-        .mutable
-        .ArrayBuffer(tuned(LogCatalog.create(storage)), tuned(LogCatalog.open(storage)))
+      LogCatalog.create(storage)
+      val procs = scala.collection.mutable.ArrayBuffer(process(storage), process(storage))
       var model = Vector(NState.empty)
       for step <- 1 to 50 do
         val proc = procs(rnd.nextInt(procs.size))
@@ -62,7 +63,7 @@ class LogCatalogModelTest extends UniTest:
         if compacting && rnd.nextInt(6) == 0 then
           proc.compact()
         if compacting && rnd.nextInt(8) == 0 then
-          procs(rnd.nextInt(procs.size)) = tuned(LogCatalog.open(storage))
+          procs(rnd.nextInt(procs.size)) = process(storage)
         val view = proc.at(proc.appliedSeq)
         val txs  = (1 to (1 + rnd.nextInt(3))).map { _ =>
           val (ops, conditions) = randomTx(rnd, view)

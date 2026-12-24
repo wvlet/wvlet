@@ -79,7 +79,8 @@ class WorkspaceBlameTest extends UniTest:
     put(w, "a.md", "one\ntwo\n", "second")
     val v = put(w, "a.md", "one\ntwo\nthree\n", "third")
     // Expired versions' objects are deleted, while their log entries stay for 3 more days
-    w.catalog.expire(Some(RetentionPolicy(0, 1)))
+    // Past every commit, whose times may be ahead of the clock
+    w.catalog.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
     blame(w) shouldBe
       Seq(
         Seq("a.md", 1L, "one", v, null),
