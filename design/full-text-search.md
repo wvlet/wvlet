@@ -34,6 +34,17 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - A build encodes groups of up to 2^20 rows on several threads, as many as half the heap allows at 512 MB each. The bytes may depend on how the scan cuts its batches, but the postings don't.
 - `TextSegmentTest` compares a segment with `ScannedPostings` over random rows, and changes every byte. `TextIndexesTest` runs random histories of writes, column changes, branches, restores, and expiry, and compares every segment with its data file after each step; after a change to garbage collection or builds, run more with `LSTORE_INDEX_SEEDS=0-199`.
 
+## Searches through the index
+
+- `SearchIndexOp` (`search_text_index`) replaces the scan and both search operators when the search is directly over all rows of an L-Store table whose declared index has the searched columns and the tokenizer. A filter below the search changes the statistics, so then the rows are scanned.
+- `TextIndexLookup` computes the segment names and asks for each once per query, or finds it among the opened segments the process keeps. Files next to each other without a segment are one scan, a `SearchMatchOp` that is a child of the operator. A segment that is damaged or gone while it is read turns its file into a scan too, and the statistics are added again.
+- Deleted rows: a segment has them, and `DeletedLogPart.hiddenRows` reads the file's key columns once to find them. They don't count in the statistics.
+- The rows come in the order of the scan, so that a limit cuts ties the same way.
+- With a limit on a sort by score, `SearchMatcher.nextAtLeast` passes over blocks whose bound is below the k-th best score so far. It keeps ties. The bound of an unknown block is that of an endless frequency and an empty row.
+- The other columns are read last, only from the row groups that have a returned row.
+- In a distributed query, search runs as before, by scanning.
+- `TextIndexesTest` compares every search with the scan, bit by bit and in order, over its random histories.
+
 ## Scores
 
 - Scoring takes two passes: the `SearchStatistics` of all sources are added, and only then is a row scored. They are integers over the live rows, so scores are the same bits however the rows are split. A phrase's row count includes rows that don't match the query.

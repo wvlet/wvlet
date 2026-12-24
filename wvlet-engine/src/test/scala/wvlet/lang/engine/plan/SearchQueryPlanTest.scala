@@ -27,6 +27,7 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.model.plan.ExecuteQuery
 import wvlet.lang.model.plan.ExecuteTasks
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
@@ -226,7 +227,8 @@ class SearchQueryPlanTest extends UniTest:
     // Sources first: a morsel's tasks run what is above it in the text
     def matchesInTasks(plan: String): Boolean =
       plan.indexOf("SearchMatch") < plan.indexOf("Morsel[")
-    matchesInTasks(best) shouldBe true
+    // Scala.js has one thread, and so no tasks
+    matchesInTasks(best) shouldBe TaskRunner.default.parallelism > 1
     matchesInTasks(
       explain(s"${search}order by score desc", options.withDisabled(Optimization.ParallelSearch))
     ) shouldBe false

@@ -2164,6 +2164,11 @@ class LogWarehouse(
             )
           )
 
+  // The next refresh returns table `key`, whose own commit already moved the pinned version
+  private def declarationChanged(key: String): Unit =
+    val k = canonical(key)
+    synchronized(ahead += k)
+
   // Marks table `key` for re-registering when the transaction block ends
   private def touch(key: String): Unit =
     val k = canonical(key)
@@ -2556,7 +2561,7 @@ class LogWarehouse(
           Seq(SetProperties(tx.ref(id), Map(TextIndexes.Property -> TextIndexes.encode(settings))))
         )
     }
-    touch(key)
+    declarationChanged(key)
     buildTextIndex(key)
 
   end createTextIndex
@@ -2576,7 +2581,7 @@ class LogWarehouse(
       commit(key) { (tx, view) =>
         tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), Map(TextIndexes.Property -> ""))))
       }
-      touch(key)
+      declarationChanged(key)
     has
 
   /**
@@ -2597,6 +2602,7 @@ class LogWarehouse(
     val files = view.files(id).map(_._2.file)
     val todo  =
       if rebuild then
+        TextIndexLookup.clear()
         files.filter(f => IndexFiles.pathOf(f.path, settings).isDefined)
       else
         lacking(files, settings)
@@ -3486,7 +3492,7 @@ class LogWarehouse(
     val head = catalog.head
     if staged.isEmpty then
       followRoot()
-    if staged.isDefined || (head <= pinned && touched.isEmpty) then
+    if staged.isDefined || (head <= pinned && touched.isEmpty && ahead.isEmpty) then
       (Nil, Nil)
     else
       val before = catalog.at(pinned)
@@ -3496,9 +3502,10 @@ class LogWarehouse(
       val keysBefore = visibleTables(before).map((id, row) => id -> keyOf(before, row)).toMap
       val keysNow    = visibleTables(now).map((id, row) => id -> (row, keyOf(now, row))).toSeq
       val changed    = keysNow
-        .filter { case (id, (_, key)) =>
+        .filter { case (id, (row, key)) =>
           also.contains(key.toLowerCase) || now.change(id).exists(_.lastChangeSeq > pinned) ||
-          !keysBefore.get(id).contains(key)
+          !keysBefore.get(id).contains(key) ||
+          !before.table(id).exists(_.properties == row.properties)
         }
         .map { case (id, (row, _)) =>
           tableAt(now, id, row)
