@@ -133,7 +133,7 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   /**
     * Deletes every checkpoint below `floor` but the newest, then every run no remaining checkpoint
     * names (`Checkpoints.lean`, `collect`). Checkpoints go first, so a remaining checkpoint never
-    * names a deleted run. Called by one thread, the store's flush thread, between publishes.
+    * names a deleted run. Called by one thread, the store's publishing thread, between publishes.
     */
   def collect(floor: Long): CollectedObjects =
     val vs      = versions
@@ -151,14 +151,23 @@ case class CollectedObjects(checkpoints: Seq[Long], runs: Seq[String])
 
 /**
   * Publishes a store's runs and checkpoints to `checkpoints`, uploading each run once. Called by
-  * one thread, the store's flush thread.
+  * one thread, the store's publishing thread.
   */
 class CheckpointPublisher(val checkpoints: CheckpointStore):
   private var published = java.util.IdentityHashMap[Run, IndexedSeq[RunRef]]()
   private var last      = Option.empty[Checkpoint]
 
-  /** Publishes the runs of `s` as the checkpoint at its flushed version with `horizon` */
-  def publish(s: LsmState, horizon: Long): Checkpoint =
+  /**
+    * Publishes the runs of `s` as the checkpoint at its flushed version with `horizon`, or returns
+    * the one published at that version before. Runs compacted since are then not uploaded: no
+    * checkpoint would name them, so the collector would delete them.
+    */
+  def publish(s: LsmState, horizon: Long): Checkpoint = last
+    .filter(_.version == s.flushedVersion)
+    .orElse(checkpoints.readOption(s.flushedVersion))
+    .getOrElse(upload(s, horizon))
+
+  private def upload(s: LsmState, horizon: Long): Checkpoint =
     val next = java.util.IdentityHashMap[Run, IndexedSeq[RunRef]]()
     val refs = s
       .runs
@@ -175,9 +184,8 @@ class CheckpointPublisher(val checkpoints: CheckpointStore):
       }
     published = next
     val c = Checkpoint(s.flushedVersion, horizon, refs)
-    if !last.contains(c) then
-      checkpoints.publish(c)
-      last = Some(c)
+    checkpoints.publish(c)
+    last = Some(c)
     c
 
 end CheckpointPublisher

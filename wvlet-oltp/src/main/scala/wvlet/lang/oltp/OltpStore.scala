@@ -37,10 +37,9 @@ import scala.collection.mutable
   * and another one compacts the runs. Commits wait only when memtables are frozen faster than they
   * are flushed, so that they don't fill the heap.
   *
-  * With `checkpoints`, the background thread also publishes the runs and a [[Checkpoint]] after
-  * each flush or compaction, so client replicas can start without the whole database, and then
-  * deletes the checkpoints and runs no replica needs ([[CheckpointCollector]]). Commits never wait
-  * for it.
+  * With `checkpoints`, a third thread publishes the runs and a [[Checkpoint]] after flushes, so
+  * client replicas can start without the whole database, and then deletes the checkpoints and runs
+  * no replica needs ([[CheckpointCollector]]). Commits never wait for it.
   */
 class OltpStore(
     val config: OltpConfig,
@@ -104,12 +103,14 @@ class OltpStore(
 
   private val background = daemonThread("oltp-flush")
   private val compactor  = daemonThread("oltp-compact")
+  private val uploader   = daemonThread("oltp-publish")
   private val compacting = AtomicBoolean(false)
+  // Whether a publish is queued, which will see the runs of every flush until it starts
+  private val publishQueued = AtomicBoolean(false)
   // Notified after each flush, for commits that wait for one
   private val flushes = Object()
 
-  if publisher.nonEmpty then
-    background.execute(() => publishCheckpoint())
+  schedulePublish()
 
   private def recover(): Unit =
     val flushed    = lsm.flushedVersion
@@ -137,7 +138,7 @@ class OltpStore(
 
   /** Whether the store is closed and no longer writes to its folder */
   private[oltp] def hasStopped: Boolean =
-    !running.get() && background.isTerminated && compactor.isTerminated
+    !running.get() && Seq(background, compactor, uploader).forall(_.isTerminated)
 
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
@@ -451,25 +452,39 @@ class OltpStore(
         flushes.synchronized(flushes.notifyAll())
         log.truncateBefore(truncationPoint(flushed.get + 1))
         flushed = lsm.flushOldest()
-      if lsm.current.runs.size > config.maxRuns && compacting.compareAndSet(false, true) then
-        submit(compactor)(compact())
-      publishCheckpoint()
+      scheduleCompaction()
+      schedulePublish()
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze
         error("Flush failed", e)
 
+  private def scheduleCompaction(): Unit =
+    if lsm.current.runs.size > config.maxRuns.max(1) && compacting.compareAndSet(false, true) then
+      submit(compactor)(compact())
+
   private def compact(): Unit =
+    var done = false
     try
       val minVersion = snapshots.oldest(applied)
       horizon = minVersion
       lsm.compact(minVersion)
-      submit(background)(publishCheckpoint())
+      done = true
     catch
       case e: Throwable =>
         error("Compaction failed", e)
     finally
       compacting.set(false)
+    // Flushes meanwhile may have added enough runs for another one. A failed one waits for a flush
+    if done && running.get() then
+      scheduleCompaction()
+
+  private def schedulePublish(): Unit =
+    if publisher.nonEmpty && publishQueued.compareAndSet(false, true) then
+      submit(uploader) {
+        publishQueued.set(false)
+        publishCheckpoint()
+      }
 
   /** Publishes the current runs as a checkpoint; reads at or above its horizon stay right */
   private def publishCheckpoint(): Unit = publisher.foreach { p =>
@@ -512,6 +527,8 @@ class OltpStore(
       uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
       compactor.shutdown()
       uninterruptibly(compactor.awaitTermination(1, TimeUnit.MINUTES))
+      uploader.shutdown()
+      uninterruptibly(uploader.awaitTermination(1, TimeUnit.MINUTES))
       log.close()
       closeRunsIfUnused()
 

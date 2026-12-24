@@ -109,8 +109,8 @@ end CheckpointLeases
 /**
   * Deletes the checkpoints and runs no reader needs: it keeps the newest `keepCheckpoints`, every
   * checkpoint superseded less than `graceMillis` ago, and every one at or above a live lease, then
-  * every run a kept checkpoint names. Called by one thread, the store's flush thread, after each
-  * publish.
+  * every run a kept checkpoint names. Called by one thread, the store's publishing thread, after
+  * each publish.
   */
 class CheckpointCollector(
     checkpoints: CheckpointStore,
