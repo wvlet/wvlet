@@ -529,6 +529,7 @@ wvlet server [options]
 | `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
 | `--job-log <uri>` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `--jobs-dir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
 | `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `--unrecorded-user <user>` | Keep this user's successful queries and statements out of the job history and the query event log. Repeatable; needs `--api-keys` or `--oidc-issuer` (default: none). See [Job history](./remote-server.md#job-history) |
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |

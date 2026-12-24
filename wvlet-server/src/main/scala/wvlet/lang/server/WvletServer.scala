@@ -232,6 +232,12 @@ case class WvletServerConfig(
     )
     jobRetention: Option[String] = None,
     @option(
+      prefix = "--unrecorded-user",
+      description =
+        "Keep the successful queries and statements of this user out of the job history and the query event log, e.g. of a program that writes every few seconds. Repeatable. Needs --api-keys or --oidc-issuer. default: none"
+    )
+    unrecordedUsers: Seq[String] = Nil,
+    @option(
       prefix = "--job-log",
       description =
         "Record jobs in a log under this object store folder (e.g. s3://bucket/wvlet-jobs) instead of --jobs-dir. One server at a time; needs a private bucket. default: none"
@@ -432,6 +438,12 @@ case class WvletServerConfig(
           "--machines needs --auth-token, --api-keys, or --oidc-issuer: whoever reaches this port " +
             "could run commands on the machines"
         )
+    if unrecordedUsers.nonEmpty && !identifies then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--unrecorded-user needs --api-keys or --oidc-issuer: without them, requests carry no user"
+        )
     if identifies && access.isAllowAll then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -439,6 +451,8 @@ case class WvletServerConfig(
           "--oidc-issuer and --api-keys need --access-policy: without grants, every user could " +
             "read and change everything"
         )
+
+  end checkAuthentication
 
 end WvletServerConfig
 
@@ -862,8 +876,13 @@ object WvletServer extends LogSupport:
           sessions,
           queryConfig,
           QueryEventListener.all(
-            JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
-            JobRecorder(jobs),
+            UnrecordedUsers(
+              resolvedConf.unrecordedUsers.toSet,
+              QueryEventListener.all(
+                JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
+                JobRecorder(jobs)
+              )
+            ),
             counters
           ),
           QueryIdGenerator(),

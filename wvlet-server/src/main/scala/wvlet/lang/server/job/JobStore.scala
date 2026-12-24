@@ -196,7 +196,10 @@ class JobStore private (
     timers.scheduleWithFixedDelay(() => quietly("mirror")(cut()), m, m, TimeUnit.MILLISECONDS)
     val s = config.sweepInterval.toMillis.max(10L)
     timers.scheduleWithFixedDelay(
-      () => quietly("retention sweep")(sweep(Instant.now())),
+      () =>
+        quietly("retention sweep")(sweep(Instant.now()))
+        quietly("mirror expiry")(expireMirror())
+      ,
       0,
       s,
       TimeUnit.MILLISECONDS
@@ -532,8 +535,18 @@ class JobStore private (
 
   end sweep
 
+  /** Deletes the files of `wvlet_server` that only its expired versions read */
+  def expireMirror(now: Long = System.currentTimeMillis()): Unit = mirror.foreach { m =>
+    val e = m.expire(now)
+    if e.files > 0 then
+      info(s"Deleted ${e.files} files (${e.bytes} bytes) of expired versions of the job history")
+  }
+
   /** Mirrors the job changes not yet in `wvlet_server`; the version mirrored, if any */
   def cut(): Option[Long] = mirror.flatMap(_.cut())
+
+  /** Waits until the mirror's running compactions finished */
+  private[job] def awaitMirror(): Unit = mirror.foreach(_.awaitCompaction())
 
   /** The OLTP version of the newest change */
   def version: Long = store.currentVersion
