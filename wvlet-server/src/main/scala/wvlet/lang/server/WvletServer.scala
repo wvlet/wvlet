@@ -44,6 +44,10 @@ import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
+import wvlet.lang.api.v1.job.MachineApi
+import wvlet.lang.server.job.MachineApiImpl
+import wvlet.lang.server.job.MachineConfig
+import wvlet.lang.server.job.MachineTasks
 import wvlet.lang.api.v1.monitor.MonitorApi
 import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
@@ -256,7 +260,13 @@ case class WvletServerConfig(
       description =
         "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
     )
-    clusterMaxQueryMemory: Option[String] = None
+    clusterMaxQueryMemory: Option[String] = None,
+    @option(
+      prefix = "--machines",
+      description =
+        "Run commands of users on the machines in this file (machines.jsonc), under a runner on each machine. Needs --auth-token, --api-keys, or --oidc-issuer. default: none, the server runs no commands"
+    )
+    machines: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -331,6 +341,9 @@ case class WvletServerConfig(
     )
     .map(QueueConfig.load)
     .getOrElse(QueueConfig.default)
+
+  /** The machines that run tasks; none without `--machines` */
+  def loadMachineConfig(): MachineConfig = machines.fold(MachineConfig.none)(MachineConfig.load)
 
   /** The folder of the projects deployed with `wvlet deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
@@ -410,6 +423,14 @@ case class WvletServerConfig(
         .newException(
           s"Listening on ${host} needs --oidc-issuer or --api-keys, so requests carry a user. " +
             "--auth-token alone gives every holder admin access"
+        )
+    // Without a token, a web page open in a browser on this host could send commands to the port
+    if machines.isDefined && authenticators.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--machines needs --auth-token, --api-keys, or --oidc-issuer: whoever reaches this port " +
+            "could run commands on the machines"
         )
     if identifies && access.isAllowAll then
       throw StatusCode
@@ -864,6 +885,15 @@ object WvletServer extends LogSupport:
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
 
+  private def machineDesign: Design = Design
+    .newSilentDesign
+    .bindProvider {
+      (conf: WvletServerConfig, store: JobStore, access: AccessControl, audit: AccessAuditLog) =>
+        MachineTasks(store, conf.loadMachineConfig(), access, audit)
+    }
+    .onShutdown(_.close())
+    .bindImpl[MachineApi, MachineApiImpl]
+
   // Each part is apart because the JVM limits the size of a method
   private def flowJobDesign: Design = Design
     .newSilentDesign
@@ -901,8 +931,9 @@ object WvletServer extends LogSupport:
     .bindProvider(MonitorApiImpl.of)
     .onShutdown(_.close())
 
-  // Before schedules and requests bring new runs, the ones that waited take their places
-  private def recoverFlowRuns(session: Session): Unit =
+  // Before schedules and requests bring new jobs, the ones that waited take their places
+  private def recoverJobs(session: Session): Unit =
+    session.build[MachineTasks].start()
     session.build[QueueLimitStore].load()
     val projectRuns    = session.build[ProjectFlowRuns]
     val workFolderRuns = session.build[WorkFolderFlowRuns]
@@ -918,6 +949,7 @@ object WvletServer extends LogSupport:
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
     RPCRouter.of[QueueApi](session.build[QueueApi]),
+    RPCRouter.of[MachineApi](session.build[MachineApi]),
     RPCRouter.of[MonitorApi](session.build[MonitorApiImpl])
   )
 
@@ -965,6 +997,7 @@ object WvletServer extends LogSupport:
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .add(apiDesign)
       .add(jobDesign)
+      .add(machineDesign)
       .add(monitorDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
@@ -987,7 +1020,7 @@ object WvletServer extends LogSupport:
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         // Listening before the server is ready, so that workers can join
         session.build[ServerCluster].start()
-        recoverFlowRuns(session)
+        recoverJobs(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs

@@ -86,6 +86,8 @@ enum StatusCode(statusType: StatusType):
   case QUERY_CANCELLED extends StatusCode(StatusType.UserError)
 
   case TEST_FAILED extends StatusCode(StatusType.UserError)
+  // The command of a task on a machine ended with an exit code other than 0
+  case TASK_FAILED extends StatusCode(StatusType.UserError)
   // A log record written by a newer format version, or with an operation tag this build doesn't
   // know; replay stops rather than skipping it
   case UNSUPPORTED_LOG_FORMAT extends StatusCode(StatusType.UserError)
@@ -125,6 +127,8 @@ enum StatusCode(statusType: StatusType):
   case FLOW_RUN_LOST extends StatusCode(StatusType.InternalError)
   // The server or another worker can't reach a cluster worker at its address
   case WORKER_UNREACHABLE extends StatusCode(StatusType.InternalError)
+  // The runner of a machine stopped answering while it ran the task
+  case RUNNER_LOST extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 

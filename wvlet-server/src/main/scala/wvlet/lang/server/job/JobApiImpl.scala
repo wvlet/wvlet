@@ -28,6 +28,7 @@ import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.server.QueryService
@@ -50,7 +51,8 @@ class JobApiImpl(
     access: AccessControl,
     queries: QueryService,
     flows: FlowApi,
-    admission: JobAdmission
+    admission: JobAdmission,
+    tasks: MachineTasks
 ) extends JobApi:
   // The jobs that retry requests of flow runs started, so that a request sent again starts no other
   private val flowRetries =
@@ -70,13 +72,18 @@ class JobApiImpl(
     store
       .get(request.jobId)
       .filter(visibleTo(viewer))
-      .map(withReason)
+      .map(withReason(() => tasks.waitingReasons))
       // Others' jobs answer like missing ones, so their ids don't leak
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
 
-  private def withReason(job: JobInfo): JobInfo =
+  private def withReason(taskReasons: () => Map[String, String])(job: JobInfo): JobInfo =
     // A stage of a running flow may wait too
-    if job.state == JobState.QUEUED ||
+    if job.kind == JobKind.TASK then
+      if job.state == JobState.QUEUED then
+        job.copy(waitingReason = taskReasons().get(job.jobId))
+      else
+        job
+    else if job.state == JobState.QUEUED ||
       (job.state == JobState.RUNNING && job.kind == JobKind.FLOW_RUN)
     then
       job.copy(waitingReason = admission.waitingReason(job.jobId))
@@ -89,11 +96,13 @@ class JobApiImpl(
 
   override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList =
     val page = store.list(request, visibleTo(principalOf(attributes)))
-    page.copy(jobs = page.jobs.map(withReason))
+    // Once per page
+    lazy val taskReasons = tasks.waitingReasons
+    page.copy(jobs = page.jobs.map(withReason(() => taskReasons)))
 
   // A cancelled query is CANCELED in QueryService before its worker reports it to the store
   private def stateOf(job: JobInfo): JobState =
-    if job.kind == JobKind.FLOW_RUN then
+    if job.kind == JobKind.FLOW_RUN || job.kind == JobKind.TASK then
       job.state
     else
       queries
@@ -106,6 +115,9 @@ class JobApiImpl(
     if job.kind == JobKind.FLOW_RUN then
       if !job.state.isFinished then
         flows.cancelRun(FlowRunRequest(FlowJobs.runIdOf(job.spec)), attributes)
+    else if job.kind == JobKind.TASK then
+      if !job.state.isFinished then
+        MachineApiImpl.answer(tasks.cancel(job, principalOf(attributes)))
     else if !stateOf(job).isFinished then
       queries.cancel(job.jobId, principalOf(attributes))
     JobActionResult(job.jobId, stateOf(store.get(job.jobId).getOrElse(job)))
@@ -121,10 +133,19 @@ class JobApiImpl(
       refuse(s"it is ${state}")
     if job.kind == JobKind.FLOW_RUN then
       retryFlowRun(job, request, attributes)
+    else if job.kind == JobKind.TASK then
+      submitTask(TaskSubmitRequest(job.spec.task.get, request.requestId), attributes)
     else
       retryStatement(job, request, attributes, refuse)
 
   end retryJob
+
+  override def submitTask(
+      request: TaskSubmitRequest,
+      attributes: RequestAttributes
+  ): JobActionResult = MachineApiImpl.answer(
+    tasks.submit(request.task, principalOf(attributes), request.requestId)
+  )
 
   private def retryFlowRun(
       job: JobInfo,

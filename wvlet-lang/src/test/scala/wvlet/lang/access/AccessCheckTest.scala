@@ -423,6 +423,27 @@ class AccessCheckTest extends UniTest:
       StatusCode.PERMISSION_DENIED
   }
 
+  test("should let nobody run commands on a machine through another privilege") {
+    val ac    = InMemoryAccessControl(AccessPolicy(orgAdmins = Map("a" -> Set("carol"))))
+    val spark = SecurableObject.machine("spark")
+    ac.grant(grantOf("ownership on org a to user carol"))
+    ac.grant(grantOf("ownership on catalog spark to user carol"))
+    ac.grant(grantOf("run_task on machine spark to user alice"))
+    val carol = Principal("carol", org = Some("a"))
+    val alice = Principal("alice", org = Some("a"))
+    for p <- Seq(Privilege.run_task, Privilege.serve) do
+      ac.check(carol, spark, p) shouldBe false
+    ac.check(alice, spark, Privilege.run_task) shouldBe true
+    ac.check(alice, spark, Privilege.serve) shouldBe false
+    ac.check(alice, SecurableObject.machine("other"), Privilege.run_task) shouldBe false
+    ac.check(Principal.admin, spark, Privilege.run_task) shouldBe true
+    for bad <- Seq("run_task on org a", "read on machine spark") do
+      intercept[WvletLangException] {
+        planOf(newCompiler(Principal.admin), s"grant ${bad} to user alice")
+      }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    planOf(newCompiler(Principal.admin), "grant run_task on machine spark to group ops")
+  }
+
   test("should grant project privileges, deploy implying trigger") {
     val ac = InMemoryAccessControl(policy)
     ac.grant(grantOf("deploy on project finance_etl to user alice"))

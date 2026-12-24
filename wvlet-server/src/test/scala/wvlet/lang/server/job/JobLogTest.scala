@@ -19,6 +19,7 @@ import wvlet.uni.util.ULID
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.ZipInputStream
 import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -199,6 +200,32 @@ class JobLogTest extends UniTest:
         }
         .sum shouldBe 1L
     }
+  }
+
+  test("should go on with a log of format version 3, which older builds refuse from then on") {
+    val (_, uri) = newLog()
+    val storage  = LogDatabases.operatorStorage(s"${uri}/${JobStore.LogFolder}")
+    Using.resource(
+      ZipInputStream(getClass.getResourceAsStream("/wvlet/lang/server/job/job-log-v3.zip"))
+    ) { zip =>
+      Iterator
+        .continually(zip.getNextEntry)
+        .takeWhile(_ != null)
+        .filterNot(_.isDirectory)
+        .foreach(e => storage.putIfAbsent(e.getName, zip.readAllBytes()))
+    }
+    val old = String(storage.read("format.json").get)
+    old shouldContain "wvlet-jobs/3"
+    val before =
+      withStore(host().withLog(uri)) { s =>
+        jobs(s).map(j => j.jobId -> j.state) shouldBe
+          Seq("done" -> JobState.FAILED, "running" -> JobState.RUNNING, "waits" -> JobState.QUEUED)
+        s.write(Seq(JobWrite.Create(job("new"))))
+        jobs(s)
+      }
+    // The same log under a new label
+    String(storage.read("format.json").get) shouldBe old.replace("wvlet-jobs/3", "wvlet-jobs/4")
+    withStore(host().withLog(uri))(jobs(_) shouldBe before)
   }
 
   test("should refuse a log of another format without touching it") {

@@ -11,6 +11,7 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
+import wvlet.lang.access.AccessAudit
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
@@ -24,6 +25,8 @@ import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.JobWrite
+import wvlet.lang.server.job.MachineConfig
+import wvlet.lang.server.job.MachineTasks
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
@@ -137,7 +140,14 @@ class ProjectFlowRunsTest extends UniTest:
       store,
       admission,
       jobs,
-      JobApiImpl(store, access, queries = null, flows = api, admission)
+      JobApiImpl(
+        store,
+        access,
+        queries = null,
+        flows = api,
+        admission,
+        MachineTasks(store, MachineConfig.none, access, AccessAudit.none)
+      )
     )
     try
       body(env)

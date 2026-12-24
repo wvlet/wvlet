@@ -102,6 +102,7 @@ class QueueTimeline(
     loadPages(
       loadSeq,
       JobListRequest(
+        kinds = QueueBoard.Kinds,
         createdAfter = Some(Instant.ofEpochMilli(w.from - LeadMillis)),
         createdBefore = end.get.map(Instant.ofEpochMilli),
         limit = JobListRequest.MaxLimit
@@ -208,6 +209,7 @@ class QueueTimeline(
       .JobApi
       .listJobs(
         JobListRequest(
+          kinds = QueueBoard.Kinds,
           createdAfter = Some(Instant.ofEpochMilli(t - NewOverlapMillis)),
           limit = JobListRequest.MaxLimit
         )

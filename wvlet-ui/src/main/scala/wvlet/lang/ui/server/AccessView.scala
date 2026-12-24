@@ -429,6 +429,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
         section("Orgs", ReachMap.others(ov, "org")),
         section("Connections", ReachMap.others(ov, "connection")),
         section("Projects", ReachMap.others(ov, "project")),
+        section("Machines", ReachMap.others(ov, "machine")),
         as.map(g => reachSummary(ov, g, listed)).getOrElse(span())
       )
     }
@@ -831,6 +832,10 @@ object AccessView:
         "deploys and rolls back"
       case "trigger" =>
         "starts and cancels runs"
+      case "run_task" =>
+        "runs commands on the machine"
+      case "serve" =>
+        "takes the machine's tasks as its runner"
       case _ =>
         ""
 

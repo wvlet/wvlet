@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.QueueInfo
 import wvlet.lang.api.v1.job.QueueLimitsRequest
@@ -109,6 +110,9 @@ object QueueBoard:
 
   /** Whether the server made this queue to hold the runs of one flow to its `concurrency:` */
   private def isOfFlow(q: QueueInfo): Boolean = q.path.split('/').last.startsWith("flow:")
+
+  /** The jobs that wait in queues: tasks on machines have a line of their own */
+  val Kinds: Seq[JobKind] = JobKind.values.toSeq.filter(_ != JobKind.TASK)
 
   /** The whole server, whose limits hold for all queues together */
   def server(queues: Seq[QueueInfo]): Option[QueueInfo] = queues.find(_.path.isEmpty)

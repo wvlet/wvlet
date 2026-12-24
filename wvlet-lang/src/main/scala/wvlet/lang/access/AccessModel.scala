@@ -55,7 +55,9 @@ enum Privilege:
     ownership,
     run_job,
     trigger,
-    deploy
+    deploy,
+    run_task,
+    serve
 
   /** Whether holding this privilege also allows `other` on the same object */
   def implies(other: Privilege): Boolean =
@@ -80,6 +82,9 @@ enum Privilege:
         Set("org")
       case Privilege.trigger | Privilege.deploy =>
         Set("project")
+      // On machines alone: `ownership` of an org or a catalog must not let anyone run commands
+      case Privilege.run_task | Privilege.serve =>
+        Set("machine")
 
 end Privilege
 
@@ -116,6 +121,7 @@ enum SecurableObject:
   case Connection(connection: String)
   case Org(org: String)
   case Project(project: String)
+  case Machine(machine: String)
 
   /** The object kind, as written in `grant ... on <kind> <name>` */
   def kind: String =
@@ -132,6 +138,8 @@ enum SecurableObject:
         "org"
       case _: Project =>
         "project"
+      case _: Machine =>
+        "machine"
 
   def fullName: String =
     this match
@@ -147,6 +155,8 @@ enum SecurableObject:
         o
       case Project(p) =>
         p
+      case Machine(m) =>
+        m
 
   /** This object and the objects containing it, innermost first */
   def selfAndAncestors: List[SecurableObject] =
@@ -172,7 +182,15 @@ object SecurableObject:
   private def norm(s: String): String = s.toLowerCase
 
   /** Every object kind, as written after `on` */
-  val kinds: Set[String] = Set("catalog", "schema", "table", "connection", "org", "project")
+  val kinds: Set[String] = Set(
+    "catalog",
+    "schema",
+    "table",
+    "connection",
+    "org",
+    "project",
+    "machine"
+  )
 
   def catalog(c: String): SecurableObject                     = Catalog(norm(c))
   def schema(c: String, s: String): SecurableObject           = Schema(norm(c), norm(s))
@@ -181,6 +199,9 @@ object SecurableObject:
   def org(name: String): SecurableObject                      = Org(norm(name))
   // Project names are case-sensitive, as their folders under --projects-dir are
   def project(name: String): SecurableObject = Project(name)
+
+  /** A machine that runs tasks for the server */
+  def machine(name: String): SecurableObject = Machine(norm(name))
 
   /**
     * Parse `<kind> <name>`, e.g. `schema sales.analytics`. `database` is an alias of `catalog`, as
@@ -191,7 +212,7 @@ object SecurableObject:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, connection <name>, org <name>, or project <name>"
+          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, connection <name>, org <name>, project <name>, or machine <name>"
         )
     text.trim.split("\\s+", 2).toList match
       case kind :: name :: Nil =>
@@ -214,6 +235,8 @@ object SecurableObject:
         Some(org(o))
       case ("project", p :: Nil) =>
         Some(project(p))
+      case ("machine", m :: Nil) =>
+        Some(machine(m))
       case _ =>
         None
 

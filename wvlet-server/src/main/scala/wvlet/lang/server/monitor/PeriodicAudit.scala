@@ -25,7 +25,7 @@ import scala.collection.mutable
   * Passes a decision on to `audit` once per `periodMillis`, so that a page that polls doesn't push
   * everyone else's events out of the audit log
   */
-private[monitor] class PeriodicAudit(
+private[server] class PeriodicAudit(
     audit: AccessAudit,
     periodMillis: Long,
     now: () => Long = () => System.currentTimeMillis()

@@ -118,7 +118,7 @@ A queue has these settings, all optional:
 | `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
 
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
-- The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `project` (the deployed project of a flow run), `kind` (`query`, `statement`, or `flow_run`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
+- The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `project` (the deployed project of a flow run), `kind` (`query`, `statement`, or `flow_run`; [tasks on machines](#commands-on-machines) don't use queues), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
 - A selector names a queue without queues inside it, such as `batch/${org}`.
 - Clients send `clientTag` and `source` with a query to describe it, so use them to sort work, not to protect a queue: anyone can send any value. `wvlet run` sends `--client-tag` and the source `wvlet-cli`, the JDBC driver the source `wvlet-jdbc`, and the web UI's editors `wvlet-ui`. `user`, `group`, and `org` come from the [signed-in user](#users-and-sign-in).
 - With a queues file, [flow runs](../syntax/flow.md) that the server starts wait in the queues too, and each takes a slot while it runs. A run over its flow's `concurrency:` limit waits for its turn instead of being skipped, and a scheduled run is skipped when its queue is full. The queue's `maxRunning` also bounds how many stages of its runs query at once; waiting for a turn doesn't count toward a stage's `timeout:`. Give flows a queue of their own, such as `{"kind": "flow_run", "queue": "flows"}`, so that long runs don't take the slots of queries. Without a queues file, flow runs start at once and don't count against `--max-running-queries`.
@@ -164,13 +164,15 @@ wvlet queue reset batch --server https://wvlet.example.com
 
 Every query, native-protocol statement, and flow run the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
 
-- A job has the query's id, a kind (`query`, `statement`, or `flow_run`), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`. The first job of a flow run has the run's id, and resuming a run is a new job.
-- When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded.
+- A job has the query's id, a kind (`query`, `statement`, `flow_run`, or [`task`](#commands-on-machines)), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`. The first job of a flow run has the run's id, and resuming a run is a new job.
+- When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded. Tasks on machines are not affected.
 - [`wvlet job`](./cli-reference.md#wvlet-job) lists, shows, cancels, and retries jobs from the command line.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`).
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), and `job_stages` (one row per cluster stage of a finished job), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), and `job_tasks` (what each task asked for, its machine, and its exit code), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `--jobs-dir` with the server's other state. A server that can't read the store (one written by a release with another store format) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
+
+A newer release upgrades the store when it opens it. An older release can't read it afterwards, so keep a copy of `--jobs-dir` if you may go back.
 
 ### Job log on an object store
 
@@ -191,6 +193,36 @@ A server started on another host with the same `--job-log` has the whole job his
 - The log only grows: `--job-retention` removes jobs from the history, not from the objects. A job takes up to three objects, about 4 KB together. The server reads the whole log when it starts, one request per object, and keeps the history in memory.
 - The server doesn't start when it can't reach the object store, or when a release with another job format wrote the log. If a write fails and the server can't tell whether it arrived, it stops recording jobs until you restart it.
 - `<jobs-dir>/object-log-v1/<log id>/wvlet_server` is the [history database](#job-history) in this case. The server makes it again from the log when it is missing.
+
+## Commands on machines
+
+The server can also queue shell commands, such as test runs and benchmarks, for machines you name. A command says how many CPUs and how much memory it needs, waits until a machine has them, and is a [job](#job-history) of the kind `task`. This is off by default.
+
+List the machines and what their tasks may use together in a file, and pass it with `--machines`:
+
+```json
+{
+  "machines": {
+    "bench-1": { "cpus": 20, "memory": "110GB" },
+    "bench-2": { "cpus": 20, "memory": "110GB" }
+  }
+}
+```
+
+Then let users run commands, and one account per machine take its tasks:
+
+```wvlet
+grant run_task on machine 'bench-1' to group developers
+grant serve on machine 'bench-1' to user 'bench-1-runner'
+```
+
+- Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user.
+- The server starts with `--machines` only when it authenticates requests (`--auth-token`, `--api-keys`, or `--oidc-issuer`), on `localhost` too.
+- `JobApi.submitTask` submits a command, and `MachineApi` is what a runner calls. `MachineApi.listMachines` shows the machines you may use, whether their runner is connected, and what is in use.
+- Tasks start in the order they were submitted. While one waits for a machine to have room, no later task starts there, so small tasks don't keep a large one waiting forever. A task with `exclusive` runs on its machine alone.
+- A job shows why it waits: another task has the machine, too few CPUs or too little memory are free, no runner is connected.
+- A task whose runner stops answering for a minute is `LOST`. It is not run again by itself; retry it.
+- Don't put secrets in a command. Commands are kept in the job history, so one that seems to hold a password or a token is refused. Read it from a file on the machine instead. The check can't recognize every secret.
 
 ## Remote files
 
@@ -240,6 +272,7 @@ wvlet server --access-policy access.json
 - Privileges: `usage` shows a catalog, schema, or connection; `read` reads rows; `append` adds rows; `write` also updates, deletes, and replaces them, as keyed appends (`append to t on k`) do; `create` makes schemas and tables under a catalog or schema; `ownership` allows everything, including drops. `select` and `insert` are accepted as `read` and `append`, and `database` as `catalog`.
 - Running a query needs `run_job` on the user's org, apart from data grants, since every query uses the server's compute. Without it, a user can still `show`, `describe`, and `use` what `usage` shows. A user without an org runs queries only as an admin. An org admin (`orgAdmins`) owns the org: it has `run_job` and `create` there and grants them.
 - [Projects](../syntax/model-pipelines.md#deploy) have their own privileges. `create` on an org lets a user deploy a new project, and the first deployer owns it. `deploy` on a project pushes new revisions and rolls back; `trigger` starts, resumes, and cancels its flows' runs (`deploy` implies it); `usage` on a project lists it, its revisions, and its runs without starting or cancelling them. Runs and flow graphs of a project are shown to users with any grant on it, to the admins of the org that deployed it, and to server admins; others get not found. The admins of that org may also start, resume, and cancel its runs, which still execute as the project's `runAs`. Changing a project's `runAs` needs `ownership`, and setting it to another user than yourself needs an admin of your org. A project's flows run as its `runAs` (else its owner), checked against that user's grants as each stage runs ([details](../syntax/flow.md#flows-of-deployed-projects)).
+- [Machines](#commands-on-machines) have their own privileges, which no other grant includes: `run_task` runs commands on a machine, and `serve` takes its tasks as its runner.
 - A privilege granted on an object it doesn't apply to, such as `run_job` on a catalog, fails with `INVALID_ARGUMENT`.
 - A grant on a catalog or schema covers what is inside it, including tables created later. `usage` is the exception: it shows only the object it is granted on, so a user can see a catalog and only some of its schemas. Any other privilege on an object also shows that object, but not what contains it: to query a table granted by itself, a user also needs `usage` on its catalog and schema.
 - Catalogs and schemas a user can't see are absent: `show` statements skip them, and a query that names them fails with "not found". A visible table without `read` fails with `PERMISSION_DENIED`.

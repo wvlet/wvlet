@@ -4,6 +4,7 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
+import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
@@ -12,7 +13,9 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.server.auth.Authenticator
@@ -62,6 +65,29 @@ class JobStoreTest extends UniTest:
     ownerOrg = org,
     createdAt = createdAt
   )
+
+  private def unzip(resource: String, dir: Path): Unit =
+    Using.resource(
+      ZipInputStream(getClass.getResourceAsStream(s"/wvlet/lang/server/job/${resource}"))
+    ) { zip =>
+      Iterator
+        .continually(zip.getNextEntry)
+        .takeWhile(_ != null)
+        .filterNot(_.isDirectory)
+        .foreach { e =>
+          val file = dir.resolve(e.getName)
+          Files.createDirectories(file.getParent)
+          Files.copy(zip, file, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+  private def rows(path: String, table: String): Seq[Seq[Any]] =
+    val w = new LogWarehouse(path, LogWarehouse.open(path))
+    w.refresh()
+    w.table(table)
+      .scan(ScanSpec())
+      .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i))))
+      .toSeq
 
   test("should move a job QUEUED, RUNNING, FINISHED and fence stale reports") {
     withStore() { s =>
@@ -156,7 +182,8 @@ class JobStoreTest extends UniTest:
         AccessControl.allowAll,
         queries = null,
         flows = null,
-        JobAdmission(QueueLimits(), QueueConfig.default)
+        JobAdmission(QueueLimits(), QueueConfig.default),
+        MachineTasks(s, MachineConfig.none, AccessControl.allowAll, AccessAudit.none)
       )
       def as(p: Principal) = RequestAttributes.empty.updated(Authenticator.identity, p)
       val alice            = as(Principal("alice", org = Some("a")))
@@ -232,19 +259,7 @@ class JobStoreTest extends UniTest:
   test("should go on with a store of format version 2, history and mirror included") {
     val config = newConfig()
     // Written by the last build of version 2: job `done` FAILED, and job `running`
-    Using.resource(
-      ZipInputStream(getClass.getResourceAsStream("/wvlet/lang/server/job/job-store-v2.zip"))
-    ) { zip =>
-      Iterator
-        .continually(zip.getNextEntry)
-        .takeWhile(_ != null)
-        .filterNot(_.isDirectory)
-        .foreach { e =>
-          val file = Path.of(config.dir, e.getName)
-          Files.createDirectories(file.getParent)
-          Files.copy(zip, file, StandardCopyOption.REPLACE_EXISTING)
-        }
-    }
+    unzip("job-store-v2.zip", Path.of(config.dir))
     val keep = config.withRetention(Duration.ofDays(36500))
     withStore(keep) { s =>
       s.movedAside shouldBe None
@@ -262,6 +277,48 @@ class JobStoreTest extends UniTest:
     }
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
       s"${JobStore.FormatVersion}"
+    withStore(keep)(_.movedAside shouldBe None)
+  }
+
+  test("should go on with a store of format version 3, and mirror tasks beside its history") {
+    val config = newConfig()
+    unzip("job-store-v3.zip", Path.of(config.dir))
+    val keep   = config.withRetention(Duration.ofDays(36500))
+    val mirror =
+      withStore(keep) { s =>
+        s.movedAside shouldBe None
+        s.list(JobListRequest(), _ => true).jobs.map(j => j.jobId -> j.state).toMap shouldBe
+          Map("done" -> JobState.FAILED, "running" -> JobState.RUNNING, "waits" -> JobState.QUEUED)
+        s.queueLimits.size shouldBe 1
+        s.recover(t0) shouldBe 1
+        s.get("waits").map(_.state) shouldBe Some(JobState.QUEUED)
+        val task = TaskSpec("make test").withCpus(4).withExclusive(true)
+        s.write(
+          Seq(
+            JobWrite.Create(
+              job("task", kind = JobKind.TASK).copy(spec = JobSpec(task = Some(task)))
+            ),
+            JobWrite.Start("task", "task-a1", t0, Some("big")),
+            JobWrite.RequestCancel("task", "other", t0),
+            JobWrite.RequestCancel("task", "task-a1", t0.plusSeconds(1)),
+            JobWrite.RequestCancel("task", "task-a1", t0.plusSeconds(2)),
+            JobWrite.Finish(
+              "task",
+              "task-a1",
+              JobState.FAILED,
+              t0.plusSeconds(3),
+              exitCode = Some(2)
+            )
+          )
+        ) shouldBe Seq(true, true, false, true, false, true)
+        s.get("task").flatMap(_.cancelRequestedAt) shouldBe Some(t0.plusSeconds(1))
+        s.cut().isDefined shouldBe true
+        s.mirrorPath
+      }
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain "4"
+    rows(mirror, "jobs").map(_.head.toString).toSet shouldBe Set("done", "running", "waits", "task")
+    rows(mirror, "job_tasks") shouldBe
+      Seq(Seq("task", "big", "make test", null, 4L, 1L << 30, 3600L, true, 2L))
     withStore(keep)(_.movedAside shouldBe None)
   }
 
@@ -350,7 +407,8 @@ class JobStoreTest extends UniTest:
         AccessControl.allowAll,
         queries = null,
         flows = null,
-        JobAdmission(QueueLimits(), QueueConfig.default)
+        JobAdmission(QueueLimits(), QueueConfig.default),
+        MachineTasks(s, MachineConfig.none, AccessControl.allowAll, AccessAudit.none)
       )
       def as(user: String) = RequestAttributes
         .empty

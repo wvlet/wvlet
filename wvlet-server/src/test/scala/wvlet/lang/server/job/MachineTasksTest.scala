@@ -1,0 +1,387 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import wvlet.lang.access.AccessAudit
+import wvlet.lang.access.AccessPolicy
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.InMemoryAccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.*
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
+
+import java.util.concurrent.atomic.AtomicLong
+
+class MachineTasksTest extends UniTest:
+  private val base = IOPath.of("target", "machine-tasks-test")
+  FileSystem.createDirectoryIfNotExists(base)
+
+  private val alice  = Principal("alice", org = Some("a"))
+  private val runner = Principal("runner", org = Some("a"))
+  private val GB     = 1L << 30
+
+  private def grant(p: Privilege, machine: String, to: Principal): Grant = Grant(
+    p,
+    SecurableObject.machine(machine),
+    Grantee.User(to.user)
+  )
+
+  private class Env(val store: JobStore):
+    val clock  = AtomicLong(1000000L)
+    val access = InMemoryAccessControl(AccessPolicy(orgAdmins = Map("a" -> Set("carol"))))
+    val config = MachineConfig(
+      Map("big" -> MachineCapacity(20, 100 * GB), "small" -> MachineCapacity(4, 16 * GB))
+    )
+
+    for m <- config.names do
+      access.grant(grant(Privilege.run_task, m, alice))
+      access.grant(grant(Privilege.serve, m, runner))
+
+    var tasks: MachineTasks = newTasks()
+
+    private def newTasks(): MachineTasks =
+      val t = MachineTasks(store, config, access, AccessAudit.none, clock = () => clock.get)
+      t.start()
+      t
+
+    def restart(): Unit =
+      tasks.close()
+      tasks = newTasks()
+
+    def submit(task: TaskSpec): String             = tasks.submit(task, alice, ULID.newULID).jobId
+    def lease(machine: String): Option[LeasedTask] = tasks.lease(runner, machine, 0)
+    def start(l: LeasedTask, machine: String): Boolean = tasks.started(runner, machine, l.attempt)
+    def run(machine: String): LeasedTask               =
+      val l = lease(machine).get
+      start(l, machine) shouldBe true
+      l
+
+    def finish(l: LeasedTask, machine: String, outcome: TaskOutcome, code: Option[Int] = None) =
+      tasks.finished(runner, TaskFinishRequest(machine, l.attempt, outcome, code))
+
+    def beat(machine: String, ls: LeasedTask*): TaskHeartbeatResponse = tasks.heartbeat(
+      runner,
+      TaskHeartbeatRequest(machine, ls.map(_.attempt))
+    )
+
+    def pass(seconds: Int): Unit = (1 to seconds).foreach { _ =>
+      clock.addAndGet(1000)
+      tasks.tick()
+    }
+
+    def job(id: String): JobInfo    = store.get(id).get
+    def state(id: String): JobState = job(id).state
+    def reason(id: String): String  = tasks.waitingReasons(id)
+
+  end Env
+
+  private def withEnv(body: Env => Unit): Unit =
+    val store = JobStore.open(
+      JobStoreConfig(FileSystem.createTempDirectory("jobs", Some(base)).toString)
+    )
+    try
+      val env = Env(store)
+      try body(env)
+      finally env.tasks.close()
+    finally
+      store.close()
+
+  private def codeOf(body: => Any): StatusCode = intercept[WvletLangException](body).statusCode
+
+  test("should run a task from submission to its exit code") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("make").withMachine("big").withCpus(8))
+      e.job(id).target shouldBe "big"
+      e.reason(id) shouldBe "no runner is connected on big"
+      val l = e.lease("big").get
+      l.task.command shouldBe "make"
+      e.reason(id) shouldBe "it is starting on big"
+      e.lease("big") shouldBe None
+      e.state(id) shouldBe JobState.QUEUED
+      e.start(l, "big") shouldBe true
+      // The runner may ask again when the answer was lost
+      e.start(l, "big") shouldBe true
+      e.state(id) shouldBe JobState.RUNNING
+      e.finish(l, "big", TaskOutcome.EXITED, Some(3)) shouldBe true
+      e.finish(l, "big", TaskOutcome.EXITED, Some(0)) shouldBe false
+      val done = e.job(id)
+      (done.state, done.exitCode, done.statusCode) shouldBe
+        (JobState.FAILED, Some(3), Some("TASK_FAILED"))
+      val ok = e.submit(TaskSpec("true"))
+      e.finish(e.run("big"), "big", TaskOutcome.EXITED, Some(0)) shouldBe true
+      (e.state(ok), e.job(ok).target) shouldBe (JobState.FINISHED, "big")
+    }
+  }
+
+  test("should say why tasks wait, and let no younger task pass a waiting benchmark") {
+    withEnv { e =>
+      e.lease("big")
+      val test  = e.submit(TaskSpec("test").withMachine("big").withCpus(12))
+      val run   = e.run("big")
+      val bench = e.submit(TaskSpec("bench").withMachine("big").withExclusive(true))
+      val later = e.submit(TaskSpec("later").withMachine("big"))
+      e.reason(bench) shouldBe "it needs big alone, and another task runs there"
+      e.reason(later) shouldBe "an older task waits for big"
+      e.finish(run, "big", TaskOutcome.EXITED, Some(0))
+      e.state(test) shouldBe JobState.FINISHED
+      val b = e.run("big")
+      b.attempt.jobId shouldBe bench
+      e.reason(later) shouldBe "a task that needs big alone has it"
+      e.finish(b, "big", TaskOutcome.EXITED, Some(0))
+      e.run("big").attempt.jobId shouldBe later
+      val wide = e.submit(TaskSpec("wide").withMachine("big").withCpus(20))
+      e.reason(wide) shouldBe "it needs 20 CPUs, and big has 19 free"
+      e.tasks.cancel(e.job(wide), alice)
+      e.state(wide) shouldBe JobState.CANCELED
+      val heavy = e.submit(TaskSpec("heavy").withMachine("big").withMemoryBytes(100 * GB))
+      e.reason(heavy) shouldBe "it needs 100 GB of memory, and big has 99 GB free"
+    }
+  }
+
+  test("should end a running task of a lost runner as LOST, and never run it again") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("make").withMachine("big"))
+      val l  = e.run("big")
+      e.pass(50)
+      e.beat("big", l) shouldBe TaskHeartbeatResponse()
+      e.pass(50)
+      e.state(id) shouldBe JobState.RUNNING
+      e.pass(15)
+      (e.state(id), e.job(id).statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
+      // The runner comes back: it must stop the command, and its report comes too late
+      e.beat("big", l).unknown shouldBe Seq(id)
+      e.finish(l, "big", TaskOutcome.EXITED, Some(0)) shouldBe false
+      e.state(id) shouldBe JobState.LOST
+      e.lease("big") shouldBe None
+    }
+  }
+
+  test("should give a task to a runner again when the first one was lost before the start") {
+    withEnv { e =>
+      val id    = e.submit(TaskSpec("make").withMachine("big"))
+      val first = e.lease("big").get
+      e.pass(61)
+      e.state(id) shouldBe JobState.QUEUED
+      e.start(first, "big") shouldBe false
+      val second = e.lease("big").get
+      second.attempt.jobId shouldBe id
+      (second.attempt.attemptId == first.attempt.attemptId) shouldBe false
+      e.start(first, "big") shouldBe false
+      e.start(second, "big") shouldBe true
+    }
+  }
+
+  test("should go on with running tasks over a restart, and fence the leased ones") {
+    withEnv { e =>
+      val runs    = e.submit(TaskSpec("runs").withMachine("big").withCpus(15))
+      val running = e.run("big")
+      val waits   = e.submit(TaskSpec("leased").withMachine("big").withCpus(5))
+      val leased  = e.lease("big").get
+      e.restart()
+      e.state(runs) shouldBe JobState.RUNNING
+      e.beat("big", running, leased) shouldBe TaskHeartbeatResponse(unknown = Seq(waits))
+      e.start(leased, "big") shouldBe false
+      e.run("big").attempt.jobId shouldBe waits
+      e.finish(running, "big", TaskOutcome.EXITED, Some(0)) shouldBe true
+      e.state(runs) shouldBe JobState.FINISHED
+    }
+  }
+
+  test("should stop a running task through its runner") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("make").withMachine("big"))
+      val l  = e.run("big")
+      e.tasks.cancel(e.job(id), alice)
+      e.state(id) shouldBe JobState.RUNNING
+      e.job(id).cancelRequestedAt.isDefined shouldBe true
+      // A restarted server still knows
+      e.restart()
+      e.beat("big", l).cancel shouldBe Seq(id)
+      e.finish(l, "big", TaskOutcome.CANCELED) shouldBe true
+      e.state(id) shouldBe JobState.CANCELED
+    }
+  }
+
+  test("should need run_task to submit and cancel, and serve on the runner's own machine") {
+    withEnv { e =>
+      val bob   = Principal("bob", org = Some("a"))
+      val admin = Principal("carol", org = Some("a"))
+      for p <- Seq(bob, admin, runner) do
+        codeOf(e.tasks.submit(TaskSpec("id"), p, ULID.newULID)) shouldBe
+          StatusCode.PERMISSION_DENIED
+      e.tasks.machines(bob) shouldBe Nil
+      e.tasks.machines(alice).map(_.name) shouldBe Seq("big", "small")
+      codeOf(e.submit(TaskSpec("id").withMachine("unknown"))) shouldBe StatusCode.PERMISSION_DENIED
+      val id = e.submit(TaskSpec("id").withMachine("big"))
+      codeOf(e.tasks.cancel(e.job(id), admin)) shouldBe StatusCode.PERMISSION_DENIED
+      codeOf(e.tasks.lease(alice, "big", 0)) shouldBe StatusCode.PERMISSION_DENIED
+      val l = e.lease("big").get
+      codeOf(e.tasks.started(alice, "big", l.attempt)) shouldBe StatusCode.PERMISSION_DENIED
+      // The runner of another machine can't touch it
+      e.start(l, "small") shouldBe false
+      e.beat("small", l).unknown shouldBe Seq(id)
+      e.start(l, "big") shouldBe true
+      e.finish(l, "small", TaskOutcome.EXITED, Some(0)) shouldBe false
+      e.state(id) shouldBe JobState.RUNNING
+    }
+  }
+
+  test("should not start a task whose owner lost the grant while it waited") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("id").withMachine("big"))
+      val l  = e.lease("big").get
+      e.access.revoke(grant(Privilege.run_task, "big", alice))
+      e.start(l, "big") shouldBe false
+      e.lease("big") shouldBe None
+      e.reason(id) shouldBe "alice may not run tasks on big any more"
+      e.state(id) shouldBe JobState.QUEUED
+    }
+  }
+
+  test("should refuse tasks that can never run or that show a secret") {
+    withEnv { e =>
+      codeOf(e.submit(TaskSpec("x").withMachine("small").withCpus(8))) shouldBe
+        StatusCode.INVALID_ARGUMENT
+      codeOf(e.submit(TaskSpec("x").withCpus(21))) shouldBe StatusCode.INVALID_ARGUMENT
+      for t <- Seq(
+          TaskSpec(" "),
+          TaskSpec("x").withCpus(0),
+          TaskSpec("x").withTimeLimitSeconds(0),
+          TaskSpec("x").withFolder("https://me:hunter2@host/x")
+        )
+      do
+        codeOf(e.submit(t)) shouldBe StatusCode.INVALID_ARGUMENT
+      val err = intercept[WvletLangException](e.submit(TaskSpec("DB_PASSWORD=hunter2 make")))
+      err.getMessage.contains("hunter2") shouldBe false
+      e.store.active() shouldBe Nil
+    }
+  }
+
+  test("should start one task per request id") {
+    withEnv { e =>
+      val request = ULID.newULID
+      val task    = TaskSpec("make")
+      e.tasks.submit(task, alice, request).jobId shouldBe request.toString
+      e.restart()
+      e.tasks.submit(task, alice, request).jobId shouldBe request.toString
+      e.store.active().size shouldBe 1
+      codeOf(e.tasks.submit(TaskSpec("other"), alice, request)) shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
+  test("should let an admin end a task whose machine is no longer configured") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("id").withMachine("big"))
+      e.tasks.close()
+      val off = MachineTasks(e.store, MachineConfig.none, e.access, AccessAudit.none)
+      off.start()
+      try
+        off.waitingReasons(id) shouldBe "the server runs no tasks on machines now"
+        codeOf(off.cancel(e.job(id), alice)) shouldBe StatusCode.PERMISSION_DENIED
+        off.cancel(e.job(id), Principal.admin)
+        e.state(id) shouldBe JobState.CANCELED
+      finally
+        off.close()
+    }
+  }
+
+  test("should refuse tasks without machines") {
+    withEnv { e =>
+      val off = MachineTasks(e.store, MachineConfig.none, e.access, AccessAudit.none)
+      codeOf(off.submit(TaskSpec("id"), Principal.admin, ULID.newULID)) shouldBe
+        StatusCode.NOT_IMPLEMENTED
+      codeOf(off.lease(Principal.admin, "big", 0)) shouldBe StatusCode.NOT_IMPLEMENTED
+      off.close()
+    }
+  }
+
+  test("should recognize secrets in commands, and let others pass") {
+    Seq(
+      "curl -H 'Authorization: Bearer abc' https://x",
+      "curl -u me:hunter2 https://x",
+      "export API_KEY=abc123",
+      "tool --token abc",
+      "tool --token=abc",
+      "mysql -u root -phunter2 db",
+      "PGPASSWORD='x1' psql",
+      "git clone https://me:hunter2@host/r.git",
+      "SECRET_KEY=hunter2 ./manage.py test",
+      "DB_PASS=hunter2 make",
+      "DB_PWD=hunter2 make",
+      "echo ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      """curl -d '{"password": "x"}' https://x"""
+    ).filterNot(CommandSecrets.isIn) shouldBe Nil
+    Seq(
+      """./sbt "runnerJVM/testOnly *FlowTest -- spec:basic:hello.wv"""",
+      "tool --token-file ~/.token",
+      "tool --token \"$TOKEN\"",
+      "API_KEY=$(cat ~/.key) make",
+      "git log --author=alice",
+      "git checkout 3bfc7edf51b0e95ae3f813e469033efaf5bd394d",
+      "scripts/remote-test --full",
+      "JAVA_TOOL_OPTIONS=-Xmx8g ./sbt server/test",
+      "mkdir -p target && ls",
+      "docker run -v $PWD:/work img make",
+      "docker run -v \"$PWD\":/work -u 1000:1000 img make",
+      "PWD=/tmp PYTHONPATH=$OLDPWD:/x make",
+      "npm login\nmkdir -p out",
+      "BYPASS=1 make",
+      "bench/run.py --sf 10 --out /data/results/2026-12-23T00:00:00Z_SF10_run_number_12.json"
+    ).filter(CommandSecrets.isIn) shouldBe Nil
+  }
+
+  test("should read a machines file strictly") {
+    MachineConfig
+      .parse("""{
+        |  // two machines
+        |  "machines": {
+        |    "spark": {"cpus": 20, "memory": "110GB"},
+        |    "box-2": {"cpus": 4, "memory": "16GB"}
+        |  }
+        |}""".stripMargin)
+      .machines shouldBe
+      Map(
+        "spark" -> MachineCapacity(20, QueryManagerBytes("110GB")),
+        "box-2" -> MachineCapacity(4, QueryManagerBytes("16GB"))
+      )
+    for text <- Seq(
+        "",
+        "{}",
+        """{"machines": {}}""",
+        """{"machines": {"a": {"cpus": 1}}}""",
+        """{"machines": {"a": {"cpus": 0, "memory": "1GB"}}}""",
+        """{"machines": {"a": {"cpus": 1, "memory": "1GB", "gpus": 1}}}""",
+        """{"machines": {"local": {"cpus": 1, "memory": "1GB"}}}""",
+        """{"machines": {"A b": {"cpus": 1, "memory": "1GB"}}}""",
+        """{"machine": {}}"""
+      )
+    do
+      (text, codeOf(MachineConfig.parse(text))) shouldBe (text, StatusCode.INVALID_ARGUMENT)
+  }
+
+  private def QueryManagerBytes(s: String): Long = wvlet
+    .lang
+    .server
+    .QueryManagerConfig
+    .parseBytes(s)
+
+end MachineTasksTest

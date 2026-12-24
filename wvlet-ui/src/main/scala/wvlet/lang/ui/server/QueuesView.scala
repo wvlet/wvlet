@@ -106,6 +106,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           .JobApi
           .listJobs(
             JobListRequest(
+              kinds = QueueBoard.Kinds,
               states = Seq(JobState.QUEUED, JobState.RUNNING),
               limit = JobListRequest.MaxLimit
             )
@@ -151,7 +152,13 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
   private def loadFinished(): Unit = conn
     .rpc
     .JobApi
-    .listJobs(JobListRequest(states = JobState.values.toSeq.filter(_.isFinished), limit = 50))
+    .listJobs(
+      JobListRequest(
+        kinds = QueueBoard.Kinds,
+        states = JobState.values.toSeq.filter(_.isFinished),
+        limit = 50
+      )
+    )
     .map { l =>
       recent = l.jobs
       showLeft()

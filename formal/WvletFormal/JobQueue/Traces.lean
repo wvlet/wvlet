@@ -2,9 +2,11 @@
 Licensed under the Apache License, Version 2.0.
 
 Conformance traces of the admission model, replayed by `JobQueueConformanceTest` against
-`JobQueues`, and of the record model, replayed against `JobStore`.
+`JobQueues`, of the placement of tasks on machines, replayed against `TaskPlacement`, and of the
+record model, replayed against `JobStore`.
 -/
 import WvletFormal.JobQueue.Admission
+import WvletFormal.JobQueue.Placement
 import WvletFormal.JobQueue.Record
 
 namespace Wvlet.JobQueue.Traces
@@ -148,10 +150,11 @@ def treeJson (t : Tree) : String :=
 
 /-- The writes tried on a record of attempt 0: by that attempt and by a stale one. -/
 def writes : List Write :=
-  [0, 1].flatMap fun a => .start a :: (JobState.all.filter (·.isFinished)).map (.finish a)
+  [0, 1].flatMap fun a => .start a :: .requeue a :: (JobState.all.filter (·.isFinished)).map (.finish a)
 
 def writeJson : Write → List (String × String)
   | .start a => [("write", jstr "start"), ("attempt", toString a)]
+  | .requeue a => [("write", jstr "requeue"), ("attempt", toString a)]
   | .finish a st => [("write", jstr "finish"), ("attempt", toString a), ("to", jstr st.name)]
 
 /-- Every pair of writes on a queued job, then a restart: which applied, and the state after. -/
@@ -164,12 +167,82 @@ def recordTraces : List String :=
       jobj (writeJson w ++ [("applied", jbool applied), ("state", jstr r.state.name)])
     jobj [("writes", jarr [step w1 a1 r1, step w2 a2 r2]),
       ("restarted", jstr (restart r2).state.name),
-      ("restartedFlow", jstr (restartFlow r2).state.name)]
+      ("restartedFlow", jstr (restartFlow r2).state.name),
+      ("restartedTask", jstr (restartTask r2).state.name)]
+
+/-! ## Tasks on machines -/
+
+section
+open Placement
+
+def machines : List Machine := [⟨20, 100⟩, ⟨20, 100⟩, ⟨8, 32⟩]
+
+def machineOf (m : Nat) : Machine := (machines[m]?).getD ⟨0, 0⟩
+
+private def jnats (ns : List Nat) : String := jarr (ns.map toString)
+
+/-- The tasks that start until none can, with their machines. -/
+def place (f : Fleet) : Nat → Placement.State → List Placed × Placement.State
+  | 0, s => ([], s)
+  | fuel + 1, s =>
+    match Placement.startNext f s with
+    | none => ([], s)
+    | some (p, s') =>
+      let (ps, s'') := place f fuel s'
+      (p :: ps, s'')
+
+def randomTaskOp (r : Nat) (s : Placement.State) (next : Nat) : String × Placement.State × Nat :=
+  let kind := r / 65536 % 12
+  let r1 := nextRandom r
+  let c1 := r1 / 65536
+  let c2 := nextRandom r1 / 65536
+  let id (o : Option Nat) : Nat := o.getD 9999
+  if kind < 5 then
+    let t : Task := {
+      id := next
+      cpus := [1, 2, 4, 6, 8, 16, 20, 24][c1 % 8]!
+      memory := [1, 8, 16, 30, 60, 100][c1 / 8 % 6]!
+      alone := c1 / 48 % 4 == 0
+      machines := [[0], [1], [2], [0, 1], [1, 0], [0, 1, 2]][c2 % 6]! }
+    (jobj [("op", jstr "submit"), ("id", toString next), ("cpus", toString t.cpus),
+      ("memory", toString t.memory), ("alone", jbool t.alone), ("machines", jnats t.machines)],
+      Placement.submit t s, next + 1)
+  else if kind < 8 then
+    let live := (List.range machines.length).filter fun m => c1 / 6 ^ m % 6 != 0
+    let (ps, s') := place ⟨machineOf, live.contains⟩ s.waiting.length s
+    (jobj [("op", jstr "dispatch"), ("live", jnats live),
+      ("started", jarr (ps.map fun p => jnats [p.1.id, p.2]))], s', next)
+  else if kind < 10 then
+    let i := id ((nth s.running c1).map (·.1.id))
+    (jobj [("op", jstr "remove"), ("id", toString i)], Placement.remove i s, next)
+  else if kind < 11 then
+    let i := id ((nth s.waiting c1).map (·.id))
+    (jobj [("op", jstr "remove"), ("id", toString i)], Placement.remove i s, next)
+  else
+    let i := id ((nth s.running c1).map (·.1.id))
+    (jobj [("op", jstr "giveBack"), ("id", toString i)], giveBack i s, next)
+
+def randomTaskRun : Nat → Nat → Placement.State → Nat → List String
+  | 0, _, _, _ => []
+  | n + 1, r, s, next =>
+    let (json, s', next') := randomTaskOp r s next
+    json :: randomTaskRun n (nextRandom (nextRandom (nextRandom r))) s' next'
+
+def taskRuns : List String :=
+  (List.range 100).map fun i =>
+    jarr (randomTaskRun 40 (nextRandom (i * 104729 + 31)) ⟨[], []⟩ 0)
+
+def machineJson (m : Machine) : String :=
+  jobj [("cpus", toString m.cpus), ("memory", toString m.memory)]
+
+end
 
 def fixture : String :=
   let runs := (trees.zipIdx).flatMap fun (t, k) => (List.range runsPerTree).map (runTrace k t)
   "{\n  " ++ jstr "engineLimit" ++ ": " ++ toString engineLimit ++ ",\n  " ++ jstr "trees" ++ ": " ++ jlines (trees.map treeJson) ++
     ",\n  " ++ jstr "runs" ++ ": " ++ jlines runs ++
-    ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++ "\n}\n"
+    ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++
+    ",\n  " ++ jstr "machines" ++ ": " ++ jarr (machines.map machineJson) ++
+    ",\n  " ++ jstr "taskRuns" ++ ": " ++ jlines taskRuns ++ "\n}\n"
 
 end Wvlet.JobQueue.Traces
