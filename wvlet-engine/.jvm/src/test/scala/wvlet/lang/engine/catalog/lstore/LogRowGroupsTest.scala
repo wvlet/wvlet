@@ -22,52 +22,70 @@ import wvlet.uni.test.UniTest
 
 /** The row groups of a warehouse's data files (`warehouse_row_group_rows`) */
 class LogRowGroupsTest extends UniTest:
-  private val schema = Schema(IndexedSeq(Field("id", PType.Int64)))
+  private val limit = DataFileWriter.RowGroupRows
 
-  private def batch(from: Int, until: Int): Batch = Batch(
-    Array(LongVec(PType.Int64, Array.range(from, until).map(_.toLong), null)),
+  // Rows `from` until `until` of an increasing column, and of `flags` columns of two values
+  private def batch(from: Int, until: Int, flags: Int = 0): Batch = Batch(
+    Array.tabulate[Vec](flags + 1) { c =>
+      LongVec(
+        PType.Int64,
+        Array.tabulate(until - from) { i =>
+          if c == 0 then
+            (from + i).toLong
+          else
+            ((from + i) / 7 % 2).toLong
+        },
+        null
+      )
+    },
     until - from
   )
 
   // The rows of each row group of the one data file of a table of `batches`
-  private def groupsOf(batches: Seq[Batch], rowGroupRows: Option[Int]): Seq[Long] =
-    val root = s"target/engine-lstore-row-groups/${System.nanoTime()}"
-    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = rowGroupRows)
+  private def groupsOf(batches: Seq[Batch]): Seq[Long] =
+    val root   = s"target/engine-lstore-row-groups/${System.nanoTime()}"
+    val schema = Schema(
+      batches.head.columns.indices.map(c => Field(s"c${c}", PType.Int64)).toIndexedSeq
+    )
+    val w = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
     w.replace("t", schema, batches)
     w.refresh()
     val table = w.table("t").asInstanceOf[LogTable]
     val ids   = table
-      .scan(ScanSpec())
+      .scan(ScanSpec(columns = Some(Seq("c0"))))
       .flatMap(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long]))
     ids.sameElements(Iterator.range(0, batches.map(_.size).sum).map(_.toLong)) shouldBe true
     val f = ParquetSource("f", table.logFiles.head.path).openForScan(ScanSpec())
     try f.rowGroups.map(_.numRows)
     finally f.close()
 
-  test("end row groups at about the row limit, within a batch and across batches") {
-    def check(groups: Seq[Long], rows: Long, limit: Int): Unit =
-      groups.sum shouldBe rows
-      groups
-        .init
-        .foreach { n =>
-          if n < limit / 2 || n > limit * 2L then
-            fail(s"Row groups of ${groups} rows, not of about ${limit}")
-        }
-      (groups.size > 1) shouldBe true
-    val limit = 500000
-    val rows  = 5 * limit
-    check(groupsOf(Seq(batch(0, rows)), Some(limit)), rows, limit)
-    val batches = (0 until rows by 50000).map(i => batch(i, i + 50000))
-    check(groupsOf(batches, Some(limit)), rows, limit)
-    val n = DataFileWriter.RowGroupRows
-    check(groupsOf(Seq(batch(0, 3 * n)), None), 3L * n, n)
+  private def checkGroups(groups: Seq[Long], rows: Long): Unit =
+    groups.sum shouldBe rows
+    (groups.size > 1) shouldBe true
+    groups
+      .init
+      .foreach { n =>
+        if n < limit / 2 || n > limit * 2L then
+          fail(s"Row groups of ${groups} rows, not of about ${limit}")
+      }
+
+  test("end row groups at about the row limit") {
+    val rows = 4 * limit
+    checkGroups(groupsOf(Seq(batch(0, rows))), rows)
+    // As operators yield them
+    checkGroups(groupsOf((0 until rows by 4096).map(i => batch(i, i + 4096))), rows)
+  }
+
+  test("end row groups at about the row limit with columns of few values") {
+    val rows = 3 * limit
+    checkGroups(groupsOf((0 until rows by 65536).map(i => batch(i, i + 65536, 8))), rows)
   }
 
   test("write one row group for few rows, or with warehouse_row_group_rows off") {
-    groupsOf(Seq(batch(0, 0), batch(0, 10)), None) shouldBe Seq(10L)
-    val n = 3 * DataFileWriter.RowGroupRows
+    groupsOf(Seq(batch(0, 0), batch(0, 10))) shouldBe Seq(10L)
+    val n = 3 * limit
     sys.props(OptimizerOptions.PropertyName) = "warehouse_row_group_rows"
-    try groupsOf(Seq(batch(0, n)), None) shouldBe Seq(n.toLong)
+    try groupsOf(Seq(batch(0, n))) shouldBe Seq(n.toLong)
     finally sys.props.remove(OptimizerOptions.PropertyName)
   }
 

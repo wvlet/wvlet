@@ -278,36 +278,52 @@ object DataFileWriter extends LogSupport:
   ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     val options = writeOptionsOf(Map.empty)
-    val rows    = batches.iterator.filter(_.size > 0).buffered
-    // uni ends row groups by bytes only, so the first rows of a file tell how many a row takes
+    val rest    = batches.iterator.filter(_.size > 0)
+    val first   = List.newBuilder[Batch]
+    var sampled = 0
+    if rowGroupRows < Int.MaxValue then
+      while sampled < SampleRows && rest.hasNext do
+        val b = rest.next()
+        first += b
+        sampled += b.size
+    val head    = first.result()
+    // Asking `rest` for more here would take rows of the next file, which starts by bytes written
     val bounded =
-      if rowGroupRows == Int.MaxValue || !rows.hasNext then
-        options
+      if rowGroupRows < Int.MaxValue && sampled >= SampleRows then
+        options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
       else
-        val sample = rows.head.slice(0, math.min(rows.head.size, SampleRows))
-        if sample.size < rows.head.size || sample.size >= rowGroupRows / 16 then
-          val bytes = CountingStream()
-          writeBatches(
-            Parquet.newBatchWriter(bytes, pschema, options),
-            pschema,
-            schema,
-            Iterator.single(sample)
-          )
-          // The limit counts the page a column is filling, half full on average, uncompressed
-          val openPages = schema.size.toLong * options.pageSize / 2
-          val size      = (bytes.count.toDouble / sample.size * rowGroupRows).toLong + openPages
-          options.withRowGroupSize(size.max(MinRowGroupBytes).min(options.rowGroupSize))
-        else
-          options
-    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, rows)
+        options
+    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, head ++ rest)
 
   end writeParquet
+
+  // About the bytes that uni counts for `rows` rows like the first of `head`: it ends row groups
+  // by bytes only, which are those of the pages written and, unencoded, of each column's open page
+  private def rowGroupBytes(
+      pschema: ParquetSchema,
+      schema: Schema,
+      options: ParquetWriteOptions,
+      head: Seq[Batch],
+      rows: Int
+  ): Long =
+    var left   = SampleRows
+    val sample = head.flatMap { b =>
+      val n = math.min(left, b.size)
+      left -= n
+      Option.when(n > 0)(b.slice(0, n))
+    }
+    val bytes = CountingStream()
+    writeBatches(Parquet.newBatchWriter(bytes, pschema, options), pschema, schema, sample)
+    val written   = (bytes.count.toDouble / sample.map(_.size).sum * rows).toLong
+    val openPages = pschema.columns.size.toLong * options.pageSize
+    (written + openPages).max(MinRowGroupBytes).min(options.rowGroupSize)
 
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
   val RowGroupRows: Int = 1 << 20
 
-  private val SampleRows       = 64 * 1024
-  private val MinRowGroupBytes = 64L * 1024
+  private val SampleRows = 16 * 1024
+  // The first rows of a file may take far fewer bytes than later ones
+  private val MinRowGroupBytes = 4L << 20
 
   private def defaultRowGroupRows: Int =
     if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
