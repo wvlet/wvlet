@@ -4,6 +4,7 @@
 
 - [`sampler.py`](../scripts/monitor/sampler.py) runs on a machine for as long as its output is read. It prints one JSON line per sample, or keeps them in files.
 - [`collect.py`](../scripts/monitor/collect.py) starts a sampler on each configured machine over ssh and writes the samples to a Wvlet server, each as one transaction.
+- [`server.py`](../scripts/monitor/server.py) keeps a server and the collectors running.
 - [`install.py`](../scripts/monitor/install.py) keeps the sampler running on a machine when no collector reads it.
 - [`github.py`](../scripts/monitor/github.py) is the part of the collector that records GitHub Actions, with the login of the `gh` command. It only reads.
 - [`schema.sql`](../scripts/monitor/schema.sql) declares the tables of an [`oltp` connector](https://wvlet.org/wvlet/docs/connectors/oltp/) named `monitor`. [`queries.wv`](../scripts/monitor/queries.wv) has models over them.
@@ -32,6 +33,17 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - The samples are in `<folder>/samples`, a file per day (UTC, about 15 MB) for 60 days. `error.log` tells why the sampler last ended.
 - `collect.py config.json --import` records the samples that the tables don't have. Import before a collector samples the same machine: older samples than the last recorded one are skipped.
 - Run `install.py` again to update it. The running sampler ends when its file changes, and cron starts the new one.
+
+### On a server that stays
+
+`scripts/monitor/server.py config.json --package wvlet-cli.tar.gz` installs a package built with `./sbt cli/packArchiveTgz` on the `host` of the configuration, and the CI collector on this Mac. Run it again with a newer package to update, with `--scripts` to update only the scripts and settings, and with `--remove` to stop everything and keep the data. Install the samplers first (above).
+
+- **Host:** a folder in the home folder with the server, the data, and the collector of the machines, started by the user's crontab. `java_home` is a JDK 25. `ssh_from_host` is how the host reaches a machine (empty for itself).
+- **Loopback only, without a token:** every program that can reach the host's loopback address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
+- **This Mac:** two launchd agents, `org.xerial.wvlet-monitor-tunnel` and `-ci`, with their files and logs in `~/.local/share/wvlet-monitor`. The tunnel also opens the web UI at `http://localhost:<port>`. GitHub's login never leaves this Mac, so CI isn't recorded while it sleeps, and is filled in afterwards.
+- **A machine with `"import": true`** (set for all of them here) first records what its installed sampler kept, each time the collector connects to it.
+- **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. It records every statement of the collectors as a job, so `job_retention` is a day.
+- The schema file is replaced by an update. Tables can be added, never changed.
 
 ## Tables
 
