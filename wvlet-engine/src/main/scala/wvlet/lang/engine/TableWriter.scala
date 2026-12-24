@@ -853,7 +853,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if added.isEmpty then
             catalog.get(name)
           else
-            register(wh(name).append(name, schema, written(added)))
+            register(wh(name).insertUnmatched(name, schema, written(added), keyFilter))
         else
           register(
             wh(name).replaceFiles(
@@ -1255,7 +1255,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
-          register(wh(name).append(name, schema, written))
+          register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
         else
           register(wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter))
       finally
@@ -1370,7 +1370,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if touched.isEmpty && inserted.isEmpty then
             table
           else if touched.isEmpty then
-            register(wh(name).append(name, schema, written))
+            register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
           else
             register(
               wh(name).replaceFiles(

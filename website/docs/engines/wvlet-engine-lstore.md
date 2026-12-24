@@ -29,7 +29,7 @@ With `if not exists`, the same script works on every run: it creates the databas
 
 The alias defaults to the last part of the path, so `'data/mydb'` is `mydb` and `'archive.duckdb'` is `archive`. Add `as <alias>` to choose another name, or when that part isn't a plain name such as `2024-sales` or `sales.v2`.
 
-- Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
+- Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows. Two `append to ... on` that insert the same new key conflict too, so a key is never inserted twice.
 - Tables are in schema `main` unless you [create other schemas](#schemas), so `mydb.orders` and `mydb.main.orders` name the same table, and after `use mydb` so do `orders` and `main.orders`.
 - `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
 
