@@ -25,8 +25,20 @@ sealed abstract class FlatDoubles extends IndexedSeq[Double]:
   /** These values in an array of their own, so that a few kept rows don't keep the shared array */
   def detached: FlatDoubles
 
+  /** The length of the array that this list keeps alive */
+  def heldLength: Int
+
   /** Prints as the boxed lists of a Parquet scan */
   override protected def className: String = "Vector"
+
+object FlatDoubles:
+  /** `v` without the rest of its row group, for a state that keeps it after its batch */
+  def detach(v: Any): Any =
+    v match
+      case f: FlatDoubles =>
+        f.detached
+      case _ =>
+        v
 
 /** 32-bit floats, read as doubles as the engine reads every FLOAT */
 final class FlatFloatList(val data: Array[Float], val from: Int, val length: Int)
@@ -35,6 +47,8 @@ final class FlatFloatList(val data: Array[Float], val from: Int, val length: Int
     if i < 0 || i >= length then
       throw IndexOutOfBoundsException(s"${i} is out of bounds (length ${length})")
     data(from + i).toDouble
+
+  def heldLength: Int = data.length
 
   def detached: FlatDoubles =
     if length == data.length then
@@ -48,6 +62,8 @@ final class FlatDoubleList(val data: Array[Double], val from: Int, val length: I
     if i < 0 || i >= length then
       throw IndexOutOfBoundsException(s"${i} is out of bounds (length ${length})")
     data(from + i)
+
+  def heldLength: Int = data.length
 
   def detached: FlatDoubles =
     if length == data.length then

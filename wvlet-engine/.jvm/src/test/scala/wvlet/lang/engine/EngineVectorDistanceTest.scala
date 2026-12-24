@@ -240,7 +240,23 @@ class EngineVectorDistanceTest extends UniTest:
     boxes.flatten.exists(_.isInstanceOf[FlatDoubles]) shouldBe false
     // A few gathered rows don't hold the row group's array
     val few = lists(true).head.column(0).asInstanceOf[ObjVec].gather(Array(1, 2), 2)
-    few.get(1).asInstanceOf[FlatDoubles].detached shouldBeTheSameInstanceAs few.get(1)
+    few.get(1).asInstanceOf[FlatDoubles].heldLength shouldBe 19
+    // Nor do they when an earlier gather still shared it
+    val some  = lists(true).head.column(0).asInstanceOf[ObjVec].gather((1 to 400).toArray, 400)
+    val fewer = some.gather((1 to 90).toArray, 90)
+    some.get(1).asInstanceOf[FlatDoubles].heldLength > 30000 shouldBe true
+    fewer.get(1).asInstanceOf[FlatDoubles].heldLength shouldBe 19
+    // Nor an aggregate's result
+    val best = flow(
+      flat,
+      s"from '${file}' group by tenant agg f.max_by(id) as m, f.min_by(id) as n, f.first as f"
+    )
+    best
+      .flatten
+      .collect { case f: FlatDoubles =>
+        f.heldLength
+      }
+      .distinct shouldBe Seq(19)
   }
 
   test("give the same rows for other operators over the lists") {
@@ -249,6 +265,7 @@ class EngineVectorDistanceTest extends UniTest:
       s"from '${file}' where id < 400 group by f agg _.count as c, id.min as i order by i",
       s"from '${file}' as a join '${file}' as b on a.f = b.f where a.id < 50 select a.id, b.id as bid order by id, bid",
       s"from '${file}' where id < 30 select id, f.length as n, f.sort as s, f[1] as x, f.transform(v -> v * 2) as t",
+      s"from '${file}' where id > 0 group by tenant agg f.max_by(id) as m, f.min_by(id) as n, f.to_array.size as c order by tenant",
       s"from '${file}' order by f, id limit 20"
     ).foreach { q =>
       val rows = flow(flat, q)

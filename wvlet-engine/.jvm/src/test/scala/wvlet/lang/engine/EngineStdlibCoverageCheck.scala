@@ -33,7 +33,7 @@ import java.nio.file.Path
 class EngineStdlibCoverageCheck extends UniTest:
 
   /** Stdlib functions that run on the engine and match DuckDB must not drop below this count */
-  private val minCovered = 344
+  private val minCovered = 360
 
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
@@ -115,6 +115,9 @@ class EngineStdlibCoverageCheck extends UniTest:
         Seq("'2024-03-15 10:20:30'.to_timestamp")
       case "json" =>
         Seq("""'{"a": [1, 2]}'.to_json""")
+      case "any" if argName == "other" =>
+        // Another array, or the fallback value of or_else
+        Seq("[4, 6, 8]", "'2024-03-15'")
       case "any" =>
         Seq("3", "'2024-03-15'")
       case "map" =>
