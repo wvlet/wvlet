@@ -102,9 +102,30 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
   test("keep the two latest roots") {
     val objects = MemoryObjectStore()
     val store   = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/flow-runs"))
-    (1 to LogFlowRunStore.RootInterval * 4).foreach(i => store.save(running(s"run${i % 3}")))
+    commits(store, LogFlowRunStore.RootInterval * 4)
     store.close()
     objects.keys.count(k => k.contains("/roots/0")) shouldBe 2
+  }
+
+  test("save runs while a root is being written, and write it before closing") {
+    val storage = MemoryLogStorage()
+    val slow    = java.util.concurrent.CountDownLatch(1)
+    val store   = LogFlowRunStore(
+      new LogStorage:
+        export storage.{putIfAbsent as _, *}
+        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+          if path.startsWith("roots/") then
+            slow.await()
+          storage.putIfAbsent(path, bytes)
+    )
+    val n = LogFlowRunStore.RootInterval + 10
+    // Hangs if a save waits for the root
+    (1 to n).foreach(i => store.save(running(s"run${i}")) shouldBe true)
+    storage.list("roots/0") shouldBe Nil
+    slow.countDown()
+    store.close()
+    storage.list("roots/0") shouldBe List(LogStorage.rootPath(LogFlowRunStore.RootInterval.toLong))
+    LogFlowRunStore(storage).list().size shouldBe n
   }
 
   test("open from a root and the log after it") {
@@ -115,6 +136,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     store.requestCancel("run0")
     store.refreshLease("run0", None, 1000L)
     (1 to LogFlowRunStore.RootInterval).foreach(i => store.save(running(s"run${i % 7 + 1}")))
+    awaitRoot(store)
     objects.keys.count(_.contains("/roots/")) shouldBe 2
     val expected = store.list()
 
@@ -137,9 +159,15 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
   private class Process(storage: LogStorage, var offset: Long = 0):
     val store = LogFlowRunStore(storage, clock = () => System.currentTimeMillis() + offset)
 
-  private def commits(store: FlowRunStore, n: Int): Unit = (1 to n).foreach(i =>
+  // Commits in memory are faster than the root that one of them starts
+  private def commits(store: LogFlowRunStore, n: Int): Unit = (1 to n).foreach { i =>
     store.save(running(s"run${i % 7}"))
-  )
+    awaitRoot(store)
+  }
+
+  private def awaitRoot(store: LogFlowRunStore): Unit =
+    while store.isWritingRoot do
+      Thread.sleep(1)
 
   private def logSeqs(storage: LogStorage): Seq[Long] = storage
     .list("log/", limit = Int.MaxValue)
