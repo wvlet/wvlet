@@ -1762,11 +1762,19 @@ class ParquetSource(
   /** The single file, opened for a scan with `spec` */
   def openForScan(spec: ScanSpec): ParquetFile = openFile(spec.footerCache).file
 
-  /** Row group `g` of `f` (this single file), read with `spec` */
-  def readRowGroup(f: ParquetFile, g: Int, spec: ScanSpec): Batch =
+  /**
+    * Row group `g` of `f` (this single file), read with `spec`: all of its rows, or those at the
+    * `positions` in the file, in the file's order
+    */
+  def readRowGroup(
+      f: ParquetFile,
+      g: Int,
+      spec: ScanSpec,
+      positions: Option[IndexedSeq[Long]] = None
+  ): Batch =
     val (cols, types, options) = readOptions(spec)
     ParquetSource.toBatch(
-      rowGroup(f, g, options),
+      rowGroup(f, g, options.copy(rowPositions = positions)),
       cols,
       types,
       spec.dictionaryCodes,
