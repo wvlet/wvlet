@@ -180,7 +180,7 @@ class LogColumnIdsTest extends UniTest:
     val w        = evolved(engineOn)
     val (ps, cl) = w.parts("t", w.table("t").schema)
     try
-      ps.exists(_.isInstanceOf[MappedLogPart]) shouldBe true
+      ps.exists(_.asInstanceOf[LogPart].isOlder) shouldBe true
       ps.flatMap(rowsOf(_)).sortBy(r => String.valueOf(r.head)) shouldBe expected
     finally
       cl()
@@ -202,7 +202,7 @@ class LogColumnIdsTest extends UniTest:
   test("refuse a data file without field ids") {
     val file = ParquetSchema.builder().optional("a", ParquetType.INT64).build()
     intercept[WvletLangException] {
-      LogTable.columnMap(Seq(LogColumn(0, "a", "long")), "data/a.parquet", file)
+      ParquetLogFiles.columnMap(Seq(LogColumn(0, "a", "long")), "data/a.parquet", file)
     }.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
   }
 
