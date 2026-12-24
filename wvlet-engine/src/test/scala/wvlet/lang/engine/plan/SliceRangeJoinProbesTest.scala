@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -32,16 +34,21 @@ class SliceRangeJoinProbesTest extends UniTest:
 
   private def col(i: Int): VExpr = ColRef(i, PType.Int64, s"c${i}")
 
-  /** A source of one part per batch, as a Parquet file has one per row group */
+  /** A source of one part per group, as a Parquet file has one per row group, in two batches */
   private class RowGroups(val schema: Schema, groups: Seq[Batch]) extends TableSource:
+    private def read(b: Batch): Iterator[Batch] = Iterator(
+      b.slice(0, b.size / 2),
+      b.slice(b.size / 2, b.size)
+    )
+
     def name: String                          = "groups"
-    def scan(spec: ScanSpec): Iterator[Batch] = groups.iterator
+    def scan(spec: ScanSpec): Iterator[Batch] = groups.iterator.flatMap(read)
     override def estimatedRows: Option[Long]  = Some(groups.map(_.size.toLong).sum)
     override def canSplit: Boolean            = true
     override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
       Option.when(groups.size > 1)(
         ScanSplits(
-          groups.map(b => () => Iterator.single(b)).toIndexedSeq,
+          groups.map(b => () => read(b)).toIndexedSeq,
           () => (),
           groups.map(_.size.toLong).toIndexedSeq
         )
@@ -123,7 +130,7 @@ class SliceRangeJoinProbesTest extends UniTest:
 
   test("join row ranges of an input of fewer parts than half the threads") {
     val (out, parts) = run(plan(Seq(2000, 4000), 6000, JoinKind.Inner))
-    parts shouldBe 15
+    parts shouldBe 14
     out shouldBe rows(plan(Seq(2000, 4000), 6000, JoinKind.Inner))
     run(plan(Seq(2000, 2000, 2000), 6000, JoinKind.Inner))._2 shouldBe 0
   }
@@ -131,6 +138,32 @@ class SliceRangeJoinProbesTest extends UniTest:
   test("not read a small input or one with few build rows first") {
     run(plan(Seq(100), 6000, JoinKind.Inner))._2 shouldBe 0
     run(plan(Seq(6000), 100, JoinKind.Inner))._2 shouldBe 0
+  }
+
+  test("run under every memory limit that the query runs under without row ranges") {
+    // The build and what an ANTI join emits take less memory than the probe rows
+    val p                                  = Seq(30000, 30000)
+    val expected                           = rows(plan(p, 6000, JoinKind.Anti))
+    val pool                               = MemoryPool(1L << 30)
+    def under(limit: Long, slice: Boolean) =
+      val query = pool.newQuery(limit)
+      try MemoryContext.withCurrent(query)(run(plan(p, 6000, JoinKind.Anti), slice))
+      finally query.close()
+    val limits = (256L to 4096L by 256L)
+      .map(_ << 10)
+      .filter { limit =>
+        try
+          under(limit, slice = false)._1 == expected
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
+            false
+      }
+    val runs = limits.map(under(_, slice = true))
+    runs.map(_._1).distinct shouldBe Seq(expected)
+    // Without room for the probe rows, some of them stream through one part
+    runs.head._2 < 16 shouldBe true
+    runs.last._2 shouldBe 16
+    pool.reservedBytes shouldBe 0L
   }
 
   test("keep the parts of an input that a percentage sample reads") {

@@ -523,7 +523,7 @@ class MorselOp(
     val s = seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan))
     seg.rangeRows match
       case Some(rows) if rowGoal < 0 && slicesProbes(seg.scan, s, rows()) =>
-        Some(probeSlices(seg.scan, s))
+        probeSlices(seg.scan, s)
       case _ =>
         s
 
@@ -535,46 +535,87 @@ class MorselOp(
         .estimatedRows
         .exists(n => n > 1 && n <= MaxProbeRows && n * rangeRows >= MinProbePairs)
 
-  /** The rows of `scan`, read now, as parts of row ranges that keep their order */
-  private def probeSlices(scan: ScanOp, s: Option[ScanSplits]): ScanSplits =
-    val memory          = queryMemory.child()
-    def release(): Unit =
-      memory.release()
-      s.foreach(_.close())
-    def read(batches: Iterator[Batch]): Vector[Batch] =
-      batches
-        .filter(_.size > 0)
-        .map { b =>
-          memory.reserve(b)
-          b
+  /**
+    * The rows of `scan`, read now, as parts of row ranges that keep their order; `s` itself when
+    * the decode budget has no room for reading every part at once. What passes the query's memory
+    * isn't read ahead: it streams through its part
+    */
+  private def probeSlices(scan: ScanOp, s: Option[ScanSplits]): Option[ScanSplits] =
+    val bytes = s.fold(0L)(sp => sp.parts.indices.map(partBytes(sp, _)).sum)
+    if !acquire(bytes) then
+      s
+    else
+      val grant           = Grant(bytes, decodeBudget, queryMemory)
+      val memory          = queryMemory.child()
+      def release(): Unit =
+        memory.release()
+        s.foreach(_.close())
+      try
+        val read = scan.charge {
+          s match
+            case Some(sp) =>
+              TaskRunner.inParallel(runner, sp.parts.size)(k => readAhead(sp.parts(k)(), memory))
+            case None =>
+              scan.withDecodeRunner(runner)
+              IndexedSeq(readAhead(scan.source.scan(scan.spec), memory))
         }
-        .toVector
-    try
-      val batches = scan.charge {
-        s match
-          case Some(sp) =>
-            TaskRunner.inParallel(runner, sp.parts.size)(k => read(sp.parts(k)())).flatten
-          case None =>
-            scan.withDecodeRunner(runner)
-            read(scan.source.scan(scan.spec))
-      }
-      val total  = batches.map(_.size.toLong).sum
-      val ranges = batches.map { b =>
-        val n = math.max(1L, runner.parallelism * ProbeSlicesPerTask * b.size / total).toInt
-        ScanSplits
-          .slices(b, n)
-          .getOrElse(
-            ScanSplits(IndexedSeq(() => Iterator.single(b)), () => (), IndexedSeq(b.size.toLong))
-          )
-      }
-      slicedPartCount += ranges.map(_.parts.size).sum
-      ScanSplits(ranges.flatMap(_.parts), () => release(), ranges.flatMap(_.rows))
-    catch
-      case e: Throwable =>
-        release()
-        throw e
+        val total = read.iterator.flatMap(_._1).map(_.size.toLong).sum
+        val parts = read.flatMap { (batches, rest) =>
+          if rest.hasNext then
+            IndexedSeq(ScanSplits(IndexedSeq(() => batches.iterator ++ rest), () => ()))
+          else
+            batches.map { b =>
+              val n = math.max(1L, runner.parallelism * ProbeSlicesPerTask * b.size / total).toInt
+              ScanSplits
+                .slices(b, n)
+                .getOrElse(
+                  ScanSplits(
+                    IndexedSeq(() => Iterator.single(b)),
+                    () => (),
+                    IndexedSeq(b.size.toLong)
+                  )
+                )
+            }
+        }
+        slicedPartCount += parts.map(_.parts.size).sum
+        // Known unless a part streams the rest of its rows
+        val rows =
+          if parts.forall(_.rows.nonEmpty) then
+            parts.flatMap(_.rows)
+          else
+            IndexedSeq.empty
+        Some(ScanSplits(parts.flatMap(_.parts), () => release(), rows))
+      catch
+        case e: Throwable =>
+          release()
+          throw e
+      finally
+        grant.release()
+      end try
+    end if
 
   end probeSlices
+
+  /**
+    * The batches read while the query has room to hold them, with [[ProbeHeadroom]] times as much
+    * left for what the join emits, and the rest
+    */
+  private def readAhead(
+      batches: Iterator[Batch],
+      memory: MemoryContext
+  ): (Vector[Batch], Iterator[Batch]) =
+    val rows     = batches.filter(_.size > 0)
+    val read     = Vector.newBuilder[Batch]
+    val headroom = queryMemory.child()
+    var room     = true
+    try
+      while room && rows.hasNext do
+        val b     = rows.next()
+        val bytes = MemoryContext.estimatedBytes(b)
+        room = headroom.reserveIfRoom(bytes * ProbeHeadroom) && memory.reserveIfRoom(bytes)
+        read += b
+    finally headroom.release()
+    (read.result(), rows)
 
   protected def nextBatch(): Batch =
     if !started then
@@ -718,6 +759,9 @@ object MorselOp:
     * search finds between none and all of the build rows
     */
   val MinProbePairs: Long = 1L << 24
+
+  /** The memory left free while reading a probe input first, as a multiple of what it holds */
+  private val ProbeHeadroom = 3L
 
   /** Row ranges per thread, as the rows a range join finds may be in few of them */
   private val ProbeSlicesPerTask = 4L

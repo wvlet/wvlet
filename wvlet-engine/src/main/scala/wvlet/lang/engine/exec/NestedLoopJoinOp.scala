@@ -172,7 +172,7 @@ class NestedLoopJoinOp(
           // Probed and emitted: the build is dropped
           finished = true
           build = null
-          search = null
+          closeSearch()
           lazyIndex = null
           buildMatched = null
           memory.release()
@@ -184,6 +184,15 @@ class NestedLoopJoinOp(
     out
 
   end nextBatch
+
+  private def closeSearch(): Unit =
+    if search != null then
+      search.close()
+      search = null
+
+  override def close(): Unit =
+    closeSearch()
+    super.close()
 
   private def emitUnmatchedBuild(): Batch =
     if buildMatched == null || emittedUnmatched then

@@ -83,7 +83,10 @@ private[engine] final class LazyRangeIndex(
   private var decided               = bounds.isEmpty || build.size < RangeJoinIndex.MinBuildRows
   private var index: RangeJoinIndex = null
 
-  /** A search for a part about to probe with `probeRows` more rows; null to test every pair */
+  /**
+    * A search for a part about to probe with `probeRows` more rows, which the part closes; null to
+    * test every pair
+    */
   def searchFor(probeRows: Int): RangeJoinSearch = synchronized {
     probed += probeRows
     if !decided && probed >= RangeJoinIndex.MinProbeRows then
@@ -102,7 +105,7 @@ private[engine] final class LazyRangeIndex(
     if index == null then
       null
     else
-      index.newSearch(memory)
+      index.newSearch(memory.child())
   }
 
 end LazyRangeIndex
@@ -126,6 +129,9 @@ private[exec] final class RangeJoinSearch(
   private val stack = new Array[Int](64)
   // Orders many rows in one pass over the build's positions
   private lazy val marks = new Array[Long]((buildSize + 63) >>> 6)
+
+  /** Return the memory reserved for the rows found, once nothing reads [[candidates]] any more */
+  def close(): Unit = memory.release()
 
   /** The rows of the last [[find]] are the first `find(..)` elements */
   def candidates: Array[Int] = found
