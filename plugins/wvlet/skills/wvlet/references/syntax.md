@@ -233,6 +233,39 @@ test _.rows should be [[1], [3]]
 - Wvlet doesn't compute embeddings: the user supplies the vectors.
 - Runs on the wvlet engine only. On DuckDB and Trino, use `add embedding.cosine_distance([...]) as distance`, `order by distance`, and `limit k`.
 
+### Hybrid search (RAG)
+
+Merge `search` and `nearest` by reciprocal rank: scores and distances aren't comparable, ranks are. Put the same filters before both, and use `OR` between the words of a question.
+
+```wvlet
+val chunks(id, tenant, body, embedding) = [[1, 1, 'a columnar engine', [0.9, 0.1]], [2, 1, 'near vectors', [0.1, 0.9]], [3, 1, 'an engine', [0.8, 0.3]]]
+
+model by_words(words: string, t: int) = {
+  from chunks
+  where tenant = t
+  apply search(words, body)
+  order by score desc, id
+  limit 50
+  select id, row_number() over (order by score desc, id) as rank
+}
+
+model by_meaning(query: array, t: int) = {
+  from chunks
+  where tenant = t
+  apply nearest(embedding, query, 50)
+  select id, row_number() over (order by distance, id) as rank
+}
+
+from by_words('columnar OR engine', 1)
+concat { from by_meaning([1.0, 0.2], 1) }
+group by id
+agg (1.0 / (60 + rank)).sum as relevance
+order by relevance desc, id
+limit 2
+select id
+test _.rows should be [[1], [3]]
+```
+
 ## Intervals
 
 `interval_depth(start, end)` returns how many `[start, end)` intervals are open from each distinct start or end (`at`) until the next one; `interval_merge(start, end)` returns the ranges they cover.

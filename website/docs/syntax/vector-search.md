@@ -70,4 +70,6 @@ order by distance
 limit 10
 ```
 
+To find rows by their words as well, combine it with full-text search in a [hybrid search](./hybrid-search.md).
+
 A partial query of your own named `nearest` takes precedence over this operator.
