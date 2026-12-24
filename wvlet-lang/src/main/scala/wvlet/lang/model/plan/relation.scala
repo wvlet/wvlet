@@ -500,7 +500,7 @@ object Project:
     * reference such as `t.id` or `s.field`, as in SQL. A method call has no name, also without
     * parentheses (`name.trim`). `t.*` is `*`, as an unqualified star is
     */
-  private[plan] def columnName(item: Attribute, input: RelationType): String =
+  private[lang] def columnName(item: Attribute, input: RelationType): String =
     def isReference(e: Expression): Boolean =
       e match
         case _: ContextInputRef =>
@@ -979,12 +979,18 @@ end ShiftColumns
   * @param distinct
   *   `GROUP BY DISTINCT`: drop duplicate grouping sets. Set only when the keys contain ROLLUP,
   *   CUBE, or GROUPING SETS, since it changes nothing otherwise
+  * @param isPreview
+  *   show any value of each column instead of the rows of each group ([[GroupedRows.preview]])
+  * @param isSql
+  *   the GROUP BY of a SQL query, whose SELECT reads only the keys and aggregates of a group
   */
 case class GroupBy(
     child: Relation,
     groupingKeys: List[GroupingKey],
     span: Span,
-    distinct: Boolean = false
+    distinct: Boolean = false,
+    isPreview: Boolean = false,
+    isSql: Boolean = false
 ) extends UnaryRelation:
   override def toString: String = s"GroupBy[${groupingKeys.mkString(",")}](${child})"
 
@@ -997,7 +1003,8 @@ case class GroupBy(
         NamedType(Name.NoName, k.dataType)
     },
     child.relationType,
-    groupingKeys.flatMap(k => keyColumn(k.child))
+    groupingKeys.flatMap(k => keyColumn(k.child)),
+    joinRowType = JoinRow.of(child).map(_.relationType)
   )
 
   private def keyColumn(key: Expression): Option[DataType.KeyColumn] =

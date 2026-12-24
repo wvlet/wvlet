@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.compiler.analyzer.AggregationFunctions.followsOrder
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
@@ -141,11 +142,16 @@ class AggContext(
     val keyNames: IndexedSeq[String],
     val keys: IndexedSeq[VExpr],
     val groupingId: Option[Int] = None,
-    // Reject a column outside aggregates, as SQL does, instead of taking an arbitrary value
+    // Reject a column outside aggregates, as SQL does, instead of reading it as a list
     val strict: Boolean = false,
     // The text of each key (SourceKey), with grouping sets, whose keys stay apart when they bind
     // to the same expression (x and x::INTEGER)
-    val keySources: IndexedSeq[String] = IndexedSeq.empty
+    val keySources: IndexedSeq[String] = IndexedSeq.empty,
+    // The rows of a group (`_`), and the sort keys that its lists are in the order of
+    groupedRow: => Option[VExpr] = None,
+    listOrder: => Seq[SortKey] = Nil,
+    // Read a column that isn't a key as its value in the only row of each group, not as a list
+    val singleRow: Boolean = false
 ):
   val calls = mutable.ArrayBuffer.empty[AggCall]
 
@@ -153,14 +159,52 @@ class AggContext(
 
   /**
     * Whether an expression bound here calls an aggregate function. `calls` can't tell: it also has
-    * the implicit `arbitrary` of columns that aren't grouping keys
+    * the implicit lists and values of columns that aren't grouping keys
     */
   def callsAggregate: Boolean = aggregated
+
+  private val columnLists = mutable.Set.empty[VExpr]
+
+  /** What `c`, a column that isn't a grouping key, reads in each group: the list of its values */
+  def groupColumn(c: ColRef): VExpr =
+    if singleRow then
+      addCall(AggCall("arbitrary", Seq(c), distinct = false, filter = None, c.ptype))
+    else
+      val list = listOf(c)
+      columnLists += list
+      list
+
+  /** The rows of each group, over the input of a grouping */
+  def rows: Option[VExpr] = groupedRow.map(listOf)
+
+  private def listOf(value: VExpr): VExpr =
+    val keys = listOrder
+    addCall(
+      AggCall(
+        "array_agg",
+        value +: keys.map(_.expr),
+        distinct = false,
+        filter = None,
+        PType.ListT(value.ptype),
+        keys.map(k => SortDir(k.ascending, k.nullsFirst))
+      )
+    )
+
+  def isColumnList(e: VExpr): Boolean = columnLists.contains(e)
 
   /** Add an aggregate call of the query's text */
   def addAggregate(c: AggCall): VExpr =
     aggregated = true
-    addCall(c)
+    if !followsOrder(c.name) || c.distinct || c.order.nonEmpty then
+      addCall(c)
+    else
+      val keys = listOrder
+      addCall(
+        c.copy(
+          args = c.args ++ keys.map(_.expr),
+          order = keys.map(k => SortDir(k.ascending, k.nullsFirst))
+        )
+      )
 
   def addCall(c: AggCall): VExpr =
     val i =
@@ -175,7 +219,17 @@ class AggContext(
   def keyRef(i: Int): VExpr = ColRef(i, keys(i).ptype, keyNames(i))
 
   /** A context with the same keys and rules and no calls yet */
-  def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict, keySources)
+  def fresh: AggContext = AggContext(
+    input,
+    keyNames,
+    keys,
+    groupingId,
+    strict,
+    keySources,
+    groupedRow,
+    listOrder,
+    singleRow
+  )
 
   def outputSchema: Schema = Schema(
     keys
@@ -891,6 +945,8 @@ class Binder(
         bindInAgg(g.child, a)
       case i: Identifier if subst.contains(i.leafName) =>
         bindInAgg(subst(i.leafName), a)
+      case r: ContextInputRef =>
+        a.rows.getOrElse(bindExpr(r))
       case _ =>
         // A grouping key, referenced by its text, by name, or by the same expression
         val bySource =
@@ -933,14 +989,36 @@ class Binder(
                       e
                     )
                   case Some(c: ColRef) =>
-                    // A non-key column: take an arbitrary value of the group (lenient, like
-                    // DuckDB's any_value)
-                    a.addCall(
-                      AggCall("arbitrary", Seq(c), distinct = false, filter = None, c.ptype)
-                    )
+                    a.groupColumn(c)
                   case _ =>
+                    rejectColumnLists(e, a)
                     bindExpr(e)
         end match
+
+  /** `price > 1` after `group by`, where `price` is the list of the group's prices */
+  private def rejectColumnLists(e: Expression, a: AggContext): Unit =
+    val operands =
+      e match
+        case _: LogicalConditionalExpression | _: Contains =>
+          Nil
+        case b: BinaryExpression =>
+          List(b.left, b.right)
+        case b: (Between | NotBetween | In | NotIn) =>
+          b.children.toList
+        case _ =>
+          Nil
+    operands.foreach {
+      case c: (Identifier | DotRef) if !containsAggregate(c) =>
+        val isList = a.isColumnList(bindInAgg(c, a))
+        if isList && !operands.exists(o => !(o eq c) && bindInAgg(o, a).ptype.isNested) then
+          val name = c.leafName
+          error(
+            s"${name} is the list of values of each group after group by: aggregate it first " +
+              s"(e.g. ${name}.max), or filter the rows before group by",
+            e
+          )
+      case _ =>
+    }
 
   /**
     * grouping(k1, ..., kn) over grouping sets: a bit per argument, most significant first, set when

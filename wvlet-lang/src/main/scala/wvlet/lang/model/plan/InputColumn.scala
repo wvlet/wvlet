@@ -16,6 +16,8 @@ package wvlet.lang.model.plan
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
@@ -224,6 +226,22 @@ private[lang] object JoinInput:
     subqueryInput(x).flatMap(source)
   end hiddenName
 
+  /** The name that the columns of a join input `x` can be qualified with in SQL */
+  def visibleName(x: Relation): Option[String] =
+    val name =
+      x match
+        case a: AliasedRelation =>
+          Some(a.alias)
+        case t: TableRef =>
+          Some(t.name)
+        case t: TableScan =>
+          Some(NameExpr.fromString(t.name.name))
+        case v: Values =>
+          tableNameOf(v)
+        case _ =>
+          hiddenName(x)
+    name.map(_.leafName)
+
   /** The name of a table val, which its rows are printed with */
   def tableNameOf(v: Values): Option[NameExpr] =
     v.relationType match
@@ -233,3 +251,162 @@ private[lang] object JoinInput:
         None
 
 end JoinInput
+
+/**
+  * A row of the joined relations below a `group by`: a struct per input, and the columns that
+  * operators after the join added, next to them
+  */
+private[lang] case class JoinRow(inputs: List[JoinRow.Input], columns: List[JoinRow.Column]):
+  def columnsOf(input: JoinRow.Input): List[JoinRow.Column] = columns.filter(
+    _.input.contains(input.name)
+  )
+
+  def added: List[JoinRow.Column] = columns.filter(_.input.isEmpty)
+
+  /** The names of the fields of the row: those of the inputs, and of the added columns */
+  def fieldNames: List[String] = inputs.map(_.name) ++ added.map(_.name)
+
+  def relationType: RelationType =
+    def schema(name: String, fields: List[NamedType]) = SchemaType(
+      None,
+      Name.typeName(name),
+      fields
+    )
+    schema(
+      RelationType.newRelationTypeName,
+      inputs.map(i =>
+        NamedType(
+          Name.termName(i.name),
+          schema(i.name, columnsOf(i).map(c => NamedType(Name.termName(c.name), c.dataType)))
+        )
+      ) ++ added.map(c => NamedType(Name.termName(c.name), c.dataType))
+    )
+
+end JoinRow
+
+private[lang] object JoinRow:
+  /**
+    * @param name
+    *   the name that the columns of the input are qualified with
+    */
+  case class Input(name: String, relationType: RelationType)
+
+  /**
+    * @param input
+    *   the input of the join it is a column of. None if an operator after the join added it
+    * @param source
+    *   its name in that input
+    */
+  case class Column(input: Option[String], name: String, source: String, dataType: DataType)
+
+  /** The rows of `r`, if they are those of a join, possibly filtered or with edited columns */
+  def of(r: Relation): Option[JoinRow] =
+    r match
+      case j: Join =>
+        val inputs = inputsOf(j)
+        Some(
+          JoinRow(
+            inputs,
+            inputs.flatMap(i =>
+              i.relationType
+                .fields
+                .map(f => Column(Some(i.name), f.name.name, f.name.name, f.dataType))
+            )
+          )
+        )
+      case _: Distinct | _: Qualify | _: Query =>
+        None
+      case a: AddColumnsToRelation =>
+        of(a.child).map(added(_, a.child, a.newColumns))
+      case p: PrependColumnsToRelation =>
+        of(p.child).map(added(_, p.child, p.newColumns))
+      case e: ExcludeColumnsFromRelation =>
+        of(e.child).map(row => row.copy(columns = e.keep(row.columns)(_.name)))
+      case m: ShiftColumns =>
+        of(m.child).map(row =>
+          row.copy(columns = m.shift(inputColumns(row.columns)).map(row.columns(_)))
+        )
+      case n: RenameColumnsFromRelation =>
+        of(n.child).map { row =>
+          val names = n.newNames(inputColumns(row.columns))
+          row.copy(columns =
+            row
+              .columns
+              .zipWithIndex
+              .map((c, i) => names.get(i).fold(c)(to => c.copy(name = to.leafName)))
+          )
+        }
+      case _: Filter | _: Sort | _: Limit | _: Offset =>
+        r.children
+          .collectFirst { case c: Relation =>
+            c
+          }
+          .flatMap(of)
+      case _ =>
+        None
+
+  private def inputColumns(columns: List[Column]): List[InputColumn] = columns.map(c =>
+    InputColumn(c.name, c.input.toList)
+  )
+
+  private def added(row: JoinRow, child: Relation, newColumns: List[Attribute]): JoinRow =
+    val input = child.relationType
+    val names = newColumns.map(c => Project.columnName(c, input))
+    val kept  = row
+      .columns
+      .filterNot(c =>
+        names.exists(n => !AddedColumns.isPlaceholder(n) && n.equalsIgnoreCase(c.name))
+      )
+    row.copy(columns = kept ++ names.zip(newColumns).map((n, c) => Column(None, n, n, c.dataType)))
+
+  /** The inputs of a join, with a name by position for one that has none */
+  private def inputsOf(j: Join): List[Input] =
+    val inputs = List.newBuilder[Input]
+    mapInputs(j) { (r, position) =>
+      inputs += Input(JoinInput.visibleName(r).getOrElse(nameAt(position)), r.relationType)
+      r
+    }
+    inputs.result()
+
+  /** The join `r`, possibly filtered, with an alias for each input that has no name */
+  def withNamedInputs(r: Relation): Relation =
+    mapInputs(r) { (in, position) =>
+      if JoinInput.visibleName(in).isDefined then
+        in
+      else
+        AliasedRelation(in, NameExpr.fromString(nameAt(position)), None, in.span)
+    }
+
+  private def nameAt(position: Int): String = s"input${position}"
+
+  private def mapInputs(r: Relation)(f: (Relation, Int) => Relation): Relation =
+    var position                     = 0
+    def input(r: Relation): Relation =
+      if isJoin(r) then
+        go(r)
+      else
+        position += 1
+        f(r, position)
+    def go(r: Relation): Relation =
+      r match
+        case f: Filter =>
+          f.copy(child = go(f.child))
+        case j: Join =>
+          val left = input(j.left)
+          j.copy(left = left, right = input(j.right))
+        case _ =>
+          r
+    go(r)
+
+  /** Whether `r` is a join, possibly filtered */
+  @scala.annotation.tailrec
+  def isJoin(r: Relation): Boolean =
+    r match
+      case _: Join =>
+        true
+      case f: Filter =>
+        isJoin(f.child)
+      case _ =>
+        false
+
+end JoinRow

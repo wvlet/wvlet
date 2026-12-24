@@ -392,13 +392,16 @@ object DataType extends LogSupport:
     *   value in each group
     * @param isPivot
     *   whether the values of a pivot column are also columns, which [[fields]] doesn't list
+    * @param joinRowType
+    *   over a join, the type of a row of `_`: a struct per input
     */
   case class AggregationType(
       override val typeName: TypeName,
       groupingKeyTypes: List[NamedType],
       valueType: RelationType,
       keyColumns: List[KeyColumn] = Nil,
-      isPivot: Boolean = false
+      isPivot: Boolean = false,
+      joinRowType: Option[RelationType] = None
   ) extends RelationType(typeName, Nil):
 
     private lazy val aggregatedFields: List[NamedType] = valueType
@@ -425,7 +428,7 @@ object DataType extends LogSupport:
         .orElse(aggregatedFields.find(x => f(x.name)))
 
     override def fields: List[NamedType] =
-      groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(valueType))
+      groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(joinRowType.getOrElse(valueType)))
 
     override def isResolved: Boolean = groupingKeyTypes.forall(_.isResolved) && valueType.isResolved
 

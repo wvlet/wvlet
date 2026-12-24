@@ -194,6 +194,12 @@ class ConvertedSqlTest extends UniTest:
     "SELECT p, count(*) FROM t GROUP BY p HAVING p IS DISTINCT FROM TRUE",
     "SELECT p, count(*) FROM t GROUP BY p HAVING sum(a) IS DISTINCT FROM 3",
     "SELECT a, sum(a) OVER (PARTITION BY a IS DISTINCT FROM b) IS DISTINCT FROM 3 FROM t",
+    // A star over the groups
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q ORDER BY a NULLS LAST",
+    "SELECT DISTINCT * FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT *, count(*) FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q HAVING max(a) > 1",
     // USING
     "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y, (k JOIN v USING (m)), x",
     "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y CROSS JOIN (k JOIN v USING (m)), x",

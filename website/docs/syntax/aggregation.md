@@ -68,33 +68,68 @@ limit 3
 
 ### group by without agg
 
-`group by` alone returns one row per key. In SQL, `GROUP BY` needs aggregation functions such as `count`, `sum`, and `avg` in `SELECT` to produce output. In Wvlet, every column that is not a key gets the default aggregation `arbitrary` (`any`), which returns any non-NULL value of each group (NULL only when all are NULL):
+`group by` alone returns each key with the rows of its group. The rows are in the column `_`, a list with one struct per row:
 
 ```wvlet
-val data(id, category, value) = [
+val sales(id, category, value) = [
   [1, "A", 100],
   [2, "B", 200],
-  [1, "A", 150],
-  [2, "B", 50],
-  [3, "C", 300]
+  [3, "A", 150]
 ]
 
-from data
-group by id, category;
-
-┌─────┬──────────┬───────┐
-│ id  │ category │ value │
-│ int │  string  │  int  │
-├─────┼──────────┼───────┤
-│   1 │ A        │   100 │
-│   2 │ B        │   200 │
-│   3 │ C        │   300 │
-├─────┴──────────┴───────┤
-│ 3 rows                 │
-└────────────────────────┘
+from sales
+group by category
 ```
 
-To keep only the keys, follow `group by` with a `select`.
+| category | _ |
+| --- | --- |
+| A | `[{id: 1, category: A, value: 100}, {id: 3, category: A, value: 150}]` |
+| B | `[{id: 2, category: B, value: 200}]` |
+
+`wvlet run` and the REPL don't print the lists. When a query ends in a `group by`, they show the keys and a sample of each column, under a name such as `arbitrary(value)`. An operator that follows, `save to`, and a `test` read the rows.
+
+Select what you need from a group:
+
+| Expression | Value for each group |
+| --- | --- |
+| `category` | The key |
+| `_ as items` | The rows, as the column `items` |
+| `value` | The list of the values of a column that isn't a key |
+| `value.sum`, `_.count` | An aggregate, as in `agg` |
+| `*` | The keys and the rows |
+
+```wvlet
+from sales
+group by category
+select category, _ as items, value, value.sum as total
+```
+
+After a join, a row has one struct per joined table, under the name of the table, and the columns that you add after the join come next to them:
+
+```wvlet
+from orders as o
+join customers as c on o.customer_id = c.id
+add o.price * o.qty as amount
+group by c.region
+-- each row of _ is {o: {...}, c: {...}, amount: ...}
+```
+
+To keep only the keys, follow `group by` with a `select` of the keys.
+
+:::note
+DuckDB, the Wvlet engine, and Trino 479 or later return the rows of a group. On other databases, such as Snowflake, a query that reads the rows or the list of a column fails to compile: add `agg`, or select only the keys.
+:::
+
+### Order of the rows in a group
+
+The rows of a group are in no particular order, unless you sort them before the `group by`. The rows, the lists of columns, and the aggregates that depend on the order (`first`, `last`, `to_array`, and `string_agg`) then follow the sort, also when a later line drops the sort key:
+
+```wvlet
+from sales
+order by value desc
+group by category
+agg id.first as top_sale, id.to_array as sales_by_value
+```
 
 ### Refer to grouping keys {#refer-to-grouping-keys}
 

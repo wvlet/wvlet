@@ -193,6 +193,7 @@ class WvletCompiler(
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
+        executor.setGroupPreview(!allRows)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext

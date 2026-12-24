@@ -74,7 +74,7 @@ class EngineSqlBinderTest extends UniTest:
     sameRows("select t.a, max(b) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(1, 3)")
   }
 
-  test("should keep an arbitrary value of a column outside aggregates in flow") {
+  test("should read a column outside aggregates as a list in flow") {
     val (_, engine) = runner.results(
       KnownDifferences.Entry(
         "",
@@ -85,7 +85,7 @@ class EngineSqlBinderTest extends UniTest:
         ""
       )
     )
-    engine shouldContain "(1, 2)"
+    engine shouldContain "(1, [2])"
   }
 
   test("should read a HAVING without GROUP BY in EXISTS as a filter of the one group") {

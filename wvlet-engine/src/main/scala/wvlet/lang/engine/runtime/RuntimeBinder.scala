@@ -18,6 +18,7 @@ import wvlet.lang.engine.udf.UserFunctionParam
 import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.api.TracedError
 import wvlet.lang.compiler.SourceLocator
+import wvlet.lang.compiler.analyzer.SelectOverGroups
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -244,6 +245,8 @@ class RuntimeBinder(planner: Planner):
         countGroups(c)
       case c: Count =>
         aggregation(c.child, Some(c.selectItems), defaultItems = false)
+      case p @ SelectOverGroupsAt(rewritten) =>
+        bind(rewritten)
       case p: Project if isPlainProjection(p) =>
         project(p)
       case p: Project if planner.isAggregation(p.child, p.selectItems) =>
@@ -1400,6 +1403,13 @@ class RuntimeBinder(planner: Planner):
     )
 
   end plans
+
+  private object SelectOverGroupsAt:
+    def unapply(p: Project): Option[Relation] = SelectOverGroups.rewrite(
+      p,
+      planner.exprName,
+      returnsRows = true
+    )
 
   /** A projection without aggregates, windows, or unnest */
   private def isPlainProjection(p: Project): Boolean =
