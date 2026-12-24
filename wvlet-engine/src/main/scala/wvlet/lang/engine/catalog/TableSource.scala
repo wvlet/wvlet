@@ -54,7 +54,9 @@ import scala.collection.mutable
   * `plainStringBytes`, strings without a dictionary are held as their bytes ([[StrVec.ofBytes]]).
   * `keyFilters` are the build keys of hash joins above, given only to a source that
   * [[TableSource.takesKeyFilters]]: like `filter`, the source may return rows they reject, as may
-  * it for `stringKeyFilters`, the string build keys over columns it [[TableSource.takesStringKeys]]
+  * it for `stringKeyFilters`, the string build keys over columns it
+  * [[TableSource.takesStringKeys]]. With `flatFloatLists`, Parquet lists of FLOAT or DOUBLE are
+  * held as [[FlatDoubles]]
   */
 case class ScanSpec(
     columns: Option[Seq[String]] = None,
@@ -68,7 +70,8 @@ case class ScanSpec(
     parallelStrings: Boolean = false,
     plainStringBytes: Boolean = false,
     keyFilters: Seq[KeyFilter] = Nil,
-    stringKeyFilters: Seq[StringKeyFilter] = Nil
+    stringKeyFilters: Seq[StringKeyFilter] = Nil,
+    flatFloatLists: Boolean = false
 )
 
 /**
@@ -1570,7 +1573,8 @@ class ParquetSource(
         types,
         spec.dictionaryCodes,
         spec.lazyStrings,
-        spec.plainStringBytes
+        spec.plainStringBytes,
+        spec.flatFloatLists
       )
 
   /**
@@ -1693,7 +1697,8 @@ class ParquetSource(
               types,
               spec.dictionaryCodes,
               spec.lazyStrings,
-              spec.plainStringBytes
+              spec.plainStringBytes,
+              spec.flatFloatLists
             )
           )
         }
@@ -1710,6 +1715,7 @@ class ParquetSource(
             remote = isRemote
           )
         )
+      end if
 
   /**
     * The single file's row groups that `spec` doesn't skip, with their row counts and estimated
@@ -1746,7 +1752,8 @@ class ParquetSource(
       types,
       spec.dictionaryCodes,
       spec.lazyStrings,
-      spec.plainStringBytes
+      spec.plainStringBytes,
+      spec.flatFloatLists
     )
 
   def scan(spec: ScanSpec): Iterator[Batch] =
@@ -1757,7 +1764,8 @@ class ParquetSource(
       types,
       spec.dictionaryCodes,
       spec.lazyStrings,
-      spec.plainStringBytes
+      spec.plainStringBytes,
+      spec.flatFloatLists
     )
     if isSingleFile then
       val f                   = openFile(spec.footerCache).file
@@ -1872,7 +1880,8 @@ class ParquetSource(
                 types(k),
                 spec.dictionaryCodes,
                 spec.lazyStrings,
-                spec.plainStringBytes
+                spec.plainStringBytes,
+                spec.flatFloatLists
               )
         }
     }
@@ -2507,13 +2516,14 @@ object ParquetSource:
       types: Seq[PType],
       dictionaryCodes: Boolean = false,
       lazyStrings: Boolean = false,
-      plainBytes: Boolean = false
+      plainBytes: Boolean = false,
+      flatLists: Boolean = false
   ): Batch =
     val vecs = cols
       .indices
       .map { k =>
         val c = b.column(cols(k))
-        toVec(c, types(k), dictionaryCodes, lazyStrings, plainBytes)
+        toVec(c, types(k), dictionaryCodes, lazyStrings, plainBytes, flatLists)
       }
     Batch(vecs.toArray, b.numRows)
 
@@ -2521,14 +2531,16 @@ object ParquetSource:
     * The engine vector of a uni column. With `dictionaryCodes`, strings decoded from a dictionary
     * page carry their dictionary codes ([[StrVec.codes]]); with `lazyStrings` too, the vector holds
     * only the codes and the entries' strings when every non-NULL row has a code. With `plainBytes`,
-    * strings without a dictionary share the column's bytes ([[StrVec.ofBytes]])
+    * strings without a dictionary share the column's bytes ([[StrVec.ofBytes]]). With `flatLists`,
+    * lists of floats share the array of the column's elements ([[FlatDoubles]])
     */
   def toVec(
       c: ColumnVector,
       ptype: PType,
       dictionaryCodes: Boolean = false,
       lazyStrings: Boolean = false,
-      plainBytes: Boolean = false
+      plainBytes: Boolean = false,
+      flatLists: Boolean = false
   ): Vec =
     val nulls = nullsOf(c)
     (c, ptype) match
@@ -2617,6 +2629,8 @@ object ParquetSource:
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
         b.result()
+      case (x: ColumnVector.ListColumn, PType.ListT(PType.Float64)) if flatLists =>
+        floatLists(x, ptype, nulls)
       case (_, _: PType.ListT | _: PType.StructT | _: PType.MapT) =>
         val b = VecBuilder(ptype, c.size)
         var i = 0
@@ -2634,6 +2648,40 @@ object ParquetSource:
     end match
 
   end toVec
+
+  /** Lists of floats as ranges of the elements' array; a list with a NULL element is boxed */
+  private def floatLists(x: ColumnVector.ListColumn, t: PType, nulls: Array[Boolean]): Vec =
+    val row: (Int, Int) => AnyRef =
+      x.elements match
+        case e: ColumnVector.FloatColumn =>
+          FlatFloatList(e.values, _, _)
+        case e: ColumnVector.DoubleColumn =>
+          FlatDoubleList(e.values, _, _)
+        case _ =>
+          null
+    val elementNulls                         = x.elements.nullFlags
+    def hasNull(from: Int, to: Int): Boolean =
+      elementNulls != null && {
+        var j = from
+        while j < to && !elementNulls(j) do
+          j += 1
+        j < to
+      }
+    val out = new Array[AnyRef](x.size)
+    var i   = 0
+    while i < out.length do
+      if nulls == null || !nulls(i) then
+        val from = x.offsets(i)
+        val to   = x.offsets(i + 1)
+        out(i) =
+          if row == null || hasNull(from, to) then
+            typed(x.getValue(i), t).asInstanceOf[AnyRef]
+          else
+            row(from, to - from)
+      i += 1
+    ObjVec(t, out, nulls)
+
+  end floatLists
 
   /**
     * Parquet's INTERVAL: 12 bytes of unsigned little-endian 32-bit months, days, and milliseconds

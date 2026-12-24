@@ -89,7 +89,15 @@ private[engine] class DataFilePart(
     ParquetSource.closing(
       one
         .readBatches(options)
-        .map(b => ParquetSource.toBatch(b, cols, types, spec.dictionaryCodes)),
+        .map(b =>
+          ParquetSource.toBatch(
+            b,
+            cols,
+            types,
+            spec.dictionaryCodes,
+            flatLists = spec.flatFloatLists
+          )
+        ),
       () => one.close()
     )
 

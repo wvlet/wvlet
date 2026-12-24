@@ -912,11 +912,18 @@ final class ObjVec(
   def gather(idx: Array[Int], n: Int): Vec =
     val vs  = values
     val out = new Array[AnyRef](n)
-    var i   = 0
+    // A few rows of flat lists take their own copies, rather than keeping the row group's array
+    val detach = ptype == ObjVec.DoubleList && n <= vs.length / 8
+    var i      = 0
     while i < n do
       val k = idx(i)
       if k >= 0 then
-        out(i) = vs(k)
+        out(i) =
+          vs(k) match
+            case f: FlatDoubles if detach =>
+              f.detached
+            case v =>
+              v
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
     ObjVec(ptype, out, outNulls)
@@ -924,6 +931,8 @@ final class ObjVec(
 end ObjVec
 
 object ObjVec:
+  private val DoubleList: PType = PType.ListT(PType.Float64)
+
   /**
     * `n` binary rows held as bytes: row i is `data` from `offsets(i)` to `offsets(i + 1)`, or NULL
     * where `nulls(i)`. The arrays are shared, not copied

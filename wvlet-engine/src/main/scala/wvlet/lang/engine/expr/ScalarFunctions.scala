@@ -1292,6 +1292,7 @@ object ScalarFunctions:
       }
     }
     BinaryFunctions.registrations.foreach((names, counts, b) => reg(names*)(counts)(b))
+    VectorDistance.registrations.foreach((names, counts, b) => reg(names*)(counts)(b))
     reg("uuid")(exactly(0)) { args =>
       RowFn("uuid", Nil, PType.Str, _ => randomUUID(), nullSafe = true)
     }
