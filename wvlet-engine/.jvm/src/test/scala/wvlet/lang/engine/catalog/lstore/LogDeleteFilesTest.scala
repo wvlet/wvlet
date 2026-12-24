@@ -255,6 +255,22 @@ class LogDeleteFilesTest extends UniTest:
 
   end for
 
+  test("restore rewrites only the files whose rows a delete file can hide") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10), (2, 20)))
+    w.append("t", schema, rows((100, 1), (101, 2)))
+    val kept = w.catalog.latest.files(tableId(w)).last._2.file.path
+    w.upsertByKey("t", schema, Seq("id"), keys(1), Nil)
+    val version = w.catalog.head
+    w.refresh()
+    w.replace("t", schema, rows((9, 9)))
+    scanned(w.restoreTable("t", Some(version), None)._1) shouldBe
+      Seq((2L, 20L), (100L, 1L), (101L, 2L))
+    val files = w.catalog.latest.files(tableId(w)).map(_._2.file.path)
+    files.size shouldBe 2
+    files.contains(kept) shouldBe true
+  }
+
   test("restore a version whose delete files hide every row, and one with older columns") {
     val w = LogWarehouse(newRoot())
     w.replace("t", schema, rows((1, 10)))

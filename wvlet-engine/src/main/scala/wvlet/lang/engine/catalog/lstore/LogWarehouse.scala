@@ -1018,7 +1018,7 @@ class LogWarehouse(
           val deletes        = old.deleteFiles(id)
           val (hidden, want) = old
             .files(id)
-            .partition((f, p) => deletes.exists((d, _) => p.sinceOf(f) < d.seq))
+            .partition((f, p) => LogDeletes.applying(f, p, deletes, pruning = true).nonEmpty)
           if hidden.nonEmpty then
             val source = tableAt(old, id, old.table(id).get, only = Some(hidden))
             val files = writeChunks(tx, t, source.schema, source.scan(ScanSpec()), maxDataFileBytes)
