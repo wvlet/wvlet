@@ -26,6 +26,7 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 
 /** A fixed pool of daemon threads, shared by every query */
 trait TaskRunnerCompatImpl extends TaskRunnerCompat:
@@ -92,13 +93,17 @@ class ThreadPoolRunner(val parallelism: Int) extends TaskRunner:
 
   private lazy val fair: FairPool =
     fairStarted = true
-    FairPool(parallelism, daemons("wvlet-engine-fair"))
+    FairPool(parallelism, daemons("wvlet-engine-fair"), FairTaskQueue())
 
   private def coordinatorThreads: Int = math.max(1, parallelism / 2)
 
   private lazy val fairCoordinators: FairPool =
     fairCoordinatorsStarted = true
-    FairPool(coordinatorThreads, daemons("wvlet-engine-coordinator-fair"), coordinators = true)
+    FairPool(
+      coordinatorThreads,
+      daemons("wvlet-engine-coordinator-fair"),
+      FairTaskQueue(coordinators = true)
+    )
 
   private val coordinators: ThreadPoolExecutor =
     val n = coordinatorThreads
@@ -183,12 +188,18 @@ end ThreadPoolRunner
   * `n` threads running the tasks of a [[FairTaskQueue]], each in its task's group, and accounting
   * each task's wall time to its group (to its coordinator time with `coordinators`). Submitters
   * only append to an inbox and release a permit, so they never wait for the workers' lock on the
-  * queue
+  * queue.
+  *
+  * Queueing a task allocates, which fails when a query has filled the heap. Then the task fails
+  * with that error and the worker goes on: a task that never ended would hang its query
   */
-private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boolean = false):
-  private val inbox   = ConcurrentLinkedQueue[(TaskGroup, FutureTask[?])]()
+private[exec] final class FairPool(
+    n: Int,
+    threads: ThreadFactory,
+    queue: FairTaskQueue[PoolTask[?]] // Guarded by itself
+):
+  private val inbox   = ConcurrentLinkedQueue[(TaskGroup, PoolTask[?])]()
   private val permits = Semaphore(0) // One per submitted task not taken yet
-  private val queue = FairTaskQueue[FutureTask[?]](coordinators = coordinators) // Guarded by itself
   @volatile
   private var shutDown = false
 
@@ -201,28 +212,48 @@ private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boole
   def submit[A](g: TaskGroup, task: () => A): FutureTask[A] =
     if shutDown then
       throw RejectedExecutionException("The task runner is shut down")
-    val f = FutureTask[A](() => task())
+    val f = PoolTask[A](task)
     inbox.add((g, f))
     permits.release()
     f
 
   /**
     * Account the last task (when not null) and take the next one, whose permit the caller holds:
-    * that task is in the inbox or already in the queue
+    * that task is in the inbox or already in the queue. Null when that task failed instead
     */
   private def next(
-      last: FairTaskQueue.Picked[FutureTask[?]],
+      last: FairTaskQueue.Picked[PoolTask[?]],
       lastNanos: Long
-  ): FairTaskQueue.Picked[FutureTask[?]] = queue.synchronized {
+  ): FairTaskQueue.Picked[PoolTask[?]] = queue.synchronized {
     if last != null then
       queue.finished(last, lastNanos)
     val now = System.nanoTime()
     var e   = inbox.poll()
     while e != null do
-      queue.add(e._1, e._2, now)
+      try
+        queue.add(e._1, e._2, now)
+      catch
+        case t: Throwable =>
+          e._2.fail(t)
       e = inbox.poll()
-    queue.poll(now)
+    try
+      queue.poll(now)
+    catch
+      case _: Throwable =>
+        // The task is still queued: leave its permit to the next worker
+        permits.release()
+        null
   }
+
+  /** [[next]], with a pause for memory to be freed when it takes no task */
+  private def take(
+      last: FairTaskQueue.Picked[PoolTask[?]],
+      lastNanos: Long
+  ): FairTaskQueue.Picked[PoolTask[?]] =
+    val p = next(last, lastNanos)
+    if p == null then
+      LockSupport.parkNanos(FairPool.RetryNanos)
+    p
 
   /** Busy workers and tasks no worker has taken yet */
   def load: TaskRunner.Load = TaskRunner.Load(
@@ -237,13 +268,19 @@ private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boole
     finally idle.decrementAndGet()
 
   private def work(): Unit =
-    try
-      while true do
+    var running = true
+    while running do
+      try
         awaitTask()
         runTasks()
-    catch
-      case _: InterruptedException =>
-        ()
+      catch
+        case _: InterruptedException =>
+          running = false
+        case _: Throwable =>
+          // Any step here may run out of heap. The permit may be that of a task still queued; one
+          // too many only makes a worker look at an empty queue
+          permits.release()
+          LockSupport.parkNanos(FairPool.RetryNanos)
 
   /**
     * Run tasks until none is queued. The caller holds a permit. Not a part of [[work]], whose frame
@@ -251,17 +288,21 @@ private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boole
     */
   @noinline
   private def runTasks(): Unit =
-    var p = next(null, 0L)
+    var p = take(null, 0L)
     while p != null do
       // FutureTask keeps the task's exception for Handle.get
-      TaskGroup.withGroup(p.group)(p.task.run())
+      try
+        TaskGroup.withGroup(p.group)(p.task.run())
+      catch
+        case t: Throwable =>
+          p.task.fail(t)
       val nanos = System.nanoTime() - p.startNanos
       // A task's interrupt must not end the worker, as ThreadPoolExecutor clears it too
       if !shutDown then
         Thread.interrupted()
       // One lock round per task while tasks are queued
       if permits.tryAcquire() then
-        p = next(p, nanos)
+        p = take(p, nanos)
       else
         queue.synchronized(queue.finished(p, nanos))
         p = null
@@ -271,6 +312,14 @@ private final class FairPool(n: Int, threads: ThreadFactory, coordinators: Boole
     workers.foreach(_.interrupt())
 
 end FairPool
+
+private[exec] object FairPool:
+  private final val RetryNanos = 1000000L
+
+/** A task of a [[FairPool]], which the pool can fail when it can't run it */
+private[exec] final class PoolTask[A](task: () => A) extends FutureTask[A](() => task()):
+  /** End the task with `e` unless it has ended */
+  def fail(e: Throwable): Unit = setException(e)
 
 /**
   * Whether a submitted task has started or was cancelled first: [[ThreadPoolRunner]]'s handles

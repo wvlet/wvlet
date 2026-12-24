@@ -161,15 +161,29 @@ object TaskRunner extends TaskRunnerCompatImpl:
         }
       }
     val handles = tasks.map(t => runner.submit(() => t.runUnless(() => failed.get())))
-    // runUnless keeps the task's failure in its ComputeOnce, so get() only waits
-    handles.foreach(_.get())
+    // runUnless keeps the task's failure in its ComputeOnce, so get() fails only for a task that the
+    // runner couldn't run, e.g. for lack of heap
+    var notRun: Throwable = null
+    handles.foreach { h =>
+      try
+        h.get()
+      catch
+        case e: Throwable =>
+          failed.set(true)
+          if notRun == null then
+            notRun = e
+    }
     if failed.get() then
       // The first task that ran and failed; the others never started or finished
       tasks.foreach(t =>
         if t.isStarted then
           t.get()
       )
+      if notRun != null then
+        throw notRun
     tasks.map(_.get())
+
+  end runAll
 
   /**
     * The parallelism to use: the WVLET_ENGINE_PARALLELISM environment variable or the

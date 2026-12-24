@@ -44,6 +44,7 @@ Rules for a holder that spills:
 - **Progress.** Other holders may take the whole threshold, so aggregation waves and sort runs have a minimum size of their own. A partition of an aggregation, join, or window that is too large is split once, by another seed; deeper, it runs anyway and meets the query limit.
 - **Hashes.** The hash that picks a spill file must not also pick the in-memory partition or the split: all rows of a file would land in one.
 - **Files.** No task may read or write after the query's spill files close: wait for them on failure too.
+- **Full heap.** Code that ends a wait (a pool taking a task, `ComputeOnce` recording a failure) must not depend on an allocation: if it fails, the waiting query never ends.
 - **Settled state.** `JoinBuild.spilled` is assigned once, when reading ends. A build refused memory for a moment that wrote nothing out is an in-memory build.
 
 A pipeline above an aggregation reads it through `BreakerSource`, which drains every group before any part runs. `SpilledGroupFilter` drops groups that the filter directly above would drop, and takes only the condition forms listed in `movable`: they are tested twice, so they must not fail or draw random values. Reserving the rest would only change the error; streaming it needs a byte bound in `MorselOp`, as streaming on one thread is much slower.
