@@ -390,7 +390,7 @@ class IncrementalConformanceTest extends UniTest:
           ),
           rs.size
         )
-        ZSet.rowsOf(Seq(filter.filter(b, Seq("c0", "c1")))).toSeq
+        ZSet.rowsOf(Seq(b.filter(filter.kept(b, Seq("c0", "c1"))))).toSeq
       def change(a: Layer, b: Layer) =
         val t       = LogTableChanges.netFiles(a._1, a._2, b._1, b._2, pruning = true)
         val inserts =
