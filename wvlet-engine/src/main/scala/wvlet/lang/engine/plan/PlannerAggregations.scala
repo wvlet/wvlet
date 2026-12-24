@@ -566,7 +566,7 @@ trait PlannerAggregations:
           s.parts
             .exists {
               case p: StringPart =>
-                """\w+(?=\s*\()""".r.findAllIn(p.value).exists(followsOrder)
+                """(\w+)\s*\(""".r.findAllMatchIn(p.value).exists(m => followsOrder(m.group(1)))
               case _ =>
                 false
             } || (!SqlGenerator.isAggregateCall(s) && s.parts.exists(reads))
