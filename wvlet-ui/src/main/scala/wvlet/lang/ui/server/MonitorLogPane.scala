@@ -14,6 +14,8 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import wvlet.lang.api.AnsiColor
+import wvlet.lang.api.AnsiSpan
 import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.monitor.MonitorLog
@@ -80,8 +82,16 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
           .map { p =>
             val before = logged.filter(_.nextOffset == p.offset)
             val all    = before.map(_.text).getOrElse("") + p.text
-            val text   = all.takeRight(MaxLogChars)
-            val isCut  = before.map(_.offset).getOrElse(p.offset) > 0 || text.length < all.length
+            val end    = all.takeRight(MaxLogChars)
+            // Starts within a line, and maybe within an escape sequence
+            val isPart = before.isEmpty && p.offset > 0 || end.length < all.length
+            val next   = end.indexOf('\n') + 1
+            val text   =
+              if isPart && next < end.length then
+                end.drop(next)
+              else
+                end
+            val isCut = isPart || before.exists(_.offset > 0)
             // The offset tells from here on only whether the beginning is missing
             logged = Some(
               p.copy(
@@ -216,6 +226,40 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
     .flatMap(t => Try(Fmt.clock(Instant.parse(t))).toOption)
     .getOrElse("")
 
+  // Colors come from numbers only, as the output of a command isn't trusted
+  private def styled(s: AnsiSpan): RxElement =
+    def color(kind: String, c: Option[AnsiColor]): (Option[String], Option[String]) =
+      c match
+        case Some(AnsiColor.Named(i)) =>
+          (Some(s"wv-ansi--${kind}"), Some(s"--wv-ansi-${kind}: var(--wv-ansi-${i})"))
+        case Some(AnsiColor.Rgb(r, g, b)) =>
+          (
+            Some(s"wv-ansi--${kind} wv-ansi--${kind}-rgb"),
+            Some(s"--wv-ansi-${kind}: rgb(${r} ${g} ${b})")
+          )
+        case None =>
+          (None, None)
+    val (fgClass, fg) = color("fg", s.style.color)
+    val (bgClass, bg) = color("bg", s.style.background)
+    val classes       =
+      Seq(
+        fgClass,
+        bgClass,
+        Option.when(s.style.bold)("wv-ansi--bold"),
+        Option.when(s.style.dim)("wv-ansi--dim"),
+        Option.when(s.style.italic)("wv-ansi--italic"),
+        Option.when(s.style.underline)("wv-ansi--underline")
+      ).flatten
+    val colors = Seq(fg, bg).flatten
+    if classes.isEmpty then
+      span(s.text)
+    else if colors.isEmpty then
+      span(cls -> classes.mkString(" "), s.text)
+    else
+      span(cls -> classes.mkString(" "), styleAttr -> colors.mkString("; "), s.text)
+
+  end styled
+
   private def text(l: MonitorLog): RxElement =
     val all    = LogLine.parse(l.text)
     val lines  = all.takeRight(MaxLines)
@@ -243,22 +287,27 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
         tabindex  -> "0",
         role      -> "region",
         ariaLabel -> "Log",
-        lines.map(line =>
-          div(
-            cls -> (
-              if line.isError then
-                "wv-mlog__line wv-mlog__line--bad"
+        lines
+          .zip(LogLine.styled(lines, MaxSpans))
+          .map((line, isStyled) =>
+            div(
+              cls -> (
+                if line.isError then
+                  "wv-mlog__line wv-mlog__line--bad"
+                else
+                  "wv-mlog__line"
+              ),
+              if timed then
+                span(cls -> "wv-mlog__time", lineTime(line))
               else
-                "wv-mlog__line"
-            ),
-            if timed then
-              span(cls -> "wv-mlog__time", lineTime(line))
-            else
-              span()
-            ,
-            span(cls -> "wv-mlog__text", line.text)
+                span()
+              ,
+              if isStyled then
+                span(cls -> "wv-mlog__text", line.spans.map(styled))
+              else
+                span(cls -> "wv-mlog__text", line.text)
+            )
           )
-        )
       )
     )
 
@@ -295,6 +344,9 @@ end MonitorLogPane
 object MonitorLogPane:
   /** The lines drawn at once, the last ones of a longer log */
   private val MaxLines = 3000
+
+  /** The parts of lines drawn in their own style at once */
+  private val MaxSpans = 20000
 
   /** The end that is kept of the log of a task that runs */
   private val MaxLogChars = 256 * 1024
