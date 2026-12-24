@@ -116,7 +116,12 @@ Gate: `./sbt "server/testOnly *MonitorApiTest *PeriodicAuditTest"`, over HTTP on
 - The server refuses a request over 64 KB, which limits the tasks per sample (`MAX_TASKS`) and the length of a command.
 - `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step. A run that is a task of the [job queue](jobs.md#tasks-on-machines) writes none, or the Machines page would show it twice.
 - What the CI collector has done is read from the tables, never kept elsewhere, so that a restart fills the gap since the last run (up to `days`) without duplicates. Mark a run complete (`jobs_recorded_at`) only after its jobs are written.
-- GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. Following live runs always goes on, and the backfill stops while fewer than `reserve` calls are left. A run costs a call, since only the REST API tells when a job was queued.
+- GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. A live run costs a call per cycle, since only the REST API tells when a job was queued. The collector leaves calls to the others:
+  - The backfill stops while `reserve` (2,500) calls or fewer are left.
+  - Following live runs takes at most half of what is left above `floor` (1,000) until GitHub's reset: cycles get rarer as the calls run out. At `floor` the collector makes no calls until the reset.
+  - An answer that didn't change since the last cycle costs nothing (`ETag`), so ask again with `again=True`.
+- When GitHub limits calls (429, or 403 for a limit), no call is made until `retry-after` or `x-ratelimit-reset`, or for a minute that doubles each time if neither is given. GitHub may block a login that goes on. This never counts as a failure of a run or a log.
+- While it waits for longer than two minutes, the collector sets `reachable` to false, with the reason and the time it goes on in `error`, and keeps `checked_at` recent, or readers would take it for dead.
 - The collector deletes samples and ended tasks older than `keep_days` (default 90), and CI rows too.
 
 Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv`, `ci.wv`, and `task_logs.wv` with `UPDATE=1`.
