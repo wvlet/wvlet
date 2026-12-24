@@ -23,6 +23,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.SymbolInfo
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.analyzer.AggregationFunctions
+import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.RelationType
@@ -348,6 +349,8 @@ private[lang] object MissingColumnCheck:
           visitItems(g.groupingKeys, inputs, selectAliases.getOrDefault(g, Set.empty))
         case a: Agg =>
           visitItems(a.keys ++ a.aggExprs, inputs)
+        case s: FlowShell if s.forEachKey.isDefined =>
+          visitItems(s.forEachKey.toList ++ ShellStage.holesOf(s), inputs)
         case s: Sort =>
           s.orderBy
             .foreach { item =>

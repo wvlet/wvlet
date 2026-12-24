@@ -33,6 +33,12 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - Phrases excluded by `NOT` don't score. A phrase in an alternative that doesn't match as a whole, such as `b` in `a OR (b AND c)` for a row without `c`, doesn't either.
 - `Bm25` grows with the frequency and falls with the length for any statistics. An index can therefore store the highest frequency and smallest length of a block of rows as a bound that stays valid as the table changes; a stored score would not.
 
+## Marks and snippets
+
+- `SearchMarker` finds a query's phrases in one text, for the stdlib functions `highlight` and `snippet`. It reads the text itself, as an index has no character offsets, so it needs nothing from a source.
+- It marks the phrases that score, in the characters the tokenizer reports for their terms. A gram covers more characters than the query may have asked for (港 finds 港区), so the marks of a gram end at the query's last character.
+- The text doesn't need to match the whole query: the row may match through its other columns. The function doesn't know its column's name, so it ignores the names in the query.
+
 ## Agreement with SQLite
 
-`SearchFts5Test` (`wvlet-runner`, JVM) compares rows and scores with SQLite's FTS5 on generated texts and queries. Its Scaladoc lists every intended difference with its reason; add new ones there.
+`SearchFts5Test` (`wvlet-runner`, JVM) compares rows, scores, and highlights with SQLite's FTS5 on generated texts and queries. Its Scaladoc lists every intended difference with its reason; add new ones there.

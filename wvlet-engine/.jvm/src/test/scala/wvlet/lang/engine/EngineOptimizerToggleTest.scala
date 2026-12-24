@@ -363,6 +363,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // EnginePlainStringBytesTest checks that the flag reaches the scans and that the results
     // match String vectors
     Optimization.PlainStringBytes -> "Changes how scans hold PLAIN strings, not the plan",
+    // EngineVectorDistanceTest checks that the flag reaches the scans and that the results match
+    // boxed lists
+    Optimization.FlatFloatLists -> "Changes how scans hold lists of floats, not the plan",
     // EngineLazyDictionaryStringsTest checks that the flag reaches the scans and that the
     // entries-backed vectors give the same strings
     Optimization.LazyDictionaryStrings ->
@@ -784,7 +787,13 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes where reachable applies a filter on origin; no TPC-H or TPC-DS query has one",
     // ReachableOpTest checks the parallel searches' rows
     Optimization.ParallelReachable ->
-      "Changes how reachable computes; no TPC-H or TPC-DS query has one"
+      "Changes how reachable computes; no TPC-H or TPC-DS query has one",
+    // SearchQueryPlanTest checks the rows and scores with and without them
+    Optimization.ParallelSearch -> "Changes how search computes; no TPC-H or TPC-DS query has one",
+    Optimization.SearchTopK     ->
+      "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
+    // NearestQueryTest checks the rows with and without it
+    Optimization.ParallelNearest -> "Changes how nearest computes; no TPC-H or TPC-DS query has one"
   )
 
   /**

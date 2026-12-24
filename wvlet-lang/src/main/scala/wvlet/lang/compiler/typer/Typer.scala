@@ -44,6 +44,7 @@ import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
 import wvlet.lang.model.expr.ArithmeticUnaryExpr
 import wvlet.lang.model.expr.CaseExpr
@@ -972,6 +973,10 @@ object Typer extends Phase("typer") with LogSupport:
         result.tpe = typedChild.relationType
         typeRelationNode(result)
         result
+      case s: FlowShell =>
+        val result = s.copy(child = prepare(s.child, scope).asInstanceOf[Relation])
+        typeRelationNode(result)
+        result
       case other =>
         val withChildren = other.mapChildrenOutermost(c => prepare(c, scope))
         val resolved     = structuralResolutionRule.applyOrElse(withChildren, identity[LogicalPlan])
@@ -1060,6 +1065,10 @@ object Typer extends Phase("typer") with LogSupport:
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
         val newBody = s.body.map(b => resolveRelation(b, stageScope))
         newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
+        (s.body, newBody) match
+          case (Some(_: FlowShell), Some(command: FlowShell)) =>
+            ShellStage.check(s, command, f.params.map(_.name.name).toSet)
+          case _ =>
         // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =
@@ -1170,6 +1179,10 @@ object Typer extends Phase("typer") with LogSupport:
                 g.sourceLocation
               )
           }
+      case s: TextSearch =>
+        checkTextSearch(s)
+      case n: Nearest =>
+        checkNearest(n)
       case r: Reachable
           if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
             r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>
@@ -1284,6 +1297,77 @@ object Typer extends Phase("typer") with LogSupport:
       }
 
   end structuralResolutionRule
+
+  private def checkTextSearch(s: TextSearch)(using ctx: Context): Unit =
+    def isText(e: Expression): Boolean =
+      e.dataType match
+        case DataType.StringType | DataType.NullType | DataType.AnyType =>
+          true
+        case _: DataType.VarcharType | _: DataType.CharType =>
+          true
+        case t =>
+          !t.isResolved
+    if !isText(s.query) then
+      throw StatusCode
+        .TYPE_ERROR
+        .newException(
+          s"The query of ${TextSearch.name} must be a string, not " +
+            s.query.dataType.typeDescription,
+          s.sourceLocation
+        )
+    s.columns
+      .zip(s.fieldNames)
+      .find((c, _) => !isText(c))
+      .foreach { (c, name) =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${TextSearch.name} reads text, but ${name} is ${c.dataType.typeDescription}: " +
+              s"cast it with ${name}::string",
+            s.sourceLocation
+          )
+      }
+    if s.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(TextSearch.scoreColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${TextSearch.name} adds a column ${TextSearch.scoreColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${TextSearch
+                .scoreColumn} as old_score",
+          s.sourceLocation
+        )
+
+  end checkTextSearch
+
+  private def checkNearest(n: Nearest)(using ctx: Context): Unit =
+    def isOpen(t: DataType): Boolean =
+      !t.isResolved || t == DataType.AnyType || t == DataType.NullType
+    def check(e: Expression, what: String): Unit =
+      e.dataType match
+        case DataType.ArrayType(t) if t.isNumeric || isOpen(t) =>
+          ()
+        case t if isOpen(t) =>
+          ()
+        case t =>
+          throw StatusCode
+            .TYPE_ERROR
+            .newException(
+              s"${what} of ${Nearest.name} must be an array of numbers, not ${t.typeDescription}",
+              n.sourceLocation
+            )
+    check(n.column, "The column")
+    check(n.query, "The query vector")
+    if n.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(Nearest.distanceColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${Nearest.name} adds a column ${Nearest.distanceColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${Nearest
+                .distanceColumn} as old_distance",
+          n.sourceLocation
+        )
+
+  end checkNearest
 
   /** An argument other than the columns, such as `max_depth = n` of `reachable` */
   private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =

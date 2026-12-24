@@ -148,10 +148,11 @@ object UnicodeTableGenerator extends LogSupport:
       .readString(IOPath.parse(path.replace("Data", "")))
       .linesIterator
       .take(13)
-    def literal(data: String): String = data
+    // A list, as a long chain of `+` overflows the compiler's stack
+    def parts(data: String): String = data
       .grouped(80)
       .map(line => s"\"${line}\"")
-      .mkString("\n      ", " +\n      ", "")
+      .mkString("List(\n    ", ",\n    ", "\n  ).mkString")
     val source =
       s"""${header.mkString("\n")}
          |package wvlet.lang.api.search
@@ -160,10 +161,12 @@ object UnicodeTableGenerator extends LogSupport:
          |// format: off
          |private[search] object UnicodeTableData:
          |  /** Runs of code points from 0 as (length, class), in base 36 */
-         |  final val classes = ${literal(classes)}
+         |  def classes: String = ${parts(classes)}
          |
          |  /** Runs of (gap from the previous start, count, step, difference), in base 36 */
-         |  final val folds = ${literal(folds)}
+         |  def folds: String = ${parts(folds)}
+         |
+         |end UnicodeTableData
          |// format: on
          |""".stripMargin
     FileSystem.writeString(IOPath.parse(path), source)

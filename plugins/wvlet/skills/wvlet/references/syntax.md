@@ -193,6 +193,80 @@ test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
 - Rows with a NULL endpoint are dropped. Both columns must have one type.
 - Runs on the wvlet engine, DuckDB, and Trino and Snowflake with `max_depth` (whose recursion limits are 10 and 100 rounds by default). Hive fails at compile time.
 
+## Full-text search
+
+`search('query', column, ...)` returns the rows whose text columns match the query, with all their columns plus `score`, a `double` that is higher for better matches (BM25). Prefer it to `like` when the user wants words or relevance.
+
+```wvlet
+val docs(id, body) = [[1, 'a columnar engine'], [2, 'an engine for small writes'], [3, null]]
+
+from docs
+apply search('engine NOT columnar', body)
+select id
+test _.rows should be [[2]]
+```
+
+- `a b` needs both words; also `a OR b`, `a NOT b`, `"a phrase"`, `prefix*`, `column: word`, and parentheses. Operators are upper case.
+- Rows aren't sorted: add `order by score desc` and a `limit`.
+- The query is a constant string, `val`, or model argument. Cast columns that aren't strings, and rename an input column named `score`.
+- A `where` before `search` changes the scores, which count all rows read; one after it doesn't.
+- `body.highlight(q)` puts the words that the query finds between `<b>` and `</b>` (`highlight(q, '[', ']')` for other marks), and `body.snippet(q, 20)` returns the 20 words around them.
+- `tokenizer = 'words+porter'` matches English stems, and `'trigrams'` parts of words. Chinese, Japanese, and Korean text needs no setting.
+- Runs on the wvlet engine only; DuckDB, Trino, Snowflake, and Hive fail at compile time.
+
+## Vector search
+
+`nearest(column, query_vector, k)` returns the `k` rows whose vector is nearest to the query vector, nearest first, with all their columns plus `distance`, a `double`.
+
+```wvlet
+val docs(id, tenant, embedding) = [[1, 1, [1.0, 0.0]], [2, 2, [0.9, 0.1]], [3, 1, [0.0, 1.0]], [4, 1, null]]
+
+from docs
+where tenant = 1
+apply nearest(embedding, [2.0, 0.0], 2)
+select id
+test _.rows should be [[1], [3]]
+```
+
+- A `where` before it chooses the rows to search; one after it only drops rows from the result.
+- `metric = 'cosine'` is the default; also `'euclidean'` and `'inner_product'`, whose distance is the negated inner product.
+- The query vector and `k` are constants, `val`s, or model arguments. The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
+- Wvlet doesn't compute embeddings: the user supplies the vectors.
+- Runs on the wvlet engine only. On DuckDB and Trino, use `add embedding.cosine_distance([...]) as distance`, `order by distance`, and `limit k`.
+
+### Hybrid search (RAG)
+
+Merge `search` and `nearest` by reciprocal rank: scores and distances aren't comparable, ranks are. Put the same filters before both, and again after joining the rows back by `id` when ids are unique only within a tenant. Use `OR` between the words of a question, each in double quotes (`"error:" OR "disk"`), since punctuation is query syntax.
+
+```wvlet
+val chunks(id, tenant, body, embedding) = [[1, 1, 'a columnar engine', [0.9, 0.1]], [2, 1, 'near vectors', [0.1, 0.9]], [3, 1, 'an engine', [0.8, 0.3]]]
+
+model by_words(words: string, t: int) = {
+  from chunks
+  where tenant = t
+  apply search(words, body)
+  order by score desc, id
+  limit 50
+  select id, row_number() over (order by score desc, id) as rank
+}
+
+model by_meaning(query: array, t: int) = {
+  from chunks
+  where tenant = t
+  apply nearest(embedding, query, 50)
+  select id, row_number() over (order by distance, id) as rank
+}
+
+from by_words('columnar OR engine', 1)
+concat { from by_meaning([1.0, 0.2], 1) }
+group by id
+agg (1.0 / (60 + rank)).sum as relevance
+order by relevance desc, id
+limit 2
+select id
+test _.rows should be [[1], [3]]
+```
+
 ## Intervals
 
 `interval_depth(start, end)` returns how many `[start, end)` intervals are open from each distinct start or end (`at`) until the next one; `interval_merge(start, end)` returns the ranges they cover.
@@ -327,6 +401,8 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `xs.transform(x -> x + 1)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(0, (acc, x) -> acc + x)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, `xs.zip_with(ys, (x, y) -> x * y)` | Lambda over array elements; the parameter has the element type |
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
+| `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
+| `stage x = sh"cmd ${p}"` | A shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Checked, but nothing runs it yet |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]

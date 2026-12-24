@@ -637,6 +637,12 @@ class FlowExecutor(
             AccessCheck.checkStage(ls.stage, stageNames)
             ls.activateTargets
               .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
+            if ls.shell.isDefined then
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"Stage ${ls.name} runs a shell command, which needs a wvlet server with machines"
+                )
             // A wait operator delays the materialization of this stage
             ls.waitMillis
               .foreach { delay =>

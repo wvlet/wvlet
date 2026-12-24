@@ -207,6 +207,9 @@ class LogWarehouse(
   // The changeset of the open transaction block, and the keys (lower case) of the tables it changed
   private var staged: Option[StagedChanges] = None
   private var touched                       = Set.empty[String]
+  // The keys (lower case) of the tables this warehouse committed past the pinned version. The next
+  // refresh looks at them too: a table made and dropped since is in neither version it compares
+  private var ahead = Set.empty[String]
 
   // The staged changes over their base, or the latest version
   private def current: CatalogReader = synchronized(staged).map(_.overlay).getOrElse(catalog.latest)
@@ -542,20 +545,27 @@ class LogWarehouse(
     val (id, row) = lookup(now, key).getOrElse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${to}: ${key}")
     )
-    val old = catalog.at(from)
+    val old         = catalog.at(from)
+    def checkFrom() = CatalogExpiry.checkRetained(catalog, Some(id), from, name)
     // The table by id, whatever its name then; one created after `from` starts empty, so its
     // first rows are inserts
-    val oldRow = old.table(id)
-    if oldRow.isEmpty && lookup(old, key).nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
+    val oldRow             = old.table(id)
     val (start, startDels) =
-      if oldRow.isEmpty then
-        (Nil, Nil)
-      else
-        (old.files(id), old.deleteFiles(id))
-    CatalogExpiry.checkRetained(catalog, Some(id), from, name)
+      try
+        if oldRow.isEmpty && lookup(old, key).nonEmpty then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
+        if oldRow.isEmpty then
+          (Nil, Nil)
+        else
+          (old.files(id), old.deleteFiles(id))
+      catch
+        case NonFatal(e) =>
+          // An expired version may have lost its partition sets, or be unknown to this process
+          checkFrom()
+          throw e
+    checkFrom()
     val table   = tableAt(now, id, row, Some(as))
     val columns = table.schema.names
     LogTableChanges
@@ -599,6 +609,15 @@ class LogWarehouse(
             .newException(
               s"The log entries of ${name} before version ${first} have expired; " +
                 s"changes() needs a from of at least ${first - 1}, or net: true"
+            )
+        // A snapshot retains `from` alone, not the files that came and went after it
+        val floor = catalog.floor.of(id)
+        if from + 1 < floor then
+          throw StatusCode
+            .VERSION_EXPIRED
+            .newException(
+              s"Versions of ${name} before ${floor} have expired; changes() needs a from of at " +
+                s"least ${floor}, or net: true"
             )
         LogTableChanges.txFiles(
           catalog,
@@ -805,6 +824,7 @@ class LogWarehouse(
     retiredAtExpiry = None
     listedAt.clear()
     touched = Set.empty
+    ahead = Set.empty
     before
   }
 
@@ -927,8 +947,9 @@ class LogWarehouse(
     * Restores table `key` (`restore table`) as table `as` (`key` by default), in one commit that
     * keeps the table's id, so its versions continue: the latest dropped table named `key`, as of
     * the version before its drop, or with `seq` the table named `key` at version `seq`, dropped or
-    * live. Files that differ from that version's are retired and re-added. Returns the table and
-    * the key of the name it no longer has, when it was live under another name
+    * live. Files that differ from that version's are retired and re-added, those with deleted rows
+    * as new files of the rows left. Returns the table and the key of the name it no longer has,
+    * when it was live under another name
     */
   def restoreTable(
       key: String,
@@ -977,35 +998,60 @@ class LogWarehouse(
       .table(id)
       .map(keyOf(latest, _))
       .filterNot(_.equalsIgnoreCase(canonical(target)))
-    val table =
-      committed(target) { (tx, view) =>
+    // Whether the table was dropped at the commit's base and keeps the files of its drop
+    var asDropped     = false
+    val (view, table) =
+      committedView(target) { (tx, view) =>
         // The schema named by the target wins over the table's schema at `at`
-        val in   = requireSchema(view, target).map(tx.ref)
-        val t    = tx.ref(id)
-        val want = c.at(at).files(id)
-        if c.at(at).deleteFiles(id).nonEmpty then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"${name} has delete files at version ${at}, which restore table can't restore yet"
-            )
-        val (now, deletes) =
-          if view.table(id).isDefined then
-            (view.files(id), view.deleteFiles(id))
-          else
-            (c.at(last).files(id), c.at(last).deleteFiles(id))
+        val in = requireSchema(view, target).map(tx.ref)
+        val t  = tx.ref(id)
+        // Before reading the version's files, which expiry keeps only once it is staged
         tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
-        if want.map(_._1) != now.map(_._1) || deletes.nonEmpty then
+        val old                = c.at(at)
+        val now: CatalogReader =
+          if view.table(id).isDefined then
+            view
+          else
+            c.at(last)
+        if !sameFiles(id, old, now) then
           tx.stage(Seq(RetireAll(t)))
+          // A delete file hides only rows dated before it, and the files added here are dated from
+          // this commit, so the rows a delete file leaves of a file go to new files
+          val deletes        = old.deleteFiles(id)
+          val (hidden, want) = old
+            .files(id)
+            .partition((f, p) => LogDeletes.applying(f, p, deletes, pruning = true).nonEmpty)
+          if hidden.nonEmpty then
+            val source = tableAt(old, id, old.table(id).get, only = Some(hidden))
+            val files = writeChunks(tx, t, source.schema, source.scan(ScanSpec()), maxDataFileBytes)
+            val version = tx.overlay.table(tx.overlayId(t)).get.schemaVersion
+            if files.nonEmpty then
+              tx.stage(Seq(filesOp(tx, t, version, files)))
           want
             .groupBy(_._2.schemaVersion)
             .toSeq
             .sortBy(_._1)
             .foreach((v, fs) => tx.stage(Seq(filesOp(tx, t, v, fs.map(_._2.file)))))
+        else if view.table(id).isDefined then
+          // Keeps the live files, which must still be those of version `at` when it commits
+          tx.stage(Nil, Seq(CatalogCondition.NoFileChangeSince(t, tx.base)))
+        else
+          asDropped = true
       }
-    (table, freed)
+    // No condition can say that the table is still dropped: another restore may have committed
+    // first, and changes after it. The table is live now, so restoring again replaces them. Changes
+    // after this commit are of the restored table, and stay
+    val changed = asDropped && seq.isDefined && !sameFiles(id, view, c.at(at))
+    if changed then
+      (restoreTable(key, seq, Some(target))._1, freed)
+    else
+      (table, freed)
 
   end restoreTable
+
+  private def sameFiles(id: LogId, a: CatalogReader, b: CatalogReader): Boolean =
+    a.files(id).map(_._1) == b.files(id).map(_._1) &&
+      a.deleteFiles(id).map(_._1) == b.deleteFiles(id).map(_._1)
 
   // The tables and workspaces of the current branch dropped under the name `key` names, by drop
   private def droppedNamed(key: String): Seq[CatalogExpiry.Dropped] =
@@ -1032,6 +1078,11 @@ class LogWarehouse(
       throw StatusCode
         .VERSION_EXPIRED
         .newException(s"Version ${at} of ${name} has expired: ${oldest}")
+    // A snapshot retains the version, but not the log of the drop
+    if !c.latest.readable(last) then
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(s"${name} was dropped after version ${last}, whose log has expired")
 
   /**
     * Whether `restore table key` (at version `seq`) restores a workspace: `key` names a workspace
@@ -2078,15 +2129,17 @@ class LogWarehouse(
             throw e
         val seq = committedSeq(tx, s"the change of table ${key}")
         if advancePin then
-          advancePinTo(seq)
+          advancePinTo(seq, key)
         catalog.at(seq)
 
   end commit
 
-  // Nothing else committed since the pinned version, so the registered tables stay current
-  private def advancePinTo(seq: Long): Unit = synchronized {
+  // When nothing else committed since the pinned version, the registered tables stay current
+  private def advancePinTo(seq: Long, key: String): Unit = synchronized {
     if seq == pinned + 1 then
       pinned = seq
+    else
+      ahead += canonical(key)
   }
 
   // Commits `tx`, returning its version
@@ -2117,10 +2170,35 @@ class LogWarehouse(
     }
 
   private def committed(key: String)(body: (StagedChanges, CatalogReader) => Unit): WarehouseTable =
-    val view = commit(key)(body)
+    committedView(key)(body)._2
+
+  // Commits as [[commit]] does, returning the catalog at the commit and the table in it
+  private def committedView(key: String)(
+      body: (StagedChanges, CatalogReader) => Unit
+  ): (CatalogReader, WarehouseTable) =
+    var before: Option[LogId] = None
+    val view                  =
+      commit(key) { (tx, view) =>
+        before = lookup(view, key).map(_._1)
+        body(tx, view)
+      }
     touch(key)
-    val (id, row) = require(view, key)
-    tableAt(view, id, row)
+    // By id: a concurrent rename may have committed first, and the name may be another table's
+    val (id, row) = before.flatMap(id => view.table(id).map(id -> _)).getOrElse(require(view, key))
+    val table     =
+      try
+        tableAt(view, id, row)
+      catch
+        case e: WvletLangException if !inTransaction =>
+          // Committed, but the version has expired since: the table as of now
+          val now = catalog.latest
+          tableAt(now, id, now.table(id).getOrElse(throw e))
+    // Another command may have renamed it since `key` was read
+    synchronized {
+      if ahead.contains(canonical(key)) then
+        ahead += canonical(table.name)
+    }
+    (view, table)
 
   /**
     * Compacts the catalog when the inline rows since its last root take more than
@@ -2867,7 +2945,8 @@ class LogWarehouse(
     val view         = catalog.at(tx.base)
     val (t, addRows) =
       if w.append then
-        val (id, row)                    = require(view, w.key)
+        val (id, row) = require(view, w.key)
+        checkColumns(view, id, w.key, w.schema)
         val t                            = tx.ref(id)
         def add(fs: Seq[DataFile]): Unit =
           if fs.nonEmpty then
@@ -2907,7 +2986,7 @@ class LogWarehouse(
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
-    advancePinTo(seq)
+    advancePinTo(seq, key)
     val view      = catalog.at(seq)
     val (id, row) = require(view, key)
     tableAt(view, id, row)
@@ -2915,11 +2994,69 @@ class LogWarehouse(
   override def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable =
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
-      val t         = tx.ref(id)
-      val files     = writeFiles(tx, t, schema, batches)
+      checkColumns(view, id, key, schema)
+      val t     = tx.ref(id)
+      val files = writeFiles(tx, t, schema, batches)
       if files.nonEmpty then
         tx.append(filesOp(tx, t, row.schemaVersion, files))
     }
+
+  // A file has the columns of the schema version it is added at. The command that made the rows may
+  // have read the table before another commit changed its columns
+  private def checkColumns(view: CatalogReader, id: LogId, key: String, schema: Schema): Unit =
+    val columns           = view.schema(id)
+    def widened(f: Field) = columns.exists { (_, c) =>
+      val from = LogWarehouse.catalogName(f.ptype)
+      c.name.equalsIgnoreCase(f.name) && c.dataType != from &&
+      CatalogSemantics.widens(from, c.dataType)
+    }
+    if columns.map(_._2.name.toLowerCase) != schema.names.map(_.toLowerCase) ||
+      schema.fields.exists(widened)
+    then
+      throw columnsChanged(key)
+
+  private def columnsChanged(key: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"The columns of table ${key} changed since this write read them: run it again")
+
+  override def removeRows(key: String, schema: Schema): WarehouseTable =
+    committed(key) { (tx, view) =>
+      // Not a replace, which would create a table that was renamed or dropped since, or undo a
+      // change of its columns
+      val (id, row) = require(view, key)
+      val t         = tx.ref(id)
+      tx.replace(t, filesOp(tx, t, row.schemaVersion, Nil))
+    }
+
+  override def insertUnmatched(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter]
+  ): WarehouseTable =
+    val base = listedBase(key)
+    committed(key) { (tx, view) =>
+      val (id, row) = require(view, key)
+      checkColumns(view, id, key, schema)
+      val t     = tx.ref(id)
+      val files = writeFiles(tx, t, schema, batches)
+      if files.nonEmpty then
+        tx.stage(
+          Seq(filesOp(tx, t, row.schemaVersion, files)),
+          Seq(CatalogCondition.NoMatchingFileSince(t, base, rangesOf(filter, view, id)))
+        )
+    }
+
+  // The version the parts of table `key` were listed at: the block's base inside a transaction
+  private def listedBase(key: String): Long = synchronized(
+    staged.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base)
+  )
+
+  private def rangesOf(
+      filter: Option[ParquetFilter],
+      view: CatalogReader,
+      id: LogId
+  ): Seq[ColumnRange] = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
 
   /**
     * Writes rows by key without reading the table's files (a merge-on-read upsert), in one commit:
@@ -2946,8 +3083,9 @@ class LogWarehouse(
     )
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
-      val t         = tx.ref(id)
-      val ids       = columnIds(view.schema(id), keySchema).map(
+      checkColumns(view, id, key, schema)
+      val t   = tx.ref(id)
+      val ids = columnIds(view.schema(id), keySchema).map(
         _.getOrElse(
           throw StatusCode
             .COLUMN_NOT_FOUND
@@ -2975,12 +3113,18 @@ class LogWarehouse(
       table(key)
     else
       val open = synchronized(staged)
-      val base = synchronized(open.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base))
+      val base = listedBase(key)
       committed(key) { (tx, view) =>
         val (id, row) = require(view, key)
         val t         = tx.ref(id)
         // Inside a transaction block, the parts were listed from the staged changes
         val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)
+        checkColumns(view, id, key, schema)
+        // The rows were read with the columns at the listing, by name
+        if listedView.schema(id).map((i, c) => i -> c.name) !=
+            view.schema(id).map((i, c) => i -> c.name)
+        then
+          throw columnsChanged(key)
         val listed  = listedView.files(id).map((f, p) => absolute(p.file.path) -> f).toMap
         val retired = files.map { f =>
           val fid = listed.getOrElse(
@@ -2996,12 +3140,11 @@ class LogWarehouse(
               .newException(s"Data file ${f} of table ${key} was retired by another commit")
           fid
         }
-        val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
         tx.rewrite(
           t,
           retired,
           filesOp(tx, t, row.schemaVersion, writeFiles(tx, t, schema, batches)),
-          predicate,
+          rangesOf(filter, view, id),
           since = base
         )
       }
@@ -3027,10 +3170,10 @@ class LogWarehouse(
           val latest = catalog.latest
           synchronized(listedAt(key.toLowerCase) = latest.seq)
           latest
-    val (id, _)   = require(view, key)
-    val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
-    val files     = view.files(id, predicate)
-    val parts     = partsOf(view, id, key, files)
+    val (id, _) = require(view, key)
+    checkColumns(view, id, key, schema)
+    val files = view.files(id, rangesOf(filter, view, id))
+    val parts = partsOf(view, id, key, files)
     deletesOf(view, id, key) match
       case None =>
         (parts, () => ())
@@ -3171,6 +3314,10 @@ class LogWarehouse(
       }
     touch(key)
     touch(to)
+    synchronized {
+      if ahead.contains(canonical(key)) then
+        ahead += canonical(to)
+    }
     val (id, row) = require(view, to)
     tableAt(view, id, row)
 
@@ -3192,23 +3339,25 @@ class LogWarehouse(
     else
       val before = catalog.at(pinned)
       val now    = catalog.at(head)
+      val also   = touched ++ ahead
       // A schema rename changes the keys of its tables, but not the tables
       val keysBefore = visibleTables(before).map((id, row) => id -> keyOf(before, row)).toMap
       val keysNow    = visibleTables(now).map((id, row) => id -> (row, keyOf(now, row))).toSeq
       val changed    = keysNow
         .filter { case (id, (_, key)) =>
-          touched.contains(key.toLowerCase) || now.change(id).exists(_.lastChangeSeq > pinned) ||
+          also.contains(key.toLowerCase) || now.change(id).exists(_.lastChangeSeq > pinned) ||
           !keysBefore.get(id).contains(key)
         }
         .map { case (id, (row, _)) =>
           tableAt(now, id, row)
         }
       val names   = keysNow.map(_._2._2.toLowerCase).toSet
-      val dropped = (keysBefore.values.map(_.toLowerCase).toSet ++ touched)
+      val dropped = (keysBefore.values.map(_.toLowerCase).toSet ++ also)
         .filterNot(names.contains)
         .toSeq
       pinned = head
       touched = Set.empty
+      ahead = Set.empty
       (changed, dropped)
   }
 

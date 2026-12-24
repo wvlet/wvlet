@@ -97,6 +97,9 @@ const sidebars: SidebarsConfig = {
           items: ['syntax/connected-components', 'syntax/reachable'],
         },
         'syntax/intervals',
+        'syntax/full-text-search',
+        'syntax/vector-search',
+        'syntax/hybrid-search',
         'syntax/stdlib',
         {
           type: 'category',

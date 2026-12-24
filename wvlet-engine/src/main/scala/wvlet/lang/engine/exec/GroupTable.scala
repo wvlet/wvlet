@@ -1315,8 +1315,10 @@ object GroupTable:
         java.util.Objects.equals(Doubles.boxedKey(values(g)), Doubles.boxedKey(v.get(i)))
       )
 
-    protected def addValue(g: Int, v: Vec, i: Int): Unit = values(g) = v.get(i).asInstanceOf[AnyRef]
-    def result(n: Int): Vec                              =
+    protected def addValue(g: Int, v: Vec, i: Int): Unit =
+      values(g) = FlatDoubles.detach(v.get(i)).asInstanceOf[AnyRef]
+
+    def result(n: Int): Vec =
       val b = VecBuilder(t, n)
       var i = 0
       while i < n do

@@ -1,0 +1,350 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+import wvlet.uni.test.UniTest
+
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+  * A command of one process while another process's command commits between two of its storage
+  * calls, wherever that is: both take effect, or the first one fails and changes nothing
+  */
+class LogConcurrentCommandsTest extends UniTest:
+  import LogConcurrentCommandsTest.*
+
+  private given Context = Context.NoContext
+
+  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+
+  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
+    Batch(
+      Array(
+        Vec.fromValues(PType.Int64, rows.map(_._1)),
+        Vec.fromValues(PType.Int64, rows.map(_._2))
+      ),
+      rows.size
+    )
+  )
+
+  private def contentOf(t: TableSource): Seq[(Long, Long)] =
+    t.scan(ScanSpec())
+      .flatMap(b =>
+        (0 until b.size).map(i =>
+          (b.column(0).get(i).asInstanceOf[Long], b.column(1).get(i).asInstanceOf[Long])
+        )
+      )
+      .toSeq
+      .sorted
+
+  /** A database, and two processes that have it open */
+  private class Database(setup: LogWarehouse => Unit):
+    private val bucket = s"s3://lstore-concurrent-${ids.incrementAndGet()}"
+    private val root   = s"${bucket}/db"
+    LogDatabases.setStore(bucket, MemoryObjectStore())
+    LogWarehouse.create(root)
+    setup(new LogWarehouse(root, LogCatalog.open(LogDatabases.storage(root))))
+
+    val storage = InterruptedStorage(LogDatabases.storage(root))
+    val first   = new LogWarehouse(root, LogCatalog.open(storage))
+    val second  = new LogWarehouse(root, LogCatalog.open(LogDatabases.storage(root)))
+
+    def reopened(): LogWarehouse =
+      new LogWarehouse(root, LogCatalog.open(LogDatabases.storage(root)))
+
+  /**
+    * Runs `command` in the first process with `other` in the second one before each of the first
+    * one's storage calls in turn, on a new database each time. `check` takes the failure of
+    * `command`, if it failed
+    */
+  private def interrupted(setup: LogWarehouse => Unit)(command: LogWarehouse => Unit)(
+      other: LogWarehouse => Unit
+  )(check: (LogWarehouse, Option[Throwable]) => Unit): Unit =
+    var at    = 1
+    var stops = true
+    while stops do
+      val db = Database(setup)
+      db.storage
+        .arm(at) {
+          // After the first command's commit, it may have nothing left to do
+          try
+            other(db.second)
+          catch
+            case _: WvletLangException =>
+        }
+      val failure =
+        try
+          command(db.first)
+          None
+        catch
+          case e: WvletLangException =>
+            Some(e)
+      stops = !db.storage.isArmed
+      db.storage.disarm()
+      if stops then
+        check(db.reopened(), failure)
+      at += 1
+    // Several storage calls to stop at
+    at > 4 shouldBe true
+
+  private def upsert(w: LogWarehouse, k: Long, v: Long): Unit =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    engine.catalog.register(MemTable("src", schema, batches(k -> v)))
+    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    val src   = TableScan(
+      TableName("src"),
+      SchemaType(None, Name.typeName("src"), types),
+      types,
+      NoSpan
+    )
+    TableWriter(engine, n => Option.when(n != "src")(w)).appendTo("t", src, keys = Seq("k"))
+    ()
+
+  test("should not insert a key twice when two keyed appends find no row of it") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(upsert(_, 2, 20))(upsert(_, 2, 21)) {
+      (w, failure) =>
+        val rows = contentOf(w.table("t"))
+        rows.map(_._1) shouldBe Seq(1L, 2L)
+        failure.foreach { e =>
+          e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          rows.last shouldBe (2L -> 21L)
+        }
+    }
+  }
+
+  test("should keep keyed appends of keys apart from each other from conflicting") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(upsert(_, 2, 20))(upsert(_, 9, 90)) {
+      (w, failure) =>
+        failure shouldBe None
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L, 9L -> 90L)
+    }
+  }
+
+  test("should restore the version it names while the table changes") {
+    var restored = Seq.empty[(Long, Long)]
+    // Version 2 has no rows, as the table when the restore starts
+    interrupted { w =>
+      w.replace("t", schema, batches(1L -> 10L))
+      w.removeRows("t", schema)
+      ()
+    } { w =>
+      restored = contentOf(w.restoreTable("t", Some(2), None)._1)
+    } { w =>
+      w.append("t", schema, batches(2L -> 20L))
+      ()
+    } { (w, failure) =>
+      if failure.isEmpty then
+        restored shouldBe Nil
+      else
+        contentOf(w.table("t")) shouldBe Seq(2L -> 20L)
+    }
+  }
+
+  test("should restore the version of a dropped table it names while another restore runs") {
+    var restored = Seq.empty[(Long, Long)]
+    interrupted { w =>
+      w.replace("t", schema, batches(1L -> 10L))
+      w.drop("t")
+      ()
+    } { w =>
+      restored = contentOf(w.restoreTable("t", Some(1), None)._1)
+    } { w =>
+      w.restoreTable("t", None, None)
+      w.append("t", schema, batches(2L -> 20L))
+      ()
+    } { (_, failure) =>
+      failure shouldBe None
+      restored shouldBe Seq(1L -> 10L)
+    }
+  }
+
+  test("should keep rows appended to a dropped table right after its restore") {
+    var appended = false
+    interrupted { w =>
+      w.replace("t", schema, batches(1L -> 10L))
+      w.drop("t")
+      appended = false
+    } { w =>
+      w.restoreTable("t", Some(1), None)
+      ()
+    } { w =>
+      // Fails until the restore has committed
+      w.append("t", schema, batches(2L -> 20L))
+      appended = true
+    } { (w, failure) =>
+      failure shouldBe None
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L) ++ Option.when(appended)(2L -> 20L)
+    }
+  }
+
+  test("should not report a committed write as failed when its table got another name") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      w.append("t", schema, batches(2L -> 20L))
+      ()
+    } { w =>
+      w.rename("t", "u")
+      ()
+    } { (w, failure) =>
+      contentOf(w.table("u")).size shouldBe (
+        if failure.isDefined then
+          1
+        else
+          2
+      )
+    }
+  }
+
+  // Every row of `t`, whose files must all have the table's three columns
+  private def wide(w: LogWarehouse): Seq[Seq[Any]] = w
+    .table("t")
+    .scan(ScanSpec())
+    .flatMap(b => (0 until b.size).map(i => (0 until 3).map(b.column(_).get(i))))
+    .toSeq
+    .sortBy(_.head.asInstanceOf[Long])
+
+  private def addColumn(w: LogWarehouse): Unit =
+    w.alter(
+      "t",
+      Seq(TableAlteration.AddColumn(Field("w", PType.Int64))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    ()
+
+  test("should not write rows without a column that another command added") {
+    Seq[LogWarehouse => Unit](
+      _.append("t", schema, batches(2L -> 20L)),
+      upsert(_, 2, 20),
+      upsert(_, 1, 11)
+    ).foreach { write =>
+      var refused = 0
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(write)(addColumn) { (w, failure) =>
+        failure.foreach { e =>
+          refused += 1
+          e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          wide(w) shouldBe Seq(Seq(1L, 10L, null))
+        }
+        // The column is there unless the write had committed before its first stop
+        if w.table("t").schema.size == 3 then
+          wide(w).map(_.last).distinct shouldBe Seq(null)
+      }
+      refused > 0 shouldBe true
+    }
+  }
+
+  test("should not keep a deleted name by deleting every row of a table renamed meanwhile") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      w.removeRows("t", schema)
+      ()
+    } { w =>
+      w.rename("t", "u")
+      ()
+    } { (w, failure) =>
+      w.tables.map(_.name) shouldBe Seq("u")
+      contentOf(w.table("u")).isEmpty shouldBe failure.isEmpty
+    }
+  }
+
+  test("should not report a committed write as failed when its version has expired since") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      w.replace("t", schema, batches(2L -> 20L))
+      ()
+    } { w =>
+      w.append("t", schema, batches(3L -> 30L))
+      w.append("t", schema, batches(4L -> 40L))
+      w.catalog
+        .expire(Some(RetentionPolicy(0, 1, 0)), System.currentTimeMillis() + 4 * 24 * 3600 * 1000L)
+      ()
+    } { (w, failure) =>
+      failure.foreach { e =>
+        // A pass so late also discards changes that were staged before it
+        e.getMessage.contains("were discarded") ||
+        e.asInstanceOf[WvletLangException].statusCode == StatusCode.COMMIT_CONFLICT shouldBe true
+        contentOf(w.table("t")).map(_._1) shouldBe Seq(1L, 3L, 4L)
+      }
+    }
+  }
+
+  test("should forget a table it made that another command dropped before the next refresh") {
+    val db = Database(_ => ())
+    db.second.replace("other", schema, batches(9L -> 90L))
+    db.first.replace("t", schema, batches(1L -> 10L))
+    db.first.replace("v", schema, batches(1L -> 10L))
+    db.first.rename("v", "u")
+    db.second.drop("t")
+    db.second.drop("u")
+    db.first.refresh()._2.sorted shouldBe Seq("t", "u", "v")
+  }
+
+  test("should forget the new name of a table renamed while it wrote, once that is dropped") {
+    val underNewName = (1 to 8).count { at =>
+      val db = Database(_.replace("t", schema, batches(1L -> 10L)))
+      db.storage
+        .arm(at) {
+          db.second.rename("t", "u")
+          ()
+        }
+      val name =
+        try
+          db.first.append("t", schema, batches(2L -> 20L)).name
+        catch
+          case _: WvletLangException =>
+            ""
+      db.storage.disarm()
+      if name == "u" then
+        db.second.drop("u")
+        db.first.refresh()._2 shouldContain "u"
+      name == "u"
+    }
+    underNewName > 0 shouldBe true
+  }
+
+  test("should say that a dropped table's version expired when only a snapshot retains it") {
+    val db = Database(_ => ())
+    val w  = db.first
+    w.replace("t", schema, batches(1L -> 10L))
+    w.createSnapshot("s")
+    w.append("t", schema, batches(2L -> 20L))
+    w.drop("t")
+    (1 to 3).foreach(i => w.replace("o", schema, batches(i.toLong -> 0L)))
+    w.catalog
+      .expire(Some(RetentionPolicy(0, 1, 0)), System.currentTimeMillis() + 4 * 24 * 3600 * 1000L)
+    val e = intercept[WvletLangException](w.restoreTable("t", Some(1), None))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    e.getMessage shouldContain "whose log has expired"
+  }
+
+end LogConcurrentCommandsTest
+
+object LogConcurrentCommandsTest:
+  private val ids = AtomicInteger()

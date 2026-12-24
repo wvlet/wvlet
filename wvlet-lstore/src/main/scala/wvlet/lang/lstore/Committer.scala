@@ -18,6 +18,7 @@ import wvlet.uni.util.ULID
 
 import java.io.IOException
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /** The outcome of a submitted transaction */
 enum CommitResult:
@@ -220,7 +221,15 @@ class Committer(
           if rules.defers(txs, p.tx) then
             deferred :+= p
           else
-            rules.validate(base, txs, p.tx) match
+            val refused =
+              try
+                rules.validate(base, txs, p.tx)
+              catch
+                // The state at `base` can't be read, so nothing is written. After an accepted
+                // transaction, an error may be of that one, which stops the committer
+                case NonFatal(e) if txs.isEmpty =>
+                  Some(s"its conditions can't be checked: ${e.getMessage}")
+            refused match
               case None =>
                 accepted :+= p
                 txs :+= p.tx

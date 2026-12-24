@@ -259,6 +259,33 @@ trait array[A] = {
 
 -- array functions specific to numeric elements
 trait array[A of numeric] = {
+  -- Vector functions, e.g. the distance of an embedding to a query vector. They compute in doubles.
+  -- A NULL vector gives NULL, and vectors of different lengths are an error. So is a vector with a
+  -- NULL element, except on Trino, where the result is NULL
+
+  -- Euclidean (L2) distance to the other vector
+  -- @example [1.0, 2.0].euclidean_distance([4.0, 6.0])
+  def euclidean_distance(other: any) in duckdb: double = sql"list_distance(${this}::double[], ${other}::double[])"
+  def euclidean_distance(other: any) in wvlet: double = sql"list_distance(${this}, ${other})"
+  def euclidean_distance(other: any) in trino: double = sql"euclidean_distance(${this}, ${other})"
+  -- Inner (dot) product with the other vector. A larger one means nearer
+  -- @example [1.0, 2.0].inner_product([3.0, 4.0])
+  def inner_product(other: any) in duckdb: double = sql"list_inner_product(${this}::double[], ${other}::double[])"
+  def inner_product(other: any) in wvlet: double = sql"list_inner_product(${this}, ${other})"
+  def inner_product(other: any) in trino: double = sql"dot_product(${this}, ${other})"
+  -- Cosine similarity to the other vector: 1 for the same direction, 0 for orthogonal vectors, and
+  -- -1 for opposite ones. NaN when a vector is all zeros (an error on Trino)
+  -- @example [1.0, 0.0].cosine_similarity([1.0, 1.0]).round(4)
+  def cosine_similarity(other: any) in duckdb: double = sql"list_cosine_similarity(${this}::double[], ${other}::double[])"
+  def cosine_similarity(other: any) in wvlet: double = sql"list_cosine_similarity(${this}, ${other})"
+  def cosine_similarity(other: any) in trino: double = sql"cosine_similarity(${this}, ${other})"
+  -- Cosine distance to the other vector, 1 - cosine_similarity: 0 for the same direction, up to 2.
+  -- NaN when a vector is all zeros (an error on Trino)
+  -- @example [1.0, 0.0].cosine_distance([0.0, 1.0])
+  def cosine_distance(other: any) in duckdb: double = sql"list_cosine_distance(${this}::double[], ${other}::double[])"
+  def cosine_distance(other: any) in wvlet: double = sql"list_cosine_distance(${this}, ${other})"
+  def cosine_distance(other: any) in trino: double = sql"cosine_distance(${this}, ${other})"
+
   -- Sum of the values
   -- @example from [[1], [2], [3]] as t(x) agg x.sum
   def sum: A = sql"sum(${this})"

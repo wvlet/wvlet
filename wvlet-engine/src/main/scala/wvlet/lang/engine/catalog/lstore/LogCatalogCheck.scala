@@ -123,9 +123,10 @@ end CatalogCheck
   * Checks an L-Store database (`wvlet catalog check`, `call check()`), reading only: on every
   * branch, the log's checksums and that its seqs are dense from 1; that every data file and
   * partition set a log record names exists with the size and checksum of its entry; that each root
-  * is adopted and gives the reads of full replay at its seq, and the state hash it recorded; and
-  * the state hash at the latest version ([[CatalogStateHash]]). A missing file or partition set
-  * that no retained version reads was deleted by expiry and is not an issue
+  * is adopted and gives the reads of full replay at its seq, unless expiry deleted what they need,
+  * and the state hash it recorded; and the state hash at the latest version ([[CatalogStateHash]]).
+  * A missing file or partition set that no retained version reads was deleted by expiry and is not
+  * an issue
   */
 object LogCatalogCheck:
   def run(database: LogStorage): CatalogCheck =
@@ -149,7 +150,8 @@ object LogCatalogCheck:
       branches
         .map { name =>
           val storage = LogBranches.storage(database, name)
-          val first   = checkLog(storage, name, truncated, issues, files, sets, records)
+          val horizon = horizonOf(database, name)
+          val first   = checkLog(storage, name, truncated, horizon, issues, files, sets, records)
           checkBranch(database, storage, name, first, issues, files, sets)
         }
         .unzip
@@ -313,12 +315,26 @@ object LogCatalogCheck:
 
   end checkDataFile
 
+  // The highest horizon a truncation marked in the log of branch `name` or of its parents
+  private def horizonOf(database: LogStorage, name: String): Long =
+    try
+      val own =
+        LogTruncationMarks
+          .readAfter(LogBranches.storage(database, name), LogTruncationMarks.Empty)
+          .horizon
+      LogBranches.read(database, name).fold(own)(b => own.max(horizonOf(database, b.parent)))
+    catch
+      case NonFatal(_) =>
+        0L
+
   // Reads every log record of the branch, collecting the files and partition sets they name; the
-  // first seq, or None when a record can't be read. A truncated log may start after seq 1
+  // first seq, or None when a record can't be read. A truncated log may start after seq 1, and
+  // that of a branch may keep batches of its parent before those it lost below `horizon`
   private def checkLog(
       storage: LogStorage,
       branch: String,
       truncated: Boolean,
+      horizon: Long,
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
       files: mutable.Map[String, DataFile],
       sets: mutable.Map[String, (PartitionSet, Int)],
@@ -326,7 +342,7 @@ object LogCatalogCheck:
   ): Option[Long] =
     val paths = listAll(storage, "log/")
     var ok    = true
-    val first = paths
+    var first = paths
       .headOption
       .flatMap(p =>
         try
@@ -349,7 +365,9 @@ object LogCatalogCheck:
         ok = false
         issues += CheckIssue("log", path, s"isn't a log record name (branch ${branch})")
       else
-        if seq != prev + 1 then
+        if seq > prev + 1 && seq <= horizon then
+          first = seq
+        else if seq != prev + 1 then
           ok = false
           issues +=
             CheckIssue(
@@ -575,11 +593,17 @@ object LogCatalogCheck:
                     issue(s"has an index of other files than its partition set ${s.set.path}")
                 }
             )
-          val expected = stateHash(replay.at(seq), path, issues)
+          // An expired version may have lost its partition sets, and is compared if it didn't
+          val unread   = Seq.newBuilder[CheckIssue]
+          val expected = stateHash(replay.at(seq), path, unread)
           // The latest root reads the head, which the branch check covers
           if !latest then
             issues ++= schemaIssues(withRoot.at(until), path)
-          val actual = stateHash(withRoot.at(seq), path, issues)
+          val actual = stateHash(withRoot.at(seq), path, unread)
+          val found  = unread.result()
+          // Reads the floors after the failure, so a pass that ran meanwhile counts
+          if found.nonEmpty && !hasExpired(replay, seq) then
+            issues ++= found
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
           // A root replaces replay up to its seq, so the commits and changes that commit
@@ -612,6 +636,14 @@ object LogCatalogCheck:
     end try
 
   end checkRoot
+
+  // Whether version `seq` of branch `c` is below the floor of the catalog or of some table, and no
+  // snapshot retains it
+  private def hasExpired(c: LogCatalog, seq: Long): Boolean =
+    val floor = RetentionRecord.latest(c.database)._2.floorOf(c.branchId)
+    seq <
+      (floor.tables.values.toSeq :+ floor.floor).max &&
+      !c.latest.snapshots.exists((_, s) => s.seq == seq && s.table.isEmpty)
 
   /**
     * The schema rules `view` breaks: a table in a schema that doesn't exist, a table name taken

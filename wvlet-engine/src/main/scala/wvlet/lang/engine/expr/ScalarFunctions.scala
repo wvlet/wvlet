@@ -1292,6 +1292,7 @@ object ScalarFunctions:
       }
     }
     BinaryFunctions.registrations.foreach((names, counts, b) => reg(names*)(counts)(b))
+    VectorDistance.registrations.foreach((names, counts, b) => reg(names*)(counts)(b))
     reg("uuid")(exactly(0)) { args =>
       RowFn("uuid", Nil, PType.Str, _ => randomUUID(), nullSafe = true)
     }
@@ -1301,6 +1302,8 @@ object ScalarFunctions:
     reg("nanoid")(exactly(0, 1, 2)) { args =>
       IdFunctions.bindNanoid(args.take(1) ++ args.drop(1).map(stringArg("nanoid", _)))
     }
+    reg("highlight")(exactly(5))(SearchFunctions.bindHighlight)
+    reg("snippet")(exactly(6))(SearchFunctions.bindSnippet)
     reg("to_uuid")(exactly(1)) { args =>
       fn("to_uuid", Seq(stringArg("to_uuid", args.head)), PType.Str)(a =>
         IdFunctions.toUUID(a(0).asInstanceOf[String]).toString
