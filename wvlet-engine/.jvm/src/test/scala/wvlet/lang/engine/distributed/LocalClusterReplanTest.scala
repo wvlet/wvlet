@@ -221,6 +221,9 @@ class LocalClusterReplanTest extends UniTest:
     declined.broadcastSwitches.get() shouldBe 0L
     declined.copartitionedJoins.get() shouldBe 1L
     onCluster(sql, verified, OptimizerOptions()).copartitionedJoins.get() shouldBe 0L
+    // Turned down as copying them costs more than exchanging the probe
+    val checked = onCluster(sql, verified.withProbeCheckBytes(1), OptimizerOptions())
+    checked.broadcastSwitches.get() + checked.copartitionedJoins.get() > 0L shouldBe true
   }
 
   test("should coalesce small buckets of an aggregation's input") {
