@@ -1342,7 +1342,8 @@ enum Optimization(val name: String):
 
   /**
     * The partial aggregates of a two-phase aggregation stop grouping once they keep nearly every
-    * row as its own group, and pass the rows to the final aggregate as one-row partial results
+    * row as its own group, and pass the rows to the final aggregate as one-row partial results. The
+    * unmatched rows of a right / full join decide apart from the joined ones
     */
   case AdaptivePartialAggs extends Optimization("adaptive_partial_aggs")
 
