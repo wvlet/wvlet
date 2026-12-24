@@ -270,7 +270,7 @@ class SltRunner(
               done(s.line, s.sql, SltOutcome.Skipped(excludedBy(s.conditions).get))
           else if failsAsQuery(s) then
             if only.forall(_ == s.line) then
-              done(s.line, s.sql, stoppable(mustFail(dialect.rewrite(replaced(s.sql)))))
+              done(s.line, s.sql, stoppable(mustFail(s.line, dialect.rewrite(replaced(s.sql)))))
           else if !DuckDBDialect.logs(s.sql) then
             stoppable {
               statement(s.copy(sql = replaced(s.sql)))
@@ -683,6 +683,16 @@ class SltRunner(
       .orElse(unreadableFor(sql))
 
     /** A query that DuckDB's file says is rejected, and that DuckDB rejects */
+    private def mustFail(line: Int, sql: String): SltOutcome =
+      val place = s"${file}:${line}"
+      DuckDBDialect.unstableReason(place, sql) match
+        case Some(reason) =>
+          if DuckDBDialect.endsFile(place) then
+            stopped = Some("after a query that expects DuckDB's time limit")
+          SltOutcome.Skipped(reason)
+        case None =>
+          mustFail(sql)
+
     private def mustFail(sql: String): SltOutcome =
       val reason = notComparable(sql)
       underLimit(sql)(duckdb(sql)) match

@@ -153,6 +153,9 @@ TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	t
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	337	the engine accepts what must fail	2a4e2d95535a	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	342	the engine accepts what must fail	7387d63bb106	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_approx_quantile_timetz.test	18	rows differ	464688735797	1
+TIMETZ, TIME_NS and TIME values are kept as text	collate/collate_group_subquery.test	13	rows differ	cbb2902206f0	1
+TIMETZ, TIME_NS and TIME values are kept as text	collate/collate_group_subquery.test	21	rows differ	2f95be8670cb	1
+TIMETZ, TIME_NS and TIME values are kept as text	collate/collate_group_subquery.test	28	rows differ	2e0272f25e73	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	14	rows differ	102f163bede3	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	29	rows differ	ce69d9b9a328	1
 TIMETZ, TIME_NS and TIME values are kept as text	upsert/upsert_conflict_key_type.test	301	rows differ	c94e625a1de6	1
@@ -174,6 +177,7 @@ UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	5068
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	rows differ	1138a644d89a	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
 VARIANT is an unknown type	collate/collate_distinct_aggregate.test	62	rows differ	49733496afb8	1
+VARIANT is an unknown type	execution/physical_verify_vector.test	132	same values, other class	9b925461193b	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
@@ -192,6 +196,7 @@ VARIANT is an unknown type	types/variant/json_cast.test	149	rows differ	85949e22
 VARIANT is an unknown type	types/variant/json_cast.test	19	rows differ	b159a3faac1d	1
 VARIANT is an unknown type	types/variant/json_cast.test	70	same values, other class	0f5b9c82ecbc	1
 VARIANT is an unknown type	types/variant/json_cast.test	80	rows differ	761f29c9dd5a	1
+VARIANT is an unknown type	types/variant/json_cast.test	85	rows differ	3cb4d4147834	1
 VARIANT is an unknown type	types/variant/json_cast.test	9	rows differ	99453f41feca	1
 VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	18	rows differ	8c17327eee11	1
 VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows differ	9cd86e20e2e8	1
