@@ -105,11 +105,11 @@ case class TaskHeartbeatRequest(
   * What to do with the tasks of a heartbeat.
   *
   * @param cancel
-  *   job ids to stop, and to report as canceled
+  *   attempts to stop, and to report as canceled
   * @param unknown
-  *   job ids to stop without a report: the server gave them up
+  *   attempts to stop without a report: the server gave them up, and may run the job under another
   */
-case class TaskHeartbeatResponse(cancel: Seq[String] = Nil, unknown: Seq[String] = Nil)
+case class TaskHeartbeatResponse(cancel: Seq[TaskAttempt] = Nil, unknown: Seq[TaskAttempt] = Nil)
 
 /**
   * More output of a running task. `offset` is where `text` begins, in bytes of UTF-8, counted from

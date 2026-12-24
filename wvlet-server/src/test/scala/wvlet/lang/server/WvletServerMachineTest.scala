@@ -76,7 +76,8 @@ class WvletServerMachineTest extends WvletDITest:
       }
     withRpc(aliceKey)(_.JobApi.cancelJob(JobRequest(id))).state shouldBe JobState.RUNNING
     withRpc(daveKey) { runner =>
-      runner.MachineApi.heartbeat(TaskHeartbeatRequest("box", Seq(attempt))).cancel shouldBe Seq(id)
+      runner.MachineApi.heartbeat(TaskHeartbeatRequest("box", Seq(attempt))).cancel shouldBe
+        Seq(attempt)
       runner
         .MachineApi
         .finishTask(TaskFinishRequest("box", attempt, TaskOutcome.CANCELED))

@@ -10,6 +10,7 @@ https://wvlet.org/wvlet/docs/usage/remote-server#commands-on-machines
 import argparse
 import codecs
 import fcntl
+import http.client
 import json
 import os
 import signal
@@ -69,6 +70,17 @@ def supervise():
         except (ProcessLookupError, PermissionError):
             pass  # nothing is left of the group
 
+    # The runner stops it through stdin. Handlers, as the command would inherit ignored signals
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: None)
+
+    def is_group_alive():
+        try:
+            os.killpg(state["process"].pid, 0)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+
     def listen():
         for _ in sys.stdin:
             go.set()
@@ -106,7 +118,12 @@ def supervise():
         except OSError as e:
             print("error", e, flush=True)
             os._exit(0)
+    print("pid", state["process"].pid, flush=True)
     code = state["process"].wait()
+    # The shell may end before what it ran, which gets its time to stop too
+    until = time.monotonic() + STOP_GRACE
+    while state["stopped"] and is_group_alive() and time.monotonic() < until:
+        time.sleep(0.1)
     ended.set()
     # What it left in the background would use the machine unseen
     kill(signal.SIGKILL)
@@ -131,7 +148,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Server:
     def __init__(self, url, token):
         self.url, self.token = url.rstrip("/"), token
-        self.opener = urllib.request.build_opener(NoRedirect)
+        # A proxy would get the token of a plain http request
+        proxies = [urllib.request.ProxyHandler({})] if self.url.startswith("http:") else []
+        self.opener = urllib.request.build_opener(NoRedirect, *proxies)
 
     def call(self, method, request, timeout=30):
         headers = {"Content-Type": "application/json"}
@@ -146,6 +165,8 @@ class Server:
             if 300 <= e.code < 500 and e.code not in (408, 429):
                 raise Refused(f"{method}: {e.code} {text}") from None
             raise OSError(f"{method}: {e.code} {text}") from None
+        except http.client.HTTPException as e:
+            raise OSError(f"{method}: the answer broke off ({type(e).__name__})") from None
         except ValueError as e:
             raise OSError(f"{method}: not an answer of a wvlet server ({e})") from None
 
@@ -227,6 +248,10 @@ class Output:
                     return self.sent, text
                 n = max(n // 2, 4)
 
+    def has_more(self):
+        with self.changed:
+            return bool(self.head) or self.closed
+
     def acknowledge(self, size):
         """The server has the first `size` bytes. False if it takes no more"""
         with self.changed:
@@ -293,7 +318,7 @@ class Task:
                 return
             if not self.output.acknowledge(answer["size"]):
                 return  # past the server's limit
-            if not self.output.closed:
+            if not self.output.has_more():
                 time.sleep(LOG_DELAY)
 
     def run(self):
@@ -341,9 +366,23 @@ class Task:
         timer.daemon = True
         timer.start()
         self.tell("go")
-        result = self.supervisor.stdout.read().strip()
+        pid, result = None, ""
+        for line in self.supervisor.stdout:
+            kind, _, rest = line.strip().partition(" ")
+            if kind == "pid":
+                pid = int(rest)
+            else:
+                result = line.strip()
         timer.cancel()
         self.supervisor.wait()
+        if pid and not result:
+            # Something killed the supervisor: the command has lost the machine's lock
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            say(f"{self.id}: the process that watches the command was killed")
+            self.stop("UNKNOWN")
         # Something the command started may have left its group and still hold the output
         reader.join(2)
         self.output.close()
@@ -394,9 +433,9 @@ class Runner:
                 say("No answer to a heartbeat:", e)
                 continue
             for t in tasks:
-                if t.id in answer["unknown"]:
+                if t.attempt in answer["unknown"]:
                     t.stop("UNKNOWN")
-                elif t.id in answer["cancel"]:
+                elif t.attempt in answer["cancel"]:
                     t.stop("CANCELED")
 
     def lease(self):

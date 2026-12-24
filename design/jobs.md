@@ -39,6 +39,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 - [`TaskLogs`](../wvlet-server/src/main/scala/wvlet/lang/server/job/TaskLogs.scala) keeps the output in `<jobs-dir>/task-logs`, a file per job, outside the job store and its mirror. `appendLog` carries a byte offset, so a resent part isn't added twice, and is accepted only from the attempt that runs. A runner sends all output before `finishTask`. A lost log never changes a job's state.
 - [`runner.py`](../scripts/runner/runner.py) is Python because the JVM can't take the `flock(2)` locks that the machines' other users hold, and a JVM beside a benchmark costs memory. Rules it keeps:
   - A supervisor process per task holds the machine's lock and starts the command in its own session. The runner's end closes the supervisor's stdin, so a killed runner leaves no command behind.
+  - A command whose supervisor was killed has lost the machine's lock, so the runner stops it and lets the lease end as LOST.
   - The command starts only after the lock is held and `startTask` was accepted. While the server is away, running commands go on.
   - It follows no redirects, refuses plain `http` beyond loopback, and removes its token from the command's environment. The command runs as the same user, so this only prevents accidents: give the runner's account nothing but `serve`.
 - Security. Running commands is worth more than running queries, so keep each of these:

@@ -55,6 +55,9 @@ class MachineTasks(
   // How long a silent runner keeps its tasks
   private val leaseMillis = config.leaseSeconds * 1000
 
+  // The server waits for open calls when it stops
+  private val maxPollMillis = (leaseMillis / 3).min(MaxPollMillis)
+
   /** How often runners should send heartbeats */
   val heartbeatMillis: Long = leaseMillis / 12
 
@@ -387,7 +390,7 @@ class MachineTasks(
   /** Waits up to `waitMillis` for a task of a machine */
   def lease(runner: Principal, r: TaskLeaseRequest): TaskLeaseResponse =
     requireServe(runner, r.machine)
-    val until = System.nanoTime() + r.waitMillis.max(0).min(MaxPollMillis) * 1000000L
+    val until = System.nanoTime() + r.waitMillis.max(0).min(maxPollMillis) * 1000000L
     lock.synchronized {
       takeOver(r.machine, r.runnerId)
       def isCurrent            = runners.get(r.machine).exists(_.current == r.runnerId)
@@ -478,8 +481,8 @@ class MachineTasks(
         t.waitsForMachine = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
       }
       TaskHeartbeatResponse(
-        cancel = live.filter(_.job.cancelRequestedAt.isDefined).map(_.job.jobId),
-        unknown = unknown.map(_.jobId)
+        cancel = known.filter(a => tasks(a.jobId).job.cancelRequestedAt.isDefined),
+        unknown = unknown
       )
     }
 
@@ -487,7 +490,13 @@ class MachineTasks(
   def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended =
     requireServe(runner, r.machine)
     if lock.synchronized(held(r.machine, r.attempt).exists(_.isRunning)) then
-      TaskLogAppended(true, logs.append(r.attempt.jobId, r.offset, r.text))
+      try
+        TaskLogAppended(true, logs.append(r.attempt.jobId, r.offset, r.text))
+      catch
+        // The runner would send it again and again, and never report the end of the task
+        case NonFatal(e) =>
+          warn(s"Could not keep the log of ${r.attempt.jobId}: ${e.getMessage}")
+          TaskLogAppended(false)
     else
       TaskLogAppended(false)
 
@@ -506,7 +515,7 @@ class MachineTasks(
     def state = store.get(job.jobId).map(_.state).getOrElse(JobState.LOST)
     r.offset
       .foreach { at =>
-        logs.await(job.jobId, at, r.waitMillis.max(0).min(MaxPollMillis))(state.isFinished)
+        logs.await(job.jobId, at, r.waitMillis.max(0).min(maxPollMillis))(state.isFinished)
       }
     // Before the log is read: the last output comes before the final state
     val stateBefore = state
@@ -661,7 +670,7 @@ object MachineTasks:
   /** The target of a task that may run on any machine, until it starts */
   val AnyMachine: String = "any"
 
-  /** The longest time a call waits. The server waits for open calls when it stops */
+  /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L
 
   // The process that serves a machine, and those before it

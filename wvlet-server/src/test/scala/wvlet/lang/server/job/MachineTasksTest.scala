@@ -170,7 +170,7 @@ class MachineTasksTest extends UniTest:
       e.pass(15)
       (e.state(id), e.job(id).statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
       // The runner comes back: it must stop the command, and its report comes too late
-      e.beat("big", l).unknown shouldBe Seq(id)
+      e.beat("big", l).unknown shouldBe Seq(l.attempt)
       e.finish(l, "big", TaskOutcome.EXITED, Some(0)) shouldBe false
       e.state(id) shouldBe JobState.LOST
       e.lease("big") shouldBe None
@@ -272,7 +272,7 @@ class MachineTasksTest extends UniTest:
       val leased  = e.lease("big").get
       e.restart()
       e.state(runs) shouldBe JobState.RUNNING
-      e.beat("big", running, leased) shouldBe TaskHeartbeatResponse(unknown = Seq(waits))
+      e.beat("big", running, leased) shouldBe TaskHeartbeatResponse(unknown = Seq(leased.attempt))
       e.start(leased, "big") shouldBe false
       e.run("big").attempt.jobId shouldBe waits
       e.finish(running, "big", TaskOutcome.EXITED, Some(0)) shouldBe true
@@ -289,7 +289,7 @@ class MachineTasksTest extends UniTest:
       e.job(id).cancelRequestedAt.isDefined shouldBe true
       // A restarted server still knows
       e.restart()
-      e.beat("big", l).cancel shouldBe Seq(id)
+      e.beat("big", l).cancel shouldBe Seq(l.attempt)
       e.finish(l, "big", TaskOutcome.CANCELED) shouldBe true
       e.state(id) shouldBe JobState.CANCELED
     }
@@ -313,7 +313,7 @@ class MachineTasksTest extends UniTest:
       codeOf(e.tasks.started(alice, "big", l.attempt)) shouldBe StatusCode.PERMISSION_DENIED
       // The runner of another machine can't touch it
       e.start(l, "small") shouldBe false
-      e.beat("small", l).unknown shouldBe Seq(id)
+      e.beat("small", l).unknown shouldBe Seq(l.attempt)
       e.start(l, "big") shouldBe true
       e.finish(l, "small", TaskOutcome.EXITED, Some(0)) shouldBe false
       e.state(id) shouldBe JobState.RUNNING

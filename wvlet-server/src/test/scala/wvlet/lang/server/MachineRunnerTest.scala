@@ -241,6 +241,39 @@ class MachineRunnerTest extends UniTest:
     }
   }
 
+  test("should give all processes of a canceled command time to clean up") {
+    withEnv { e =>
+      e.runner()
+      val child =
+        "trap 'sleep 1; touch cleaned; exit' TERM; touch ready; while :; do sleep 0.1; done"
+      val id = e.submit(TaskSpec(s"bash -c \"${child}\"; echo next"))
+      e.await("the start")(Files.exists(e.file("ready")))
+      e.cancel(id)
+      e.awaitState(id, JobState.CANCELED)
+      Files.exists(e.file("cleaned")) shouldBe true
+    }
+  }
+
+  test("should finish a task whose output can't be kept") {
+    withEnv { e =>
+      Files.writeString(e.dir.resolve("jobs/task-logs"), "not a folder")
+      e.runner()
+      e.awaitState(e.submit(TaskSpec("echo lost; exit 5")), JobState.FAILED).exitCode shouldBe
+        Some(5)
+    }
+  }
+
+  test("should stop a command whose supervisor was killed, and not report it") {
+    withEnv { e =>
+      e.runner()
+      val id = e.submit(TaskSpec(s"echo $$PPID > supervisor.pid; ${longCommand("main.pid")}"))
+      e.await("the start")(e.log(id).nonEmpty)
+      ProcessHandle.of(Files.readString(e.file("supervisor.pid")).trim.toLong).get.destroyForcibly()
+      e.await("the end of the command")(!e.isAlive("main.pid"))
+      e.awaitState(id, JobState.LOST)
+    }
+  }
+
   test("should go on with a command while the server restarts") {
     withEnv { e =>
       e.runner()
