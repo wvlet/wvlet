@@ -116,6 +116,13 @@ if [ "${java_feature%%.*}" -ge 25 ]; then
   training="${work}/aot-training"
   mkdir -p "${training}/home"
   cp "$(dirname "$0")/aot-training.wv" "${training}/"
+  # Text files for the training queries. The compiler types them, so they exist before the run
+  awk 'BEGIN { print "k,price,name,day,flag"; for (i = 0; i < 1000000; i++)
+    printf "%d,%d.%02d,item-%d,20%02d-%02d-%02d,%s\n", i, i % 900, i % 100, i % 97, i % 30,
+      i % 12 + 1, i % 28 + 1, i % 3 ? "true" : "false" }' > "${training}/aot-training.csv"
+  awk 'BEGIN { for (i = 0; i < 500000; i++)
+    printf "{\"k\":%d,\"price\":%d.%02d,\"item\":{\"name\":\"item-%d\",\"flag\":%s}}\n", i,
+      i % 900, i % 100, i % 97, i % 3 ? "true" : "false" }' > "${training}/aot-training.jsonl"
   (cd "${training}" && JAVA_HOME=/nonexistent \
     JAVA_OPTS="-Duser.home=${training}/home -XX:AOTCacheOutput=${aot_cache}" \
     "${pack}/bin/wvlet" run -f aot-training.wv) > "${training}/log" 2>&1 || {
