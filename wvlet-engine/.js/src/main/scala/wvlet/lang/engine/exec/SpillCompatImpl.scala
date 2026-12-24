@@ -21,3 +21,7 @@ trait SpillCompatImpl extends SpillCompat:
   def defaultDirectory: String                                        = ""
   def newSpace(directory: String, latin1Strings: Boolean): SpillSpace =
     throw UnsupportedOperationException("Scala.js cannot spill to files")
+
+  def inflatedFiles: InflatedFiles = throw UnsupportedOperationException(
+    "Scala.js cannot spill to files"
+  )

@@ -29,3 +29,5 @@ trait SpillCompatImpl extends SpillCompat:
     directory,
     latin1Strings
   )
+
+  lazy val inflatedFiles: InflatedFiles = SpilledInflatedFiles(defaultDirectory)

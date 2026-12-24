@@ -23,6 +23,9 @@ trait SpillSpace:
   /** A new empty file for batches of `schema` */
   def newFile(schema: Schema): SpillFile
 
+  /** The path of a new file for text, which the caller writes. [[close]] deletes it */
+  def newTextFile(): String
+
   /** Whether blocks of this space hold strings as Latin-1 bytes where they fit */
   def latin1Strings: Boolean
 
@@ -109,5 +112,10 @@ trait SpillCompat:
 
   /** A spill space in a new folder under `directory`, created on its first file */
   def newSpace(directory: String, latin1Strings: Boolean = true): SpillSpace
+
+  /** Gzipped files inflated to files, where [[isSupported]] */
+  def inflatedFiles: InflatedFiles
+
+end SpillCompat
 
 object SpillCompat extends SpillCompatImpl

@@ -58,7 +58,9 @@ private[catalog] sealed abstract class TextLayoutCache[A](read: (String, TextInp
       .map(_.layout)
       .getOrElse {
         val input =
-          if path.endsWith(".gz") then
+          if TextInput.isGzip(path) &&
+            TextInput.versionInParts(path, Some(version), CsvLayout.PartBytes).isEmpty
+          then
             TextInput.ofBytes(
               LocalSnapshot.checked(path, Some(version))(SourceIO.readGzipAsBytes(path))
             )
