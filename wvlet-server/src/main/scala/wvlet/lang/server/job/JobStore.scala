@@ -198,7 +198,8 @@ class JobStore private (
     timers.scheduleWithFixedDelay(
       () =>
         quietly("retention sweep")(sweep(Instant.now()))
-        quietly("mirror expiry")(expireMirror())
+        if !closed then
+          quietly("mirror expiry")(expireMirror())
       ,
       0,
       s,
