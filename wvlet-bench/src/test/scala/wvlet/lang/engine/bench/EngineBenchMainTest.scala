@@ -248,10 +248,14 @@ class EngineBenchMainTest extends UniTest:
         "--in-process"
       )
     )
-    def contents(outDir: String): Seq[String] =
+    def column(outDir: String, name: String): Seq[String] =
       val lines = Files.readAllLines(out.resolve(s"${outDir}/tpch.tsv"))
-      (1 until lines.size).map(i => lines.get(i).split("\t", -1).last)
+      val index = lines.get(0).split("\t", -1).indexOf(name)
+      (1 until lines.size).map(i => lines.get(i).split("\t", -1)(index))
+    def contents(outDir: String): Seq[String] = column(outDir, "contents")
     dist("same")
+    // One run each, so a query's list of run times is its reported time
+    column("same", "run_ms") shouldBe column("same", "distributed_ms")
     contents("same") shouldBe Seq("match", "not_compared", "match")
 
     val q6 = out.resolve("rows/q6.rows")

@@ -526,7 +526,8 @@ object DistributedBench extends LogSupport:
     val lines    = Seq.newBuilder[String]
     val progress = File(outDir, "progress.tsv").toPath
     Files.deleteIfExists(progress)
-    lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest\tcontents"
+    lines +=
+      "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest\tcontents\trun_ms"
     val stageLines = Seq.newBuilder[String]
     val taskLines  = Seq.newBuilder[String]
     taskLines += "query\tstage\ttask\tleased_ms\tms\tin_mb\tout_mb"
@@ -539,8 +540,8 @@ object DistributedBench extends LogSupport:
         opts.sf
       )
     do
-      given Context                                                               = context
-      def time(e: WvletEngine): Either[String, (Long, Seq[String], EngineResult)] =
+      given Context                                                                    = context
+      def time(e: WvletEngine): Either[String, (Seq[Long], Seq[String], EngineResult)] =
         try
           var rows                 = Seq.empty[String]
           var result: EngineResult = null
@@ -550,7 +551,7 @@ object DistributedBench extends LogSupport:
             rows = result.toExternalRows().map(_.mkString("|")).sorted
             (System.nanoTime() - start) / 1_000_000
           }
-          Right((ms.drop(1).minOption.getOrElse(ms.head), rows, result))
+          Right((ms, rows, result))
         catch
           case NonFatal(err) =>
             Left(
@@ -570,13 +571,14 @@ object DistributedBench extends LogSupport:
       val before = cluster.stats.bucketJoins.get()
       val d      = time(dist)
       // Per run: every run plans the query again
-      val bucketJoins = (cluster.stats.bucketJoins.get() - before) / (runs + 1)
+      val bucketJoins               = (cluster.stats.bucketJoins.get() - before) / (runs + 1)
+      def best(ms: Seq[Long]): Long = ms.drop(1).minOption.getOrElse(ms.head)
       def digest(rows: Seq[String]): String =
         val md = java.security.MessageDigest.getInstance("SHA-256")
         rows.foreach(r => md.update((r + "\n").getBytes("UTF-8")))
         md.digest().take(8).map(b => f"${b & 0xff}%02x").mkString
-      val lt      = l.flatMap(_.toOption).map(_._1)
-      val dt      = d.toOption.map(_._1)
+      val lt      = l.flatMap(_.toOption).map(x => best(x._1))
+      val dt      = d.toOption.map(x => best(x._1))
       val ratio   = lt.zip(dt).map((a, b) => f"${b.toDouble / a}%.2f").getOrElse("")
       val rows    = d.toOption.orElse(l.flatMap(_.toOption)).map(_._2)
       val matched =
@@ -598,7 +600,7 @@ object DistributedBench extends LogSupport:
             .map(_.size)
             .getOrElse(-1)}\t${matched}\t${bucketJoins}\t${rows.map(digest).getOrElse("")}\t${check
             .status
-            .label}"
+            .label}\t${d.toOption.map(_._1.mkString(",")).getOrElse("")}"
       info(line)
       lines += line
       Files.writeString(progress, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
