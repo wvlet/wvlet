@@ -825,6 +825,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                 LongLiteral(numValue, numToken.str, spanFrom(numToken))
           case _ =>
             LongLiteral(numValue, numToken.str, spanFrom(numToken))
+      case WvletToken.DOUBLE_LITERAL if t.str.matches("[0-9][0-9_]*d") =>
+        // The scanner reads a number followed by `d`, such as `1d`, as a double literal
+        val numToken = consumeToken()
+        val numValue = numToken.str.stripSuffix("d").replaceAll("_", "").toLong
+        DurationLiteral(numValue, DurationUnit.Days, spanFrom(numToken))
       case _ =>
         expression()
     end match
