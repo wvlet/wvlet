@@ -156,6 +156,38 @@ class LocalClusterReplanTest extends UniTest:
     )
   }
 
+  test("should join rows again by the same key without exchanging them again") {
+    // As TPC-DS q95: both subqueries join by the order key
+    val sql =
+      """select o_orderpriority, count(*) as c
+        |from orders
+        |where o_orderkey in (
+        |    select l_orderkey from lineitem group by l_orderkey having sum(l_quantity) > 50
+        |  )
+        |  and o_orderkey in (
+        |    select l_orderkey from lineitem where l_shipmode = 'AIR'
+        |    group by l_orderkey having count(*) > 1
+        |  )
+        |group by o_orderpriority""".stripMargin
+    // No build is a broadcast candidate
+    val partitioned = base.withAdaptiveEstimateRows(0)
+    val on          = onCluster(sql, partitioned, OptimizerOptions())
+    on.copartitionedJoins.get() shouldBe 1L
+    val off = onCluster(
+      sql,
+      partitioned,
+      OptimizerOptions().withDisabled(Optimization.DistributedCopartitionedJoins)
+    )
+    off.copartitionedJoins.get() shouldBe 0L
+    on.pageRows.get() < off.pageRows.get() shouldBe true
+    // Builds that may be broadcast: merged once they turn out too large
+    val verified = partitioned.withBroadcastBytes(64L << 20)
+    val declined = onCluster(sql, verified.withBroadcastWorkerBytes(1), OptimizerOptions())
+    declined.broadcastSwitches.get() shouldBe 0L
+    declined.copartitionedJoins.get() shouldBe 1L
+    onCluster(sql, verified, OptimizerOptions()).copartitionedJoins.get() shouldBe 0L
+  }
+
   test("should coalesce small buckets of an aggregation's input") {
     val sql =
       """select l_returnflag, l_linestatus, count(*) as c, sum(l_quantity) as q

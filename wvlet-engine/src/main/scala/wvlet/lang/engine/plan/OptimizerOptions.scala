@@ -2399,6 +2399,12 @@ enum Optimization(val name: String):
     */
   case DistributedDistinctAggs extends Optimization("distributed_distinct_aggs")
 
+  /**
+    * A distributed query's join reads the output of a join on the same key without exchanging it
+    * again: the two run in one stage
+    */
+  case DistributedCopartitionedJoins extends Optimization("distributed_copartitioned_joins")
+
 end Optimization
 
 object Optimization:
