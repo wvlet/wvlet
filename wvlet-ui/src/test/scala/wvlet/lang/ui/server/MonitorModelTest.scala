@@ -428,10 +428,30 @@ class MonitorModelTest extends UniTest:
       "N=trial REC='1 2' bash scan.sh"                              -> "scan.sh",
       "grep -q ALLDONE a.log && N=4 bash scan.sh"                   -> "scan.sh",
       "A=1 B=\"x y\""                                               -> "B=\"x y\"",
+      "test -f out.jar || ./sbt pack; echo done"                    -> "sbt pack",
+      "grep foo a.log | python3 b.py; echo done"                    -> "grep foo",
+      "grep -q \"a;b\" run.log && bash scan.sh"                     -> "scan.sh",
+      "T=$(date +%s) H=$HOME bash scan.sh"                          -> "scan.sh",
+      "echo it's; make"                                             -> "echo it's",
       "make --jobs 4"                                               -> "make 4"
     ).foreach((command, name) =>
       TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, command))) shouldBe name
     )
+  }
+
+  test("should title long commands quickly") {
+    Seq(
+      "\"" * 65535,
+      "A=" * 30000,
+      "A=$(" * 15000,
+      "a & " * 16000,
+      " " * 60000 + "x",
+      "A=1 " * 16000
+    ).foreach { c =>
+      val start = System.nanoTime()
+      TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, c)))
+      (System.nanoTime() - start) / 1000000 < 2000 shouldBe true
+    }
   }
 
 end MonitorModelTest
