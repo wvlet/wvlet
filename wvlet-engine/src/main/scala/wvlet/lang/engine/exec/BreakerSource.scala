@@ -34,7 +34,7 @@ class BreakerSource(val op: Operator, val name: String) extends TableSource:
       drained = op.drain().toIndexedSeq.filter(_.size > 0)
     drained
 
-  private def selector(spec: ScanSpec): Batch => Batch =
+  protected def selector(spec: ScanSpec): Batch => Batch =
     spec.columns match
       case None =>
         b => b
@@ -71,3 +71,68 @@ class BreakerSource(val op: Operator, val name: String) extends TableSource:
       op.close()
 
 end BreakerSource
+
+/**
+  * The output of a window, read in row ranges of `partRows` rows, whose columns are copied by the
+  * tasks that read them. A window that spilled is read in one part, one spill file at a time
+  */
+class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
+    extends BreakerSource(window, "Window"):
+  // Null when the window streams its output
+  private var output: Batch = null
+  private var computed      = false
+
+  private def whole: Batch =
+    if !computed then
+      output = window.wholeOutput()
+      computed = true
+    output
+
+  private def batches(b: Batch, from: Int, until: Int): Iterator[Batch] = Iterator
+    .range(from, until, Batch.DefaultSize)
+    .map { start =>
+      val n = math.min(Batch.DefaultSize, until - start)
+      b.take(Array.tabulate(n)(start + _), n)
+    }
+
+  override def scan(spec: ScanSpec): Iterator[Batch] =
+    val in = whole
+    if in == null then
+      Iterator.continually(window.next()).takeWhile(_ != null).map(selector(spec))
+    else
+      batches(selector(spec)(in), 0, in.size)
+
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    val in = whole
+    Option.when(in != null && in.size > partRows) {
+      val b     = selector(spec)(in)
+      val from  = (0 until b.size by partRows)
+      val until = from.map(f => math.min(f.toLong + partRows, b.size.toLong).toInt)
+      ScanSplits(
+        from.zip(until).map((f, u) => () => batches(b, f, u)),
+        () => (),
+        from.zip(until).map((f, u) => (u - f).toLong)
+      )
+    }
+
+  override def sliceSplits(spec: ScanSpec, parts: Int): Option[ScanSplits] = Option(whole).flatMap(
+    b => ScanSplits.slices(selector(spec)(b), parts)
+  )
+
+  override def close(): Unit =
+    output = null
+    super.close()
+
+end WindowSource
+
+object WindowSource:
+  /**
+    * The rows of a part: outputs of at most this many rows stay on the calling thread, where they
+    * cost less than starting tasks. The wvlet.engine.windowPartRows system property overrides it
+    * (tests use it to split small outputs)
+    */
+  def PartRows: Int = sys
+    .props
+    .get("wvlet.engine.windowPartRows")
+    .flatMap(_.toIntOption)
+    .getOrElse(8 * Batch.DefaultSize)
