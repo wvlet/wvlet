@@ -530,7 +530,7 @@ flow test_commit(commit: string) = {
 
 How commands run:
 
-- Each command is a task on a machine, like one of `wvlet job submit`. It shows up in the list of jobs with its output, and it belongs to the user who runs the flow, who needs `run_task` on the machine. For flows deployed in a project, that is checked when they are deployed, too.
+- Each command is a task on a machine, like one of `wvlet job submit`. It shows up in the list of jobs as `<flow>.<stage>` with its output, and it belongs to the user who runs the flow, who needs `run_task` on the machine. For flows deployed in a project, that is checked when they are deployed, too.
 - A stage succeeds when all of its commands ended with exit code 0. The others still run after one fails, and then the stage fails. Its rows are there for later stages either way, such as `stage failures if shard.failed = from shard | where state != 'succeeded'`.
 - `retries` runs only the commands that failed again. If a machine stops answering, its command is *lost*: `state` is `uncertain`, as it may have done its work. Such a command runs again only with `retry_uncertain: true`.
 - `timeout` is the time a command may run, from its start on the machine. Waiting for a free machine doesn't count.

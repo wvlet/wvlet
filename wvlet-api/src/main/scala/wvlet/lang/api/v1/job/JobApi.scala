@@ -20,6 +20,7 @@ import wvlet.uni.http.router.RxRouterProvider
 import wvlet.uni.util.ULID
 
 import java.time.Instant
+import scala.annotation.tailrec
 
 /** What a job runs. `label` is the name stored in the job history */
 enum JobKind(val label: String):
@@ -73,6 +74,10 @@ object JobState:
   *   the runner ends it after this time
   * @param exclusive
   *   whether it needs the machine alone, as a benchmark does
+  * @param name
+  *   what people call it, such as `TPC-H A/B`
+  * @param labels
+  *   what else tells people which task it is, such as `pr` and `branch`. See [[TaskLabels]]
   */
 case class TaskSpec(
     command: String,
@@ -81,18 +86,49 @@ case class TaskSpec(
     cpus: Int = 1,
     memoryBytes: Long = TaskSpec.DefaultMemoryBytes,
     timeLimitSeconds: Long = TaskSpec.DefaultTimeLimitSeconds,
-    exclusive: Boolean = false
+    exclusive: Boolean = false,
+    name: Option[String] = None,
+    labels: Map[String, String] = Map.empty
 ):
-  def withFolder(folder: String): TaskSpec        = copy(folder = Some(folder))
-  def noFolder(): TaskSpec                        = copy(folder = None)
-  def withMachine(machine: String): TaskSpec      = copy(machine = Some(machine))
-  def noMachine(): TaskSpec                       = copy(machine = None)
-  def withCpus(n: Int): TaskSpec                  = copy(cpus = n)
-  def withMemoryBytes(n: Long): TaskSpec          = copy(memoryBytes = n)
-  def withTimeLimitSeconds(n: Long): TaskSpec     = copy(timeLimitSeconds = n)
-  def withExclusive(exclusive: Boolean): TaskSpec = copy(exclusive = exclusive)
+  def withFolder(folder: String): TaskSpec              = copy(folder = Some(folder))
+  def noFolder(): TaskSpec                              = copy(folder = None)
+  def withMachine(machine: String): TaskSpec            = copy(machine = Some(machine))
+  def noMachine(): TaskSpec                             = copy(machine = None)
+  def withCpus(n: Int): TaskSpec                        = copy(cpus = n)
+  def withMemoryBytes(n: Long): TaskSpec                = copy(memoryBytes = n)
+  def withTimeLimitSeconds(n: Long): TaskSpec           = copy(timeLimitSeconds = n)
+  def withExclusive(exclusive: Boolean): TaskSpec       = copy(exclusive = exclusive)
+  def withName(name: String): TaskSpec                  = copy(name = Some(name))
+  def noName(): TaskSpec                                = copy(name = None)
+  def withLabels(labels: Map[String, String]): TaskSpec = copy(labels = labels)
+
+  /**
+    * The command as a person wrote it: that of an `sh"..."` stage begins with lines that the server
+    * added, and has its values in variables. For display only, never to be run
+    */
+  def shownCommand: String = TaskSpec.shown(command)
 
 object TaskSpec:
+  // What `ShellCommand` in wvlet-lang puts around the command of a stage
+  private val StageHeader = "set -eo pipefail\n"
+  private val StageValue  = "^(__wv_\\d+)='([^']*(?:'\\\\''[^']*)*)'\n".r
+
+  private def shown(command: String): String =
+    @tailrec
+    def withValues(rest: String, values: List[(String, String)]): String =
+      StageValue.findFirstMatchIn(rest) match
+        case Some(m) =>
+          withValues(m.after.toString, (m.group(1), m.group(2).replace("'\\''", "'")) :: values)
+        case None =>
+          values.foldLeft(rest) { case (text, (name, value)) =>
+            val ref = s"$${${name}}"
+            text.replace(s"\"${ref}\"", value).replace(ref, value)
+          }
+    if command.startsWith(StageHeader) then
+      withValues(command.stripPrefix(StageHeader), Nil)
+    else
+      command
+
   val DefaultMemoryBytes: Long      = 1L << 30
   val DefaultTimeLimitSeconds: Long = 3600L
 
@@ -252,7 +288,8 @@ case class JobRequest(jobId: String)
 case class JobRetryRequest(jobId: String, requestId: ULID = ULID.newULID)
 
 /**
-  * Filters of [[JobApi.listJobs]]. `pageToken` is the `nextPageToken` of the previous page
+  * Filters of [[JobApi.listJobs]]. `pageToken` is the `nextPageToken` of the previous page. A task
+  * matches `labels` if it has them all, and other jobs have none
   */
 case class JobListRequest(
     kinds: Seq[JobKind] = Nil,
@@ -261,7 +298,8 @@ case class JobListRequest(
     createdAfter: Option[Instant] = None,
     createdBefore: Option[Instant] = None,
     pageToken: Option[String] = None,
-    limit: Int = JobListRequest.DefaultLimit
+    limit: Int = JobListRequest.DefaultLimit,
+    labels: Map[String, String] = Map.empty
 )
 
 object JobListRequest:

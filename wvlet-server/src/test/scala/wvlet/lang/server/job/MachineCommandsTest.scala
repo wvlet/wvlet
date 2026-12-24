@@ -29,6 +29,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.server.WorkFolderFlowRuns
@@ -139,11 +140,13 @@ class MachineCommandsTest extends UniTest:
       val a     = e.next()
       a.task.copy(command = lastLine(a)) shouldBe
         TaskSpec("make", Some("~/x"), Some("m1"), 2, 2L << 30, 90)
+          .withName("f.a")
+          .withLabels(Map("flow" -> "f", "stage" -> "a"))
       e.server.store.get(a.attempt.jobId).map(_.ownerUser) shouldBe Some("alice")
       e.end(a, 0)
       // Any machine, and this one has a runner
       val b = e.next()
-      b.task.copy(command = lastLine(b)) shouldBe TaskSpec("check")
+      b.task.copy(command = lastLine(b), name = None, labels = Map.empty) shouldBe TaskSpec("check")
       e.end(b, 4)
       val record = e.awaitRun(runId)
       record.stages.map(_.state) shouldBe List("success", "failed")
@@ -261,6 +264,36 @@ class MachineCommandsTest extends UniTest:
       val error = e.awaitRun(e.start()).stages.head.error.get
       error shouldContain "seems to hold a secret"
     }
+  }
+
+  test("show a command as its author wrote it") {
+    withEnv("""flow f = {
+        |  stage a = from [["it's"]] as t(k) | for each _.k sh"echo ${_.k} x-${_.k}; ls"
+        |}""".stripMargin) { e =>
+      e.start()
+      val a = e.next()
+      a.task.command shouldContain "__wv_1="
+      a.task.shownCommand shouldBe """echo it's x-it's; ls"""
+      a.task.name shouldBe Some("f.a: it's")
+      e.end(a, 0)
+    }
+    TaskSpec("set -eo pipefail\nmake").shownCommand shouldBe "make"
+    TaskSpec("set -e\n__wv_1='a'\nmake").shownCommand shouldBe "set -e\n__wv_1='a'\nmake"
+  }
+
+  test("name commands after their stage and item, whatever the item holds") {
+    def names(item: String) = MachineCommands.namesOf(CommandOrigin("nightly", "shard", Some(item)))
+    names("langJVM/test") shouldBe (
+      Some("nightly.shard: langJVM/test"),
+      Map("flow" -> "nightly", "stage" -> "shard", "item" -> "langJVM/test")
+    )
+    MachineCommands.namesOf(CommandOrigin("nightly", "full"))._1 shouldBe Some("nightly.full")
+    for item <- Seq("a\nb\u202ec", "x" * 1000, " ", "password=hunter2", "\ud83d\ude00" * 150) do
+      val (name, labels) = names(item)
+      TaskLabels.problem(name, labels) shouldBe None
+      CommandSecrets.isInLabels(name, labels) shouldBe false
+      name.get.startsWith("nightly.shard") shouldBe true
+    names("password=hunter2")._2.contains("item") shouldBe false
   }
 
   test("find the machines of the commands in a file") {

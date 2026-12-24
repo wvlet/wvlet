@@ -170,7 +170,7 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`). The history database frees their space about 7 days later.
 - A program that writes every few seconds can fill the history. Give it a user of its own, and start the server with `--unrecorded-user <user>`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet job` can't. The access audit log still has them.
-- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), and `job_tasks` (what each task asked for, its machine, and its exit code), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), and `job_labels` (the [names and labels](#names-and-labels) of tasks), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `--jobs-dir` with the server's other state. A server that can't read the store (one written by a release with another store format) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
 
 A newer release upgrades the store when it opens it. An older release can't read it afterwards, so keep a copy of `--jobs-dir` if you may go back.
@@ -252,6 +252,23 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several 
 - When the server restarts, commands go on running, and their runner reports to it again.
 - A task whose runner stops answering for `leaseSeconds` is `LOST`. It is not run again by itself; retry it.
 - Don't put secrets in a command. Commands are kept in the job history, so one that seems to hold a password or a token is refused. Read it from a file on the machine instead. The check can't recognize every secret.
+
+### Names and labels
+
+A command line rarely tells what a task is for. Give it a name and labels, which `wvlet job list` shows and can filter by:
+
+```bash
+wvlet job submit --server https://wvlet.example.com --name 'TPC-H A/B' --label pr=123 --label scale=10 'bash compare.sh'
+wvlet job list --server https://wvlet.example.com --label pr=123
+```
+
+- A name has up to 100 characters. A task has up to 16 labels, with values of up to 200 characters. A key begins with a lower-case letter, followed by lower-case letters, digits, `_`, `.`, or `-`.
+- They are for people only: they change neither where or when a task runs, nor who may see it.
+- Running a task again with `wvlet job retry` keeps them.
+- Commands of [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) get the name `<flow>.<stage>`, followed by the key of `for each`, and the labels `flow`, `stage`, and `item`.
+- They are kept in the job history like the command, so one that seems to hold a password or a token is refused.
+- In the [job history](#job-history), the table `job_labels` has a row per label (`job_id`, `key`, `value`). The name is the row with the key `name`.
+- A server from before this feature ignores them, and `submit` says so. The command runs all the same.
 
 ### Benchmark cores
 

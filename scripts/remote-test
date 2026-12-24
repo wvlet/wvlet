@@ -105,6 +105,24 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
       [ -n "$machine" ] || { echo "None of these machines has $cpus CPUs:" $(cat "$tmp/sent") >&2; exit 1; }
       on=(-m "$machine")
     fi
+    # For people who look at the queue. A CLI from before names and labels doesn't take them
+    names=()
+    submit() {
+      "${cli[@]}" submit "${server[@]}" ${on[@]+"${on[@]}"} "$@" --cpus "$cpus" --memory "$memory" --time-limit 45m -C '~' "$command" | cut -f1
+    }
+    if "${cli[@]}" submit --help 2>&1 | grep -e --label > /dev/null; then
+      if [ "$1" = --full ]; then
+        name="All tests"
+      else
+        name="Tests $(printf '%s ' "$@" | sed -E 's#[A-Za-z0-9]+/testOnly +##g; s/[*]//g; s/ -- .*//; s/ +$//')"
+      fi
+      head=$(git rev-parse --short HEAD)
+      [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] || head="$head-dirty"
+      branch=$(git symbolic-ref -q --short HEAD || true)
+      names=(--name "${name:0:100}" --label "commit=$head" ${branch:+--label "branch=${branch:0:200}"})
+      tests="$*"
+      names+=(--label "tests=${tests:0:200}")
+    fi
     job="" follower=""
     cancel() {
       trap - INT TERM HUP
@@ -113,7 +131,15 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
       exit 130
     }
     trap cancel INT TERM HUP
-    job=$("${cli[@]}" submit "${server[@]}" ${on[@]+"${on[@]}"} --cpus "$cpus" --memory "$memory" --time-limit 45m -C '~' "$command" | cut -f1)
+    if ! job=$(submit ${names[@]+"${names[@]}"} 2> "$tmp/error"); then
+      cat "$tmp/error" >&2
+      # The server took nothing. A branch may look like a secret, and that must not stop the tests
+      grep -q 'name or a label' "$tmp/error" || exit 1
+      echo "Submitting without a name and labels" >&2
+      : > "$tmp/error"
+      job=$(submit)
+    fi
+    cat "$tmp/error" >&2
     [ -n "$job" ] || exit 1
     echo "Job $job on ${machine:-any machine}" >&2
     for _ in $(seq 60); do

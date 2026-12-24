@@ -24,8 +24,18 @@ import java.time.Instant
   *   what the shell runs, with the values in variables
   * @param text
   *   the command with its values pasted in, for checks that look for secrets. Never to be run
+  * @param origin
+  *   where it comes from, for people who see it run
   */
-case class StageCommand(script: String, text: String)
+case class StageCommand(script: String, text: String, origin: CommandOrigin = CommandOrigin())
+
+/**
+  * The stage a command belongs to
+  *
+  * @param item
+  *   the key of its row, in a stage with `for each`
+  */
+case class CommandOrigin(flow: String = "", stage: String = "", item: Option[String] = None)
 
 /** Where and how the attempt of a command ran */
 case class CommandOutcome(

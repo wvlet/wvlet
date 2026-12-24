@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskLabels
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
@@ -143,6 +144,9 @@ case class JobStage(
 /** What `job_tasks` holds of a task beside its job's row. `machine` is None until it starts */
 case class JobTask(jobId: String, machine: Option[String], task: TaskSpec, exitCode: Option[Int])
 
+/** The name of a task, under [[TaskLabels.NameKey]], or one of its labels, as in `job_labels` */
+case class JobLabel(jobId: String, key: String, value: String)
+
 /** One state change of a job, as `job_events` holds it */
 case class JobEvent(
     jobId: String,
@@ -157,8 +161,8 @@ case class JobEvent(
 /**
   * The server's durable job store: an OLTP store in `<dir>/store`, mirrored into the L-Store
   * database `<dir>/wvlet_server` (tables `jobs`, the current row per job, `job_events`, its state
-  * changes, `job_stages`, the cluster stages of finished jobs, and `job_tasks`, what tasks asked
-  * for).
+  * changes, `job_stages`, the cluster stages of finished jobs, `job_tasks`, what tasks asked for,
+  * and `job_labels`, their names and labels).
   *
   *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
   *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
@@ -230,6 +234,12 @@ class JobStore private (
         else
           tx.put(indexKey(job), Bytes.empty)
           job.spec.flowRunId.foreach(id => tx.put(runKey(id), Bytes(job.jobId)))
+          for
+            task         <- job.spec.task
+            (key, value) <- task.name.map(TaskLabels.NameKey -> _) ++ task.labels
+          do
+            val label = JobLabel(job.jobId, key, value)
+            tx.put(labelKey(job.jobId, key), Bytes(labelWeaver.toJson(label)))
           put(tx, job, None)
           true
       case JobWrite.Start(jobId, attemptId, at, target) =>
@@ -453,7 +463,10 @@ class JobStore private (
 
   private def matches(r: JobListRequest, j: JobInfo): Boolean =
     (r.kinds.isEmpty || r.kinds.contains(j.kind)) &&
-      (r.states.isEmpty || r.states.contains(j.state)) && r.queue.forall(_ == j.queue)
+      (r.states.isEmpty || r.states.contains(j.state)) && r.queue.forall(_ == j.queue) && (
+        r.labels.isEmpty ||
+          j.spec.task.exists(t => r.labels.forall((k, v) => t.labels.get(k).contains(v)))
+      )
 
   /** Jobs that are not finished, such as those a stopped server left */
   def active(): Seq[JobInfo] = reading { tx =>
@@ -521,6 +534,7 @@ class JobStore private (
             tx.delete(activeKey(jobId))
             if job.exists(_.spec.task.isDefined) then
               tx.delete(taskKey(jobId))
+              tx.scanPrefix(labelPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
             tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
             tx.scanPrefix(stagePrefix(jobId)).foreach((sk, _) => tx.delete(sk))
             n += 1
@@ -597,12 +611,12 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 4
+  val FormatVersion: Int = 5
 
-  // Versions 2 and 3 have the same mirrored columns, and lack only optional fields and the keys of
-  // kinds of jobs that they didn't hold: flow runs (2) and tasks. The mirror adds `job_tasks` with
-  // its next cut
-  private val ReadableVersions = Set(2, 3, FormatVersion)
+  // The versions before have the same mirrored columns, and lack only optional fields and the keys
+  // of what they didn't hold: flow runs (2), tasks (2 and 3), and the labels of tasks. The mirror
+  // adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
@@ -619,7 +633,7 @@ object JobStore extends LogSupport:
   private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
 
   // Logs on an object store came with version 3
-  private val ReadableLogContents = Set(logContentOf(3))
+  private val ReadableLogContents = Set(3, 4).map(logContentOf)
 
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
@@ -634,12 +648,14 @@ object JobStore extends LogSupport:
   private val EventPrefix    = Bytes("e/")
   private val StagePrefix    = Bytes("s/")
   private val TaskPrefix     = Bytes("t/")
+  private val LabelPrefix    = Bytes("l/")
   private val IndexPrefix    = Bytes("c/")
   private val ActivePrefix   = Bytes("a/")
   private val jobWeaver      = Weaver.of[JobInfo]
   private val eventWeaver    = Weaver.of[JobEvent]
   private val stageWeaver    = Weaver.of[JobStage]
   private val taskWeaver     = Weaver.of[JobTask]
+  private val labelWeaver    = Weaver.of[JobLabel]
   private val limitsWeaver   = Weaver.of[StoredLimits]
   private val formatWeaver   = Weaver.of[StoreFormat]
   private val asideTimestamp = DateTimeFormatter
@@ -657,6 +673,10 @@ object JobStore extends LogSupport:
   private def activeKey(jobId: String): Bytes = ActivePrefix ++ Bytes(jobId)
 
   private def taskKey(jobId: String): Bytes = TaskPrefix ++ Bytes(jobId)
+
+  private def labelPrefix(jobId: String): Bytes = LabelPrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def labelKey(jobId: String, key: String): Bytes = labelPrefix(jobId) ++ Bytes(key)
 
   // Newest first: the index key orders by the creation time, descending
   private def descending(at: Instant): Long = Long.MaxValue - at.toEpochMilli.max(0L)
@@ -781,6 +801,16 @@ object JobStore extends LogSupport:
     )
   )
 
+  /** The `job_labels` table of `wvlet_server`: one row per label of a task, its name included */
+  val jobLabelsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("label_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("key", PType.Str),
+      Field("value", PType.Str)
+    )
+  )
+
   private def orNull[A](o: Option[A]): Any = o.getOrElse(null)
 
   private val jobsTable = MirrorTable(
@@ -900,10 +930,21 @@ object JobStore extends LogSupport:
       )
   )
 
+  private val jobLabelsTable = MirrorTable(
+    "job_labels",
+    LabelPrefix,
+    jobLabelsSchema,
+    "label_id",
+    pk => pk.utf8,
+    (pk, v) =>
+      val l = labelWeaver.fromJson(v.utf8)
+      IndexedSeq(pk.utf8, l.jobId, l.key, l.value)
+  )
+
   /** The mirror of the store's tables into `wvlet_server` */
   val mirrorConfig: MirrorConfig = MirrorConfig(
     SourceId,
-    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable)
+    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable, jobLabelsTable)
   ).withAuthor("wvlet-server")
 
   /**

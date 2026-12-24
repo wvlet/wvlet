@@ -315,11 +315,74 @@ class JobStoreTest extends UniTest:
         s.cut().isDefined shouldBe true
         s.mirrorPath
       }
-    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain "4"
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
+      s"${JobStore.FormatVersion}"
     rows(mirror, "jobs").map(_.head.toString).toSet shouldBe Set("done", "running", "waits", "task")
     rows(mirror, "job_tasks") shouldBe
       Seq(Seq("task", "big", "make test", null, 4L, 1L << 30, 3600L, true, 2L))
     withStore(keep)(_.movedAside shouldBe None)
+  }
+
+  test("should go on with a store of format version 4, and mirror labels beside its tasks") {
+    val config = newConfig()
+    // Written by the last build of version 4
+    unzip("job-store-v4.zip", Path.of(config.dir))
+    val keep   = config.withRetention(Duration.ofDays(36500))
+    val labels = Map("pr" -> "12", "branch" -> "fix/a b=c")
+    val named  = TaskSpec("make test").withName("All tests").withLabels(labels)
+    val before = Map(
+      "done"       -> JobState.FAILED,
+      "waits"      -> JobState.QUEUED,
+      "task-done"  -> JobState.FAILED,
+      "task-runs"  -> JobState.RUNNING,
+      "task-waits" -> JobState.QUEUED
+    )
+    val mirror =
+      withStore(keep) { s =>
+        s.movedAside shouldBe None
+        s.list(JobListRequest(), _ => true).jobs.map(j => j.jobId -> j.state).toMap shouldBe before
+        s.get("task-waits").flatMap(_.spec.task) shouldBe
+          Some(TaskSpec("make bench", folder = Some("~/x"), cpus = 2))
+        s.get("task-runs").flatMap(_.spec.task).map(_.shownCommand) shouldBe Some("make a b")
+        s.recover(t0) shouldBe 0
+        s.write(
+          Seq(
+            JobWrite.Start("task-waits", "task-waits-a1", t0.plusSeconds(9), Some("m1")),
+            JobWrite.Create(
+              job("named", t0.plusSeconds(20), kind = JobKind.TASK).copy(spec =
+                JobSpec(task = Some(named))
+              )
+            )
+          )
+        ) shouldBe Seq(true, true)
+        s.cut().isDefined shouldBe true
+        s.mirrorPath
+      }
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldBe """{"version":5}"""
+    rows(mirror, "jobs").map(_.head.toString).toSet shouldBe before.keySet + "named"
+    rows(mirror, "job_tasks").size shouldBe 4
+    rows(mirror, "job_labels").toSet shouldBe
+      Set(
+        Seq("named/name", "named", "name", "All tests"),
+        Seq("named/pr", "named", "pr", "12"),
+        Seq("named/branch", "named", "branch", "fix/a b=c")
+      )
+    withStore(keep) { s =>
+      s.movedAside shouldBe None
+      s.get("named").flatMap(_.spec.task) shouldBe Some(named)
+      def ids(labels: (String, String)*) = s
+        .list(JobListRequest(labels = labels.toMap), _ => true)
+        .jobs
+        .map(_.jobId)
+      ids("pr" -> "12") shouldBe Seq("named")
+      ids("pr" -> "12", "branch" -> "main") shouldBe Nil
+      ids("name" -> "All tests") shouldBe Nil
+      // Labels go with their job
+      s.write(Seq(JobWrite.Finish("named", "named-a1", JobState.CANCELED, t0.plusSeconds(30))))
+      s.sweep(t0.plus(Duration.ofDays(36501)))
+      s.cut()
+    }
+    rows(mirror, "job_labels") shouldBe Nil
   }
 
   test("should keep changed queue limits over a restart until the queue's configuration changes") {

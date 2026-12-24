@@ -22,6 +22,7 @@ import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.MachineInfo
+import wvlet.lang.api.v1.job.TaskLabels
 import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.job.TaskSpec
@@ -43,7 +44,7 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Show the usage of job commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet job list [-q queue] [--state state] [--limit n] | show <id> | cancel <id>" +
+    "Usage: wvlet job list [-q queue] [--state state] [--label key=value] [--limit n] | show <id> | cancel <id>" +
       " | retry <id> | submit '<command>' | logs [-f] <id> | machines" +
       " (with --server <url> or -p <profile>)"
   )
@@ -58,6 +59,11 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
         description = "Only jobs in this state: queued, running, finished, failed, canceled, lost"
       )
       state: Option[String] = None,
+      @option(
+        prefix = "--label",
+        description = "Only tasks with this label, as key=value. Repeat it to ask for several"
+      )
+      labels: Seq[String] = Nil,
       @option(prefix = "--limit", description = "Number of jobs to show (default: 20)")
       limit: Int = 20
   ): Unit =
@@ -68,15 +74,19 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
           .fromName(s.toUpperCase)
           .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown job state: ${s}"))
       )
+    val request = JobListRequest(
+      states = states,
+      queue = queue,
+      labels = WvletJobCommand.parseLabels(labels)
+    )
     WvletJobCommand.withClient(server) { client =>
-      val jobs =
-        WvletJobCommand.firstJobs(limit, JobListRequest(states = states, queue = queue))(
-          client.JobApi.listJobs(_)
-        )
+      val jobs = WvletJobCommand.firstJobs(limit, request)(client.JobApi.listJobs(_))
       if jobs.isEmpty then
         println("No jobs found")
       jobs.foreach(j => println(WvletJobCommand.describe(j)))
     }
+
+  end list
 
   @command(description = "Show one job with its statement and error")
   def show(
@@ -137,6 +147,13 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       exclusive: Boolean = false,
       @option(prefix = "-C,--folder", description = "The folder on the machine to run in")
       folder: Option[String] = None,
+      @option(prefix = "--name", description = "A short name for people, such as 'TPC-H A/B'")
+      name: Option[String] = None,
+      @option(
+        prefix = "--label",
+        description = "A label for people, as key=value, such as pr=123. Repeat it for more"
+      )
+      labels: Seq[String] = Nil,
       @option(
         prefix = "-f,--follow",
         description = "Print its output until it ends, and fail if it fails"
@@ -150,10 +167,16 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       cpus = cpus,
       memoryBytes = GitSyncTransport.parseSize(memory),
       timeLimitSeconds = WvletJobCommand.parseSeconds(timeLimit),
-      exclusive = exclusive
+      exclusive = exclusive,
+      name = name.map(_.trim),
+      labels = WvletJobCommand.parseLabels(labels)
     )
+    TaskLabels
+      .problem(task.name, task.labels)
+      .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
     WvletJobCommand.withClient(server) { client =>
       val r = client.JobApi.submitTask(TaskSubmitRequest(task))
+      WvletJobCommand.warnOfLostLabels(client, r.jobId, task)
       if follow then
         // Apart from the output of the command
         System.err.println(s"Job ${r.jobId}")
@@ -195,6 +218,44 @@ end WvletJobCommand
 
 object WvletJobCommand:
   private val FollowWaitMillis = 15000L
+
+  /** The labels given as `key=value` */
+  def parseLabels(labels: Seq[String]): Map[String, String] =
+    val parsed = labels.map(l =>
+      TaskLabels
+        .parse(l)
+        .getOrElse(
+          throw StatusCode.INVALID_ARGUMENT.newException(s"Not a label (like pr=123): ${l}")
+        )
+    )
+    parsed
+      .groupBy(_._1)
+      .collectFirst {
+        case (key, values) if values.size > 1 =>
+          key
+      }
+      .foreach(key =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Label ${key} is given more than once")
+      )
+    parsed.toMap
+
+  // A server from before names and labels ignores them. The task runs all the same, so this can
+  // only warn, and nothing here may look like a failure to submit
+  private def warnOfLostLabels(
+      client: FrontendRPC.RPCSyncClient,
+      id: String,
+      task: TaskSpec
+  ): Unit =
+    if task.name.isDefined || task.labels.nonEmpty then
+      try
+        val stored = client.JobApi.getJob(JobRequest(id)).spec.task
+        if stored.exists(t => t.name != task.name || t.labels != task.labels) then
+          System
+            .err
+            .println(s"The server is too old to keep names and labels. Job ${id} runs without them")
+      catch
+        case NonFatal(_) =>
+          ()
 
   // Prints what the log has now, and returns the last page
   private def printLog(client: FrontendRPC.RPCSyncClient, id: String): TaskLogPage =
@@ -295,7 +356,8 @@ object WvletJobCommand:
 
   /**
     * The first `limit` jobs over the pages of `fetch`. A page may hold fewer jobs than asked for,
-    * even none, and still have a next one: the server reads a bounded number of jobs per page
+    * even none, and still have a next one: the server reads a bounded number of jobs per page. One
+    * from before labels doesn't filter by them, so this does
     */
   def firstJobs(limit: Int, request: JobListRequest)(
       fetch: JobListRequest => JobList
@@ -303,11 +365,16 @@ object WvletJobCommand:
     def ask(n: Int, token: Option[String]) = fetch(
       request.copy(limit = n.min(JobListRequest.MaxLimit), pageToken = token)
     )
+    def hasLabels(j: JobInfo) = request
+      .labels
+      .forall((k, v) => j.spec.task.exists(_.labels.get(k).contains(v)))
     var page = ask(limit, None)
-    var jobs = page.jobs
+    if !page.jobs.forall(hasLabels) then
+      System.err.println("The server is too old to keep labels, so no job has any")
+    var jobs = page.jobs.filter(hasLabels)
     while jobs.size < limit && page.nextPageToken.isDefined do
       page = ask(limit - jobs.size, page.nextPageToken)
-      jobs ++= page.jobs
+      jobs ++= page.jobs.filter(hasLabels)
     jobs
 
   private val HeadLength = 80
@@ -330,7 +397,36 @@ object WvletJobCommand:
       s"${of.getOrElse("")}flow ${f}"
     }
 
-  private def commandOf(j: JobInfo): Option[String] = j.spec.task.map(_.command)
+  private def commandOf(j: JobInfo): Option[String] = j.spec.task.map(_.shownCommand)
+
+  private def labelsOf(j: JobInfo): Option[String] = j
+    .spec
+    .task
+    .map(_.labels)
+    .filter(_.nonEmpty)
+    .map(_.toSeq.sorted.map((k, v) => s"${k}=${v}").mkString(", "))
+
+  // What a line of the list says of a job
+  private def titleOf(j: JobInfo): String =
+    val title = j
+      .spec
+      .task
+      .flatMap(_.name)
+      .getOrElse {
+        val text = j
+          .spec
+          .statement
+          .orElse(flowOf(j))
+          .orElse(commandOf(j))
+          .getOrElse("")
+          .trim
+          .replaceAll("\\s+", " ")
+        if text.length > HeadLength then
+          s"${text.take(HeadLength)}..."
+        else
+          text
+      }
+    s"${title}${labelsOf(j).map(l => s" (${l})").getOrElse("")}"
 
   // Where a task runs, and what it asked for
   private def needsOf(j: JobInfo): Option[String] = j
@@ -348,28 +444,14 @@ object WvletJobCommand:
     }
 
   /** One line of `wvlet job list` */
-  def describe(j: JobInfo): String =
-    val statement = j
-      .spec
-      .statement
-      .orElse(flowOf(j))
-      .orElse(commandOf(j))
-      .getOrElse("")
-      .trim
-      .replaceAll("\\s+", " ")
-    val head =
-      if statement.length > HeadLength then
-        s"${statement.take(HeadLength)}..."
-      else
-        statement
-    Seq(
-      j.jobId,
-      j.state.toString,
-      j.queue,
-      j.ownerUser,
-      WvletProjectCommand.utcTime(j.createdAt.toEpochMilli),
-      head
-    ).appendedAll(j.waitingReason.map(r => s"waiting: ${r}")).mkString("\t")
+  def describe(j: JobInfo): String = Seq(
+    j.jobId,
+    j.state.toString,
+    j.queue,
+    j.ownerUser,
+    WvletProjectCommand.utcTime(j.createdAt.toEpochMilli),
+    titleOf(j)
+  ).appendedAll(j.waitingReason.map(r => s"waiting: ${r}")).mkString("\t")
 
   /** The text of `wvlet job show` */
   def details(j: JobInfo): String =
@@ -378,6 +460,8 @@ object WvletJobCommand:
     Seq(
       "job"       -> Some(j.jobId),
       "kind"      -> Some(j.kind.label),
+      "name"      -> j.spec.task.flatMap(_.name),
+      "labels"    -> labelsOf(j),
       "state"     -> Some(j.state.toString),
       "queue"     -> Some(j.queue),
       "owner"     -> Some(j.ownerUser),
@@ -400,5 +484,7 @@ object WvletJobCommand:
         s"${k}:".padTo(11, ' ') + v
       }
       .mkString("\n")
+
+  end details
 
 end WvletJobCommand

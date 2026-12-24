@@ -27,6 +27,7 @@ import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpStatus
 import wvlet.uni.test.UniTest
+import wvlet.uni.weaver.Weaver
 
 import java.time.Instant
 
@@ -84,6 +85,42 @@ class WvletJobCommandTest extends UniTest:
     val rough = TaskSpec("bench").withMachine("bench-1-bench")
     WvletJobCommand.details(task.copy(spec = JobSpec(task = Some(rough)))) shouldContain
       "at most 3600 s, on bench-1-bench"
+  }
+
+  test("should print the name and labels of a task, and its command only in the details") {
+    def task(t: TaskSpec) = job.copy(kind = JobKind.TASK, spec = JobSpec(task = Some(t)))
+    val named             = task(
+      TaskSpec("make test").withName("All tests").withLabels(Map("pr" -> "12", "branch" -> "x"))
+    )
+    WvletJobCommand.describe(named).split("\t").last shouldBe "All tests (branch=x, pr=12)"
+    val text = WvletJobCommand.details(named)
+    text shouldContain "name:      All tests"
+    text shouldContain "labels:    branch=x, pr=12"
+    text shouldContain "command:   make test"
+    val stage = task(TaskSpec("set -eo pipefail\n__wv_1='a b'\nmake \"${__wv_1}\""))
+    WvletJobCommand.describe(stage).split("\t").last shouldBe "make a b"
+  }
+
+  test("should read labels") {
+    WvletJobCommand.parseLabels(Seq("pr=12", "query=a = b")) shouldBe
+      Map("pr" -> "12", "query" -> "a = b")
+    for bad <- Seq(Seq("pr"), Seq("=1"), Seq("pr="), Seq("pr=1", "pr=2")) do
+      intercept[WvletLangException](WvletJobCommand.parseLabels(bad))
+  }
+
+  test("should filter by label also when the server is too old to") {
+    val a = job.copy(spec = JobSpec(task = Some(TaskSpec("x").withLabels(Map("pr" -> "1")))))
+    WvletJobCommand.firstJobs(5, JobListRequest(labels = Map("pr" -> "1")))(_ =>
+      JobList(Seq(job, a))
+    ) shouldBe Seq(a)
+  }
+
+  test("should read requests of clients from before names and labels, and the other way around") {
+    val weaver = Weaver.of[TaskSpec]
+    weaver.fromJson("""{"command":"x","cpus":2}""") shouldBe TaskSpec("x").withCpus(2)
+    // As an older build does with fields it doesn't know
+    weaver.fromJson("""{"command":"x","later":{"a":[1]},"cpus":2}""") shouldBe
+      TaskSpec("x").withCpus(2)
   }
 
   test("should wait for a server that restarts, but not repeat a request that it refuses") {
