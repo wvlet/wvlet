@@ -23,7 +23,7 @@ Only one process can open the store, so the server owns it and everything else g
 Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers. Machines and CI can have a collector each, on different hosts: leave out `machines` or `github`. CI needs a host where `gh` is logged in, so that no token goes to a test machine.
 
 - Keep `schema.sql` out of the server's `-w` folder: the server compiles the `.sql` files there as queries.
-- A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN` when that is set.
+- A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN`, or the key in the file that `token_file` of its configuration names.
 - Each sample is a statement in the server's query list and job history, with the source `wvlet-monitor`. Views of people's queries should leave that source out, and `--job-retention` can be short on such a server.
 
 ### Without a server
@@ -39,11 +39,30 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 `scripts/monitor/server.py config.json --package wvlet-cli.tar.gz` installs a package built with `./sbt cli/packArchiveTgz` on the `host` of the configuration, and the CI collector on this Mac. Run it again with a newer package to update, with `--scripts` to update only the scripts and settings, and with `--remove` to stop everything and keep the data. Install the samplers first (above).
 
 - **Host:** a folder in the home folder with the server, the data, and the collector of the machines, started by the user's crontab. `java_home` is a JDK 25. `ssh_from_host` is how the host reaches a machine (empty for itself).
-- **Loopback only, without a token:** every program that can reach the host's loopback address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
+- **Loopback only:** nothing listens beyond the host's loopback address. Without the job queue (below) no key is needed, so every program that can reach that address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
 - **This Mac:** two launchd agents, `org.xerial.wvlet-monitor-tunnel` and `-ci`, with their files and logs in `~/.local/share/wvlet-monitor`. The tunnel also opens the web UI at `http://localhost:<port>`. GitHub's login never leaves this Mac, so CI isn't recorded while it sleeps, and is filled in afterwards.
 - **A machine with `"import": true`** (set for all of them here) first records what its installed sampler kept, each time the collector connects to it.
 - **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. It records every statement of the collectors as a job, so `job_retention` is a day.
 - The schema file is replaced by an update. Tables can be added, never changed.
+- **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote.
+
+#### With the job queue
+
+`"tasks": {"cpus": 20, "memory": "100GB"}` in a machine's configuration lets the server queue commands for it ([jobs](jobs.md)). That is what tasks may use together, so leave out what other programs need. The server then asks for a key, and the host gets one more line in the crontab per machine, which keeps its [runner](../scripts/runner/runner.py) running. All runners run on the host. They reach other machines over ssh as the collector does, and take the first of the machine's `locks`.
+
+| Key | May | Kept in (mode 600) |
+| --- | --- | --- |
+| `admin` | everything | `keys/` beside the configuration on this Mac |
+| `submit` | run commands on the machines, and nothing else | the same folder |
+| `collector` | read and write the monitor's tables | the same folder, and `keys/` on the host |
+| `runner` | take the machines' tasks, and nothing else | `keys/` on the host only, where it is made |
+
+- The server has only the SHA-256 of each key. To replace one, delete its file and install with `--scripts`. Replace the runner's only while no command runs: a runner that still has the old one can't report the end of its command, which is then `LOST`.
+- Commands run as the host's user, so a command on the host itself can read the runner's and the collector's key there. They open only this server, and neither can run a command.
+- `access.json` on the host is written again by each update: change it here, not with `grant`.
+- The web UI asks for a key once per browser tab: `pbcopy < keys/admin`.
+- An update restarts the server while commands go on. A runner first waits for the commands it runs, and its new version starts after that. `--remove` waits for them too.
+- `--package` also unpacks the command line on this Mac, in `~/.local/share/wvlet-monitor/cli`, for `WVLET_CLI` of [`remote-test`](testing.md#tests-on-another-machine).
 
 ## Tables
 

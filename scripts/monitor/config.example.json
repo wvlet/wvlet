@@ -19,7 +19,11 @@
         "/home/user/bench.lock"
       ],
       "test_dir": "/home/user/wvlet-test",
-      "disk": "/home"
+      "disk": "/home",
+      "tasks": {
+        "cpus": 20,
+        "memory": "100GB"
+      }
     }
   ],
   "github": {

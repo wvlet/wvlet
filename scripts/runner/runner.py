@@ -556,7 +556,7 @@ def main():
         if lock:
             open(lock, "a").close()  # fail now if it can't be used
             lock = os.path.abspath(lock)
-        folder = os.path.abspath(folder)
+        folder = os.path.abspath(os.path.expanduser(folder))
     else:
         check = "import os, sys; [open(os.path.expanduser(f), 'a').close() for f in sys.argv[1:]]"
         command = shlex.join(["python3", "-c", check, *([lock] if lock else [])])

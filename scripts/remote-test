@@ -20,6 +20,7 @@ WVLET_TEST_MACHINES  the machines that may run it and their ssh hosts, such as '
                      first one's host
 WVLET_TEST_MACHINE   the one machine to use. Its host is in WVLET_TEST_MACHINES, or WVLET_TEST_HOST
 WVLET_CLI            the wvlet command (default: wvlet)
+~/.config/wvlet/remote-test.env is read first, if there is one (WVLET_TEST_SETTINGS names another).
 Without a server or a runner that answers, the run waits for the lock of WVLET_TEST_HOST instead.
 EOF
   exit 2
@@ -27,6 +28,9 @@ EOF
 
 [ $# -gt 0 ] || usage
 case "$1" in -h | --help) usage ;; esac
+settings="${WVLET_TEST_SETTINGS:-$HOME/.config/wvlet/remote-test.env}"
+# shellcheck disable=SC1090
+[ ! -f "$settings" ] || . "$settings"
 machines="${WVLET_TEST_MACHINES:-}"
 host="${WVLET_TEST_HOST:-$(set -- $machines; h="${1:-}"; echo "${h#*=}")}"
 [ -n "$host" ] || { echo "Set WVLET_TEST_HOST to the ssh host that runs the tests" >&2; exit 2; }
@@ -74,7 +78,7 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
     machines="$pinned" host="${pinned#*=}"
   fi
   [ -n "$machines" ] || { echo "Set WVLET_TEST_MACHINES or WVLET_TEST_MACHINE" >&2; exit 2; }
-  "${cli[@]}" machines "${server[@]}" > "$tmp/machines" || true
+  "${cli[@]}" machines "${server[@]}" > "$tmp/machines" 2> "$tmp/error" || head -n 1 "$tmp/error" >&2
   answers=""
   for m in $machines; do
     if awk -F '\t' -v m="${m%%=*}" '$1 == m && $2 == "connected" { n = 1 } END { exit !n }' "$tmp/machines"; then
