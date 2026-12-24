@@ -376,7 +376,7 @@ class IncrementalConformanceTest extends UniTest:
                 ds.map { (_, dp) =>
                   val set = java.util.HashSet[Any]()
                   keysOf(dp.file.path).foreach(set.add)
-                  DeleteKeys(Seq("c0"), set)
+                  DeleteKeys(Seq("c0"), BoxedKeys(set))
                 }
             )
             .toSeq

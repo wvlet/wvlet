@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.DeletedLogTable
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.runtime.RuntimePlan
@@ -148,6 +149,8 @@ object InputSize:
     source match
       case l: LogTable =>
         l.catalogStats
+      case d: DeletedLogTable =>
+        d.catalogStats
       case _ =>
         false
 

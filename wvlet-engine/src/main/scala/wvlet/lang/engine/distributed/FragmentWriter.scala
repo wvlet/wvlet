@@ -240,6 +240,7 @@ private[distributed] class FragmentWriter(
         bool(t.catalogStats)
         bool(t.deletable)
         opt(t.database)(database)
+        bool(t.fileScans)
       case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
         str(name)
         str(path)

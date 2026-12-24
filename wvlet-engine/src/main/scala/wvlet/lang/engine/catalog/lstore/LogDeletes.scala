@@ -14,23 +14,25 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ColumnPartRange
+import wvlet.lang.engine.catalog.ParquetFolder
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.parquet.ParquetFilter
 
 import scala.collection.mutable
 
-/**
-  * The keys of one delete file, read with the table's current column types: one value per key
-  * column for a single key column, else a list of the values. Keys with a null hide nothing and are
-  * left out
-  */
-class DeleteKeys(val columns: Seq[String], val keys: java.util.HashSet[Any]):
+/** The keys of one delete file, read with the table's current column types */
+class DeleteKeys(val columns: Seq[String], keys: DeleteKeySet):
   def size: Int = keys.size
+  export keys.mark
 
 /** Which rows of a data file a scan keeps, by the values of the key columns it reads */
 trait RowFilter:
@@ -64,13 +66,7 @@ case class AppliedDeletes(groups: Seq[(Seq[String], Seq[DeleteKeys])]) extends R
     val out = Array.fill(b.size)(false)
     groups.foreach { (cols, sets) =>
       val vecs = cols.map(c => b.column(names.indexOf(c))).toArray
-      var i    = 0
-      while i < b.size do
-        if !out(i) then
-          val k = AppliedDeletes.keyOf(vecs, i)
-          if k != null && sets.exists(_.keys.contains(k)) then
-            out(i) = true
-        i += 1
+      sets.foreach(_.mark(vecs, out))
     }
     out
 
@@ -118,44 +114,26 @@ case class ToggledRows(before: AppliedDeletes, after: AppliedDeletes, hiddenNow:
 object AppliedDeletes:
   val none: AppliedDeletes = AppliedDeletes(Nil)
 
-  /** The key of row `i` of `vecs`, or null when one of its values is null */
-  def keyOf(vecs: Array[Vec], i: Int): Any =
-    if vecs.length == 1 then
-      normalize(vecs(0).get(i))
-    else
-      val vs = vecs.map(v => normalize(v.get(i)))
-      if vs.contains(null) then
-        null
-      else
-        vs.toList
-
-  // Binary values compare by content
-  private def normalize(v: Any): Any =
-    v match
-      case a: Array[Byte] =>
-        a.toSeq
-      case other =>
-        other
-
 /**
-  * Reads delete files' keys, each file once while its keys stay cached: a delete file never changes
+  * Reads delete files' keys, each file once while its keys stay cached: a delete file never
+  * changes. Scans that need the same file at once wait for one read of it
   */
 class DeleteKeyCache(maxFiles: Int = 256):
-  private val cache = mutable.LinkedHashMap.empty[String, DeleteKeys]
+  // A failed read is tried again by the next one that needs the keys
+  private class Entry(read: () => DeleteKeys):
+    lazy val keys: DeleteKeys = read()
+
+  private val cache = mutable.LinkedHashMap.empty[String, Entry]
 
   def keysOf(path: String, read: => DeleteKeys): DeleteKeys =
-    synchronized(cache.get(path)) match
-      case Some(k) =>
-        k
-      case None =>
-        val k = read
-        synchronized {
-          cache.remove(path)
-          cache(path) = k
-          while cache.size > maxFiles do
-            cache.remove(cache.head._1)
-        }
-        k
+    val entry = synchronized {
+      val e = cache.remove(path).getOrElse(Entry(() => read))
+      cache(path) = e
+      while cache.size > maxFiles do
+        cache.remove(cache.head._1)
+      e
+    }
+    entry.keys
 
   /** The keys of delete file `d` of the table at `location`, read by column id */
   def keysOf(location: String, d: LogDeleteFile): DeleteKeys =
@@ -172,7 +150,7 @@ class DeleteKeyCache(maxFiles: Int = 256):
           Map.empty,
           olderFiles = Set(path)
         )
-        LogDeletes.keysOf(names, t.scan(ScanSpec(columns = Some(names))))
+        DeleteKeys(names, DeleteKeySet.of(LogDeletes.read(t, ScanSpec(columns = Some(names)))))
       }
     )
 
@@ -195,6 +173,14 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
       .map((cols, ds) => cols.map(_.name) -> ds.map(cache.keysOf(location, _)))
   )
 
+  /**
+    * Reads the delete files into the cache, from the `start`-th on, so that scans of one data
+    * file's parts read different ones at the same time
+    */
+  def prefetch(start: Int): Unit = files
+    .indices
+    .foreach(k => cache.keysOf(location, files((start + k) % files.size)))
+
 object LogDeletes:
   /**
     * The delete files that apply to data file `f` (with row `p`): those dated after its rows, and
@@ -209,19 +195,17 @@ object LogDeletes:
     p.sinceOf(f) < d.seq && (!pruning || CatalogSemantics.mayHide(dp, p.file))
   )
 
-  /** The key set of `batches` read from a delete file of the key columns `columns` */
-  def keysOf(columns: Seq[String], batches: Iterator[Batch]): DeleteKeys =
-    val set = java.util.HashSet[Any]()
-    batches.foreach { b =>
-      val vecs = Array.tabulate(columns.size)(b.column)
-      var i    = 0
-      while i < b.size do
-        val k = AppliedDeletes.keyOf(vecs, i)
-        if k != null then
-          set.add(k)
-        i += 1
-    }
-    DeleteKeys(columns, set)
+  /** The batches of a scan, its parts read in parallel */
+  private[lstore] def read(source: TableSource, spec: ScanSpec): Seq[Batch] =
+    source.scanSplits(spec) match
+      case Some(s) =>
+        try
+          TaskRunner
+            .inParallel(TaskRunner.default, s.parts.size)(k => s.parts(k)().map(_.compact()).toList)
+            .flatten
+        finally s.close()
+      case None =>
+        source.scan(spec).map(_.compact()).toList
 
   /** The names of the key columns `ids` in the table's current schema, or why they can't be read */
   def keyNames(columns: Seq[LogColumn], ids: Seq[Int], table: String): Seq[LogColumn] = ids.map {
@@ -238,30 +222,43 @@ object LogDeletes:
         )
   }
 
-  /** Scans `source` with the key columns `applied` reads, and keeps the rows it keeps */
-  def scan(source: TableSource, spec: ScanSpec, applied: RowFilter): Iterator[Batch] =
-    if applied.isEmpty then
-      source.scan(spec)
-    else
-      val wanted  = spec.columns.getOrElse(source.schema.names)
-      val extra   = applied.columns.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
-      val names   = wanted ++ extra
-      val keyAt   = applied.columns.map(c => c -> names.find(_.equalsIgnoreCase(c)).get).toMap
-      val renamed = applied.renamed(keyAt)
-      source
-        .scan(spec.copy(columns = Some(names)))
-        .map { b =>
+  /**
+    * The scan `spec` of a table of the columns `all` reading the columns `keys` too, and what turns
+    * its batches into those of `spec` that a [[RowFilter]] keeps
+    */
+  def withKeys(
+      spec: ScanSpec,
+      all: Seq[String],
+      keys: Seq[String]
+  ): (ScanSpec, RowFilter => Batch => Batch) =
+    val wanted = spec.columns.getOrElse(all)
+    val extra  = keys.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
+    val names  = wanted ++ extra
+    (
+      spec.copy(columns = Some(names)),
+      filter =>
+        val keyAt   = filter.columns.map(c => c -> names.find(_.equalsIgnoreCase(c)).get).toMap
+        val renamed = filter.renamed(keyAt)
+        b =>
           val kept = renamed.filter(b, names)
           if extra.isEmpty then
             kept
           else
             kept.select(Array.range(0, wanted.size))
-        }
+    )
+
+  /** Scans `source` with the key columns `applied` reads, and keeps the rows it keeps */
+  def scan(source: TableSource, spec: ScanSpec, applied: RowFilter): Iterator[Batch] =
+    if applied.isEmpty then
+      source.scan(spec)
+    else
+      val (read, keep) = withKeys(spec, source.schema.names, applied.columns)
+      source.scan(read).map(keep(applied))
 
 end LogDeletes
 
 /** One data file of an L-Store table, with the delete files that apply to it */
-class DeletedLogPart(val base: TableSource & WarehousePart, val applied: () => RowFilter)
+class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFilter)
     extends WarehousePart:
   override def name: String                          = base.name
   override def schema: Schema                        = base.schema
@@ -269,10 +266,48 @@ class DeletedLogPart(val base: TableSource & WarehousePart, val applied: () => R
   override def uniqueKeys: Seq[Seq[String]]          = base.uniqueKeys
   override def scan(spec: ScanSpec): Iterator[Batch] = LogDeletes.scan(base, spec, applied())
 
+  /** The data file, and whether it holds other columns than the table's */
+  def file: (DataFile, Boolean) =
+    base match
+      case m: MappedLogPart =>
+        (m.logFiles.head, true)
+      case l: LogPart =>
+        (l.file, false)
+
+  /** The key columns that hiding its rows reads; none when no delete file applies to it */
+  def keyColumns: Seq[String] =
+    applied match
+      case d: FileDeletes =>
+        d.files.flatMap(_.keyColumns.map(_.name)).distinct
+      case f =>
+        f().columns
+
+  /**
+    * What turns the batches of the file's parts into the rows it keeps, by `keep`
+    * ([[LogDeletes.withKeys]]), read when part `k` of them first needs it
+    */
+  def hiding(keep: RowFilter => Batch => Batch): Int => Batch => Batch =
+    lazy val hide = keep(applied())
+    k =>
+      applied match
+        case d: FileDeletes if d.files.size > 1 =>
+          d.prefetch(k)
+        case _ =>
+      hide
+
+end DeletedLogPart
+
 /**
   * A table of a [[LogWarehouse]] with delete files: its data files, each scanned with the delete
-  * files that apply to it. It reads every file, without the statistics a [[LogTable]] plans from.
-  * `sizes` checks its files before the first scan
+  * files that apply to it. `sizes` checks its files before the first scan.
+  *
+  * With `fileScans` (`lstore_delete_file_scans`), it plans and scans as a [[LogTable]] of its data
+  * files does: with `catalogStats`, from the catalog's statistics, which describe the rows that
+  * delete files hide too, so that row counts are upper bounds and value ranges may be wider than
+  * the visible values. A scan skips files ([[pruned]]) and row groups by its filters, and each row
+  * group is a part. Otherwise it reads every file whole, without statistics.
+  *
+  * `whole` is the table before [[pruned]] left files out
   */
 class DeletedLogTable(
     val name: String,
@@ -282,51 +317,278 @@ class DeletedLogTable(
     val properties: Map[String, String],
     val parts: IndexedSeq[DeletedLogPart],
     columns: Seq[LogColumn],
-    sizes: Option[LogTable.SizeCheck] = None
+    sizes: Option[LogTable.SizeCheck] = None,
+    val fileScans: Boolean = true,
+    val catalogStats: Boolean = true,
+    whole: Option[DeletedLogTable] = None,
+    parallelOpen: Boolean = false
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
+
+  private lazy val sizeCheck: LogTable.SizeCheck = sizes.getOrElse(
+    LogTable.SizeCheck(name, parts.map(_.file._1))
+  )
+
+  // The data files with the rows that delete files hide
+  private lazy val files: LogTable = LogTable(
+    name,
+    path,
+    parts.map(_.file._1),
+    columns,
+    keys,
+    properties,
+    catalogStats,
+    sizes = Some(sizeCheck),
+    olderFiles =
+      parts
+        .map(_.file)
+        .collect { case (f, true) =>
+          f.path
+        }
+        .toSet,
+    parallelOpen = parallelOpen
+  )
+
+  /** The tasks of a distributed query share this table ([[ParquetFolder.sharedPlanning]]) */
+  private[catalog] def sharePlanning(): Unit =
+    if fileScans then
+      files.folder match
+        case Some(f: ParquetFolder) =>
+          f.sharedPlanning = true
+        case _ =>
+
+  private def like(
+      parts: IndexedSeq[DeletedLogPart] = parts,
+      fileScans: Boolean = fileScans,
+      catalogStats: Boolean = catalogStats,
+      sizes: Option[LogTable.SizeCheck] = sizes,
+      whole: Option[DeletedLogTable] = None
+  ): DeletedLogTable = DeletedLogTable(
+    name,
+    path,
+    schema,
+    keys,
+    properties,
+    parts,
+    columns,
+    sizes,
+    fileScans,
+    catalogStats,
+    whole,
+    parallelOpen
+  )
+
+  private lazy val withoutFileScans: DeletedLogTable    = like(fileScans = false)
+  private lazy val withoutCatalogStats: DeletedLogTable = like(catalogStats = false)
+
+  /** This table as a planner with these optimizations on or off reads it */
+  def planned(fileScans: Boolean, catalogStats: Boolean): DeletedLogTable =
+    if this.fileScans && !fileScans then
+      withoutFileScans
+    else if this.fileScans && this.catalogStats && !catalogStats then
+      withoutCatalogStats
+    else
+      this
+
+  // Pruned tables by their files, so that a repeated query reuses one table's opened footers
+  private val prunedTables = mutable.LinkedHashMap.empty[Seq[String], TableSource]
+
+  /**
+    * This table over only the data files whose catalog statistics can hold a row that `filter`
+    * keeps, pruning from all files of the version every time ([[LogTable.pruned]])
+    */
+  def pruned(filter: ParquetFilter): TableSource =
+    if !fileScans || !catalogStats then
+      this
+    else
+      val all       = whole.getOrElse(this)
+      val predicate = ColumnStatistics.ranges(
+        filter,
+        c => columns.find(_.name.equalsIgnoreCase(c)).map(c => (c.id, c.ptype))
+      )
+      val kept = all.parts.filter(p => CatalogSemantics.mayMatch(p.file._1, predicate))
+      if kept.size == parts.size && kept.corresponds(parts)(_ eq _) then
+        this
+      else
+        all.withParts(kept)
+
+  private def withParts(kept: IndexedSeq[DeletedLogPart]): TableSource =
+    if kept.size == parts.size then
+      this
+    else
+      prunedTables.synchronized {
+        prunedTables.getOrElseUpdate(
+          kept.map(_.filePath), {
+            if prunedTables.size >= LogTable.MaxPrunedTables then
+              prunedTables.remove(prunedTables.head._1)
+            if kept.isEmpty then
+              EmptyLogTable(name, path, schema, keys, properties)
+            else
+              like(parts = kept, sizes = Some(sizeCheck), whole = Some(this))
+          }
+        )
+      }
 
   override def scan(spec: ScanSpec): Iterator[Batch] =
     sizes.foreach(_.run())
     parts.iterator.flatMap(_.scan(spec))
 
-  override def canSplit: Boolean = parts.size > 1
+  override def canSplit: Boolean = fileScans || parts.size > 1
 
   override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-    Option.when(parts.size > 1) {
-      sizes.foreach(_.run())
-      ScanSplits(parts.map(p => () => p.scan(spec)), () => ())
-    }
+    sizes.foreach(_.run())
+    (
+      if fileScans then
+        rowGroupSplits(spec)
+      else
+        None
+    ) match
+      case Some(s) if s.parts.size > 1 =>
+        Some(s)
+      case Some(s) =>
+        s.close()
+        None
+      case None =>
+        Option.when(parts.size > 1)(ScanSplits(parts.map(p => () => p.scan(spec)), () => ()))
+
+  /**
+    * One part per row group that the filters don't skip; None when the files don't open one by one
+    */
+  private def rowGroupSplits(spec: ScanSpec): Option[ScanSplits] =
+    val paths   = parts.map(_.filePath)
+    val keyed   = parts.map(_.keyColumns)
+    val records = mutable.ListBuffer.empty[() => Unit]
+    // A scan per set of key columns, so that files without deletes don't read any
+    val scans = keyed
+      .distinct
+      .map { ks =>
+        val (read, keep) =
+          if ks.isEmpty then
+            (spec, null)
+          else
+            LogDeletes.withKeys(spec, schema.names, ks)
+        (files.fileScanSplits(read, paths, i => keyed(i) == ks, records += _), keep)
+      }
+    def close(): Unit = scans.foreach(_._1.foreach(_.close()))
+    if scans.exists(_._1.isEmpty) then
+      close()
+      None
+    else
+      try
+        val read = scans.flatMap { (s, keep) =>
+          val splits = s.get
+          val hiding =
+            if keep == null then
+              Map.empty[Int, Int => Batch => Batch]
+            else
+              splits.buckets.distinct.map(i => i -> parts(i).hiding(keep)).toMap
+          splits
+            .parts
+            .indices
+            .map { k =>
+              val i    = splits.buckets(k)
+              val part = splits.parts(k)
+              val rows = splits.rows(k)
+              val size = splits.bytes(k)
+              hiding.get(i) match
+                case Some(h) =>
+                  (i, () => part().map(h(k)), rows, size)
+                case None =>
+                  (i, part, rows, size)
+            }
+        }
+        // Stable, so that each file's row groups stay in order
+        val ordered = read.sortBy(_._1)
+        // Fewer parts are read by `scan`, which counts them itself
+        if ordered.size > 1 then
+          records.foreach(_())
+        Some(
+          ScanSplits(
+            ordered.map(_._2),
+            () => close(),
+            ordered.map(_._3),
+            ordered.map(_._4),
+            remote = scans.exists(_._1.get.remote),
+            exactRows = keyed.forall(_.isEmpty)
+          )
+        )
+      catch
+        case e: Throwable =>
+          close()
+          throw e
+    end if
+
+  end rowGroupSplits
+
+  // Tables pruned to the same files of one version read the same rows
+  override def key: Any =
+    whole match
+      case Some(w) =>
+        (w, parts.map(_.filePath))
+      case None =>
+        this
+
+  override def countsRows: Boolean                     = fileScans
+  override def supportsFilter: Boolean                 = fileScans
+  override def canFilterOn(column: String): Boolean    = fileScans && files.canFilterOn(column)
+  override def supportsRowFilter: Boolean              = fileScans && files.supportsRowFilter
+  override def canRowFilterOn(column: String): Boolean = fileScans && files.canRowFilterOn(column)
+  override def supportsKeySetRowGroups: Boolean        = fileScans && files.supportsKeySetRowGroups
+  override def noNulls(column: String): Boolean        = fileScans && files.noNulls(column)
+
+  private def planned[A](stat: LogTable => Option[A]): Option[A] =
+    if fileScans then
+      stat(files)
+    else
+      None
+
+  /** An upper bound: some of the rows may be deleted */
+  override def estimatedRows: Option[Long]                       = planned(_.estimatedRows)
+  override def columnRange(column: String): Option[(Long, Long)] = planned(_.columnRange(column))
+  override def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] = planned(
+    _.partRanges(column)
+  )
+
+  override def estimatedDistinct(column: String): Option[Double] = planned(
+    _.estimatedDistinct(column)
+  )
+
+  override def valueCounts(column: String): Option[ValueCounts] = planned(_.valueCounts(column))
+  override def keyRunLength(column: String): Option[Double]     = planned(_.keyRunLength(column))
 
   /** None when a part shows the rows that a change of delete files toggled ([[ToggledRows]]) */
   override def descriptor: Option[SourceDescriptor] =
-    val files = parts.flatMap(p =>
-      (p.base, p.applied) match
-        case (m: MappedLogPart, d: FileDeletes) =>
-          Some(LogDataFile(m.logFiles.head, older = true, d.files))
-        case (l: LogPart, d: FileDeletes) =>
-          Some(LogDataFile(l.file, older = false, d.files))
+    val described = parts.flatMap(p =>
+      p.applied match
+        case d: FileDeletes =>
+          val (file, older) = p.file
+          Some(LogDataFile(file, older, d.files))
         case _ =>
           None
     )
     Option
-      .when(files.size == parts.size)(
+      .when(described.size == parts.size)(
         LogTableFiles(
           name,
           path,
           columns,
           keys,
-          files,
-          files.size,
-          catalogStats = false,
-          deletable = true
+          described,
+          described.size,
+          catalogStats = fileScans && catalogStats,
+          deletable = true,
+          fileScans = fileScans
         )
       )
       .flatMap(LogTableFiles.descriptor)
 
   override def explainDetail(indent: Int): Option[String] = Some(
-    s"${"  " * indent}catalog files: ${parts.size}, with delete files"
+    whole.map(_.parts.size).filter(_ > parts.size) match
+      case Some(n) =>
+        s"${"  " * indent}catalog files: ${parts.size} of ${n}, with delete files"
+      case None =>
+        s"${"  " * indent}catalog files: ${parts.size}, with delete files"
   )
 
 end DeletedLogTable
