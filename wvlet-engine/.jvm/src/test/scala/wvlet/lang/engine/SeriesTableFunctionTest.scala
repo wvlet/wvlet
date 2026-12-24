@@ -55,6 +55,9 @@ class SeriesTableFunctionTest extends UniTest:
       "select t.n, i from (values (2), (0), (3)) t(n), range(t.n) r(i) order by 1, 2",
       "select n, i from (values (2), (0)) t(n) left join range(n) r(i) on true order by 1, 2",
       "select a.i, b.i as j from range(4) a(i) join range(2, 9) b(i) on a.i = b.i order by 1",
+      "select id, i from (values (1), (7)) t(id) left join range(5) r(i) on t.id = r.i order by 1",
+      "select id, i from (values (1), (7)) t(id) right join range(3) r(i) on t.id = r.i order by 2",
+      "select id, i from (values (1), (7)) t(id) full join range(3) r(i) on t.id = r.i order by 1, 2",
       // More rows than a batch of the operator holds
       "select count(*) as c, sum(i)::bigint as s, min(i) as l, max(i) as h from range(200000) t(i)",
       "select n, count(*) as c, max(i) as h from (values (70000), (3), (140000)) t(n), range(n) r(i) group by n order by n",

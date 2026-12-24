@@ -1513,7 +1513,7 @@ class Planner(
   private def isUnnest(name: NameExpr): Boolean = name.leafName.equalsIgnoreCase("unnest")
 
   /** DuckDB's table functions that return the elements of the function's list as rows */
-  private def isSeries(name: NameExpr): Boolean = Set("range", "generate_series").contains(
+  private[engine] def isSeries(name: NameExpr): Boolean = Set("range", "generate_series").contains(
     name.fullName.toLowerCase
   )
 

@@ -13,3 +13,7 @@ test _.columns should be ['m']
 select map { "a": 1, "b": 2, "c": 3 } as m
 select m.size as n, m.get('b') as b
 test _.rows should be [[3, 2]]
+
+-- Values are compared as in columns, whatever number type the engine returns
+select map { "a": 1.5 } as m
+test _.rows should be [[map {"a": 1.5}]]
