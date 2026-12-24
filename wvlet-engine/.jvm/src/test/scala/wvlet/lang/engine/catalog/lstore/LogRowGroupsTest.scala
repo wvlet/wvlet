@@ -59,13 +59,14 @@ class LogRowGroupsTest extends UniTest:
     try f.rowGroups.map(_.numRows)
     finally f.close()
 
-  private def checkGroups(groups: Seq[Long], rows: Long): Unit =
+  // `most`: how many times the limit a row group may have
+  private def checkGroups(groups: Seq[Long], rows: Long, most: Double = 2.0): Unit =
     groups.sum shouldBe rows
     (groups.size > 1) shouldBe true
     groups
       .init
       .foreach { n =>
-        if n < limit / 2 || n > limit * 2L then
+        if n < limit / 2 || n > limit * most then
           fail(s"Row groups of ${groups} rows, not of about ${limit}")
       }
 
@@ -77,8 +78,9 @@ class LogRowGroupsTest extends UniTest:
   }
 
   test("end row groups at about the row limit with columns of few values") {
-    val rows = 3 * limit
-    checkGroups(groupsOf((0 until rows by 65536).map(i => batch(i, i + 65536, 8))), rows)
+    // Their open pages, which uni counts unencoded, are most of the bytes, so the rows vary more
+    val rows = 6 * limit
+    checkGroups(groupsOf((0 until rows by 65536).map(i => batch(i, i + 65536, 8))), rows, 3.0)
   }
 
   test("write one row group for few rows, or with warehouse_row_group_rows off") {
