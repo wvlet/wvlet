@@ -117,6 +117,32 @@ class EngineRangeJoinTest extends UniTest:
     ) shouldContain "Filter"
   }
 
+  test("should fail on an overflowing bound only for the pairs that a filter computes it for") {
+    val noExpressions = conformance(
+      OptimizerOptions().withDisabled(Optimization.RangeJoinExpressions),
+      "no-expressions"
+    )
+    try
+      // Only the span with an overflowing bound has no g, and an unknown g <> h drops its pairs
+      val spans =
+        "(select sid, lo, case when sid = 7 then null else -1 end as g, " +
+          "case when sid = 7 then 9223372036854775807 else 20 end as n from spans)"
+      val guarded = Seq("ts < lo + n", "ts < abs(lo + n) + 0 * length(cast(lo as varchar))").map(
+        b => s"select id, sid from events join ${spans} s on id <> g and ts >= lo and ${b}"
+      )
+      def outcome(c: EngineConformance, sql: String): Either[String, Seq[String]] =
+        try
+          Right(c.engineSqlRows(sql).map(_.mkString("|")).sorted)
+        catch
+          case e: Exception =>
+            Left(e.getClass.getName)
+      val expected = guarded.map(outcome(noExpressions, _))
+      expected.exists(_.isRight) shouldBe true
+      guarded.map(outcome(on, _)) shouldBe expected
+    finally
+      noExpressions.close()
+  }
+
   test("should join 100K points with 100K intervals without testing every pair") {
     // 10 billion pairs would take minutes
     on.assertSqlMatches("""select count(*) as c, sum(id) as a, sum(sid) as b

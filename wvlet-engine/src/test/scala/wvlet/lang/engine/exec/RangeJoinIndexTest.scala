@@ -256,9 +256,11 @@ class RangeJoinIndexTest extends UniTest:
     val both = Arith(ArithOp.Add, a, b, PType.Int64)
     computed(AndExpr(Compare(CmpOp.Lt, a, both), ge)) shouldBe Nil
     val ne = Compare(CmpOp.Ne, a, b)
-    RangeJoinIndex.searchedBy(List(ne, ltSum, ge, ne), lw, computed = true) shouldBe Set(0, 1, 2)
+    RangeJoinIndex.searchedBy(List(ne, ltSum, ge, ne), lw, computed = true) shouldBe
+      RangeJoinIndex.Searched(Set(0, 1, 2), canThrow = true)
     // The conjuncts a filter above the join doesn't have to test again
-    RangeJoinIndex.searchedBy(List(Compare(CmpOp.Ne, a, b), ge, lt), lw) shouldBe Set(1, 2)
+    RangeJoinIndex.searchedBy(List(Compare(CmpOp.Ne, a, b), ge, lt), lw) shouldBe
+      RangeJoinIndex.Searched(Set(1, 2), canThrow = false)
   }
 
   test("should find few candidates for points in intervals") {
@@ -285,6 +287,19 @@ class RangeJoinIndexTest extends UniTest:
     index.candidates.take(3).map(start(_)).toSet shouldBe Set(99980L, 99990L, 100000L)
     index.find(-1L, ~(-1L)) shouldBe 0
     index.find(Long.MaxValue, ~Long.MaxValue) shouldBe 0
+  }
+
+  test("should search by the bounds before one that throws") {
+    val sum  = Arith(ArithOp.Add, b, Const(25L, PType.Int64), PType.Int64)
+    val cond = AndExpr(Compare(CmpOp.Ge, a, b), Compare(CmpOp.Lt, a, sum))
+    val lo   = Array.tabulate(100)(_ * 10L)
+    lo(99) = Long.MaxValue
+    val build  = Batch(Array[Vec](LongVec(PType.Int64, lo, null)), 100)
+    val bounds = RangeJoinIndex.boundsOf(cond, lw, computed = true)
+    bounds.size shouldBe 2
+    val search = RangeJoinIndex.of(build, bounds).get.newSearch(MemoryContext.NoOp)
+    search.bounds.size shouldBe 1
+    search.find(45L, 45L) shouldBe 5
   }
 
   test("should make an index once enough rows probe it") {

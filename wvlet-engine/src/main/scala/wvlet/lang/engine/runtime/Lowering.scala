@@ -626,16 +626,21 @@ object Lowering:
           )
           def allOf(es: List[VExpr]): Option[BExpr] = es.reduceOption(AndExpr(_, _)).map(BExpr(_))
           lower(j) match
-            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.nonEmpty =>
-              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched(i))
+            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.positions.nonEmpty =>
+              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched.positions(i))
               val join       = NestedLoopJoinOp(
                 x.left,
                 x.right,
                 allOf(in.map(_._1)).map(_.lower(pos)),
                 JoinKind.Inner,
                 x.schema
-              )
-              allOf(rest.map(_._1)).fold(join)(c => filterOver(join, expr(c, pos, compiled = true)))
+              ).withSearchOnly(searched.canThrow)
+              if searched.canThrow then
+                filterOver(join, expr(cond, pos, compiled = true))
+              else
+                allOf(rest.map(_._1)).fold(join)(c =>
+                  filterOver(join, expr(c, pos, compiled = true))
+                )
             case other =>
               filterOver(other, expr(cond, pos, compiled = true))
         case Filter(child, cond, _) =>

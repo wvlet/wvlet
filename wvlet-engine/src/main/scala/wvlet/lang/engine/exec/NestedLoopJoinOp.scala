@@ -38,7 +38,12 @@ class NestedLoopJoinOp(
         ""
       else
         s" range_index=[${bounds.map(_.compare.display).mkString(", ")}]"
-    cond.map(c => s"(${c.display})").getOrElse("") + index
+    val candidates =
+      if searchOnly then
+        " candidates"
+      else
+        ""
+    cond.map(c => s"(${c.display})").getOrElse("") + index + candidates
 
   private var build: Batch                 = null
   private var buildMatched: Array[Boolean] = null
@@ -87,10 +92,23 @@ class NestedLoopJoinOp(
     computed = enabled
     this
 
+  private var searchOnly = false
+
+  /**
+    * Emit every pair that the index finds, or all pairs without one, untested: a filter above tests
+    * the whole condition, so that a bound that can throw does so only where it did in the filter
+    */
+  def withSearchOnly(enabled: Boolean): this.type =
+    searchOnly = enabled
+    this
+
+  def isSearchOnly: Boolean = searchOnly
+
   /** This join's flags on the join that rebuilds it */
   def withFlagsOf(o: NestedLoopJoinOp): this.type = withBoundedOutput(o.boundedOutput)
     .withRangeIndex(o.rangeIndex)
     .withComputedBounds(o.computedBounds)
+    .withSearchOnly(o.isSearchOnly)
 
   private lazy val rangeBounds: Seq[RangeBound] = cond
     .map(RangeJoinIndex.boundsOf(_, left.schema.size, computed))
@@ -138,12 +156,15 @@ class NestedLoopJoinOp(
           probing = NestedLoopProbe(
             probe,
             build,
-            cond,
+            if searchOnly then
+              None
+            else
+              cond
+            ,
             kind,
             buildMatched,
             outputRows,
-            search,
-            bounds
+            search
           )
       if probing == null then
         val rest = emitUnmatchedBuild()
@@ -189,8 +210,7 @@ private[exec] class NestedLoopProbe(
     kind: JoinKind,
     buildMatched: Array[Boolean],
     outputRows: Int = NestedLoopProbe.OutputRows,
-    search: RangeJoinSearch = null,
-    bounds: Seq[RangeBound] = Nil
+    search: RangeJoinSearch = null
 ):
   import NestedLoopProbe.*
 
@@ -200,19 +220,23 @@ private[exec] class NestedLoopProbe(
   private var l = 0
   private var r = 0
 
-  // The probe values of the index's bounds, null where every pair is tested
-  private val probeVecs: Seq[Vec] =
+  private val bounds: Seq[RangeBound] =
     if search == null then
       Nil
     else
-      RangeJoinIndex.valuesOf(bounds.map(_.probe), probe)
+      search.bounds
 
+  // The probe values of the index's bounds, without those from the first one that throws on
+  private val probeVecs: Seq[Vec] = RangeJoinIndex.valuesOf(bounds.map(_.probe), probe)
+
+  // The codes of those values, null where every pair is tested
   private val probeCodes: Seq[Array[Long]] =
     val codes = probeVecs.zip(bounds).map((v, b) => RangeJoinIndex.codesOf(v, !b.buildBelow))
     if codes.isEmpty || codes.contains(null) then
       null
     else
-      codes
+      // Every build row passes a bound whose probe values could not be computed
+      codes.padTo(bounds.size, Array.fill(nl)(Long.MaxValue))
 
   // The candidates of probe row l, -1 before they are searched
   private var found = -1
