@@ -18,13 +18,15 @@ MAX_TASKS = 25  # per sample: a statement must stay under the server's limit of 
 MAX_FINISHED = 10  # per sample; the next ones report the rest
 FINISHED_DAYS = 14
 SPOOL_DAYS = 60
+MAX_LOG = 512 * 1024  # bytes, from the end
 
 SECRET_NAME = (r"(?<![\w.-])[\w.-]*(?:token|secret|passw|pwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|auth)"
                r"[\w.-]*")
-VALUE = r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"&;|]+)"
+# In quotes, in the escaped quotes of JSON within a string, in quotes that don't close on this line, or a word
+VALUE = r"""(?:'[^']*'|"[^"]*"|\\"[^"\\]*|['"].*|[^\s'"&;|]+)"""
 SECRETS = [
     (re.compile(r"(?i)(authorization['\"]?\s*[=:]\s*['\"]?)[^'\"]+"), r"\1***"),
-    (re.compile(rf"(?i)({SECRET_NAME}['\"]?\s*[=:]\s*)(?:(?:bearer|basic)\s+)?{VALUE}"), r"\1***"),
+    (re.compile(rf"(?i)({SECRET_NAME}\\?['\"]?\s*[=:]\s*)(?:(?:bearer|basic)\s+)?{VALUE}"), r"\1***"),
     (re.compile(rf"(?i)({SECRET_NAME}\s+){VALUE}"), lambda m: m[1] + "***" if m[1].startswith("-") else m[0]),
     (re.compile(rf"(?i)(\b(?:sshpass|mysql\w*|mariadb\w*|login)\b[^|;&]*?\s-p\s*){VALUE}"), r"\1***"),
     (re.compile(r"(?<!\S)((?:-u|--user|--proxy-user)[\s=]*['\"]?[^\s:'\"/]+:)[^\s'\"]+"), r"\1***"),
@@ -34,6 +36,11 @@ SECRETS = [
     # A long word that mixes cases and digits, unlike a path, a branch, or a commit
     (re.compile(r"(?<![\w/.+=-])(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[\w+=-]{32,}(?![\w/.])"), "***"),
 ]
+
+
+# The key may have lost its first or last line
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*(?:-----END [A-Z ]*PRIVATE KEY-----)?|"
+                         r"\A[\w+/=\s]*-----END [A-Z ]*PRIVATE KEY-----")
 
 
 def redact(text):
@@ -329,6 +336,32 @@ class Load:
         return rows
 
 
+def read_log(root, test_dir, log_path):
+    """The end of the output of a test run, without secrets. Its steps follow each other in the order they ran"""
+    # The path comes from a table, so it must not lead to another file
+    if not test_dir or not re.fullmatch(re.escape(test_dir) + r"/logs/\d+-\d+", log_path or ""):
+        return {"error": "no log is recorded for this task"}
+    try:
+        folder = Path(root, log_path.lstrip("/"))
+        files = [f for f in folder.glob("*.log") if f.is_file() and not f.is_symlink()]
+        files.sort(key=lambda f: f.stat().st_ctime)
+        if not files:
+            return {"error": "the run has no output yet" if folder.is_dir() else "the log is no longer on the machine"}
+        text, truncated, share = "", False, MAX_LOG // len(files)
+        for file in files:
+            with open(file, "rb") as f:
+                length = f.seek(0, os.SEEK_END)
+                f.seek(max(0, length - share))
+                part = f.read(share).decode(errors="replace")
+            if length > share:
+                truncated, part = True, part.partition("\n")[2]  # not half a line, which could hold half a secret
+            text += f"==> {file.stem} <==\n{PRIVATE_KEY.sub('***', part)}\n"
+    except OSError as e:
+        return {"error": str(e)}
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    return {"text": "\n".join(map(redact, text.split("\n"))), "truncated": truncated, "error": ""}
+
+
 class Spool:
     """A file of samples per day (UTC), for a sampler that no collector reads now"""
 
@@ -352,6 +385,10 @@ class Spool:
 def main():
     config = json.loads(sys.argv[1])
     os.nice(10)
+    if "logs" in config:
+        for path in config["logs"]:
+            print(json.dumps(read_log("/", config.get("test_dir"), path)), flush=True)
+        return
     spool = Spool(config["spool"]) if config.get("spool") else None
     version = spool and os.stat(__file__).st_mtime_ns
     machine = Machine()

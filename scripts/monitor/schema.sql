@@ -65,3 +65,15 @@ create table ci_log_parts (
   job_id bigint, part int, fetched_at bigint, text text,
   primary key (job_id, part)
 );
+
+-- The output of tasks. Insert a row with the state requested to have it fetched, or fetched again
+create table task_logs (
+  task_id text, state text, requested_at bigint, fetched_at bigint, parts int, truncated boolean, error text,
+  primary key (task_id)
+);
+create index on task_logs (state);
+
+create table task_log_parts (
+  task_id text, part int, fetched_at bigint, text text,
+  primary key (task_id, part)
+);

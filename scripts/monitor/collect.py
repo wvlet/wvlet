@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import random
+import re
 import shlex
 import signal
 import subprocess
@@ -24,6 +25,7 @@ from pathlib import Path
 SAMPLER = Path(__file__).resolve().parent / "sampler.py"
 MAX_STATEMENT = 60_000  # bytes. The server refuses a request over 64 KB
 MAX_ROWS = 5000  # of a result
+MAX_LOG = 512 * 1024  # characters, from the end
 MAX_PENDING = 1000  # transactions kept per source while the server doesn't answer
 MAX_ATTEMPTS = 10  # for a transaction that the server fails on, rather than one it can't take now
 
@@ -56,6 +58,37 @@ def upsert(table, keys, rows):
             + ", ".join("[" + ", ".join(map(literal, r.values())) + "]" for r in group)
             + f"] as t({', '.join(columns)}) }}"
             for columns, group in groups.items()]
+
+
+def statements(table, keys, rows):
+    """Upserts that each fit in a request"""
+    if not rows:
+        return []
+    found = upsert(table, keys, rows)
+    if len(rows) > 1 and any(size(s) > MAX_STATEMENT - 1000 for s in found):
+        half = len(rows) // 2
+        return statements(table, keys, rows[:half]) + statements(table, keys, rows[half:])
+    return found
+
+
+def size(text):
+    """The bytes of a text in a request"""
+    return len(json.dumps(text, ensure_ascii=False).encode())
+
+
+def log_parts(text):
+    """(parts, whether the start was cut): text without colors, in pieces that fit in a request"""
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    cut = len(text) > MAX_LOG
+    parts, part, total = [], [], 0
+    for line in text[-MAX_LOG:].splitlines(keepends=True):
+        for piece in (line[i:i + 5000] for i in range(0, len(line), 5000)):
+            length = size(piece.replace("'", "''"))
+            if total + length > MAX_STATEMENT - 2000:
+                parts, part, total = parts + ["".join(part)], [], 0
+            part.append(piece)
+            total += length
+    return parts + (["".join(part)] if part else []), cut
 
 
 def transaction(statements):
@@ -269,6 +302,89 @@ def ssh(machine, *command):
             "-o", "ServerAliveCountMax=3", machine["ssh"], shlex.join(command)]
 
 
+class TaskLogs(threading.Thread):
+    """Fetches the output of the tasks that someone asked for, and of test runs that failed in the last day"""
+
+    def __init__(self, server, machines, interval):
+        super().__init__(daemon=True)
+        self.server, self.interval = server, interval
+        self.machines = {m["name"]: m for m in machines}
+        self.busy, self.retry_at = set(), {}  # by machine, so that one that hangs doesn't hold back the others
+
+    def run(self):
+        while not stopping.wait(self.interval):
+            try:
+                self.cycle()
+            except (OSError, ValueError, KeyError) as e:
+                say("logs of tasks can't be recorded now, will retry:", repr(e))
+
+    def cycle(self):
+        # Again if it was asked for before the end. 10 s allow for the machine's clock and its last lines
+        self.server.run(
+            "append to monitor.task_logs on task_id { from monitor.tasks "
+            f"where result = 'failed' and ended_at > {now() - 86_400_000} and ended_at < {now() - 10_000} "
+            "left join { from monitor.task_logs select task_id, requested_at } on id = task_id "
+            "where requested_at is null or requested_at < ended_at + 10000 "
+            f"select id as task_id, 'requested' as state, {now()} as requested_at }}")
+        asked = self.server.read("from monitor.task_logs where state = 'requested' "
+                                 "order by requested_at desc limit 200 select task_id, requested_at")
+        if not asked:
+            return
+        ids = ", ".join(literal(row["task_id"]) for row in asked)
+        tasks = {t["id"]: t for t in self.server.read(f"from monitor.tasks where id in ({ids}) select id, host, log_path")}
+        by_machine = {}
+        for row in asked:
+            task = tasks.get(row["task_id"])
+            if task and task["log_path"] and task["host"] in self.machines:
+                by_machine.setdefault(task["host"], []).append((row, task["log_path"]))
+            else:
+                self.finish(row, {"error": "no log is recorded for this task"}, now())
+        for name, requests in by_machine.items():
+            if name not in self.busy and self.retry_at.get(name, 0) <= time.monotonic():
+                self.busy.add(name)
+                threading.Thread(target=self.fetch, args=(self.machines[name], requests[:20]), daemon=True).start()
+
+    def fetch(self, machine, requests):
+        try:
+            read_at, error = now(), ""
+            request = json.dumps({"logs": [path for _, path in requests], "test_dir": machine.get("test_dir")})
+            try:
+                with open(SAMPLER) as script:
+                    done = subprocess.run(ssh(machine, "python3", "-", request), stdin=script, capture_output=True, timeout=60)
+                answers = [json.loads(line) for line in done.stdout.decode(errors="replace").splitlines()]
+                error = done.stderr.decode(errors="replace").strip()[-300:]
+            except subprocess.TimeoutExpired:
+                answers, error = [], "the machine didn't answer in 60 s"
+            for (row, _), answer in zip(requests, answers):
+                self.finish(row, answer, read_at)
+            if len(answers) < len(requests):
+                self.retry_at[machine["name"]] = time.monotonic() + 60
+                for row, _ in requests[len(answers):]:
+                    for s in upsert("task_logs", ["task_id"], [{"task_id": row["task_id"], "error": error}]):
+                        self.server.run(s)
+        except (OSError, ValueError, KeyError) as e:
+            self.retry_at[machine["name"]] = time.monotonic() + 60
+            say(machine["name"], "logs can't be recorded now, will retry:", repr(e))
+        finally:
+            self.busy.discard(machine["name"])
+
+    def finish(self, row, answer, read_at):
+        columns = {"error": literal(answer["error"])}
+        state = "if parts is null then 'missing' else 'stored'"  # what was stored stays readable
+        if "text" in answer:
+            parts, cut = log_parts(answer["text"])
+            rows = [{"task_id": row["task_id"], "part": i, "fetched_at": read_at, "text": t} for i, t in enumerate(parts)]
+            for s in statements("task_log_parts", ["task_id", "part"], rows):
+                self.server.run(s)
+            columns.update(fetched_at=read_at, parts=len(parts), truncated=literal(cut or answer["truncated"]))
+            state = "'stored'"
+        # Someone may have asked again since the log was read
+        same = f"requested_at = {row['requested_at']}" if row["requested_at"] is not None else "requested_at is null"
+        columns["state"] = f"if {same} then ({state}) else state"
+        self.server.run(f"append to monitor.task_logs on task_id {{ from monitor.task_logs where task_id = {literal(row['task_id'])} "
+                        f"select task_id, {', '.join(f'{v} as {k}' for k, v in columns.items())} }}")
+
+
 def import_samples(server, machine):
     """Records the samples that an installed sampler kept, newer than those the tables have. Tells whether it got all"""
     name = machine["name"]
@@ -312,7 +428,7 @@ def delete_old(server, days):
     limit = now() - days * 86_400_000
     for table, column in (("host_samples", "sampled_at"), ("tasks", "ended_at"), ("containers", "ended_at"),
                           ("ci_runs", "created_at"), ("ci_jobs", "ended_at"), ("ci_steps", "ended_at"),
-                          ("ci_logs", "fetched_at"), ("ci_log_parts", "fetched_at")):
+                          ("task_logs", "fetched_at"), ("task_log_parts", "fetched_at"), ("ci_logs", "fetched_at"), ("ci_log_parts", "fetched_at")):
         server.run(f"from monitor.{table} where {column} < {limit} delete")
 
 
@@ -333,6 +449,8 @@ def main():
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
+    if hosts:
+        TaskLogs(server, config["machines"], config.get("log_interval", 3)).start()
     ci = None
     if "github" in config:
         import github  # it uses this module

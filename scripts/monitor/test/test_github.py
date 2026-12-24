@@ -174,19 +174,19 @@ class GitHubTest(unittest.TestCase):
 
     def test_large_writes_and_logs_fit_in_requests(self):
         def fits(statement):
-            return github.size({"query": statement}) < collect.MAX_STATEMENT
+            return collect.size({"query": statement}) < collect.MAX_STATEMENT
         rows = [github.run_row(run(i, "completed", "success", display_title="語'" * 200), "o/r") for i in range(300)]
-        found = github.statements("ci_runs", ["run_id"], rows)
+        found = collect.statements("ci_runs", ["run_id"], rows)
         self.assertGreater(len(found), 1)
         self.assertTrue(all(map(fits, found)))
         self.assertEqual(sum(s.count("'CI'") for s in found), 300)
         text = "".join(f"{i} it's \"語\" \\ {'y' * (i % 90)}\n" for i in range(20_000)) + "z" * 100_000
-        parts, cut = github.log_parts(text)
+        parts, cut = collect.log_parts(text)
         self.assertTrue(cut)
-        self.assertEqual("".join(parts), text[-github.MAX_LOG:])
+        self.assertEqual("".join(parts), text[-collect.MAX_LOG:])
         for part in parts:
-            self.assertTrue(fits(github.upsert("ci_log_parts", ["job_id", "part"], [{"job_id": 1, "part": 1, "text": part}])[0]))
-        self.assertEqual(github.log_parts(""), ([], False))
+            self.assertTrue(fits(collect.upsert("ci_log_parts", ["job_id", "part"], [{"job_id": 1, "part": 1, "text": part}])[0]))
+        self.assertEqual(collect.log_parts(""), ([], False))
 
 
 if __name__ == "__main__":

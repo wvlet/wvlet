@@ -48,6 +48,8 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 | `ci_steps` | `job_id`, `number` | The steps of a job |
 | `ci_logs` | `job_id` | Which logs are stored: `requested`, `stored`, or `missing` (GitHub has none) |
 | `ci_log_parts` | `job_id`, `part` | The text of a stored log. Join the parts in order. |
+| `task_logs` | `task_id` | Which outputs of tasks are stored, with the states of `ci_logs` |
+| `task_log_parts` | `task_id`, `part` | The text of a stored output. Read the parts below `parts` of `task_logs`, since a log that was fetched again can have fewer. While it is fetched again, the `fetched_at` of some parts differs from that of `task_logs`: read again. |
 
 - `tasks.kind` is `lock` or `remote-test`. A test run that holds the lock is one row, of kind `remote-test`.
 - `tasks.state` goes from `waiting` to `running` to `ended`. `mode` is `exclusive` (needs the machine alone) or `shared`. `waits_for` is `the machine` or `a test slot`.
@@ -55,6 +57,7 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 - `tasks.step` and `log_path` are a test run's current step and its log folder on the machine.
 
 - A run's jobs are complete when `jobs_recorded_at` equals `updated_at`. Skipped runs have no jobs, and the backfill records the newest runs first.
+- Insert a `task_logs` row with the state `requested` to have the output of a test run fetched within a few seconds, and set it to `requested` again to follow a run that isn't over. The collector asks for failed runs itself. It keeps the last 512 KB, split evenly among the steps of the run, and redacts secrets on the machine. A plain `flock` task has no recorded output, so its log is `missing`. While the machine can't be reached, the log stays `requested`, and `error` says why.
 - Insert a `ci_logs` row with the state `requested` to have a log fetched, within about a minute. The collector asks for the logs of failed jobs itself. It keeps the last 512 KB of a log, and `truncated` says that the start is missing. A log stays `requested` while its job runs, and `error` says why a try failed.
 
 Rules for readers:
@@ -74,4 +77,4 @@ Rules for readers:
 - GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. Following live runs always goes on, and the backfill stops while fewer than `reserve` calls are left. A run costs a call, since only the REST API tells when a job was queued.
 - The collector deletes samples and ended tasks older than `keep_days` (default 90), and CI rows too.
 
-Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv` and `ci.wv` with `UPDATE=1`.
+Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv`, `ci.wv`, and `task_logs.wv` with `UPDATE=1`.
