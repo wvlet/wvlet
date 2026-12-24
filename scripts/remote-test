@@ -89,10 +89,10 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
   wait
   if [ -n "$answers" ]; then
     [ -s "$tmp/sent" ] || exit 1
-    # What a run uses, not the sum of its containers' limits: --full takes 3 to 5 CPUs on average and up
-    # to 19 GB. The time limit is a little more than those of host.py
+    # What a run uses, not the sum of its containers' limits: --full takes 3 to 5 CPUs on average and
+    # peaks at 17 to 21 GB. Three fit in 64 GB. The time limit is a little more than those of host.py
     cpus=6 memory=16GB
-    [ "$1" != --full ] || memory=24GB
+    [ "$1" != --full ] || memory=21GB
     on=()
     # Any machine may get a task that names none, so each one must have the sources
     if [ -n "${WVLET_TEST_MACHINE:-}" ] ||
