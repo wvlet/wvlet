@@ -120,28 +120,26 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   private def leastBusy(names: Seq[String]): Option[String] = names.minByOption(on(_).size)
 
   /**
-    * Walks the line, oldest first, until a task can start or `visit` returns true for one that has
-    * to wait
+    * Walks the line, oldest first, until a task can start or older ones hold all of `live`, and
+    * tells `visit` why each task before that waits
     *
     * @param allowed
     *   the machines a task may use now, preferred ones first: those with a runner, by the rules of
     *   the caller
     */
-  private def walk(allowed: String => Seq[String])(
-      visit: (String, TaskWait) => Boolean
+  private def walk(allowed: String => Seq[String], live: Option[Set[String]] = None)(
+      visit: (String, TaskWait) => Unit
   ): Option[(Entry, String)] =
     val held  = mutable.HashSet.empty[String]
     var start = Option.empty[(Entry, String)]
     val line  = waiting.valuesIterator
-    var done  = false
-    while !done && line.hasNext do
+    while start.isEmpty && line.hasNext && !live.exists(_.forall(held.contains)) do
       val e      = line.next()
       val usable = allowed(e.taskId).filter(m => machines.get(m).exists(e.needs.fitsIn))
       val open   = usable.filterNot(held.contains)
       leastBusy(open.filter(blocker(e.needs, _).isEmpty)) match
         case Some(m) =>
           start = Some((e, m))
-          done = true
         case None =>
           val hold = leastBusy(open)
           held ++= hold
@@ -149,15 +147,21 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
             .flatMap(blocker(e.needs, _))
             .orElse(usable.headOption.map(TaskWait.Behind(_)))
             .getOrElse(TaskWait.NoRunner)
-          done = visit(e.taskId, why)
+          visit(e.taskId, why)
     start
 
   end walk
 
-  /** Gives the next task to a machine; None when no waiting task can start */
-  def startNext(allowed: String => Seq[String]): Option[(String, String)] = walk(allowed)((_, _) =>
-    false
-  ).map { (e, machine) =>
+  /**
+    * Gives the next task to a machine; None when no waiting task can start
+    *
+    * @param live
+    *   the machines that `allowed` names at most. The search ends once older tasks hold all of them
+    */
+  def startNext(
+      allowed: String => Seq[String],
+      live: Set[String] = machines.keySet
+  ): Option[(String, String)] = walk(allowed, Some(live))((_, _) => ()).map { (e, machine) =>
     waiting -= e.seq
     seqs -= e.taskId
     placed += e.taskId -> (e, machine)
@@ -167,11 +171,7 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   /** Why each waiting task doesn't start, once no other one can */
   def waits(allowed: String => Seq[String]): Map[String, TaskWait] =
     val out   = Map.newBuilder[String, TaskWait]
-    val start =
-      walk(allowed) { (id, why) =>
-        out += id -> why
-        false
-      }
+    val start = walk(allowed)((id, why) => out += id -> why)
     val known = out.result()
     // Those behind a task that starts with the next dispatch aren't decided yet
     if start.isEmpty then

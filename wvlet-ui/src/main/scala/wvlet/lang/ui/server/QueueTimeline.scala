@@ -102,6 +102,7 @@ class QueueTimeline(
     loadPages(
       loadSeq,
       JobListRequest(
+        kinds = QueueBoard.Kinds,
         createdAfter = Some(Instant.ofEpochMilli(w.from - LeadMillis)),
         createdBefore = end.get.map(Instant.ofEpochMilli),
         limit = JobListRequest.MaxLimit
@@ -116,7 +117,7 @@ class QueueTimeline(
       .JobApi
       .listJobs(request)
       .map { l =>
-        add(QueueBoard.queued(l.jobs))
+        add(l.jobs)
         if seq == loadSeq then
           if request.pageToken.isEmpty && isLive.get then
             readUntil = l
@@ -208,12 +209,13 @@ class QueueTimeline(
       .JobApi
       .listJobs(
         JobListRequest(
+          kinds = QueueBoard.Kinds,
           createdAfter = Some(Instant.ofEpochMilli(t - NewOverlapMillis)),
           limit = JobListRequest.MaxLimit
         )
       )
       .map { l =>
-        add(QueueBoard.queued(l.jobs))
+        add(l.jobs)
         if seq == loadSeq then
           if l.nextPageToken.isDefined then
             // Too much happened since, such as while the computer slept

@@ -164,9 +164,17 @@ class MachineTasks(
     allowed
 
   private def requireServe(p: Principal, machine: String): Unit =
+    requireEnabled()
     access.refresh()
-    val allowed = config.machines.contains(machine) && isAllowed(p, machine, Privilege.serve)
-    runnerAudit.decided(p, SecurableObject.machine(machine), Privilege.serve, allowed)
+    val isKnown = config.machines.contains(machine)
+    val allowed = isKnown && isAllowed(p, machine, Privilege.serve)
+    // Names a caller makes up would fill the audit log
+    val audited =
+      if isKnown then
+        machine
+      else
+        "unknown"
+    runnerAudit.decided(p, SecurableObject.machine(audited), Privilege.serve, allowed)
     if !allowed then
       throw StatusCode
         .PERMISSION_DENIED
@@ -262,11 +270,15 @@ class MachineTasks(
 
   /** Drops a waiting task, or asks the runner of a running one to stop it */
   def cancel(job: JobInfo, caller: Principal): Unit =
-    requireEnabled()
     val task = job.spec.task.get
     lock.synchronized {
-      val on = placement.machineOf(job.jobId).orElse(task.machine)
-      requireRunTask(caller, on.fold(config.names)(Seq(_)))
+      val on    = placement.machineOf(job.jobId).orElse(task.machine)
+      val asked = on.fold(config.names)(Seq(_))
+      // An admin can also end a task whose machines are no longer configured
+      if !access.isAdmin(caller) then
+        requireRunTask(caller, asked)
+      else
+        report(caller, asked, allowed = true)
       tasks
         .get(job.jobId)
         .foreach { t =>
@@ -281,7 +293,7 @@ class MachineTasks(
 
   /** Why each waiting task doesn't run yet */
   def waitingReasons: Map[String, String] = lock.synchronized {
-    val waits = placement.waits(usableBy)
+    val waits = placement.waits(usableMachines())
     tasks
       .valuesIterator
       .filterNot(_.isRunning)
@@ -354,7 +366,6 @@ class MachineTasks(
 
   /** Waits up to `waitMillis` for a task of `machine` */
   def lease(runner: Principal, machine: String, waitMillis: Long): Option[LeasedTask] =
-    requireEnabled()
     requireServe(runner, machine)
     val until = System.nanoTime() + waitMillis.max(0).min(MaxPollMillis) * 1000000L
     lock.synchronized {
@@ -429,12 +440,13 @@ class MachineTasks(
   /** Records how a running task ended; false if it had ended, or was given up */
   def finished(runner: Principal, r: TaskFinishRequest): Boolean =
     requireServe(runner, r.machine)
+    // Outside the lock, as the runner chooses the text
+    val said = r.error.map(e => cleaned(e.take(MaxErrorLength)))
     lock.synchronized {
       lastSeen(r.machine) = clock()
       held(r.machine, r.attempt)
         .filter(_.isRunning)
         .exists { t =>
-          val said                 = r.error.map(cleaned)
           val (state, code, error) =
             r.outcome match
               case TaskOutcome.EXITED if r.exitCode.contains(0) =>
@@ -461,7 +473,7 @@ class MachineTasks(
     if CommandSecrets.isIn(error) then
       "The runner's message is left out, since it seems to hold a secret"
     else
-      error.take(MaxErrorLength)
+      error
 
   private def end(
       t: Live,
@@ -532,13 +544,25 @@ class MachineTasks(
           giveBack(t)
       }
 
-  private def usableBy(jobId: String): Seq[String] =
-    val t = tasks(jobId)
-    mayRunOn(t.owner, t.task).filter(isConnected)
+  // The machines each task may use now, checking a grant once however many tasks need it
+  private def usableMachines(): String => Seq[String] =
+    val connected = config.names.filter(isConnected)
+    val byOwner   = mutable.HashMap.empty[Principal, Seq[String]]
+    jobId =>
+      val t       = tasks(jobId)
+      val allowed = byOwner.getOrElseUpdate(
+        t.owner,
+        connected.filter(isAllowed(t.owner, _, Privilege.run_task))
+      )
+      t.task.machine.fold(allowed)(m => allowed.filter(_ == m))
 
   private def dispatch(): Unit =
     if !closed then
-      val started = Iterator.continually(placement.startNext(usableBy)).takeWhile(_.isDefined)
+      val usable    = usableMachines()
+      val connected = config.names.filter(isConnected).toSet
+      val started   = Iterator
+        .continually(placement.startNext(usable, connected))
+        .takeWhile(_.isDefined)
       started
         .flatten
         .foreach { (id, _) =>

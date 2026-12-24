@@ -112,7 +112,7 @@ object QueueBoard:
   private def isOfFlow(q: QueueInfo): Boolean = q.path.split('/').last.startsWith("flow:")
 
   /** The jobs that wait in queues: tasks on machines have a line of their own */
-  def queued(jobs: Seq[JobInfo]): Seq[JobInfo] = jobs.filter(_.kind != JobKind.TASK)
+  val Kinds: Seq[JobKind] = JobKind.values.toSeq.filter(_ != JobKind.TASK)
 
   /** The whole server, whose limits hold for all queues together */
   def server(queues: Seq[QueueInfo]): Option[QueueInfo] = queues.find(_.path.isEmpty)

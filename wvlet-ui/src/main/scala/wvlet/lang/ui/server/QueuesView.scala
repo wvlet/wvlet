@@ -106,11 +106,12 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           .JobApi
           .listJobs(
             JobListRequest(
+              kinds = QueueBoard.Kinds,
               states = Seq(JobState.QUEUED, JobState.RUNNING),
               limit = JobListRequest.MaxLimit
             )
           )
-          .map(js => Board(qs.queues, QueueBoard.queued(js.jobs)))
+          .map(js => Board(qs.queues, js.jobs))
       }
       .map { b =>
         if seq == pollSeq then
@@ -151,9 +152,15 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
   private def loadFinished(): Unit = conn
     .rpc
     .JobApi
-    .listJobs(JobListRequest(states = JobState.values.toSeq.filter(_.isFinished), limit = 50))
+    .listJobs(
+      JobListRequest(
+        kinds = QueueBoard.Kinds,
+        states = JobState.values.toSeq.filter(_.isFinished),
+        limit = 50
+      )
+    )
     .map { l =>
-      recent = QueueBoard.queued(l.jobs)
+      recent = l.jobs
       showLeft()
     }
     .recover { case e: Throwable =>

@@ -288,6 +288,22 @@ class MachineTasksTest extends UniTest:
     }
   }
 
+  test("should let an admin end a task whose machine is no longer configured") {
+    withEnv { e =>
+      val id = e.submit(TaskSpec("id").withMachine("big"))
+      e.tasks.close()
+      val off = MachineTasks(e.store, MachineConfig.none, e.access, AccessAudit.none)
+      off.start()
+      try
+        off.waitingReasons(id) shouldBe "the server runs no tasks on machines now"
+        codeOf(off.cancel(e.job(id), alice)) shouldBe StatusCode.PERMISSION_DENIED
+        off.cancel(e.job(id), Principal.admin)
+        e.state(id) shouldBe JobState.CANCELED
+      finally
+        off.close()
+    }
+  }
+
   test("should refuse tasks without machines") {
     withEnv { e =>
       val off = MachineTasks(e.store, MachineConfig.none, e.access, AccessAudit.none)
@@ -308,6 +324,9 @@ class MachineTasksTest extends UniTest:
       "mysql -u root -phunter2 db",
       "PGPASSWORD='x1' psql",
       "git clone https://me:hunter2@host/r.git",
+      "SECRET_KEY=hunter2 ./manage.py test",
+      "DB_PASS=hunter2 make",
+      "DB_PWD=hunter2 make",
       "echo ghp_abcdefghijklmnopqrstuvwxyz0123456789",
       """curl -d '{"password": "x"}' https://x"""
     ).filterNot(CommandSecrets.isIn) shouldBe Nil
@@ -321,6 +340,11 @@ class MachineTasksTest extends UniTest:
       "scripts/remote-test --full",
       "JAVA_TOOL_OPTIONS=-Xmx8g ./sbt server/test",
       "mkdir -p target && ls",
+      "docker run -v $PWD:/work img make",
+      "docker run -v \"$PWD\":/work -u 1000:1000 img make",
+      "PWD=/tmp PYTHONPATH=$OLDPWD:/x make",
+      "npm login\nmkdir -p out",
+      "BYPASS=1 make",
       "bench/run.py --sf 10 --out /data/results/2026-12-23T00:00:00Z_SF10_run_number_12.json"
     ).filter(CommandSecrets.isIn) shouldBe Nil
   }

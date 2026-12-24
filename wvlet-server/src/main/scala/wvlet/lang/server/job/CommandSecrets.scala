@@ -22,9 +22,10 @@ import scala.util.matching.Regex
   * `--author=x` and `--token-file=x` pass.
   */
 object CommandSecrets:
+  // Not PWD and OLDPWD, which hold a folder
   private val Name =
-    "[\\w.-]*(?:token|secret|password|passwd|passphrase|pwd|credentials?|api[-_]?key|" +
-      "access[-_]?key|private[-_]?key|(?<![a-z])auth)\\d*"
+    "(?!(?:old)?pwd\\b)[\\w.-]*(?:token|secret|password|passwd|passphrase|pwd|credentials?|" +
+      "api[-_]?key|access[-_]?key|private[-_]?key|secret[-_]?key|(?<![a-z])(?:auth|pass))\\d*"
 
   // A variable or a command that is read on the machine is the way to pass a secret
   private val Value = "['\"]?(?![$`'\"\\s]|\\*\\*\\*)[^\\s'\"&;|)]"
@@ -33,8 +34,8 @@ object CommandSecrets:
     s"(?i)(?<![\\w.-])${Name}['\"]?\\s*[=:]\\s*${Value}",
     s"(?i)(?<!\\S)['\"]?--?${Name}\\s+(?!-)${Value}",
     s"(?i)authorization['\"]?\\s*[=:]\\s*['\"]?(?:(?:bearer|basic)\\s+)?${Value}",
-    s"(?i)\\b(?:sshpass|mysql\\w*|mariadb\\w*|login)\\b[^|;&]*?\\s-p\\s*${Value}",
-    s"(?<!\\S)(?:-u|--user|--proxy-user)[\\s=]*['\"]?[^\\s:'\"/$$]+:${Value}",
+    s"(?i)\\b(?:sshpass|mysql\\w*|mariadb\\w*|login)\\b[^|;&\\n]*?\\s-p\\s*${Value}",
+    s"(?<!\\S)(?:-u|--user|--proxy-user)[\\s=]*['\"]?(?!\\d+:\\d+(?!\\S))[^\\s:'\"/$$]+:${Value}",
     "(?i)\\b(?:bearer|basic)\\s+(?!\\$)[\\w.~+/=-]{16,}",
     "://[^/\\s@:$]+:(?!\\$)[^/\\s@]+@",
     "\\b(?:gh[a-z]_|github_pat_|sk-|xox[a-z]-|glpat-|AKIA|AIza|eyJ)[\\w.-]{16,}",
