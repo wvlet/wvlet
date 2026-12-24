@@ -52,7 +52,6 @@ const docRedirects = [
   {from: '/docs/usage/duckdb', to: '/docs/engines/duckdb'},
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
-  {from: '/docs/engines', to: '/docs/connectors'},
   {from: '/docs/syntax/query-syntax', to: '/docs/syntax/'},
   {from: '/docs/syntax/stdlib-reference', to: '/docs/syntax/stdlib'},
 ];
@@ -239,6 +238,11 @@ const config: Config = {
           label: 'Documentation',
         },
         {
+          to: '/docs/engines/',
+          position: 'left',
+          label: 'Run Anywhere',
+        },
+        {
           href: '/docs/syntax/',
           position: 'left',
           label: 'Syntax',
@@ -276,6 +280,14 @@ const config: Config = {
             {
               label: 'Documentation',
               to: '/docs/',
+            },
+            {
+              label: 'Quick Start',
+              to: '/docs/syntax/quick-start',
+            },
+            {
+              label: 'Run Wvlet Anywhere',
+              to: '/docs/engines/',
             },
             {
               href: 'https://github.com/wvlet/wvlet/releases',

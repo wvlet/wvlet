@@ -1,4 +1,9 @@
-# Connector - Slack
+---
+sidebar_label: Slack
+description: "Query Slack channels, users, and messages as tables, and post messages from Wvlet flows."
+---
+
+# Slack
 
 The Slack connector exposes a Slack workspace as queryable tables and lets flows post messages
 back to channels. It is a *source* connector: it has no SQL engine of its own, so its tables are
