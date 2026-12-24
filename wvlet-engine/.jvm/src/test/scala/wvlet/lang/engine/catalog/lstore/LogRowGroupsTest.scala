@@ -92,4 +92,16 @@ class LogRowGroupsTest extends UniTest:
     finally sys.props.remove(OptimizerOptions.PropertyName)
   }
 
+  test("write rows of any size with any row limit") {
+    val schema = Schema(IndexedSeq(Field("s", PType.Str)))
+    val large  = "x" * 20000
+    val b      = Batch(Array[Vec](StrVec(Array.fill(1024)(large), null)), 1024)
+    for limit <- Seq(1, 100000) do
+      val out = java.io.ByteArrayOutputStream()
+      DataFileWriter.writeParquet(out, schema, Iterator.fill(20)(b), Seq(1), limit)
+      val f = wvlet.uni.cloud.parquet.Parquet.open(out.toByteArray)
+      try f.numRows shouldBe 20 * 1024L
+      finally f.close()
+  }
+
 end LogRowGroupsTest

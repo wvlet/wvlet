@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -282,15 +283,18 @@ object DataFileWriter extends LogSupport:
     val rest    = batches.iterator.filter(_.size > 0)
     val first   = List.newBuilder[Batch]
     var sampled = 0
+    var bytes   = 0L
     if rowGroupRows < Int.MaxValue then
-      while sampled < SampleRows && rest.hasNext do
+      while sampled < SampleRows && bytes < options.rowGroupSize && rest.hasNext do
         val b = rest.next()
         first += b
         sampled += b.size
+        bytes += MemoryContext.estimatedBytes(b) * SampleRows.min(b.size) / b.size
     val head = first.result()
+    // Rows this large fill a row group by its bytes long before its rows.
     // Asking `rest` for more here would take rows of the next file, which starts by bytes written
     val bounded =
-      if rowGroupRows < Int.MaxValue && sampled >= SampleRows then
+      if sampled >= SampleRows && bytes < options.rowGroupSize then
         options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
       else
         options
@@ -321,7 +325,7 @@ object DataFileWriter extends LogSupport:
       try file.rowGroups.flatMap(g => g.columns.map(SampledColumn(_, g.numRows, options.pageSize)))
       finally file.close()
     val bytes = Iterator
-      .range(SampleRows, rows + 1, SampleRows)
+      .range(SampleRows, rows.max(SampleRows) + 1, SampleRows)
       .map(n => columns.map(_.bytesAt(n)).sum)
     bytes.max.toLong.max(MinRowGroupBytes).min(options.rowGroupSize)
 
