@@ -26,6 +26,7 @@ import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileType
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.rx.Rx
@@ -164,11 +165,17 @@ private[catalog] final class LocalSnapshot private (
         k.files.filter(_._1.startsWith(dir))
       case None =>
         Option(listed.get(dir)).getOrElse {
-          val fs = listFiles(dir)
+          val fs = listNow(dir)
           fs.foreach((p, v) => versions.putIfAbsent(p, v))
           listed.putIfAbsent(dir, fs.map((p, _) => (p, versions.get(p))))
           listed.get(dir)
         }
+
+  private def listNow(dir: String): IndexedSeq[(String, FileVersion)] = listFiles(
+    dir,
+    // Iceberg metadata names its files by path. A Delta table's log is found in the listing
+    refuseLinkedFolders = !isIceberg
+  )
 
   /** Take the versions of the files now, before planning reads any of them */
   private def take(): Unit =
@@ -217,7 +224,7 @@ private[catalog] final class LocalSnapshot private (
 
   /** This snapshot when nothing changed since it was taken, or else a new one */
   def renewed(): LocalSnapshot =
-    val fresh = listed.keySet().asScala.iterator.map(d => d -> listFiles(d)).toMap
+    val fresh = listed.keySet().asScala.iterator.map(d => d -> listNow(d)).toMap
     if isCurrent(fresh) then
       this
     else
@@ -420,8 +427,15 @@ private[engine] object LocalSnapshot:
     val p = IOPath.parse(SourceDescriptor.absolute(path))
     IOPath(p.segments.filter(_ != "."), p.isAbsolute).posixPath
 
-  /** The files under `dir`, which ends with a slash, hidden ones included, with their versions */
-  private def listFiles(dir: String): IndexedSeq[(String, FileVersion)] =
+  /**
+    * The files under `dir`, which ends with a slash, hidden ones included, with their versions.
+    * uni's own listing of a folder also has the files behind links to folders, which this one
+    * doesn't enter: with `refuseLinkedFolders`, it fails at such a link rather than miss them
+    */
+  private def listFiles(
+      dir: String,
+      refuseLinkedFolders: Boolean
+  ): IndexedSeq[(String, FileVersion)] =
     val root = IOPath.parse(dir)
     if !FileSystem.isDirectory(root) then
       IndexedSeq.empty
@@ -433,9 +447,16 @@ private[engine] object LocalSnapshot:
       TaskRunner
         .inParallel(TaskRunner.default, ps.size) { i =>
           val p = ps(i).posixPath
-          FileVersion.of(p).map(p -> _)
+          val v = FileVersion.of(p)
+          if v.isEmpty && refuseLinkedFolders && isFolderLink(ps(i)) then
+            throw UnsupportedOperationException(s"${p} is a link to a folder")
+          v.map(p -> _)
         }
         .flatten
+
+  // Windows junctions have the type Other
+  private def isFolderLink(p: IOPath): Boolean =
+    FileSystem.isDirectory(p) && FileSystem.info(p).fileType != FileType.Directory
 
   /**
     * What `body` reads of file `p`, after checking that `p` still has version `v`, if it has one.
