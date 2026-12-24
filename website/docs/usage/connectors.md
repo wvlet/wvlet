@@ -1,3 +1,8 @@
+---
+sidebar_label: Multiple Connectors
+description: "Put several engines in one profile of ~/.wvlet/profiles.json, name tables through their connector, switch engines with use, and call connector tools."
+---
+
 # Working with Multiple Connectors
 
 A profile in `~/.wvlet/profiles.json` describes a working environment and can activate several

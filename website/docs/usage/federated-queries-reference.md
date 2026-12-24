@@ -1,3 +1,8 @@
+---
+sidebar_label: Federated Query Reference
+description: "Rules, limits, and connector properties of federated queries."
+---
+
 # Federated Query Reference
 
 Rules, limits, and settings of [federated queries](federated-queries.md), for when you tune a query, set up a connector, or need to know whether something is supported.

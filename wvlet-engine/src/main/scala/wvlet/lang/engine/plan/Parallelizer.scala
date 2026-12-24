@@ -34,7 +34,8 @@ object Parallelizer:
     * batches, so that the filters, projections, and join probes above it run as morsels too. With
     * `parallelPartitioning`, partitioned aggregations route their input rows to partitions as
     * tasks. With `adaptivePartials`, the partial aggregates of two-phase aggregations stop grouping
-    * when the groups don't reduce the rows ([[PartialAggSkip]])
+    * when the groups don't reduce the rows ([[PartialAggSkip]]). With `aboveWindows`, the output of
+    * a window is a source of row ranges in the same way ([[WindowSource]])
     */
   def apply(
       op: Operator,
@@ -63,6 +64,7 @@ object Parallelizer:
       sampleScanParts: Boolean = true,
       parallelMergeJoin: Boolean = true,
       boundedMergeOutput: Boolean = true,
+      aboveWindows: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -93,6 +95,7 @@ object Parallelizer:
         sampleScanParts,
         parallelMergeJoin,
         boundedMergeOutput,
+        aboveWindows,
         configureJoin
       )
       rewrite(op, runner)
@@ -129,6 +132,8 @@ object Parallelizer:
       sampleScanParts: Boolean,
       parallelMergeJoin: Boolean,
       boundedMergeOutput: Boolean,
+      // Pipelines start at the outputs of windows too
+      aboveWindows: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -283,6 +288,13 @@ object Parallelizer:
         // its own work); its output batches are the parts
         val source = BreakerSource(aggregate(a, runner), "Aggregate")
         Some(Pipeline.of(ScanOp(source, a.schema, None, None), List(source.close)))
+      case w: WindowOp if breakers.aboveWindows =>
+        val source = WindowSource(window(w, runner))
+        Some(
+          Pipeline
+            .of(ScanOp(source, w.schema, None, None), List(source.close))
+            .copy(done = List(() => source.finish()))
+        )
       case u: UnionAllOp if breakers.unionPipelines =>
         unionPipeline(u, runner)
       case f: FilterOp =>
@@ -599,6 +611,8 @@ object Parallelizer:
         s.source.canSplit
       case a: HashAggOp =>
         breakers.enabled && a.keys.nonEmpty
+      case _: WindowOp =>
+        breakers.aboveWindows
       case f: FilterOp =>
         startsPipeline(f.child)
       case s: PercentageSampleOp =>
@@ -610,8 +624,28 @@ object Parallelizer:
       case j: NestedLoopJoinOp =>
         sharesRight(j) && startsPipeline(j.left)
       case u: UnionAllOp =>
-        breakers.unionPipelines && u.inputs.nonEmpty &&
+        // A union reads its inputs in order, so a window is computed when its turn comes; one
+        // pipeline would compute the windows of later inputs, and hold them, ahead of it
+        breakers.unionPipelines && u.inputs.nonEmpty && !u.inputs.exists(readsWindow) &&
         u.inputs.forall(i => startsPipeline(i) && (breakers.parallelOuterTail || !hasTail(i)))
+      case _ =>
+        false
+
+  /** Whether the pipeline of `op` starts at a window */
+  private def readsWindow(op: Operator): Boolean =
+    op match
+      case _: WindowOp =>
+        true
+      case f: FilterOp =>
+        readsWindow(f.child)
+      case s: PercentageSampleOp =>
+        readsWindow(s.child)
+      case p: ProjectOp =>
+        readsWindow(p.child)
+      case j: HashJoinOp =>
+        readsWindow(j.left)
+      case j: NestedLoopJoinOp =>
+        readsWindow(j.left)
       case _ =>
         false
 
@@ -778,8 +812,8 @@ object Parallelizer:
   end aggregate
 
   /**
-    * The column selections and renames between `op` and the grouped aggregation at the bottom of
-    * its pipeline, over `agg` (that aggregation, rewritten) instead
+    * The column selections and renames between `op` and the grouped aggregation or window at the
+    * bottom of its pipeline, over `agg` (that operator, rewritten) instead
     */
   private def rebuildOver(op: Operator, agg: Operator): Operator =
     op match
@@ -857,6 +891,18 @@ object Parallelizer:
         rewrite(setOpJoin(s, runner), runner)
       case _ =>
         rewriteOp(op, runner).replacing(op)
+
+  private def window(w: WindowOp, runner: TaskRunner)(using AboveBreakers): WindowOp = WindowOp(
+    rewrite(w.child, runner),
+    w.calls,
+    w.schema,
+    runner,
+    topN = w.topN,
+    runningKernels = w.runningKernels,
+    sortKernels = w.sortKernels,
+    sharePartitions = w.sharePartitions,
+    streamTopN = w.streamTopN
+  ).withStatsOf(w)
 
   /**
     * The input of sample `s`, an unfiltered scan of a table under projections, over only the rows
@@ -992,17 +1038,7 @@ object Parallelizer:
           case s: SetOpOp =>
             SetOpOp(r(s.left), r(s.right), s.isIntersect, s.all, s.schema)
           case w: WindowOp =>
-            WindowOp(
-              r(w.child),
-              w.calls,
-              w.schema,
-              runner,
-              topN = w.topN,
-              runningKernels = w.runningKernels,
-              sortKernels = w.sortKernels,
-              sharePartitions = w.sharePartitions,
-              streamTopN = w.streamTopN
-            )
+            window(w, runner)
           // Read sequentially otherwise, where a sample would not draw per part as it does for the
           // other readers of its relation
           case u: UnnestOp if holdsSample(u) =>

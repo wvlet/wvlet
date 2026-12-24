@@ -8,5 +8,7 @@ These pages are for people who use Wvlet. Show what they can do with it, and how
 - **Guide or reference.** Guides carry the common path. Option lists, limits, and edge cases go on a reference page, linked from the guide. Give a niche feature its own page.
 - **Revise before adding.** A new feature changes the sentence or example that covers it; don't append a bullet per PR. If a page outgrows its topic, split it.
 - **Make examples runnable.** Mark a ```` ```wvlet run ```` block when it runs as is on the TPC-H tables (`nation`, `tpch.tiny.customer`) or inline `val` rows: the page gets a Run button, and CI runs it (`./sbt "docsRunner/testOnly *DocExamplesTest"`). Test it locally with `./sbt docsRunner/fullLinkJS && pnpm run build-runner` before `pnpm --filter website run start`.
+- **Set `sidebar_label` (and `title`, if a component comes before the `# ` heading).** Otherwise the sidebar and the browser tab show the file name.
+- **A new engine or way to run Wvlet** gets a row in the table of `docs/engines/index.md` and a page under "Run Wvlet Anywhere" in `sidebars.ts`.
 
 Pages under `docs/development/` are for contributors and may describe internals. Benchmark pages report the setup behind their numbers.

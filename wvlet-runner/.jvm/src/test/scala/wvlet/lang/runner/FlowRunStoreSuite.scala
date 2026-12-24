@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.LockSupport
 import scala.io.Source
 import scala.util.Using
 
@@ -445,6 +446,8 @@ abstract class FlowRunStoreSuite extends UniTest:
       val loop = pool.submit[Unit] { () =>
         while !stop.get() do
           background()
+          // Without a pause, this thread retakes the store's lock at once and starves the body
+          LockSupport.parkNanos(100000)
       }
       try
         body

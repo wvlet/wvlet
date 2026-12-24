@@ -1,3 +1,8 @@
+---
+sidebar_label: Wvlet Server
+description: "Run Wvlet queries on a central server that holds the data and credentials: start one, connect the CLI and SDKs, and look up its settings, queues, access control, and APIs."
+---
+
 # Remote Wvlet Server
 
 The `wvlet` CLI can run queries on a central wvlet server instead of a local engine. The server holds the profiles, catalogs, and database credentials; thin clients — including the native `wvlet` binary and the Node.js CLI (`npx @wvlet/cli`) — send the original Wvlet query text and receive structured results, with no local database engine or credentials required.

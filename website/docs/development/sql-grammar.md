@@ -1,3 +1,7 @@
+---
+sidebar_label: SQL Grammar
+---
+
 # SQL grammar
 
 This page describes the SQL grammar that Wvlet's SQL parser accepts, for contributors who change the parser.

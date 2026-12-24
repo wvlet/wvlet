@@ -287,12 +287,7 @@ decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows di
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
-hash() returns other values	function/generic/hash_func.test	242	rows differ	e641d3116bdd	1
 hash() returns other values	sql_export/call_values.test	181	rows differ	73b10ebd4a9e	1
-hash() returns other values	function/generic/hash_func.test	41	rows differ	2e964e8e32ca	1
-hash() returns other values	function/generic/hash_func.test	62	rows differ	7b60c395d31f	1
-hash() returns other values	function/generic/hash_func.test	73	rows differ	8cbdc55415a8	1
-hash() returns other values	function/generic/hash_func.test	95	rows differ	f792a78bf5b6	1
 information_schema lists nothing	table_function/information_schema.test	14	rows differ	ce89876feae7	1
 information_schema lists nothing	table_function/test_information_schema_columns.test	1038	rows differ	4ef89a70f01b	1
 integer arithmetic does not overflow	aggregate/aggregates/test_kurtosis.test	30	the engine accepts what must fail	52a3139eb9a0	1

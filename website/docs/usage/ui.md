@@ -1,5 +1,5 @@
 ---
-sidebar_label: Web UI (wvlet server)
+sidebar_label: Web UI
 ---
 
 # Web UI (wvlet server)
