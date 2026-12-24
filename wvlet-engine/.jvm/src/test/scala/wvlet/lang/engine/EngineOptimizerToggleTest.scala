@@ -441,6 +441,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // CsvSourceTest checks that a file reads the same rows with the flag off
     Optimization.ParallelTextScans ->
       "Changes how a CSV or JSON Lines file is read, not the plan of the golden queries",
+    // JsonSourceTest checks the rows with and without it
+    Optimization.JsonFromBytes -> "Changes how the parts of a JSON Lines file are parsed",
     // Folder scans and estimates read the same footers, only on more threads
     Optimization.ParallelFolderFooters ->
       "Changes how many threads parse a folder's footers, not the plan",

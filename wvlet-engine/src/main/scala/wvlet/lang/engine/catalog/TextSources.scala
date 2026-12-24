@@ -338,7 +338,8 @@ end TextSource
   *
   * A local JSON Lines file larger than `partBytes` is read as a large CSV file is ([[CsvSource]]):
   * once for its [[JsonLayout]], and then for the rows, a part at a time. Other text is parsed once
-  * and kept
+  * and kept. With `fromBytes` (`json_from_bytes`), lines read in parts are typed and read from
+  * their bytes ([[JsonFields]])
   */
 class JsonSource(
     val name: String,
@@ -347,13 +348,14 @@ class JsonSource(
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
-    partBytes: Int = CsvLayout.PartBytes
+    partBytes: Int = CsvLayout.PartBytes,
+    val fromBytes: Boolean = true
 ) extends TextSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
-      SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version, parallel)
+      SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version, parallel, fromBytes)
     )
 
   protected def isLocalFile: Boolean =
@@ -364,7 +366,8 @@ class JsonSource(
     path,
     version = Some(v),
     parallel = parallel,
-    partBytes = partBytes
+    partBytes = partBytes,
+    fromBytes = fromBytes
   )
 
   override private[engine] def isReadInParts: Boolean =
@@ -374,7 +377,13 @@ class JsonSource(
   private case class Parts(layout: JsonLayout, input: TextInput):
     val schema: Schema = Schema(layout.columns.map((c, t) => Field(c, t, List(name))))
 
-    def read(k: Int, spec: ScanSpec): Batch = layout.read(input, k, positions(schema, spec))
+    def read(k: Int, spec: ScanSpec): Batch = layout.read(
+      input,
+      k,
+      positions(schema, spec),
+      spec.plainStringBytes,
+      fromBytes
+    )
 
   private lazy val parts: Option[Parts] =
     val fileVersion =
@@ -386,10 +395,10 @@ class JsonSource(
       .filter(_.size > partBytes)
       .flatMap { v =>
         val layout =
-          if partBytes == CsvLayout.PartBytes then
+          if partBytes == CsvLayout.PartBytes && fromBytes then
             JsonLayoutCache.getOrElseUpdate(path, v, parallel)
           else
-            JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes)
+            JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes, fromBytes)
         layout.map(Parts(_, TextInput.ofFile(path, v)))
       }
 

@@ -181,11 +181,12 @@ private[distributed] class FragmentWriter(
         bool(p.icebergRowGroups)
         opt(p.versions)(localVersions)
         bool(p.binaryAsString)
-      case SourceDescriptor.Json(name, path, version, parallel) =>
+      case SourceDescriptor.Json(name, path, version, parallel, fromBytes) =>
         str(name)
         str(path)
         opt(version)(fileVersion)
         bool(parallel)
+        bool(fromBytes)
       case SourceDescriptor.Csv(name, path, version, parallel) =>
         str(name)
         str(path)
