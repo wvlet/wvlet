@@ -122,7 +122,7 @@ class AnsiReaderTest extends UniTest:
   test("should drop all sequences of a text for a file") {
     val f = AnsiFilter(keepsStyles = false)
     f.read(s"${e}[31mred${e}[0m\tx\r\n${e}[Kb") shouldBe "red\tx\r\nb"
-    f.end() shouldBe ""
+    f.reset() shouldBe ""
   }
 
   test("should read a sequence that is split between two parts") {
@@ -133,12 +133,14 @@ class AnsiReaderTest extends UniTest:
     }
     val f = AnsiFilter(keepsStyles = true)
     text.map(c => f.read(c.toString)).mkString shouldBe s"a${e}[1;31mbcd${e}[0me\nf"
-    f.end() shouldBe s"${e}[0m"
+    f.reset() shouldBe s"${e}[0m"
     // Without an end, only so much is held back
     val g = AnsiFilter(keepsStyles = true)
     g.read(s"a${e}]0;" + "x" * 5000) shouldBe "a"
     g.read("b") shouldBe "b"
-    g.end() shouldBe ""
+    g.reset() shouldBe ""
+    // A line of characters that each start a string without an end
+    plain("\u009d" * 100000 + "x") shouldBe "x"
   }
 
 end AnsiReaderTest

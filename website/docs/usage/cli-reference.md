@@ -426,7 +426,7 @@ List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet se
 | `wvlet job cancel <id>` | Cancel a waiting or running job |
 | `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
 | `wvlet job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
-| `wvlet job logs <id>` | Print the output of a command, in color on a terminal unless `NO_COLOR` is set. With `-f`, print new output until it ends |
+| `wvlet job logs <id>` | Print the output of a command, in color on a terminal. `NO_COLOR=1` turns colors off, and `CLICOLOR_FORCE=1` on, as for `less -R`. With `-f`, print new output until it ends |
 | `wvlet job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, and their benchmark cores |
 
 Options of `wvlet job submit`:

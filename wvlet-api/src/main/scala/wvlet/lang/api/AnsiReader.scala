@@ -132,6 +132,9 @@ object AnsiReader:
   private[api] val Escape = '\u001b'
   private val Bell        = '\u0007'
 
+  // Each of these characters looks for its end again, so a line of them must not take long
+  private val MaxShortString = 1000
+
   /**
     * An escape sequence that ends before `end`. One that starts with `ESC [` has a final character
     * and the codes before it
@@ -172,7 +175,12 @@ object AnsiReader:
         case '[' =>
           controlAt(line, at + 1)
         case ']' | 'P' | 'X' | '^' | '_' =>
-          endOfString(line, at + 1) match
+          val until =
+            if isShort then
+              line.length.min(at + MaxShortString)
+            else
+              line.length
+          endOfString(line, at + 1, until) match
             case Some(end) =>
               Sequence(end)
             // A character of a text in a wrong encoding rather than a string for the terminal
@@ -211,9 +219,9 @@ object AnsiReader:
       Sequence(i, isComplete = i < line.length)
 
   /** A string for the terminal, such as a link or a title, ends with a bell or `ESC \` */
-  private def endOfString(line: String, start: Int): Option[Int] =
+  private def endOfString(line: String, start: Int, until: Int): Option[Int] =
     var i = start
-    while i < line.length do
+    while i < until do
       line.charAt(i) match
         case Bell | '\u009c' =>
           return Some(i + 1)
@@ -356,10 +364,10 @@ class AnsiFilter(keepsStyles: Boolean):
         start = lineEnd + 1
     out.toString
 
-  /** What ends the output, so that its last style doesn't go on after it */
-  def end(): String =
-    held = ""
+  /** What ends the style of the output so far, for text of another source after it */
+  def reset(): String =
     if isStyled then
+      isStyled = false
       s"${Escape}[0m"
     else
       ""

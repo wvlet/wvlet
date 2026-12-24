@@ -142,6 +142,8 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
     cat "$tmp/error" >&2
     [ -n "$job" ] || exit 1
     echo "Job $job on ${machine:-any machine}" >&2
+    # A command in the background has no terminal as its input, so it can't tell
+    [ ! -t 1 ] || export CLICOLOR_FORCE=1
     for _ in $(seq 60); do
       status=0
       # In the background, as a trap waits for a command in the foreground

@@ -262,18 +262,32 @@ object WvletJobCommand:
   // Prints what the log has now, and returns the last page
   private def printLog(client: FrontendRPC.RPCSyncClient, id: String): TaskLogPage =
     val filter = logFilter
-    var page   = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
-    print(filter.read(page.text))
-    while page.nextOffset < page.size do
-      page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(page.nextOffset)))
+    try
+      var page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
       print(filter.read(page.text))
-    print(filter.end())
-    page
+      while page.nextOffset < page.size do
+        page = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(page.nextOffset)))
+        print(filter.read(page.text))
+      page
+    finally
+      endStyle(filter)
 
   // The output of a command isn't trusted, so a terminal gets its colors and nothing else to act on
   private def logFilter: AnsiFilter = AnsiFilter(keepsStyles =
-    TerminalIO.default.isTTY && !sys.env.get("NO_COLOR").exists(_.nonEmpty)
+    usesColors(TerminalIO.default.isTTY, sys.env.get)
   )
+
+  private def endStyle(filter: AnsiFilter): Unit =
+    print(filter.reset())
+    Console.out.flush()
+
+  /**
+    * Whether output has colors. `CLICOLOR_FORCE` is for a script or a pager that shows it on a
+    * terminal
+    */
+  private[cli] def usesColors(isTerminal: Boolean, env: String => Option[String]): Boolean =
+    !env("NO_COLOR").exists(_.nonEmpty) &&
+      (isTerminal || env("CLICOLOR_FORCE").exists(v => v.nonEmpty && v != "0"))
 
   /**
     * Repeats a read while the server doesn't answer, such as during its restart, which a task
@@ -283,7 +297,8 @@ object WvletJobCommand:
       read: => A,
       limitMillis: Long = 10 * 60 * 1000L,
       clock: () => Long = () => System.currentTimeMillis(),
-      sleep: Long => Unit = Sleep.sleepMillis
+      sleep: Long => Unit = Sleep.sleepMillis,
+      onFailure: () => Unit = () => ()
   ): A =
     val deadline = clock() + limitMillis
     var isFirst  = true
@@ -296,6 +311,7 @@ object WvletJobCommand:
           throw e
         case NonFatal(e) if clock() < deadline =>
           if isFirst then
+            onFailure()
             System.err.println(s"No answer from the server (${e}). Trying again")
           isFirst = false
           sleep(RetryMillis)
@@ -307,30 +323,34 @@ object WvletJobCommand:
       id: String,
       isSubmitted: Boolean = false
   ): Unit =
-    var reason      = Option.empty[String]
-    def firstPage() = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
-    // A server that never answered, for example at a wrong URL, isn't worth waiting for
-    var page =
-      if isSubmitted then
-        untilAnswered(firstPage())
-      else
-        firstPage()
     val filter = logFilter
-    print(filter.read(page.text))
-    while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
-      if page.state.contains(JobState.QUEUED) then
-        val now = untilAnswered(client.JobApi.getJob(JobRequest(id))).waitingReason
-        now.filter(_ => now != reason).foreach(r => System.err.println(s"Waiting: ${r}"))
-        reason = now
-      page = untilAnswered(
-        client
-          .JobApi
-          .getTaskLog(
-            TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
-          )
-      )
+    // The style of the output must not hide the messages of this command
+    def answered[A](read: => A): A = untilAnswered(read, onFailure = () => endStyle(filter))
+    try
+      var reason      = Option.empty[String]
+      def firstPage() = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
+      // A server that never answered, for example at a wrong URL, isn't worth waiting for
+      var page =
+        if isSubmitted then
+          answered(firstPage())
+        else
+          firstPage()
       print(filter.read(page.text))
-    print(filter.end())
+      while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
+        if page.state.contains(JobState.QUEUED) then
+          val now = answered(client.JobApi.getJob(JobRequest(id))).waitingReason
+          now.filter(_ => now != reason).foreach(r => System.err.println(s"Waiting: ${r}"))
+          reason = now
+        page = answered(
+          client
+            .JobApi
+            .getTaskLog(
+              TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
+            )
+        )
+        print(filter.read(page.text))
+    finally
+      endStyle(filter)
     val job = untilAnswered(client.JobApi.getJob(JobRequest(id)))
     if job.state != JobState.FINISHED then
       throw StatusCode
