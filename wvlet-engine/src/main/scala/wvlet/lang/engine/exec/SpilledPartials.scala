@@ -86,8 +86,8 @@ object SpilledPartials:
   /**
     * How to merge rows of `schema` for these keys and aggregates, or None unless each column is a
     * key or the argument of one sum, min, or max of the column's own type. Floating-point sums
-    * don't qualify, since adding in another order can change them. `configure` sets the options of
-    * the operator that merges
+    * qualify: as with [[PartialAggSkip]], only the order of their additions can change. `configure`
+    * sets the options of the operator that merges
     */
   def of(
       schema: Schema,
@@ -98,15 +98,7 @@ object SpilledPartials:
     def mergeable(a: AggCall): Boolean =
       !a.distinct && a.filter.isEmpty && a.order.isEmpty && a.args.size == 1 && {
         val c = columnOf(a.args.head)
-        c >= 0 && schema.types(c) == a.ptype && (
-          a.name match
-            case "min" | "max" =>
-              true
-            case "sum" =>
-              a.ptype != PType.Float64
-            case _ =>
-              false
-        )
+        c >= 0 && schema.types(c) == a.ptype && Set("min", "max", "sum").contains(a.name)
       }
     val columns = keys.map(columnOf) ++ aggs.flatMap(_.args.headOption).map(columnOf)
     if aggs.forall(mergeable) && columns.distinct.size == columns.size &&

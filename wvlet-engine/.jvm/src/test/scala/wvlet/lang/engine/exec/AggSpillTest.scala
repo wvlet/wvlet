@@ -311,9 +311,8 @@ class AggSpillTest extends UniTest:
     of(Seq(0, 1), agg("sum", 0).copy(distinct = true)) shouldBe false
     // A sum of another type than its argument
     of(Seq(0, 1), agg("sum", 0).copy(ptype = PType.Decimal(38, 0))) shouldBe false
-    // Floating-point sums depend on the order of the additions
-    of(Seq(0, 1, 2, 3), agg("sum", 0), agg("min", 2), agg("sum", 3)) shouldBe false
-    of(Seq(0, 1, 2, 3), agg("sum", 0), agg("min", 2), agg("max", 3)) shouldBe true
+    // The partial sums of an average of integers
+    of(Seq(0, 1, 2, 3), agg("sum", 0), agg("min", 2), agg("sum", 3)) shouldBe true
   }
 
   test("should estimate the distinct hashes of a chunk") {
