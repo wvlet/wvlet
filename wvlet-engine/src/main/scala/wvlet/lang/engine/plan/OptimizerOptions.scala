@@ -316,6 +316,18 @@ enum Optimization(val name: String):
     */
   case ParallelReachable extends Optimization("parallel_reachable")
 
+  /**
+    * `search` tokenizes and matches rows in the tasks of the scan below it. Off, one thread does
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]])
+    */
+  case ParallelSearch extends Optimization("parallel_search")
+
+  /**
+    * A sort by the score of `search` with a limit gets only the rows that can be in its result,
+    * instead of all matches ([[wvlet.lang.engine.exec.SearchScoreOp]])
+    */
+  case SearchTopK extends Optimization("search_top_k")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */

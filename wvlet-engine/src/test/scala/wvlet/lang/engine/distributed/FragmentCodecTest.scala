@@ -13,9 +13,11 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
@@ -122,6 +124,28 @@ class FragmentCodecTest extends UniTest:
             x
           }
     }
+  }
+
+  test("should decode a search with its query and tokenizer") {
+    for query <- Seq("title: \"a b\" OR c*", null) do
+      val spec   = SearchSpec(query, IndexedSeq("title", "body"), TextAnalyzer.of("words+porter"))
+      val search = RuntimePlan.SearchText(
+        values,
+        spec,
+        IndexedSeq.fill(2)(BExpr(CastExpr(n, PType.Str))),
+        col(20, "score", PType.Float64),
+        true,
+        false
+      )
+      val bytes   = FragmentCodec.encode(search)
+      val decoded = FragmentCodec.decode(bytes)
+      decoded shouldMatch { case s: RuntimePlan.SearchText =>
+        s.spec shouldBe spec
+        s.parallel shouldBe true
+        s.topK shouldBe false
+      }
+      decoded.explain shouldBe search.explain
+      FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
   }
 
   test("should decode a reachable walk with its seed and depth bound") {

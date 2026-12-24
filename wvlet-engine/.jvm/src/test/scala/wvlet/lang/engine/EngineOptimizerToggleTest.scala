@@ -783,7 +783,11 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes where reachable applies a filter on origin; no TPC-H or TPC-DS query has one",
     // ReachableOpTest checks the parallel searches' rows
     Optimization.ParallelReachable ->
-      "Changes how reachable computes; no TPC-H or TPC-DS query has one"
+      "Changes how reachable computes; no TPC-H or TPC-DS query has one",
+    // SearchQueryPlanTest checks the rows and scores with and without them
+    Optimization.ParallelSearch -> "Changes how search computes; no TPC-H or TPC-DS query has one",
+    Optimization.SearchTopK     ->
+      "Changes what search returns to a sort; no TPC-H or TPC-DS query has one"
   )
 
   /**
