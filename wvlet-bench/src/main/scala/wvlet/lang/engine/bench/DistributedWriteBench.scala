@@ -91,15 +91,11 @@ private[bench] object DistributedWriteBench extends LogSupport:
   end run
 
   private def compile(query: String): (Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-      .compileSingleUnit(unit)
-    if r.hasFailures then
-      throw BenchFailed(s"--write-query: ${r.failureReport.values.mkString("\n")}")
-    val q = BenchmarkQueries
-      .queryOf(unit)
-      .getOrElse(throw BenchFailed(s"--write-query is not a query: ${query}"))
-    (GenSQL.expand(q, r.context), r.context)
+    val (q, context) = EngineBench.compileQuery(
+      CompilationUnit.fromWvletString(query),
+      "--write-query"
+    )
+    (GenSQL.expand(q, context), context)
 
   // The number of rows, and each column's count and extremes, and sum if that doesn't
   // depend on the order of the rows, as a sum of doubles does
