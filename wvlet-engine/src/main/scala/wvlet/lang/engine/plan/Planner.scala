@@ -1048,7 +1048,8 @@ class Planner(
       case d: DeletedLogTable =>
         d.planned(
           enabled(Optimization.LStoreDeleteFileScans),
-          enabled(Optimization.LogCatalogPruning)
+          enabled(Optimization.LogCatalogPruning),
+          enabled(Optimization.LStoreMergedDeleteKeys)
         )
       case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
         withFolderFiles(l.withoutCatalogStats)

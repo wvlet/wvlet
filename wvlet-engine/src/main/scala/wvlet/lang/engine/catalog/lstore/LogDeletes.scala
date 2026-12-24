@@ -30,7 +30,7 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 import scala.collection.mutable
 
 /** The keys of one delete file, read with the table's current column types */
-class DeleteKeys(val columns: Seq[String], keys: DeleteKeySet):
+class DeleteKeys(val columns: Seq[String], val keys: DeleteKeySet):
   def size: Int = keys.size
   export keys.mark
 
@@ -111,41 +111,61 @@ object AppliedDeletes:
   * Reads delete files' keys, each file once while its keys stay cached: a delete file never
   * changes. Scans that need the same file at once wait for one read of it
   */
-class DeleteKeyCache(maxFiles: Int = 256):
+class DeleteKeyCache(maxFiles: Int = 256, maxMerged: Int = 8):
   // A failed read is tried again by the next one that needs the keys
-  private class Entry(read: () => DeleteKeys):
-    lazy val keys: DeleteKeys = read()
+  private class Entry(read: () => Seq[DeleteKeys]):
+    lazy val keys: Seq[DeleteKeys] = read()
 
-  private val cache = mutable.LinkedHashMap.empty[String, Entry]
+  private type Entries[K] = mutable.LinkedHashMap[K, Entry]
+  private val cache: Entries[String]       = mutable.LinkedHashMap.empty
+  private val merged: Entries[Seq[String]] = mutable.LinkedHashMap.empty
 
-  def keysOf(path: String, read: => DeleteKeys): DeleteKeys =
+  private def cached[K](entries: Entries[K], max: Int, key: K)(
+      read: => Seq[DeleteKeys]
+  ): Seq[DeleteKeys] =
     val entry = synchronized {
-      val e = cache.remove(path).getOrElse(Entry(() => read))
-      cache(path) = e
-      while cache.size > maxFiles do
-        cache.remove(cache.head._1)
+      val e = entries.remove(key).getOrElse(Entry(() => read))
+      entries(key) = e
+      while entries.size > max do
+        entries.remove(entries.head._1)
       e
     }
     entry.keys
+
+  private def nameOf(d: LogDeleteFile): String =
+    s"${d.file.path}:${d.keyColumns.map(_.dataType).mkString(",")}"
+
+  /**
+    * The keys of the delete files `ds`, which have the same key columns, as one set, or as a set
+    * per file when their types don't pack
+    */
+  def mergedKeysOf(location: String, ds: Seq[LogDeleteFile]): Seq[DeleteKeys] =
+    if ds.size < 2 then
+      ds.map(keysOf(location, _))
+    else
+      cached(merged, maxMerged, ds.map(nameOf)) {
+        val sets = ds.map(keysOf(location, _))
+        DeleteKeySet
+          .merged(sets.map(_.keys))
+          .fold(sets)(all => Seq(DeleteKeys(sets.head.columns, all)))
+      }
 
   /** The keys of delete file `d` of the table at `location`, read by column id */
   def keysOf(location: String, d: LogDeleteFile): DeleteKeys =
     val path  = d.file.path
     val names = d.keyColumns.map(_.name)
-    keysOf(
-      s"${path}:${d.keyColumns.map(_.dataType).mkString(",")}", {
-        val t = LogTable(
-          path,
-          location,
-          IndexedSeq(d.file),
-          d.keyColumns,
-          Nil,
-          Map.empty,
-          olderFiles = Set(path)
-        )
-        DeleteKeys(names, DeleteKeySet.of(LogDeletes.read(t, ScanSpec(columns = Some(names)))))
-      }
-    )
+    cached(cache, maxFiles, nameOf(d)) {
+      val t = LogTable(
+        path,
+        location,
+        IndexedSeq(d.file),
+        d.keyColumns,
+        Nil,
+        Map.empty,
+        olderFiles = Set(path)
+      )
+      Seq(DeleteKeys(names, DeleteKeySet.of(LogDeletes.read(t, ScanSpec(columns = Some(names))))))
+    }.head
 
 end DeleteKeyCache
 
@@ -158,13 +178,19 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
   /** The delete files, or why the table's schema can't read them */
   lazy val files: Seq[LogDeleteFile] = resolve()
 
-  def apply(): AppliedDeletes = AppliedDeletes(
-    files
-      .groupBy(_.keyColumns)
-      .toSeq
-      .sortBy(_._1.map(_.id).mkString(","))
-      .map((cols, ds) => cols.map(_.name) -> ds.map(cache.keysOf(location, _)))
-  )
+  def apply(): AppliedDeletes = applied(_.map(cache.keysOf(location, _)))
+
+  /** The same deletes with the keys of all files merged, for one lookup per row */
+  def merged: AppliedDeletes = applied(cache.mergedKeysOf(location, _))
+
+  private def applied(keysOf: Seq[LogDeleteFile] => Seq[DeleteKeys]): AppliedDeletes =
+    AppliedDeletes(
+      files
+        .groupBy(_.keyColumns)
+        .toSeq
+        .sortBy(_._1.map(_.id).mkString(","))
+        .map((cols, ds) => cols.map(_.name) -> keysOf(ds))
+    )
 
   /**
     * Reads the delete files into the cache, from the `start`-th on, so that scans of one data
@@ -274,6 +300,14 @@ class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFi
       case l: LogPart =>
         (l.file, false)
 
+  /** The delete files that apply to it, when they are known without reading them */
+  def deleteFiles: Seq[DataFile] =
+    applied match
+      case d: FileDeletes =>
+        d.files.map(_.file)
+      case _ =>
+        Nil
+
   /** The key columns that hiding its rows reads; none when no delete file applies to it */
   def keyColumns: Seq[String] =
     applied match
@@ -284,10 +318,17 @@ class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFi
 
   /**
     * What turns the batches of the file's parts into the rows it keeps, by `keep`
-    * ([[LogDeletes.withKeys]]), read when part `k` of them first needs it
+    * ([[LogDeletes.withKeys]]), read when part `k` of them first needs it. With `merged`, the keys
+    * of its delete files are one set
     */
-  def hiding(keep: RowFilter => Batch => Batch): Int => Batch => Batch =
-    lazy val hide = keep(applied())
+  def hiding(keep: RowFilter => Batch => Batch, merged: Boolean): Int => Batch => Batch =
+    lazy val hide = keep(
+      applied match
+        case d: FileDeletes if merged =>
+          d.merged
+        case _ =>
+          applied()
+    )
     k =>
       applied match
         case d: FileDeletes if d.files.size > 1 =>
@@ -321,7 +362,8 @@ class DeletedLogTable(
     val fileScans: Boolean = true,
     val catalogStats: Boolean = true,
     whole: Option[DeletedLogTable] = None,
-    parallelOpen: Boolean = false
+    parallelOpen: Boolean = false,
+    mergedKeys: Boolean = true
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -362,6 +404,7 @@ class DeletedLogTable(
       parts: IndexedSeq[DeletedLogPart] = parts,
       fileScans: Boolean = fileScans,
       catalogStats: Boolean = catalogStats,
+      mergedKeys: Boolean = mergedKeys,
       sizes: Option[LogTable.SizeCheck] = sizes,
       whole: Option[DeletedLogTable] = None
   ): DeletedLogTable = DeletedLogTable(
@@ -376,20 +419,28 @@ class DeletedLogTable(
     fileScans,
     catalogStats,
     whole,
-    parallelOpen
+    parallelOpen,
+    mergedKeys
   )
 
-  private lazy val withoutFileScans: DeletedLogTable    = like(fileScans = false)
-  private lazy val withoutCatalogStats: DeletedLogTable = like(catalogStats = false)
+  private lazy val withoutFileScans: DeletedLogTable = like(fileScans = false)
+  // By `catalogStats` and `mergedKeys`
+  private val variants = mutable.Map.empty[(Boolean, Boolean), DeletedLogTable]
 
   /** This table as a planner with these optimizations on or off reads it */
-  def planned(fileScans: Boolean, catalogStats: Boolean): DeletedLogTable =
-    if this.fileScans && !fileScans then
-      withoutFileScans
-    else if this.fileScans && this.catalogStats && !catalogStats then
-      withoutCatalogStats
-    else
+  def planned(fileScans: Boolean, catalogStats: Boolean, mergedKeys: Boolean): DeletedLogTable =
+    val stats = this.catalogStats && catalogStats
+    val merge = this.mergedKeys && mergedKeys
+    if !this.fileScans then
       this
+    else if !fileScans then
+      withoutFileScans
+    else if stats == this.catalogStats && merge == this.mergedKeys then
+      this
+    else
+      variants.synchronized {
+        variants.getOrElseUpdate((stats, merge), like(catalogStats = stats, mergedKeys = merge))
+      }
 
   // Pruned tables by their files, so that a repeated query reuses one table's opened footers
   private val prunedTables = mutable.LinkedHashMap.empty[Seq[String], TableSource]
@@ -453,6 +504,32 @@ class DeletedLogTable(
         Option.when(parts.size > 1)(ScanSplits(parts.map(p => () => p.scan(spec)), () => ()))
 
   /**
+    * The data files to read with the keys of their delete files merged: those that share several
+    * delete files, when `splits` read enough of their rows to make up for merging the keys
+    */
+  private def filesToMerge(splits: Seq[ScanSplits]): Set[Int] =
+    if !mergedKeys then
+      Set.empty
+    else
+      splits
+        .flatMap(s => s.buckets.zip(s.rows))
+        .groupMapReduce(_._1)(_._2)(_ + _)
+        .toSeq
+        .collect {
+          case (i, rows) if parts(i).deleteFiles.size > 1 =>
+            (i, rows, parts(i).deleteFiles)
+        }
+        .groupBy(_._3)
+        .collect {
+          case (deletes, files)
+              if files.map(_._2).sum >=
+                DeletedLogTable.RowsPerMergedKey * deletes.map(_.rows).sum =>
+            files.map(_._1)
+        }
+        .flatten
+        .toSet
+
+  /**
     * One part per row group that the filters don't skip; None when the files don't open one by one
     */
   private def rowGroupSplits(spec: ScanSpec): Option[ScanSplits] =
@@ -476,13 +553,14 @@ class DeletedLogTable(
       None
     else
       try
-        val read = scans.flatMap { (s, keep) =>
+        val merged = filesToMerge(scans.map(_._1.get))
+        val read   = scans.flatMap { (s, keep) =>
           val splits = s.get
           val hiding =
             if keep == null then
               Map.empty[Int, Int => Batch => Batch]
             else
-              splits.buckets.distinct.map(i => i -> parts(i).hiding(keep)).toMap
+              splits.buckets.distinct.map(i => i -> parts(i).hiding(keep, merged(i))).toMap
           splits
             .parts
             .indices
@@ -592,3 +670,8 @@ class DeletedLogTable(
   )
 
 end DeletedLogTable
+
+object DeletedLogTable:
+  // Rows a scan reads for each key of several delete files before it merges them. Merging costs
+  // about as much per key as looking up a few rows in one more set
+  private val RowsPerMergedKey = 2L

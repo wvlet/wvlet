@@ -32,6 +32,16 @@ object DeleteKeySet:
     .of(batches)
     .getOrElse(BoxedKeys.of(batches))
 
+  /** One set of the keys in any of `sets`, or None when some of them aren't packed */
+  def merged(sets: Seq[DeleteKeySet]): Option[DeleteKeySet] =
+    val packed = sets.collect { case p: PackedKeys =>
+      p
+    }
+    if packed.size < sets.size then
+      None
+    else
+      PackedKeys.of(packed.map(_.keys))
+
 /** Keys of any type: one value per key column for a single key column, else a list of the values */
 class BoxedKeys(keys: java.util.HashSet[Any]) extends DeleteKeySet:
   def size: Int = keys.size
@@ -114,6 +124,45 @@ class PackedKeys private (
         if k != Absent && table(slotOf(table, k)) == k then
           out(i) = true
         i += 1
+
+  /** The keys, as columns of longs */
+  private[lstore] def keys: Batch =
+    val cols =
+      Array.fill(
+        if mins == null then
+          1
+        else
+          mins.length
+      )(new Array[Long](size))
+    var n               = 0
+    def add(code: Long) =
+      if mins == null then
+        cols(0)(n) = code
+      else
+        var rest = code
+        var c    = mins.length - 1
+        while c >= 0 do
+          cols(c)(n) = mins(c) + rest % widths(c)
+          rest /= widths(c)
+          c -= 1
+      n += 1
+    if bitmap != null then
+      var w = 0
+      while w < bitmap.length do
+        var bits = bitmap(w)
+        while bits != 0 do
+          add((w.toLong << 6) + java.lang.Long.numberOfTrailingZeros(bits))
+          bits &= bits - 1
+        w += 1
+    else
+      var i = 0
+      while i < table.length do
+        if table(i) != Absent then
+          add(table(i))
+        i += 1
+    Batch(cols.map(LongVec(PType.Int64, _, null)), size)
+
+  end keys
 
 end PackedKeys
 
