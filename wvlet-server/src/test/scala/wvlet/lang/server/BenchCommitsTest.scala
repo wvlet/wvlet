@@ -185,6 +185,12 @@ class BenchCommitsTest extends UniTest:
       code shouldBe 1
       out shouldContain "broken"
       out.contains("round by round") shouldBe false
+      // Fails in sbt, and before it
+      Files.writeString(e.repo.resolve("sbt"), "#!/bin/bash\necho no such task; exit 1\n")
+      e.git("commit", "-q", "-a", "-m", "broken build")
+      val (failed, log) = e.bench("shared")("--build-only", "A=main")
+      failed shouldBe 1
+      log shouldContain "no such task"
       e.git("rm", "-q", "sbt")
       e.git("commit", "-q", "-m", "no build")
       e.bench("shared")("--build-only", "A=main")._1 shouldBe 1

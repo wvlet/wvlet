@@ -81,32 +81,40 @@ def build(commit, env):
         work.mkdir()
         # So that clean_up finds what a killed build left
         (work / MARKER).write_text(json.dumps({"commit": commit}))
-        start = time.time()
-        say(f"{commit[:12]}: building")
-        archive = subprocess.Popen(["git", "--git-dir", str(repository()), "archive", commit], stdout=subprocess.PIPE)
-        tar = subprocess.run(["tar", "-xf", "-", "-C", str(work)], stdin=archive.stdout)
-        if archive.wait() != 0 or tar.returncode != 0:
-            sys.exit(f"Can't read the sources of {commit}")
-        log = folder.with_suffix(".log")
-        with open(log, "w") as out:
-            code = subprocess.run(["./sbt", "bench/pack"], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                                  stdout=out, stderr=out).returncode
-        pack = "wvlet-bench/target/pack"
-        if code != 0 or not (work / pack / "bin" / "engine-bench").exists():
+        try:
+            build_in(work, folder, commit, env)
+        finally:
             shutil.rmtree(work, ignore_errors=True)
-            say("".join(log.read_text(errors="replace").splitlines(True)[-60:]))
-            sys.exit(f"{commit}: the build failed with exit code {code}: {log}")
-        shutil.rmtree(folder, ignore_errors=True)
-        slim = folder.with_suffix(".slim")
-        shutil.rmtree(slim, ignore_errors=True)
-        (slim / pack).parent.mkdir(parents=True)
-        (work / pack).rename(slim / pack)
-        (work / "spec").rename(slim / "spec")
-        (slim / MARKER).write_text(json.dumps({"commit": commit}))
-        slim.rename(folder)
-        shutil.rmtree(work, ignore_errors=True)
-        say(f"{commit[:12]}: built in {time.time() - start:.0f} s")
         return folder
+
+
+def build_in(work, folder, commit, env):
+    """Builds in `work`, and moves what a benchmark needs to `folder`"""
+    start = time.time()
+    say(f"{commit[:12]}: building")
+    archive = subprocess.Popen(["git", "--git-dir", str(repository()), "archive", commit], stdout=subprocess.PIPE)
+    tar = subprocess.run(["tar", "-xf", "-", "-C", str(work)], stdin=archive.stdout)
+    if archive.wait() != 0 or tar.returncode != 0:
+        sys.exit(f"Can't read the sources of {commit}")
+    if not (work / "sbt").exists():
+        sys.exit(f"{commit} has no ./sbt")
+    log = folder.with_suffix(".log")
+    with open(log, "w") as out:
+        code = subprocess.run(["./sbt", "bench/pack"], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                              stdout=out, stderr=out).returncode
+    pack = "wvlet-bench/target/pack"
+    if code != 0 or not (work / pack / "bin" / "engine-bench").exists():
+        say("".join(log.read_text(errors="replace").splitlines(True)[-60:]))
+        sys.exit(f"{commit}: the build failed with exit code {code}: {log}")
+    shutil.rmtree(folder, ignore_errors=True)
+    slim = folder.with_suffix(".slim")
+    shutil.rmtree(slim, ignore_errors=True)
+    (slim / pack).parent.mkdir(parents=True)
+    (work / pack).rename(slim / pack)
+    (work / "spec").rename(slim / "spec")
+    (slim / MARKER).write_text(json.dumps({"commit": commit}))
+    slim.rename(folder)
+    say(f"{commit[:12]}: built in {time.time() - start:.0f} s")
 
 
 def clean_up(now):
