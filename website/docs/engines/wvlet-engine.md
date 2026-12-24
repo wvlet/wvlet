@@ -42,7 +42,9 @@ The engine reads Parquet and Iceberg with its own Scala readers, so no platform 
 - Writes to tables, files, and Iceberg tables, table and schema changes, and versioned [L-Store](wvlet-engine-lstore.md) databases. See [Managing Tables and Schemas](../syntax/table-management.md) for the statements.
 - Durations (SQL's `INTERVAL`) in columns: `'1 day':duration`, [`x.seconds`, `n.days`, and the other units](../syntax/stdlib.md#data-sizes-elapsed-times-and-counts), DuckDB's `to_seconds(x)` and other `to_*` functions, and `timestamp - timestamp` make them. They compare, sort, and group as DuckDB normalizes them (`1 month` = `30 days` = `720 hours`), add to each other and to dates and timestamps, multiply and divide by numbers, take `min`, `max`, and `avg`, and print as DuckDB does (`1 day 12:00:00`). `x.to_seconds` gives a number of seconds. As in DuckDB, `sum` of durations is an error: use `x.to_seconds.sum`.
 
-The engine reports an error for views, recursive CTEs, `update`, `execute`, table functions such as `read_csv(...)`, and some engine-specific functions. Map values run, but some map results can differ from DuckDB's. For these, use `-t duckdb` or a DuckDB profile.
+The engine reports an error for recursive CTEs, `execute`, table functions such as `read_csv(...)`, and some engine-specific functions. Map values run, but some map results can differ from DuckDB's. For these, use `-t duckdb` or a DuckDB profile.
+
+Views, `update`, and `import ':memory:' as <name>` work on in-memory tables and last until the session ends. The engine doesn't store views in a database, and changes rows of stored tables with a [merge](../syntax/table-management.md#merge-when-clauses) instead of `update`.
 
 ## When a query runs on the engine
 

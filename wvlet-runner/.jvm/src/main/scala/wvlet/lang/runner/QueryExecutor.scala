@@ -721,9 +721,7 @@ class QueryExecutor(
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
     save0 match
       case v: CreateView =>
-        // The in-process engine has no views, and says so itself
-        if activeEngineSession.isEmpty then
-          checkViewInputs(v)
+        checkViewInputs(v)
         saveOnActive(v)
       case _ =>
         remoteQueries.clear()

@@ -531,7 +531,7 @@ Flows run on the in-process [wvlet engine](../engines/wvlet-engine.md) by defaul
 
 - On the engine, stages run as plans, with activations, notifications, and tables of other connectors. Stage tables persist in the L-Store databases in the project's `target/lstore` folder, one per schema (or in the storage the profile's `wvlet` connector sets), so a resumed run reads the tables of its successful stages, and `wvlet flow session clean` drops them.
 - Two processes writing one Iceberg `warehouse` at the same time are not coordinated, and a running scheduler doesn't see tables another process creates after it starts.
-- The engine has no views yet (`materialized: 'view'` models need a SQL engine such as `-t duckdb`), and its statements can't be stopped mid-run (a timeout still fails the stage).
+- The engine keeps views only in memory, so `materialized: 'view'` models in a stored database need a SQL engine such as `-t duckdb`, and its statements can't be stopped mid-run (a timeout still fails the stage).
 - Stage materialization adapts to the engine automatically (e.g. Trino catalogs without `create or replace table` get an explicit drop-and-create), and stage timeouts and cancellation stop the running query server-side on both engines.
 - Run-scoped `__wv_flow_*` tables are created in the `catalog`/`schema` of the profile's default engine connector, which must exist and be writable (for example a `memory` catalog schema on Trino).
 

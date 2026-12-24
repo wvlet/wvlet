@@ -62,6 +62,21 @@ class EngineAccessControlTest extends UniTest:
           Privilege.read,
           SecurableObject.table(catalog, "main", "acl_orders"),
           Grantee.User("alice")
+        ),
+        Grant(
+          Privilege.read,
+          SecurableObject.table(catalog, "main", "acl_view"),
+          Grantee.User("alice")
+        ),
+        Grant(
+          Privilege.write,
+          SecurableObject.table(catalog, "main", "acl_updates"),
+          Grantee.User("alice")
+        ),
+        Grant(
+          Privilege.read,
+          SecurableObject.table(catalog, "main", "acl_updates"),
+          Grantee.User("alice")
         )
       )
     )
@@ -111,6 +126,34 @@ class EngineAccessControlTest extends UniTest:
     run(alice, "from acl_orders select id order by id") shouldBe Seq(Seq(1), Seq(2))
     run(alice, "model recent = { from acl_orders where id > 1 }\nfrom recent select id") shouldBe
       Seq(Seq(2))
+  }
+
+  test("should read a view with read on the view alone, and make one only over readable tables") {
+    run(Principal.admin, "from acl_secrets select v save as view acl_view")
+    run(alice, "from acl_view") shouldBe Seq(Seq("x"))
+    for (who, query) <- Seq(
+        bob   -> "from acl_view",
+        alice -> "from acl_secrets save as view acl_leak",
+        alice -> "drop view acl_view",
+        alice -> "import ':memory:' as acl_mem"
+      )
+    do
+      intercept[WvletLangException](run(who, query)).statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
+  }
+
+  test("should update a table with write, reading only what the principal may read") {
+    run(Principal.admin, "from [[1, 'a']] as t(id, v)\nsave to acl_updates")
+    run(alice, "from acl_updates where id = 1 update v = 'b'")
+    run(alice, "from acl_updates select v") shouldBe Seq(Seq("b"))
+    for query <- Seq(
+        "from acl_orders update v = 'c'",
+        "from acl_updates update v = (from acl_secrets select v)",
+        "from acl_updates where id in (from acl_secrets select id) update v = 'c'"
+      )
+    do
+      intercept[WvletLangException](run(alice, query)).statusCode shouldBe
+        StatusCode.PERMISSION_DENIED
   }
 
   test("should deny reading a table without read") {

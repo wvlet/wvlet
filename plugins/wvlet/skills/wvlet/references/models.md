@@ -43,7 +43,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 
 - `materialized:` is `ephemeral` (default, inlined), `view`, `table`, or `incremental`. Other
   keys: `schema`, `alias`, `engine`, `retries`, `timeout`.
-- The wvlet engine (the default of `wvlet build`) has no views: it inlines `view` models into the
+- The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
   `--dry-run` prints the order, SQL, and incremental actions.

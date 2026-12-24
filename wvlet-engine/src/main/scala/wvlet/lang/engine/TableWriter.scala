@@ -28,6 +28,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
@@ -60,8 +61,8 @@ import scala.util.control.NonFatal
 
 /**
   * Writes query results into the in-memory tables of a [[WvletEngine]] catalog: `save to`,
-  * `append to` (plain and keyed), and `delete`. Tables backed by files are read-only: writes to
-  * them fail instead of silently replacing the files' rows with an in-memory copy
+  * `append to` (plain and keyed), `update`, and `delete`. Tables backed by files are read-only:
+  * writes to them fail instead of silently replacing the files' rows with an in-memory copy
   */
 class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse]) extends LogSupport:
 
@@ -414,6 +415,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       Context
   ): TableSource =
     val existing = catalog.find(name)
+    existing.foreach(checkNotView(_, "save to"))
     // Only the warehouse's own tables are replaced there; a table registered from files stays
     // read-only rather than gaining a warehouse table of the same name
     existing.filter(_ => persistent(name)).foreach(t => writable(t, "save to"))
@@ -644,6 +646,69 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               val cond = conds.reduce((a, b) => And(a, b, NoSpan))
               engine.execute(Filter(scan, keepRows(cond), NoSpan)).batches
         register(MemTable(table.name, table.schema, kept))
+
+  /**
+    * `update`: assigns `assignments` in the rows of an in-memory table that satisfy the filters of
+    * `input` (every row when it has none), a chain of filters over the table as in [[delete]]. The
+    * assigned expressions read the row as it was before the update
+    */
+  def update(name: String, input: Relation, assignments: Seq[UpdateAssignment])(using
+      Context
+  ): TableSource =
+    val table =
+      writable(catalog.get(name), "update") match
+        case m: MemTable =>
+          m
+        case other =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"update of the stored table ${name} is not supported by the wvlet engine yet: use " +
+                s"append to ${name} on <key> when matched then update ..."
+            )
+    val schema  = unqualified(table.schema)
+    val targets = assignments.map(_.target.leafName)
+    requireColumns(name, schema, targets)
+    targets
+      .groupBy(_.toLowerCase)
+      .collectFirst {
+        case (_, ts) if ts.size > 1 =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(s"Column ${ts.head} is assigned twice in an update of ${name}")
+      }
+    val (scan, conds) = deleteInput(input)
+    val matched = matching(conds.reduceOption(And(_, _, NoSpan)).getOrElse(TrueLiteral(NoSpan)))
+    // Values are computed only for the matching rows, so that others can't fail the update
+    val values = assignments.map(a =>
+      CaseExpr(None, List(WhenClause(matched, a.expr, NoSpan)), None, NoSpan)
+    )
+    val computed = (matched +: values)
+      .zipWithIndex
+      .map((e, i) => SingleColumn(UnquotedIdentifier(s"__wv_set_${i}", NoSpan), e, NoSpan))
+    val result  = engine.execute(AddColumnsToRelation(scan, computed.toList, NoSpan))
+    val flag    = schema.size
+    val sources = targets.map(indexOfColumn(schema.names, _))
+    val rows    =
+      result
+        .rows
+        .map { r =>
+          val row = r.take(schema.size).toArray[Any]
+          if r(flag) == true then
+            sources
+              .zipWithIndex
+              .foreach { (c, i) =>
+                val from = flag + 1 + i
+                row(c) = stored(r(from), result.schema(from).ptype, schema(c).ptype)
+              }
+          row
+        }
+        .toIndexedSeq
+    val batches = Seq(toBatch(schema, rows))
+    checkConstraints(name, schema, batches, notNullOf = batches)
+    register(MemTable(table.name, schema, batches))
+
+  end update
 
   /**
     * Applies the change of an incremental model to its warehouse table: each row of `deletes`
@@ -1495,7 +1560,16 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   private def unqualified(schema: Schema): Schema = schema.mapFields(_.noQualifier)
 
+  private def checkNotView(source: TableSource, op: String): Unit =
+    source match
+      case v: ViewSource =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Cannot ${op} ${v.name}: it is a view, which holds no rows of its own")
+      case _ =>
+
   private def writable(source: TableSource, op: String): TableSource =
+    checkNotView(source, op)
     source match
       case m: MemTable =>
         m

@@ -41,8 +41,16 @@ object InformationSchema:
         )
       case Array("information_schema", "tables") =>
         val rows =
-          catalog.tableNames.map(t => qualified(t) :+ "BASE TABLE") ++
-            catalog.views.map((v, _) => qualified(v) :+ "VIEW")
+          catalog
+            .registeredTables
+            .map { t =>
+              qualified(t.name) :+ (
+                if t.isInstanceOf[ViewSource] then
+                  "VIEW"
+                else
+                  "BASE TABLE"
+              )
+            } ++ catalog.views.map((v, _) => qualified(v) :+ "VIEW")
         Some(
           table(
             "tables",

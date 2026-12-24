@@ -60,6 +60,7 @@ import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.incremental.KeyedChange
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.catalog.GeneratedSource
@@ -186,6 +187,14 @@ class WvletEngineSession private (
   // L-Store databases attached by alias (`use '<path>' as x`, `create database '<path>' as x`),
   // whose tables are keyed `<alias>.main.<table>`
   private val attached = mutable.LinkedHashMap.empty[String, LogWarehouse]
+
+  // In-memory databases of this session (`import ':memory:' as x`), whose tables are keyed as above
+  private val memoryDatabases = mutable.LinkedHashSet.empty[String]
+
+  private def isAttached(alias: String): Boolean = synchronized {
+    val a = alias.toLowerCase
+    attached.contains(a) || memoryDatabases(a)
+  }
 
   // The profile's hosted catalogs, by lower-case name
   private val hosted: Map[String, HostedCatalog] =
@@ -701,7 +710,7 @@ class WvletEngineSession private (
   def register(source: TableSource): Unit =
     engine.catalog.register(source)
     source match
-      case _: ParquetSource | _: MemTable | _: GeneratedSource =>
+      case _: ParquetSource | _: MemTable | _: GeneratedSource | _: ViewSource =>
         registerSchema(source)
       case _ =>
 
@@ -877,6 +886,7 @@ class WvletEngineSession private (
       val b = new WvletEngineSession(config, baseDir, Some(this))
       b.openCatalogs ++= openCatalogs
       b.attached ++= attached.map((alias, w) => alias -> w.sibling())
+      b.memoryDatabases ++= memoryDatabases
       b.schemaDatabases ++= schemaDatabases.map((schema, w) => schema -> w.sibling())
       b.temporaries ++= temporaries
       b.schemas ++= schemas
@@ -1107,6 +1117,8 @@ class WvletEngineSession private (
   private def targetWarehouse(key: String): Option[Warehouse] =
     checkNotHosted(key)
     key.split("\\.").toList match
+      case a :: _ :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
+        None
       case a :: _ :: _ :: Nil =>
         Some(
           attached.getOrElse(
@@ -1207,14 +1219,13 @@ class WvletEngineSession private (
       }
       .getOrElse("")
     def ours(c: String): Boolean =
-      c.equalsIgnoreCase(catalogName) || attached.contains(c.toLowerCase) ||
-        hosted.contains(c.toLowerCase)
+      c.equalsIgnoreCase(catalogName) || isAttached(c) || hosted.contains(c.toLowerCase)
     // The catalog and schema whose tables `show tables [in ...]` lists
     def tablesIn(parts: List[String]): Option[(String, String)] =
       parts match
         case Nil =>
           Some(currentDb.fold((catalogName, schemaName))(db => (db, "main")))
-        case a :: Nil if attached.contains(a.toLowerCase) =>
+        case a :: Nil if isAttached(a) =>
           Some((a.toLowerCase, "main"))
         case a :: Nil if hosted.contains(a.toLowerCase) =>
           Some((a, hosted(a.toLowerCase).defaultSchema))
@@ -1309,11 +1320,11 @@ class WvletEngineSession private (
       .map(_.split("\\.").toList)
       .collect {
         case a :: s :: t :: Nil
-            if attached.contains(alias) && a.equalsIgnoreCase(alias) && s.equalsIgnoreCase(sc) =>
+            if isAttached(alias) && a.equalsIgnoreCase(alias) && s.equalsIgnoreCase(sc) =>
           t
-        case t :: Nil if !attached.contains(alias) && sc.equalsIgnoreCase(schemaName) =>
+        case t :: Nil if !isAttached(alias) && sc.equalsIgnoreCase(schemaName) =>
           t
-        case s :: t :: Nil if !attached.contains(alias) && s.equalsIgnoreCase(sc) =>
+        case s :: t :: Nil if !isAttached(alias) && s.equalsIgnoreCase(sc) =>
           t
       }
       .distinct
@@ -1347,8 +1358,8 @@ class WvletEngineSession private (
       kind match
         case "catalogs" =>
           val names =
-            (catalogName +: attached.keys.toSeq.sorted) ++ hosted.values.map(_.name).toSeq.sorted ++
-              BenchmarkCatalogs.catalogNames
+            (catalogName +: (attached.keys ++ memoryDatabases).toSeq.sorted) ++
+              hosted.values.map(_.name).toSeq.sorted ++ BenchmarkCatalogs.catalogNames
           (str("name"), names.filter(matches).map(Seq(_)))
         // `show schemas` alone asks no service: it lists the schemas of the session's own databases
         case "schemas" if hosted.contains(c.toLowerCase) =>
@@ -1365,7 +1376,8 @@ class WvletEngineSession private (
               attached
                 .toSeq
                 .sortBy(_._1)
-                .flatMap((a, w) => (w.schemas :+ SystemSchema).map(s => Seq(a, s))) ++ benchmark
+                .flatMap((a, w) => (w.schemas :+ SystemSchema).map(s => Seq(a, s))) ++
+              memoryDatabases.toSeq.sorted.map(a => Seq(a, "main")) ++ benchmark
           (
             str("catalog", "name"),
             all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))
@@ -1553,7 +1565,7 @@ class WvletEngineSession private (
   // Types `from t at version 120` (as table `t@120`) and the catalog relations at compile time
   private object compileTables extends EngineCatalog.CompileTables:
     override def isAttached(name: String): Boolean =
-      attached.contains(name.toLowerCase) || hosted.contains(name.toLowerCase)
+      WvletEngineSession.this.isAttached(name) || hosted.contains(name.toLowerCase)
 
     override def current: Option[String] = currentDb
 
@@ -1692,7 +1704,7 @@ class WvletEngineSession private (
         .newException(
           s"${alias} can't be a database alias: use ${alias} switches the device. ${anotherAlias}"
         )
-    if attached.contains(name) then
+    if isAttached(name) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -1770,7 +1782,7 @@ class WvletEngineSession private (
         findTable(schemaName, tableName).isDefined
 
   /** Whether `name` is a database imported with `import database '<path>' as name` */
-  def isImported(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
+  def isImported(name: String): Boolean = isAttached(name)
 
   /**
     * `use [database] <name>`: makes imported database `name` the current one, so `t` and `main.t`
@@ -1780,7 +1792,7 @@ class WvletEngineSession private (
     */
   def useDatabase(name: String, explicit: Boolean = false): Boolean = synchronized {
     val n = name.toLowerCase
-    if attached.contains(n) then
+    if isAttached(n) then
       outsideTransaction(s"use ${name}")
       currentDb = Some(n)
       true
@@ -1793,7 +1805,7 @@ class WvletEngineSession private (
   }
 
   /** Whether `name` is a database imported on this session */
-  def isDatabase(name: String): Boolean = synchronized(attached.contains(name.toLowerCase))
+  def isDatabase(name: String): Boolean = isAttached(name)
 
   /**
     * Runs procedure `call [<database>.]<name>(...)` of a database's catalog: of database
@@ -2216,8 +2228,41 @@ class WvletEngineSession private (
     }
 
   private def attach(a: AttachDatabase)(using Context): Unit =
-    val root = folderRoot(a.path)
-    attachAt(root, a.alias.leafName, LogWarehouse.open(root, storeOptions(a.options), s3Settings))
+    if a.path.unquotedValue == WvletEngineSession.MemoryPath then
+      attachInMemory(a.alias.leafName, a.options)
+    else
+      val root = folderRoot(a.path)
+      attachAt(root, a.alias.leafName, LogWarehouse.open(root, storeOptions(a.options), s3Settings))
+
+  private def attachInMemory(alias: String, options: List[SaveOption])(using Context): Unit =
+    options
+      .headOption
+      .foreach { o =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"An in-memory database takes no options: ${o.key.fullName}",
+            o.sourceLocation
+          )
+      }
+    checkAlias(alias)
+    synchronized(memoryDatabases += alias.toLowerCase)
+    addCompileSchema(s"${alias.toLowerCase}.main")
+
+  // In-memory databases have only schema `main`
+  private def checkNotInMemory(schema: NameExpr): Unit =
+    val db =
+      schemaKey(schema.fullName).split("\\.").toList match
+        case a :: _ :: Nil =>
+          Some(a.toLowerCase)
+        case _ =>
+          currentDb
+    db.filter(d => synchronized(memoryDatabases(d)))
+      .foreach { d =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"The in-memory database ${d} has only the schema main")
+      }
 
   private def createDatabase(c: CreateDatabase)(using Context): Unit =
     val alias   = c.alias.leafName
@@ -2243,6 +2288,69 @@ class WvletEngineSession private (
           path.sourceLocation
         )
     root
+
+  // A view lives as long as the session: where tables are stored, one that vanished with it would
+  // surprise
+  private def storesTables(key: String): Boolean =
+    hostedOf(key).isDefined || (
+      key.split("\\.").toList match
+        case s :: _ :: Nil if isOtherSchema(s) =>
+          true
+        case _ =>
+          targetWarehouse(key).isDefined
+    )
+
+  private def createView(v: CreateView)(using ctx: Context): Unit =
+    outsideTransaction("save as view")
+    val name = v.targetName
+    val key  = tableKey(name)
+    if storesTables(key) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"The wvlet engine keeps views only in memory, and ${name} is in a stored database: use " + (
+            if ctx.global.compilerOptions.hasOtherEngines then
+              "materialized: 'table', or run on a SQL engine (e.g. -t duckdb)"
+            else
+              s"save to ${name} to keep the rows as a table"
+          ),
+          v.sourceLocation
+        )
+    engine.catalog.find(key) match
+      case Some(existing) if !existing.isInstanceOf[ViewSource] || !v.replace =>
+        throw StatusCode
+          .TABLE_ALREADY_EXISTS
+          .newException(s"${name} already exists: drop it first", v.sourceLocation)
+      case _ =>
+        register(engine.viewOf(key, v.child)(fullTableName))
+
+  // A name of the table `name` means now that `use <alias>` doesn't change
+  private def fullTableName(name: String): String =
+    val key = tableKey(name)
+    key.split("\\.").toList match
+      case _ if key.contains('@') || key.startsWith("$") =>
+        key
+      case t :: Nil =>
+        s"${catalogName}.${schemaName}.${t}"
+      case s :: t :: Nil =>
+        s"${catalogName}.${s}.${t}"
+      case _ =>
+        key
+
+  private def dropView(v: DropView)(using Context): Unit =
+    outsideTransaction("drop view")
+    val name = v.viewName.fullName
+    val key  = tableKey(name)
+    engine.catalog.find(key) match
+      case Some(_: ViewSource) =>
+        unregisterTable(key)
+      case Some(_) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${name} is a table, not a view: use drop table", v.sourceLocation)
+      case None if v.ifExists =>
+      case None               =>
+        throw StatusCode.TABLE_NOT_FOUND.newException(s"View not found: ${name}", v.sourceLocation)
 
   private def cloneTable(c: CloneTable)(using Context): Unit =
     val key    = tableKey(c.table.fullName)
@@ -2801,23 +2909,17 @@ class WvletEngineSession private (
           )
         case d: Delete if d.isForTable =>
           registerSchema(writer.delete(tableName(d), d.child))
+        case u: UpdateColumns if u.isForTable =>
+          registerSchema(writer.update(tableName(u), u.child, u.assignments))
         case v: CreateView =>
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"Views are not supported by the wvlet engine yet (${v.targetName}): use " + (
-                if ctx.global.compilerOptions.hasOtherEngines then
-                  "materialized: 'table', or run on a SQL engine (e.g. -t duckdb)"
-                else
-                  s"save to ${v.targetName} to keep the rows as a table"
-              )
-            )
+          createView(v)
         case other =>
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
               s"${other.nodeName} is not supported by the wvlet engine yet " +
-                "(supported: save to, append to, and delete on tables, and save to / append to a file)"
+                "(supported: save to, append to, update, and delete on tables, save as view, and " +
+                "save to / append to a file)"
             )
       end match
     }
@@ -3658,7 +3760,7 @@ class WvletEngineSession private (
             if rest.nonEmpty && (
               c.equalsIgnoreCase(catalogName) || (
                 c.equalsIgnoreCase(EngineCatalog.CatalogName) &&
-                  !attached.contains(EngineCatalog.CatalogName)
+                  !isAttached(EngineCatalog.CatalogName)
               )
             ) =>
           s :: rest
@@ -3675,7 +3777,7 @@ class WvletEngineSession private (
           ) =>
         s"${db}.${s}.${t}"
       // An imported database has only schema `main`, so `<alias>.t` is `<alias>.main.t`
-      case (a :: t :: Nil, _) if parts.size == 2 && attached.contains(a.toLowerCase) =>
+      case (a :: t :: Nil, _) if parts.size == 2 && isAttached(a) =>
         s"${a}.main.${t}"
       // The current database's own relations; catalogs and branches are the session's
       case (s :: rel :: Nil, Some(db))
@@ -3703,6 +3805,14 @@ class WvletEngineSession private (
     */
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
+      case c: CreateSchema =>
+        checkNotInMemory(c.schema)
+      case d: DropSchema =>
+        checkNotInMemory(d.schema)
+      case _ =>
+    statement match
+      case v: DropView =>
+        dropView(v)
       case c: CreateSchema if hostedOf(c.schema.fullName).isDefined =>
         checkNotHosted(c.schema.fullName, "create schema")
       case d: DropSchema if hostedOf(d.schema.fullName).isDefined =>
@@ -3820,6 +3930,10 @@ class WvletEngineSession private (
       case d: DropTable if dropHosted(d) =>
       case d: DropTable                  =>
         val key = tableKey(d.table.fullName)
+        if engine.catalog.findView(key, d.table.fullName).isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${d.table.fullName} is a view: use drop view", d.sourceLocation)
         droppingModel(key)(writer.dropTable(key, ifExists = d.ifExists))
       case t: Truncate if t.isForTable =>
         checkNotHosted(t.targetName, "truncate")
@@ -3911,6 +4025,7 @@ class WvletEngineSession private (
               "table, alter table, truncate, create / drop schema, and rename schema of an " +
               "L-Store database)"
           )
+    end match
   }
 
   /**
@@ -3937,7 +4052,7 @@ class WvletEngineSession private (
 
   // A schema named as an imported database or a hosted catalog would make `<name>.<table>` ambiguous
   private def checkNotAlias(name: String): Unit =
-    if attached.contains(name.toLowerCase) || hosted.contains(name.toLowerCase) then
+    if isAttached(name) || hosted.contains(name.toLowerCase) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -4262,6 +4377,9 @@ object WvletEngineSession:
   val MaxCountedRows: Long = 10000L
 
   val connectorType: String = "wvlet"
+
+  /** The path of an in-memory database in `import ':memory:' as x`, as in DuckDB */
+  val MemoryPath: String = ":memory:"
 
   /** How many times a transaction block re-runs after a conflict with a concurrent commit */
   val TransactionRetries: Int = 3

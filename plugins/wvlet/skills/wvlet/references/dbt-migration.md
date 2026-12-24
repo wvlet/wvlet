@@ -27,7 +27,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 6. Compare rows with dbt when the warehouse is reachable: run the dbt model's compiled SQL
    (`target/compiled/...`) and `wvlet run -w <folder> "from <name>"` on the same data. Sort both
    before comparing.
-7. Build: `wvlet build -w <folder>`. The wvlet engine has no views, so it inlines `view` models
+7. Build: `wvlet build -w <folder>`. The wvlet engine stores no views, so it inlines `view` models
    into the models that read them; build with `-t duckdb` to create real views.
 
 ## Mappings
