@@ -26,7 +26,6 @@ import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.index.IndexFiles
-import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.json.JSON
 
 import scala.collection.mutable
@@ -193,36 +192,38 @@ object LogCatalogCheck:
 
   end run
 
-  // Every text segment reads as it was written, and has the rows of its data file. A missing one is
-  // no issue, nor is one of another kind or version
+  // Every index segment reads as it was written, and has the rows of its data file. A missing one is
+  // no issue, nor is one of an unknown kind or another version
   private def checkIndexes(
       database: LogStorage,
       files: collection.Map[String, DataFile],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
   ): Unit = listAll(database, IndexFiles.Folder).foreach { path =>
-    IndexFiles
-      .parse(path)
-      .filter((_, suffix) => IndexFiles.isCurrentText(suffix))
-      .foreach { (data, suffix) =>
-        def issue(detail: String) =
-          issues +=
-            CheckIssue("index", path, s"${detail}. Rebuild it with build_text_index(rebuild: true)")
-        try
-          TextSegment
-            .read(database, path)
-            .foreach { s =>
-              s.verify()
-              if s.settings.suffix != suffix then
-                issue("has other settings than its name")
-              files
-                .get(data)
-                .filter(_.rows != s.rowCount)
-                .foreach(f => issue(s"has ${s.rowCount} rows, but its data file has ${f.rows}"))
-            }
-        catch
-          case NonFatal(e) =>
-            issue(s"can't be read: ${e.getMessage}")
-      }
+    for
+      (data, suffix) <- IndexFiles.parse(path)
+      kind           <- TableIndex.all.find(_.isCurrent(suffix))
+    do
+      def issue(detail: String) =
+        issues +=
+          CheckIssue(
+            "index",
+            path,
+            s"${detail}. Rebuild it with build_${kind.kind}_index(rebuild: true)"
+          )
+      try
+        kind
+          .verify(database, path)
+          .foreach { s =>
+            if s.suffix != suffix then
+              issue("has other settings than its name")
+            files
+              .get(data)
+              .filter(_.rows != s.rows)
+              .foreach(f => issue(s"has ${s.rows} rows, but its data file has ${f.rows}"))
+          }
+      catch
+        case NonFatal(e) =>
+          issue(s"can't be read: ${e.getMessage}")
   }
 
   // Every workspace object a retained version of any branch names exists, and each entry's bytes
