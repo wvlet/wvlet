@@ -158,9 +158,9 @@ class Machine:
             return []
 
     def is_queued(self, pid):
-        """Whether the runner of the job queue started it"""
+        """Whether the runner of the job queue started it and holds the machine's lock for it"""
         try:
-            return "\0WVLET_TASK_LOCK=" in "\0" + self.read(f"proc/{pid}/environ")
+            return re.search(r"(?:^|\0)WVLET_TASK_LOCK=[^\0]", self.read(f"proc/{pid}/environ")) is not None
         except OSError:
             return False
 
