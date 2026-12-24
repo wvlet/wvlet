@@ -98,6 +98,7 @@ const sidebars: SidebarsConfig = {
         },
         'syntax/intervals',
         'syntax/full-text-search',
+        'syntax/vector-search',
         'syntax/stdlib',
         {
           type: 'category',

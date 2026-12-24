@@ -100,6 +100,12 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 - It lowers to two operators that share a `SearchStatisticsSum`. `SearchMatchOp` indexes each batch in memory (`ScannedPostings`), adds the batch's statistics, and passes on the matching rows with a hidden last column, `__search_hits`: the row's length and phrase frequencies packed in a string. `SearchScoreOp` reads them all, as only then the statistics are complete, and replaces the hits with scores. Rows keep the input's order.
 - With `parallel_search` (no TPC plan has one), `SearchMatchOp` joins the morsel pipeline of its scan. With `search_top_k`, a sort with a limit whose first key is the score, descending, has `SearchScoreOp` drop the rows below the k-th best score, also through projections; ties stay, and the sort finishes.
 
+### Physical: vector search
+
+- `nearest(column, query, k)` binds to `RuntimePlan.Nearest`, which holds the metric, the query vector, and k, evaluated when binding (`NearestSpec`). No filter or limit moves below it, as the result depends on every row of the input. An index over the scan below can replace the node, as it names all that a search needs.
+- It lowers to `NearestOp` under a `SortOp` by distance with a limit of k. `NearestOp` keeps the k nearest rows it has read, and once it has k, gathers only rows nearer than the k-th. With `parallel_nearest` (no TPC plan has one) it joins the morsel pipeline of its scan, so each part returns at most k rows. On a cluster, each task does the same (`partialLimits`).
+- Ties keep the order of the input: `NearestOp` returns its rows in input order, parts are read in order, and the sort is stable. The order of distances is the engine's order of doubles, NaN last. On a cluster, ties follow the order of the gathered input: the same on every run with one number of tasks, but not the order of the source, whose parts go to the tasks in turn (`SlicedSource`).
+
 ### Physical: expressions and deferred columns
 
 - TINYINT, SMALLINT, and the unsigned types are held as wider integers. `Field.narrow` carries the declared type's name from a Parquet scan or a cast through select items, set operations whose branches agree, group keys, min/max, and join keys, and arithmetic of two such values fails past that type, as in DuckDB (`Binder.narrowRangeOf`; `vector_integer_range` checks a batch at a time). A plan node that passes a column on keeps its `narrow`; one that computes a value drops it. Tables that the engine writes store INTEGER, so arithmetic over their columns isn't checked.

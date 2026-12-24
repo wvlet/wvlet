@@ -1981,6 +1981,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "with -t wvlet",
             ctx.sourceLocationAt(s.span)
           )
+      case n: Nearest =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${Nearest.name} runs only on the Wvlet engine, not on ${dbType}: run the query " +
+              "with -t wvlet",
+            ctx.sourceLocationAt(n.span)
+          )
       case c: ConnectedComponents =>
         // Always parenthesized: a WITH may not follow another, as in the body of a `with` query
         val body = indentedParen(connectedComponents(c))

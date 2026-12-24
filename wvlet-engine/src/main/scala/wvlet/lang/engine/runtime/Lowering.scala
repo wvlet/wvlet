@@ -897,6 +897,17 @@ object Lowering:
             p.schema,
             Option(searchTops.get(p)).map(_.longValue)
           )
+        case Nearest(child, spec, vector, distance, parallel) =>
+          val rows = NearestOp(
+            lower(child),
+            spec,
+            expr(vector, positions(child)),
+            child.output.indices.toArray,
+            parallel,
+            distance.toField
+          )
+          val key = ColRef(rows.schema.size - 1, PType.Float64, distance.name)
+          SortOp(rows, Seq(SortKey(key, ascending = true, nullsFirst = false)), Some(spec.k))
 
     /** The search with `topK` whose score decides first in the sort, highest first */
     private def topScores(child: RuntimePlan, keys: Seq[OrderKey]): Option[SearchText] =

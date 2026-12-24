@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.engine.catalog.TableSource
@@ -454,6 +455,20 @@ enum RuntimePlan:
   )
 
   /**
+    * The rows of `child` whose `vector` is nearest to a query vector, nearest first, with their
+    * distances in the column `distance`. Which rows they are depends on all rows of `child`, so no
+    * filter or limit moves below it. With `parallel`, the tasks of the scan below each keep their
+    * nearest rows ([[wvlet.lang.engine.exec.NearestOp]])
+    */
+  case Nearest(
+      child: RuntimePlan,
+      spec: NearestSpec,
+      vector: BExpr,
+      distance: Column,
+      parallel: Boolean
+  )
+
+  /**
     * A read of a CTE that several relations read, computed once: `columns` are the output of its
     * body, by position, under ids of this reader
     */
@@ -510,6 +525,8 @@ enum RuntimePlan:
         child.output ++ columns
       case SearchText(child, _, _, score, _, _) =>
         child.output :+ score
+      case Nearest(child, _, _, distance, _) =>
+        child.output :+ distance
 
   def children: Seq[RuntimePlan] =
     this match
@@ -550,6 +567,8 @@ enum RuntimePlan:
       case TableFunction(child, _, _, _) =>
         Seq(child)
       case SearchText(child, _, _, _, _, _) =>
+        Seq(child)
+      case Nearest(child, _, _, _, _) =>
         Seq(child)
 
   /**
@@ -601,6 +620,8 @@ enum RuntimePlan:
           t.copy(child = cs(0))
         case x: SearchText =>
           x.copy(child = cs(0))
+        case n: Nearest =>
+          n.copy(child = cs(0))
     end if
 
   end withChildren
@@ -714,6 +735,8 @@ enum RuntimePlan:
         s"TableFunction[${fn.name}](${args.mkString(", ")})"
       case SearchText(_, spec, _, _, _, _) =>
         s"SearchText(${spec.display})"
+      case Nearest(_, spec, vector, _, _) =>
+        s"Nearest(${vector}, ${spec.display})"
 
 end RuntimePlan
 

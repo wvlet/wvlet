@@ -1599,6 +1599,54 @@ object TextSearch:
   val tokenizerArg: String = "tokenizer"
 
 /**
+  * `nearest(column, query, k)`: the k rows of the child whose vector in `column` is nearest to the
+  * query vector, nearest first, with their distances. Rows with a NULL vector are never returned.
+  * Which rows are nearest depends on all rows of the child, so nothing that removes rows may move
+  * below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the query vector, a constant list of numbers
+  * @param k
+  *   the number of rows, a constant
+  */
+case class Nearest(
+    child: Relation,
+    column: Expression,
+    query: Expression,
+    k: Expression,
+    metric: NearestMetric,
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(Nearest.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(Nearest.distanceColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+object Nearest:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String           = "nearest"
+  val distanceColumn: String = "distance"
+  val metricArg: String      = "metric"
+
+/** What `nearest` measures; a smaller distance is nearer */
+enum NearestMetric(val name: String):
+  /** 1 - the cosine of the angle between the vectors */
+  case Cosine extends NearestMetric("cosine")
+
+  /** The length of the difference (L2) */
+  case Euclidean extends NearestMetric("euclidean")
+
+  /** The inner product, negated */
+  case InnerProduct extends NearestMetric("inner_product")
+
+object NearestMetric:
+  def of(name: String): Option[NearestMetric] = values.find(_.name == name)
+
+/**
   * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so
   * an operator such as `connected_components` can take its columns from X. The Typer checks the
   * mapping against the input and removes this node; it never reaches SQL generation.

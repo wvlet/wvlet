@@ -790,7 +790,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SearchQueryPlanTest checks the rows and scores with and without them
     Optimization.ParallelSearch -> "Changes how search computes; no TPC-H or TPC-DS query has one",
     Optimization.SearchTopK     ->
-      "Changes what search returns to a sort; no TPC-H or TPC-DS query has one"
+      "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
+    // NearestQueryTest checks the rows with and without it
+    Optimization.ParallelNearest -> "Changes how nearest computes; no TPC-H or TPC-DS query has one"
   )
 
   /**

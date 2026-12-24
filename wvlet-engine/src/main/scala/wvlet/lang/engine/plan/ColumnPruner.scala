@@ -216,6 +216,16 @@ object ColumnPruner:
           keep :+ last
         )
 
+      case n: NearestOp =>
+        // The last column is the distance, which the child doesn't have
+        val last = n.schema.size - 1
+        val keep = required.filter(_ < last)
+        val need = mutable.BitSet(keep.map(n.keep(_))*)
+        VExprs.collectRefs(n.vector, need)
+        val (child, kept) = prune(n.child, sorted(need))
+        val m             = mapping(kept, n.child.schema.size)
+        (n.withColumns(child, VExprs.remap(n.vector, m), keep.map(i => m(n.keep(i)))), keep :+ last)
+
       case r: ReachableOp =>
         val need = mutable.BitSet()
         VExprs.collectRefs(r.src, need)

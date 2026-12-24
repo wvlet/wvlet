@@ -617,6 +617,15 @@ private[distributed] class FragmentWriter(
         columns(IndexedSeq(score))
         bool(parallel)
         bool(topK)
+      case P.Nearest(child, spec, vector, distance, parallel) =>
+        int(T.Nearest)
+        plan(child)
+        opt(Option(spec.query))(q => seq(q)(double))
+        str(spec.metric.name)
+        long(spec.k)
+        bexpr(vector)
+        column(distance)
+        bool(parallel)
       case P.TableFunction(_, fn, _, _) =>
         throw StatusCode
           .NOT_IMPLEMENTED
