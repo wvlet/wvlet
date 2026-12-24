@@ -37,11 +37,21 @@ class InterpolatedStringFormatTest extends UniTest:
   test("keep the text of interpolated strings when formatting") {
     List(
       s"select s${q}a \"b\" $${1 + 1} \\$${x} \\$$y \\n${q} as v",
-      "select s\"a \\\"b\\\" ${1 + 1} \\${x} $y\" as v"
+      "select s\"a \\\"b\\\" ${1 + 1} \\${x} $y \\\\$z\" as v"
     ).foreach { src =>
       partsOf(src).mkString shouldContain "${x}"
       partsOf(format(src)) shouldBe partsOf(src)
     }
+  }
+
+  test("continue after an empty interpolated string") {
+    format("select s\"\" as v, 1 as w") shouldContain "1 as w"
+  }
+
+  test("keep the text of SQL that a statement is converted to") {
+    val unit = CompilationUnit.fromSqlString("delete from t where a in (select '${x}')")
+    val wv   = WvletGenerator().print(ParserPhase.parseOnly(unit))
+    partsOf(wv).mkString shouldContain "'${x}'"
   }
 
 end InterpolatedStringFormatTest

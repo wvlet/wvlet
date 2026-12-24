@@ -496,8 +496,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             }
       case _ =>
         val sqlGen = SqlGenerator(formatter.config)
-        val doc    = sqlGen.render(d)
-        group(wl("execute", "sql\"\"\"" + linebreak + doc + linebreak + "\"\"\""))
+        executeSQL(sqlGen.render(d))
+
+  /** Runs generated SQL as it is, so what looks like an interpolation in it stays text */
+  private def executeSQL(sql: Doc): Doc =
+    val rendered = formatter.format(sql)
+    val body     =
+      if rendered.contains("${") then
+        lines(rendered.replace("${", "\\${").split("\n", -1).toList.map(text(_)))
+      else
+        sql
+    group(wl("execute", "sql\"\"\"" + linebreak + body + linebreak + "\"\"\""))
 
   private def update(u: Update)(using sc: SyntaxContext): Doc =
     u match
@@ -544,8 +553,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           }
       case _ =>
         val sqlGen = SqlGenerator(formatter.config)
-        val d      = sqlGen.render(u)
-        group(wl("execute", "sql\"\"\"" + linebreak + d + linebreak + "\"\"\""))
+        executeSQL(sqlGen.render(u))
 
   private def relation(r: Relation)(using sc: SyntaxContext): Doc =
     r match
@@ -1703,12 +1711,12 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           def doc(e: Expression): Doc =
             e match
               case s: StringPart =>
-                val escaped = s.value.replace("${", "\\${")
                 text(
                   if i.isTripleQuote then
-                    escaped
+                    s.value.replace("${", "\\${")
                   else
-                    escaped.replace("\"", "\\\"")
+                    // The scanner drops the backslash of \$ too, so it needs one of its own
+                    s.value.replaceAll("(?<=\\\\)\\$|\\$(?=\\{)|\"", "\\\\$0")
                 )
               case other =>
                 text("$") + brace(expr(e))

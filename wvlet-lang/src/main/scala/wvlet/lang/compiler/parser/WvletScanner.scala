@@ -43,7 +43,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   def inStringInterpolation: Boolean =
     currentRegion match
-      case InString(_, _) =>
+      case InString(_, _, _) =>
         true
       case _ =>
         false
@@ -72,7 +72,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   private def inMultiLineStringInterpolation: Boolean =
     currentRegion match
-      case InBraces(InString(true, _)) =>
+      case InBraces(InString(true, _, _)) =>
         true
       case _ =>
         false
@@ -82,8 +82,8 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
     if next.token == WvletToken.EMPTY then
       current.lastOffset = lastCharOffset
       currentRegion match
-        case InString(multiline, _) =>
-          getStringPart(multiline)
+        case InString(multiline, _, _) =>
+          startStringPart(multiline)
         case InBackquoteString(outer) =>
           getBackquotePart()
         case _ =>
@@ -166,32 +166,30 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   private def getDoubleQuoteString(): Unit =
     if current.token == WvletToken.STRING_INTERPOLATION_PREFIX then
-      currentRegion = InString(false, currentRegion)
       nextRawChar()
       if ch == '"' then
-        if lookAheadChar() == '"' then
-          nextRawChar()
-          nextRawChar()
-          // Triple quote strings
-          getStringPart(multiline = true)
-        else
-          nextChar()
-          // Empty string interpolation
-          current.token = WvletToken.DOUBLE_QUOTE_STRING
-          current.str = flushTokenString()
+        nextChar()
+        // Empty string interpolation
+        current.token = WvletToken.DOUBLE_QUOTE_STRING
+        current.str = flushTokenString()
       else
         // Single-line string interpolation
-        getStringPart(multiline = false)
+        currentRegion = InString(false, current.offset, currentRegion)
+        startStringPart(multiline = false)
     else if current.token == WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX then
-      currentRegion = InString(true, currentRegion)
+      currentRegion = InString(true, current.offset, currentRegion)
       // Skip the three opening quotes
       nextRawChar()
       nextRawChar()
       nextRawChar()
-      getStringPart(multiline = true)
+      startStringPart(multiline = true)
     else
       super.getDoubleQuoteString(WvletToken.DOUBLE_QUOTE_STRING)
   end getDoubleQuoteString
+
+  private def startStringPart(multiline: Boolean): Unit =
+    current.offset = charOffset - 1
+    getStringPart(multiline)
 
   @tailrec
   private def getStringPart(multiline: Boolean): Unit =
@@ -209,8 +207,6 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         else
           // Last part of the interpolated string
           nextChar()
-          // Proceed a cursor
-          current.offset += 1
           flushTokenString()
           current.token = STRING_PART
           currentRegion = currentRegion.outer
@@ -241,11 +237,14 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         nextRawChar()
         getStringPart(multiline)
       case SU =>
-        failUnclosed("string", offset)
-        // Text being typed: leave the string so that the scan reaches the end of the file
-        flushTokenString()
-        current.token = STRING_PART
-        currentRegion = currentRegion.outer
+        val start =
+          currentRegion match
+            case s: InString =>
+              s.start
+            case _ =>
+              offset
+        failUnclosed("string", start)
+        reportError("unexpected end of file in string interpolation", start)
       case _ =>
         putChar(ch)
         nextRawChar()

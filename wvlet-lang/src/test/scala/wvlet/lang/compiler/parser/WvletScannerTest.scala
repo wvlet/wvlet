@@ -236,9 +236,32 @@ class WvletScannerTest extends UniTest:
     }
   }
 
-  test("reach the end of the file while an interpolated string is being typed") {
+  test("report an unclosed string where it opens") {
+    val e = intercept[WvletLangException] {
+      scanAll("select\n  s\"\"\"a\n${x}\n b")
+    }
+    e.sourceLocation.position.line shouldBe 2
+  }
+
+  test("scan an error token at the end of a string being typed") {
     unclosed.foreach { src =>
-      scanAll(src, ScannerConfig(reportErrorToken = true)).map(_._1) shouldContain WvletToken.EOF
+      val tokens = scanAll(src, ScannerConfig(reportErrorToken = true)).map(_._1)
+      tokens shouldContain WvletToken.ERROR
+      tokens shouldContain WvletToken.EOF
+    }
+  }
+
+  test("give each token of an interpolated string an offset of its own") {
+    List("s\"\"\"a${x}${y}\"\"\" z", "s\"a${x}${y}\" z").foreach { src =>
+      val scanner = WvletScanner(SourceFile.fromWvletString(src))
+      val offsets =
+        Iterator
+          .continually(scanner.nextToken())
+          .takeWhile(_.token != WvletToken.EOF)
+          .filter(_.str.nonEmpty)
+          .map(_.offset)
+          .toList
+      offsets shouldBe offsets.distinct.sorted
     }
   }
 
