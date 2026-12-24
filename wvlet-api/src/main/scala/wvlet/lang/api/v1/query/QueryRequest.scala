@@ -26,7 +26,10 @@ case class QueryRequest(
     queue: Option[String] = None,
     // Labels the server's queue rules can match: any tag, and the client program's name
     clientTag: Option[String] = None,
-    source: Option[String] = None
+    source: Option[String] = None,
+    // For a screen that only shows the result: a query that ends in a `group by` returns its keys
+    // and any value of each column, instead of the rows of each group
+    groupPreview: Boolean = false
 ):
   def queryLine: String =
     val lines = query.split("\n")

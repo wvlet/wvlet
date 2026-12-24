@@ -80,6 +80,9 @@ class WvletScriptRunner(
 
   private var units: List[CompilationUnit] = Nil
 
+  // A CLI shows every result, while other clients ask per request
+  private val previewsGroups = queryExecutor.isGroupPreview
+
   private var resultRowLimits: Int   = config.resultLimit
   private var resultMaxColWidth: Int = config.maxColWidth
 
@@ -273,6 +276,7 @@ class WvletScriptRunner(
             // A request-level maxRows (e.g. remote clients fetching structured results)
             // overrides the runner's interactive row limit
             .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
+            .setGroupPreview(previewsGroups || request.groupPreview)
             .executeSelectedStatement(newUnit, request.querySelection, request.linePosition, ctx)
         case Left(e) =>
           ErrorResult(e)
