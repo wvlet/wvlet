@@ -144,6 +144,18 @@ class LocalClusterReplanTest extends UniTest:
     off.broadcastSwitches.get() shouldBe 0L
   }
 
+  test("should average integers whose sum overflows, with and without DISTINCT") {
+    val large = "9000000000000000000 + l_linenumber"
+    // Sums of doubles this large depend on the order of the rows in their last digits
+    Seq(
+      s"select round(avg(${large}) / 1e15) as a from lineitem",
+      s"select round(avg(distinct ${large}) / 1e15) as a, count(*) as c from lineitem",
+      s"select count(distinct l_partkey) as d, round(avg(${large}) / 1e15) as a, count(${large}) as c from lineitem"
+    ).foreach(sql =>
+      onCluster(sql, base, OptimizerOptions()).stagesPlanned.get() > 1L shouldBe true
+    )
+  }
+
   test("should coalesce small buckets of an aggregation's input") {
     val sql =
       """select l_returnflag, l_linestatus, count(*) as c, sum(l_quantity) as q
