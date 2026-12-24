@@ -242,16 +242,15 @@ case class FlowFork(child: Relation, stages: List[StageDef], span: Span) extends
 /**
   * FlowMerge represents fan-in from multiple stages.
   *
-  * Merges data from multiple upstream stages, optionally with a join condition.
+  * Returns the rows of all of its upstream stages (union all).
   *
   * Example:
   * {{{
-  * -- Join multiple stages
-  * merge stage_a, stage_b on _.user_id = _.user_id
-  *
-  * -- Union multiple stages
-  * merge stage_a, stage_b | union
+  * merge stage_a, stage_b
   * }}}
+  *
+  * @param joinCondition
+  *   The parsed `on` condition, which the Typer reports as an error
   */
 case class FlowMerge(sources: List[NameExpr], joinCondition: Option[Expression], span: Span)
     extends FlowOp:
