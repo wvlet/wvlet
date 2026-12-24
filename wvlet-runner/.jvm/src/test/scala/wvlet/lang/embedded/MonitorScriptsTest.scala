@@ -121,7 +121,7 @@ class MonitorScriptsTest extends UniTest:
     rows("from monitor.ci_logs select job_id, state, requested_at") shouldBe
       IndexedSeq(IndexedSeq(30L, "requested", 8640000000L))
     rows("from monitor.ci_log_parts select job_id, part, text") shouldBe
-      IndexedSeq(IndexedSeq(30L, 0, "error: it's broken\n"))
+      IndexedSeq(IndexedSeq(30L, 0, "\u001b[31merror\u001b[0m: it's broken\n"))
     engine.query(script("queries.wv"))
     rows(
       "from ci_job_times order by name select workflow, name, jobs, failed, wait_p50, run_p50"

@@ -22,6 +22,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from sampler import COLOR, only_colors
+
 SAMPLER = Path(__file__).resolve().parent / "sampler.py"
 MAX_STATEMENT = 60_000  # bytes. The server refuses a request over 64 KB
 MAX_ROWS = 5000  # of a result
@@ -77,11 +79,15 @@ def size(text):
 
 
 def log_parts(text):
-    """(parts, whether the start was cut): text without colors, in pieces that fit in a request"""
-    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
-    cut = len(text) > MAX_LOG
+    """(parts, whether the start was cut): text in pieces that fit in a request. Of what a terminal acts on, it keeps colors"""
+    text = only_colors(text)
+    start = max(0, len(text) - MAX_LOG)
+    cut = start > 0
+    split = COLOR.match(text, max(0, text.rfind("\x1b", 0, start)))
+    if cut and split and split.end() > start:
+        start = split.end()
     parts, part, total = [], [], 0
-    for line in text[-MAX_LOG:].splitlines(keepends=True):
+    for line in text[start:].splitlines(keepends=True):
         for piece in (line[i:i + 5000] for i in range(0, len(line), 5000)):
             length = size(piece.replace("'", "''"))
             if total + length > MAX_STATEMENT - 2000:
