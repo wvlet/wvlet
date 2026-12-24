@@ -47,20 +47,27 @@ enum SourceDescriptor:
       binaryAsString: Boolean = false
   )
 
-  /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped, read in parts with `parallel` */
+  /**
+    * A local JSON, JSON Lines, or NDJSON file, optionally gzipped, read in parts with `parallel`.
+    * With `layout`, the parts of `version` of the file, the process that opens it doesn't look for
+    * them
+    */
   case Json(
       name: String,
       path: String,
       version: Option[FileVersion] = None,
-      parallel: Boolean = true
+      parallel: Boolean = true,
+      fromBytes: Boolean = true,
+      layout: Option[JsonLayout] = None
   )
 
-  /** A local CSV or TSV file with a header row, read in parts with `parallel` */
+  /** A local CSV or TSV file with a header row, as [[Json]] */
   case Csv(
       name: String,
       path: String,
       version: Option[FileVersion] = None,
-      parallel: Boolean = true
+      parallel: Boolean = true,
+      layout: Option[CsvLayout] = None
   )
 
   /** A table of a built-in benchmark catalog (`tpch`, `tpcds`) at a scale factor */
@@ -182,10 +189,17 @@ object SourceDescriptor:
         files(l)
       case EmptyLStore(name, path, schema, keys) =>
         EmptyLogTable(name, path, schema, keys, Map.empty)
-      case Json(name, path, version, parallel) =>
-        JsonSource(name, path, version = version, parallel = parallel)
-      case Csv(name, path, version, parallel) =>
-        CsvSource(name, path, version = version, parallel = parallel)
+      case Json(name, path, version, parallel, fromBytes, layout) =>
+        JsonSource(
+          name,
+          path,
+          version = version,
+          parallel = parallel,
+          fromBytes = fromBytes,
+          known = layout
+        )
+      case Csv(name, path, version, parallel, layout) =>
+        CsvSource(name, path, version = version, parallel = parallel, known = layout)
       case Generated(catalog, sf, table) =>
         BenchmarkCatalogs
           .table(catalog, sf, table)

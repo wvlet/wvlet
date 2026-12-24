@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.Gzip
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import wvlet.uni.text.csv.CSV
@@ -233,6 +234,15 @@ class CsvSourceTest extends UniTest:
       rowsOf(s.scan(ScanSpec(columns = Some(Nil)))).size shouldBe 100
       s.scanSplits(spec).exists(_.parts.size > 5) shouldBe true
       CsvSource("x", path, parallel = false, partBytes = 64).scanSplits(spec) shouldBe None
+    }
+  }
+
+  test("read a gzipped file as a plain one") {
+    val text = "a,b\n" + (0 until 3000).map(i => s"${i},\"n\n${i}\"\n").mkString
+    withFile(Gzip.compress(text.getBytes("UTF-8")), "x.csv.gz") { path =>
+      val s = CsvSource("x", path, partBytes = 1000)
+      shown(splitTable(s, ScanSpec())) shouldBe shown(expected(text, false))
+      shown(table(s)) shouldBe shown(expected(text, false))
     }
   }
 

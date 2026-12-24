@@ -81,6 +81,7 @@ class MachineTasks(
   private val placement = TaskPlacement(config.machines)
   private val tasks     = mutable.LinkedHashMap.empty[String, Live]
   private val lastSeen  = mutable.HashMap.empty[String, Long]
+  private val lockedAt  = mutable.HashMap.empty[String, Long]
   private val runners   = mutable.HashMap.empty[String, MachineRunner]
   private var lastTick  = clock()
   private var closed    = false
@@ -445,6 +446,11 @@ class MachineTasks(
       placement.machineOf(a.jobId).contains(machine)
     }
 
+  // Whether a command outside the queue had the machine's lock when a runner last tried to take it
+  private def isLocked(machine: String): Boolean = lockedAt
+    .get(machine)
+    .exists(clock() - _ < LockMemoryMillis)
+
   /** Records that a runner starts a task; false if it must not */
   def started(runner: Principal, machine: String, attempt: TaskAttempt): Boolean =
     requireServe(runner, machine)
@@ -465,6 +471,7 @@ class MachineTasks(
               .head
           reload(t)
           t.waitsForMachine = false
+          lockedAt -= machine
           t.leaseUntil = clock() + leaseMillis
           applied
       }
@@ -478,13 +485,38 @@ class MachineTasks(
       val live             = known.map(a => tasks(a.jobId))
       live.foreach { t =>
         t.leaseUntil = clock() + leaseMillis
-        t.waitsForMachine = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
+        val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
+        // The first time it may just be taking the lock
+        if waits && t.waitsForMachine then
+          lockedAt(request.machine) = clock()
+        t.waitsForMachine = waits
       }
+      val moved = moveFrom(request.machine, live)
       TaskHeartbeatResponse(
         cancel = known.filter(a => tasks(a.jobId).job.cancelRequestedAt.isDefined),
-        unknown = unknown
+        unknown = unknown ++ known.filter(a => moved.contains(a.jobId))
       )
     }
+
+  // Gives the tasks that wait for the lock of `machine` to others where they can start now
+  private def moveFrom(machine: String, candidates: Seq[Live]): Set[String] =
+    if !isLocked(machine) then
+      Set.empty
+    else
+      val usable = usableMachines()
+      val moved  = candidates.filter(t =>
+        t.waitsForMachine && !usable(t.job.jobId).contains(machine) &&
+          placement.move(t.job.jobId, usable).isDefined
+      )
+      moved.foreach { t =>
+        newAttempt(t)
+        t.leaseUntil = clock() + leaseMillis
+      }
+      if moved.nonEmpty then
+        // It may have made room for an older one
+        dispatch()
+        lock.notifyAll()
+      moved.map(_.job.jobId).toSet
 
   /** Adds output of a running task to its log */
   def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended =
@@ -641,7 +673,15 @@ class MachineTasks(
         t.owner,
         connected.filter(isAllowed(t.owner, _, Privilege.run_task))
       )
-      t.task.machine.fold(allowed)(m => allowed.filter(_ == m))
+      t.task.machine match
+        case Some(m) =>
+          allowed.filter(_ == m)
+        case None =>
+          val open = allowed.filter(m => !isLocked(m) && needsOf(t.task).fitsIn(config.machines(m)))
+          if open.isEmpty then
+            allowed
+          else
+            open
 
   private def dispatch(): Unit =
     if !closed then
@@ -669,6 +709,9 @@ object MachineTasks:
 
   /** The target of a task that may run on any machine, until it starts */
   val AnyMachine: String = "any"
+
+  // How long a machine counts as locked after a task last waited for its lock
+  private val LockMemoryMillis = TimeUnit.MINUTES.toMillis(5)
 
   /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L

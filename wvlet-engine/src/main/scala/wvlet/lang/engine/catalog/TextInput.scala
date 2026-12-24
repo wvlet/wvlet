@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -53,6 +54,51 @@ private[catalog] object TextInput:
     * version, or it fails
     */
   def ofFile(path: String, version: FileVersion): TextInput =
+    if isGzip(path) then
+      ofGzipFile(path, version)
+    else
+      ofPlainFile(path, version)
+
+  def isGzip(path: String): Boolean = path.endsWith(".gz")
+
+  /**
+    * The version of the local file at `path`, `version` when it is known, if the file has more than
+    * `partBytes` and can be read in parts: a pipe can't, nor a gzipped file without a disk to
+    * inflate it to
+    */
+  def versionInParts(
+      path: String,
+      version: Option[FileVersion],
+      partBytes: Int
+  ): Option[FileVersion] =
+    if isGzip(path) && !SpillCompat.isSupported then
+      None
+    else
+      version.orElse(FileVersion.of(path)).filter(_.size > partBytes)
+
+  // Read from one inflated copy, as positions in a gzipped file can't be found
+  private def ofGzipFile(path: String, version: FileVersion): TextInput =
+    new TextInput:
+      // The version may not tell a file from one written just after it
+      private val key: Any =
+        if ParquetFooterCache.isRecentWrite(version.lastModified) then
+          (path, version, Object())
+        else
+          (path, version)
+
+      private def readingFile[A](body: FileHandle => A): A =
+        SpillCompat
+          .inflatedFiles
+          .reading(path, key, LocalSnapshot.checked(path, Some(version))(_)) { text =>
+            val f = FileSystem.openFile(IOPath.parse(text), OpenOptions.readOnly)
+            try body(f)
+            finally f.close()
+          }
+
+      lazy val size: Long                  = readingFile(_.size)
+      def reading[A](body: Reader => A): A = readingFile(f => body(FileReader(path, f)))
+
+  private def ofPlainFile(path: String, version: FileVersion): TextInput =
     new TextInput:
       def size: Long                       = version.size
       def reading[A](body: Reader => A): A =

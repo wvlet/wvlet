@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.ScanSpec
@@ -134,6 +135,25 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
         .getMessage shouldContain "can't hold the value 10"
     }
     run(w, "from untyped\ntest _.size should be 2")
+  }
+
+  test("save the arrays of a JSON file with their type") {
+    val w    = newWarehouse()
+    val file = s"${w}-files/arrays.json"
+    SourceIO.writeString(
+      file,
+      """[{"id": 1, "tags": [], "n": [1]}, {"id": 2, "tags": [], "n": []}]"""
+    )
+    run(w, s"from '${file}'\nselect id, tags, n\nsave to json_rows")
+    run(w, "append to json_rows {\n  select 3 as id, [] as tags, [5, 6] as n\n}")
+    run(w, "from json_rows\nwhere n[2] = 6\nselect id\ntest _.rows should be [[3]]")
+    // No array had an element, so the column's type is unknown until the query names one
+    intercept[WvletLangException](
+      run(w, "append to json_rows {\n  select 4 as id, ['a'] as tags, [7] as n\n}")
+    ).getMessage shouldContain "can't hold the value"
+    run(w, s"from '${file}'\nselect id, tags::array[string] as tags\nsave to typed_rows")
+    run(w, "append to typed_rows {\n  select 4 as id, ['a'] as tags\n}")
+    run(w, "from typed_rows\nwhere tags[1] = 'a'\nselect id\ntest _.rows should be [[4]]")
   }
 
   test("keep schemas in the connector's database") {

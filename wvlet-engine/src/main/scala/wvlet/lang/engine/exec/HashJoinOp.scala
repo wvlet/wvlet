@@ -168,6 +168,13 @@ final class JoinBuild(
   /** The row with the same key after `row`, or -1 */
   inline def nextMatch(row: Int): Int = chain(row)
 
+  /** The next build row of the same key by row (-1: none), or null when no key repeats */
+  private[exec] def chainOrNull: Array[Int] =
+    if uniqueKeys then
+      null
+    else
+      chain
+
   /**
     * Whether a dense single integer key may use a direct index (`join_direct_index`); set before
     * the build is made
@@ -224,6 +231,9 @@ final class JoinBuild(
     * end, is an in-memory build again (`unspill_unevicted_build`)
     */
   var unspillUnevicted: Boolean = true
+
+  /** Whether a RIGHT SEMI / ANTI join marks a key's rows once (`mark_join_keys_once`) */
+  var markKeysOnce: Boolean = true
 
   /** Whether narrow flat entries fit the row number in fewer bits (`narrow_join_entries`) */
   var narrowEntries: Boolean = true
@@ -1143,6 +1153,11 @@ class HashJoinOp(
     joinBuild.unspillUnevicted = enabled
     this
 
+  /** Whether RIGHT SEMI / ANTI joins mark a key's rows once (`mark_join_keys_once`) */
+  def withMarkKeysOnce(enabled: Boolean): this.type =
+    joinBuild.markKeysOnce = enabled
+    this
+
   def withMissFilter(enabled: Boolean): this.type =
     joinBuild.missFilter = enabled
     this
@@ -1415,6 +1430,9 @@ class HashJoinOp(
       // A semi / anti join without a residual only asks whether a match exists: the first one
       // answers it, without walking the chain of build rows sharing the key
       return ProbeRows.exists(probe, first, kind == JoinKind.Semi, lateGather)
+    if joinBuild.markKeysOnce && residual.isEmpty && exclude.isEmpty && kind.outputsBuildOnly then
+      HashJoinOp.markKeys(first, buildMatched, joinBuild.chainOrNull)
+      return null
     if unmatchedOnly then
       return ProbeRows.unmatched(probe, build, first, lateGather)
     val maxPairs =
@@ -1595,6 +1613,28 @@ class HashJoinOp(
 end HashJoinOp
 
 object HashJoinOp:
+  /**
+    * Marks every build row whose key a probe row has: `first` is each probe row's first match (-1:
+    * none), and `chain` leads to the others of its key. A marked first match means that the key's
+    * rows were marked, or that another copy of the join is marking them. Returns the rows marked
+    */
+  private[exec] def markKeys(first: Array[Int], marked: Array[Boolean], chain: Array[Int]): Int =
+    var count = 0
+    var i     = 0
+    while i < first.length do
+      var r = first(i)
+      if r >= 0 && !marked(r) then
+        while r >= 0 do
+          marked(r) = true
+          count += 1
+          r =
+            if chain == null then
+              -1
+            else
+              chain(r)
+      i += 1
+    count
+
   /** Positions 0 until n where mask is true */
   private[exec] def trueRows(mask: Array[Boolean], n: Int): Array[Int] = positionsOf(mask, n, true)
 

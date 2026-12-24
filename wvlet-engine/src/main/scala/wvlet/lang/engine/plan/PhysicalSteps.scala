@@ -168,6 +168,8 @@ trait PhysicalSteps:
       j.withReleaseBeforeSpill(false)
     if !enabled(Optimization.UnspillUnevictedBuild) then
       j.withUnspillUnevicted(false)
+    if !enabled(Optimization.MarkJoinKeysOnce) then
+      j.withMarkKeysOnce(false)
 
   end configureJoin
 

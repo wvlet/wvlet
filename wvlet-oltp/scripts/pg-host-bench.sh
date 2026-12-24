@@ -59,7 +59,7 @@ export OLTP_BENCH_PG_USER=postgres OLTP_BENCH_PG_PASSWORD=""
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "${results}"; }
 
 export_classpath() { # sbt project, output file
-  flock "${lock}" ./sbt "$1/Test/compile" "export $1/Test/fullClasspath" \
+  scripts/runner/share-machine "${HOME}/wvlet-bench.lock" ./sbt "$1/Test/compile" "export $1/Test/fullClasspath" \
     | sed "s/\x1b\[[0-9;]*m//g" | grep -v "^\[" | tail -1 > "$2.raw"
   # sbt 2 exports virtual files: List(${OUT}/a.jar>sha256-..., ${CSR_CACHE}/b.jar, ...)
   sed -e 's/^List(//' -e 's/)$//' "$2.raw" | tr ',' '\n' \

@@ -40,7 +40,7 @@ Relative paths resolve against the working folder. The S3 properties override th
 | `.json`, `.jsonl` | JSON; written as JSON lines | Yes, also `.gz` | Yes |
 | `.ndjson` | JSON lines | Yes, also `.ndjson.gz` | Yes |
 
-The type of a CSV column comes from all its values, not from a sample. A CSV or JSON Lines file of more than 4 MB is read in parts, in parallel, so it doesn't have to fit in memory. If the file changes while a query reads it, the query fails. A `.gz` file, and a JSON file that is one array or object, are read whole.
+The type of a CSV column comes from all its values, not from a sample. A CSV or JSON Lines file of more than 4 MB is read in parts, in parallel, so it doesn't have to fit in memory. If the file changes while a query reads it, the query fails. A `.gz` file of more than 4 MB is first inflated to the folder for temporary files (`java.io.tmpdir`), which needs room for its text; the copy is deleted a minute after its last use. A JSON file that is one array or object is read whole.
 
 A Parquet column of bytes that isn't marked as text is `binary`, as in DuckDB. To read such columns as text, set the connector property `binaryAsString`, or cast one column with `b.to_string` if its bytes are printable ASCII.
 
@@ -98,7 +98,7 @@ The JVM, Native, and Node.js builds read a single Parquet, CSV, or JSON file, or
 - Of an Iceberg table, only files under its folder are read. Data files are read by ranges, their row groups in parallel, and a data file must be the one the manifests name. A filter on partition values or on the manifests' statistics skips files before their data is read, but every file's footer is still read for the schema, so a table of many files starts slowly. On https, a table may have 1,000 files, a metadata, manifest, or delete file 64 MB (15 MB on Node.js), and all of these 256 MB.
 - An S3 folder is read as an Iceberg table only: not as a Delta table or a folder of Parquet files. Use a glob for those.
 - CSV and JSON files (`.csv`, `.tsv`, `.json`, `.jsonl`, `.ndjson`, also with `.gz`) are downloaded whole, once per query, and need no range requests. A file may have 64 MB (15 MB on Node.js), and 256 MB after gunzip.
-- The columns of a remote file have no types at compile time: cast one to call its methods (`select (x::double).sqrt`).
+- The columns of remote Parquet files, globs, and Iceberg tables have types when you run a query, a flow, or a build. The columns of remote CSV and JSON files, and of every remote file in `wvlet compile`, in an editor, and in the flows of a project deployed to a server, have none: cast one to call its methods (`select (x::double).sqrt`).
 - A [server](../usage/remote-server.md#remote-files) reads remote files only where its operator allows them.
 
 ## Iceberg compatibility

@@ -79,7 +79,8 @@ object ModelBuildLauncher extends LogSupport:
       workEnv,
       store,
       oneTransaction = true,
-      incremental = plan.incrementalBuild(fullRefresh)
+      incremental = plan.incrementalBuild(fullRefresh),
+      typeStage = (_, model) => plan.withRemoteTypes(model).map(p => p.flow -> p.context)
     )
     plan.withRefreshActions(result, actions, ModelBuildPlan.engineOf(profile, _))
 

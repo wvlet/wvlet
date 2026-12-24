@@ -1,5 +1,6 @@
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
 import wvlet.uni.log.LogSupport
 
 /**
@@ -16,6 +17,16 @@ object SourceIO extends SourceIOCompat with LogSupport:
 
   /** True for absolute local paths: `/...` or a Windows drive path such as `C:\...` */
   def isAbsolutePath(path: String): Boolean = path.startsWith("/") || windowsDrivePath.matches(path)
+
+  /** The absolute, normalized form of a local path, resolved against the current directory */
+  def absolutePath(path: String): String =
+    val p   = IO.path(path)
+    val abs =
+      if p.isAbsolute then
+        p
+      else
+        IO.currentDirectory.resolve(p)
+    abs.normalize.path
 
   def listSourceFiles(path: String): Seq[VirtualFile] = listSourceFiles(LocalFile(path))
 
@@ -44,7 +55,7 @@ object SourceIO extends SourceIOCompat with LogSupport:
   )
 
   // Bounds the traversal depth as a symlink-cycle guard
-  private val maxScanDepth = 32
+  private[compiler] val maxScanDepth = 32
 
   private def listSourceFilesRecursively(path: VirtualFile, level: Int): Seq[VirtualFile] =
     val lst = Seq.newBuilder[VirtualFile]

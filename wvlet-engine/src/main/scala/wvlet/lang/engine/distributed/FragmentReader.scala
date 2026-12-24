@@ -19,7 +19,11 @@ import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.RemoteListing
 import wvlet.lang.engine.catalog.RemoteTableVersion
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.CsvLayout
+import wvlet.lang.engine.catalog.CsvPart
 import wvlet.lang.engine.catalog.FileVersion
+import wvlet.lang.engine.catalog.JsonLayout
+import wvlet.lang.engine.catalog.JsonPart
 import wvlet.lang.engine.catalog.LocalVersions
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
@@ -173,9 +177,24 @@ private[distributed] class FragmentReader(
           bool()
         )
       case 1 =>
-        SourceDescriptor.Json(str(), str(), opt(fileVersion()), bool())
+        SourceDescriptor.Json(
+          str(),
+          str(),
+          opt(fileVersion()),
+          bool(),
+          bool(),
+          opt(JsonLayout(seq((str(), ptype())), seq(JsonPart(long(), long(), int()))))
+        )
       case 2 =>
-        SourceDescriptor.Csv(str(), str(), opt(fileVersion()), bool())
+        SourceDescriptor.Csv(
+          str(),
+          str(),
+          opt(fileVersion()),
+          bool(),
+          opt(
+            CsvLayout(seq(str()), seq(ptype()), seq(CsvPart(long(), long(), int())), int().toByte)
+          )
+        )
       case 3 =>
         SourceDescriptor.Generated(str(), double(), str())
       case 4 =>

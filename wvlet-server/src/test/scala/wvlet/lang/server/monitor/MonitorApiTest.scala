@@ -217,6 +217,15 @@ class MonitorApiTest extends WvletDITest:
     }
   }
 
+  test("should show a caller who isn't an admin the tables it may read") {
+    recorded
+    withRpc(aliceKey) { rpc =>
+      val m = rpc.MonitorApi.getMachines(lastHour)
+      m.tasks.map(_.id).toSet shouldBe Set("m1/1", "m1/2", "m1/3")
+      m.missing.toSet shouldBe Set("sources", "host_samples", "containers")
+    }
+  }
+
   test("should name what a caller may not see instead of showing it as empty") {
     recorded
     withRpc(bobKey) { rpc =>

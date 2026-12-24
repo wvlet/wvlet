@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.catalog
 
-import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.vector.PType
 
 import scala.collection.mutable
@@ -30,7 +29,14 @@ object CsvTypes:
   def ofFile(path: String, parallel: Boolean = true): Seq[(String, PType)] =
     FileVersion.of(path) match
       case Some(v) =>
-        CsvLayoutCache.getOrElseUpdate(path, v, parallel).columns
+        CsvLayoutCache
+          .getOrElseUpdate(path, v, parallel) {
+            if TextInput.versionInParts(path, Some(v), CsvLayout.PartBytes).isDefined then
+              TextInput.ofFile(path, v)
+            else
+              TextInput.ofBytes(LocalSnapshot.checked(path, Some(v))(TextSource.readFile(path)))
+          }
+          .columns
       case None =>
         Nil
 
@@ -47,8 +53,10 @@ private[catalog] sealed abstract class TextLayoutCache[A](read: (String, TextInp
 
   private val entries = mutable.LinkedHashMap.empty[String, Entry]
 
-  /** The layout of `version` of the file at `path` */
-  def getOrElseUpdate(path: String, version: FileVersion, parallel: Boolean = true): A =
+  /** The layout of `version` of the file at `path`, whose text is `input` */
+  def getOrElseUpdate(path: String, version: FileVersion, parallel: Boolean = true)(
+      input: => TextInput
+  ): A =
     val cached = entries.synchronized {
       entries.remove(path).filter(_.version == version)
     }
@@ -57,13 +65,6 @@ private[catalog] sealed abstract class TextLayoutCache[A](read: (String, TextInp
     val layout = cached
       .map(_.layout)
       .getOrElse {
-        val input =
-          if path.endsWith(".gz") then
-            TextInput.ofBytes(
-              LocalSnapshot.checked(path, Some(version))(SourceIO.readGzipAsBytes(path))
-            )
-          else
-            TextInput.ofFile(path, version)
         read(path, input, parallel)
       }
     if keeps then

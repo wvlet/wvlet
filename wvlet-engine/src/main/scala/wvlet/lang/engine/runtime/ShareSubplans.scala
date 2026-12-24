@@ -110,6 +110,8 @@ object ShareSubplans:
       p match
         case RuntimePlan.Scan(source, cols, read, filter) =>
           ("scan", source.key, read, filter, define(cols))
+        case RuntimePlan.Values(cols, rows) if cols.isEmpty =>
+          ("rows", rows.size)
         case RuntimePlan.Values(_, _) | RuntimePlan.CTERef(_, _) | RuntimePlan.Sample(_, _) |
             RuntimePlan.Components(_, _, _, _, _, _) | RuntimePlan.Reach(_, _, _, _, _, _, _) |
             RuntimePlan.TableFunction(_, _, _, _) =>

@@ -26,10 +26,14 @@ import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.job.TaskSubmitRequest
+import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.http.HttpException
+
+import scala.util.control.NonFatal
 
 /**
   * The `wvlet job` group, shared by the JVM, npm, and Native CLIs: reads the job history of a wvlet
@@ -148,7 +152,7 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       if follow then
         // Apart from the output of the command
         System.err.println(s"Job ${r.jobId}")
-        WvletJobCommand.follow(client, r.jobId)
+        WvletJobCommand.follow(client, r.jobId, isSubmitted = true)
       else
         println(s"${r.jobId}\t${r.state}")
     }
@@ -196,26 +200,67 @@ object WvletJobCommand:
       print(page.text)
     page
 
+  /**
+    * Repeats a read while the server doesn't answer, such as during its restart, which a task
+    * survives. A 4xx answer ends it at once, and other failures end it after `limitMillis`
+    */
+  private[cli] def untilAnswered[A](
+      read: => A,
+      limitMillis: Long = 10 * 60 * 1000L,
+      clock: () => Long = () => System.currentTimeMillis(),
+      sleep: Long => Unit = Sleep.sleepMillis
+  ): A =
+    val deadline = clock() + limitMillis
+    var isFirst  = true
+    var answer   = Option.empty[A]
+    while answer.isEmpty do
+      try
+        answer = Some(read)
+      catch
+        case e: HttpException if e.statusCode.exists(c => c >= 400 && c < 500) =>
+          throw e
+        case NonFatal(e) if clock() < deadline =>
+          if isFirst then
+            System.err.println(s"No answer from the server (${e}). Trying again")
+          isFirst = false
+          sleep(RetryMillis)
+    answer.get
+
   /** Prints a task's output, and why it waits, until it ends. Fails unless it FINISHED */
-  private def follow(client: FrontendRPC.RPCSyncClient, id: String): Unit =
-    var reason = Option.empty[String]
-    var page   = printLog(client, id)
+  private def follow(
+      client: FrontendRPC.RPCSyncClient,
+      id: String,
+      isSubmitted: Boolean = false
+  ): Unit =
+    var reason      = Option.empty[String]
+    def firstPage() = client.JobApi.getTaskLog(TaskLogRequest(id, offset = Some(0L)))
+    // A server that never answered, for example at a wrong URL, isn't worth waiting for
+    var page =
+      if isSubmitted then
+        untilAnswered(firstPage())
+      else
+        firstPage()
+    print(page.text)
     while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
       if page.state.contains(JobState.QUEUED) then
-        val now = client.JobApi.getJob(JobRequest(id)).waitingReason
+        val now = untilAnswered(client.JobApi.getJob(JobRequest(id))).waitingReason
         now.filter(_ => now != reason).foreach(r => System.err.println(s"Waiting: ${r}"))
         reason = now
-      page = client
-        .JobApi
-        .getTaskLog(
-          TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
-        )
+      page = untilAnswered(
+        client
+          .JobApi
+          .getTaskLog(
+            TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
+          )
+      )
       print(page.text)
-    val job = client.JobApi.getJob(JobRequest(id))
+    val job = untilAnswered(client.JobApi.getJob(JobRequest(id)))
     if job.state != JobState.FINISHED then
       throw StatusCode
         .TASK_FAILED
         .newException(s"Job ${id} is ${job.state}${job.error.map(e => s": ${e}").getOrElse("")}")
+
+  end follow
 
   /** Seconds of a time such as `90s`, `30m`, `2h`, or `1d` */
   def parseSeconds(s: String): Long =
@@ -261,6 +306,8 @@ object WvletJobCommand:
     jobs
 
   private val HeadLength = 80
+
+  private val RetryMillis = 5000L
 
   /** Run `body` with an RPC client of the server the options name */
   def withClient[U](server: WvletProjectServerOption)(body: FrontendRPC.RPCSyncClient => U): U =

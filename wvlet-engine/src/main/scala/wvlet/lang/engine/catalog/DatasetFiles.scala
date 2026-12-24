@@ -43,6 +43,9 @@ private[catalog] trait FolderFiles:
   def columnRange(column: String): Option[(Long, Long)]
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]]
 
+  /** [[TableSource.exactRange]]; None when deletes or manifests' looser bounds may make it wrong */
+  def exactRange(column: String): Option[(Long, Long)] = None
+
   /** Whether scans emit rows in order of the column, as the writer recorded */
   def sortedOn(column: String): Boolean = false
 

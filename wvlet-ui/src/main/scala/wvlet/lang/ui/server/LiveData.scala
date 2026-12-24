@@ -38,8 +38,8 @@ class LiveData(val conn: ServerConnection):
   /** Whether this server has a cluster of workers */
   val hasCluster: RxVar[Boolean] = Rx.variable(false)
 
-  /** Whether this server has a monitor of machines and CI that the caller may read */
-  val hasMonitor: RxVar[Boolean]          = Rx.variable(false)
+  /** Whether the caller may see machines or CI: those of a monitor, or of the server's queue */
+  val hasMachines: RxVar[Boolean]         = Rx.variable(false)
   val history: RxVar[Vector[ClusterInfo]] = Rx.variable(Vector.empty)
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
@@ -136,9 +136,19 @@ class LiveData(val conn: ServerConnection):
     .rpc
     .MonitorApi
     .listSources
-    .map { s =>
-      if hasMonitor.get != s.nonEmpty then
-        hasMonitor := s.nonEmpty
+    // The queue works without the monitor's database
+    .recover { case _: Throwable =>
+      Nil
+    }
+    .flatMap { s =>
+      if s.nonEmpty then
+        Rx.single(true)
+      else
+        conn.rpc.MachineApi.listMachines().map(_.machines.nonEmpty)
+    }
+    .map { found =>
+      if hasMachines.get != found then
+        hasMachines := found
     }
     .recover { case _: Throwable =>
       // The poll of the server's health shows a lost connection

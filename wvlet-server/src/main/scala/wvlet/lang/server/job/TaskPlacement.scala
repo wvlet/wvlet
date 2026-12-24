@@ -197,4 +197,22 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
       seqs += e.taskId -> e.seq
     }
 
+  /**
+    * Gives a task that didn't start to another machine, if it can start there now by the rules of
+    * [[startNext]]; else it stays where it is
+    */
+  def move(taskId: String, allowed: String => Seq[String]): Option[String] = placed
+    .get(taskId)
+    .flatMap { (e, from) =>
+      giveBack(taskId)
+      val to = walk(allowed)((_, _) => ()).collect {
+        case (next, machine) if next.taskId == taskId && machine != from =>
+          machine
+      }
+      waiting -= e.seq
+      seqs -= taskId
+      placed += taskId -> (e, to.getOrElse(from))
+      to
+    }
+
 end TaskPlacement

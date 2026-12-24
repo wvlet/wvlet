@@ -39,6 +39,8 @@ def say(*words):
 
 def record(**changes):
     """Tells the monitor (scripts/monitor) what this run does. Losing it must not end the run"""
+    if "WVLET_TASK_LOCK" in os.environ:
+        return  # a task of the job queue, which tells more about it
     status.update(changes)
     try:
         part = logs / "status.json.part"

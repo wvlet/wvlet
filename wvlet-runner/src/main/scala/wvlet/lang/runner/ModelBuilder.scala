@@ -109,9 +109,12 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     }
 
   /** Run the save statement of a model on its engine */
-  private def buildModel(m: BuildModel, plan: ModelBuildPlan)(using ctx: Context): Unit =
-    val save   = ModelBuildPlanner.saveStatement(m, plan.graph)
-    val config = engineOf(m)
+  private def buildModel(model: BuildModel, untyped: ModelBuildPlan): Unit =
+    val plan           = untyped.withRemoteTypes(model.name).getOrElse(untyped)
+    val m              = plan.graph.get(model.name).getOrElse(model)
+    given ctx: Context = plan.context
+    val save           = ModelBuildPlanner.saveStatement(m, plan.graph)
+    val config         = engineOf(m)
     engineSessionOf(config) match
       case Some(session) =>
         workEnv.info(s"Building ${m.name} on the wvlet engine")
@@ -126,7 +129,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
           }
 
   /** Build a model, retrying failed attempts as its `retries` config allows */
-  private def buildWithRetries(m: BuildModel, plan: ModelBuildPlan)(using Context): StageResult =
+  private def buildWithRetries(m: BuildModel, plan: ModelBuildPlan): StageResult =
     val config = StageExecutionConfig.fromConfigItems(m.spec.stageConfig)
     if config.timeoutMillis.isDefined then
       warn(s"timeout of model ${m.name} is not enforced by this wvlet CLI; use the JVM CLI for it")
@@ -186,7 +189,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     staged.clear()
     WvletEngineSession.finishBuilds(sessions, commit)
 
-  private def buildModels(plan: ModelBuildPlan)(using Context): FlowExecutionResult =
+  private def buildModels(plan: ModelBuildPlan): FlowExecutionResult =
     val runId = ULID.newULIDString
     workEnv.info(s"Building ${plan.selected.size} models (run: ${runId})")
     val notBuilt = mutable.Set.empty[String]

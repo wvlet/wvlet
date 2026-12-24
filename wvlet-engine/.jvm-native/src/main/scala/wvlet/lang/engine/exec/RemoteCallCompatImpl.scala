@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Gunzip
 import wvlet.uni.http.HttpAsyncChannel
 import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpContent
@@ -27,9 +28,6 @@ import wvlet.uni.rx.RxRunner
 
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
-import java.util.zip.CRC32
-import java.util.zip.DataFormatException
-import java.util.zip.Inflater
 
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
@@ -235,70 +233,25 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
   end request
 
   def gunzip(bytes: Array[Byte], max: Int, onBytes: Int => Unit): Array[Byte] =
-    def corrupt(): Nothing  = throw java.io.IOException("Corrupt gzip data")
-    val out                 = ByteArrayOutputStream()
-    val buffer              = new Array[Byte](64 * 1024)
-    var pos                 = 0
-    def byteAt(i: Int): Int =
-      if i < bytes.length then
-        bytes(i) & 0xff
-      else
-        corrupt()
-    def int32(i: Int): Long =
-      byteAt(i).toLong | byteAt(i + 1).toLong << 8 | byteAt(i + 2).toLong << 16 |
-        byteAt(i + 3).toLong << 24
-    def skipText(): Unit =
-      while byteAt(pos) != 0 do
-        pos += 1
-      pos += 1
-    def member(): Unit =
-      if byteAt(pos) != 0x1f || byteAt(pos + 1) != 0x8b || byteAt(pos + 2) != 8 then
-        corrupt()
-      val flags = byteAt(pos + 3)
-      pos += 10
-      if (flags & 4) != 0 then
-        pos += 2 + byteAt(pos) + (byteAt(pos + 1) << 8)
-      if (flags & 8) != 0 then
-        skipText()
-      if (flags & 16) != 0 then
-        skipText()
-      if (flags & 2) != 0 then
-        pos += 2
-      if pos > bytes.length then
-        corrupt()
-      val inflater = Inflater(true)
-      val crc      = CRC32()
-      var size     = 0L
-      try
-        inflater.setInput(bytes, pos, bytes.length - pos)
-        while !inflater.finished() do
-          val n =
-            try
-              inflater.inflate(buffer)
-            catch
-              case _: DataFormatException =>
-                corrupt()
-          if n == 0 && !inflater.finished() then
-            corrupt()
-          if out.size.toLong + n > max then
-            throw RemoteTooLargeException()
-          onBytes(n)
-          crc.update(buffer, 0, n)
-          size += n
-          out.write(buffer, 0, n)
-          QueryToken.check()
-        pos = bytes.length - inflater.getRemaining
-      finally
-        inflater.end()
-      if int32(pos) != crc.getValue || int32(pos + 4) != (size & 0xffffffffL) then
-        corrupt()
-      pos += 8
-    end member
-
-    member()
-    // Zeros may pad the last member
-    while pos < bytes.length && bytes.indexWhere(_ != 0, pos) >= 0 do
-      member()
+    val out = ByteArrayOutputStream()
+    var at  = 0
+    Gunzip.run(
+      buffer =>
+        if at == bytes.length then
+          -1
+        else
+          val n = math.min(buffer.length, bytes.length - at)
+          System.arraycopy(bytes, at, buffer, 0, n)
+          at += n
+          n
+      ,
+      (buffer, n) =>
+        if out.size.toLong + n > max then
+          throw RemoteTooLargeException()
+        onBytes(n)
+        out.write(buffer, 0, n)
+        QueryToken.check()
+    )
     out.toByteArray
 
   end gunzip

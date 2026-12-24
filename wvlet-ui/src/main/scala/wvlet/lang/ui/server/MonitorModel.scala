@@ -119,12 +119,33 @@ case class MachineNow(
     points: Seq[LoadPoint],
     tasksHidden: Boolean
 ):
-  def name: String     = source.name
+  def name: String = source.name
+
+  /** Whether this isn't a machine, but holds the tasks of the queue that may run on any */
+  def isAny: Boolean = name == MachineQueue.AnyMachine
+
+  /** How a sentence calls it */
+  def title: String =
+    if isAny then
+      "any machine"
+    else
+      name
+
   def isFresh: Boolean = health == SourceHealth.Fresh
   def cpus: Int        = source.cpus.getOrElse(0)
 
   /** The cores in use now */
   def cores: Option[Double] = load.flatMap(_.cpuPercent).filter(_ => cpus > 0).map(_ * cpus / 100)
+
+  /** What runs now, as far as it is known: the server itself knows the tasks of its queue */
+  def runningNow: Seq[MachineTask] = known(running)
+  def waitingNow: Seq[MachineTask] = known(waiting)
+
+  private def known(tasks: Seq[MachineTask]): Seq[MachineTask] =
+    if isFresh then
+      tasks
+    else
+      tasks.filter(_.kind == MachineQueue.Kind)
 
   /** Until when the tasks here are known */
   def knownUntil(now: Long): Long =
@@ -133,11 +154,13 @@ case class MachineNow(
     else
       source.lastSeenAt.getOrElse(0L)
 
+end MachineNow
+
 object MachineNow:
-  /** The machines by name, so that they keep their place on the page */
+  /** The machines by name, so that they keep their place on the page, and any machine last */
   def of(m: MonitoredMachines, now: Long): Seq[MachineNow] = m
     .sources
-    .sortBy(_.name)
+    .sortBy(s => (s.name == MachineQueue.AnyMachine, s.name))
     .map { s =>
       val tasks             = m.tasks.filter(_.host == s.name)
       def in(state: String) = tasks.filter(_.state == state)
@@ -155,7 +178,7 @@ object MachineNow:
 
   /** The state of all machines in a sentence */
   def headline(ms: Seq[MachineNow]): String =
-    val unknown = ms.filterNot(_.isFresh)
+    val unknown = ms.filterNot(m => m.isFresh || m.isAny)
     val waiting = ms.filter(_.waiting.nonEmpty)
     if unknown.nonEmpty then
       s"${unknown.map(_.name).mkString(" and ")} can’t be seen now."
@@ -168,9 +191,9 @@ object MachineNow:
       val n    = waiting.map(_.waiting.size).sum
       val what = s"${n} ${Attention.plural(n, "task waits", "tasks wait")}"
       if waiting.size > 1 then
-        s"${what} for ${waiting.map(_.name).mkString(" and ")}."
+        s"${what} for ${waiting.init.map(_.title).mkString(", ")} and ${waiting.last.title}."
       else
-        s"${what} for ${most.name}${most
+        s"${what} for ${most.title}${most
             .cores
             .map(c => s", which uses ${Fmt.cores(c)} of its ${most.cpus} cores")
             .getOrElse("")}."
@@ -191,6 +214,10 @@ object TaskText:
     "nohup"   -> Set.empty
   )
 
+  // What a command of the queue does before the program it is about
+  private val Preparations = Set("export", "cd", "source", ".", "set", "mkdir")
+  private val TestRun      = """^python3 \S*host\.py'? [0-9a-f]{40} refs/runs/\S+ ?(.*)$""".r
+
   private val Shells = Set("bash", "sh", "zsh", "python3", "python")
 
   private def program(word: String): String = word.split('/').lastOption.getOrElse(word)
@@ -198,13 +225,19 @@ object TaskText:
   /** What a task is about, e.g. `engine-bench tpch` for `timeout 600 path/engine-bench tpch …` */
   def name(t: MachineTask): String =
     if t.kind == "remote-test" then
-      val args = t.command.stripPrefix("remote-test").trim.stripPrefix("'").stripSuffix("'").trim
-      if args.isEmpty then
-        "Tests"
-      else if args == "--full" then
-        "All tests"
-      else
-        s"Tests ${TestOnly.replaceFirstIn(args, "").replace("*", "")}".trim
+      testRun(t.command.stripPrefix("remote-test").trim.stripPrefix("'").stripSuffix("'").trim)
+    else if t.kind == MachineQueue.Kind then
+      t.command match
+        case TestRun(args) =>
+          testRun(args.replace("\\", ""))
+        case command =>
+          val steps = command.split("""\s*(;|&&|\n)\s*""").toSeq.filter(_.nonEmpty)
+          val about = steps
+            .find(s => !Preparations.contains(s.takeWhile(!_.isWhitespace)))
+            .getOrElse(command)
+          name(t.copy(kind = "lock", command = about))
+    else if MachineQueue.supervised(t).isDefined then
+      "A task of the queue"
     else
       val words = unwrap(t.command.split("\\s+").toList.filter(_.nonEmpty))
       words match
@@ -214,6 +247,14 @@ object TaskText:
           (program(head) :: rest.find(!_.startsWith("-")).toList).mkString(" ")
         case Nil =>
           "Unknown command"
+
+  private def testRun(args: String): String =
+    if args.isEmpty then
+      "Tests"
+    else if args.startsWith("--full") then
+      "All tests"
+    else
+      s"Tests ${TestOnly.replaceFirstIn(args, "").replace("*", "")}".trim
 
   /** The main class or jar with its first argument, e.g. `CdpBench sweep` */
   @tailrec
@@ -267,6 +308,12 @@ object TaskText:
 
   /** Why `t` waits, given what runs on its machine */
   def whyWaiting(t: MachineTask, running: Seq[MachineTask]): String =
+    if t.kind == MachineQueue.Kind then
+      s"Waits because ${t.waitsFor.getOrElse("it has just been submitted")}."
+    else
+      whyLocked(t, running)
+
+  private def whyLocked(t: MachineTask, running: Seq[MachineTask]): String =
     val need =
       if isExclusive(t) then
         "It needs the machine alone"

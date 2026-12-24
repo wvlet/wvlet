@@ -56,6 +56,8 @@ trait SpillCompatImpl extends SpillCompat:
     latin1Strings
   )
 
+  lazy val inflatedFiles: InflatedFiles = SpilledInflatedFiles(defaultDirectory)
+
 end SpillCompatImpl
 
 object SpillCompatImpl:

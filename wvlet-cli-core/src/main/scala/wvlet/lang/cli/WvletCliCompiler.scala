@@ -37,7 +37,8 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       catalog = engine.catalog,
       schema = engine.schema,
       dbType = engine.dbType,
-      failOnTypeErrors = opt.strict
+      failOnTypeErrors = opt.strict,
+      schemaFiles = profile.schemaFiles
     )
     if parseOnly then
       Compiler.parseOnly(options)

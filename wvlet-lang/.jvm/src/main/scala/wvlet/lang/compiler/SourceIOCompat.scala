@@ -29,6 +29,9 @@ trait SourceIOCompat:
 
   def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
 
+  /** The first `bytes` bytes of the inflated text of a file, or all of them if it has fewer */
+  def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = Gunzip.prefixOf(filePath, bytes)
+
   def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
 
   def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
@@ -50,6 +53,14 @@ trait SourceIOCompat:
     catch
       case _: IOException =>
         0L
+
+  /** The time of the last change of the entries of a folder, also of one that `path` links to */
+  def folderUpdatedAt(path: String): Option[Long] =
+    try
+      Some(Files.getLastModifiedTime(Path.of(IOPath.parse(path).path)).toMillis)
+    catch
+      case _: IOException =>
+        None
 
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
 

@@ -62,6 +62,12 @@ case class ConnectorConfig(
       case _ =>
         Nil
 
+  /** The file that defines the tables of this `oltp` connector, by its `schema` property */
+  def schemaFile: Option[String] =
+    Option
+      .when(`type`.equalsIgnoreCase(ConnectorConfig.Oltp))(properties.get("schema").map(_.toString))
+      .flatten
+
   /**
     * The catalogs the `catalogs` property lists, as a list or a comma-separated string: the other
     * catalogs this connection serves under an access policy
@@ -110,6 +116,9 @@ object ConnectorConfig:
   /** The connector type of a Unity Catalog */
   val Unity: String = "unity"
 
+  /** The connector type of an OLTP store */
+  val Oltp: String = "oltp"
+
   val hostedCatalogTypes: Set[String] = Set(IcebergRest, Unity)
 
   // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
@@ -121,6 +130,9 @@ object ConnectorConfig:
   * compile against.
   */
 case class Profile(name: String, connectors: Seq[ConnectorConfig]):
+  /** The connectors' schema files, which a compiler of a folder that has them must skip */
+  def schemaFiles: Seq[String] = connectors.flatMap(_.schemaFile)
+
   /**
     * The engine queries compile and execute against: the connector marked `default: true`, or the
     * first connector when none is marked. A hosted catalog runs no query, so it is never the first

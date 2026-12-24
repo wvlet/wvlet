@@ -102,7 +102,7 @@ class WvletScriptRunner(
         workEnv = workEnv,
         catalog = config.catalog,
         schema = config.schema
-      ).withTypeRemoteFiles(true)
+      ).withTypeRemoteFiles(true).withSchemaFiles(config.profile.schemaFiles)
     )
 
     // Set the default catalog given in the configuration. The in-process wvlet engine needs no

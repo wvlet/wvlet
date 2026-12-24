@@ -226,6 +226,19 @@ private[catalog] final class ParquetFolder(
     files.nonEmpty && !listing.keys.contains(column) && !missing.exists(_(column)) &&
       files.indices.forall(i => files(i).noNulls(physical(i, column)))
 
+  /**
+    * Not for a partition key, which the files don't hold, nor a column that a file holds with
+    * another type
+    */
+  override def exactRange(column: String): Option[(Long, Long)] =
+    if listing.keys.contains(column) then
+      None
+    else
+      fromHolding(column)(_.exactRange(_))
+        .flatMap(all)
+        .filter(_.nonEmpty)
+        .map(rs => (rs.map(_._1).min, rs.map(_._2).max))
+
   /** The sum of the files' row counts */
   lazy val estimatedRows: Option[Long] = all(eachFooter(files.size)(files(_).estimatedRows)).map(
     _.sum

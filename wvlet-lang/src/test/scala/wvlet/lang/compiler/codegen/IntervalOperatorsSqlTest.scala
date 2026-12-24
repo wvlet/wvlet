@@ -44,8 +44,13 @@ class IntervalOperatorsSqlTest extends UniTest:
 
   test("should compile interval_depth to a running sum of boundary events") {
     for dbType <- dialects do
-      val q = sql(s"${jobs} | interval_depth(started_at, ended_at)", dbType)
-      q shouldContain "cross join (values (1), (-1))"
+      val q          = sql(s"${jobs} | interval_depth(started_at, ended_at)", dbType)
+      val boundaries =
+        if dbType == DBType.Hive then
+          "cross join table(values (1), (-1)) as"
+        else
+          "cross join (values (1), (-1)) as"
+      q shouldContain boundaries
       q shouldContain "where started_at is not null and ended_at is not null"
       q shouldContain "and started_at < ended_at"
       q shouldContain "rows between unbounded preceding and current row"

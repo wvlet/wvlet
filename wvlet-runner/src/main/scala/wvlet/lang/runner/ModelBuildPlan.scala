@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
@@ -39,7 +40,6 @@ import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.io.IO
 
 import scala.collection.mutable
 
@@ -55,15 +55,34 @@ import scala.collection.mutable
   *   Selected models in build order
   * @param flow
   *   The build flow: one stage per selected model
+  * @param unitOf
+  *   The compilation unit that defines each model
+  * @param typesFiles
+  *   Whether the in-process engine types the files that the models read
   */
 case class ModelBuildPlan(
     unit: CompilationUnit,
     compileResult: CompileResult,
     graph: ModelGraph,
     selected: List[BuildModel],
-    flow: FlowDef
+    flow: FlowDef,
+    unitOf: Map[String, CompilationUnit],
+    typesFiles: Boolean
 ):
   def context: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
+
+  /**
+    * A plan of the selected model `name` alone, with the types that the remote files it reads have
+    * now. None when it reads none. Asked right before the model is built: planning sends no request
+    */
+  def withRemoteTypes(name: String): Option[ModelBuildPlan] =
+    for
+      unit <- unitOf.get(name)
+      if typesFiles
+      m           <- graph.get(name)
+      (result, _) <- compileResult.withRemoteTypes(unit, m.model)
+      if !result.hasFailures
+    yield ModelBuildPlan.of(result, List(name), typesFiles)
 
   /** Materialized models the selection reads but does not build */
   def unselectedUpstreams: List[BuildModel] =
@@ -227,13 +246,16 @@ object ModelBuildPlan:
       selectors: List[String],
       dbType: DBType,
       inProcess: Boolean = true,
-      binaryAsString: Boolean = false
+      binaryAsString: Boolean = false,
+      schemaFiles: Seq[String] = Nil
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
+        .withSchemaFiles(schemaFiles)
     )
-    if inProcess && dbType == DBType.Wvlet then
+    val typesFiles = inProcess && dbType == DBType.Wvlet
+    if typesFiles then
       WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
     val compileResult = compiler.compile()
     // Surface compile errors (e.g. an invalid model config) with their own status code
@@ -243,7 +265,19 @@ object ModelBuildPlan:
         throw e
       case _ =>
         throw compileResult.failureException
-    val models = List.newBuilder[(CompilationUnit, ModelDef)]
+    of(compileResult, selectors, typesFiles)
+
+  end plan
+
+  /** Plan a build of the selected models of a compiled work folder */
+  private def of(
+      compileResult: CompileResult,
+      selectors: List[String],
+      typesFiles: Boolean
+  ): ModelBuildPlan =
+    val options      = compileResult.compiler.compilerOptions
+    val inlinesViews = options.dbType == DBType.Wvlet
+    val models       = List.newBuilder[(CompilationUnit, ModelDef)]
     compileResult
       .units
       .foreach { unit =>
@@ -255,11 +289,13 @@ object ModelBuildPlan:
       }
     val allModels = models.result()
     if allModels.isEmpty then
-      throw StatusCode.MODEL_NOT_FOUND.newException(s"No model is defined in ${workFolder}")
+      throw StatusCode
+        .MODEL_NOT_FOUND
+        .newException(s"No model is defined in ${options.sourceFolders.mkString(", ")}")
     val unit           = allModels.head._1
     given ctx: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     // The wvlet engine has no views, so its builds inline view models into their readers
-    val graph = ModelBuildPlanner.graph(allModels.map(_._2), inlineViews = dbType == DBType.Wvlet)
+    val graph = ModelBuildPlanner.graph(allModels.map(_._2), inlineViews = inlinesViews)
     if graph.models.isEmpty then
       val views =
         if graph.inlinedViews.isEmpty then
@@ -286,9 +322,17 @@ object ModelBuildPlan:
           )
       }
     val selected = graph.buildOrder(graph.select(selectors))
-    ModelBuildPlan(unit, compileResult, graph, selected, ModelBuildPlanner.toFlow(graph, selected))
+    ModelBuildPlan(
+      unit,
+      compileResult,
+      graph,
+      selected,
+      ModelBuildPlanner.toFlow(graph, selected),
+      unitOf = allModels.map((u, m) => m.name.name -> u).toMap,
+      typesFiles = typesFiles
+    )
 
-  end plan
+  end of
 
   /**
     * The profile of a build (and of a JVM flow run): `-p`/`--profile`, with `-t` the built-in
@@ -339,17 +383,7 @@ object ModelBuildPlan:
     * flow runs
     */
   def withBuildStorage(profile: Profile, workFolder: String): Profile = profile.withDefaultLStore(
-    absolutePath(WorkEnv(workFolder).lstoreFolder)
+    SourceIO.absolutePath(WorkEnv(workFolder).lstoreFolder)
   )
-
-  /** The absolute, normalized form of a path, resolved against the current directory */
-  private def absolutePath(path: String): String =
-    val p   = IO.path(path)
-    val abs =
-      if p.isAbsolute then
-        p
-      else
-        IO.currentDirectory.resolve(p)
-    abs.normalize.path
 
 end ModelBuildPlan

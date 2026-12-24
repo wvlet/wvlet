@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.analyzer.JSONAnalyzer
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
@@ -25,49 +26,44 @@ import scala.collection.mutable
 
 /**
   * Infers column types from sampled values (DuckDB-like: integers, doubles, booleans, strings, and
-  * structs of them). Lists have type any
+  * lists and structs of them). `JSONAnalyzer` finds the same types at compile time
   */
 private[catalog] object TypeInference:
-  // An object with more keys than this holds data in its keys, and has type any
-  private val MaxStructFields = 200
-
-  def typeOf(v: Any): PType =
+  /**
+    * The type of the value that `v` is read as. A read value doesn't tell it: on Scala.js, 1.0 is
+    * an integer too
+    */
+  def typeOf(v: JSONValue): PType =
     v match
-      case null =>
+      case _: JSONNull =>
         PType.Null
-      case _: Boolean =>
+      case _: JSONBoolean =>
         PType.Bool
-      case _: Long | _: Int =>
-        PType.Int64
-      case _: Double =>
-        PType.Float64
-      case _: String =>
-        PType.Str
-      case m: Map[?, ?] =>
-        structOf(m.iterator.map((k, x) => k.toString -> typeOf(x)).toList)
-      case _ =>
-        PType.AnyT
-
-  /** The type of the value that `v` is read as */
-  def typeOfJson(v: JSONValue): PType =
-    v match
       case _: JSONLong =>
         PType.Int64
       case _: JSONString =>
         PType.Str
       case _: JSONDouble =>
         PType.Float64
-      case _: JSONArray =>
-        PType.AnyT
-      case other =>
-        typeOf(JsonRows.toValue(other))
+      case a: JSONArray =>
+        listOf(a.v.iterator.map(typeOf))
+      case o: JSONObject =>
+        structOf(JsonRows.fieldsOf(o).iterator.map((k, x) => k -> typeOf(x)).toList)
+
+  private def listOf(elements: Iterator[PType]): PType = PType.ListT(
+    elements.foldLeft(PType.Null: PType)(merge)
+  )
 
   private def structOf(fields: List[(String, PType)]): PType =
-    if fields.sizeIs > MaxStructFields then
+    if fields.sizeIs > JSONAnalyzer.MaxStructFields then
       PType.AnyT
     else
       PType.StructT(fields)
 
+  /**
+    * The type that holds the values of both. Associative, as the parts of a file are typed on their
+    * own
+    */
   def merge(a: PType, b: PType): PType =
     (a, b) match
       case (x, y) if x == y =>
@@ -84,35 +80,35 @@ private[catalog] object TypeInference:
         val types = mutable.LinkedHashMap.from(xs)
         ys.foreach((n, t) => types.update(n, types.get(n).fold(t)(merge(_, t))))
         structOf(types.toList)
+      case (PType.ListT(x), PType.ListT(y)) =>
+        PType.ListT(merge(x, y))
       case _ =>
         PType.AnyT
 
-  /**
-    * The type of a column whose values have the merged type `t`: no struct is empty, or only null
-    */
+  /** The type of a column whose values have the merged type `t`: a column of only nulls is text */
   def columnType(t: PType): PType =
+    if t == PType.Null then
+      PType.Str
+    else
+      valueType(t)
+
+  // A field or an element that is only null stays Null, which combines with any other type. No
+  // struct is empty
+  private def valueType(t: PType): PType =
     t match
       case PType.StructT(Nil) =>
         PType.AnyT
       case PType.StructT(fields) =>
-        // A field of only nulls is unknown rather than text, so that its struct combines with one
-        // that has a value there
-        PType.StructT(
-          fields.map((n, f) =>
-            n -> (
-              if f == PType.Null then
-                PType.AnyT
-              else
-                columnType(f)
-            )
-          )
-        )
-      case PType.Null =>
-        PType.Str
+        PType.StructT(fields.map((n, f) => n -> valueType(f)))
+      case PType.ListT(e) =>
+        PType.ListT(valueType(e))
       case other =>
         other
 
-  /** The value `v` of a column or field of type `t`: a struct has all its fields, in order */
+  /**
+    * The value `v` of a column, field, or element of type `t`: a struct has all its fields, in
+    * order
+    */
   def valueAs(v: Any, t: PType): Any =
     (v, t) match
       case (null, _) =>
@@ -121,6 +117,8 @@ private[catalog] object TypeInference:
         // A ListMap finds a key by a scan
         val values = mutable.HashMap.from(m.asInstanceOf[Map[String, Any]])
         ListMap.from(fields.map((n, f) => n -> valueAs(values.getOrElse(n, null), f)))
+      case (xs: Seq[?], PType.ListT(e)) =>
+        xs.map(valueAs(_, e))
       case (l: Long, PType.Float64) =>
         l.toDouble
       case (_: String, PType.Str) =>
@@ -133,14 +131,14 @@ private[catalog] object TypeInference:
   /** A table of `rows`. Without `structs`, a column of objects has type any */
   def build(
       name: String,
-      rows: Seq[Map[String, Any]],
+      rows: Seq[Map[String, JSONValue]],
       columns: Seq[String],
       structs: Boolean
   ): (Schema, Batch) =
     val types = columns.map { c =>
       QueryToken.check()
       val t = columnType(
-        rows.iterator.map(r => typeOf(r.getOrElse(c, null))).foldLeft(PType.Null: PType)(merge)
+        rows.iterator.flatMap(_.get(c)).map(typeOf).foldLeft(PType.Null: PType)(merge)
       )
       if structs || !t.isNested then
         t
@@ -159,7 +157,7 @@ private[catalog] object TypeInference:
           if (n & 4095) == 0 then
             QueryToken.check()
           n += 1
-          valueAs(r.getOrElse(columns(i), null), types(i)) match
+          valueAs(r.get(columns(i)).map(JsonRows.toValue).orNull, types(i)) match
             case null =>
               b.addNull()
             case v =>
@@ -213,7 +211,7 @@ object JsonRows:
         val cols   = fields.map { f =>
           val b = VecBuilder(f.ptype, rows.size)
           rows.foreach { r =>
-            r.getOrElse(f.name, null) match
+            r.get(f.name).map(toValue).orNull match
               case null =>
                 b.addNull()
               case v: String if f.ptype != PType.Str && !f.ptype.isNested =>
@@ -235,12 +233,15 @@ object JsonRows:
 
   end toMemTable
 
-  private[catalog] def toRow(v: JSONValue): Map[String, Any] =
+  private[catalog] def toRow(v: JSONValue): Map[String, JSONValue] =
     v match
       case o: JSONObject =>
-        ListMap.from(o.v.map((k, x) => k -> toValue(x)))
+        fieldsOf(o)
       case other =>
-        ListMap(ValueColumn -> toValue(other))
+        ListMap(ValueColumn -> other)
+
+  /** The fields of `o`, the last value of each name */
+  private[catalog] def fieldsOf(o: JSONObject): ListMap[String, JSONValue] = ListMap.from(o.v)
 
   private[catalog] def toValue(v: JSONValue): Any =
     v match
@@ -267,7 +268,7 @@ private[catalog] object TextSource:
 
   /** The bytes of the local file or pipe at `path`, gunzipped */
   private[catalog] def readFile(path: String): Array[Byte] =
-    if path.endsWith(".gz") then
+    if TextInput.isGzip(path) then
       SourceIO.readGzipAsBytes(path)
     else
       SourceIO.readAsBytes(path)
@@ -337,7 +338,8 @@ end TextSource
   *
   * A local JSON Lines file larger than `partBytes` is read as a large CSV file is ([[CsvSource]]):
   * once for its [[JsonLayout]], and then for the rows, a part at a time. Other text is parsed once
-  * and kept
+  * and kept. With `fromBytes` (`json_from_bytes`), lines read in parts are typed and read from
+  * their bytes ([[JsonFields]])
   */
 class JsonSource(
     val name: String,
@@ -346,13 +348,22 @@ class JsonSource(
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
-    partBytes: Int = CsvLayout.PartBytes
+    partBytes: Int = CsvLayout.PartBytes,
+    val fromBytes: Boolean = true,
+    known: Option[JsonLayout] = None
 ) extends TextSource:
   override def key: Any = ("json", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
-      SourceDescriptor.Json(name, SourceDescriptor.absolute(path), version, parallel)
+      SourceDescriptor.Json(
+        name,
+        SourceDescriptor.absolute(path),
+        version,
+        parallel,
+        fromBytes,
+        version.flatMap(_ => parts).map(_.layout)
+      )
     )
 
   protected def isLocalFile: Boolean =
@@ -363,33 +374,52 @@ class JsonSource(
     path,
     version = Some(v),
     parallel = parallel,
-    partBytes = partBytes
+    partBytes = partBytes,
+    fromBytes = fromBytes,
+    known = known.filter(_ => version.contains(v))
   )
 
   override private[engine] def isReadInParts: Boolean =
-    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
+    isLocalFile && TextInput.versionInParts(path, None, partBytes).isDefined
 
   // The parts of a large JSON Lines file
   private case class Parts(layout: JsonLayout, input: TextInput):
     val schema: Schema = Schema(layout.columns.map((c, t) => Field(c, t, List(name))))
 
-    def read(k: Int, spec: ScanSpec): Batch = layout.read(input, k, positions(schema, spec))
+    def read(k: Int, spec: ScanSpec): Batch = layout.read(
+      input,
+      k,
+      positions(schema, spec),
+      spec.plainStringBytes,
+      fromBytes
+    )
 
-  private lazy val parts: Option[Parts] =
+  // Known without inflating the whole file, which is then read whole
+  private def isGzippedArray: Boolean =
+    TextInput.isGzip(path) &&
+      SourceIO.readGzipPrefix(path, 4096).find(b => b < 0 || b > ' ').contains('['.toByte)
+
+  private lazy val parts: Option[Parts] = known
+    .zip(version)
+    .map((layout, v) => Parts(layout, TextInput.ofFile(path, v)))
+    .orElse(findParts)
+
+  private def findParts: Option[Parts] =
     val fileVersion =
-      if isLocalFile && !path.endsWith(".gz") then
-        version.orElse(FileVersion.of(path))
+      if isLocalFile then
+        TextInput.versionInParts(path, version, partBytes)
       else
         None
     fileVersion
-      .filter(_.size > partBytes)
+      .filterNot(_ => isGzippedArray)
       .flatMap { v =>
+        val input  = TextInput.ofFile(path, v)
         val layout =
-          if partBytes == CsvLayout.PartBytes then
-            JsonLayoutCache.getOrElseUpdate(path, v, parallel)
+          if partBytes == CsvLayout.PartBytes && fromBytes then
+            JsonLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
-            JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes)
-        layout.map(Parts(_, TextInput.ofFile(path, v)))
+            JsonLayout.of(input, parallel, partBytes, fromBytes)
+        layout.map(Parts(_, input))
       }
 
   private def positions(s: Schema, spec: ScanSpec): IndexedSeq[Int] =
@@ -471,7 +501,8 @@ end JsonSource
   * A local file larger than `partBytes` is read twice, a part at a time: once for its
   * [[CsvLayout]], and then for the rows, as parts that tasks read on their own with `parallel`
   * (`parallel_text_scans`). Both reads see one version of the file, or the query fails. Other text
-  * (a small or gzipped file, a pipe, or `held` bytes) is parsed once and kept
+  * (a small file, a pipe, or `held` bytes) is parsed once and kept. A large gzipped file is
+  * inflated to a file first ([[TextInput]])
   */
 class CsvSource(
     val name: String,
@@ -480,13 +511,23 @@ class CsvSource(
     beforeRows: (Int, Int) => Unit = TextSource.anySize,
     val version: Option[FileVersion] = None,
     val parallel: Boolean = true,
-    partBytes: Int = CsvLayout.PartBytes
+    partBytes: Int = CsvLayout.PartBytes,
+    known: Option[CsvLayout] = None
 ) extends TextSource:
   override def key: Any = ("csv", path, held.map(System.identityHashCode), version)
 
   override def descriptor: Option[SourceDescriptor] =
     Option.when(isLocalFile)(
-      SourceDescriptor.Csv(name, SourceDescriptor.absolute(path), version, parallel)
+      SourceDescriptor.Csv(
+        name,
+        SourceDescriptor.absolute(path),
+        version,
+        parallel,
+        TextInput
+          .versionInParts(path, version, partBytes)
+          .filter(version.contains)
+          .map(_ => loaded.layout)
+      )
     )
 
   protected def isLocalFile: Boolean =
@@ -497,34 +538,36 @@ class CsvSource(
     path,
     version = Some(v),
     parallel = parallel,
-    partBytes = partBytes
+    partBytes = partBytes,
+    known = known.filter(_ => version.contains(v))
   )
 
   override private[engine] def isReadInParts: Boolean =
-    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
+    isLocalFile && TextInput.versionInParts(path, None, partBytes).isDefined
 
   // The parts of a large file, or the batches of any other text
   private case class Loaded(layout: CsvLayout, input: Option[TextInput], batches: IndexedSeq[Batch])
 
-  private lazy val loaded: Loaded =
+  private lazy val loaded: Loaded = known
+    .zip(version)
+    .map((layout, v) => Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty))
+    .getOrElse(load())
+
+  private def load(): Loaded =
     val fileVersion =
-      if held.isEmpty && !path.endsWith(".gz") then
-        version.orElse(FileVersion.of(path))
+      if held.isEmpty then
+        TextInput.versionInParts(path, version, partBytes)
       else
         None
     fileVersion match
-      case Some(v) if v.size > partBytes =>
+      case Some(v) =>
+        val input  = TextInput.ofFile(path, v)
         val layout =
           if partBytes == CsvLayout.PartBytes then
-            CsvLayoutCache.getOrElseUpdate(path, v, parallel)
+            CsvLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
-            CsvLayout.of(
-              TextInput.ofFile(path, v),
-              CsvLayout.delimiterOf(path),
-              parallel,
-              partBytes
-            )
-        Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
+            CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
+        Loaded(layout, Some(input), IndexedSeq.empty)
       case _ =>
         val input  = TextInput.ofBytes(held.getOrElse(reading(TextSource.readFile(path))))
         val layout = CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)

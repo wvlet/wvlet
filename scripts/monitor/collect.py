@@ -3,7 +3,7 @@
 
 Usage: scripts/monitor/collect.py <config.json> [--for <seconds> | --import]
 
-WVLET_TOKEN  the API key, when the server asks for one
+WVLET_TOKEN  the API key, when the server asks for one. Or name a file with it as "token_file" in the configuration
 """
 import argparse
 import collections
@@ -137,8 +137,8 @@ class ServerFailure(OSError):
 
 
 class Server:
-    def __init__(self, url):
-        self.url = url.rstrip("/")
+    def __init__(self, url, token=None):
+        self.url, self.token = url.rstrip("/"), token
 
     def run(self, query):
         """Runs a statement without a result. Raises OSError when the server can't run it now, else ValueError"""
@@ -180,8 +180,8 @@ class Server:
         if len(body) > MAX_STATEMENT:
             raise ValueError(f"statement of {len(body)} bytes")
         headers = {"Content-Type": "application/json"}
-        if os.environ.get("WVLET_TOKEN"):
-            headers["Authorization"] = "Bearer " + os.environ["WVLET_TOKEN"]
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
         try:
             with urllib.request.urlopen(urllib.request.Request(self.url + path, body, headers), timeout=60) as answer:
                 return answer.status, answer.headers, answer.read()
@@ -470,7 +470,8 @@ def main():
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stopping.set())
     config = json.loads(Path(args.config).read_text())
-    server = Server(config.get("server", "http://localhost:9090"))
+    token = Path(config["token_file"]).read_text().strip() if "token_file" in config else os.environ.get("WVLET_TOKEN")
+    server = Server(config.get("server", "http://localhost:9090"), token)
     if args.import_only:
         errors = [import_samples(server, m)[0] for m in config.get("machines", []) if not stopping.is_set()]
         sys.exit(any(errors) or stopping.is_set())

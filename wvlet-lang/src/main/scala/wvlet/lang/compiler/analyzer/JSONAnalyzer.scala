@@ -45,6 +45,9 @@ object JSONAnalyzer extends LogSupport:
     */
   val DefaultSampleSize: Int = 20480
 
+  /** An object with more keys than this holds data in its keys, and has type any */
+  val MaxStructFields: Int = 200
+
   /**
     * Infer the schema of a JSON (`.json`), or newline-delimited JSON (`.jsonl`, `.ndjson`) file.
     * Gzip-compressed files (`.gz` suffix) are decompressed on the fly.
@@ -61,11 +64,13 @@ object JSONAnalyzer extends LogSupport:
       path: String,
       dataFile: DataFilePath,
       sampleSize: Int = DefaultSampleSize
-  ): RelationType =
-    if dataFile.isGzip then
-      analyzeBytes(SourceIO.readGzipAsBytes(path), dataFile.isJsonLines, sampleSize)
-    else
-      analyzePrefix(path, dataFile.isJsonLines, sampleSize, FirstPrefixBytes)
+  ): RelationType = analyzePrefix(
+    path,
+    dataFile.isJsonLines,
+    sampleSize,
+    FirstPrefixBytes,
+    dataFile.isGzip
+  )
 
   // The part of a file to read first. The sampled records of most files are in it
   private val FirstPrefixBytes = 4 * 1024 * 1024
@@ -74,14 +79,16 @@ object JSONAnalyzer extends LogSupport:
   private val MaxPrefixBytes = 1 << 30
 
   /**
-    * Read the start of a file, twice as much each time, until it has the records to sample. A start
-    * that ends within a record isn't JSON, so what it gives is what the whole file would
+    * Read the start of a file, gunzipped if it `isGzip`, twice as much each time, until it has the
+    * records to sample. A start that ends within a record isn't JSON, so what it gives is what the
+    * whole file would
     */
   private[analyzer] def analyzePrefix(
       path: String,
       isJsonLines: Boolean,
       sampleSize: Int,
-      firstBytes: Int
+      firstBytes: Int,
+      isGzip: Boolean = false
   ): RelationType =
     val file = IOPath.parse(path)
     val size =
@@ -89,7 +96,11 @@ object JSONAnalyzer extends LogSupport:
         val info = FileSystem.info(file)
         // A pipe has no size, and can be read only once
         if info.isFile then
-          info.size
+          if isGzip then
+            // Not known until it is inflated
+            Long.MaxValue
+          else
+            info.size
         else
           0L
       catch
@@ -98,11 +109,23 @@ object JSONAnalyzer extends LogSupport:
 
     def fromPrefix(bytes: Int): RelationType =
       if bytes >= size || bytes == MaxPrefixBytes then
-        analyzeBytes(SourceIO.readAsBytes(path), isJsonLines, sampleSize)
+        val whole =
+          if isGzip then
+            SourceIO.readGzipAsBytes(path)
+          else
+            SourceIO.readAsBytes(path)
+        analyzeBytes(whole, isJsonLines, sampleSize)
       else
-        val prefix = readPrefix(file, bytes)
-        val found  =
-          if isJsonLines then
+        val prefix =
+          if isGzip then
+            SourceIO.readGzipPrefix(path, bytes)
+          else
+            readPrefix(file, bytes)
+        val found =
+          if isGzip && prefix.length < bytes then
+            // The whole text
+            Some(analyzeBytes(prefix, isJsonLines, sampleSize))
+          else if isJsonLines then
             // The last line may go on after the prefix
             val end  = prefix.lastIndexOf('\n'.toByte) + 1
             val text = String(prefix, 0, end, StandardCharsets.UTF_8)
@@ -238,25 +261,28 @@ object JSONAnalyzer extends LogSupport:
     // The root reads this context's result directly, so nothing to publish on close
     override def closeContext(s: JSONSource, end: Int): Unit = ()
 
-  /** The types of the values seen in a column, in a field of its structs, or in its lists */
+  /**
+    * The types of the values seen in a column, in a field of its structs, or in its lists. The
+    * Wvlet engine types the rows it reads by the same rules (`TypeInference` in wvlet-engine)
+    */
   private class ValueTypes:
-    private val scalars       = mutable.LinkedHashMap.empty[DataType, Int]
+    private val scalars       = mutable.LinkedHashSet.empty[DataType]
     private val fields        = mutable.LinkedHashMap.empty[String, ValueTypes]
-    private var objects       = 0
-    private var lists         = 0
+    private var hasObject     = false
+    private var hasList       = false
     private lazy val elements = ValueTypes()
 
     def observe(v: JSONValue): Unit =
       v match
         case _: JSONNull   =>
         case o: JSONObject =>
-          objects += 1
+          hasObject = true
           o.v.foreach(observeField)
         case a: JSONArray =>
-          lists += 1
+          hasList = true
           a.v.foreach(elements.observe)
         case _ =>
-          scalars.updateWith(scalarType(v))(n => Some(n.getOrElse(0) + 1))
+          scalars += scalarType(v)
 
     def observeField(name: String, v: JSONValue): Unit = fields
       .getOrElseUpdate(name, ValueTypes())
@@ -265,31 +291,30 @@ object JSONAnalyzer extends LogSupport:
     def columns: List[NamedType] =
       fields.map((k, t) => NamedType(Name.termName(k), t.dataType)).toList
 
-    /** The most frequent type, or that of nulls if there is no other value */
+    /** The type that holds all the values: text beside any other type, or any if there is none */
     def dataType: DataType =
-      val numbers = List(DataType.LongType, DataType.DoubleType)
-      if objects + lists + scalars.size == 0 then
+      if hasObject || hasList then
+        if scalars.contains(DataType.StringType) then
+          DataType.StringType
+        else if scalars.nonEmpty || hasObject && hasList then
+          DataType.AnyType
+        else if hasList then
+          DataType.ArrayType(elements.dataType)
+        else if fields.isEmpty || fields.size > MaxStructFields then
+          // DuckDB has no empty struct
+          DataType.AnyType
+        else
+          DataType.RecordType(columns)
+      else if scalars.isEmpty then
         DataType.NullType
-      else if objects + lists == 0 && scalars.size == 2 && numbers.forall(scalars.contains) then
-        DataType.DoubleType
+      else if scalars.size == 1 then
+        scalars.head
+      else if scalars.contains(DataType.StringType) then
+        DataType.StringType
+      else if scalars.contains(DataType.BooleanType) then
+        DataType.AnyType
       else
-        val candidates =
-          List(
-            // DuckDB has no empty struct
-            (
-              if fields.isEmpty then
-                DataType.AnyType
-              else
-                DataType.RecordType(columns)
-            ) -> objects,
-            DataType.ArrayType(
-              if lists == 0 then
-                DataType.AnyType
-              else
-                elements.dataType
-            ) -> lists
-          ) ++ scalars
-        candidates.maxBy(_._2)._1
+        DataType.DoubleType
 
   end ValueTypes
 
