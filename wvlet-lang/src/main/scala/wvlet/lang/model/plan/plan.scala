@@ -269,4 +269,18 @@ case class FlowDef(
     config: List[ConfigItem],
     stages: List[StageDef],
     span: Span
-) extends LanguageStatement
+) extends LanguageStatement:
+
+  /** The stages of the flow, each followed by those of its `fork` */
+  def allStages: List[StageDef] = stages.flatMap { s =>
+    val nested = List.newBuilder[StageDef]
+    s.body
+      .foreach {
+        _.traverse { case f: FlowFork =>
+          nested ++= f.stages
+        }
+      }
+    s :: nested.result()
+  }
+
+end FlowDef

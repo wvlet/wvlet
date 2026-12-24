@@ -74,6 +74,16 @@ case class ConfigItem(key: Identifier, value: Expression, span: Span) extends Le
 sealed trait StageTrigger:
   def span: Span
 
+  /** The stages whose states the condition reads */
+  def stageRefs: List[NameExpr] =
+    this match
+      case StatePredicate(stageName, _, _) =>
+        List(stageName)
+      case TriggerAnd(left, right, _) =>
+        left.stageRefs ::: right.stageRefs
+      case TriggerOr(left, right, _) =>
+        left.stageRefs ::: right.stageRefs
+
 /**
   * StatePredicate represents a condition based on a stage's state.
   *
@@ -144,6 +154,19 @@ case class StageDef(
 ) extends FlowOp:
   override def children: List[LogicalPlan] = body.toList
   override def relationType: RelationType  = body.map(_.relationType).getOrElse(EmptyRelationType)
+
+  /**
+    * The names this stage reads or waits for with `from`, `merge`, and `depends on`. A name that is
+    * no stage of the flow is a table
+    */
+  def upstreamRefs: List[NameExpr] =
+    val merged = List.newBuilder[NameExpr]
+    body.foreach {
+      _.traverse { case m: FlowMerge =>
+        merged ++= m.sources
+      }
+    }
+    inputRefs ++ dependsOn ++ merged.result()
 
   override def toString: String =
     val inputs =

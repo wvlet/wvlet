@@ -75,7 +75,8 @@ object WvletMain:
         // A server's refusal, or a failed task: a stack trace would bury the message
         case e: HttpException =>
           fail(e)
-        case e: WvletLangException if e.statusCode == StatusCode.TASK_FAILED =>
+        case e: WvletLangException
+            if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
           fail(e)
 
   private def fail(e: Throwable): Unit =

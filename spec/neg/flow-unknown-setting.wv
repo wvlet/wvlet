@@ -1,0 +1,5 @@
+-- error: SYNTAX_ERROR Unknown setting 'scedule' of flow 'UnknownFlowSettingFlow'
+-- A misspelled setting of a flow would leave it without a schedule
+flow UnknownFlowSettingFlow with { scedule: cron('0 2 * * *') } = {
+  stage src = from [[1]] as t(id)
+}

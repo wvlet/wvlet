@@ -21,6 +21,7 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
@@ -31,9 +32,11 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.RefreshAction
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.RunFlow
 import wvlet.lang.connector.Connector
@@ -88,15 +91,32 @@ object FlowRunLauncher extends LogSupport:
     /** The flow with the given name, or a FLOW_NOT_FOUND error listing the available flows */
     def find(name: String): (CompilationUnit, FlowDef) = flows
       .find(_._2.name.name == name)
-      .getOrElse(
-        throw StatusCode
-          .FLOW_NOT_FOUND
-          .newException(
+      .getOrElse(throw errorOfMissing(name))
+
+    /** The compile error of the file that defines the flow, if that is why it is missing */
+    private def errorOfMissing(name: String): Throwable =
+      val failures = compileResult.failureReport
+      failures
+        .collectFirst {
+          case (unit, e) if flowsIn(unit.unresolvedPlan).exists(_.name.name == name) =>
+            e
+        }
+        .getOrElse {
+          val available =
             s"Flow '${name}' is not found. Available flows: ${flows
                 .map(_._2.name.name)
                 .mkString(", ")}"
-          )
-      )
+          // A file that can't be parsed may define the flow
+          val message =
+            if failures.isEmpty then
+              available
+            else
+              s"${available}\nFiles with compile errors:\n${failures
+                  .values
+                  .map(_.getMessage)
+                  .mkString("\n")}"
+          StatusCode.FLOW_NOT_FOUND.newException(message)
+        }
 
   end LoadedFlows
 
@@ -149,18 +169,38 @@ object FlowRunLauncher extends LogSupport:
       )
     }
     val compileResult = compiler.compile()
-    val flows         = compileResult.units.flatMap(unit => flowsOf(unit).map(unit -> _))
+    profile.foreach(checkActivationTargets(compileResult, _))
+    val flows = compileResult
+      .units
+      .filterNot(_.isFailed)
+      .flatMap(unit => flowsOf(unit).map(unit -> _))
     LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
 
   end loadFlows
 
-  private def flowsOf(unit: CompilationUnit): List[FlowDef] =
-    val flows = List.newBuilder[FlowDef]
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        flows += f
+  /** Only the profile that runs the flows knows the targets, so the compiler can't check them */
+  private def checkActivationTargets(compileResult: CompileResult, profile: Profile): Unit =
+    val targets =
+      (FlowExecutor.defaultActivationSinks.map(_.name) ++ profile.connectors.map(_.name)).toSet
+    compileResult
+      .units
+      .filterNot(_.isFailed)
+      .foreach { unit =>
+        given Context = compileResult.context.withCompilationUnit(unit)
+        try
+          flowsOf(unit).foreach(FlowCheck.checkActivationTargets(_, targets))
+        catch
+          case e: WvletLangException =>
+            unit.setFailed(e)
       }
+
+  private def flowsOf(unit: CompilationUnit): List[FlowDef] = flowsIn(unit.resolvedPlan)
+
+  private def flowsIn(plan: LogicalPlan): List[FlowDef] =
+    val flows = List.newBuilder[FlowDef]
+    plan.traverse { case f: FlowDef =>
+      flows += f
+    }
     flows.result()
 
   /**

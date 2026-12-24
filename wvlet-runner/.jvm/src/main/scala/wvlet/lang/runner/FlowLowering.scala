@@ -201,20 +201,7 @@ object FlowLowering:
     def stageNames: Set[String] = stages.map(_.name).toSet
 
   def lower(flow: FlowDef): LoweredFlow =
-    // Flatten fork-nested stages right after their declaring stage
-    val flatStages: List[StageDef] = flow
-      .stages
-      .flatMap { s =>
-        val nested = List.newBuilder[StageDef]
-        s.body
-          .foreach {
-            _.traverse { case f: FlowFork =>
-              nested ++= f.stages
-            }
-          }
-        s :: nested.result()
-      }
-
+    val flatStages   = flow.allStages
     val routeFilters = Map.newBuilder[(String, String), Expression]
 
     val lowered = flatStages.map { s =>
