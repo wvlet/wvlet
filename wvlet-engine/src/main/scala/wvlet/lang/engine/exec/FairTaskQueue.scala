@@ -89,11 +89,18 @@ class FairTaskQueue[T](
 
   /** Queue a task of `group`, after its earlier queued tasks, at time `now` (nanoseconds) */
   def add(group: TaskGroup, task: T, now: Long): Unit =
-    val g     = groups.getOrElseUpdate(group, GroupTasks(group))
+    val known = groups.getOrElse(group, null)
+    val g     =
+      if known == null then
+        GroupTasks(group)
+      else
+        known
     val level = levelOf(g.runNanos(now))
     reserve(level)
     val first = g.tasks.isEmpty
     g.tasks += task
+    if known == null then
+      groups.update(group, g)
     if first then
       enqueue(g, level)
     queued += 1
