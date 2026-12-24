@@ -89,7 +89,7 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 
 ### Other options
 
-- `--duckdb-defaults` keeps DuckDB's default settings. `--keys pk` or `--keys none` withholds the declared keys from the engine, and `--cold` drops the engine's cached footers and file statistics before every run (and turns DuckDB's footer cache off), to time queries on files neither engine has seen. See [Performance](../engines/wvlet-engine-performance.md) for their SF10 effect.
+- `--duckdb-defaults` keeps DuckDB's default settings. `--keys pk` or `--keys none` withholds the declared keys from the engine, and `--cold` drops the engine's cached footers and file statistics before every run (and turns DuckDB's footer cache off), to time queries on files neither engine has seen.
 - `--stats per_run` (with `--keys none`) recomputes the statistics the engine reads from the data (string distinct counts, value samples, key run lengths) in every run.
 - `--last q1` runs one query after all the others. `--timeout` bounds the engine runs of one query (default 300 s); the remaining queries are skipped after a timeout.
 - `--explain` writes each engine plan, `--duckdb-profile` DuckDB's JSON profile of one extra run, and `--engine-only` skips DuckDB, e.g. to measure the engine's peak RSS alone.
