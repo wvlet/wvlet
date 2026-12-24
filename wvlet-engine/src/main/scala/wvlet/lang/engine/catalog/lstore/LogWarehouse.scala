@@ -2235,9 +2235,20 @@ class LogWarehouse(
     * Merges the small files of table `key` into sorted ones (`call rewrite_files()`), as one commit
     * of `AddFiles` (or a partition set) plus `RewriteFiles` per merged file, with no condition: it
     * never conflicts with appends, and with a delete only on the files both retire. The pinned
-    * version stays, so the next statement's [[refresh]] registers the rewritten table
+    * version stays, so the next statement's [[refresh]] registers the rewritten table. Then builds
+    * the merged files' indexes ([[buildIndexesOfNewFiles]])
     */
-  def rewriteFiles(key: String, options: RewriteOptions = RewriteOptions()): TableRewrite =
+  def rewriteFiles(
+      key: String,
+      options: RewriteOptions = RewriteOptions(),
+      optimizer: OptimizerOptions = OptimizerOptions.fromSystem()
+  ): TableRewrite =
+    val result = mergeFiles(key, options)
+    if result.version.isDefined then
+      buildIndexesOfNewFiles(key, optimizer)
+    result
+
+  private def mergeFiles(key: String, options: RewriteOptions): TableRewrite =
     if inTransaction then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -2314,7 +2325,7 @@ class LogWarehouse(
       summary(view, Some(view.seq))
     end if
 
-  end rewriteFiles
+  end mergeFiles
 
   /**
     * Stages the compaction of `group`, read at `view` with its delete files `deletes`: `AddFiles`
@@ -2407,15 +2418,18 @@ class LogWarehouse(
     * Rewrites every table of the current branch (`call rewrite_files()` with no table), in name
     * order
     */
-  def rewriteAllFiles(options: RewriteOptions = RewriteOptions()): FileRewriteResult =
-    FileRewriteResult({
-      val view = catalog.latest
-      visibleTables(view).map((_, row) => keyOf(view, row)).toSeq.sorted
-    }.map(rewriteFiles(_, options)))
+  def rewriteAllFiles(
+      options: RewriteOptions = RewriteOptions(),
+      optimizer: OptimizerOptions = OptimizerOptions.fromSystem()
+  ): FileRewriteResult = FileRewriteResult({
+    val view = catalog.latest
+    visibleTables(view).map((_, row) => keyOf(view, row)).toSeq.sorted
+  }.map(rewriteFiles(_, options, optimizer)))
 
   /**
     * Rewrites table `key` when it has more than [[RewriteOptions.DefaultTriggerFiles]] small inline
-    * files, outside a transaction block (the `log_file_rewrite` toggle)
+    * files, outside a transaction block (the `log_file_rewrite` toggle). The caller builds the
+    * indexes, along with those of the files it wrote
     */
   def rewriteIfDue(key: String): Option[TableRewrite] =
     if inTransaction then
@@ -2424,7 +2438,7 @@ class LogWarehouse(
       val latest = catalog.latest
       lookup(latest, key) match
         case Some((id, _)) if latest.smallFiles(id) > RewriteOptions.DefaultTriggerFiles =>
-          Some(rewriteFiles(key, RewriteOptions().withTiered(true)))
+          Some(mergeFiles(key, RewriteOptions().withTiered(true)))
         case _ =>
           None
 
@@ -2645,6 +2659,19 @@ class LogWarehouse(
         yield (f, settings)
       todo.foreach((f, s) => kind.build(catalog.database, f, absolute(f.path), s))
       todo.size
+
+  /**
+    * Builds the indexes of the files that a committed write or rewrite of table `key` added, with
+    * the `log_text_index_build` toggle of `optimizer`. A failure only logs a warning: a file
+    * without a segment is scanned
+    */
+  def buildIndexesOfNewFiles(key: String, optimizer: OptimizerOptions): Unit =
+    if optimizer.isEnabled(Optimization.LogTextIndexBuild) then
+      try
+        buildNewIndex(TextIndexes, key)
+      catch
+        case NonFatal(e) =>
+          warn(s"Building the text index of ${key} failed: ${e.getMessage}")
 
   // ---- Iceberg export ----
 

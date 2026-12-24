@@ -5,6 +5,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
@@ -63,6 +64,30 @@ class WvletCatalogCompactTest extends UniTest:
     out shouldContain s"Rewrote orders in ${db}"
     out shouldContain "files_before"
     runCli("catalog", "rewrite-files", db) shouldContain "has no small files to rewrite"
+  }
+
+  test("should build the text index of the files it merges") {
+    val db                     = newDatabase()
+    def run(q: String): String = runCli("run", s"import '${db}' as d\n${q}")
+    def append(): Unit         = Seq("a", "b").foreach { t =>
+      run(s"from [[2, 'again']] as t(id, title)\nappend to d.main.${t}")
+    }
+    def checkIndexed(table: String): Unit =
+      val w = new LogWarehouse(db, LogWarehouse.open(db))
+      val b = w.buildIndex(TextIndexes, table)
+      (table, b.files, b.built) shouldBe (table, 1, 0)
+    runCli("run", s"create database '${db}' as d")
+    Seq("a", "b").foreach { t =>
+      run(s"from [[1, 'hello']] as t(id, title)\nsave to d.main.${t}")
+      run(s"call d.create_text_index('${t}', columns: 'title')")
+    }
+    append()
+    runCli("catalog", "rewrite-files", db, "a") shouldContain "Rewrote a in"
+    checkIndexed("a")
+    append()
+    runCli("catalog", "rewrite-files", db) shouldContain "Rewrote a, b in"
+    checkIndexed("a")
+    checkIndexed("b")
   }
 
   test("should export a table as Iceberg, at its latest or a given version") {

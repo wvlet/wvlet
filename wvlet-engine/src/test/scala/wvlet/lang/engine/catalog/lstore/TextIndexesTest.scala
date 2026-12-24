@@ -31,6 +31,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.test.UniTest
 
@@ -438,6 +439,47 @@ class TextIndexesTest extends UniTest:
       WvletEngine().withOptimizer(OptimizerOptions().withDisabled(Optimization.LogTextIndexBuild))
     ) shouldBe 1
     write(WvletEngine()) shouldBe 3
+  }
+
+  test("should build every file of a rewrite that makes more than a lookup asks for") {
+    val w = indexed()
+    val n = 2 * LogWarehouse.IndexLookback + 10
+    for k <- 1 to 2 * n do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+    val bytes = w.catalog.latest.files(w.catalog.latest.tableId("t").get).map(_._2.file.bytes).max
+    val r     = w.rewriteFiles("t", RewriteOptions().withTargetBytes(2 * bytes + bytes / 2))
+    (r.filesAfter >= n) shouldBe true
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+  }
+
+  test("should build after a rewrite only with log_text_index_build") {
+    val w = indexed()
+    w.append("t", schema, batch(schema, Seq(Seq(3L, "d", "e"))))
+    val off = OptimizerOptions().withDisabled(Optimization.LogTextIndexBuild)
+    w.rewriteFiles("t", optimizer = off).filesAfter shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 1
+    w.append("t", schema, batch(schema, Seq(Seq(4L, "d", "e"))))
+    w.rewriteAllFiles(optimizer = off).tables.map(_.filesAfter) shouldBe Seq(1)
+    w.buildIndex(TextIndexes, "t").built shouldBe 1
+  }
+
+  test("should keep a rewrite whose index build fails") {
+    val w        = newWarehouse()
+    val settings = TextIndexSettings.of(Seq(1), TextAnalyzer.default)
+    w.replace("t", schema, batch(schema, Seq(Seq(1L, "a", "b"))))
+    w.append("t", schema, batch(schema, Seq(Seq(2L, "c", "d"))))
+    w.refresh()
+    w.alter(
+      "t",
+      Seq(TableAlteration.SetProperty(TextIndexes.property, TextIndexes.encode(settings))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    // A file where the folder of the segments would be
+    w.catalog.database.put(IndexFiles.Folder.stripSuffix("/"), Array[Byte](1))
+    val r = w.rewriteFiles("t")
+    (r.version.isDefined, r.filesAfter) shouldBe (true, 1)
+    intercept[Exception](w.buildNewIndex(TextIndexes, "t"))
   }
 
   test("should refuse columns that aren't text or don't exist") {

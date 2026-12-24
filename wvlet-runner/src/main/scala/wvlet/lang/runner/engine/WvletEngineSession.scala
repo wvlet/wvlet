@@ -2163,13 +2163,13 @@ class WvletEngineSession private (
     args.get("sort_by").map(FileRewrite.parseSortBy).foreach(s => options = options.withSortBy(s))
     args.get("table") match
       case Some(t) =>
-        FileRewriteResult(Seq(w.rewriteFiles(w.keyOfArg(t), options))).toJSON
+        FileRewriteResult(Seq(w.rewriteFiles(w.keyOfArg(t), options, engine.optimizer))).toJSON
       case None =>
         if options.sortBy.isDefined then
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("sort_by needs a table: call rewrite_files('<table>', sort_by: ...)", loc)
-        w.rewriteAllFiles(options).toJSON
+        w.rewriteAllFiles(options, engine.optimizer).toJSON
 
   end rewriteFiles
 
