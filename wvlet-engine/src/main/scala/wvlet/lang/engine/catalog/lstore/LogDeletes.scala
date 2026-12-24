@@ -252,7 +252,8 @@ object LogDeletes:
       source.scan(spec)
     else
       val (read, keep) = withKeys(spec, source.schema.names, applied.columns)
-      source.scan(read).map(keep(applied))
+      // Compacted, since callers that collect a whole scan would hold the hidden rows too
+      source.scan(read).map(keep(applied)(_).compact())
 
 end LogDeletes
 
