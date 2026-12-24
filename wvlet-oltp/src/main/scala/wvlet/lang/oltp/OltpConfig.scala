@@ -18,6 +18,8 @@ package wvlet.lang.oltp
   *
   * @param memtableBytes
   *   the memtable size at which it is frozen and flushed into a sorted run
+  * @param maxFrozenMemtables
+  *   the number of frozen memtables above which commits wait for a flush
   * @param maxRuns
   *   the number of sorted runs above which they are compacted into one
   * @param maxGroupSize
@@ -39,6 +41,7 @@ package wvlet.lang.oltp
   */
 case class OltpConfig(
     memtableBytes: Long = 64L << 20,
+    maxFrozenMemtables: Int = 2,
     maxRuns: Int = 8,
     maxGroupSize: Int = 1024,
     isolation: Isolation = Isolation.SSI,
@@ -52,6 +55,7 @@ case class OltpConfig(
   def withResolvers(n: Int): OltpConfig                           = copy(resolvers = n)
   def withResolverWindow(n: Long): OltpConfig                     = copy(resolverWindow = n)
   def withMemtableBytes(n: Long): OltpConfig                      = copy(memtableBytes = n)
+  def withMaxFrozenMemtables(n: Int): OltpConfig                  = copy(maxFrozenMemtables = n)
   def withMaxRuns(n: Int): OltpConfig                             = copy(maxRuns = n)
   def withMaxGroupSize(n: Int): OltpConfig                        = copy(maxGroupSize = n)
   def withTailRecords(n: Int): OltpConfig                         = copy(tailRecords = n)

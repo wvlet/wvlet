@@ -72,9 +72,9 @@ end SnapshotScan
   * frozen memtables waiting for a flush, and immutable sorted runs. With `dir`, runs are files that
   * reads page through `cache`, and a manifest lists them; without it they stay in memory.
   *
-  * One thread applies records; one other thread freezes, flushes, and compacts. Any thread reads. A
-  * read holds the state it started on, so a run that a compaction replaced is deleted only after
-  * the last read of it.
+  * One thread applies records and freezes, one flushes, and one compacts. Any thread reads. A read
+  * holds the state it started on, so a run that a compaction replaced is deleted only after the
+  * last read of it.
   */
 class LsmStore private (
     dir: Option[IOPath],
@@ -85,8 +85,9 @@ class LsmStore private (
     with LogSupport:
   import LsmStore.*
 
-  private val state  = AtomicReference(Held(initial))
-  private val closed = AtomicBoolean(false)
+  private val state        = AtomicReference(Held(initial))
+  private val closed       = AtomicBoolean(false)
+  private val manifestLock = Object()
   @volatile
   private var stopping = false
 
@@ -147,18 +148,17 @@ class LsmStore private (
     .frozen
     .lastOption
     .map { m =>
-      val run  = newRun(m.entries, m.maxVersion)
-      val next = update { s =>
+      val run = newRun(m.entries, m.maxVersion)
+      updateRuns { s =>
         s.copy(frozen = s.frozen.dropRight(1), runs = run +: s.runs, flushedVersion = m.maxVersion)
       }
-      saveManifest(next)
-      next.flushedVersion
+      m.maxVersion
     }
 
   /** Adds `entries`, all newer than the runs' versions, as the newest run, without a memtable */
   private[oltp] def addRun(entries: Iterator[Versioned], maxVersion: Long): Unit =
     val run = newRun(entries, maxVersion)
-    saveManifest(update(s => s.copy(runs = run +: s.runs, flushedVersion = maxVersion)))
+    updateRuns(s => s.copy(runs = run +: s.runs, flushedVersion = maxVersion))
 
   /**
     * Merges every run into one, streaming from and to files. Per key it keeps the versions above
@@ -174,12 +174,11 @@ class LsmStore private (
         e
       }
       try
-        val run  = newRun(merged, runs.head.maxVersion)
-        val next = update { s =>
+        val run = newRun(merged, runs.head.maxVersion)
+        updateRuns { s =>
           // Runs flushed meanwhile stay in front of the compacted one
           s.copy(runs = s.runs.take(s.runs.size - runs.size) :+ run)
         }
-        saveManifest(next)
         retire(runs)
       catch
         case _: CompactionStopped =>
@@ -199,6 +198,17 @@ class LsmStore private (
       r.release()
     case _ =>
       ()
+  }
+
+  /** Runs `body` with the current state, whose files stay until it returns */
+  private[oltp] def holding[A](body: LsmState => A): A =
+    val h = acquire()
+    try body(h.state)
+    finally h.release()
+
+  // The flush and the compaction change the runs, and the manifest on disk must be the last change's
+  private def updateRuns(f: LsmState => LsmState): Unit = manifestLock.synchronized {
+    saveManifest(update(f))
   }
 
   private def update(f: LsmState => LsmState): LsmState =
