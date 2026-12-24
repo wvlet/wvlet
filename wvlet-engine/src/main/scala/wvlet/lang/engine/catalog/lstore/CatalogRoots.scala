@@ -513,7 +513,6 @@ object CatalogRoots extends LogSupport:
       setFiles: Int = setFiles,
       floor: () => BranchFloor = () => BranchFloor()
   ): CatalogRoot =
-    lazy val floors = floor()
     // An older format's files are all in memory, so its sets are written again
     val previous = prev.filter(_.columnar)
     val prevSeq  = previous.fold(0L)(_.seq)
@@ -523,7 +522,8 @@ object CatalogRoots extends LogSupport:
       previous.toSeq.flatMap(_.tables.keys) ++ relations.partitions.entries.map(_._1._1) ++
         relations.partitionSets.entries.map(_._1._1)
     ).distinct
-    val parts = tables.flatMap { t =>
+    val expired = expiredSets(relations, previous, seq, database, floor)
+    val parts   = tables.flatMap { t =>
       val tr      = previous.flatMap(_.tables.get(t))
       val changed =
         tr.isEmpty || relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
@@ -539,7 +539,7 @@ object CatalogRoots extends LogSupport:
             pruning,
             moved,
             setFiles,
-            () => floors.of(t)
+            expired
           ).write()
         else
           tr.get
@@ -548,6 +548,42 @@ object CatalogRoots extends LogSupport:
     CatalogRoot(seq, parts.toMap, state)
 
   end build
+
+  // The small partition sets not in the root `previous` that expiry deleted: storage lacks them, and
+  // no version at or above their table's floor reads them
+  private def expiredSets(
+      relations: CatalogRelations,
+      previous: Option[CatalogRoot],
+      seq: Long,
+      database: LogStorage,
+      floor: () => BranchFloor
+  ): Set[String] =
+    lazy val floors = floor()
+    val unread      =
+      relations
+        .partitionSets
+        .entries
+        .collect {
+          case ((t, ptr), vs)
+              if ptr.seq <= seq && vs.last.row.set.count < maxAbsorbedFiles &&
+                !previous.exists(_.absorbs(t, ptr)) =>
+            (t, vs.last)
+        }
+        .filterNot { (t, v) =>
+          val from = v.addedSeq.max(floors.of(t).min(seq))
+          relations
+            .tables
+            .versions(t)
+            .exists(tv => tv.addedSeq.max(from) < tv.removedSeq.min(v.removedSeq))
+        }
+        .map(_._2.row.set.path)
+        .toIndexedSeq
+    LogCatalog
+      .parallelCalls(unread.size)(i => Option.when(database.info(unread(i)).isEmpty)(unread(i)))
+      .flatten
+      .toSet
+
+  end expiredSets
 
   // Writes the part of table `t` in the root at `seq`
   private class TableRootWriter(
@@ -560,7 +596,7 @@ object CatalogRoots extends LogSupport:
       pruning: RootPruning,
       moved: Boolean,
       setFiles: Int,
-      floor: () => Long
+      expired: Set[String]
   ):
     private val source  = relations.setSource
     private val opOrder = summon[Ordering[LogId]]
@@ -582,17 +618,6 @@ object CatalogRoots extends LogSupport:
       .versions(t)
       .filter(v => v.addedSeq <= seq)
       .map(v => v.row -> v.addedSeq)
-
-    // Whether expiry deleted partition set `v`: storage lacks it, and no version at or above the
-    // table's floor reads it
-    private def expired(v: RowVersion[PartitionSetRow]): Boolean =
-      val readable = relations
-        .tables
-        .versions(t)
-        .exists(tv =>
-          tv.addedSeq.max(v.addedSeq).max(floor().min(seq)) < tv.removedSeq.min(v.removedSeq)
-        )
-      !readable && database.info(v.row.set.path).isEmpty
 
     private var written = 0
 
@@ -629,7 +654,7 @@ object CatalogRoots extends LogSupport:
                   vs.last.row.set.count < maxAbsorbedFiles =>
               ptr -> RootPruning.asOf(vs.last, seq)
           }
-          .filterNot((_, v) => expired(v))
+          .filterNot((_, v) => expired.contains(v.row.set.path))
           .toSeq
       val absorbedFiles = absorbed.flatMap { (ptr, v) =>
         val e = v.row
