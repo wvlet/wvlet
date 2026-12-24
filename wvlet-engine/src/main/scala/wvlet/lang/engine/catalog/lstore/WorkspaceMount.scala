@@ -274,6 +274,9 @@ object WorkspaceMount:
 
   private val LockFile = "mount.lock"
 
+  // A command that looks for a running mount holds the lock for an instant ([[ifNotMounted]])
+  private val LockWaitMillis = 2000L
+
   /**
     * How a mount runs: the quiet time before a checkpoint (None: only on request and at stop), and
     * a resolver command for conflicting checkpoints
@@ -375,7 +378,10 @@ object WorkspaceMount:
           readOnly = spec.readOnly,
           pinned = pinned
         )
-    val release = WorkingCopy.acquire(spec.dir / WorkingCopy.MetaFolder / LockFile, waitMillis = 0L)
+    val release = WorkingCopy.acquire(
+      spec.dir / WorkingCopy.MetaFolder / LockFile,
+      waitMillis = LockWaitMillis
+    )
     new WorkspaceMount(copy, options, release)
 
   end open
@@ -391,15 +397,7 @@ object WorkspaceMount:
       message: Option[String] = None,
       waitMillis: Long = 120000L
   ): Option[Map[String, JSONValue]] =
-    val lock    = dir / WorkingCopy.MetaFolder / LockFile
-    val running =
-      try
-        WorkingCopy.acquire(lock, waitMillis = 0L)()
-        false
-      catch
-        case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
-          true
-    if !running then
+    if ifNotMounted(dir)(()) then
       None
     else
       if !WorkingCopyCompat.canWait then
@@ -415,26 +413,50 @@ object WorkspaceMount:
           Seq("kind" -> JSONString(kind)) ++ message.map(m => "message" -> JSONString(m)).toSeq
         ).toJSON
       )
-      val done     = folder / s"${id}.done"
-      val deadline = System.currentTimeMillis() + waitMillis
-      while !FileSystem.isFile(done) && System.currentTimeMillis() < deadline do
+      val done       = folder / s"${id}.done"
+      val deadline   = System.currentTimeMillis() + waitMillis
+      def withdraw() = FileSystem.deleteIfExists(folder / s"${id}.json")
+      // The lock may have been another command's that looked for a mount, or the mount's may have
+      // gone with its process
+      var mounted = true
+      while mounted && !FileSystem.isFile(done) && System.currentTimeMillis() < deadline do
         WorkingCopyCompat.sleep(100)
-      if !FileSystem.isFile(done) then
-        FileSystem.deleteIfExists(folder / s"${id}.json")
+        mounted = !ifNotMounted(dir)(withdraw())
+      // A mount answers before it releases its lock
+      if FileSystem.isFile(done) then
+        val answer =
+          JSON.parse(FileSystem.readString(done)) match
+            case JSONObject(fs) =>
+              fs.toMap
+            case _ =>
+              Map.empty[String, JSONValue]
+        FileSystem.deleteIfExists(done)
+        Some(answer)
+      else if !mounted then
+        None
+      else
+        withdraw()
         throw StatusCode
           .OPERATION_TIMED_OUT
           .newException(s"The mount of ${dir} didn't answer within ${waitMillis / 1000} s")
-      val answer =
-        JSON.parse(FileSystem.readString(done)) match
-          case JSONObject(fs) =>
-            fs.toMap
-          case _ =>
-            Map.empty[String, JSONValue]
-      FileSystem.deleteIfExists(done)
-      Some(answer)
     end if
 
   end request
+
+  // Runs `body` unless something holds the mount lock of `dir`, with no mount starting meanwhile;
+  // returns whether it ran
+  private def ifNotMounted(dir: IOPath)(body: => Unit): Boolean =
+    val release =
+      try
+        Some(WorkingCopy.acquire(dir / WorkingCopy.MetaFolder / LockFile, waitMillis = 0L))
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+          None
+    release.foreach { r =>
+      try body
+      finally r()
+    }
+    release.isDefined
 
   // The version a pinned mount shows: --at, or --snapshot's
   private def versionOf(w: LogWarehouse, spec: Spec): Option[Long] = spec

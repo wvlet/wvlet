@@ -78,6 +78,12 @@ class WvletJobCommandTest extends UniTest:
     WvletJobCommand.describe(
       MachineInfo("bench-1", 20, 100L << 30, true, None, 4, 8L << 30, 1)
     ) shouldBe "bench-1\tconnected\t1 tasks\t4 of 20 CPUs\t8.0 GB of 100.0 GB"
+    WvletJobCommand.describe(
+      MachineInfo("m1", 20, 1L << 30, benchCores = Some("5-9"))
+    ) shouldContain "\tcores 5-9 as m1-bench"
+    val rough = TaskSpec("bench").withMachine("bench-1-bench")
+    WvletJobCommand.details(task.copy(spec = JobSpec(task = Some(rough)))) shouldContain
+      "at most 3600 s, on bench-1-bench"
   }
 
   test("should wait for a server that restarts, but not repeat a request that it refuses") {

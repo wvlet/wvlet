@@ -9,6 +9,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [L-Store format](lstore-format.md) | The on-disk format of L-Store databases, the protocol and features, golden databases |
 | [Engine optimizer](engine-optimizer.md) | Binding and expression identity, what a rewrite must preserve, estimates, shared CTE planning |
 | [Engine memory and spilling](engine-memory.md) | What operators count, release, and spill; cancellation and failure of a query's tasks |
+| [Full-text search](full-text-search.md) | How text becomes terms, the query syntax, the postings interface that scans and indexes share, BM25 |
 | [SQL semantics](sql-semantics.md) | What a SQL query means when engines disagree: the order of rules, who decides, settled cases |
 | [Stdlib](stdlib.md) | Standard functions, per-engine catalogs, freshness gates |
 | [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, DuckDB in CI, test-run pitfalls |

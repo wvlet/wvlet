@@ -4,16 +4,17 @@
 #   flock "$(scripts/runner/bench-lock ~/wvlet-bench.lock)" <command>
 #
 # In a task that has the machine alone (`wvlet job submit --exclusive`), the runner holds the
-# machine's lock already, and taking it again would wait forever. It is another file then.
+# machine's lock already, and taking it again would wait forever. It is another file then. The same
+# goes for one on the machine's benchmark cores (`-m <machine>-bench`).
 set -euo pipefail
 case "${WVLET_TASK_LOCK:-}" in
   "") echo "$1" ;;
-  exclusive)
+  exclusive | bench)
     mkdir -p target
     echo "$PWD/target/bench.lock"
     ;;
   *)
-    echo "This needs the machine alone: submit it with --exclusive" >&2
+    echo "This needs the machine alone: submit it with --exclusive, or an A/B that alternates both sides with -m <machine>-bench" >&2
     exit 1
     ;;
 esac

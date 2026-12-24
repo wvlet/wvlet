@@ -146,9 +146,12 @@ class MachineTasks(
   private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
     access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
 
-  private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = task
-    .machine
-    .fold(config.names)(Seq(_).filter(config.machines.contains))
+  // The machines a task names. Its benchmark cores are part of a machine, with the same grants
+  private def askedFor(task: TaskSpec): Seq[String] =
+    task.machine.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+
+  private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = askedFor(task)
+    .filter(config.machines.contains)
     .filter(isAllowed(p, _, Privilege.run_task))
 
   private def isConnected(machine: String): Boolean = lastSeen
@@ -216,7 +219,7 @@ class MachineTasks(
     */
   def submit(task: TaskSpec, owner: Principal, requestId: ULID): JobActionResult =
     requireEnabled()
-    val allowed = requireRunTask(owner, task.machine.fold(config.names)(Seq(_)))
+    val allowed = requireRunTask(owner, askedFor(task))
     check(task, allowed)
     val id = requestId.toString
     lock.synchronized {
@@ -239,7 +242,7 @@ class MachineTasks(
             kind = JobKind.TASK,
             state = JobState.QUEUED,
             queue = Queue,
-            target = task.machine.getOrElse(AnyMachine),
+            target = targetOf(task),
             attemptId = ULID.newULIDString,
             ownerUser = owner.user,
             ownerOrg = owner.org,
@@ -279,8 +282,20 @@ class MachineTasks(
       )
     if task.cpus < 1 || task.memoryBytes < 1 then
       refuse("A task needs at least 1 CPU and some memory")
+    if task.exclusive && needsOf(task).bench then
+      refuse(
+        s"${task
+            .machine
+            .get} is the part of a machine that others share. Name the machine itself " +
+          "to have it alone"
+      )
     if task.timeLimitSeconds < 1 || task.timeLimitSeconds > MaxTimeLimitSeconds then
       refuse(s"The time limit must be within 1 second and ${MaxTimeLimitSeconds / 86400} days")
+    if needsOf(task).bench && task.cpus > config.machines(machines.head).benchCores then
+      refuse(
+        s"${task.machine.get} has ${config.machines(machines.head).benchCores} CPUs, " +
+          s"and the task needs ${task.cpus}"
+      )
     if !machines.exists(m => needsOf(task).fitsIn(config.machines(m))) then
       refuse(
         s"No machine is large enough for ${task.cpus} CPUs and ${gigabytes(task.memoryBytes)}: " +
@@ -292,12 +307,13 @@ class MachineTasks(
             .mkString(", ")
       )
 
+  end check
+
   /** Drops a waiting task, or asks the runner of a running one to stop it */
   def cancel(job: JobInfo, caller: Principal): Unit =
     val task = job.spec.task.get
     lock.synchronized {
-      val on    = placement.machineOf(job.jobId).orElse(task.machine)
-      val asked = on.fold(config.names)(Seq(_))
+      val asked = placement.machineOf(job.jobId).fold(askedFor(task))(Seq(_))
       // An admin can also end a task whose machines are no longer configured
       if !access.isAdmin(caller) then
         requireRunTask(caller, asked)
@@ -325,6 +341,9 @@ class MachineTasks(
         val id = t.job.jobId
         id -> (
           placement.machineOf(id) match
+            // Others can still share the machine
+            case Some(m) if t.waitsForMachine && needsOf(t.task).bench =>
+              s"other commands on ${m} have not left its benchmark cores"
             case Some(m) if t.waitsForMachine =>
               s"${m} is locked by a command that isn't in this queue"
             case Some(m) =>
@@ -339,7 +358,7 @@ class MachineTasks(
   private def describe(t: Live, wait: TaskWait): String =
     wait match
       case TaskWait.NoRunner =>
-        val asked   = t.task.machine.fold(config.names)(Seq(_))
+        val asked   = askedFor(t.task)
         val allowed = mayRunOn(t.owner, t.task)
         val large   = allowed.filter(m => needsOf(t.task).fitsIn(config.machines(m)))
         if !config.isEnabled then
@@ -358,8 +377,10 @@ class MachineTasks(
         s"it needs ${m} alone, and ${n} other tasks run there"
       case TaskWait.Reserved(m) =>
         s"a task that needs ${m} alone has it"
+      case TaskWait.BenchCores(m) =>
+        s"another task has the benchmark cores of ${m}"
       case TaskWait.Cpus(m, free) =>
-        s"it needs ${t.task.cpus} CPUs, and ${m} has ${free} free"
+        s"it needs ${needsOf(t.task).cpusOn(config.machines(m))} CPUs, and ${m} has ${free} free"
       case TaskWait.Memory(m, free) =>
         s"it needs ${gigabytes(t.task.memoryBytes)} of memory, and ${m} has ${gigabytes(free)} free"
       case TaskWait.Turn =>
@@ -383,7 +404,8 @@ class MachineTasks(
             lastSeen.get(m).map(Instant.ofEpochMilli),
             used.cpus,
             used.memoryBytes,
-            on
+            on,
+            config.benchCores.get(m)
           )
         }
     }
@@ -414,10 +436,17 @@ class MachineTasks(
       val leased = found.map { t =>
         t.isDelivered = true
         t.leaseUntil = clock() + leaseMillis
-        LeasedTask(TaskAttempt(t.job.jobId, t.job.attemptId), t.task)
+        LeasedTask(
+          TaskAttempt(t.job.jobId, t.job.attemptId),
+          t.task,
+          config.benchCores.get(r.machine),
+          onBenchCores = needsOf(t.task).bench
+        )
       }
       TaskLeaseResponse(leased, heartbeatMillis, config.logs.perTask, isReplaced = !isCurrent)
     }
+
+  end lease
 
   // The first request of a new runner ends the wait of the one before, whose process may be gone,
   // and takes back what that one hasn't started. Tasks it runs stay with it until their lease ends
@@ -487,7 +516,7 @@ class MachineTasks(
         t.leaseUntil = clock() + leaseMillis
         val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
         // The first time it may just be taking the lock
-        if waits && t.waitsForMachine then
+        if waits && t.waitsForMachine && !needsOf(t.task).bench then
           lockedAt(request.machine) = clock()
         t.waitsForMachine = waits
       }
@@ -625,7 +654,7 @@ class MachineTasks(
   private def reload(t: Live): Unit = store.get(t.job.jobId).foreach(j => t.job = j)
 
   private def newAttempt(t: Live): Unit =
-    val target = t.task.machine.getOrElse(AnyMachine)
+    val target = targetOf(t.task)
     store.write(
       Seq(JobWrite.Requeue(t.job.jobId, t.job.attemptId, ULID.newULIDString, t.job.queue, target))
     )
@@ -674,14 +703,23 @@ class MachineTasks(
         connected.filter(isAllowed(t.owner, _, Privilege.run_task))
       )
       t.task.machine match
-        case Some(m) =>
-          allowed.filter(_ == m)
+        case Some(_) =>
+          allowed.filter(askedFor(t.task).contains)
         case None =>
           val open = allowed.filter(m => !isLocked(m) && needsOf(t.task).fitsIn(config.machines(m)))
           if open.isEmpty then
             allowed
           else
             open
+
+  private def targetOf(t: TaskSpec): String = t.machine.fold(AnyMachine)(_ => askedFor(t).head)
+
+  private def needsOf(t: TaskSpec): TaskNeeds = TaskNeeds(
+    t.cpus,
+    t.memoryBytes,
+    t.exclusive,
+    bench = t.machine.flatMap(config.resolve).exists(_._2)
+  )
 
   private def dispatch(): Unit =
     if !closed then
@@ -728,8 +766,6 @@ object MachineTasks:
   private val MaxCommandLength    = 16 * 1024
   private val MaxErrorLength      = 2000
   private val MaxTimeLimitSeconds = 7 * 86400L
-
-  private def needsOf(t: TaskSpec): TaskNeeds = TaskNeeds(t.cpus, t.memoryBytes, t.exclusive)
 
   private def gigabytes(bytes: Long): String = f"${bytes.toDouble / (1L << 30)}%.1f GB".replace(
     ".0 GB",
