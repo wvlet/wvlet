@@ -75,6 +75,9 @@ class LongSessionTest extends UniTest:
           r.run(s"select ${i} as x") shouldBe Seq(s"${i}")
           r.result(s"from no_such_table_${i}").getError.isDefined shouldBe true
           r.result(s"from where ${i} (").getError.isDefined shouldBe true
+          r.run(
+            s"for x in [1, 2] { append to app.accounts on id { select 100 + x as id, 'l' as name, ${i} as balance } }"
+          )
         (0 until 20).foreach(statements)
         val held = r.heldUnitCount
         (20 until 600).foreach(statements)

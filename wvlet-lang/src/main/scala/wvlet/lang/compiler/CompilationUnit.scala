@@ -24,6 +24,7 @@ import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
@@ -128,6 +129,8 @@ case class CompilationUnit(
           p.name.nonEmpty || p.statements.exists(leaves)
         case t: TransactionBlock =>
           t.body.exists(leaves)
+        case f: ForLoop =>
+          f.body.exists(leaves)
         case _: Query | _: Update | _: Command | _: DDL | _: DCL =>
           var named = false
           plan.traverse { case _: SelectAsAlias =>
