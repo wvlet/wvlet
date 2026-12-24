@@ -24,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.FileRef
 import wvlet.lang.model.plan.FileScan
@@ -139,6 +140,26 @@ class EngineFileSchemaTest extends UniTest:
   private def compiler(dir: String): Compiler = Compiler(
     CompilerOptions(sourceFolders = List(dir), workEnv = WorkEnv(dir), dbType = DBType.Wvlet)
   )
+
+  test("ask the engine for a Parquet file's columns, not DuckDB") {
+    val dir = newFolder()
+    run(dir, s"${save} 'x.parquet'")
+    val engine = WvletEngine(baseDir = dir)
+    var asked  = 0
+    val c      = compiler(dir)
+    c.setDefaultCatalog(
+      EngineCatalog.compileCatalog(
+        "wvlet",
+        fileSchema =
+          p =>
+            asked += 1
+            engine.fileSchema(p)
+      )
+    )
+    c.compileSingleUnit(CompilationUnit.fromWvletString("from 'x.parquet' select n.sqrt as a"))
+      .reportAllErrors
+    (asked > 0) shouldBe true
+  }
 
   // The plan's reference to its file: a FileScan when typed
   private def fileInput(c: Compiler, path: String) =

@@ -19,11 +19,16 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
+
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import scala.util.Try
 
 /**
   * Compiles and runs a query with the JVM connectors (`ConnectorProvider`), which also read table
@@ -171,9 +176,15 @@ class WvletCompiler(
 
   /** Run the query and return its result, with every row or only the displayed ones */
   def execute(allRows: Boolean = false): QueryResult =
-    val compiler = createCompiler()
-    val workEnv  = compiler.compilerOptions.workEnv
-    Control.withResource(ItemStores.forWorkEnv(workEnv)) { itemStore =>
+    val compiler  = createCompiler()
+    val workEnv   = compiler.compilerOptions.workEnv
+    val inputUnit = getInputUnit(forSQL = false)
+    // Opening the store takes longer than compiling a small query, so do both at once
+    val opening = FutureTask(() => ItemStores.forWorkEnv(workEnv))
+    Thread.ofPlatform().daemon().name("wvlet-item-store").start(opening)
+    val compiled = Try(compiler.compileSingleUnit(inputUnit))
+    Control.withResource(openedStore(opening)) { itemStore =>
+      val compileResult = compiled.get
       Control.withResource(
         QueryExecutor(
           dbConnectorProvider,
@@ -183,8 +194,6 @@ class WvletCompiler(
         )
       ) { executor =>
         executor.setGroupPreview(!allRows)
-        val inputUnit     = getInputUnit(forSQL = false)
-        val compileResult = compile(inputUnit)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext
@@ -197,5 +206,14 @@ class WvletCompiler(
         )
       }
     }
+
+  end execute
+
+  private def openedStore(opening: FutureTask[ItemStore]): ItemStore =
+    try
+      opening.get()
+    catch
+      case e: ExecutionException =>
+        throw e.getCause
 
 end WvletCompiler

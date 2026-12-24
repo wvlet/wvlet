@@ -37,18 +37,18 @@ object CsvTypes:
 end CsvTypes
 
 /**
-  * Layouts of CSV files by path, valid for the version of the file they were read from. The rules
-  * are those of [[ParquetFooterCache]]
+  * What `read` finds in text files, by path, valid for the version of the file it was read from.
+  * The rules are those of [[ParquetFooterCache]]
   */
-private[catalog] object CsvLayoutCache:
+private[catalog] sealed abstract class TextLayoutCache[A](read: (String, TextInput, Boolean) => A):
   private val MaxEntries = 64
 
-  private case class Entry(version: FileVersion, layout: CsvLayout)
+  private case class Entry(version: FileVersion, layout: A)
 
   private val entries = mutable.LinkedHashMap.empty[String, Entry]
 
   /** The layout of `version` of the file at `path` */
-  def getOrElseUpdate(path: String, version: FileVersion, parallel: Boolean = true): CsvLayout =
+  def getOrElseUpdate(path: String, version: FileVersion, parallel: Boolean = true): A =
     val cached = entries.synchronized {
       entries.remove(path).filter(_.version == version)
     }
@@ -64,7 +64,7 @@ private[catalog] object CsvLayoutCache:
             )
           else
             TextInput.ofFile(path, version)
-        CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel)
+        read(path, input, parallel)
       }
     if keeps then
       entries.synchronized {
@@ -77,4 +77,14 @@ private[catalog] object CsvLayoutCache:
   /** Whether the file at `path` has a cached layout (for tests) */
   def contains(path: String): Boolean = entries.synchronized(entries.contains(path))
 
-end CsvLayoutCache
+end TextLayoutCache
+
+private[catalog] object CsvLayoutCache
+    extends TextLayoutCache[CsvLayout]((path, input, parallel) =>
+      CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel)
+    )
+
+private[catalog] object JsonLayoutCache
+    extends TextLayoutCache[Option[JsonLayout]]((_, input, parallel) =>
+      JsonLayout.of(input, parallel)
+    )

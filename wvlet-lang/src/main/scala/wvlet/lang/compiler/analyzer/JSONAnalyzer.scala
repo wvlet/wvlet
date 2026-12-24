@@ -13,6 +13,9 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenOptions
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 import wvlet.uni.json.JSONContext
@@ -59,15 +62,88 @@ object JSONAnalyzer extends LogSupport:
       dataFile: DataFilePath,
       sampleSize: Int = DefaultSampleSize
   ): RelationType =
-    // The whole file is loaded (a bounded prefix read via uni's readChunks is a possible
-    // follow-up). Loading bytes is cheap compared to building JSON values for every record,
-    // which is what the sampling avoids.
-    val bytes =
-      if dataFile.isGzip then
-        SourceIO.readGzipAsBytes(path)
+    if dataFile.isGzip then
+      analyzeBytes(SourceIO.readGzipAsBytes(path), dataFile.isJsonLines, sampleSize)
+    else
+      analyzePrefix(path, dataFile.isJsonLines, sampleSize, FirstPrefixBytes)
+
+  // The part of a file to read first. The sampled records of most files are in it
+  private val FirstPrefixBytes = 4 * 1024 * 1024
+
+  // Past this, reading the whole file succeeds or tells why it can't
+  private val MaxPrefixBytes = 1 << 30
+
+  /**
+    * Read the start of a file, twice as much each time, until it has the records to sample. A start
+    * that ends within a record isn't JSON, so what it gives is what the whole file would
+    */
+  private[analyzer] def analyzePrefix(
+      path: String,
+      isJsonLines: Boolean,
+      sampleSize: Int,
+      firstBytes: Int
+  ): RelationType =
+    val file = IOPath.parse(path)
+    val size =
+      try
+        val info = FileSystem.info(file)
+        // A pipe has no size, and can be read only once
+        if info.isFile then
+          info.size
+        else
+          0L
+      catch
+        case e: Exception =>
+          0L
+
+    def fromPrefix(bytes: Int): RelationType =
+      if bytes >= size || bytes == MaxPrefixBytes then
+        analyzeBytes(SourceIO.readAsBytes(path), isJsonLines, sampleSize)
       else
-        SourceIO.readAsBytes(path)
-    if dataFile.isJsonLines then
+        val prefix = readPrefix(file, bytes)
+        val found  =
+          if isJsonLines then
+            // The last line may go on after the prefix
+            val end  = prefix.lastIndexOf('\n'.toByte) + 1
+            val text = String(prefix, 0, end, StandardCharsets.UTF_8)
+            if text.linesIterator.filter(_.trim.nonEmpty).take(sampleSize).size == sampleSize then
+              Some(analyzeJsonLines(text, sampleSize))
+            else
+              None
+          else
+            try
+              Some(guessSchema(parseSample(JSONSource.fromBytes(prefix), sampleSize)))
+            catch
+              case e: Exception =>
+                None
+        found.getOrElse(fromPrefix(math.min(bytes * 2L, MaxPrefixBytes).toInt))
+
+    fromPrefix(firstBytes)
+
+  end analyzePrefix
+
+  private def readPrefix(file: IOPath, bytes: Int): Array[Byte] =
+    val prefix = new Array[Byte](bytes)
+    val f      = FileSystem.openFile(file, OpenOptions.readOnly)
+    try
+      var total = 0
+      var eof   = false
+      while total < bytes && !eof do
+        val n = f.read(total, prefix, total, bytes - total)
+        if n <= 0 then
+          eof = true
+        else
+          total += n
+      prefix.take(total)
+    finally
+      f.close()
+
+  private def analyzeBytes(
+      bytes: Array[Byte],
+      isJsonLines: Boolean,
+      sampleSize: Int
+  ): RelationType =
+    if isJsonLines then
       analyzeJsonLines(String(bytes, StandardCharsets.UTF_8), sampleSize)
     else
       guessSchema(parseSample(JSONSource.fromBytes(bytes), sampleSize))

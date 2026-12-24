@@ -47,8 +47,13 @@ enum SourceDescriptor:
       binaryAsString: Boolean = false
   )
 
-  /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped */
-  case Json(name: String, path: String, version: Option[FileVersion] = None)
+  /** A local JSON, JSON Lines, or NDJSON file, optionally gzipped, read in parts with `parallel` */
+  case Json(
+      name: String,
+      path: String,
+      version: Option[FileVersion] = None,
+      parallel: Boolean = true
+  )
 
   /** A local CSV or TSV file with a header row, read in parts with `parallel` */
   case Csv(
@@ -177,8 +182,8 @@ object SourceDescriptor:
         files(l)
       case EmptyLStore(name, path, schema, keys) =>
         EmptyLogTable(name, path, schema, keys, Map.empty)
-      case Json(name, path, version) =>
-        JsonSource(name, path, version = version)
+      case Json(name, path, version, parallel) =>
+        JsonSource(name, path, version = version, parallel = parallel)
       case Csv(name, path, version, parallel) =>
         CsvSource(name, path, version = version, parallel = parallel)
       case Generated(catalog, sf, table) =>
