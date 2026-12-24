@@ -217,6 +217,25 @@ class LogCatalogExpiryTest extends UniTest:
     main.branches shouldBe Nil
   }
 
+  test("should not fork a branch between the horizon and the root that replaced the log") {
+    val storage = newStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t = main.latest.tableId("t").get
+    for i <- 1 to 3 do
+      committed(main.commit(Seq(AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
+    // Version 4 is retained, but the truncation commits the horizon as version 5 and writes its
+    // root there
+    main.expire(keepLast(1), now = later).logBatches > 0 shouldBe true
+    main.latest.horizon shouldBe 4L
+    paths(main.at(4), "t").size shouldBe 3
+    val e = intercept[WvletLangException](main.createBranch("b", Some(4)))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    main.branches shouldBe Nil
+    main.createBranch("b", Some(5))
+    LogCatalog.open(storage, branch = "b").latest.files(t).size shouldBe 3
+  }
+
   test("should not fork a branch at a version whose table expired by its own policy") {
     val storage = newStorage()
     val main    = LogCatalog.create(storage)

@@ -498,10 +498,16 @@ class LogCatalog private (
     created
 
   // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
-  // snapshot retains after the log before the horizon is gone
+  // snapshot retains after the log before the horizon is gone, nor before the root that stands in
+  // for that log, which a truncation may have written above the horizon
   private def checkForkable(floor: BranchFloor, at: Long): Unit =
     CatalogExpiry.checkAllRetained(this, floor, at)
-    val start = logStart(at)
+    val horizon = logStart(at)
+    val start   =
+      if at < horizon || horizon <= 1 then
+        horizon
+      else
+        LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
     if at < start then
       throw StatusCode
         .VERSION_EXPIRED
