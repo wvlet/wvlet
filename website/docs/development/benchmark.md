@@ -49,8 +49,8 @@ engine-bench tpch --sf 1 --queries q1,q6 --duckdb-threads 1
 The published comparison uses one preset, `--preset fair`, with five fresh JVMs:
 
 ```bash
-engine-bench tpch --sf 10 --preset fair --jvms 5
-engine-bench tpcds --sf 10 --preset fair --jvms 5
+engine-bench tpch --sf 10 --preset fair --jvms 5 --heap 24g
+engine-bench tpcds --sf 10 --preset fair --jvms 5 --heap 24g
 ```
 
 `--preset fair` expands to these options, so that the engine knows no more than DuckDB does and both start every run from query text:
@@ -164,7 +164,7 @@ spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpch-sf1 5
 SUITE=tpcds spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpcds-sf1 3
 ```
 
-Results of these commands with Immix on an NVIDIA DGX Spark (Linux aarch64, 20 cores, 121 GB), commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. Every run succeeded:
+Results of these commands with Immix on an NVIDIA DGX Spark (Linux aarch64, 20 cores, 121 GiB), commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. Every run succeeded:
 
 | Suite at SF1 | Queries × rounds | Sum of median wall times | Median query | Peak RSS, median query | Peak RSS, largest query |
 | --- | ---: | ---: | ---: | ---: | ---: |
