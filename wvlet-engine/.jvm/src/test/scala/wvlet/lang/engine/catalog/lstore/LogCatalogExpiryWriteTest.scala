@@ -55,6 +55,10 @@ class LogCatalogExpiryWriteTest extends UniTest:
     w.setRetention(None, Some(0.0), Some(1))
     (1 to 5).foreach(i => w.replace("t", schema, rows(i)))
     w.refresh()
+    // Quick commits get times ahead of the clock, and expiry keeps a version until its time passed
+    val last = w.catalog.latest.commits.map(_._2.timeMillis).max
+    while System.currentTimeMillis() <= last do
+      Thread.sleep(1)
     w
 
   private def ids(t: TableSource): Seq[Long] =

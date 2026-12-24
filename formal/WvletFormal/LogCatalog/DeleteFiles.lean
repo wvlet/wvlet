@@ -41,6 +41,10 @@ catalog adds:
   delete or merge that read at `b` can't write a deleted row back.
 - `visible_pruned`: `lstore_delete_pruning`, which skips a delete file for a data file when their
   key ranges don't overlap, gives the same rows.
+- `visible_file_pruned`: `lstore_delete_file_scans` skips a data file whose statistics can't match a
+  scan's filter, though they describe the hidden rows too: no visible row matches. `filter_first`:
+  the filter may run before the delete files hide rows. `visible_length_le`: row counts are upper
+  bounds, so no exact count may come from them.
 -/
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.Oltp.Mirror
@@ -274,6 +278,33 @@ theorem prune_sound (dels : List (DelFile Int)) (f : DataFile Int Int) (lo hi : 
   have h2 := hd d hdm r.1 hmem
   simp only [disjoint, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hk
   omega
+
+/-! ### Scans that skip data files by their statistics (`lstore_delete_file_scans`) -/
+
+/--
+A data file that a predicate prunes has no visible row matching it. `g` holds the rows of `f` as
+the pruning model sees them (`row`), with statistics that bound all of them, hidden ones too.
+-/
+theorem visible_file_pruned {K V : Type} [DecidableEq K] (dels : List (DelFile K))
+    (f : DataFile K V) (row : K × V → Row) (g : File) (p : List Range)
+    (hg : g.rows = f.rows.map row) (hh : Honest g) (hm : mayMatch g p = false) :
+    (visible dels f).filter (fun r => rowMatches (row r) p) = [] := by
+  apply List.filter_eq_nil_iff.mpr
+  intro r hr hp
+  have hr' : r ∈ f.rows := (List.mem_filter.mp hr).1
+  have := mayMatch_sound g p (row r) hh (hg ▸ List.mem_map_of_mem hr') hp
+  simp [this] at hm
+
+/-- Filtering a file's rows before its delete files hide some gives the same rows as after. -/
+theorem filter_first {K V : Type} [DecidableEq K] (dels : List (DelFile K)) (f : DataFile K V)
+    (q : K × V → Bool) :
+    visible dels { f with rows := f.rows.filter q } = (visible dels f).filter q := by
+  simp only [visible, List.filter_filter, Bool.and_comm]
+
+/-- A file's row count bounds its visible rows from above. -/
+theorem visible_length_le {K V : Type} [DecidableEq K] (dels : List (DelFile K))
+    (f : DataFile K V) : (visible dels f).length ≤ f.rows.length :=
+  List.length_filter_le _ _
 
 /-! ### The changes of a transaction on a table with delete files (`changes`, phase 2) -/
 

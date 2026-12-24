@@ -887,6 +887,16 @@ enum Optimization(val name: String):
   case WarehouseRowGroupRows extends Optimization("warehouse_row_group_rows")
 
   /**
+    * A scan of an L-Store table with delete files is planned as one without: it skips data files by
+    * their catalog statistics and row groups by its filter, reads row groups in parallel, and
+    * filters rows as it decodes them, then hides the rows the delete files delete
+    * (`DeleteFiles.lean`, `visible_file_pruned`, `filter_first`). Row counts from statistics are
+    * upper bounds, for estimates only. Off, it reads every data file whole, one part per file, and
+    * plans without statistics
+    */
+  case LStoreDeleteFileScans extends Optimization("lstore_delete_file_scans")
+
+  /**
     * Opening an L-Store catalog leaves the workspace chunks of its root unread, and reads each one
     * when a read or write first touches its paths. Off, opening reads every chunk, which gives the
     * same reads

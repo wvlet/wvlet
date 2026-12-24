@@ -286,7 +286,7 @@ object DataFileWriter extends LogSupport:
         val b = rest.next()
         first += b
         sampled += b.size
-    val head    = first.result()
+    val head = first.result()
     // Asking `rest` for more here would take rows of the next file, which starts by bytes written
     val bounded =
       if rowGroupRows < Int.MaxValue && sampled >= SampleRows then

@@ -15,15 +15,27 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogValue
+import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.Query
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.cloud.parquet.ParquetWriteOptions
 import wvlet.uni.test.UniTest
 
 /**
@@ -338,6 +350,230 @@ class LogDeleteFilesTest extends UniTest:
     w.refresh()
     w.catalog.latest.deleteFiles(tableId(w)) shouldBe Nil
     scanned(w.table("t")) shouldBe Seq((100L, 1000L))
+  }
+
+  // Three files of 300,000, 10, and 10 rows, and the ids 7, 150000, and 400001 upserted
+  private def largeAndSmall(): LogWarehouse =
+    val w                              = LogWarehouse(newRoot())
+    def range(from: Long, until: Long) = rows((from until until).map(i => (i, i * 10))*)
+    w.replace("t", schema, range(0, 300000))
+    w.append("t", schema, range(400000, 400010))
+    w.append("t", schema, range(500000, 500010))
+    w.upsertByKey("t", schema, Seq("id"), keys(7, 150000, 400001), rows((7, 1), (150000, 2)))
+    w.refresh()
+    w
+
+  // Table `t` of `w` with its data files copied in row groups of a few thousand rows
+  private def deleted(w: LogWarehouse): DeletedLogTable =
+    val t     = w.table("t").asInstanceOf[DeletedLogTable]
+    val cols  = w.catalog.latest.schema(tableId(w)).map((i, c) => LogColumn(i, c.name, c.dataType))
+    val parts = t
+      .parts
+      .map { p =>
+        val (file, older) = p.file
+        val path          = s"${file.path.stripSuffix(".parquet")}-${System.nanoTime()}.parquet"
+        val source        = ParquetSource("f", file.path)
+        val f             = source.openForScan(ScanSpec())
+        val out           = Parquet.newBatchWriter(
+          path,
+          f.schema,
+          ParquetWriteOptions.default.withRowGroupSize(32 * 1024)
+        )
+        try
+          source
+            .scan(ScanSpec())
+            .foreach { b =>
+              (0 until b.size by 5000).foreach(i =>
+                out.write(
+                  DataFileWriter.columnBatchOf(f.schema, source.schema, b.slice(i, i + 5000))
+                )
+              )
+            }
+        finally
+          f.close()
+          out.close()
+        val copy = file.copy(path = path, bytes = java.io.File(path).length(), checksum = None)
+        DeletedLogPart(LogTableFiles.part("t", t.path, copy, older, cols), p.applied)
+      }
+    DeletedLogTable("t", t.path, t.schema, Nil, t.properties, parts, cols)
+
+  end deleted
+
+  private def viaSplits(t: TableSource, spec: ScanSpec): (Seq[(Long, Long)], ScanSplits) =
+    val s = t.scanSplits(spec).get
+    try (pairs(s.parts.iterator.flatMap(_())), s)
+    finally s.close()
+
+  test("split a table with delete files by row group, hiding the same rows") {
+    val t          = deleted(largeAndSmall())
+    val (found, s) = viaSplits(t, ScanSpec())
+    found shouldBe scanned(t)
+    found.size shouldBe 300019
+    found.filter(_._2 < 10).toMap shouldBe Map(0L -> 0L, 7L -> 1L, 150000L -> 2L)
+    found.exists(_._1 == 400001L) shouldBe false
+    // The large file has several row groups, whose counts include the hidden rows
+    (s.parts.size > 4) shouldBe true
+    s.rows.sum shouldBe 300022L
+    s.exactRows shouldBe false
+    t.estimatedRows shouldBe Some(300022L)
+    t.exactRange("id") shouldBe None
+    // The values alone, without the key that hides rows, and the row counts alone
+    val v = t.scanSplits(ScanSpec(columns = Some(Seq("v")))).get
+    val b = v.parts.flatMap(_().toSeq)
+    v.close()
+    b.forall(_.numColumns == 1) shouldBe true
+    b.map(_.size).sum shouldBe 300019
+    val c = t.scanSplits(ScanSpec(columns = Some(Nil))).get
+    c.parts.flatMap(_().toSeq).map(_.size).sum shouldBe 300019
+    c.close()
+  }
+
+  test("skip files and row groups of a table with delete files by a filter") {
+    val t      = deleted(largeAndSmall())
+    val filter = ParquetFilter.col("id") >= 400000L
+    val kept   = t.pruned(filter).asInstanceOf[DeletedLogTable]
+    kept.parts.size shouldBe 2
+    kept.explainDetail(0).get shouldContain "2 of 4"
+    (t.pruned(filter) eq kept) shouldBe true
+    (kept.pruned(filter) eq kept) shouldBe true
+    (kept.key == t.key) shouldBe false
+    t.pruned(ParquetFilter.col("id") >= 900000L).isInstanceOf[EmptyLogTable] shouldBe true
+    // A row filter runs before rows are hidden: neither the old rows nor the deleted one show
+    val exact = ParquetFilter.col("id").isIn(Set(7L, 150000L, 400001L, 400002L))
+    val spec  = ScanSpec(filter = Some(exact), rowFilter = Some(exact))
+    t.supportsRowFilter shouldBe true
+    val (found, s) = viaSplits(t, spec)
+    found shouldBe Seq((7L, 1L), (150000L, 2L), (400002L, 4000020L))
+    (s.parts.size < viaSplits(t, ScanSpec())._2.parts.size) shouldBe true
+    scannedWith(t, spec) shouldBe found
+  }
+
+  private def scannedWith(t: TableSource, spec: ScanSpec): Seq[(Long, Long)] = pairs(t.scan(spec))
+
+  test("read whole files without statistics with lstore_delete_file_scans off") {
+    val t = deleted(largeAndSmall()).planned(fileScans = false, catalogStats = true)
+    t.estimatedRows shouldBe None
+    t.supportsFilter shouldBe false
+    t.supportsRowFilter shouldBe false
+    val (found, s) = viaSplits(t, ScanSpec())
+    s.parts.size shouldBe 4
+    found shouldBe scanned(deleted(largeAndSmall()))
+  }
+
+  test("scan an altered table with delete files by row group") {
+    val w = largeAndSmall()
+    w.alter("t", Seq(TableAlteration.AddColumn(Field("w", PType.Str))), () => Nil, false)
+    w.refresh()
+    val t = deleted(w)
+    t.supportsRowFilter shouldBe false
+    val filter     = ParquetFilter.col("id") < 100L
+    val (found, s) = viaSplits(t, ScanSpec())
+    (s.parts.size > 4) shouldBe true
+    found.size shouldBe 300019
+    val (few, fewer) = viaSplits(t, ScanSpec(filter = Some(filter)))
+    (fewer.parts.size < s.parts.size) shouldBe true
+    few.filter(_._1 < 100L) shouldBe found.filter(_._1 < 100L)
+  }
+
+  test("answer queries of a table with delete files alike with each optimization off") {
+    val t       = deleted(largeAndSmall())
+    val queries = Seq(
+      "select count(*) as c, min(id) as lo, max(id) as hi, sum(v) as s from t",
+      "select count(*) as c from t",
+      "select count(*) as c, max(id) as hi from t where id between 400000 and 400001",
+      "select v from t where id = 150000",
+      "select count(*) as c from t a join t b on a.id = b.id where b.v < 100",
+      "select count(*) as c from t tablesample reservoir (100 rows)"
+    )
+    def answers(off: String): Seq[Any] =
+      val e = WvletEngine(optimizer = OptimizerOptions.parse(off))
+      e.catalog.register(t)
+      queries.map { q =>
+        val unit = CompilationUnit.fromSqlString(q)
+        val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+          .compileSingleUnit(unit)
+        r.hasFailures shouldBe false
+        val query = unit.resolvedPlan.asInstanceOf[PackageDef].statements.head.asInstanceOf[Query]
+        e.execute(query)(using r.context).batches.flatMap(b => (0 until b.size).map(b.row(_).toSeq))
+      }
+    val expected = Seq(
+      Seq(Seq(300019L, 0L, 500009L)),
+      Seq(Seq(300019L)),
+      Seq(Seq(1L, 400000L)),
+      Seq(Seq(2L)),
+      Seq(Seq(11L)),
+      Seq(Seq(100L))
+    )
+    Seq("", "lstore_delete_file_scans", "log_catalog_pruning", "scan_row_filters").foreach { off =>
+      val found = answers(off).asInstanceOf[Seq[Seq[Seq[Any]]]]
+      found.head.map(_.take(3)) shouldBe expected.head
+      found.tail shouldBe expected.tail
+    }
+  }
+
+  test("find packed keys as boxed ones") {
+    val rnd                                          = scala.util.Random(7)
+    def column(t: PType, n: Int, of: () => Any): Vec = Vec.fromValues(
+      t,
+      Seq.fill(n)(
+        if rnd.nextInt(10) == 0 then
+          null
+        else
+          of()
+      )
+    )
+    val narrow = () => (rnd.nextInt(40) - 20).toLong
+    val wide   = () => rnd.nextInt(200).toLong * 1000003L * 1000003L
+    val any    =
+      () =>
+        rnd.nextInt(6) match
+          case 0 =>
+            Long.MaxValue
+          case 1 =>
+            Long.MinValue + 1
+          case _ =>
+            rnd.nextInt(20).toLong << 58
+    val int                                                     = () => rnd.nextInt(30) - 15
+    val shapes: Seq[(Seq[(PType, () => Any)], Option[Boolean])] = Seq(
+      (Seq(PType.Int64 -> narrow), Some(true)),
+      (Seq(PType.Int64 -> wide), Some(false)),
+      (Seq(PType.Int64 -> any), Some(false)),
+      (Seq(PType.Int64 -> narrow, PType.Int32 -> int), Some(true)),
+      (Seq(PType.Int64 -> wide, PType.Int32 -> int), Some(false)),
+      (Seq(PType.Int64 -> any, PType.Int32 -> int), None),
+      (Seq(PType.Str -> (() => s"k${rnd.nextInt(50)}")), None)
+    )
+    shapes.foreach { (columns, bitmap) =>
+      def batch(n: Int)   = Batch(columns.map((t, of) => column(t, n, of)).toArray, n)
+      val stored          = Seq(batch(60), batch(40))
+      val (packed, boxed) = (PackedKeys.of(stored), BoxedKeys.of(stored))
+      packed.map(_.isBitmap) shouldBe bitmap
+      val probe = batch(2000)
+      val out   = Array.fill(probe.size)(false)
+      boxed.mark(probe.columns, out)
+      (out.contains(true) && out.contains(false)) shouldBe true
+      packed.foreach { p =>
+        p.size shouldBe boxed.size
+        val found = Array.fill(probe.size)(false)
+        p.mark(probe.columns, found)
+        found.toSeq shouldBe out.toSeq
+      }
+    }
+    // Decimals too wide for a Long in some batches stay boxed
+    def decimals(p: Int, xs: BigDecimal*): Batch = Batch(
+      Array(Vec.fromValues(PType.Decimal(p, 0), xs.map(_.bigDecimal))),
+      xs.size
+    )
+    PackedKeys.of(Seq(decimals(18, 5))).isDefined shouldBe true
+    PackedKeys.of(Seq(decimals(38, 5))) shouldBe None
+    val out = Array.fill(3)(false)
+    DeleteKeySet
+      .of(Seq(decimals(38, 5)))
+      .mark(decimals(38, 5, 6, BigDecimal(10).pow(25)).columns, out)
+    out.toSeq shouldBe Seq(true, false, false)
+    // Long.MinValue marks empty slots, and a set of nulls has no key
+    PackedKeys.of(keys(Long.MinValue, Long.MaxValue)) shouldBe None
+    PackedKeys.of(Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(null))), 1))) shouldBe None
   }
 
 end LogDeleteFilesTest

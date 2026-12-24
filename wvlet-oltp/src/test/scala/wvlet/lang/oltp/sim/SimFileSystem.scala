@@ -500,6 +500,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   override def existsAsync(path: IOPath): Future[Boolean]        = Future.successful(exists(path))
   override def createSymlink(link: IOPath, target: IOPath): Unit = unsupported("symlinks")
   override def readSymlink(link: IOPath): IOPath                 = unsupported("symlinks")
+  // private[uni] in FileSystemBase, so they can't be marked as overrides here
+  def realPath(path: IOPath): IOPath            = unsupported("real paths")
+  def isSameFile(a: IOPath, b: IOPath): Boolean = unsupported("real paths")
 
 end SimFileSystem
 
