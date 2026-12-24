@@ -1,2 +1,2 @@
--- error: NOT_IMPLEMENTED does not support the table function range
-from range(1, 5)
+-- error: NOT_IMPLEMENTED does not support the table function pragma_version
+from pragma_version()

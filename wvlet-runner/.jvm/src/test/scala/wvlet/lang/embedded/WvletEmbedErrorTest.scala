@@ -70,9 +70,9 @@ class WvletEmbedErrorTest extends UniTest:
 
   test("should name what the engine doesn't support, and where to run it") {
     withFiles("a.xyz" -> "1") { engine =>
-      val (code, message) = fails(engine, "from range(1, 5)")
+      val (code, message) = fails(engine, "from pragma_version()")
       code shouldBe StatusCode.NOT_IMPLEMENTED
-      message shouldContain "the table function range"
+      message shouldContain "the table function pragma_version"
       message shouldContain "-t duckdb"
       fails(engine, "from 'a.xyz'")._2 shouldContain "reads Parquet, CSV, TSV, and JSON"
       fails(engine, """execute sql"create index i on t(a)" """)._2 shouldContain "-t duckdb"
