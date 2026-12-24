@@ -286,8 +286,8 @@ class LogExpiryModelTest extends UniTest:
           (at, pass.files, pass.partitionSets) shouldBe (at, expected._1, expected._2)
           (at, FullExpiry.files(storage).diff(FullExpiry.files(oracle))) shouldBe (at, Nil)
           (at, FullExpiry.files(oracle).diff(FullExpiry.files(storage))) shouldBe (at, Nil)
-          // Truncating the log may write a root, which reads the partition sets it merges
-          if storage.rootsPut == roots then
+          // Truncating the log may read the sets a new root merges, or those of a newer root
+          if storage.rootsPut == roots && pass.logBatches == 0 then
             (at, storage.reads.filter(_._2 > 1).toSeq) shouldBe (at, Nil)
         end if
       }
