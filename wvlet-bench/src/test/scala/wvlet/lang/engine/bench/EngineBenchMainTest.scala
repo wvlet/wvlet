@@ -330,4 +330,23 @@ class EngineBenchMainTest extends UniTest:
     env shouldContain "keys NoKeys"
   }
 
+  test("should take data on S3 for the distributed bench") {
+    DistBenchOption(data = "s3://b/tpch").validate()
+    DistBenchOption(data = "s3://b/tpch", s3Endpoint = Some("http://h:7070")).validate()
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", s3Endpoint = Some("http://h:7070")).validate()
+    ).getMessage shouldContain "--s3-endpoint"
+
+    DistributedBench.tablesOf(
+      "s3://b/d",
+      Seq(
+        "s3://b/d/nation.parquet",
+        "s3://b/d/orders/part-1.parquet",
+        "s3://b/d/orders/part-2.parquet",
+        "s3://b/d/customer.keys.json",
+        "s3://b/d/_tables"
+      )
+    ) shouldBe Seq("nation" -> "s3://b/d/nation.parquet", "orders" -> "s3://b/d/orders/*.parquet")
+  }
+
 end EngineBenchMainTest

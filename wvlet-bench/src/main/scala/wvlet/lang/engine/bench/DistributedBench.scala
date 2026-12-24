@@ -17,12 +17,17 @@ package bench
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.RemoteS3
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.distributed.*
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.cloud.storage.ObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.log.LogSupport
 
 import java.io.File
@@ -38,7 +43,8 @@ case class DistBenchOption(
       prefix = "--data",
       description =
         "A folder of the suite's <table>.parquet files, or <table>/ folders of Parquet files, at " +
-          "the same path on every host (required)"
+          "the same path on every host, or s3://<bucket>/<prefix>, which this process and the " +
+          "workers sign in to on their own (required)"
     )
     data: String = "",
     @option(
@@ -158,7 +164,8 @@ case class DistBenchOption(
     writeQuery: String = DistBenchOption.DefaultWriteQuery,
     @option(
       prefix = "--s3-endpoint",
-      description = "The endpoint of --write-to's S3 server, such as http://10.0.0.1:7070"
+      description =
+        "The endpoint of the S3 server of --data or --write-to, such as http://10.0.0.1:7070"
     )
     s3Endpoint: Option[String] = None,
     @option(
@@ -171,7 +178,7 @@ case class DistBenchOption(
   def validate(): Unit =
     if data.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("--data is required")
-    if !File(data).isDirectory then
+    if !isRemoteData && !File(data).isDirectory then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--data ${data} is not a folder")
     DistributedBench.suiteOf(suite)
     if expectedRows.nonEmpty && !File(expectedRows).isDirectory then
@@ -184,11 +191,13 @@ case class DistBenchOption(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"--expected-rows ${expectedRows} is where the distributed rows are written")
+    if s3Endpoint.isDefined && !isRemoteData && writeTo.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("--s3-endpoint needs --write-to, or --data on s3://")
     if writeTo.isEmpty then
-      if s3Endpoint.isDefined || writeQuery != DistBenchOption.DefaultWriteQuery then
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException("--write-query and --s3-endpoint need --write-to")
+      if writeQuery != DistBenchOption.DefaultWriteQuery then
+        throw StatusCode.INVALID_ARGUMENT.newException("--write-query needs --write-to")
     else if expectedRows.nonEmpty || queries.nonEmpty || stages || explain then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -220,6 +229,13 @@ case class DistBenchOption(
       info(f"${what}: before-query command took ${(System.nanoTime() - start) / 1e9}%.1f s")
 
   def workerList: Seq[String] = EngineBenchMain.list(workers)
+
+  /** Whether --data is on S3, not in a folder */
+  private[bench] def isRemoteData: Boolean = data.startsWith("s3://")
+
+  /** The settings of the S3 server of --data and --write-to */
+  private[bench] def s3Settings: S3Settings =
+    s3Endpoint.fold(S3Settings.default)(S3Settings.default.withPathStyle(true).withEndpoint(_))
 
   def disabled: Set[Optimization] = OptimizerOptions.parse(disable).disabled
 
@@ -296,18 +312,51 @@ object DistributedBench extends LogSupport:
       baseDir = suite.specPath,
       optimizer = OptimizerOptions.fromSystem().withDisabled(opts.disabled.toSeq*)
     )
-    suite
-      .tablesIn(opts.data)
-      .foreach { t =>
-        val folder = File(opts.data, t)
-        val path   =
-          if folder.isDirectory then
-            folder
-          else
-            File(opts.data, s"${t}.parquet")
-        e.catalog.registerParquet(t, path.getAbsolutePath)
-      }
+    if opts.isRemoteData then
+      remoteTables(opts).foreach((t, path) =>
+        e.catalog.register(ParquetSource(t, path, s3 = opts.s3Settings))
+      )
+    else
+      suite
+        .tablesIn(opts.data)
+        .foreach { t =>
+          val folder = File(opts.data, t)
+          val path   =
+            if folder.isDirectory then
+              folder
+            else
+              File(opts.data, s"${t}.parquet")
+          e.catalog.registerParquet(t, path.getAbsolutePath)
+        }
     e
+
+  end engine
+
+  /** The tables of --data on S3, each with its file or the glob of its folder's files */
+  private def remoteTables(opts: DistBenchOption): Seq[(String, String)] =
+    val root  = opts.data.stripSuffix("/")
+    val store = ObjectStore.s3(RemoteS3.config(opts.s3Settings))
+    val keys  =
+      try store.list(ObjectUri.parse(s"${root}/"), recursive = true).map(_.uri.toString)
+      finally store.close()
+    val tables = tablesOf(root, keys)
+    if tables.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"--data ${opts.data} has no Parquet files")
+    tables
+
+  /** The tables of the objects at `uris` under `root`, as [[remoteTables]] */
+  private[bench] def tablesOf(root: String, uris: Seq[String]): Seq[(String, String)] =
+    uris
+      .filter(u => u.startsWith(s"${root}/") && u.endsWith(".parquet"))
+      .map(_.stripPrefix(s"${root}/").split('/'))
+      .collect {
+        case Array(file) =>
+          file.stripSuffix(".parquet") -> s"${root}/${file}"
+        case Array(table, _) =>
+          table -> s"${root}/${table}/*.parquet"
+      }
+      .distinct
+      .sorted
 
   /**
     * Copy this JVM's class path to every ssh host at the same paths (`rsync -R`), and start remote
