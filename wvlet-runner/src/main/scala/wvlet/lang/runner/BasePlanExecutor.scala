@@ -355,6 +355,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   private var previewsGroups = false
 
+  /** Whether [[setGroupPreview]] is on */
+  def isGroupPreview: Boolean = previewsGroups
+
   /**
     * Show any value of each column for a query that ends in a `group by`, instead of the rows of
     * each group. For a CLI that only prints the result

@@ -119,7 +119,8 @@ class Notebook(conn: ServerConnection):
             querySelection = selection,
             isDebugRun = false,
             sessionId = Some(sessionId),
-            source = Some("wvlet-ui")
+            source = Some("wvlet-ui"),
+            groupPreview = true
           )
         )
         .map { r =>
