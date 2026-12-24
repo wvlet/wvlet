@@ -175,6 +175,8 @@ class FlowApiImpl(
           runStore.save(FlowJobs.recordOf(job, FlowRunRecord.STATE_CANCELLED, Some(Instant.now())))
       }
     if waiting.isDefined then
+      // Of the execution before the one that waited
+      workFolderRuns.stopCommands(r, principal)
       FlowRunActionResult(
         runId = r.runId,
         accepted = true,

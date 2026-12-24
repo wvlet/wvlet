@@ -415,6 +415,21 @@ class FlowShellTest extends UniTest:
     m.texts shouldBe List("run a", "run b")
   }
 
+  test("wait for the commands to resume when the batch is canceled before it starts") {
+    val m       = FakeMachine()
+    val stopped = StoppedRun(m)
+    val runId   = stopped.store.list().head.runId
+    val batch   = BatchExecutor(
+      m.executorOf(Map("c" -> StageCommand("run c", "run c")), ShellNeeds()),
+      stopped.items
+    )
+    batch.cancel()
+    batch.execute(runId, "a", "sh", List("a", "b", "c")).items.map(_.state).distinct shouldBe
+      List("cancelled")
+    m.canceled.size shouldBe 2
+    m.texts shouldBe List("run a", "run b")
+  }
+
   test("stop all commands at the timeout of the flow") {
     val m = FakeMachine()
     m.hangs = true

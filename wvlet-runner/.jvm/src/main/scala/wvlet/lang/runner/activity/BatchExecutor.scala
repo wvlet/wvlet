@@ -543,6 +543,8 @@ class BatchExecutor(
 
     var interrupted = false
     try
+      // Before the loop, which waits for the attempts to resume to confirm
+      handleCancelRequest()
       admitNext()
 
       while awaitingItems || (pending.nonEmpty && !cancelRequested) do
