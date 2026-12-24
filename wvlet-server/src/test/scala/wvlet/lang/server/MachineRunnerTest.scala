@@ -382,7 +382,11 @@ class MachineRunnerTest extends UniTest:
         Files.copy(Path.of("/bin/bash"), e.file("docker"))
         e.file("docker").toFile.setExecutable(true)
         Files.writeString(e.file("run"), "while [ ! -e stop ]; do sleep 0.1; done")
-        Files.writeString(e.file("update"), s"echo $$@ >> ${e.file("updates")}")
+        Files.writeString(
+          e.file("update"),
+          s"[ ! -e ${e.file("fail")} ] || exit 1; echo $$@ >> ${e.file("updates")}"
+        )
+        Files.createFile(e.file("fail"))
         e.runner()
         val test = e.submit(
           TaskSpec(
@@ -390,17 +394,28 @@ class MachineRunnerTest extends UniTest:
           )
         )
         e.await("the start")(Files.exists(e.file("now")))
-        val before = Files.readString(e.file("now"))
+        val before      = Files.readString(e.file("now"))
+        def now: String = Files.readString(e.file("now"))
+        // A benchmark that goes away before the container has moved
+        val canceled = e.submit(TaskSpec("true").withMachine("box-bench"))
+        e.await("the move")(now != before)
+        e.cancel(canceled)
+        e.await("the cores back")(now == before)
+        Files.delete(e.file("fail"))
+        e.await("the container's cores")(Files.exists(e.file("updates")))
+        Files.delete(e.file("updates"))
+        // Its own daemon doesn't disturb it
+        val daemon = "(setsid timeout 9 sh -c 'while :; do :; done' &)"
         val bench  = e.submit(
           TaskSpec(
-            s"${Cores}; echo $$WVLET_TASK_LOCK; cat updates; while [ ! -e go ]; do sleep 0.1; done"
+            s"${Cores}; echo $$WVLET_TASK_LOCK; cat updates; ${daemon}; sleep 6; while [ ! -e go ]; do sleep 0.1; done"
           ).withMachine("box-bench")
         )
         e.await("the benchmark")(e.log(bench).contains("c1"))
         e.job(bench).target shouldBe "box"
         e.log(bench) shouldContain "Cpus_allowed_list:\t1\nbench\n--cpuset-cpus 0,"
-        val beside = Files.readString(e.file("now"))
-        (beside == before) shouldBe false
+        e.await("the other cores")(now != before)
+        val beside = now
         // One that starts meanwhile, on a machine without its cores
         val later = e.submit(TaskSpec(Cores))
         e.awaitState(later, JobState.FINISHED)
@@ -408,9 +423,9 @@ class MachineRunnerTest extends UniTest:
         Files.createFile(e.file("go"))
         e.awaitState(bench, JobState.FINISHED)
         e.log(bench) shouldContain "No other program was seen using them"
-        e.await("the cores back")(Files.readString(e.file("now")) == before)
+        e.await("the cores back")(now == before)
         e.await("the container's cores back")(
-          Files.readString(e.file("updates")).linesIterator.size == 2
+          Files.readString(e.file("updates")).linesIterator.distinct.size == 2
         )
         Files.createFile(e.file("stop"))
         e.awaitState(test, JobState.FINISHED)
@@ -420,12 +435,29 @@ class MachineRunnerTest extends UniTest:
   test("should keep a benchmark waiting for programs that keep all cores, or report them") {
     if hasBenchCores then
       withEnv { e =>
-        val other = e.lockHolder(isExclusive = false)
+        // As share-machine: the `flock` that took the lock has ended
+        val script = ProcessBuilder(
+          "bash",
+          "-c",
+          s"exec 9>>${e.lock}; flock -s 9; touch ${e.file("held")}; exec sleep 100"
+        ).start()
+        e.await("the lock")(Files.exists(e.file("held")))
+        // A container's /proc/locks leaves out a lock whose `flock` has ended
+        val inode     = Files.getAttribute(e.lock, "unix:ino").toString
+        val isVisible = Files.readString(Path.of("/proc/locks")).contains(s":${inode} ")
+        val other     =
+          if isVisible then
+            script
+          else
+            script.destroyForcibly()
+            e.lockHolder(isExclusive = false)
         e.runner()
         val bench = e.submit(
           TaskSpec("echo begun; while [ ! -e go ]; do sleep 0.1; done").withMachine("box-bench")
         )
-        e.await("the reason")(e.job(bench).waitingReason.exists(_.contains("locked by a command")))
+        e.await("the reason")(e.job(bench).waitingReason.exists(_.contains("benchmark cores")))
+        // Others share the machine meanwhile
+        e.awaitState(e.submit(TaskSpec("true")), JobState.FINISHED)
         other.destroyForcibly()
         e.await("the start")(e.log(bench).contains("begun"))
         e.python("-c", "while True: pass")

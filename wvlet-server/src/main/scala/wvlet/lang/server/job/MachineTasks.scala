@@ -291,6 +291,11 @@ class MachineTasks(
       )
     if task.timeLimitSeconds < 1 || task.timeLimitSeconds > MaxTimeLimitSeconds then
       refuse(s"The time limit must be within 1 second and ${MaxTimeLimitSeconds / 86400} days")
+    if needsOf(task).bench && task.cpus > config.machines(machines.head).benchCores then
+      refuse(
+        s"${task.machine.get} has ${config.machines(machines.head).benchCores} CPUs, " +
+          s"and the task needs ${task.cpus}"
+      )
     if !machines.exists(m => needsOf(task).fitsIn(config.machines(m))) then
       refuse(
         s"No machine is large enough for ${task.cpus} CPUs and ${gigabytes(task.memoryBytes)}: " +
@@ -336,6 +341,9 @@ class MachineTasks(
         val id = t.job.jobId
         id -> (
           placement.machineOf(id) match
+            // Others can still share the machine
+            case Some(m) if t.waitsForMachine && needsOf(t.task).bench =>
+              s"other commands on ${m} have not left its benchmark cores"
             case Some(m) if t.waitsForMachine =>
               s"${m} is locked by a command that isn't in this queue"
             case Some(m) =>
@@ -508,7 +516,7 @@ class MachineTasks(
         t.leaseUntil = clock() + leaseMillis
         val waits = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
         // The first time it may just be taking the lock
-        if waits && t.waitsForMachine then
+        if waits && t.waitsForMachine && !needsOf(t.task).bench then
           lockedAt(request.machine) = clock()
         t.waitsForMachine = waits
       }

@@ -83,7 +83,7 @@ def processes():
     for folder in os.listdir("/proc"):
         if folder.isdigit():
             try:
-                f = Path("/proc", folder, "stat").read_text().rpartition(")")[2].split()
+                f = Path("/proc", folder, "stat").read_text(errors="replace").rpartition(")")[2].split()
             except OSError:
                 continue  # it ended
             if "2" not in (folder, f[1]):
@@ -118,8 +118,11 @@ class SharedCores:
         self.lock = open(path, "a")
         self.before = {}  # thread -> its cores before
         self.moved = set()  # containers
+        self.returned = set()  # containers that have all cores again
+        self.settling = 0  # how often to look again for what still has to get its cores back
         self.session = None  # of the command
-        self.has_all = self.try_lock()
+        # Linux lets a new holder pass a benchmark that waits
+        self.has_all = not lock_users(path)[1] and self.try_lock()
         if not self.has_all:
             self.move()
 
@@ -139,15 +142,16 @@ class SharedCores:
                 print(f"Can't move this command to other cores: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
     def step(self):
-        if self.has_all:
-            if lock_users(self.path)[1] and self.move():
+        is_wanted = lock_users(self.path)[1]
+        if not self.has_all and not is_wanted:
+            self.has_all = self.try_lock()
+        if is_wanted or not self.has_all:
+            is_off = self.move()  # also what started meanwhile
+            if self.has_all and is_off:
                 self.has_all = False
                 fcntl.flock(self.lock, fcntl.LOCK_UN)
-        elif self.try_lock():
-            self.has_all = True
+        elif self.settling:
             self.give_back()
-        else:
-            self.move()  # what started meanwhile
 
     def threads(self):
         found = processes()
@@ -160,6 +164,7 @@ class SharedCores:
     def move(self):
         """Whether everything is off the benchmark cores. A thread starts with the cores of its creator, so
         this looks again until it finds none to move"""
+        self.returned, self.settling = set(), 5
         again = True
         while again:
             again = False
@@ -178,16 +183,28 @@ class SharedCores:
         return self.moved == names
 
     def give_back(self):
-        for _, thread in self.threads():
-            try:
-                # Not a thread that the command itself keeps on some of the others
-                if thread in self.before or os.sched_getaffinity(thread) == self.rest:
-                    os.sched_setaffinity(thread, self.before.get(thread, self.all))
-            except (ProcessLookupError, PermissionError):
-                pass
-        for name in self.containers():
-            self.update(name, self.all)
-        self.before, self.moved = {}, set()
+        """Also when a benchmark went away before everything had moved. Looks again a few times, as a process or
+        container that starts now can still have the cores of before"""
+        again = True
+        while again:
+            again = False
+            for _, thread in self.threads():
+                try:
+                    cores = os.sched_getaffinity(thread)
+                    # Not a thread that the command itself keeps on some of the others
+                    if cores == self.rest or cores < self.rest and thread in self.before:
+                        os.sched_setaffinity(thread, self.before.get(thread, self.all))
+                        again = True
+                except (ProcessLookupError, PermissionError):
+                    pass
+        self.moved = set()
+        names = self.containers()
+        self.returned &= names
+        self.returned |= {name for name in names - self.returned if self.update(name, self.all)}
+        if self.returned == names:
+            self.settling -= 1
+            if not self.settling:
+                self.before = {}
 
     def containers(self):
         """The names of the containers that this command runs with `docker run --name`"""
@@ -220,20 +237,17 @@ class BenchCores:
         self.disturbed = {}  # program -> CPU seconds
         self.last = {}
 
-    def wait_for_strangers(self, machine_lock):
-        """Returns once whoever shares the machine makes room. Others, such as `flock -s`, don't"""
-        while True:
-            strangers = [p for p in lock_holders(machine_lock) - {os.getpid()} if not self.makes_room(p)]
-            if not strangers:
-                return
-            time.sleep(STEP)
+    def has_strangers(self, machine_lock):
+        """Whether someone shares the machine who doesn't make room, such as `flock -s`"""
+        return any(not self.makes_room(p, machine_lock) for p in lock_holders(machine_lock) - {os.getpid()})
 
-    def makes_room(self, pid):
+    def makes_room(self, pid, machine_lock):
         try:
             return any(os.path.realpath(f"/proc/{pid}/fd/{fd}") == os.path.realpath(self.path)
                        for fd in os.listdir(f"/proc/{pid}/fd"))
         except FileNotFoundError:
-            return True  # it ended
+            # The record names who took the lock. That can be a `flock` that ended, whose script still has it
+            return pid not in lock_holders(machine_lock)
         except OSError:
             return False
 
@@ -242,6 +256,7 @@ class BenchCores:
         # The command gets them. This process looks around on the other ones
         self.rest = os.sched_getaffinity(0) - self.cores
         self.last = processes()
+        self.others = {(pid, p[3]) for pid, p in self.last.items()}
 
     def watch(self, session, ended):
         while not ended.wait(self.LOOK):
@@ -255,8 +270,11 @@ class BenchCores:
             spent = used - (before[2] if before and before[3] == start else 0)
             if pid not in own and spent > self.ENOUGH * self.LOOK:
                 try:
-                    if os.sched_getaffinity(pid) & self.cores:
-                        name = Path(f"/proc/{pid}/comm").read_text().strip()
+                    cores = os.sched_getaffinity(pid)
+                    # Started since, and only there: a daemon of the command, such as a database
+                    is_own = cores <= self.cores and (pid, start) not in self.others
+                    if cores & self.cores and not is_own:
+                        name = Path(f"/proc/{pid}/comm").read_text(errors="replace").strip()
                         if not self.disturbed:
                             print(f"[bench cores] {name} may use them too. This timing is disturbed",
                                   file=sys.stderr, flush=True)
@@ -325,15 +343,19 @@ def supervise():
         lock = open(path, "a")
         if has_cores and task["onBenchCores"]:
             bench = BenchCores(path + ".cores", task["benchCores"])
-            bench.wait_for_strangers(path)
         if task["exclusive"]:
             fcntl.flock(lock, fcntl.LOCK_EX)
         else:
             # Join others that share it, but not past one that waits to have it alone: that one
             # would never get its turn
-            while lock_users(path) == (True, True):
-                time.sleep(1)
-            fcntl.flock(lock, fcntl.LOCK_SH)
+            while True:
+                while lock_users(path) == (True, True) or bench and bench.has_strangers(path):
+                    time.sleep(1)
+                fcntl.flock(lock, fcntl.LOCK_SH)
+                # One may have waited for the lock beside this one
+                if not bench or not bench.has_strangers(path):
+                    break
+                fcntl.flock(lock, fcntl.LOCK_UN)
             if bench:
                 bench.take()
             elif has_cores:
