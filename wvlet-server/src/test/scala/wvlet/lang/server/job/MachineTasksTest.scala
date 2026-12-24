@@ -85,6 +85,15 @@ class MachineTasksTest extends UniTest:
       TaskHeartbeatRequest(machine, ls.map(_.attempt))
     )
 
+    /** A heartbeat of a runner that can't get the machine's lock for the tasks */
+    def beatWaiting(machine: String, ls: LeasedTask*): Seq[TaskAttempt] =
+      tasks
+        .heartbeat(
+          runner,
+          TaskHeartbeatRequest(machine, ls.map(_.attempt), ls.map(_.attempt.jobId))
+        )
+        .unknown
+
     def pass(seconds: Int): Unit = (1 to seconds).foreach { _ =>
       clock.addAndGet(1000)
       tasks.tick()
@@ -156,6 +165,47 @@ class MachineTasksTest extends UniTest:
       e.state(wide) shouldBe JobState.CANCELED
       val heavy = e.submit(TaskSpec("heavy").withMachine("big").withMemoryBytes(100 * GB))
       e.reason(heavy) shouldBe "it needs 100 GB of memory, and big has 99 GB free"
+    }
+  }
+
+  test("should move a task for any machine off one that something outside has locked") {
+    withEnv { e =>
+      e.lease("big")
+      val pinned = e.submit(TaskSpec("bench").withMachine("big"))
+      val p      = e.lease("big").get
+      val free   = e.submit(TaskSpec("test"))
+      val large  = e.submit(TaskSpec("large").withCpus(10))
+      val f      = e.lease("big").get
+      val l      = e.lease("big").get
+      (f.attempt.jobId, l.attempt.jobId) shouldBe (free, large)
+      // There is no other machine yet
+      e.beatWaiting("big", p, f, l) shouldBe Nil
+      e.beatWaiting("big", p, f, l) shouldBe Nil
+      e.reason(free) shouldBe "big is locked by a command that isn't in this queue"
+      e.lease("small") shouldBe None
+      // Neither the pinned task nor the one too large for the other machine moves
+      e.beatWaiting("big", p, f, l) shouldBe Seq(f.attempt)
+      e.start(f, "big") shouldBe false
+      e.run("small").attempt.jobId shouldBe free
+      (e.job(free).target, e.state(pinned), e.state(large)) shouldBe
+        ("small", JobState.QUEUED, JobState.QUEUED)
+
+      // The next one goes past the locked machine, until a task got the lock
+      e.submit(TaskSpec("next"))
+      e.run("small").task.command shouldBe "next"
+      e.start(p, "big") shouldBe true
+      e.start(l, "big") shouldBe true
+      e.submit(TaskSpec("a").withCpus(3))
+      e.run("big").task.command shouldBe "a"
+    }
+    withEnv { e =>
+      e.lease("big")
+      e.submit(TaskSpec("test"))
+      val l = e.lease("big").get
+      e.lease("small")
+      // It may just be taking the lock
+      e.beatWaiting("big", l) shouldBe Nil
+      e.beatWaiting("big", l) shouldBe Seq(l.attempt)
     }
   }
 

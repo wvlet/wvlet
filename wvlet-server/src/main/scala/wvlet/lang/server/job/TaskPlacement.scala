@@ -99,6 +99,9 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
       }
       .toSeq
 
+  /** Whether `machine` can take a task beside those it has */
+  def hasRoom(needs: TaskNeeds, machine: String): Boolean = blocker(needs, machine).isEmpty
+
   // What keeps a task from starting on a machine that no older task holds
   private def blocker(needs: TaskNeeds, machine: String): Option[TaskWait] =
     val capacity   = machines(machine)
