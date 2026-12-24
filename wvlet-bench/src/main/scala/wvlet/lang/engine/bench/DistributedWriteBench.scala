@@ -16,7 +16,6 @@ package bench
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.model.plan.Relation
@@ -42,13 +41,9 @@ private[bench] object DistributedWriteBench extends LogSupport:
       outDir: File
   ): Unit =
     val (query, context) = compile(opts.writeQuery)
-    val s3               =
-      opts
-        .s3Endpoint
-        .fold(S3Settings.default)(S3Settings.default.withPathStyle(true).withEndpoint(_))
-    val warehouse = LogWarehouse(opts.writeTo, s3 = s3)
-    val writer    = TableWriter(local, _ => Some(warehouse))
-    val out       = File(outDir, "write.tsv").toPath
+    val warehouse        = LogWarehouse(opts.writeTo, s3 = opts.s3Settings)
+    val writer           = TableWriter(local, _ => Some(warehouse))
+    val out              = File(outDir, "write.tsv").toPath
     Files.writeString(out, Header + "\n")
     val source = summary(local, opts.writeQuery)
     // Of this run of the bench, so that another run can use the database again
