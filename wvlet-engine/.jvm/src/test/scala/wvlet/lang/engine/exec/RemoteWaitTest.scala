@@ -140,6 +140,71 @@ class RemoteWaitTest extends UniTest:
     }
   }
 
+  test("should fail no task when a spare thread can't be started") {
+    val started = AtomicInteger(0)
+    val pool    = FairPool(
+      1,
+      r =>
+        if started.incrementAndGet() > 1 then
+          throw OutOfMemoryError("test thread")
+        val t = Thread(r)
+        t.setDaemon(true)
+        t
+      ,
+      FairTaskQueue(),
+      4
+    )
+    try
+      val tasks = (0 until 10).map { i =>
+        pool.submit(
+          lending,
+          () =>
+            TaskRunner.awaitingRemote(Thread.sleep(2))
+            i
+        )
+      }
+      tasks.map(_.get(10, TimeUnit.SECONDS)) shouldBe (0 until 10)
+      started.get() > 1 shouldBe true
+      pool.spareThreads shouldBe 0
+    finally
+      pool.shutdown()
+  }
+
+  test("should count tasks that wait for remote reads as busy") {
+    withPool(2, 0) { pool =>
+      val waiting = CountDownLatch(2)
+      val done    = CountDownLatch(1)
+      val tasks   = (0 until 2).map(_ =>
+        pool.submit(
+          lending,
+          () =>
+            TaskRunner.awaitingRemote {
+              waiting.countDown()
+              done.await(10, TimeUnit.SECONDS)
+            }
+        )
+      )
+      waiting.await(10, TimeUnit.SECONDS) shouldBe true
+      pool.load.busy shouldBe 2
+      done.countDown()
+      tasks.foreach(_.get(10, TimeUnit.SECONDS))
+    }
+  }
+
+  test("should end its spare threads under local tasks once no remote read is left") {
+    withPool(1, 3) { pool =>
+      val tasks = (0 until 12).map(_ =>
+        pool.submit(lending, () => TaskRunner.awaitingRemote(Thread.sleep(20)))
+      )
+      tasks.foreach(_.get(10, TimeUnit.SECONDS))
+      pool.spareThreads > 0 shouldBe true
+      val deadline = System.nanoTime() + 20000000000L
+      while pool.spareThreads > 0 && System.nanoTime() < deadline do
+        pool.submit(lending, () => Thread.sleep(1)).get(10, TimeUnit.SECONDS)
+      pool.spareThreads shouldBe 0
+    }
+  }
+
   test("should end its spare threads once they are idle") {
     withPool(1, 3) { pool =>
       val tasks = (0 until 12).map(_ =>

@@ -102,6 +102,7 @@ class MorselOp(
 
   override def name: String            = s"Morsel[parallelism=${runner.parallelism}]"
   override def children: Seq[Operator] = segments.map(s => s.pipeline(s.scan))
+  private def localWindow: Int         = math.max(2, runner.parallelism * 2)
   private var started                  = false
   private var sequential: Operator     = null
   // Parts in output order: a task, or a segment run on the calling thread
@@ -115,8 +116,8 @@ class MorselOp(
   private val opened                   = mutable.ArrayBuffer.empty[ScanSplits]
   private var current: Iterator[Batch] = Iterator.empty
   private var streaming: Operator      = null
-  // How many parts are in flight: more of them once some wait for remote reads
-  private var window   = math.max(2, runner.parallelism * 2)
+  // How many parts are in flight: more of them while the open segment's wait for remote reads
+  private var window   = localWindow
   private var tailDone = false
   // With a row goal, the parts of the current round and how many of them aren't submitted yet
   private var round     = 0
@@ -422,8 +423,11 @@ class MorselOp(
 
   /** Starts submitting the parts of seg */
   private def openParts(seg: Segment, s: ScanSplits): Unit =
-    if s.remote && TaskGroup.lendsRemoteWaits then
-      window = math.max(window, runner.remoteWindow)
+    window =
+      if s.remote && TaskGroup.lendsRemoteWaits then
+        math.max(localWindow, runner.remoteWindow)
+      else
+        localWindow
     if rowGoal >= 0 && round == 0 then
       startRound(goalParts(s))
     opened += s

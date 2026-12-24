@@ -226,6 +226,10 @@ private[exec] final class FairPool(
   private val slots = FairPool.Slots(n)
   // Tasks waiting for a remote read
   private val lent = AtomicInteger(0)
+  // When the last wait for a remote read ended
+  @volatile
+  private var lastLentNanos = System.nanoTime()
+
   // The live threads beyond `n`
   private val spares = ConcurrentHashMap.newKeySet[Thread]()
 
@@ -244,32 +248,41 @@ private[exec] final class FairPool(
       body
     finally
       slots.take()
+      lastLentNanos = System.nanoTime()
       lent.decrementAndGet()
 
-  /** Start a thread when a task is queued, may run now, and no thread waits for one */
+  /**
+    * Start a thread when a task is queued, may run now, and no thread waits for one. It never
+    * fails: the callers hold a task that must end, and without the thread it waits for a worker
+    */
   private def addSpare(): Unit =
     if maxSpares > 0 && lent.get() > 0 && permits.availablePermits() > 0 &&
       !permits.hasQueuedThreads && slots.availablePermits() > 0 && !shutDown
     then
-      val t = spares.synchronized {
-        if spares.size >= maxSpares then
-          null
-        else
-          val t = threads.newThread(() => spare())
-          spares.add(t)
-          t
-      }
-      if t != null then
-        try
+      var t: Thread = null
+      try
+        spares.synchronized {
+          if spares.size < maxSpares then
+            t = threads.newThread(() => spare())
+            spares.add(t)
+        }
+        if t != null then
           t.start()
-        catch
-          case _: Throwable =>
-            // Out of threads or memory: the task waits for a worker
+      catch
+        case _: Throwable =>
+          // Out of threads or memory
+          if t != null then
             spares.remove(t)
+
+  /** Whether a spare thread took a task: local tasks don't keep it once remote reads have ended */
+  private def awaitSpareTask(): Boolean =
+    val sinceLent = System.nanoTime() - lastLentNanos
+    (lent.get() > 0 || sinceLent < FairPool.SpareIdleMillis * 1000000L) &&
+    permits.tryAcquire(FairPool.SpareIdleMillis, TimeUnit.MILLISECONDS)
 
   private def spare(): Unit =
     try
-      work(() => permits.tryAcquire(FairPool.SpareIdleMillis, TimeUnit.MILLISECONDS))
+      work(() => awaitSpareTask())
     finally
       spares.remove(Thread.currentThread())
       // A task submitted meanwhile may have counted on this thread
@@ -323,10 +336,10 @@ private[exec] final class FairPool(
       LockSupport.parkNanos(FairPool.RetryNanos)
     p
 
-  /** Busy workers and tasks no worker has taken yet */
+  /** Busy workers, those waiting for remote reads included, and tasks no worker has taken yet */
   def load: TaskRunner.Load = TaskRunner.Load(
     threads = n,
-    busy = math.min(n, n - slots.availablePermits()),
+    busy = math.min(n, n - slots.availablePermits() + lent.get()),
     waitingTasks = permits.availablePermits() + slots.getQueueLength
   )
 
