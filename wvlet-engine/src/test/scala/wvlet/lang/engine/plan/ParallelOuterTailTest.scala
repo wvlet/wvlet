@@ -47,10 +47,12 @@ class ParallelOuterTailTest extends UniTest:
 
   private def key: IndexedSeq[VExpr] = IndexedSeq(ColRef(0, PType.Int64, "k"))
 
-  /** A probe scan of two parts, matching every 7th build key and some keys past the build */
-  private def probe: ScanOp =
+  /** A probe scan of two parts, matching every `step`th build key and some keys past the build */
+  private def probe: ScanOp = probe(7)
+
+  private def probe(step: Int): ScanOp =
     def batch(keys: Array[Long]) = Batch(Array(longs(keys), longs(keys.map(_ * 10))), keys.length)
-    val all                      = (0L until BuildRows.toLong + 100 by 7).toArray
+    val all                      = (0L until BuildRows.toLong + 100 by step).toArray
     val t                        = Parts(
       "p",
       schema("p_"),
@@ -133,13 +135,14 @@ class ParallelOuterTailTest extends UniTest:
   }
 
   test("should stop grouping a tail whose rows are nearly all groups, apart from the parts") {
-    // The build rows' groups by a column where every 20th row repeats the one before it
+    // The build rows' groups by a column where every 20th row repeats the one before it, both of
+    // them unmatched
     def plan(keyAt: Int) =
       val keys = (0 until BuildRows).toArray
       val v    = longs(
         keys.map(i =>
           (
-            if i % 20 == 1 then
+            if i % 20 == 2 then
               i - 1
             else
               i
@@ -152,7 +155,8 @@ class ParallelOuterTailTest extends UniTest:
         Seq(Batch(Array(longs(keys.map(_.toLong)), v), BuildRows))
       )
       HashAggOp(
-        join(probe, ScanOp(t, t.schema, None, None), JoinKind.Right),
+        // Enough joined rows for the parts to stop grouping (PartialAggSkip.MinRows)
+        join(probe(5), ScanOp(t, t.schema, None, None), JoinKind.Right),
         IndexedSeq(ColRef(keyAt, PType.Int64, "g")),
         IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
         Schema(IndexedSeq(Field("g", PType.Int64), Field("n", PType.Int64)))
@@ -167,7 +171,7 @@ class ParallelOuterTailTest extends UniTest:
     (partialRows(3, adaptive = true) > grouped) shouldBe true
     // The probe's key is unique in the parts and NULL in the whole tail: one group per range
     rows(Parallelizer(plan(0), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(0))
-    (partialRows(0, adaptive = true) < BuildRows / 5) shouldBe true
+    (partialRows(0, adaptive = true) < BuildRows / 4) shouldBe true
   }
 
   test("should run the tail once without the toggle or for a small build") {
