@@ -1,5 +1,6 @@
 package wvlet.lang.runner
 
+import wvlet.lang.access.*
 import wvlet.lang.api.Span
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.Context
@@ -273,6 +274,36 @@ class RemoteFileTypesTest extends UniTest:
 
     val waited = runFlow(loaded, "waiting_flow", workEnv)
     waited.stageResults.flatMap(_.error).foreach(e => throw e)
+  }
+
+  test("run a flow of remote files as a user who isn't an admin") {
+    val url = put("as_user.parquet", numbers, "f1")
+    val dir = newFolder()
+    Files.writeString(
+      dir.resolve("f.wv"),
+      s"""flow as_user = {
+         |  stage a = from [[16]] as t(n)
+         |  stage b = from a | join '${url}' as f on a.n = f.n | select f.s.upper as u
+         |  stage c with { poll_interval: 10ms, timeout: 1m } =
+         |    from a | join '${url}' as f on a.n = f.n | select f.s as s | wait until _.s = 'ab'
+         |}""".stripMargin
+    )
+    val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val access  = InMemoryAccessControl(
+      AccessPolicy(grants =
+        Seq(Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")))
+      )
+    )
+    val loaded = FlowRunLauncher.loadFlows(
+      dir.toString,
+      workEnv,
+      Some(storedIn(workEnv)),
+      Principal("alice", org = Some("acme")),
+      access
+    )
+    val result = runFlow(loaded, "as_user", workEnv)
+    result.stageResults.flatMap(_.error).foreach(e => throw e)
+    result.stageResults.map(_.state).distinct shouldBe List(StageState.Success)
   }
 
   test("run a stage as loaded, or with the types of what it reaches only") {
