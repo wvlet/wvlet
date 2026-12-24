@@ -551,13 +551,42 @@ class MachineTasksTest extends UniTest:
           TaskSpec(" "),
           TaskSpec("x").withCpus(0),
           TaskSpec("x").withTimeLimitSeconds(0),
-          TaskSpec("x").withFolder("https://me:hunter2@host/x")
+          TaskSpec("x").withFolder("https://me:hunter2@host/x"),
+          TaskSpec("x").withName(" "),
+          TaskSpec("x").withName("a\nb"),
+          TaskSpec("x").withName("a\u202eb"),
+          TaskSpec("x").withName("x" * 101),
+          TaskSpec("x").withLabels(Map("PR" -> "1")),
+          TaskSpec("x").withLabels(Map("a/b" -> "1")),
+          TaskSpec("x").withLabels(Map("name" -> "1")),
+          TaskSpec("x").withLabels(Map("pr" -> "")),
+          TaskSpec("x").withLabels(Map("pr" -> "1" * 201)),
+          TaskSpec("x").withLabels((1 to 17).map(i => s"k${i}" -> "v").toMap)
         )
       do
         codeOf(e.submit(t)) shouldBe StatusCode.INVALID_ARGUMENT
       val err = intercept[WvletLangException](e.submit(TaskSpec("DB_PASSWORD=hunter2 make")))
       err.getMessage.contains("hunter2") shouldBe false
+      for t <- Seq(
+          TaskSpec("x").withName("DB_PASSWORD=hunter2"),
+          TaskSpec("x").withLabels(Map("url" -> "https://me:hunter2@host/x")),
+          TaskSpec("x").withLabels(Map("api_key" -> "hunter2"))
+        )
+      do
+        val e2 = intercept[WvletLangException](e.submit(t))
+        e2.getMessage shouldContain "The name or a label seems to hold a secret"
+        e2.getMessage.contains("hunter2") shouldBe false
       e.store.active() shouldBe Nil
+    }
+  }
+
+  test("should place tasks without reading their names and labels") {
+    withEnv { e =>
+      val claims = Map("machine" -> "small", "exclusive" -> "true", "cpus" -> "20")
+      val id     = e.submit(TaskSpec("x").withMachine("big").withName("small").withLabels(claims))
+      val same   = e.submit(TaskSpec("x").withMachine("big"))
+      e.lease("small") shouldBe None
+      Set(e.lease("big"), e.lease("big")).flatten.map(_.attempt.jobId) shouldBe Set(id, same)
     }
   }
 

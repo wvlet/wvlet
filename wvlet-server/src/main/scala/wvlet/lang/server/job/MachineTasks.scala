@@ -307,6 +307,9 @@ class MachineTasks(
     // Without quoting it
     if texts.exists(CommandSecrets.isIn) then
       refuse(SecretInCommand)
+    TaskLabels.problem(task.name, task.labels).foreach(refuse)
+    if CommandSecrets.isInLabels(task.name, task.labels) then
+      refuse("The name or a label seems to hold a secret, which the job history would keep")
     if task.cpus < 1 || task.memoryBytes < 1 then
       refuse("A task needs at least 1 CPU and some memory")
     if task.exclusive && needsOf(task).bench then

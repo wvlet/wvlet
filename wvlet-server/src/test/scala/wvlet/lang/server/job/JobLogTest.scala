@@ -202,11 +202,10 @@ class JobLogTest extends UniTest:
     }
   }
 
-  test("should go on with a log of format version 3, which older builds refuse from then on") {
-    val (_, uri) = newLog()
-    val storage  = LogDatabases.operatorStorage(s"${uri}/${JobStore.LogFolder}")
+  private def copyLog(zipFile: String, uri: String) =
+    val storage = LogDatabases.operatorStorage(s"${uri}/${JobStore.LogFolder}")
     Using.resource(
-      ZipInputStream(getClass.getResourceAsStream("/wvlet/lang/server/job/job-log-v3.zip"))
+      ZipInputStream(getClass.getResourceAsStream(s"/wvlet/lang/server/job/${zipFile}"))
     ) { zip =>
       Iterator
         .continually(zip.getNextEntry)
@@ -214,19 +213,41 @@ class JobLogTest extends UniTest:
         .filterNot(_.isDirectory)
         .foreach(e => storage.putIfAbsent(e.getName, zip.readAllBytes()))
     }
-    val old = String(storage.read("format.json").get)
-    old shouldContain "wvlet-jobs/3"
-    val before =
-      withStore(host().withLog(uri)) { s =>
-        jobs(s).map(j => j.jobId -> j.state) shouldBe
-          Seq("done" -> JobState.FAILED, "running" -> JobState.RUNNING, "waits" -> JobState.QUEUED)
-        s.write(Seq(JobWrite.Create(job("new"))))
-        jobs(s)
-      }
-    // The same log under a new label
-    String(storage.read("format.json").get) shouldBe old.replace("wvlet-jobs/3", "wvlet-jobs/4")
-    withStore(host().withLog(uri))(jobs(_) shouldBe before)
-  }
+    storage
+
+  for (version, states) <- Seq(
+      3 ->
+        Seq("done" -> JobState.FAILED, "running" -> JobState.RUNNING, "waits" -> JobState.QUEUED),
+      4 ->
+        Seq(
+          "done"       -> JobState.FAILED,
+          "task-done"  -> JobState.FAILED,
+          "task-runs"  -> JobState.RUNNING,
+          "task-waits" -> JobState.QUEUED,
+          "waits"      -> JobState.QUEUED
+        )
+    )
+  do
+    test(
+      s"should go on with a log of format version ${version}, which older builds refuse from then on"
+    ) {
+      val (_, uri) = newLog()
+      val storage  = copyLog(s"job-log-v${version}.zip", uri)
+      val old      = String(storage.read("format.json").get)
+      old shouldContain s"wvlet-jobs/${version}"
+      val before =
+        withStore(host().withLog(uri)) { s =>
+          jobs(s).map(j => j.jobId -> j.state) shouldBe states
+          s.write(Seq(JobWrite.Create(job("new"))))
+          jobs(s)
+        }
+      // The same log under a new label
+      String(storage.read("format.json").get) shouldBe
+        old.replace(s"wvlet-jobs/${version}", s"wvlet-jobs/${JobStore.FormatVersion}")
+      withStore(host().withLog(uri))(jobs(_) shouldBe before)
+    }
+
+  end for
 
   test("should refuse a log of another format without touching it") {
     val (objects, uri) = newLog()

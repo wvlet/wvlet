@@ -44,6 +44,7 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.ItemRecord
 import wvlet.lang.runner.activity.ItemState
 import wvlet.lang.runner.activity.ItemStore
+import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.StageCommand
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
@@ -743,6 +744,7 @@ class FlowExecutor(
               case (_, Some(shell)) =>
                 val commands =
                   runShellStage(
+                    flow.name.name,
                     typedStage,
                     shell,
                     runId,
@@ -768,6 +770,7 @@ class FlowExecutor(
                 activityItems.put(ls.name, items)
               case (None, None) =>
                 materialize(typedStage)
+            end match
             // Deliver the materialized output to activation sinks. A missing sink logs the
             // delivery instead of failing (local stub); a sink exception fails the attempt
             // and follows the stage's retry policy
@@ -1737,6 +1740,7 @@ class FlowExecutor(
     * command. Returns their number
     */
   private def runShellStage(
+      flowName: String,
       ls: FlowLowering.LoweredStage,
       shell: FlowShell,
       runId: String,
@@ -1755,7 +1759,7 @@ class FlowExecutor(
     )
     val commands =
       try
-        commandsOf(ls, shell, table, materialize)
+        commandsOf(flowName, ls, shell, table, materialize)
       catch
         case NonFatal(e) =>
           // A stage that runs after a failure reads the rows of commands, not the values
@@ -1839,6 +1843,7 @@ class FlowExecutor(
 
   /** The commands of a stage by item key, in the order of the keys */
   private def commandsOf(
+      flowName: String,
       ls: FlowLowering.LoweredStage,
       shell: FlowShell,
       table: String,
@@ -1884,7 +1889,12 @@ class FlowExecutor(
           (texts.head, texts.tail)
         else
           (ls.name, texts)
-      key -> StageCommand(command.render(filled), command.textOf(filled))
+      key ->
+        StageCommand(
+          command.render(filled),
+          command.textOf(filled),
+          CommandOrigin(flowName, ls.name, shell.forEachKey.map(_ => key))
+        )
     }
     commands
       .groupBy(_._1)
