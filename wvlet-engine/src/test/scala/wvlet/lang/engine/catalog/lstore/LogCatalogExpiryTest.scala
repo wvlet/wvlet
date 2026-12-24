@@ -352,6 +352,7 @@ class LogCatalogExpiryTest extends UniTest:
 
   private val day = 24L * 3600 * 1000
 
+  // The passes run past the grace period and the day of files that the next pass looks at again
   // Ten tables with one root partition set each, after a first pass that checked all of them
   private def checkedTables(storage: LogStorage): LogCatalog =
     val c = LogCatalog.create(storage)
@@ -360,14 +361,14 @@ class LogCatalogExpiryTest extends UniTest:
       val t = c.latest.tableId(s"t${i}").get
       committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, s"data/${i}"))))))
     c.compact()
-    c.expire(keepLast(1), now = System.currentTimeMillis() + 4 * day)
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 6 * day)
     c
 
   test("should read no partition set when nothing expired since the last pass") {
     val storage = CountingStorage()
     val c       = checkedTables(storage)
     storage.reads.clear()
-    c.expire(keepLast(1), now = System.currentTimeMillis() + 5 * day).files shouldBe 0
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 7 * day).files shouldBe 0
     storage.reads.toSeq shouldBe Nil
   }
 
@@ -387,11 +388,11 @@ class LogCatalogExpiryTest extends UniTest:
         )
       )
     c.compact()
-    c.expire(keepLast(1), now = System.currentTimeMillis() + 4 * day)
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 6 * day)
     (c.latest.horizon > 0) shouldBe true
     c.relations.root.get.tables(t).absorbed.size shouldBe 3
     storage.reads.clear()
-    c.expire(keepLast(1), now = System.currentTimeMillis() + 5 * day).files shouldBe 0
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 7 * day).files shouldBe 0
     storage.reads.toSeq shouldBe Nil
   }
 
@@ -409,10 +410,10 @@ class LogCatalogExpiryTest extends UniTest:
   test("should check every partition set again 30 days after the last full check") {
     val storage = CountingStorage()
     val c       = checkedTables(storage)
-    PassRecord.read(storage, System.currentTimeMillis() + 5 * day).isDefined shouldBe true
-    PassRecord.read(storage, System.currentTimeMillis() + 35 * day) shouldBe None
+    PassRecord.read(storage, System.currentTimeMillis() + 7 * day).isDefined shouldBe true
+    PassRecord.read(storage, System.currentTimeMillis() + 37 * day) shouldBe None
     storage.put(PassRecord.path, "{".getBytes)
-    PassRecord.read(storage, System.currentTimeMillis() + 5 * day) shouldBe None
+    PassRecord.read(storage, System.currentTimeMillis() + 7 * day) shouldBe None
   }
 
 end LogCatalogExpiryTest
