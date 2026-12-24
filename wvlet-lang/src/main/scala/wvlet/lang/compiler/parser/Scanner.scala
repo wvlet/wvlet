@@ -640,10 +640,13 @@ object Scanner:
   sealed trait Region:
     def outer: Region
 
-  // Inside an interpolated string that opens at `start`
-  case class InString(multiline: Boolean, start: Int, outer: Region) extends Region
-  case class InBackquoteString(outer: Region)                        extends Region
-  case class InBraces(outer: Region)                                 extends Region
+  // Inside an interpolated string that opens at `start`. With `keepsDollarEscape`, only \${ is an
+  // escape of a dollar, and \$ stays as it is
+  case class InString(multiline: Boolean, keepsDollarEscape: Boolean, start: Int, outer: Region)
+      extends Region
+
+  case class InBackquoteString(outer: Region) extends Region
+  case class InBraces(outer: Region)          extends Region
   // Between a string part and the ${ of the hole after it
   case class BeforeHole(outer: Region) extends Region
 

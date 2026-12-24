@@ -502,6 +502,31 @@ flow investigate_customers = {
 - A rerun reuses failed items, so a stage retry (`retries:`) repeats their failure. Set `retry_failed: true` to run them again under a new attempt. Cancelled items run again only when the run is resumed, not on a stage retry.
 - Cancelling a run stops admitting items and asks running ones to stop. An item stays `cancelling` until its worker confirms, then becomes `cancelled`; a late result still lands. The run waits up to 60s for confirmation, then ends with unconfirmed items still `cancelling`. Effects that already happened are not undone.
 
+### Shell commands with sh
+
+`sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
+
+:::note
+Commands are checked, but nothing runs them yet: a flow fails at such a stage with a message that it needs a server with machines.
+:::
+
+```wvlet
+flow test_commit(commit: string) = {
+  stage full with { cpus: 6, memory: '21GB', timeout: 90m } = sh"run-tests ${commit}"
+  stage suites = from [['core'], ['server']] as t(suite)
+  stage shard with { cpus: 2 } = from suites | for each _.suite sh"run-tests ${commit} ${_.suite}"
+  stage failures = from shard | where state != 'succeeded' | select item_key, exit_code
+}
+```
+
+- `${...}` is a value of the flow: a parameter, or a column of the input after `for each`. `$HOME`, `$x`, and `$(date)` are the shell's own. Write `\${x}` for the shell's `${x}`, and use `sh"""..."""` for several lines.
+- A value is always one word of data, never code: `${...}` stands alone, inside a word, or inside `"..."`. It is an error inside `'...'`, `$(...)`, `$((...))`, `[[...]]`, backquotes, comments, and heredocs, and where it would choose the program. Set a shell variable first to use a value there: `x=${commit}; echo "$(git show "$x")"`.
+- A value with a `$` or a backquote is refused, as some shell features run code inside a value. Programs that run their arguments as code, such as `ssh host ${x}` or `bash -c ${x}`, still do so: don't pass them values you don't trust.
+- The command stops at the first line or part of a pipe that fails (`set -eo pipefail`).
+- Settings in `with { }` are `machine`, `cpus`, `memory`, `exclusive`, `folder`, `timeout`, `concurrency`, `retry_uncertain`, and the retry settings of every stage. An unknown setting is an error.
+- The stage output has one row per command: `item_key`, `state`, `attempts`, `output`, `error`, `exit_code`, `machine`, `started_at`, `ended_at`, and `job_id`.
+- A command is the last step of its stage, and it can't be used in other queries.
+
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
 
 `-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever:

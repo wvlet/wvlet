@@ -14,6 +14,7 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.TermName
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.RelationType
@@ -433,3 +434,50 @@ case class FlowActivity(child: Relation, activityType: Expression, span: Span) e
   */
 case class ForEachFanOut(child: Relation, keyExpr: Expression, activity: FlowActivity, span: Span)
     extends UnaryFlowOp
+
+/**
+  * FlowShell runs a shell command on a machine of the server. It is always the whole body of a
+  * stage:
+  * {{{
+  * stage full with { cpus: 6 } = sh"run-tests ${commit}"
+  * stage shard = from suites | for each _.suite sh"run-tests ${_.suite}"
+  * }}}
+  *
+  * @param child
+  *   The input relation, or an [[EmptyRelation]] for a command without `for each`
+  * @param forEachKey
+  *   The `for each` key. The command runs once per distinct key
+  * @param command
+  *   The command. Its expressions are values, which never become code of the shell
+  * @param span
+  *   Source location
+  */
+case class FlowShell(
+    child: Relation,
+    forEachKey: Option[Expression],
+    command: InterpolatedString,
+    span: Span
+) extends UnaryFlowOp:
+  override def relationType: RelationType = FlowShell.resultType
+
+object FlowShell:
+  /** The interpolation prefix of a command */
+  val Prefix = "sh"
+
+  /** One row per command */
+  val resultType: SchemaType = SchemaType(
+    None,
+    Name.typeName("shell_result"),
+    List(
+      NamedType(Name.termName("item_key"), StringType),
+      NamedType(Name.termName("state"), StringType),
+      NamedType(Name.termName("attempts"), IntType),
+      NamedType(Name.termName("output"), StringType),
+      NamedType(Name.termName("error"), StringType),
+      NamedType(Name.termName("exit_code"), IntType),
+      NamedType(Name.termName("machine"), StringType),
+      NamedType(Name.termName("started_at"), TimestampType(TimestampField.TIMESTAMP, true)),
+      NamedType(Name.termName("ended_at"), TimestampType(TimestampField.TIMESTAMP, true)),
+      NamedType(Name.termName("job_id"), StringType)
+    )
+  )

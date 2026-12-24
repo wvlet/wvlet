@@ -348,6 +348,7 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
 | `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
+| `stage x = sh"cmd ${p}"` | A shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Checked, but nothing runs it yet |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]
