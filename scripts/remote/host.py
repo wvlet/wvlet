@@ -251,7 +251,8 @@ def main(args):
     record(state="waiting", waits_for="a test slot", command=args, queued_at=now())
     # Before the machine lock: cached after the first build, and slow only when the Dockerfile changes
     with open(ROOT / "image.lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)  # two builds of the same new image fail
+        # Two builds of the same new image at once fail
+        wait_for(lambda: fcntl.flock(f, fcntl.LOCK_EX), "the image build of another run")
         sh("docker", "build", "-q", "-t", image, "--build-arg", f"CI_UID={os.getuid()}", "--build-arg",
            f"CI_GID={os.getgid()}", BIN)
     held = []
