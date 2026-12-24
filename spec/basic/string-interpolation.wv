@@ -35,3 +35,22 @@ test _.rows should be [['id: !']]
 select s"${2024}"
 test _.rows should be [['2024']]
 ;
+
+-- Triple-quoted strings interpolate too, and quotes need no escape
+val part = 'b'
+select s"""a "${part}" ${1 + 1}"""
+test _.rows should be [['a "b" 2']]
+;
+
+-- Only \${ is an escape in a triple-quoted string
+select s"""\${x} \$y $z \n"""
+test _.rows should be [['${x} \$y $z \n']]
+;
+
+val n = 4
+from sql"""
+  select ${n} as "x",
+         ${n + 1} as y
+"""
+test _.rows should be [[4, 5]]
+;

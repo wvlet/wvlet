@@ -182,10 +182,18 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       else
         // Single-line string interpolation
         getStringPart(multiline = false)
+    else if current.token == WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX then
+      currentRegion = InString(true, currentRegion)
+      // Skip the three opening quotes
+      nextRawChar()
+      nextRawChar()
+      nextRawChar()
+      getStringPart(multiline = true)
     else
       super.getDoubleQuoteString(WvletToken.DOUBLE_QUOTE_STRING)
   end getDoubleQuoteString
 
+  @tailrec
   private def getStringPart(multiline: Boolean): Unit =
     (ch: @switch) match
       case '"' => // end of string
@@ -194,11 +202,10 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
           if isTripleQuote() then
             flushTokenString()
             current.token = WvletToken.STRING_PART
+            // Exit the string interpolation scope
+            currentRegion = currentRegion.outer
           else
             getStringPart(multiline)
-          // Exit the string interpolation scope
-          if currentRegion.outer != null then
-            currentRegion = currentRegion.outer
         else
           // Last part of the interpolated string
           nextChar()
@@ -210,7 +217,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       case '\\' =>
         // escape character
         lookAheadChar() match
-          case '$' | '"' =>
+          case '$' | '"' if !multiline || (lookAheadChar() == '$' && lookAheadChar(1) == '{') =>
             nextRawChar() // skip '\'
             putChar(ch)
             nextRawChar()
@@ -229,8 +236,16 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             putChar(ch)
             nextChar()
             getStringPart(multiline)
+      case SU if multiline && !isAtEnd =>
+        putChar(ch)
+        nextRawChar()
+        getStringPart(multiline)
       case SU =>
-        reportError(s"unexpected end of file in string interpolation", offset)
+        failUnclosed("string", offset)
+        // Text being typed: leave the string so that the scan reaches the end of the file
+        flushTokenString()
+        current.token = STRING_PART
+        currentRegion = currentRegion.outer
       case _ =>
         putChar(ch)
         nextRawChar()

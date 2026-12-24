@@ -35,7 +35,8 @@ SQL uses single quotes for strings and double quotes for names, so `"name"` mean
 | `"double quote"` | Same as single quote strings |
 | `"""triple quote string"""` | Multi-line strings |
 | `` `back quote` `` | Column or table name, which requires quotations |
-| `s"... ${expr} ..."` | Interpolated string with expressions |
+| `s"... ${expr} ..."` | Interpolated string with expressions. Write `\${` for a literal `${` |
+| `s"""... ${expr} ..."""` | Interpolated string over several lines. `"` and `\` need no escape; only `\${` is one. `sql"""` and `json"""` interpolate the same way |
 | ``s`... ${expr} ...` `` | Interpolated backquote string: a name built from expressions, such as ``s`events_${d}` `` |
 | `sql"sql expr"` | SQL expression used for inline expansion |
 | `sql" ... ${expr} ..."` | Interpolated SQL expression with embedded expressions |

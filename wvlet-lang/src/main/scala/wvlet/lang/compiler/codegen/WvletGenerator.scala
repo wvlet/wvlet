@@ -1703,7 +1703,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           def doc(e: Expression): Doc =
             e match
               case s: StringPart =>
-                text(s.value)
+                val escaped = s.value.replace("${", "\\${")
+                text(
+                  if i.isTripleQuote then
+                    escaped
+                  else
+                    escaped.replace("\"", "\\\"")
+                )
               case other =>
                 text("$") + brace(expr(e))
 

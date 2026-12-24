@@ -4864,9 +4864,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           nextPart()
         case _ =>
 
-    while scanner.lookAhead().token == WvletToken.STRING_PART do
+    if scanner.lookAhead().token == WvletToken.STRING_PART then
       nextPart()
-    if scanner.lookAhead().token.isStringLiteral then
+    else if scanner.lookAhead().token.isStringLiteral then
       val part = consumeToken()
       parts += StringPart(part.str, part.span)
 
