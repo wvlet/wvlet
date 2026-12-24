@@ -15,7 +15,7 @@ import scala.jdk.CollectionConverters.*
 
 /**
   * What queries that need few rows or none request of remote files (`row_count_scans`,
-  * `limit_first_parts`)
+  * `limit_first_parts`, `footer_min_max`)
   */
 class SmallReadsTest extends UniTest:
   private val dir    = Files.createTempDirectory("wvlet-small-reads")
@@ -91,6 +91,74 @@ class SmallReadsTest extends UniTest:
   test("should read a column for the row count with row_count_scans off") {
     reads(s"from '${file}' agg _.count as c", Optimization.RowCountScans) shouldBe
       (Seq(Seq(100000L)), 10)
+  }
+
+  test("should answer min and max from the footers of remote files") {
+    val q = "agg id.min as a, id.max as b"
+    reads(s"from '${file}' ${q}") shouldBe (Seq(Seq(0L, 99999L)), 0)
+    reads(s"from '${glob}' ${q}") shouldBe (Seq(Seq(0L, 299999L)), 0)
+    reads(s"from '${file}' select g + 0 as g, id as i agg i.max as b") shouldBe
+      (Seq(Seq(99999L)), 0)
+    reads(s"from '${file}' ${q}", Optimization.FooterMinMax) shouldBe (Seq(Seq(0L, 99999L)), 10)
+  }
+
+  test("should read the data when the footers can't tell a min or max") {
+    for q <- Seq(
+        "agg s.min as a",
+        "agg id.min as a, id.sum as b",
+        "agg (id + 1).min as a",
+        "where g = 5 agg id.min as a",
+        "group by g agg id.min as a"
+      )
+    do
+      val (_, n) = reads(s"from '${file}' ${q}")
+      n > 0 shouldBe true
+  }
+
+  // Integers of each width and sign, dates, and columns with NULLs or only NULLs
+  private val typed =
+    val p = dir.resolve("typed.parquet")
+    val c = DriverManager.getConnection("jdbc:duckdb:")
+    try c
+        .createStatement()
+        .execute(
+          s"""copy (select (i - 128)::tinyint as i8, (i * 200 - 32768)::smallint as i16,
+             |    (i * 8000000 - 1000000000)::int as i32, (i - 100)::bigint * 90000000000000000 as i64,
+             |    (i % 256)::utinyint as u8, (4294967295 - i)::uinteger as u32,
+             |    (18446744073709551615 - i::hugeint)::ubigint as u64,
+             |    date '1969-12-01' + i::int as d,
+             |    timestamp '1969-12-01 00:00:00' + to_hours(i) as ts,
+             |    (i / 7.0)::decimal(9, 2) as dec, i / 3.0::double as f,
+             |    case when i > 100 then i end as some_nulls, null::int as no_values
+             |  from range(200) t(i)) to '${p}' (format parquet, row_group_size 2048)""".stripMargin
+        )
+    finally c.close()
+    p
+
+  test("should return the same min and max with and without footer_min_max") {
+    val columns = "i8,i16,i32,i64,u8,u32,u64,d,ts,dec,f,some_nulls,no_values".split(",")
+    val ranges  = columns.map(c => s"agg ${c}.min as a, ${c}.max as b").toSeq
+    for
+      (path, qs) <- Seq(
+        typed.toString       -> (ranges :+ "agg i32.min as a, d.max as b, some_nulls.min as c"),
+        s"${dir}/f*.parquet" -> Seq("agg id.min as a, g.max as b, s.max as c", "agg id.max as b"),
+        partitioned.toString -> Seq("agg id.min as a, p.max as b", "agg id.min as a, g.max as b"),
+        s"${dir}/*.parquet"  -> Seq("agg id.min as a")
+      )
+      q <- qs
+    do
+      val all = run(s"from '${path}' ${q}", engineWith())
+      all.size shouldBe 1
+      all shouldBe run(s"from '${path}' ${q}", engineWith(Optimization.FooterMinMax))
+  }
+
+  test("should see the min and max of a file rewritten by the same engine's user") {
+    val p      = dir.resolve("again.parquet")
+    val engine = engineWith()
+    Files.copy(files.head, p)
+    run(s"from '${p}' agg id.max as b", engine) shouldBe Seq(Seq(99999L))
+    Files.copy(files.last, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    run(s"from '${p}' agg id.max as b", engine) shouldBe Seq(Seq(299999L))
   }
 
   test("should read as many row groups as a limit needs") {

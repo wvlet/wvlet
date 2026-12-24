@@ -226,6 +226,7 @@ object Optimizer:
     ReduceWindowKeys,
     LateColumns,
     PruneColumns,
+    FooterMinMax,
     PushScanFilters,
     PruneLogFiles
   )

@@ -542,6 +542,13 @@ enum Optimization(val name: String):
     */
   case RowCountScans extends Optimization("row_count_scans")
 
+  /**
+    * Answer `min` and `max` of integer and date columns of whole Parquet files from their footers,
+    * reading no data, in an aggregation without keys that computes only those over an unfiltered
+    * scan. Off, it reads the columns
+    */
+  case FooterMinMax extends Optimization("footer_min_max")
+
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
   /**

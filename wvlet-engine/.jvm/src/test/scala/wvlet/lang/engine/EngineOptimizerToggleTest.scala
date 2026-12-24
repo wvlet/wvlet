@@ -745,6 +745,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.RowCountScans ->
       "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.FooterMinMax ->
+      "No golden TPC-H or TPC-DS plan has only the min or max of an unfiltered table",
     // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
     Optimization.UnionFindComponents ->
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",
@@ -778,6 +781,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.LateColumns,
     Optimization.PruneAggregates,
     Optimization.RowCountScans,
+    Optimization.FooterMinMax,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,
