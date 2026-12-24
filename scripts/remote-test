@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/remote-test '<sbt command>'...   run sbt commands, e.g. 'langJVM/testOnly *SqlParserTest'
+Usage: scripts/remote-test '<sbt command>'...   run sbt commands, e.g. 'langJVM/testOnly *DataTypeParserTest'
        scripts/remote-test --full [--force]     format, JVM compile, and CI's three "Scala 3" jobs
 
 Tests the working tree as it is, with uncommitted and untracked files that git doesn't ignore.

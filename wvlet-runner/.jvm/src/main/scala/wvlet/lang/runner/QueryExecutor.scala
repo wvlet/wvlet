@@ -13,11 +13,9 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
-import wvlet.lang.api.Span
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -398,7 +396,7 @@ class QueryExecutor(
             logStatement(
               SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
             )
-            allowOwnTable(staging)
+            AccessCheck.allowOwnTable(staging)
             staging
           }
         )
@@ -415,11 +413,6 @@ class QueryExecutor(
     (rewritten, staged.values.toList)
 
   end stageSourceTables
-
-  // The caller's grants were checked on the tables it reads, and can't name this one
-  private def allowOwnTable(name: String)(using Context): Unit = AccessCheck.allowOwnTable(
-    TableName.parse(DoubleQuotedIdentifier(name, Span.NoSpan).fullName)
-  )
 
   def executeSingleSpec(sourceFolder: String, file: String): QueryResult =
     val compiler = Compiler(
@@ -1100,7 +1093,7 @@ class QueryExecutor(
             ).execute(flow, args = rf.args)
           }
 
-      val summaryTable = s"__wv_flow_run_${flowResult.runId.toLowerCase}"
+      val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
       writeSummaryTable(
         summaryTable,
         List(
@@ -1276,7 +1269,8 @@ class QueryExecutor(
               session.callProcedure(ct)
             case None =>
               callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
-        val summaryTable = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        val summaryTable =
+          s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
@@ -1299,6 +1293,7 @@ class QueryExecutor(
       columns: List[(String, DataType)],
       rows: List[List[Any]]
   )(using context: Context): Unit =
+    AccessCheck.allowOwnTable(table)
     activeEngineSession match
       case Some(session) =>
         val schema = StringRows.schemaOf(columns)
@@ -1333,6 +1328,7 @@ class QueryExecutor(
         if rows.nonEmpty then
           val values = rows.map(_.map(lit).mkString("(", ", ", ")")).mkString(", ")
           activeDBConnector.execute(s"""insert into "${table}" values ${values}""")
+    end match
 
   end writeSummaryTable
 
@@ -2158,7 +2154,7 @@ class QueryExecutor(
           )
           session.registerTemporary(source)
           registered += name
-          allowOwnTable(name)
+          AccessCheck.allowOwnTable(name)
           remoteQueries += p.site -> p.sql
           parts += RegisteredPart(p, estimate, budget)
           TableRef(DoubleQuotedIdentifier(name, body.span), body.span)

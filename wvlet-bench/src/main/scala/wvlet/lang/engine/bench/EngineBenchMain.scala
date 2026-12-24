@@ -326,6 +326,19 @@ case class EngineBenchOption(
     )
     ab: String = "",
     @option(
+      prefix = "--lstore",
+      description =
+        "Compare the tables in an L-Store database (on) with Parquet files (off), instead of " +
+          "DuckDB: files (the tables' own data files as a folder) or source (the files they were " +
+          "loaded from). Neither is told unique keys"
+    )
+    lstore: String = "",
+    @option(
+      prefix = "--lstore-dir",
+      description = "The database of --lstore, loaded once (default target/lstore-<suite>-sf<sf>)"
+    )
+    lstoreDir: String = "",
+    @option(
       prefix = "--timeout",
       description = "Seconds for all engine runs of one query, warm-up included (default 300)"
     )
@@ -460,6 +473,8 @@ case class EngineBenchOption(
       fileListAB = abNames.contains(BenchOptions.FileListAB),
       cluster = clusterSettings,
       abNames = abNames ++ list(gpuAb).map(f => s"gpu:${f}"),
+      lstore = LStoreBaseline.parse(lstore),
+      lstoreDir = lstoreDir,
       outDir = outDir,
       environment = environment
     )
@@ -513,7 +528,7 @@ class EngineBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|dist|duckdb-rows> [options] (--help for options)"
+    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|upserts|dist|duckdb-rows> [options] (--help for options)"
   )
 
   @command(description = "Time spec/tpch on the engine and DuckDB over the same Parquet files")
@@ -594,6 +609,16 @@ class EngineBenchMain:
       requireRepoRoot("spec/tpch")
       require(runs >= 1, s"--runs must be at least 1, but got ${runs}")
       RunnerTPCHBench.run(sf, runs)
+    }
+
+  @command(description =
+    "Time queries on an L-Store table with rows upserted by key, against the same table compacted"
+  )
+  def upserts(opts: UpsertBenchOption, jvm: JvmOption): Unit =
+    require(jvm.jvms == 1, s"upserts runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    opts.validate()
+    BenchJvms.runOrLaunch(jvm, None) {
+      UpsertBench.run(opts, commandLines)
     }
 
   @command(description =

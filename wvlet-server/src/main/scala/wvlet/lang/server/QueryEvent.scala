@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import scala.util.control.NonFatal
 
 /** The lifecycle point a [[QueryEvent]] reports */
@@ -122,6 +123,27 @@ object QueryEventListener:
           case NonFatal(e) =>
             warn(s"Query event listener failed to close: ${e.getMessage}")
       }
+
+/**
+  * Passes on the events of `users` only for queries that failed or were cancelled, once they ended.
+  * What these users ran successfully, or were running when the server stopped, leaves no event
+  */
+class UnrecordedUsers(users: Set[String], next: QueryEventListener) extends QueryEventListener:
+  private val held = ConcurrentHashMap[String, Seq[QueryEvent]]()
+
+  override def onEvent(event: QueryEvent): Unit =
+    if !event.user.exists(users.contains) then
+      next.onEvent(event)
+    else if event.eventType != QueryEventType.COMPLETED then
+      held.merge(event.queryId, Seq(event), _ ++ _)
+    else
+      val before = Option(held.remove(event.queryId)).getOrElse(Nil)
+      if event.status != QueryStatus.FINISHED then
+        (before :+ event).foreach(next.onEvent)
+
+  override def close(): Unit = next.close()
+
+end UnrecordedUsers
 
 /**
   * Appends each event as one JSON line to `<folder>/query-events-yyyy-MM-dd.jsonl`, starting a new

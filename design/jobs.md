@@ -87,6 +87,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 
 - [`JobRecorder`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobRecorder.scala) is a `QueryEventListener`: CREATED creates the job with a new attempt, STARTED and COMPLETED move it. Query state stays in `QueryService`; the job store doesn't gate anything.
 - Writes go through one writer thread, several events per transaction, so a query never waits for the store's sync. Events are enqueued with `offer`: `onEvent` runs on query workers whose interrupt flag a cancel may have set, and a blocking `put` would throw there and lose the worker. A server crash may drop the newest unsynced changes; the restart rule below covers them.
+- With `--unrecorded-user`, `UnrecordedUsers` holds that user's events until the query ends and drops them if it succeeded, before the job store and the query event log. Only the server's administrator decides it, by the authenticated user: a header or a `source` would let any client hide what it ran. The access audit log still has the user's decisions. Flow runs and tasks don't go through these events and are always recorded.
 - On start, `recover` ends every unfinished query and statement as `FAILED` with `SERVER_RESTARTED`: they depend on in-memory sessions and result slugs, so they are never re-run. A flow run that had started becomes `LOST`, to be resumed by a person; one that waited goes on waiting. Tasks are left to `MachineTasks`.
 
 ## Storage
@@ -102,7 +103,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
   - The log has [checkpoints](oltp.md#log-on-an-object-store), and objects they cover are deleted after 3 days. Opening a log of 5,000 jobs with a commit per change (about 15,000 objects) takes at most about 1,000 reads instead of 15,000, plus one checkpoint of every live row. A mirror older than the checkpoint is seeded again from the store.
   - It holds every user's statements, so queries must not reach it: the server writes it outside `RemoteAccess`, whose policy still denies it to queries, and an overlap with `--allow-remote`, or `--duckdb-external-access`, stops the server (`WvletServerConfig.checkJobLog`).
   - Gate: `./sbt "server/testOnly *JobLogTest *ServerRemoteAccessTest"`.
-- Retention: a sweep (at start, then hourly) deletes finished jobs created before `--job-retention` (default 90 days) with their events, stages, and tasks; the mirror carries the deletes. Unfinished jobs are kept.
+- Retention: a sweep (at start, then hourly) deletes finished jobs created before `--job-retention` (default 90 days) with their events, stages, and tasks; the mirror carries the deletes. Unfinished jobs are kept. The store's compactions free their space. The mirror's old files go only in the expiry pass after each sweep (`expireMirror`), once no version of the last 7 days (the database's retention policy) reads them.
 
 ## Access
 

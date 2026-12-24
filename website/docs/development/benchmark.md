@@ -98,6 +98,21 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 - `--cluster 1,2,4,8` runs each query on the plain engine and on the in-process distributed cluster (`LocalCluster`) with each listed number of workers instead of on DuckDB. Each worker gets its share of the engine's threads, so every variant uses the same threads in total. The variants take turns going first, run by run, and the per-query wall time, CPU, live heap, and exchange counters go to `<suite>-sf<sf>-cluster.tsv`. `--cluster-slots`, `--cluster-tasks`, `--cluster-buckets`, `--cluster-broadcast-rows`, and `--cluster-broadcast-bytes` override the cluster's settings, and `--cluster-only` leaves out the plain engine. The `input_bytes` column is each query's pruned input as the distributed mode selector sizes it.
 - `--gpu` runs the engine with the GPU executor, and `--gpu-ab <features>` compares it with and without some of its features. They need the `engine-bench` that `./sbt engineGpu/pack` builds into `wvlet-engine-gpu/target/pack/bin/`, which has cudf on its class path; see [GPU executor](../engines/wvlet-engine-gpu.md).
 
+## L-Store tables against Parquet files
+
+`--lstore files` loads the suite's tables into an [L-Store](../usage/databases.md) database once (`--lstore-dir`, by default `target/lstore-<suite>-sf<sf>`), and compares each query on them (on) with the same query on the tables' own data files, read as a plain folder of Parquet files (off). `--lstore source` compares with the files the tables were loaded from instead. Neither side is told unique keys. The log gives the total of every round, and `<suite>-sf<sf>-ab.runs.tsv` has every run. A failed query or a different row count fails the benchmark.
+
+`engine-bench upserts` measures reads of a table whose rows were upserted by key. It upserts a percentage of TPC-H `lineitem`, then runs seven queries on that table and on a copy compacted after the same upserts, and fails when their rows differ:
+
+```bash
+engine-bench tpch --sf 10 --lstore files --runs 5
+engine-bench upserts --sf 10 --percents 1,10,30 --runs 5
+# the last orders' rows in 10 commits, and also with an optimization off
+engine-bench upserts --sf 10 --percents 10 --pattern recent --commits 10 --ab lstore_delete_pruning
+# on an S3-compatible server
+engine-bench upserts --sf 10 --percents 10 --db s3://bench/upserts --s3-endpoint http://localhost:7070
+```
+
 ## Distributed engine on several hosts
 
 `engine-bench dist` runs the `spec/tpch` queries, or the `spec/tpcds` ones with `--suite tpcds`, on worker processes, on this host or on others over ssh, and on the local engine, and checks that both return the same rows. The data must be at the same path on every host:

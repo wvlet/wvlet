@@ -79,11 +79,22 @@ object EngineBench extends LogSupport:
       cluster: Option[ClusterBench.Settings] = None,
       // The --ab names as given, for the A/B report
       abNames: Seq[String] = Nil,
+      // Compare L-Store tables with these Parquet files
+      lstore: Option[LStoreBaseline] = None,
+      lstoreDir: String = "",
       outDir: String = "target/engine-bench",
       // Lines for the env file: the command line, the options, and the JVM's flags
       environment: Seq[String] = Nil
   ):
     require(!(abOff.isDefined && cluster.isDefined), "--ab and --cluster can't be used together")
+
+    require(
+      lstore.isEmpty || (
+        abOff.isEmpty && cluster.isEmpty && !cold && keys != BenchKeys.PrimaryOnly &&
+          stats == BenchStats.Cached
+      ),
+      "--lstore can't be used with --ab, --cluster, --cold, --keys pk, or --stats"
+    )
 
     require(
       stats == BenchStats.Cached || (keys == BenchKeys.NoKeys && !cold),
@@ -206,10 +217,37 @@ object EngineBench extends LogSupport:
               s"--keys none reads single files only, but ${t} is a folder"
             )
       }
+      lazy val warehouse =
+        val w = LStoreBench.open(
+          Option(opts.lstoreDir)
+            .filter(_.nonEmpty)
+            .getOrElse(s"target/lstore-${label}-sf${sfLabel(opts.sf)}")
+        )
+        tables.foreach { t =>
+          val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
+          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf)
+        }
+        w
       def newEngine(): WvletEngine =
         val e = WvletEngine(baseDir = specPath, accelerator = accelerator)
-        registerTables(e.catalog, opts.fileListAB)
+        if opts.lstore.isDefined then
+          tables.foreach(t => e.catalog.register(warehouse.table(t)))
+        else
+          registerTables(e.catalog, opts.fileListAB)
         e
+      // The Parquet files --lstore compares with
+      def parquetTables(baseline: LStoreBaseline): catalog.EngineCatalog =
+        val c = catalog.EngineCatalog()
+        tables.foreach { t =>
+          val path =
+            baseline match
+              case LStoreBaseline.Files =>
+                LStoreBench.dataFolder(warehouse, t)
+              case LStoreBaseline.Source =>
+                folder(t).getOrElse(s"${dataDir}/${t}.parquet")
+          c.register(UnkeyedParquetSource(t, path))
+        }
+        c
       val engine = newEngine()
       // In cold mode, each run plans over freshly registered tables, with no cached footers or
       // file statistics left from earlier runs
@@ -239,6 +277,11 @@ object EngineBench extends LogSupport:
               engine.catalog
           WvletEngine(offCatalog, specPath, off, offAccelerator.orElse(accelerator))
         }
+        .orElse(
+          opts
+            .lstore
+            .map(b => WvletEngine(parquetTables(b), specPath, engine.optimizer, accelerator))
+        )
       val abResults = Seq.newBuilder[ABTiming]
       val abFailed  = Seq.newBuilder[String]
       // Cluster mode: the plain engine and an in-JVM cluster per worker count
@@ -609,6 +652,10 @@ object EngineBench extends LogSupport:
       clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
+      if opts.lstore.isDefined then
+        val bad = abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
+        if bad.nonEmpty then
+          throw BenchFailed(s"Failed, or other row counts than Parquet: ${bad.mkString(", ")}")
       withContents
     finally
       worker.shutdownNow()
@@ -723,7 +770,10 @@ object EngineBench extends LogSupport:
       failed: Seq[String]
   ): Unit =
     // Only the A/B optimizations: ones disabled system-wide are off in both engines
-    val off                              = opts.abNames.mkString(",")
+    val off = opts
+      .lstore
+      .map(b => s"Parquet ${b.toString.toLowerCase}")
+      .getOrElse(opts.abNames.mkString(","))
     val onMs                             = results.map(_.onMs).sum
     val offMs                            = results.map(_.offMs).sum
     val onCpu                            = results.map(_.onCpuMs).sum
@@ -753,7 +803,33 @@ object EngineBench extends LogSupport:
     val mismatched = results.filterNot(_.rowCountEqual).map(_.name)
     if mismatched.nonEmpty then
       lines += s"  ROW COUNT MISMATCH: ${mismatched.mkString(", ")}"
+    // The suite's total per round, which shows how much a total moves by itself
+    def totals(runs: ABTiming => Seq[Double]): Seq[Double] = results.map(runs).transpose.map(_.sum)
+    if results.nonEmpty then
+      val (on, offRounds) = (totals(_.onMsPerRun), totals(_.offMsPerRun))
+      lines +=
+        s"  totals per round: on ${on.map(t => f"${t}%.0f").mkString(", ")}; off ${offRounds
+            .map(t => f"${t}%.0f")
+            .mkString(", ")} ms"
+      lines +=
+        f"  median total: on ${median(on.sorted)}%.0f  off ${median(
+            offRounds.sorted
+          )}%.0f ms (${median(on.sorted) / median(offRounds.sorted)}%.3f)"
     info(lines.result().mkString("\n"))
+    Files.writeString(
+      File(opts.outDir, s"${label}-sf${sfLabel(opts.sf)}-ab.runs.tsv").toPath,
+      (
+        "query\trun\ton_ms\toff_ms\ton_cpu_ms\toff_cpu_ms" +:
+          results.flatMap(r =>
+            r.onMsPerRun
+              .indices
+              .map(i =>
+                f"${r.name}\t${i + 1}\t${r.onMsPerRun(i)}%.1f\t${r.offMsPerRun(i)}%.1f\t${r
+                    .onCpuMsPerRun(i)}%.1f\t${r.offCpuMsPerRun(i)}%.1f"
+              )
+          )
+      ).mkString("", "\n", "\n")
+    )
     val tsv  = File(opts.outDir, s"${label}-sf${sfLabel(opts.sf)}-ab.tsv")
     val rows =
       "query\ton_min_ms\toff_min_ms\tratio\ton_cpu_ms\toff_cpu_ms\tcpu_ratio\trow_count_equal\tcontents" +:
@@ -1056,13 +1132,19 @@ object EngineBench extends LogSupport:
         duck += s"${rs.getString(1)}=${rs.getString(2)}"
     finally
       st.close()
+    // --lstore tells neither side any key
+    val reportedKeys =
+      if opts.lstore.isDefined then
+        BenchKeys.NoKeys
+      else
+        opts.keys
     val rt    = Runtime.getRuntime
     val lines =
       opts.environment ++ machineLines ++
         Seq(
           s"engine: parallelism ${exec
               .TaskRunner
-              .configuredParallelism(rt.availableProcessors())}, keys ${opts.keys}, cold ${opts
+              .configuredParallelism(rt.availableProcessors())}, keys ${reportedKeys}, cold ${opts
               .cold}, stats ${opts.stats}",
           s"duckdb: ${duck.result().mkString(", ")}${
               if opts.duckdbDefaults then
@@ -1150,6 +1232,17 @@ object EngineBench extends LogSupport:
         os.getProcessCpuTime
       case _ =>
         0L
+
+  /** Compiles a query that reads registered tables only; `what` names it in an error */
+  private[bench] def compileQuery(unit: CompilationUnit, what: String): (Relation, Context) =
+    val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+      .compileSingleUnit(unit)
+    if r.hasFailures then
+      throw BenchFailed(s"${what}: ${r.failureReport.values.mkString("\n")}")
+    val q = queryOf(unit).getOrElse(
+      throw BenchFailed(s"${what} is not a query: ${unit.sourceFile.getContentAsString}")
+    )
+    (q, r.context)
 
   def timed(body: => Long): (Double, Long) =
     val start = System.nanoTime()

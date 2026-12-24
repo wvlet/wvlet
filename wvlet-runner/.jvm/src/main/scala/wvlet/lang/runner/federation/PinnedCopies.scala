@@ -15,6 +15,7 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.model.DataType
 
 import java.nio.charset.StandardCharsets
@@ -43,7 +44,7 @@ object PinnedCopies:
     * spells it) when given, else in the connector's current schema
     */
   def tableName(stagingSchema: Option[String], id: String): String =
-    val table = s"_wv_copy_${id.toLowerCase}"
+    val table = s"${AccessCheck.PinnedCopyPrefix}${id.toLowerCase}"
     stagingSchema.map(s => s"${s}.${table}").getOrElse(table)
 
   /**

@@ -6,7 +6,7 @@
     "port": 9191,
     "java_home": "/home/user/jdk-25",
     "memory": "1g",
-    "job_retention": "1d"
+    "job_retention": "30d"
   },
   "interval": 10,
   "keep_days": 90,
@@ -30,6 +30,7 @@
     "repository": "owner/name",
     "interval": 60,
     "days": 14,
-    "reserve": 2500
+    "reserve": 2500,
+    "floor": 1000
   }
 }

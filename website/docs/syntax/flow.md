@@ -580,6 +580,7 @@ A server runs the flows of [deployed projects](./model-pipelines.md#deploy). Wit
 
 - Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and `write`, `append`, or `create` for `save to` and `append to`.
 - `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- Only admins can read the run-scoped `__wv_flow_*` tables by name, whatever the grants on their schema. To share a stage's rows, save them to a table.
 - Grants to groups apply when the access policy lists the user in the group; groups from the identity provider don't reach these runs.
 - A denied stage fails with `PERMISSION_DENIED`, without retries, and the error stays in the run's history. Revoking a grant stops the next stage that needs it.
 

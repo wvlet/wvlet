@@ -56,6 +56,9 @@ class ServerTest(unittest.TestCase):
         users = {u["user"]: u for u in json.loads(files["api-keys.json"])["keys"]}
         self.assertEqual(users["submit"]["sha256"], hashlib.sha256(b"key-s").hexdigest())
         self.assertEqual([name for name, u in users.items() if u.get("admin")], ["admin"])
+        # Its statements every few seconds would fill the job history
+        self.assertIn("--unrecorded-user collector", files["server.sh"].decode())
+        self.assertNotIn("--unrecorded-user", server.host_files(CONFIG)["server.sh"].decode())
         grants = json.loads(files["access.json"])["grants"]
         granted = {user: {(g["privilege"], g["on"]) for g in grants if g["to"] == f"user {user}"} for user in users}
         self.assertEqual(granted["submit"], {("run_task", "machine a"), ("run_task", "machine b")})

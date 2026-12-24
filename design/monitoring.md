@@ -23,7 +23,7 @@ Only one process can open the store, so the server owns it and everything else g
 Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers. Machines and CI can have a collector each, on different hosts: leave out `machines` or `github`. CI needs a host where `gh` is logged in, so that no token goes to a test machine.
 
 - A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN`, or the key in the file that `token_file` of its configuration names.
-- Each sample is a statement in the server's query list and job history, with the source `wvlet-monitor`. Views of people's queries should leave that source out, and `--job-retention` can be short on such a server.
+- Each sample is a statement in the server's query list, with the source `wvlet-monitor`. Views of people's queries should leave that source out. It is in the job history too, about 0.7 GB a day, unless the collector signs in as a user of its own that the server names with `--unrecorded-user`. Otherwise use a short `--job-retention`.
 
 ### Without a server
 
@@ -41,7 +41,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - **Loopback only:** nothing listens beyond the host's loopback address. Without the job queue (below) no key is needed, so every program that can reach that address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
 - **This Mac:** two launchd agents, `org.xerial.wvlet-monitor-tunnel` and `-ci`, with their files and logs in `~/.local/share/wvlet-monitor`. The tunnel also opens the web UI at `http://localhost:<port>`. GitHub's login never leaves this Mac, so CI isn't recorded while it sleeps, and is filled in afterwards.
 - **A machine with `"import": true`** (set for all of them here) first records what its installed sampler kept, each time the collector connects to it.
-- **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. It records every statement of the collectors as a job, so `job_retention` is a day.
+- **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. With the job queue, successful statements of the collectors are not recorded (`--unrecorded-user`), and `job_retention` is 30 days. Without it there are no users, every statement is a job, and `job_retention` is a day.
 - The schema file is replaced by an update. Tables can be added, never changed.
 - **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote.
 
@@ -116,7 +116,12 @@ Gate: `./sbt "server/testOnly *MonitorApiTest *PeriodicAuditTest"`, over HTTP on
 - The server refuses a request over 64 KB, which limits the tasks per sample (`MAX_TASKS`) and the length of a command.
 - `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step. A run that is a task of the [job queue](jobs.md#tasks-on-machines) writes none, or the Machines page would show it twice.
 - What the CI collector has done is read from the tables, never kept elsewhere, so that a restart fills the gap since the last run (up to `days`) without duplicates. Mark a run complete (`jobs_recorded_at`) only after its jobs are written.
-- GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. Following live runs always goes on, and the backfill stops while fewer than `reserve` calls are left. A run costs a call, since only the REST API tells when a job was queued.
+- GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. A live run costs a call per cycle, since only the REST API tells when a job was queued. The collector leaves calls to the others:
+  - The backfill stops while `reserve` (2,500) calls or fewer are left.
+  - Following live runs takes at most half of what is left above `floor` (1,000) until GitHub's reset: cycles get rarer as the calls run out. At `floor` the collector makes no calls until the reset.
+  - An answer that didn't change since the last cycle costs nothing (`ETag`), so ask again with `again=True`.
+- When GitHub limits calls (429, or 403 for a limit), no call is made until `retry-after` or `x-ratelimit-reset`, or for a minute that doubles each time if neither is given. GitHub may block a login that goes on. This never counts as a failure of a run or a log.
+- While it waits for longer than two minutes, the collector sets `reachable` to false, with the reason and the time it goes on in `error`, and keeps `checked_at` recent, or readers would take it for dead.
 - The collector deletes samples and ended tasks older than `keep_days` (default 90), and CI rows too.
 
 Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv`, `ci.wv`, and `task_logs.wv` with `UPDATE=1`.
