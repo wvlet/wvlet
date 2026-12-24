@@ -1,0 +1,117 @@
+/-
+Licensed under the Apache License, Version 2.0.
+
+An expiry pass that leaves partition sets unread (plans/2026-12-23-lstore-expiry-cost.md).
+`Expiry.lean` gives the files a retained version reads, by file id. A pass deletes objects, by path, and only the
+partition sets hold the paths, so skipping a set must neither hide a file to delete nor hide that
+another file, in a skipped set, still needs the path.
+
+A `Row` is one listed file: its id, its path, and the set that lists it (inline rows are in a set
+that is always read). The rows are those of every table of every branch, so one file may have
+several rows. `kept` tells whether a retained version reads the file, and `pinned` whether an
+Iceberg export names the path.
+
+- `deleted_iff`: a pass that reads the sets `read` deletes the paths a pass over every set
+  deletes, when each skipped set holds only kept files (`Intact`), and each set that may name the
+  path of an unkept file again was read (`Closed`).
+- `mayShare_sound`: what `Closed` must cover, from the rule that writers keep: a commit adds a path
+  the log already names only when it restores a table, which retires all the table's files in the
+  same transaction (`Adds`). So of two files with one path, the later one was added by such a
+  transaction (`marks`).
+- `skip_correct`: the two together.
+-/
+namespace Wvlet.LogCatalog.ExpirySkip
+
+structure Row where
+  id : Nat
+  path : Nat
+  set : Nat
+deriving DecidableEq
+
+/-- The paths a pass over `rows` deletes: listed, and named by no kept row and no export. -/
+def Deleted (rows : List Row) (kept : Row → Prop) (pinned : Nat → Prop) (p : Nat) : Prop :=
+  (∃ r ∈ rows, r.path = p) ∧ (∀ k ∈ rows, k.path = p → ¬ kept k) ∧ ¬ pinned p
+
+/-- The rows of the sets that were read. -/
+def seen (rows : List Row) (read : Nat → Bool) : List Row := rows.filter (fun r => read r.set)
+
+/-- Every file of a skipped set is kept. -/
+def Intact (rows : List Row) (kept : Row → Prop) (read : Nat → Bool) : Prop :=
+  ∀ r ∈ rows, read r.set = false → kept r
+
+/-- Every set that may name the path of an unkept row that was read, was read. -/
+def Closed (rows : List Row) (kept : Row → Prop) (read : Nat → Bool)
+    (mayShare : Row → Row → Prop) : Prop :=
+  ∀ r ∈ seen rows read, ¬ kept r → ∀ k ∈ rows, mayShare r k → read k.set = true
+
+theorem deleted_iff (rows : List Row) (kept : Row → Prop) (pinned : Nat → Prop)
+    (read : Nat → Bool) (mayShare : Row → Row → Prop) (hi : Intact rows kept read)
+    (hc : Closed rows kept read mayShare)
+    (hs : ∀ r ∈ rows, ∀ k ∈ rows, r.path = k.path → mayShare r k) (p : Nat) :
+    Deleted (seen rows read) kept pinned p ↔ Deleted rows kept pinned p := by
+  constructor
+  · rintro ⟨⟨r, hr, hp⟩, hk, hx⟩
+    have hr' := (List.mem_filter.mp hr).1
+    refine ⟨⟨r, hr', hp⟩, ?_, hx⟩
+    intro k hkm hkp
+    have hread := hc r hr (hk r hr hp) k hkm (hs r hr' k hkm (hp.trans hkp.symm))
+    exact hk k (List.mem_filter.mpr ⟨hkm, hread⟩) hkp
+  · rintro ⟨⟨r, hr, hp⟩, hk, hx⟩
+    refine ⟨⟨r, ?_, hp⟩, fun k hkm hkp => hk k (List.mem_filter.mp hkm).1 hkp, hx⟩
+    refine List.mem_filter.mpr ⟨hr, ?_⟩
+    cases h : read r.set with
+    | true => rfl
+    | false => exact absurd (hi r hr h) (hk r hr hp)
+
+/-- Files in the order they were added, the last one first: id and path. Ids grow, and a file whose
+path is named already is added by a transaction in `marks`. -/
+inductive Adds (marks : Nat → Prop) : List (Nat × Nat) → Prop where
+  | nil : Adds marks []
+  | add (i p : Nat) (fs : List (Nat × Nat)) (h : Adds marks fs) (hi : ∀ f ∈ fs, f.1 < i)
+      (hp : (∃ f ∈ fs, f.2 = p) → marks i) : Adds marks ((i, p) :: fs)
+
+/-- The rows that may have the path of `r`: the same file, a later one a restore added, or, when a
+restore added `r`, an earlier one. -/
+def MayShare (marks : Nat → Prop) (r k : Row) : Prop :=
+  k.id = r.id ∨ (r.id < k.id ∧ marks k.id) ∨ (k.id < r.id ∧ marks r.id)
+
+theorem later_marked {marks : Nat → Prop} {fs : List (Nat × Nat)} (h : Adds marks fs) :
+    ∀ f ∈ fs, ∀ g ∈ fs, f.2 = g.2 → f.1 < g.1 → marks g.1 := by
+  induction h with
+  | nil => intro f hf; cases hf
+  | add i p fs _ hi hp ih =>
+    intro f hf g hg he hlt
+    rcases List.mem_cons.mp hf with rfl | hf' <;> rcases List.mem_cons.mp hg with rfl | hg'
+    · exact absurd hlt (Nat.lt_irrefl _)
+    · exact absurd (hi g hg') (Nat.lt_asymm hlt)
+    · exact hp ⟨f, hf', he⟩
+    · exact ih f hf' g hg' he hlt
+
+theorem mayShare_sound {marks : Nat → Prop} {fs : List (Nat × Nat)} (h : Adds marks fs)
+    (r k : Row) (hr : (r.id, r.path) ∈ fs) (hk : (k.id, k.path) ∈ fs) (he : r.path = k.path) :
+    MayShare marks r k := by
+  rcases Nat.lt_trichotomy r.id k.id with hlt | heq | hgt
+  · exact Or.inr (Or.inl ⟨hlt, later_marked h _ hr _ hk he hlt⟩)
+  · exact Or.inl heq.symm
+  · exact Or.inr (Or.inr ⟨hgt, later_marked h _ hk _ hr he.symm hgt⟩)
+
+/-- Each branch has its own history after its fork, so a path two branches both name was added before
+the fork, or again by a restore in each: two such files may share it whatever their order. -/
+theorem mayShare_branches {marks : Nat → Prop} (r k : Row) (hr : marks r.id) (hk : marks k.id) :
+    MayShare marks r k := by
+  rcases Nat.lt_trichotomy r.id k.id with hlt | heq | hgt
+  · exact Or.inr (Or.inl ⟨hlt, hk⟩)
+  · exact Or.inl heq.symm
+  · exact Or.inr (Or.inr ⟨hgt, hr⟩)
+
+/-- A pass that reads the sets with an unkept file, and the sets `MayShare` names for those files,
+deletes what a pass over every set deletes. -/
+theorem skip_correct (marks : Nat → Prop) (fs : List (Nat × Nat)) (h : Adds marks fs)
+    (rows : List Row) (hrows : ∀ r ∈ rows, (r.id, r.path) ∈ fs) (kept : Row → Prop)
+    (pinned : Nat → Prop) (read : Nat → Bool) (hi : Intact rows kept read)
+    (hc : Closed rows kept read (MayShare marks)) (p : Nat) :
+    Deleted (seen rows read) kept pinned p ↔ Deleted rows kept pinned p :=
+  deleted_iff rows kept pinned read _ hi hc
+    (fun r hr k hk he => mayShare_sound h r k (hrows r hr) (hrows k hk) he) p
+
+end Wvlet.LogCatalog.ExpirySkip

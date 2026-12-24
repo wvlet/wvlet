@@ -52,6 +52,25 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
     */
   def hasRoot(path: String): Boolean = roots.contains(path)
 
+  /** Whether this pass read the partition set of a table at `path` */
+  def hasSet(path: String): Boolean = own.contains(path)
+
+  /** This pass's sets, where those at `paths` list no file and aren't read */
+  def without(paths: Set[String]): PartitionSetSource =
+    val all = this
+    new PassPartitionSets(source):
+      override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] =
+        if paths.contains(e.set.path) then
+          IndexedSeq.empty
+        else
+          all.listRows(e)
+
+      override def listRoot(set: PartitionSet): IndexedSeq[RootFile] =
+        if paths.contains(set.path) then
+          IndexedSeq.empty
+        else
+          all.listRoot(set)
+
   override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] = own.getOrElseUpdate(
     e.set.path,
     source.listRows(e)

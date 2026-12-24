@@ -669,12 +669,13 @@ object CatalogExpiry:
       .toSet
 
   // Every file and partition set the log of branch `c` up to `head` references, by path. Commits
-  // applied after `head` are left out: `kept` didn't see them. Reads every partition set into
-  // `pass`, in parallel
+  // applied after `head` are left out: `kept` didn't see them. Reads the partition sets into
+  // `pass`, in parallel, but for those at the paths `skipped`, which it leaves out with their files
   private[lstore] def referenced(
       c: LogCatalog,
       head: Long,
-      pass: PassPartitionSets
+      pass: PassPartitionSets,
+      skipped: Set[String] = Set.empty
   ): Map[String, Ref] =
     val relations = c.relations
     val out       = collection.mutable.LinkedHashMap.empty[String, Ref]
@@ -683,12 +684,22 @@ object CatalogExpiry:
         .partitionSets
         .entries
         .flatMap((k, vs) => vs.filter(_.addedSeq <= head).map(k._1 -> _.row))
+        .filterNot((_, e) => skipped.contains(e.set.path))
         .toSeq
     // A partition set an earlier pass deleted names data files that pass deleted too
     val stored = present(c.database, sets.map(_._2.set.path))
     val held   = sets.filter((_, e) => stored.contains(e.set.path))
-    pass.load(held.map(_._2), relations.root.filter(_.columnar).toSeq.flatMap(_.sets).map(_.set))
-    relations.foreachFile(source = pass)((t, _, v) =>
+    pass.load(
+      held.map(_._2),
+      relations
+        .root
+        .filter(_.columnar)
+        .toSeq
+        .flatMap(_.sets)
+        .map(_.set)
+        .filterNot(s => skipped.contains(s.path))
+    )
+    relations.foreachFile(source = pass.without(skipped))((t, _, v) =>
       if v.addedSeq <= head then
         out(v.row.file.path) = Ref(v.row.file.path, t, v.row.file.bytes, false)
     )
@@ -699,6 +710,8 @@ object CatalogExpiry:
         .foreach((_, p) => out(p.file.path) = Ref(p.file.path, t, p.file.bytes, false))
     }
     out.toMap
+
+  end referenced
 
   /**
     * The floor `policy` gives each of `branches` (with the head it is read at) at `now`, keyed by
@@ -797,18 +810,18 @@ object CatalogExpiry:
         )
       }
     markStale(branches, subscriptions, now)
-    val refs = branches.flatMap((b, h) => referenced(b, h, sets)).toMap
     // Read the exports after recording the floors: an export pins its files before it checks that
     // its version is retained (IcebergExport.write), so one of the two sees the other
-    val keep =
-      branches.flatMap((b, h) => kept(b, record.floorOf(b.branchId), h, Some(sets))).toSet ++
-        IcebergExport.exportedPaths(storage, branches.map((b, _) => IcebergExport.scopeOf(b)))
+    val exported = IcebergExport.exportedPaths(
+      storage,
+      branches.map((b, _) => IcebergExport.scopeOf(b))
+    )
+    val scope = ExpiryScope(
+      branches.map((b, h) => ExpiryBranch(b, record.floorOf(b.branchId), h)).toIndexedSeq,
+      sets
+    )
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
-    val gone = refs
-      .values
-      .filterNot(r => keep.contains(r.path))
-      .toSeq
-      .sortBy(r => (r.isSet, r.path))
+    val gone = scope.gone(exported).values.toSeq.sortBy(r => (r.isSet, r.path))
     // Files an earlier pass deleted are not counted again
     val stored            = present(storage, gone.map(_.path))
     val deleted           = gone.filter(r => stored.contains(r.path))
