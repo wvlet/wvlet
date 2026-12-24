@@ -115,29 +115,6 @@ class IndexedTextFile(
 end IndexedTextFile
 
 object IndexedTextFile:
-  /**
-    * A few integers that a filter looks for among many: most others fail the test of one bit
-    *
-    * @param sorted
-    *   the distinct integers in ascending order, at least one
-    */
-  private class FewIntegers(sorted: Array[Long]) extends ParquetFilter.IntegerSet:
-    private val shift = 64 - math.min(20, 38 - Integer.numberOfLeadingZeros(sorted.length))
-    private val bits  = new Array[Long](1 << (58 - shift))
-    sorted.foreach { v =>
-      val s = slot(v)
-      bits(s >>> 6) |= 1L << s
-    }
-
-    private inline def slot(v: Long): Int = ((v * 0x9e3779b97f4a7c15L) >>> shift).toInt
-
-    override def contains(v: Long): Boolean =
-      val s = slot(v)
-      (bits(s >>> 6) & (1L << s)) != 0 && java.util.Arrays.binarySearch(sorted, v) >= 0
-
-    override def min: Long = sorted.head
-    override def max: Long = sorted.last
-
   /** How many integer columns [[fewRows]] tries */
   private val MaxKeyColumns = 3
 
@@ -160,17 +137,27 @@ object IndexedTextFile:
       at: Array[Int],
       spec: ScanSpec
   ): Option[Batch] =
-    val maxRows                      = size / 20
-    val read                         = spec.columns.get
-    def isInteger(t: PType): Boolean = t == PType.Int64 || t == PType.Int32
-    val hasOthers = p.schema.fields.exists(c => read.contains(c.name) && !isInteger(c.ptype))
-    if at.length > maxRows || !hasOthers then
+    val maxRows = size / 20
+    val read    = spec.columns.get
+    // What costs much to decode, and can be read for some rows only
+    val hasStrings = p
+      .schema
+      .fields
+      .exists(c => read.contains(c.name) && (c.ptype == PType.Str || c.ptype == PType.BinaryT))
+    if at.length > maxRows || !hasStrings then
       None
     else
+      // The wider its range, the fewer rows may share a value. With no more values than this, the
+      // average one is in too many
+      val minWidth = 20.0
       p.schema
         .fields
+        .filter(c => c.ptype == PType.Int64 || c.ptype == PType.Int32)
+        .flatMap(c => p.columnRange(c.name).map((min, max) => c -> (max.toDouble - min.toDouble)))
+        .filter(_._2 >= minWidth)
+        .sortBy(-_._2)
+        .map(_._1)
         .iterator
-        .filter(c => isInteger(c.ptype))
         .take(MaxKeyColumns)
         .flatMap { c =>
           val keys = p.readRowGroup(f, g, ScanSpec(columns = Some(Seq(c.name)))).column(0)
@@ -190,7 +177,7 @@ object IndexedTextFile:
           if at.exists(keys.isNull) then
             None
           else
-            val wanted = FewIntegers(at.map(values(_)).distinct.sorted)
+            val wanted = ParquetFilter.IntegerSet.of(at.map(values(_)))
             // Where each of `at` is among the rows with one of the values
             val places = new Array[Int](at.length)
             var found  = 0
