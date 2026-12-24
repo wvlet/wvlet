@@ -175,6 +175,13 @@ object VectorDistance:
           i += 1
         FlatDoubleList(out, 0, out.length)
 
+  /** A constant list of numbers in a flat form; null for null */
+  private[engine] def constant(name: String, v: Any): FlatDoubles =
+    if v == null then
+      null
+    else
+      flatten(name, "query", v).detached
+
   private def requireNumbers(name: String, arg: VExpr): Unit =
     CollectionArguments.requireList(name, arg)
     arg.ptype match

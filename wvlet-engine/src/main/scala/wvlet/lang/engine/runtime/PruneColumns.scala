@@ -151,6 +151,8 @@ object PruneColumns extends Pass:
         p.withChildren(Seq(prune(child, needed ++ args.flatMap(_.refs), ctx, narrow, onCTE)))
       case SearchText(child, _, texts, _, _, _) =>
         p.withChildren(Seq(prune(child, needed ++ texts.flatMap(_.refs), ctx, narrow, onCTE)))
+      case Nearest(child, _, vector, _, _) =>
+        p.withChildren(Seq(prune(child, needed ++ vector.refs, ctx, narrow, onCTE)))
       case Union(inputs, columns) if narrow =>
         // Column i of every input is output column i: inputs keep the positions needed above
         val keep =

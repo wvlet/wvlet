@@ -1,0 +1,44 @@
+-- The nearest rows with their distance, nearest first. A NULL vector is near nothing
+val nr_docs(id, tenant, embedding) = [
+  [1, 'a', [1.0, 0.0]],
+  [2, 'b', [0.0, 2.0]],
+  [3, 'a', null],
+  [4, 'b', [3.0, 4.0]],
+  [5, 'a', [-1.0, 0.0]]
+]
+
+from nr_docs
+apply nearest(embedding, [2.0, 0.0], 3)
+select id, distance.round(6) as distance
+test _.rows should be [[1, 0.0], [4, 0.4], [2, 1.0]]
+;
+
+-- Fewer rows than asked for when the input has fewer
+from nr_docs
+apply nearest(embedding, [2.0, 0.0], 10)
+select id
+test _.rows should be [[1], [4], [2], [5]]
+;
+
+-- A filter before it narrows the rows to choose from
+from nr_docs
+where tenant = 'b'
+apply nearest(embedding, [2.0, 0.0], 1)
+select id
+test _.rows should be [[4]]
+;
+
+-- Other metrics, and the query vector from a val
+val nr_query = [3.0, 3.0]
+
+from nr_docs
+apply nearest(embedding, nr_query, 1, metric = 'euclidean')
+select id, distance
+test _.rows should be [[4, 1.0]]
+;
+
+from nr_docs
+apply nearest(embedding, nr_query, 2, metric = 'inner_product')
+select id, distance
+test _.rows should be [[4, -21.0], [2, -6.0]]
+;

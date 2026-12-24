@@ -142,6 +142,8 @@ object Stats:
       case SearchText(child, _, _, _, _, _) =>
         // Unknown: at most the rows of its input
         rows(child)
+      case Nearest(child, spec, _, _, _) =>
+        math.min(rows(child), spec.k.toDouble)
 
   /** Distinct values of column `id` of p from source statistics, if traceable */
   def distinct(p: RuntimePlan, id: ColumnId): Option[Double] = distinct(p, id, false)
@@ -262,7 +264,7 @@ object Stats:
             InnerJoins(_, _) | Union(_, _) | SetOp(_, _, _, _, _) | Distinct(_) | Window(_, _, _) |
             Unnest(_, _, _, _, _) | AsOfJoin(_, _, _, _, _, _, _, _) |
             Components(_, _, _, _, _, _) | Reach(_, _, _, _, _, _, _) | TableFunction(_, _, _, _) |
-            SearchText(_, _, _, _, _, _) =>
+            SearchText(_, _, _, _, _, _) | Nearest(_, _, _, _, _) =>
           // As CardinalityEstimator does over operators
           None
     trace(p, id)

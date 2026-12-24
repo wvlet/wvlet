@@ -17,11 +17,13 @@ import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.lang.model.plan.NearestMetric
 import wvlet.uni.test.UniTest
 
 class FragmentCodecTest extends UniTest:
@@ -143,6 +145,30 @@ class FragmentCodecTest extends UniTest:
         s.spec shouldBe spec
         s.parallel shouldBe true
         s.topK shouldBe false
+      }
+      decoded.explain shouldBe search.explain
+      FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
+  }
+
+  test("should decode a nearest-neighbor search with its query, metric, and k") {
+    for
+      query  <- Seq(FlatDoubleList(Array(0.5, -1.0, Double.NaN), 0, 3), null)
+      metric <- NearestMetric.values
+    do
+      val spec   = NearestSpec(query, metric, 10)
+      val search = RuntimePlan.Nearest(
+        values,
+        spec,
+        BExpr(CastExpr(n, PType.ListT(PType.Float64))),
+        col(20, "distance", PType.Float64),
+        true
+      )
+      val bytes   = FragmentCodec.encode(search)
+      val decoded = FragmentCodec.decode(bytes)
+      decoded shouldMatch { case s: RuntimePlan.Nearest =>
+        s.spec.metric shouldBe metric
+        s.spec.k shouldBe 10L
+        s.parallel shouldBe true
       }
       decoded.explain shouldBe search.explain
       FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq

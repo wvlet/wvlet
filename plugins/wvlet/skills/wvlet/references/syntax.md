@@ -212,6 +212,25 @@ test _.rows should be [[2]]
 - A `where` before `search` changes the scores, which count all rows read; one after it doesn't.
 - `tokenizer = 'words+porter'` matches English stems, and `'trigrams'` parts of words. Chinese, Japanese, and Korean text needs no setting.
 - Runs on the wvlet engine only; DuckDB, Trino, Snowflake, and Hive fail at compile time.
+## Vector search
+
+`nearest(column, query_vector, k)` returns the `k` rows whose vector is nearest to the query vector, nearest first, with all their columns plus `distance`, a `double`.
+
+```wvlet
+val docs(id, tenant, embedding) = [[1, 1, [1.0, 0.0]], [2, 2, [0.9, 0.1]], [3, 1, [0.0, 1.0]], [4, 1, null]]
+
+from docs
+where tenant = 1
+apply nearest(embedding, [2.0, 0.0], 2)
+select id
+test _.rows should be [[1], [3]]
+```
+
+- A `where` before it chooses the rows to search; one after it only drops rows from the result.
+- `metric = 'cosine'` is the default; also `'euclidean'` and `'inner_product'`, whose distance is the negated inner product.
+- The query vector and `k` are constants, `val`s, or model arguments. The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
+- Wvlet doesn't compute embeddings: the user supplies the vectors.
+- Runs on the wvlet engine only. On DuckDB and Trino, use `add embedding.cosine_distance([...]) as distance`, `order by distance`, and `limit k`.
 
 ## Intervals
 

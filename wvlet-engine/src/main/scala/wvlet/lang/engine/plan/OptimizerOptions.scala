@@ -328,6 +328,12 @@ enum Optimization(val name: String):
     */
   case SearchTopK extends Optimization("search_top_k")
 
+  /**
+    * The tasks of the scan below `nearest` compute the distances, and each keeps only its nearest
+    * rows. Off, one thread does ([[wvlet.lang.engine.exec.NearestOp]])
+    */
+  case ParallelNearest extends Optimization("parallel_nearest")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */

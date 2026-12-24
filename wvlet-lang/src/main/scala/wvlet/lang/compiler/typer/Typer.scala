@@ -1172,6 +1172,8 @@ object Typer extends Phase("typer") with LogSupport:
           }
       case s: TextSearch =>
         checkTextSearch(s)
+      case n: Nearest =>
+        checkNearest(n)
       case r: Reachable
           if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
             r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>
@@ -1327,6 +1329,36 @@ object Typer extends Phase("typer") with LogSupport:
         )
 
   end checkTextSearch
+
+  private def checkNearest(n: Nearest)(using ctx: Context): Unit =
+    def isOpen(t: DataType): Boolean =
+      !t.isResolved || t == DataType.AnyType || t == DataType.NullType
+    def check(e: Expression, what: String): Unit =
+      e.dataType match
+        case DataType.ArrayType(t) if t.isNumeric || isOpen(t) =>
+          ()
+        case t if isOpen(t) =>
+          ()
+        case t =>
+          throw StatusCode
+            .TYPE_ERROR
+            .newException(
+              s"${what} of ${Nearest.name} must be an array of numbers, not ${t.typeDescription}",
+              n.sourceLocation
+            )
+    check(n.column, "The column")
+    check(n.query, "The query vector")
+    if n.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(Nearest.distanceColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${Nearest.name} adds a column ${Nearest.distanceColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${Nearest
+                .distanceColumn} as old_distance",
+          n.sourceLocation
+        )
+
+  end checkNearest
 
   /** An argument other than the columns, such as `max_depth = n` of `reachable` */
   private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =

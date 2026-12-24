@@ -1346,6 +1346,8 @@ object FunctionInliner extends ContextLogSupport:
         reachable(p)
       case None if partialQueryName.name == TextSearch.name =>
         textSearch(p)
+      case None if partialQueryName.name == Nearest.name =>
+        nearest(p)
       case None =>
         val hint =
           // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
@@ -1453,6 +1455,60 @@ object FunctionInliner extends ContextLogSupport:
         )
 
   end reachable
+
+  /** `nearest(column, query, k)` or `nearest(column, query, k, metric = 'name')` */
+  private def nearest(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage  = s"${Nearest.name}(column, [0.1, 0.2, ...], k [, ${Nearest.metricArg} = 'cosine'])"
+    var metric = NearestMetric.Cosine
+    val positional = p
+      .args
+      .map {
+        // No argument can be a comparison, so `x = v` names one
+        case a: FunctionArg =>
+          a.bindTo(a.paramName.toList)
+        case other =>
+          other
+      }
+      .flatMap {
+        case a: FunctionArg if a.name.exists(_.name == Nearest.metricArg) =>
+          val names = NearestMetric.values.map(m => s"'${m.name}'").mkString(", ")
+          metric =
+            a.value match
+              case s: StringLiteral =>
+                NearestMetric
+                  .of(s.unquotedValue)
+                  .getOrElse(
+                    throw error(
+                      s"Unknown ${Nearest.metricArg} '${s.unquotedValue}' of ${Nearest
+                          .name}: use one of ${names}"
+                    )
+                  )
+              case _ =>
+                throw error(s"${Nearest.metricArg} must be one of ${names}: ${usage}")
+          None
+        case a: FunctionArg if a.name.isDefined =>
+          throw error(s"${Nearest.name} has no argument ${a.name.get.name}: ${usage}")
+        case a: FunctionArg =>
+          Some(a.value)
+        case other =>
+          Some(other)
+      }
+    positional match
+      case List(column, query, k) =>
+        k match
+          case l: LongLiteral if l.value <= 0 =>
+            throw error(s"${Nearest.name} returns at least one row, not ${l.value}: ${usage}")
+          case _ =>
+            Nearest(p.child, column, query, k, metric, p.span)
+      case _ =>
+        throw error(
+          s"${Nearest.name} takes a vector column, a query vector, and the number of rows: ${usage}"
+        )
+
+  end nearest
 
   /**
     * `search(query, column, ...)` or `search(query, column, ..., tokenizer = 'name')` as a

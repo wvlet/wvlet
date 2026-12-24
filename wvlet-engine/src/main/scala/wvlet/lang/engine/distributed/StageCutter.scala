@@ -439,6 +439,17 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       case s: SearchText =>
         // A score depends on all rows
         allInOne(s)
+      case n: Nearest =>
+        val (c, d) = cutNode(n.child)
+        if d == Dist.Spread then
+          if options.partialLimits then
+            // Every task keeps its nearest rows, and the nearest of those are the nearest of all
+            val key = OrderKey(BExpr.ref(n.distance), ascending = true, nullsFirst = false)
+            (Sort(gather(n.copy(child = c), d), IndexedSeq(key), Some(n.spec.k)), Dist.Task0)
+          else
+            (n.copy(child = gather(c, d)), Dist.Task0)
+        else
+          (n.copy(child = c), d)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
     val (l, ld)       = cutNode(j.left)

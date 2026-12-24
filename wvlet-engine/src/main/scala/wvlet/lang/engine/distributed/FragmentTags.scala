@@ -42,6 +42,7 @@ private[distributed] object FragmentTags:
   final val CTERef      = 17
   final val Reach       = 18
   final val Search      = 19
+  final val Nearest     = 20
   final val LocalSource = 0
   final val Descriptor  = 1
 

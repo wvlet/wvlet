@@ -31,6 +31,7 @@ import wvlet.lang.engine.exec.FilterOp
 import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.SampleOp
 import wvlet.lang.engine.exec.SearchSpec
@@ -49,6 +50,7 @@ import wvlet.lang.engine.expr.DuckDBHash
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
+import wvlet.lang.engine.expr.VectorDistance
 import wvlet.lang.engine.plan.BindScope
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.AggPlanBuilder
@@ -300,6 +302,8 @@ class RuntimeBinder(planner: Planner):
         tableFunction(t)
       case s: TextSearch =>
         textSearch(s)
+      case n: Nearest =>
+        nearest(n)
       case other =>
         val construct =
           other match
@@ -388,6 +392,51 @@ class RuntimeBinder(planner: Planner):
     )
 
   end textSearch
+
+  /** The query vector and k of `n` are evaluated here, so its columns can't be used in them */
+  private def nearest(n: Nearest): RuntimePlan =
+    val in                                         = bind(n.child)
+    val binder                                     = Binder(planner, BindScope(in.schema))
+    def constant(e: Expression, what: String): Any =
+      binder.bind(e) match
+        case b if b.isConstant =>
+          b.eval(Batch(Array.empty[Vec], 1)).get(0)
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${what} of ${Nearest.name} must be a constant")
+    val vector = binder.bind(n.column)
+    vector.ptype match
+      case PType.ListT(t) if t.isNumeric || t == PType.Null || t == PType.AnyT =>
+        ()
+      case PType.Null =>
+        ()
+      case t =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(s"The column of ${Nearest.name} must be an array of numbers, not ${t.name}")
+    val query = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
+    val k     =
+      constant(n.k, "The number of rows") match
+        case k: Long if k > 0 =>
+          k
+        case k: Int if k > 0 =>
+          k.toLong
+        case other =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"The number of rows of ${Nearest.name} must be a positive integer, not ${other}"
+            )
+    RuntimePlan.Nearest(
+      in,
+      NearestSpec(query, n.metric, k),
+      BExpr.of(vector, in.output),
+      newColumn(Field(Nearest.distanceColumn, PType.Float64)),
+      planner.enabled(Optimization.ParallelNearest)
+    )
+
+  end nearest
 
   /**
     * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,

@@ -953,6 +953,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             applyHead(s.child) + ws + text(TextSearch.name) +
               paren(cl(expr(s.query) :: s.columns.map(expr) ++ tokenizer))
           }
+      case n: Nearest =>
+        val metric =
+          Option.when(n.metric != NearestMetric.Cosine)(
+            text(s"${Nearest.metricArg} = '${n.metric.name}'")
+          )
+        relation(n.child) /
+          code(n) {
+            applyHead(n.child) + ws + text(Nearest.name) +
+              paren(cl(List(expr(n.column), expr(n.query), expr(n.k)) ++ metric))
+          }
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {

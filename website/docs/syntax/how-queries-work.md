@@ -116,6 +116,7 @@ The Language section covers one topic per page, in this order:
 - [Statements and Scripts](./statements.md): statements, comments, `for` loops, catalog commands, and [tests](./test-syntax.md).
 - [Graphs](./graphs.md) and [Intervals](./intervals.md): unify linked ids with [`connected_components`](./connected-components.md), walk hierarchies with [`reachable`](./reachable.md), and count or merge overlapping intervals.
 - [Full-Text Search](./full-text-search.md): find rows by the words in their text, ranked by relevance.
+- [Vector Search](./vector-search.md): find the rows whose embedding is nearest to a query vector.
 - [Standard Library](./stdlib.md): every function you call on values, such as `name.upper` or `price.round(2)`, with the [function list in the playground](pathname:///playground/#functions), where you can browse, search, and run each example in your browser. [User-Defined Functions](./user-defined-functions.md) add your own.
 
 Other sections build on the language:
