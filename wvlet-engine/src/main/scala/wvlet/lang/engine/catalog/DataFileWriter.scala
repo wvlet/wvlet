@@ -356,7 +356,7 @@ object DataFileWriter extends LogSupport:
   // The first rows of a file may take far fewer bytes than later ones
   private val MinRowGroupBytes = 4L << 20
 
-  private def defaultRowGroupRows: Int =
+  private[engine] def defaultRowGroupRows: Int =
     if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
       RowGroupRows
     else

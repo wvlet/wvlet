@@ -254,10 +254,10 @@ class LogFileRewriteTest extends UniTest:
       rewriteFiles = false
     )
     w.refresh()
-    w.table("t").asInstanceOf[LogTable].mustReadAsFiles shouldBe true
+    w.table("t").asInstanceOf[LogTable].mapsColumns shouldBe true
     w.rewriteFiles("t")
     w.refresh()
-    w.table("t").asInstanceOf[LogTable].mustReadAsFiles shouldBe false
+    w.table("t").asInstanceOf[LogTable].mapsColumns shouldBe false
     ids(w.table("t")) shouldBe Seq(1L, 2L)
   }
 

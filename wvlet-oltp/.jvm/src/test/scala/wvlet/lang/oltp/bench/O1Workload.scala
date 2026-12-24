@@ -14,6 +14,7 @@
 package wvlet.lang.oltp.bench
 
 import java.util.concurrent.ThreadLocalRandom
+import scala.collection.mutable
 
 /**
   * One transaction of an O1 workload, run the same way by every O1 target (Wvlet and the
@@ -112,6 +113,18 @@ class O1Workload(
       else
         O1Txn.Update(k, value(rnd))
 
+  /** `n` transactions of each kind for client `client`, the kinds mixed at random */
+  def ofEachKind(client: Int, rnd: ThreadLocalRandom, n: Int): Iterator[O1Txn] =
+    val left = mutable.HashMap.empty[String, Int].withDefaultValue(n)
+    Iterator
+      .continually(next(client, rnd))
+      .filter { txn =>
+        val l = left(txn.kind)
+        left(txn.kind) = l - 1
+        l > 0
+      }
+      .take(n * kindsPerWorkload)
+
   /** The initial rows of each table, in batches of at most `batch` rows of one table */
   def initialRows(batch: Int = 1000): Iterator[(String, Seq[Array[Any]])] =
     val rnd                                  = ThreadLocalRandom.current()
@@ -191,6 +204,9 @@ object O1Widths:
   val historyIds: Long = 1000000000000000000L
 
 object O1Workload:
+  /** Read and Update, or NewOrder and Payment */
+  private val kindsPerWorkload = 2
+
   val districts: Int   = 10
   val valueBytes: Int  = 1000
   private val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

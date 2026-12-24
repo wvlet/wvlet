@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.lstore.EmptyLogTable
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
+import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.distributed.ExchangeInput
 import wvlet.lang.engine.vector.PType
@@ -171,6 +172,8 @@ object SourceDescriptor:
   ): TableSource =
     val s = filesSource(d, parallelFooters)
     s match
+      case t: LogTable if sharedPlanning =>
+        t.sharePlanning()
       case ps: ParquetSource =>
         ps.folder match
           case Some(f: ParquetFolder) if sharedPlanning =>

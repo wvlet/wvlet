@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.PostingsSource
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ObjectDatabases
-import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.SpillCompat
@@ -45,7 +44,7 @@ import scala.collection.mutable
   */
 class IndexedTextFile(
     val source: TableSource,
-    base: LogPart | MappedLogPart,
+    base: LogPart,
     hidden: => Option[BitSet],
     segment: TextSegment,
     fields: IndexedSeq[Int]
@@ -67,28 +66,20 @@ class IndexedTextFile(
     * run in parallel, each with the position in `rows` of its first one
     */
   def readers(rows: Array[Int], spec: ScanSpec): IndexedSeq[(Int, () => Batch)] =
-    base match
-      case p: ParquetSource if !p.mustReadAsFiles =>
-        val f      = p.openForScan(spec)
-        val groups =
-          try f.rowGroups.map(_.numRows)
-          finally f.close()
-        val starts = groups.scanLeft(0L)(_ + _)
-        groups
+    base.fileParts(spec) match
+      case Some(parts) =>
+        val starts = parts.map(_.rows).scanLeft(0L)(_ + _)
+        parts
           .indices
           .flatMap { g =>
             val from          = IndexedTextFile.firstAtLeast(rows, starts(g))
             val until         = IndexedTextFile.firstAtLeast(rows, starts(g + 1))
-            def read(): Batch =
-              val f = p.openForScan(spec)
-              try
-                val at = Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
-                select(p.readRowGroup(f, g, spec), at)
-              finally
-                f.close()
+            def read(): Batch = parts(g).read(
+              Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
+            )
             Option.when(until > from)((from, () => read()))
           }
-      case _ =>
+      case None =>
         def read(): Batch =
           val out  = mutable.ArrayBuffer.empty[Batch]
           val in   = base.scan(spec)
@@ -99,7 +90,7 @@ class IndexedTextFile(
             val until = IndexedTextFile.firstAtLeast(rows, from.toLong + b.size)
             if until > i then
               val first = from
-              out += select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
+              out += LogPart.select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
               i = until
             from += b.size
           val names = base.schema.names
@@ -108,11 +99,6 @@ class IndexedTextFile(
             out.toSeq
           )
         IndexedSeq((0, () => read()))
-
-  private def select(b: Batch, rows: Array[Int]): Batch = Batch(
-    Array.tabulate(b.numColumns)(b.column(_).gather(rows, rows.length)),
-    rows.length
-  )
 
 end IndexedTextFile
 
@@ -126,6 +112,8 @@ object IndexedTextFile:
         i
       else
         -i - 1
+
+end IndexedTextFile
 
 /** Files of a table next to each other in its order: one with a segment, or some without */
 enum TextFiles:
@@ -144,7 +132,7 @@ object TextIndexLookup extends LogSupport:
       analyzer: TextAnalyzer
   ): Option[IndexedSeq[TextFiles]] =
     source match
-      case t: LogTable if t.getClass == classOf[LogTable] =>
+      case t: LogTable if !t.isInstanceOf[LogPart] =>
         settingsOf(t.properties, t.columns, columns, analyzer).flatMap { (settings, ids) =>
           // A scan reads a list of files by their paths
           val files = t.logFiles.sortBy(_.path)
@@ -183,7 +171,7 @@ object TextIndexLookup extends LogSupport:
       files: IndexedSeq[DataFile],
       settings: TextIndexSettings,
       ids: IndexedSeq[Int]
-  )(part: Int => (TableSource, LogPart | MappedLogPart, () => Option[BitSet]))(
+  )(part: Int => (TableSource, LogPart, () => Option[BitSet]))(
       unindexed: IndexedSeq[Int] => TableSource
   ): Option[IndexedSeq[TextFiles]] =
     val storage  = files.headOption.map(f => storageOf(f.path))
@@ -280,9 +268,9 @@ object TextIndexLookup extends LogSupport:
   def checkFiles(source: TableSource): Unit =
     source match
       case t: LogTable =>
-        t.checkFiles()
+        t.checkSizes()
       case t: DeletedLogTable =>
-        t.checkFiles()
+        t.checkSizes()
       case _ =>
 
   /** Forgets the opened segments, whose files may be written again */

@@ -421,7 +421,7 @@ List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet se
 
 | Command | Description |
 |---------|-------------|
-| `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>` and `--state <state>` (such as `running` or `failed`); `--limit <n>` shows more than 20 |
+| `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>`, `--state <state>` (such as `running` or `failed`), and `--label <key>=<value>`; `--limit <n>` shows more than 20. A command shows its name and labels |
 | `wvlet job show <id>` | One job with its times, its full statement, and its error |
 | `wvlet job cancel <id>` | Cancel a waiting or running job |
 | `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
@@ -438,6 +438,8 @@ Options of `wvlet job submit`:
 | `--exclusive` | Run with nothing else on the machine, for a benchmark |
 | `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |
 | `-C`, `--folder <path>` | The folder on the machine to run in |
+| `--name <name>` | A short [name](./remote-server.md#names-and-labels) that lists show instead of the command, such as `'TPC-H A/B'` |
+| `--label <key>=<value>` | A [label](./remote-server.md#names-and-labels) that tells people more, such as `pr=123`. Repeat it for more labels |
 | `-f`, `--follow` | Print why the command waits and its output until it ends |
 
 With `-f`, `submit` and `logs` exit with a non-zero status unless the command succeeds. Ctrl-C stops following, not the command: use `wvlet job cancel`.

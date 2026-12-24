@@ -15,18 +15,15 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ColumnPartRange
-import wvlet.lang.engine.catalog.FolderFiles
-import wvlet.lang.engine.catalog.FolderListing
-import wvlet.lang.engine.catalog.ParquetFolder
-import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogValue.LongValue
-import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetFilter
-import wvlet.uni.cloud.parquet.ParquetSchema
 
 import scala.collection.mutable
 
@@ -35,100 +32,97 @@ case class LogColumn(id: Int, name: String, dataType: String):
   val ptype: PType = LogWarehouse.ptypeOf(dataType)
 
 /**
-  * A table of a [[LogWarehouse]] with data files: the fixed file list of one catalog version, each
-  * file with the column statistics the catalog keeps (`files` have absolute paths).
+  * The data files of one version of a table and what the catalog knows of them (`logFiles` have
+  * absolute paths), from which a [[LogFileFormat]] makes the [[LogTable]] that reads them.
   *
-  * With `catalogStats` (`log_catalog_pruning`), the schema, row counts, integer and date ranges
-  * (per file for [[partRanges]]), and null-freedom come from the catalog, so planning opens no
-  * footer, and [[pruned]] gives the table over only the files whose statistics can match a scan's
-  * filter. `all` are the files before pruning, and `query` lists the files of the catalog that can
-  * hold a row in some column ranges, reading only the partition sets whose statistics can match.
+  * `all` are the files before pruning, and `query` lists the files of the catalog that can hold a
+  * row in some column ranges, reading only the partition sets whose statistics can match.
   *
   * `olderFiles` are the paths of the files written at a schema version whose columns differ from
-  * `columns` (after a metadata-only `alter`). With any such file, every file is read by column id
-  * ([[LogTable.columnMap]]): a column the file lacks reads as NULL, and a widened one is cast.
-  *
-  * `tableFiles` counts the version's files when `all` doesn't hold them ([[LogTableFiles]]).
-  * `parallelOpen` reads the files' footers in parallel when they are opened.
+  * `columns` (after a metadata-only `alter`). `tableFiles` counts the version's files when `all`
+  * doesn't hold them ([[LogTableFiles]]). `parallelOpen` opens the files in parallel.
   */
-class LogTable(
+case class LogTableVersion(
     name: String,
     location: String,
-    val logFiles: IndexedSeq[DataFile],
-    val columns: Seq[LogColumn],
+    logFiles: IndexedSeq[DataFile],
+    columns: Seq[LogColumn],
     keys: Seq[Seq[String]],
-    val properties: Map[String, String],
-    val catalogStats: Boolean = true,
+    properties: Map[String, String],
+    catalogStats: Boolean = true,
     all: Option[IndexedSeq[DataFile]] = None,
     query: Option[Seq[ColumnRange] => IndexedSeq[DataFile]] = None,
     sizes: Option[LogTable.SizeCheck] = None,
     olderFiles: Set[String] = Set.empty,
     tableFiles: Option[Int] = None,
     parallelOpen: Boolean = false
-) extends ParquetSource(
-      name,
-      location,
-      declaredKeys = keys,
-      files = Some(logFiles.map(_.path)),
-      parallelFooters = parallelOpen
-    )
-    with WarehouseTable:
-  override def hasNoFiles: Boolean = false
+)
+
+/**
+  * A table of a [[LogWarehouse]] with data files: the fixed file list of one catalog version, each
+  * file with the column statistics the catalog keeps. What reads the files is the subclass of their
+  * [[LogFileFormat]].
+  *
+  * With `catalogStats` (`log_catalog_pruning`), the schema, row counts, integer and date ranges
+  * (per file for [[partRanges]]), and null-freedom come from the catalog, so planning opens no
+  * file, and [[pruned]] gives the table over only the files whose statistics can match a scan's
+  * filter. Without it, they come from the reader.
+  *
+  * With any file of other columns (`olderFiles`), every file is read by column id: a column the
+  * file lacks reads as NULL, and a widened one is cast.
+  */
+trait LogTable extends WarehouseTable:
+  def version: LogTableVersion
+
+  def logFiles: IndexedSeq[DataFile]           = version.logFiles
+  def columns: Seq[LogColumn]                  = version.columns
+  override def properties: Map[String, String] = version.properties
+  def catalogStats: Boolean                    = version.catalogStats
+  override def hasNoFiles: Boolean             = false
 
   /** Whether some file holds other columns than the table's, so files are read by column id */
-  val mapsColumns: Boolean = logFiles.exists(f => olderFiles.contains(f.path))
+  lazy val mapsColumns: Boolean = logFiles.exists(isOlder)
 
-  override private[catalog] def mustReadAsFiles: Boolean = mapsColumns
+  /**
+    * The scan's parts of the files whose path in `paths` `keep` accepts, even a single one or none,
+    * with each part's position in `paths` as its bucket. None when the files aren't read one by
+    * one. `record` gets what counts the parts as read
+    */
+  private[catalog] def fileScanSplits(
+      spec: ScanSpec,
+      paths: IndexedSeq[String],
+      keep: Int => Boolean,
+      record: (() => Unit) => Unit
+  ): Option[ScanSplits]
 
-  override private[catalog] def openListed(
-      l: FolderListing,
-      ds: ParquetDataset
-  ): Option[FolderFiles] =
-    if !mapsColumns then
-      super.openListed(l, ds)
-    else
-      val files = l.files.map((p, _) => ParquetSource(name, p, footerCache))
-      val maps  = files.map(f => LogTable.columnMap(columns, f.path, f.parquetSchema))
-      Some(ParquetFolder.mapped(files, l, ds, schema, maps))
+  /** Has the tasks of a distributed query that share this table plan each scan once */
+  private[catalog] def sharePlanning(): Unit
 
   // One check of every file of the version, shared by the pruned tables made from this one, which
   // the planner makes per query: a file of a committed version never changes
-  private val sizeCheck = sizes.getOrElse(LogTable.SizeCheck(name, all.getOrElse(logFiles)))
+  private lazy val sizeCheck = version.sizes.getOrElse(LogTable.SizeCheck(name, allFiles))
 
-  override protected[lstore] def checkFiles(): Unit = sizeCheck.run()
+  /** Fails when a file of the version is missing or has another size, before a reader opens it */
+  private[lstore] def checkSizes(): Unit = sizeCheck.run()
 
   /** The table's files at its version, before [[pruned]] left some out */
-  def allFiles: IndexedSeq[DataFile] = all.getOrElse(logFiles)
+  def allFiles: IndexedSeq[DataFile] = version.all.getOrElse(logFiles)
 
   // Whether every catalog type reads back as the engine type it was written from
   private def typedColumns: Boolean = columns.forall(c => LogWarehouse.isTyped(c.dataType))
 
-  override protected def readSchema: Schema =
-    if (catalogStats || mapsColumns) && typedColumns then
+  /** The table's schema from the catalog; None when the files' own types tell it */
+  protected def catalogSchema: Option[Schema] =
+    Option.when((catalogStats || mapsColumns) && typedColumns)(
       Schema(columns.map(c => Field(c.name, c.ptype, List(name))).toIndexedSeq)
-    else
-      super.readSchema
+    )
 
-  /** This table planned from its files' footers, as without `log_catalog_pruning` */
+  /** This table planned from its files, as without `log_catalog_pruning` */
   lazy val withoutCatalogStats: LogTable =
     if !catalogStats then
       this
     else
-      LogTable(
-        name,
-        location,
-        logFiles,
-        columns,
-        keys,
-        properties,
-        catalogStats = false,
-        all,
-        query,
-        Some(sizeCheck),
-        olderFiles,
-        tableFiles,
-        parallelOpen
-      )
+      LogTable(version.copy(catalogStats = false, sizes = Some(sizeCheck)))
 
   private def column(name: String): Option[LogColumn] = columns.find(_.name.equalsIgnoreCase(name))
 
@@ -143,7 +137,7 @@ class LogTable(
     */
   def pruned(filter: ParquetFilter): TableSource =
     val predicate = ColumnStatistics.ranges(filter, columnOf)
-    over(query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate)))
+    over(version.query.fold(allFiles.filter(CatalogSemantics.mayMatch(_, predicate)))(_(predicate)))
 
   /** This table over only `kept` of its files */
   private[lstore] def over(kept: IndexedSeq[DataFile]): TableSource =
@@ -156,23 +150,9 @@ class LogTable(
             if prunedTables.size >= LogTable.MaxPrunedTables then
               prunedTables.remove(prunedTables.head._1)
             if kept.isEmpty then
-              EmptyLogTable(name, location, schema, uniqueKeys, properties)
+              EmptyLogTable(name, path, schema, uniqueKeys, properties)
             else
-              LogTable(
-                name,
-                location,
-                kept,
-                columns,
-                keys,
-                properties,
-                catalogStats,
-                Some(allFiles),
-                query,
-                Some(sizeCheck),
-                olderFiles,
-                tableFiles,
-                parallelOpen
-              )
+              LogTable(version.copy(logFiles = kept, all = Some(allFiles), sizes = Some(sizeCheck)))
           }
         )
       }
@@ -180,27 +160,27 @@ class LogTable(
   end over
 
   /** Whether `f` holds other columns than the table's */
-  private[lstore] def isOlder(f: DataFile): Boolean = olderFiles.contains(f.path)
+  private[lstore] def isOlder(f: DataFile): Boolean = version.olderFiles.contains(f.path)
 
   override def explainDetail(indent: Int): Option[String] =
     Option.when(logFiles.size < versionFiles)(
       s"${"  " * indent}catalog files: ${logFiles.size} of ${versionFiles}"
     )
 
-  private def versionFiles: Int = tableFiles.getOrElse(allFiles.size)
+  private def versionFiles: Int = version.tableFiles.getOrElse(allFiles.size)
 
-  // A part of a table (MappedLogPart) stays with the write that reads it
+  // A part of a table stays with the write that reads it
   override def descriptor: Option[SourceDescriptor] =
-    if getClass != classOf[LogTable] then
+    if isInstanceOf[WarehousePart] then
       None
     else
       LogTableFiles.descriptor(
         LogTableFiles(
           name,
-          location,
+          version.location,
           columns,
-          keys,
-          logFiles.map(f => LogDataFile(f, olderFiles.contains(f.path))),
+          version.keys,
+          logFiles.map(f => LogDataFile(f, isOlder(f))),
           versionFiles,
           catalogStats,
           deletable = false
@@ -274,6 +254,9 @@ class LogTable(
 end LogTable
 
 object LogTable:
+  /** The table that reads `version`'s files */
+  def apply(version: LogTableVersion): LogTable = LogFileFormat.default.table(version)
+
   /** Checks the sizes of a version's files once, on the first call of [[run]] that succeeds */
   class SizeCheck(table: String, files: Seq[DataFile]):
     private lazy val checked: Unit = LogFiles.checkSizes(table, files)
@@ -337,36 +320,5 @@ object LogTable:
       path.substring(i + 1)
     else
       path
-
-  /**
-    * The table's `columns` that the data file at `path` with Parquet schema `file` holds: each
-    * one's name and type in the file, of the field whose `field_id` is the column's
-    */
-  def columnMap(
-      columns: Seq[LogColumn],
-      path: String,
-      file: ParquetSchema
-  ): Map[String, (String, PType)] =
-    val byId = file.fields.flatMap(f => f.fieldId.map(_ -> f)).toMap
-    if byId.isEmpty then
-      throw StatusCode
-        .CORRUPTED_DATA_FILE
-        .newException(s"Data file ${path} has no Parquet field ids")
-    columns
-      .flatMap(c =>
-        byId
-          .get(fieldIdOf(c.id))
-          .map { f =>
-            val inFile = ParquetSource.ptypeOf(f)
-            // A text column of the table whose file has no string annotation
-            val t =
-              if inFile == PType.BinaryT && c.ptype == PType.Str then
-                PType.Str
-              else
-                inFile
-            c.name -> (f.name, t)
-          }
-      )
-      .toMap
 
 end LogTable

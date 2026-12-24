@@ -16,14 +16,16 @@ package wvlet.lang.runner.bench
 import wvlet.lang.oltp.Isolation
 import wvlet.uni.test.UniTest
 
-/** A small run of each in-process O1 target, so CI checks the workload code */
+/**
+  * A small run of each in-process O1 target, so CI checks the workload code. Each runs a fixed
+  * number of transactions, so that no assertion depends on the speed of the machine
+  */
 class O1BenchTest extends UniTest:
   private def tiny(target: String, workload: String) = O1Bench.Options(
     target = target,
     workload = workload,
     clients = 2,
-    seconds = 1,
-    warmup = 0,
+    transactions = Some(5),
     records = 1000,
     warehouses = 1,
     customersPerDistrict = 30,
@@ -46,10 +48,10 @@ class O1BenchTest extends UniTest:
       }
 
   test("should reuse the plans of YCSB statements and transaction blocks") {
-    val r = O1Bench.run(tiny("wvlet", "tpcc").copy(clients = 1, seconds = 2))
+    val r = O1Bench.run(tiny("wvlet", "tpcc").copy(clients = 1, transactions = Some(12)))
     debug(r.report)
     val tries = r.attempts.map(a => a.kind -> a.count).toMap
-    // NewOrder has one shape per line count (5 to 15), Payment one
+    // Payment has one shape. NewOrder has 11, one per line count (5 to 15), so 12 repeat one
     (tries.getOrElse("payment/hit", 0L) > 0L) shouldBe true
     (tries.getOrElse("new-order/hit", 0L) > 0L) shouldBe true
     (tries.getOrElse("payment/miss", 0L) <= 1L) shouldBe true
@@ -57,7 +59,7 @@ class O1BenchTest extends UniTest:
 
   test("should compile every statement without the plan cache") {
     val r = O1Bench.run(tiny("wvlet", "ycsb-b").copy(clients = 1, planCache = false))
-    r.attempts.map(_.kind).forall(_.endsWith("/miss")) shouldBe true
+    r.attempts.map(_.kind) shouldBe Seq("read/miss", "update/miss")
   }
 
 end O1BenchTest

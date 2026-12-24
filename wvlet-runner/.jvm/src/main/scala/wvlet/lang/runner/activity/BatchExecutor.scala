@@ -443,7 +443,10 @@ class BatchExecutor(
     def admitNext(): Unit =
       def hasRoom =
         runningItems.size() < config.concurrency || resumable.contains(pending.head.itemId)
-      while pending.nonEmpty && hasRoom && !cancelRequested do
+      // A completion can arrive together with the interruption that ends this batch. An item admitted
+      // then would be recorded as running without ever starting
+      def goesOn = !cancelRequested && !Thread.currentThread().isInterrupted
+      while pending.nonEmpty && hasRoom && goesOn do
         val next = pending.dequeue()
         // Skip items that reached a terminal state during recovery
         if !ItemState.fromString(next.state).exists(_.isTerminal) then

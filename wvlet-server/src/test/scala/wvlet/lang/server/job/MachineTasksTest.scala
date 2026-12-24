@@ -144,13 +144,13 @@ class MachineTasksTest extends UniTest:
     }
   }
 
-  test("should say why tasks wait, and let no younger task pass a waiting benchmark") {
+  test("should say why tasks wait") {
     withEnv { e =>
       e.lease("big")
       val test  = e.submit(TaskSpec("test").withMachine("big").withCpus(12))
       val run   = e.run("big")
       val bench = e.submit(TaskSpec("bench").withMachine("big").withExclusive(true))
-      val later = e.submit(TaskSpec("later").withMachine("big"))
+      val later = e.submit(TaskSpec("later"))
       e.reason(bench) shouldBe "it needs big alone, and another task runs there"
       e.reason(later) shouldBe "an older task waits for big"
       e.finish(run, "big", TaskOutcome.EXITED, Some(0))
@@ -166,6 +166,109 @@ class MachineTasksTest extends UniTest:
       e.state(wide) shouldBe JobState.CANCELED
       val heavy = e.submit(TaskSpec("heavy").withMachine("big").withMemoryBytes(100 * GB))
       e.reason(heavy) shouldBe "it needs 100 GB of memory, and big has 99 GB free"
+    }
+  }
+
+  test("should let tasks that share a machine pass a waiting benchmark for ten minutes") {
+    withEnv { e =>
+      e.lease("big")
+      def shared(name: String) = e.submit(TaskSpec(name).withMachine("big"))
+      def bench(name: String)  = e.submit(TaskSpec(name).withMachine("big").withExclusive(true))
+      def ends(l: LeasedTask)  = e.finish(l, "big", TaskOutcome.EXITED, Some(0))
+      def pass(s: Int, ls: LeasedTask*) =
+        for _ <- 0 until s by 30 do
+          e.pass(30)
+          e.beat("big", ls*)
+      val b0    = bench("b0")
+      val first = e.run("big")
+      val b1    = bench("b1")
+      val b2    = bench("b2")
+      val a     = shared("a")
+      val b     = shared("b")
+      // It could run elsewhere, and would only make them wait
+      val any = e.submit(TaskSpec("any"))
+      pass(1200, first)
+      ends(first)
+      // Those that waited run together before the next benchmark
+      val sa = e.run("big")
+      val sb = e.run("big")
+      (sa.attempt.jobId, sb.attempt.jobId) shouldBe (a, b)
+      e.lease("big") shouldBe None
+      e.reason(b1) shouldBe "it needs big alone, and 2 other tasks run there"
+      pass(570, sa, sb)
+      val c  = shared("c")
+      val sc = e.run("big")
+      sc.attempt.jobId shouldBe c
+      ends(sc)
+      pass(60, sa, sb)
+      // The time is over, for both benchmarks
+      val d = shared("d")
+      e.lease("big") shouldBe None
+      e.reason(d) shouldBe "an older task waits for big"
+      ends(sa)
+      ends(sb)
+      for id <- Seq(b1, b2, any, d) do
+        val l = e.run("big")
+        l.attempt.jobId shouldBe id
+        ends(l)
+    }
+  }
+
+  test("should let others share a machine while a benchmark waits for a lock held outside") {
+    withEnv { e =>
+      e.lease("big")
+      val bench = e.submit(TaskSpec("bench").withMachine("big").withExclusive(true))
+      val b     = e.lease("big").get
+      e.beatWaiting("big", b) shouldBe Nil
+      e.beatWaiting("big", b) shouldBe Nil
+      // Nobody could use the machine meanwhile
+      e.beatWaiting("big", b) shouldBe Nil
+      e.reason(bench) shouldBe "big is locked by a command that isn't in this queue"
+      val test = e.submit(TaskSpec("test").withMachine("big"))
+      e.beatWaiting("big", b) shouldBe Seq(b.attempt)
+      e.start(b, "big") shouldBe false
+      val t = e.run("big")
+      t.attempt.jobId shouldBe test
+      e.reason(bench) shouldBe "it needs big alone, and another task runs there"
+      e.finish(t, "big", TaskOutcome.EXITED, Some(0))
+      e.run("big").attempt.jobId shouldBe bench
+    }
+  }
+
+  test("should move a benchmark for any machine to a free one, though others could pass it") {
+    withEnv { e =>
+      e.lease("big")
+      val bench = e.submit(TaskSpec("bench").withExclusive(true))
+      val b     = e.lease("big").get
+      e.lease("small")
+      val busy =
+        e.submit(TaskSpec("busy").withMachine("small"))
+        e.run("small")
+
+      e.beatWaiting("big", b) shouldBe Nil
+      e.beatWaiting("big", b) shouldBe Nil
+      e.finish(busy, "small", TaskOutcome.EXITED, Some(0))
+      val test = e.submit(TaskSpec("test").withMachine("big"))
+      e.beatWaiting("big", b) shouldBe Seq(b.attempt)
+      e.run("small").attempt.jobId shouldBe bench
+      e.run("big").attempt.jobId shouldBe test
+    }
+    withEnv { e =>
+      e.lease("big")
+      val bench = e.submit(TaskSpec("bench").withExclusive(true))
+      val b     = e.lease("big").get
+      e.lease("small")
+      val busy =
+        e.submit(TaskSpec("busy").withMachine("small"))
+        e.run("small")
+
+      val test = e.submit(TaskSpec("test").withMachine("big"))
+      e.beatWaiting("big", b) shouldBe Nil
+      // The other machine is busy, and this one can be shared meanwhile
+      e.beatWaiting("big", b) shouldBe Seq(b.attempt)
+      e.run("big").attempt.jobId shouldBe test
+      e.finish(busy, "small", TaskOutcome.EXITED, Some(0))
+      e.run("small").attempt.jobId shouldBe bench
     }
   }
 
@@ -448,13 +551,42 @@ class MachineTasksTest extends UniTest:
           TaskSpec(" "),
           TaskSpec("x").withCpus(0),
           TaskSpec("x").withTimeLimitSeconds(0),
-          TaskSpec("x").withFolder("https://me:hunter2@host/x")
+          TaskSpec("x").withFolder("https://me:hunter2@host/x"),
+          TaskSpec("x").withName(" "),
+          TaskSpec("x").withName("a\nb"),
+          TaskSpec("x").withName("a\u202eb"),
+          TaskSpec("x").withName("x" * 101),
+          TaskSpec("x").withLabels(Map("PR" -> "1")),
+          TaskSpec("x").withLabels(Map("a/b" -> "1")),
+          TaskSpec("x").withLabels(Map("name" -> "1")),
+          TaskSpec("x").withLabels(Map("pr" -> "")),
+          TaskSpec("x").withLabels(Map("pr" -> "1" * 201)),
+          TaskSpec("x").withLabels((1 to 17).map(i => s"k${i}" -> "v").toMap)
         )
       do
         codeOf(e.submit(t)) shouldBe StatusCode.INVALID_ARGUMENT
       val err = intercept[WvletLangException](e.submit(TaskSpec("DB_PASSWORD=hunter2 make")))
       err.getMessage.contains("hunter2") shouldBe false
+      for t <- Seq(
+          TaskSpec("x").withName("DB_PASSWORD=hunter2"),
+          TaskSpec("x").withLabels(Map("url" -> "https://me:hunter2@host/x")),
+          TaskSpec("x").withLabels(Map("api_key" -> "hunter2"))
+        )
+      do
+        val e2 = intercept[WvletLangException](e.submit(t))
+        e2.getMessage shouldContain "The name or a label seems to hold a secret"
+        e2.getMessage.contains("hunter2") shouldBe false
       e.store.active() shouldBe Nil
+    }
+  }
+
+  test("should place tasks without reading their names and labels") {
+    withEnv { e =>
+      val claims = Map("machine" -> "small", "exclusive" -> "true", "cpus" -> "20")
+      val id     = e.submit(TaskSpec("x").withMachine("big").withName("small").withLabels(claims))
+      val same   = e.submit(TaskSpec("x").withMachine("big"))
+      e.lease("small") shouldBe None
+      Set(e.lease("big"), e.lease("big")).flatten.map(_.attempt.jobId) shouldBe Set(id, same)
     }
   }
 

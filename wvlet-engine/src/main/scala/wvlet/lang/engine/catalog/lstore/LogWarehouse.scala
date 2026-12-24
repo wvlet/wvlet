@@ -65,29 +65,6 @@ class EmptyLogTable(
     SourceDescriptor.EmptyLStore(name, path, schema, keys)
   )
 
-/** One data file of a [[LogWarehouse]] table that holds the table's columns */
-class LogPart(name: String, val file: DataFile)
-    extends ParquetSource(name, file.path)
-    with WarehousePart:
-  override def filePath: String = path
-
-/**
-  * One data file of a [[LogWarehouse]] table written at a schema version with other columns, read
-  * by column id as [[LogTable]] reads it
-  */
-class MappedLogPart(name: String, location: String, file: DataFile, columns: Seq[LogColumn])
-    extends LogTable(
-      name,
-      location,
-      IndexedSeq(file),
-      columns,
-      Nil,
-      Map.empty,
-      olderFiles = Set(file.path)
-    )
-    with WarehousePart:
-  override def filePath: String = file.path
-
 /**
   * Persistent tables in an L-Store catalog at the local folder `root`, behind the connector
   * property `lstore`. Each write is one transaction staged through [[StagedChanges]] and committed
@@ -349,14 +326,16 @@ class LogWarehouse(
       )
     else
       LogTable(
-        name,
-        location(id),
-        files,
-        columns,
-        keys,
-        row.properties,
-        query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
-        olderFiles = olderFiles(view, id, rows)
+        LogTableVersion(
+          name,
+          location(id),
+          files,
+          columns,
+          keys,
+          row.properties,
+          query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
+          olderFiles = olderFiles(view, id, rows)
+        )
       )
 
   end tableAt
@@ -2026,29 +2005,22 @@ class LogWarehouse(
     if !rows.hasNext then
       Nil
     else
+      // The file keeps each column's id, so reads follow later renames (design/lstore-format.md)
       val ids = columnIds(tx.overlay.schema(tx.overlayId(t)), schema)
-      // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
-      val fieldIds = ids
         .zip(schema.fields)
-        .flatMap((id, f) =>
-          LogTable.fieldIdsOf(
-            id.getOrElse(
-              throw StatusCode.UNEXPECTED_STATE.newException(s"Column ${f.name} isn't in the table")
-            ),
-            f.ptype
+        .map((id, f) =>
+          id.getOrElse(
+            throw StatusCode.UNEXPECTED_STATE.newException(s"Column ${f.name} isn't in the table")
           )
         )
       val storage = catalog.database
       WriteSink
         .writeParts(
           s"data/${tx.tableFolder(t)}/${tx.attemptId}-${tx.operations.size}-",
+          LogFileFormat.default.suffix,
           rows,
           storage.deleteAll
-        )(
-          DatabaseSink.writeFile(storage, _, schema, ids, fieldIds, rows, rowGroupRows)(
-            _ < fileBytes
-          )
-        )
+        )(DatabaseSink.writeFile(storage, _, schema, ids, rows, rowGroupRows)(_ < fileBytes))
         .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 
@@ -3342,7 +3314,7 @@ class LogWarehouse(
       id: LogId,
       key: String,
       files: Seq[(FileId, PartitionRow)]
-  ): Seq[LogPart | MappedLogPart] =
+  ): Seq[LogPart] =
     val older     = olderFiles(view, id, files)
     lazy val cols = columnsOf(view, id)
     files.map { (_, p) =>

@@ -46,3 +46,7 @@ object CommandSecrets:
 
   /** Whether `text` seems to hold a secret */
   def isIn(text: String): Boolean = patterns.exists(_.findFirstIn(text).isDefined)
+
+  /** Whether the name or a label of a task seems to hold a secret, or a label is called like one */
+  def isInLabels(name: Option[String], labels: Map[String, String]): Boolean =
+    name.exists(isIn) || labels.exists((k, v) => isIn(v) || isIn(s"${k}=${v}"))
