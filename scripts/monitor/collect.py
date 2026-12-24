@@ -254,7 +254,7 @@ class Host(threading.Thread):
 
     def run(self):
         while True:
-            error = self.follow()
+            error = self.catch_up() or self.follow()
             if stopping.wait(0.5):
                 return  # Ctrl-C also ends ssh. The machine is fine
             self.writer.add(unreachable_statements(self.config["name"], error, now()))
@@ -262,6 +262,21 @@ class Host(threading.Thread):
                 say(self.config["name"], "is unreachable:", error)
             self.reachable = False
             time.sleep(self.interval)
+
+    def catch_up(self):
+        """Records what an installed sampler kept while this one was away, and returns why it couldn't"""
+        while self.config.get("import") and not stopping.is_set():
+            if not self.writer.drain(5):
+                continue
+            try:
+                error, code, count = import_samples(self.writer.server, self.config)
+                if code == 255:  # of ssh itself
+                    return error
+                if error or count <= 1:
+                    return  # else the sampler went on while this was recorded
+            except (OSError, ValueError, KeyError) as e:
+                say(self.config["name"], "samples can't be imported now, will retry:", repr(e))
+                stopping.wait(5)
 
     def follow(self):
         """Records samples until the machine stops sending them, and returns why"""
@@ -309,6 +324,7 @@ class TaskLogs(threading.Thread):
         super().__init__(daemon=True)
         self.server, self.interval = server, interval
         self.machines = {m["name"]: m for m in machines}
+        self.failed_at = None  # when failed runs were looked for
         self.busy, self.retry_at = set(), {}  # by machine, so that one that hangs doesn't hold back the others
 
     def run(self):
@@ -319,13 +335,10 @@ class TaskLogs(threading.Thread):
                 say("logs of tasks can't be recorded now, will retry:", repr(e))
 
     def cycle(self):
-        # Again if it was asked for before the end. 10 s allow for the machine's clock and its last lines
-        self.server.run(
-            "append to monitor.task_logs on task_id { from monitor.tasks "
-            f"where result = 'failed' and ended_at > {now() - 86_400_000} and ended_at < {now() - 10_000} "
-            "left join { from monitor.task_logs select task_id, requested_at } on id = task_id "
-            "where requested_at is null or requested_at < ended_at + 10000 "
-            f"select id as task_id, 'requested' as state, {now()} as requested_at }}")
+        # Less often, since the server records each statement as a job
+        if self.failed_at is None or time.monotonic() - self.failed_at >= 30:
+            self.request_failed()
+            self.failed_at = time.monotonic()
         asked = self.server.read("from monitor.task_logs where state = 'requested' "
                                  "order by requested_at desc limit 200 select task_id, requested_at")
         if not asked:
@@ -343,6 +356,15 @@ class TaskLogs(threading.Thread):
             if name not in self.busy and self.retry_at.get(name, 0) <= time.monotonic():
                 self.busy.add(name)
                 threading.Thread(target=self.fetch, args=(self.machines[name], requests[:20]), daemon=True).start()
+
+    def request_failed(self):
+        # Again if it was asked for before the end. 10 s allow for the machine's clock and its last lines
+        self.server.run(
+            "append to monitor.task_logs on task_id { from monitor.tasks "
+            f"where result = 'failed' and ended_at > {now() - 86_400_000} and ended_at < {now() - 10_000} "
+            "left join { from monitor.task_logs select task_id, requested_at } on id = task_id "
+            "where requested_at is null or requested_at < ended_at + 10000 "
+            f"select id as task_id, 'requested' as state, {now()} as requested_at }}")
 
     def fetch(self, machine, requests):
         try:
@@ -386,7 +408,8 @@ class TaskLogs(threading.Thread):
 
 
 def import_samples(server, machine):
-    """Records the samples that an installed sampler kept, newer than those the tables have. Tells whether it got all"""
+    """Records the samples that an installed sampler kept, newer than those the tables have.
+    Returns why it didn't get all of them if so, the exit code, and how many it recorded"""
     name = machine["name"]
     last = server.read(f"from monitor.host_samples where host = {literal(name)} agg sampled_at.max as at")
     last = last[0]["at"] if last and last[0]["at"] else 0
@@ -394,25 +417,30 @@ def import_samples(server, machine):
     # A day more, as the sampler names its files by its own clock
     first = time.strftime("%Y-%m-%d", time.gmtime(max(0, last / 1000 - 86400)))
     script = (f'cd; cd {spool} && for f in samples-*.jsonl; do [ "$f" \\< samples-{first} ] || cat "$f" || exit 1; done')
-    process = subprocess.Popen(ssh(machine, "bash", "-c", script), stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen(ssh(machine, "bash", "-c", script), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     count = 0
-    with process.stdout as lines:
-        for line in lines:
+    with process:
+        for line in process.stdout:
             try:
                 sample = json.loads(line)
             except ValueError:
                 continue  # cut by a crash or a full disk
             if stopping.is_set():
+                process.kill()
                 break
-            if sample["sampled_at"] > last:
-                try:
+            try:
+                if sample["sampled_at"] > last:
                     run_with_retries(server, transaction(host_statements(name, sample, sample["sampled_at"])))
                     count += 1
-                except ValueError as e:
-                    say(name, "lost a sample:", e)
-    complete = process.wait() == 0 and not stopping.is_set()
-    say(f"{name}: imported {count} samples" + ("" if complete else ", but not all: run it again before collecting"))
-    return complete
+            except (ServerFailure, ValueError, KeyError) as e:
+                say(name, "lost a sample:", repr(e))
+        errors = process.stderr.read().strip().splitlines()
+    error = None
+    if process.returncode != 0 or stopping.is_set():
+        error = errors[-1] if errors else "stopped"
+    if count or error:
+        say(f"{name}: imported {count} samples" + (f", but not all: {error}" if error else ""))
+    return error, process.returncode, count
 
 
 def run_with_retries(server, query):
@@ -444,13 +472,13 @@ def main():
     config = json.loads(Path(args.config).read_text())
     server = Server(config.get("server", "http://localhost:9090"))
     if args.import_only:
-        complete = [import_samples(server, m) for m in config.get("machines", []) if not stopping.is_set()]
-        sys.exit(not all(complete) or stopping.is_set())
+        errors = [import_samples(server, m)[0] for m in config.get("machines", []) if not stopping.is_set()]
+        sys.exit(any(errors) or stopping.is_set())
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
     if hosts:
-        TaskLogs(server, config["machines"], config.get("log_interval", 3)).start()
+        TaskLogs(server, config["machines"], config.get("log_interval", 5)).start()
     ci = None
     if "github" in config:
         import github  # it uses this module

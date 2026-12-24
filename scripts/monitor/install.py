@@ -28,15 +28,19 @@ def crontab_line(folder):
     return f"* * * * * cd {shlex.quote(folder)} && flock -n sampler.lock sh -c {shlex.quote(start)} {MARK}"
 
 
-def script(folder, line):
-    """Replaces the monitor's line of the crontab, and leaves the others as they are"""
-    folder = shlex.quote(folder)
+def edit_crontab(mark):
+    """Shell that writes the crontab without the lines of a mark to $new"""
     # Stops when the table can't be read: writing it back would lose the other lines
-    edit = f"""set -e; cd; umask 077
+    return f"""set -e; cd; umask 077
 old=$(mktemp) new=$(mktemp); trap 'rm -f "$old" "$new"' EXIT
 crontab -l > "$old" 2> "$new" || grep -q "no crontab for" "$new" || {{ cat "$new" >&2; exit 1; }}
-grep -avF {shlex.quote(MARK)} "$old" > "$new" || true
+grep -av {shlex.quote(mark + "$")} "$old" > "$new" || true
 """
+
+
+def script(folder, line):
+    """Replaces the monitor's line of the crontab, and leaves the others as they are"""
+    folder, edit = shlex.quote(folder), edit_crontab(MARK)
     if line is None:
         return edit + f'crontab "$new"; rm -f {folder}/sampler.py'
     return edit + f'mkdir -p {folder}; tar -xf - -C {folder}; echo {shlex.quote(line)} >> "$new"; crontab "$new"'
