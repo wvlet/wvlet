@@ -98,7 +98,8 @@ trait PhysicalSteps:
     mergeJoin = enabled(Optimization.MergeJoin),
     mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),
     mergeMinBuildRows = options.mergeJoinMinBuildRows,
-    rangeJoins = enabled(Optimization.RangeJoinIndex)
+    rangeJoins = enabled(Optimization.RangeJoinIndex),
+    rangeJoinExpressions = enabled(Optimization.RangeJoinExpressions)
   )
 
   /** Whether a join builds on the other input, as this one has much more rows than that */
@@ -224,6 +225,8 @@ trait PhysicalSteps:
       Planner.foreachNestedLoop(pruned)(_.withBoundedOutput(false))
     if !enabled(Optimization.RangeJoinIndex) then
       Planner.foreachNestedLoop(pruned)(_.withRangeIndex(false))
+    if !enabled(Optimization.RangeJoinExpressions) then
+      Planner.foreachNestedLoop(pruned)(_.withComputedBounds(false))
     // Before parallelizing: the per-part aggregations take the option from these operators
     if !enabled(Optimization.ColumnMajorFusedSums) then
       Planner.disableColumnMajorSums(pruned)

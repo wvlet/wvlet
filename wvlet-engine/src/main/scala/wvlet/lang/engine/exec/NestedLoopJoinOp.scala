@@ -78,12 +78,22 @@ class NestedLoopJoinOp(
     indexed = enabled
     this
 
+  private var computed = true
+
+  /** Whether an inequality's side may be an expression that can throw (`range_join_expressions`) */
+  def computedBounds: Boolean = computed
+
+  def withComputedBounds(enabled: Boolean): this.type =
+    computed = enabled
+    this
+
   /** This join's flags on the join that rebuilds it */
   def withFlagsOf(o: NestedLoopJoinOp): this.type = withBoundedOutput(o.boundedOutput)
     .withRangeIndex(o.rangeIndex)
+    .withComputedBounds(o.computedBounds)
 
   private lazy val rangeBounds: Seq[RangeBound] = cond
-    .map(RangeJoinIndex.boundsOf(_, left.schema.size))
+    .map(RangeJoinIndex.boundsOf(_, left.schema.size, computed))
     .getOrElse(Nil)
 
   private def bounds: Seq[RangeBound] =
@@ -195,7 +205,7 @@ private[exec] class NestedLoopProbe(
     if search == null then
       Nil
     else
-      bounds.map(_.probe.eval(probe))
+      RangeJoinIndex.valuesOf(bounds.map(_.probe), probe)
 
   private val probeCodes: Seq[Array[Long]] =
     val codes = probeVecs.zip(bounds).map((v, b) => RangeJoinIndex.codesOf(v, !b.buildBelow))

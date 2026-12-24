@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -157,6 +158,71 @@ class RangeJoinIndexTest extends UniTest:
 
   end for
 
+  // The rows, or the error of a value out of range
+  private def outcome(op: Operator): Either[String, Seq[String]] =
+    try
+      Right(drain(op))
+    catch
+      case e: WvletLangException =>
+        Left(e.statusCode.name)
+      case e: ArithmeticException =>
+        Left(e.getClass.getName)
+
+  test("should join by computed bounds as testing every pair does") {
+    val t             = PType.Int64
+    val (la, lb, lid) = (ColRef(0, t, "la"), ColRef(1, t, "lb"), ColRef(2, t, "lid"))
+    val (ra, rb, rid) = (ColRef(lw, t, "ra"), ColRef(lw + 1, t, "rb"), ColRef(lw + 2, t, "rid"))
+    def plus(e: VExpr, n: Long): VExpr = Arith(ArithOp.Add, e, Const(n, t), t)
+    var (joined, failed)               = (0, 0)
+    (1 to 120).foreach { seed =>
+      val r                 = Random(seed)
+      val by                = r.nextInt(20) - 10L
+      val conds: Seq[VExpr] = Seq(
+        AndExpr(Compare(CmpOp.Ge, la, ra), Compare(CmpOp.Lt, la, plus(ra, by.abs))),
+        AndExpr(Compare(CmpOp.Ge, plus(la, by), ra), Compare(CmpOp.Lt, lb, rb)),
+        BetweenExpr(la, plus(ra, -5), plus(rb, 5), t, t, negate = false),
+        // A test that keeps an overflowing bound from being computed for some pairs
+        AndExpr(Compare(CmpOp.Ne, lid, rid), Compare(CmpOp.Gt, la, plus(ra, by))),
+        // A computed comparison between the two bounds
+        AndExpr(
+          AndExpr(Compare(CmpOp.Ge, la, ra), Compare(CmpOp.Gt, la, plus(rb, by))),
+          Compare(CmpOp.Lt, lb, plus(rb, 3))
+        )
+      )
+      val cond = conds(seed % conds.size)
+      // Without the extreme values that overflow, in most cases
+      def small(b: Batch): Batch =
+        if seed % 4 == 0 then
+          b
+        else
+          Batch(
+            b.columns
+              .map {
+                case v: LongVec =>
+                  LongVec(v.ptype, v.values.map(_ % 1000), v.nulls)
+                case v =>
+                  v
+              },
+            b.size
+          )
+      val probe = Seq.fill(3)(small(rows(t, r, r.nextInt(80))))
+      val build = small(rows(t, r, Seq(5, 9, 64, 300)(r.nextInt(4))))
+      kinds.foreach { kind =>
+        val on = join(t, probe, build, cond, kind)
+        on.explain() shouldContain "range_index="
+        val expected = outcome(join(t, probe, build, cond, kind).withRangeIndex(false))
+        outcome(on) shouldBe expected
+        outcome(join(t, probe, build, cond, kind).withComputedBounds(false)) shouldBe expected
+        if expected.isRight then
+          joined += 1
+        else
+          failed += 1
+      }
+    }
+    (joined > 300) shouldBe true
+    (failed > 20) shouldBe true
+  }
+
   private type Expr = (CmpOp, Boolean)
 
   private val a = ColRef(0, PType.Int64, "a")
@@ -178,6 +244,19 @@ class RangeJoinIndexTest extends UniTest:
     val sum = Arith(ArithOp.Add, b, c, PType.Int64)
     bounds(AndExpr(Compare(CmpOp.Lt, a, sum), ge)) shouldBe Nil
     bounds(AndExpr(ge, Compare(CmpOp.Lt, a, sum))) shouldBe Seq("(#0>=#3)")
+    // Computed first, it would fail before any pair is tested
+    def computed(e: VExpr) = RangeJoinIndex.boundsOf(e, lw, computed = true).map(_.compare.display)
+    val ltSum              = Compare(CmpOp.Lt, a, sum)
+    computed(AndExpr(ltSum, ge)) shouldBe Seq("(#0<(#3+#4))", "(#0>=#3)")
+    computed(AndExpr(ge, ltSum)) shouldBe Seq("(#0>=#3)", "(#0<(#3+#4))")
+    // One between the two bounds isn't computed, so the second bound can't skip its pairs
+    computed(AndExpr(AndExpr(ge, Compare(CmpOp.Gt, a, sum)), lt)) shouldBe Seq("(#0>=#3)")
+    // A comparison within one input or over both isn't a bound
+    computed(AndExpr(Compare(CmpOp.Lt, b, sum), ge)) shouldBe Nil
+    val both = Arith(ArithOp.Add, a, b, PType.Int64)
+    computed(AndExpr(Compare(CmpOp.Lt, a, both), ge)) shouldBe Nil
+    val ne = Compare(CmpOp.Ne, a, b)
+    RangeJoinIndex.searchedBy(List(ne, ltSum, ge, ne), lw, computed = true) shouldBe Set(0, 1, 2)
     // The conjuncts a filter above the join doesn't have to test again
     RangeJoinIndex.searchedBy(List(Compare(CmpOp.Ne, a, b), ge, lt), lw) shouldBe Set(1, 2)
   }
