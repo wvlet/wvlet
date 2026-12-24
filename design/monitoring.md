@@ -47,7 +47,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 
 #### With the job queue
 
-`"tasks": {"cpus": 20, "memory": "100GB"}` in a machine's configuration lets the server queue commands for it ([jobs](jobs.md)). That is what tasks may use together, so leave out what other programs need. The server then asks for a key, and the host gets one more line in the crontab per machine, which keeps its [runner](../scripts/runner/runner.py) running. All runners run on the host. They reach other machines over ssh as the collector does, and take the first of the machine's `locks`.
+`"tasks": {"cpus": 20, "memory": "100GB"}` in a machine's configuration lets the server queue commands for it ([jobs](jobs.md)). That is what tasks may use together, so leave out what other programs need. `"benchCores": "5-9,15-19"` beside them sets the machine's [benchmark cores](jobs.md#benchmark-cores) apart for `<machine>-bench`. The server then asks for a key, and the host gets one more line in the crontab per machine, which keeps its [runner](../scripts/runner/runner.py) running. All runners run on the host. They reach other machines over ssh as the collector does, and take the first of the machine's `locks`.
 
 | Key | May | Kept in (mode 600) |
 | --- | --- | --- |

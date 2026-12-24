@@ -267,7 +267,9 @@ class JobQueueConformanceTest extends UniTest:
         val placement = TaskPlacement(
           machines
             .zipWithIndex
-            .map((m, n) => n.toString -> MachineCapacity(m.int("cpus"), m.int("memory")))
+            .map((m, n) =>
+              n.toString -> MachineCapacity(m.int("cpus"), m.int("memory"), m.int("benchCores"))
+            )
             .toMap
         )
         val asked = scala.collection.mutable.Map.empty[String, List[String]]
@@ -280,7 +282,10 @@ class JobQueueConformanceTest extends UniTest:
               case "submit" =>
                 val id = op.int("id").toString
                 asked(id) = indexes(op, "machines")
-                placement.submit(id, TaskNeeds(op.int("cpus"), op.int("memory"), op.bool("alone")))
+                placement.submit(
+                  id,
+                  TaskNeeds(op.int("cpus"), op.int("memory"), op.bool("alone"), op.bool("bench"))
+                )
               case "dispatch" =>
                 val live                = indexes(op, "live").toSet
                 def allowed(id: String) = asked(id).filter(live.contains)
@@ -303,7 +308,7 @@ class JobQueueConformanceTest extends UniTest:
                 placement.giveBack(op.int("id").toString)
           }
       }
-    starts shouldBe 796
+    starts shouldBe 750
   }
 
 end JobQueueConformanceTest

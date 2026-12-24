@@ -52,7 +52,7 @@ class MachineRunnerTest extends UniTest:
         Files
           .writeString(
             dir.resolve("machines.jsonc"),
-            """{"machines": {"box": {"cpus": 4, "memory": "8GB"}}, "logs": {"perTask": "1MB"}, "leaseSeconds": 6}"""
+            """{"machines": {"box": {"cpus": 4, "memory": "8GB", "benchCores": "1"}}, "logs": {"perTask": "1MB"}, "leaseSeconds": 6}"""
           )
           .toString
       )
@@ -359,6 +359,80 @@ class MachineRunnerTest extends UniTest:
         Files.exists(mark) shouldBe false
         shared.destroyForcibly()
         e.awaitState(id, JobState.FINISHED)
+      }
+  }
+
+  // Only Linux moves commands to other cores, and there must be some
+  private val hasBenchCores =
+    Files.exists(Path.of("/proc/locks")) && {
+      val p = ProcessBuilder(
+        "python3",
+        "-c",
+        "import os; c = os.sched_getaffinity(0); print(1 in c and len(c) > 1)"
+      ).start()
+      String(p.getInputStream.readAllBytes()).trim == "True"
+    }
+
+  private val Cores = "grep Cpus_allowed_list /proc/self/status"
+
+  test("should keep other commands and their containers off the cores of a benchmark") {
+    if hasBenchCores then
+      withEnv { e =>
+        // Stands for docker: `docker run ...` runs the script `run`, and `docker update ...` the other
+        Files.copy(Path.of("/bin/bash"), e.file("docker"))
+        e.file("docker").toFile.setExecutable(true)
+        Files.writeString(e.file("run"), "while [ ! -e stop ]; do sleep 0.1; done")
+        Files.writeString(e.file("update"), s"echo $$@ >> ${e.file("updates")}")
+        e.runner()
+        val test = e.submit(
+          TaskSpec(
+            s"./docker run --name c1 & while [ ! -e stop ]; do ${Cores} > new; mv new now; sleep 0.1; done"
+          )
+        )
+        e.await("the start")(Files.exists(e.file("now")))
+        val before = Files.readString(e.file("now"))
+        val bench  = e.submit(
+          TaskSpec(
+            s"${Cores}; echo $$WVLET_TASK_LOCK; cat updates; while [ ! -e go ]; do sleep 0.1; done"
+          ).withMachine("box-bench")
+        )
+        e.await("the benchmark")(e.log(bench).contains("c1"))
+        e.job(bench).target shouldBe "box"
+        e.log(bench) shouldContain "Cpus_allowed_list:\t1\nbench\n--cpuset-cpus 0,"
+        val beside = Files.readString(e.file("now"))
+        (beside == before) shouldBe false
+        // One that starts meanwhile, on a machine without its cores
+        val later = e.submit(TaskSpec(Cores))
+        e.awaitState(later, JobState.FINISHED)
+        e.log(later) shouldBe beside
+        Files.createFile(e.file("go"))
+        e.awaitState(bench, JobState.FINISHED)
+        e.log(bench) shouldContain "No other program was seen using them"
+        e.await("the cores back")(Files.readString(e.file("now")) == before)
+        e.await("the container's cores back")(
+          Files.readString(e.file("updates")).linesIterator.size == 2
+        )
+        Files.createFile(e.file("stop"))
+        e.awaitState(test, JobState.FINISHED)
+      }
+  }
+
+  test("should keep a benchmark waiting for programs that keep all cores, or report them") {
+    if hasBenchCores then
+      withEnv { e =>
+        val other = e.lockHolder(isExclusive = false)
+        e.runner()
+        val bench = e.submit(
+          TaskSpec("echo begun; while [ ! -e go ]; do sleep 0.1; done").withMachine("box-bench")
+        )
+        e.await("the reason")(e.job(bench).waitingReason.exists(_.contains("locked by a command")))
+        other.destroyForcibly()
+        e.await("the start")(e.log(bench).contains("begun"))
+        e.python("-c", "while True: pass")
+        e.await("the report")(e.log(bench).contains("This timing is disturbed"))
+        Files.createFile(e.file("go"))
+        e.awaitState(bench, JobState.FINISHED)
+        e.log(bench) shouldContain "DISTURBED"
       }
   }
 

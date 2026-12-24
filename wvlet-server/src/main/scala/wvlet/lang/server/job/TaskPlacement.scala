@@ -15,17 +15,33 @@ package wvlet.lang.server.job
 
 import scala.collection.mutable
 
-/** What the tasks of a machine may use together */
-case class MachineCapacity(cpus: Int, memoryBytes: Long)
+/**
+  * What the tasks of a machine may use together
+  *
+  * @param benchCores
+  *   of the CPUs, how many a benchmark can have for itself while others use the rest; 0 for none
+  */
+case class MachineCapacity(cpus: Int, memoryBytes: Long, benchCores: Int = 0)
 
 /**
   * What a task asks for.
   *
   * @param alone
   *   whether it needs its machine alone
+  * @param bench
+  *   whether it runs on the benchmark cores. It gets all of them, however few CPUs it asks for
   */
-case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false):
-  def fitsIn(c: MachineCapacity): Boolean = cpus <= c.cpus && memoryBytes <= c.memoryBytes
+case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false, bench: Boolean = false):
+  /** The CPUs it takes on a machine */
+  def cpusOn(c: MachineCapacity): Int =
+    if bench then
+      c.benchCores
+    else
+      cpus
+
+  def fitsIn(c: MachineCapacity): Boolean =
+    cpusOn(c) <= c.cpus && memoryBytes <= c.memoryBytes &&
+      (!bench || c.benchCores > 0 && cpus <= c.benchCores)
 
 /** What keeps a waiting task from starting */
 enum TaskWait:
@@ -40,6 +56,9 @@ enum TaskWait:
 
   /** A task that needs `machine` alone runs there */
   case Reserved(machine: String)
+
+  /** Another task has the benchmark cores of `machine` */
+  case BenchCores(machine: String)
   case Cpus(machine: String, free: Int)
   case Memory(machine: String, freeBytes: Long)
 
@@ -52,6 +71,7 @@ enum TaskWait:
   *   - A task starts on the least busy of its machines that has room.
   *   - One that can't start holds the least busy of its machines: no younger task starts there, so
   *     the machine drains until the task fits.
+  *   - At most one task has a machine's benchmark cores, and the others share the rest of its CPUs.
   *
   * The rules are modeled in `formal/WvletFormal/JobQueue/Placement.lean`: change the model first.
   * This class only decides, and isn't thread-safe.
@@ -88,7 +108,10 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   /** What the tasks on `machine` have, and how many they are */
   def usageOf(machine: String): (MachineCapacity, Int) =
     val here = on(machine)
-    (MachineCapacity(here.map(_.cpus).sum, here.map(_.memoryBytes).sum), here.size)
+    (
+      MachineCapacity(here.map(_.cpusOn(machines(machine))).sum, here.map(_.memoryBytes).sum),
+      here.size
+    )
 
   private def on(machine: String): Seq[TaskNeeds] =
     placed
@@ -103,13 +126,15 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   private def blocker(needs: TaskNeeds, machine: String): Option[TaskWait] =
     val capacity   = machines(machine)
     val here       = on(machine)
-    val freeCpus   = capacity.cpus - here.map(_.cpus).sum
+    val freeCpus   = capacity.cpus - here.map(_.cpusOn(capacity)).sum
     val freeMemory = capacity.memoryBytes - here.map(_.memoryBytes).sum
     if here.exists(_.alone) then
       Some(TaskWait.Reserved(machine))
     else if needs.alone && here.nonEmpty then
       Some(TaskWait.NotAlone(machine, here.size))
-    else if needs.cpus > freeCpus then
+    else if needs.bench && here.exists(_.bench) then
+      Some(TaskWait.BenchCores(machine))
+    else if needs.cpusOn(capacity) > freeCpus then
       Some(TaskWait.Cpus(machine, freeCpus))
     else if needs.memoryBytes > freeMemory then
       Some(TaskWait.Memory(machine, freeMemory))
