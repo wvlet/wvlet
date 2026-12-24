@@ -880,6 +880,13 @@ enum Optimization(val name: String):
   case LStoreDeletePruning extends Optimization("lstore_delete_pruning")
 
   /**
+    * The data files that a write to an L-Store or Iceberg table makes hold a row group per
+    * `DataFileWriter.RowGroupRows` rows, so that a scan of a few files still reads them on every
+    * core. Off, a row group ends only at 128 MB
+    */
+  case WarehouseRowGroupRows extends Optimization("warehouse_row_group_rows")
+
+  /**
     * Opening an L-Store catalog leaves the workspace chunks of its root unread, and reads each one
     * when a read or write first touches its paths. Off, opening reads every chunk, which gives the
     * same reads

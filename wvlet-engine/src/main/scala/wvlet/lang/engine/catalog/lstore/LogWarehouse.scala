@@ -130,7 +130,8 @@ class LogWarehouse(
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
-    dataFileBytes: Option[Long] = None
+    dataFileBytes: Option[Long] = None,
+    rowGroupRows: Option[Int] = None
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -168,7 +169,8 @@ class LogWarehouse(
         compactionBytes,
         expiryBytes,
         expiryFiles,
-        dataFileBytes
+        dataFileBytes,
+        rowGroupRows
       )
     w.blockTables = blockTables
     w
@@ -1988,7 +1990,11 @@ class LogWarehouse(
           s"data/${tx.tableFolder(t)}/${tx.attemptId}-${tx.operations.size}-",
           rows,
           storage.deleteAll
-        )(DatabaseSink.writeFile(storage, _, schema, ids, fieldIds, rows)(_ < fileBytes))
+        )(
+          DatabaseSink.writeFile(storage, _, schema, ids, fieldIds, rows, rowGroupRows)(
+            _ < fileBytes
+          )
+        )
         .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 

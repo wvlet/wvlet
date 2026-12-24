@@ -214,7 +214,7 @@ object DatabaseSink:
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
     * columns to collect statistics of, and `fieldIds` the Parquet field ids, as
-    * [[DataFileWriter.writeParquet]] takes them
+    * [[DataFileWriter.writeParquet]] takes them, as it does `rowGroupRows`
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -222,7 +222,8 @@ object DatabaseSink:
       schema: Schema,
       columnIds: IndexedSeq[Option[Int]],
       fieldIds: Seq[Int],
-      rows: Iterator[Batch]
+      rows: Iterator[Batch],
+      rowGroupRows: Option[Int] = None
   )(hasRoom: Long => Boolean): WrittenFile =
     val stats                          = ColumnStatistics.Collector(schema, columnIds)
     var written                        = 0L
@@ -238,7 +239,11 @@ object DatabaseSink:
             written += b.size
             b
       // The writer closes `bytes`, which closes `out`
-      DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
+      rowGroupRows match
+        case Some(n) =>
+          DataFileWriter.writeParquet(bytes, schema, part, fieldIds, n)
+        case None =>
+          DataFileWriter.writeParquet(bytes, schema, part, fieldIds)
     }
     WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 

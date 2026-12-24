@@ -56,12 +56,17 @@ private[bench] object LStoreBench extends LogSupport:
   /** A data file ends at this size, as on an object store */
   val DataFileBytes: Long = 128L * 1024 * 1024
 
-  def open(root: String, s3: S3Settings = S3Settings.default): LogWarehouse =
+  def open(
+      root: String,
+      s3: S3Settings = S3Settings.default,
+      rowGroupRows: Option[Int] = None
+  ): LogWarehouse =
     val w =
       new LogWarehouse(
         root,
         LogWarehouse.openOrCreate(root, s3 = s3),
-        dataFileBytes = Some(DataFileBytes)
+        dataFileBytes = Some(DataFileBytes),
+        rowGroupRows = rowGroupRows
       )
     w.refresh()
     w

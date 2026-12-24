@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogSupport
@@ -262,22 +264,61 @@ object DataFileWriter extends LogSupport:
 
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
-    * with the Parquet `field_id`s as [[parquetBytes]] takes them. Returns the closed writer, which
-    * knows the file's statistics
+    * with the Parquet `field_id`s as [[parquetBytes]] takes them. A row group ends at about
+    * `rowGroupRows` rows, if not at uni's size limit before: scans read row groups in parallel, so
+    * a file of one large row group is read by one thread. Returns the closed writer, which knows
+    * the file's statistics
     */
   def writeParquet(
       out: java.io.OutputStream,
       schema: Schema,
       batches: IterableOnce[Batch],
-      fieldIds: Seq[Int]
+      fieldIds: Seq[Int],
+      rowGroupRows: Int = defaultRowGroupRows
   ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
-    writeBatches(
-      Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
-      pschema,
-      schema,
-      batches
-    )
+    val options = writeOptionsOf(Map.empty)
+    val rows    = batches.iterator.filter(_.size > 0).buffered
+    // uni ends row groups by bytes only, so the first rows of a file tell how many a row takes
+    val bounded =
+      if rowGroupRows == Int.MaxValue || !rows.hasNext then
+        options
+      else
+        val sample = rows.head.slice(0, math.min(rows.head.size, SampleRows))
+        if sample.size < rows.head.size || sample.size >= rowGroupRows / 16 then
+          val bytes = CountingStream()
+          writeBatches(
+            Parquet.newBatchWriter(bytes, pschema, options),
+            pschema,
+            schema,
+            Iterator.single(sample)
+          )
+          // The limit counts the page a column is filling, half full on average, uncompressed
+          val openPages = schema.size.toLong * options.pageSize / 2
+          val size      = (bytes.count.toDouble / sample.size * rowGroupRows).toLong + openPages
+          options.withRowGroupSize(size.max(MinRowGroupBytes).min(options.rowGroupSize))
+        else
+          options
+    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, rows)
+
+  end writeParquet
+
+  /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
+  val RowGroupRows: Int = 1 << 20
+
+  private val SampleRows       = 64 * 1024
+  private val MinRowGroupBytes = 64L * 1024
+
+  private def defaultRowGroupRows: Int =
+    if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
+      RowGroupRows
+    else
+      Int.MaxValue
+
+  private class CountingStream extends java.io.OutputStream:
+    var count: Long                                              = 0L
+    override def write(b: Int): Unit                             = count += 1
+    override def write(b: Array[Byte], off: Int, len: Int): Unit = count += len
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =

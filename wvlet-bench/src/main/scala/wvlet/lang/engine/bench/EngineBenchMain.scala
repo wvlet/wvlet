@@ -339,6 +339,12 @@ case class EngineBenchOption(
     )
     lstoreDir: String = "",
     @option(
+      prefix = "--row-group-rows",
+      description =
+        "Rows per row group when --lstore loads tables (default 0: the engine's own size)"
+    )
+    rowGroupRows: Int = 0,
+    @option(
       prefix = "--timeout",
       description = "Seconds for all engine runs of one query, warm-up included (default 300)"
     )
@@ -475,6 +481,7 @@ case class EngineBenchOption(
       abNames = abNames ++ list(gpuAb).map(f => s"gpu:${f}"),
       lstore = LStoreBaseline.parse(lstore),
       lstoreDir = lstoreDir,
+      rowGroupRows = rowGroupRows,
       outDir = outDir,
       environment = environment
     )

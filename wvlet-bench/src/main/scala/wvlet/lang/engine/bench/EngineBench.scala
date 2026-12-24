@@ -82,6 +82,8 @@ object EngineBench extends LogSupport:
       // Compare L-Store tables with these Parquet files
       lstore: Option[LStoreBaseline] = None,
       lstoreDir: String = "",
+      // The rows of a row group of the L-Store tables' files, 0 for the engine's default
+      rowGroupRows: Int = 0,
       outDir: String = "target/engine-bench",
       // Lines for the env file: the command line, the options, and the JVM's flags
       environment: Seq[String] = Nil
@@ -221,7 +223,8 @@ object EngineBench extends LogSupport:
         val w = LStoreBench.open(
           Option(opts.lstoreDir)
             .filter(_.nonEmpty)
-            .getOrElse(s"target/lstore-${label}-sf${sfLabel(opts.sf)}")
+            .getOrElse(s"target/lstore-${label}-sf${sfLabel(opts.sf)}"),
+          rowGroupRows = Option(opts.rowGroupRows).filter(_ > 0)
         )
         tables.foreach { t =>
           val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
