@@ -152,24 +152,21 @@ class Compiler(
   private lazy val presetLibraries: List[CompilationUnit] = CompilationUnit.stdLib
 
   // Compilation units in the given source folders (except preset-libraries)
-  def localCompilationUnits = listLocalCompilationUnits(compilerOptions.sourceFolders)
-
-  private def listLocalCompilationUnits(sourceFolders: List[String]): List[CompilationUnit] =
-    val units = sourceFolders.flatMap { path =>
-      CompilationUnit.fromPath(path, compilationUnitCache)
-    }
-    // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
-    // schema-bound table types are available for offline query validation. The regular source
-    // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
-    val catalogUnits = sourceFolders.flatMap { path =>
-      CompilationUnit.fromCatalogPath(s"${path}/catalog", compilationUnitCache)
-    }
-    val all = (units ++ catalogUnits).distinctBy(_.sourceFile.file.path).sorted
-    if compilerOptions.schemaFiles.isEmpty then
+  def localCompilationUnits: List[CompilationUnit] =
+    val all = compilationUnitCache.unitsIn(compilerOptions.sourceFolders)(releaseUnit)
+    if schemaFilePaths.isEmpty then
       all
     else
-      val schemaFiles = compilerOptions.schemaFiles.map(SourceIO.absolutePath).toSet
-      all.filterNot(u => schemaFiles(SourceIO.absolutePath(u.sourceFile.file.path)))
+      // Resolve a path only when the name matches, as this runs for each query
+      all.filterNot { u =>
+        val f = u.sourceFile.file
+        schemaFileNames(f.name) && schemaFilePaths(SourceIO.absolutePath(f.path))
+      }
+
+  private lazy val schemaFilePaths: Set[String] =
+    compilerOptions.schemaFiles.map(SourceIO.absolutePath).toSet
+
+  private lazy val schemaFileNames: Set[String] = schemaFilePaths.map(SourceIO.fileName)
 
   def compilationUnitsInSourcePaths = presetLibraries ++ localCompilationUnits
 
