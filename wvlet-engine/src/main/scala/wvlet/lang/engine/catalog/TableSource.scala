@@ -2931,6 +2931,24 @@ class EngineCatalog:
         // A qualified reference names its table exactly; the bare name is the fallback
         find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
 
+  /** Whether a view is registered */
+  def hasViews: Boolean = tables.synchronized(
+    tables.valuesIterator.exists(_.isInstanceOf[ViewSource])
+  )
+
+  /** The view a reference points to, if [[lookup]] finds a view */
+  def findView(name: String, fullName: String): Option[ViewSource] =
+    def registered(key: String) = tables.synchronized(tables.get(key.toLowerCase))
+    val found                   =
+      nameKey match
+        case Some(key) =>
+          registered(key(fullName))
+        case None =>
+          registered(fullName).orElse(registered(name))
+    found.collect { case v: ViewSource =>
+      v
+    }
+
   /**
     * information_schema views of this catalog (`schemata`, `tables`, `columns`); see
     * [[InformationSchema]]

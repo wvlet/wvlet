@@ -134,15 +134,6 @@ object RunnerSpecWvletEngineBasic:
 
   /** Specs that the engine doesn't run. This list must only shrink */
   val knownGaps: Map[String, Gap] = Map(
-    // Missing features
-    "attach-database.wv" ->
-      Gap(
-        "import ':memory:': the engine attaches L-Store folders, not in-memory databases",
-        "No L-Store database at"
-      ),
-    "update-and-upsert.wv" ->
-      Gap("update of table rows", "UpdateColumns is not supported by the wvlet engine yet"),
-    "views.wv" -> Gap("views", "Views are not supported by the wvlet engine yet"),
     // Specs of DuckDB's own features
     "execute.wv" ->
       Gap(

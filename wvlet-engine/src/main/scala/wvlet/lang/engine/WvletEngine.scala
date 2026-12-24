@@ -117,17 +117,19 @@ class WvletEngine(
 
     def fileSource(path: String): Option[TableSource] = engineFileSource(path)
 
-    def parseSql(r: RawSQL): Relation =
-      val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
-      val text =
-        r.sql match
-          case s: wvlet.lang.model.expr.StringLiteral =>
-            s.unquotedValue
-          case other =>
-            sql
-      parseSqlText(text)
+    def parseSql(r: RawSQL): Relation = ViewSource.expand(parseRawSql(r), catalog)
 
   end DefaultResolver
+
+  private def parseRawSql(r: RawSQL)(using Context): Relation =
+    val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
+    val text =
+      r.sql match
+        case s: wvlet.lang.model.expr.StringLiteral =>
+          s.unquotedValue
+        case other =>
+          sql
+    parseSqlText(text)
 
   /** The source that reads the file, folder, or glob `path` of a query */
   private def engineFileSource(path: String): Option[TableSource] =
@@ -274,6 +276,26 @@ class WvletEngine(
       s"${base}/${path}"
     else
       path
+
+  // The query with its models and views in place
+  private def expanded(r: Relation)(using ctx: Context): Relation = ViewSource.expand(
+    GenSQL.expand(r, ctx),
+    catalog
+  )
+
+  /**
+    * View `name` of `query`, planned for its columns. `fullNameOf` gives a table's name that means
+    * the same table whatever the current database is
+    */
+  def viewOf(name: String, query: Relation)(
+      fullNameOf: String => String
+  )(using ctx: Context): ViewSource = asQuery {
+    val body   = ViewSource.viewBody(GenSQL.expand(query, ctx), fullNameOf, parseRawSql(_))
+    val schema = withPlanningMemory(
+      physicalPlan(ViewSource.expand(body, catalog, List(name.toLowerCase))).schema
+    )
+    ViewSource(name, schema.mapFields(_.noQualifier), body)
+  }
 
   /** Build the physical plan of a relation (model references must already be expanded) */
   def physicalPlan(r: Relation)(using ctx: Context): Operator = newPlanner.plan(lowerShow(r))
@@ -560,7 +582,7 @@ class WvletEngine(
     val op     =
       try
         QueryToken.resume(token) {
-          MemoryContext.withCurrent(memory)(queryPlan(GenSQL.expand(r, ctx)))
+          MemoryContext.withCurrent(memory)(queryPlan(expanded(r)))
         }
       catch
         case e: Throwable =>
@@ -616,7 +638,7 @@ class WvletEngine(
           MemoryContext.withCurrent(memory) {
             val op =
               try
-                queryPlan(GenSQL.expand(r, ctx))
+                queryPlan(expanded(r))
               catch
                 case e: Throwable =>
                   token.abandon()
@@ -661,7 +683,7 @@ class WvletEngine(
 
   /** The physical plan of a query */
   def explain(r: Relation)(using ctx: Context): String = asQuery {
-    withPlanningMemory(physicalPlan(GenSQL.expand(r, ctx)).explain())
+    withPlanningMemory(physicalPlan(expanded(r)).explain())
   }
 
   /** The physical plan of a query with the rows the planner expects of each operator */
@@ -669,7 +691,7 @@ class WvletEngine(
     QueryToken.asQuery { token =>
       token.profile = QueryProfile()
       withPlanningMemory {
-        val op = physicalPlan(GenSQL.expand(r, ctx))
+        val op = physicalPlan(expanded(r))
         try op.explain()
         finally op.close()
       }
@@ -725,7 +747,7 @@ class WvletEngine(
   def planStages(r: Relation)(using ctx: Context): EnginePlanStages = asQuery {
     withPlanningMemory {
       val planner = Planner(catalog, DefaultResolver(), optimizer, accelerator)
-      val op      = planner.plan(lowerShow(GenSQL.expand(r, ctx)))
+      val op      = planner.plan(lowerShow(expanded(r)))
       EnginePlanStages(
         bound = planner.rootPlans.map(_.bound),
         optimized = planner.rootPlans.map(_.optimized),

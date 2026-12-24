@@ -154,7 +154,7 @@ where last_login < current_date() - '1 year':duration
 update status = 'dormant', updated_at = now()
 ```
 
-The Wvlet engine doesn't run `update` yet. Use a [merge](#merge-when-clauses) with `when matched then update`, or run the statement on a connector such as DuckDB.
+On the Wvlet engine, `update` changes in-memory tables. For a table in an L-Store or Iceberg warehouse, use a [merge](#merge-when-clauses) with `when matched then update`.
 
 ## Declare a table's columns
 
@@ -398,7 +398,7 @@ drop view active_users
 drop view active_users if exists
 ```
 
-The Wvlet engine doesn't run views yet. Run them on a connector such as DuckDB or Trino.
+On the Wvlet engine, a view lasts until the session ends, and it can't be saved in a stored database. To keep the result, save it as a table, or save the view on a connector such as DuckDB or Trino.
 
 ## Attach other databases
 
@@ -444,9 +444,9 @@ import database 'archive.duckdb' as archive with read_only: true
 | Feature | Wvlet engine | Connectors |
 | --- | --- | --- |
 | Column defaults and constraints in `create table` | Yes, enforced on every write | Engines whose `CREATE TABLE` has no `DEFAULT` clause or column constraints, such as Trino, reject the create at compile time instead of dropping them |
-| `update` | Not yet: use a merge with `when matched then update` | Yes, such as DuckDB |
+| `update` | In-memory tables; for stored tables, use a merge with `when matched then update` | Yes, such as DuckDB |
 | `when missing` in a merge | Yes | DuckDB; not Trino or Snowflake |
-| Views | Not yet | Yes, such as DuckDB and Trino |
+| Views | In memory, until the session ends | Yes, such as DuckDB and Trino |
 
 - `create schema ... in '<uri>'` and its `with` options become schema properties on engines that have them, such as Trino's `WITH (location = ...)`. Engines without them, such as DuckDB, reject the statement.
 - On the Wvlet engine, `drop table` of a warehouse table deletes the table's folder.
@@ -476,8 +476,8 @@ import database 'archive.duckdb' as archive with read_only: true
 
 What the path of `import database` can name depends on the engine:
 
-- On the Wvlet engine, the path is the folder of an [L-Store database](../engines/wvlet-engine-lstore.md#databases), local or on S3, GCS, or Azure.
-- On DuckDB, the path is a database file, or a URI whose scheme selects the engine, such as `postgres://`. Options pass through to the engine (`read_only: true` becomes `READ_ONLY`), and `engine: '<name>'` overrides the engine that the path selects.
+- On the Wvlet engine, the path is the folder of an [L-Store database](../engines/wvlet-engine-lstore.md#databases), local or on S3, GCS, or Azure. `':memory:'` makes an empty in-memory database, which lasts until the session ends.
+- On DuckDB, the path is `':memory:'`, a database file, or a URI whose scheme selects the engine, such as `postgres://`. Options pass through to the engine (`read_only: true` becomes `READ_ONLY`), and `engine: '<name>'` overrides the engine that the path selects.
 
 Naming:
 

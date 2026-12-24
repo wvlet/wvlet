@@ -455,7 +455,7 @@ Separate several selectors with commas. A selector that names no model (for exam
 - By default, a build writes one L-Store database per schema under the project's `target/lstore`, and commits the tables it writes together at its end, as one version of each database it wrote.
 - A `wvlet` connector of a profile can set its own `lstore` (one database, whose schemas commit together) or `lstoreSchemas` folder instead, or a `warehouse` folder to keep Iceberg tables.
 - When the work folder has no `.wv` file directly in it, the folder is `~/.cache/wvlet/target/lstore`, which all such work folders share: give a project whose files are only in subfolders an `lstoreSchemas` of its own.
-- The wvlet engine has no views, so its builds inline `view` models (built on the default engine) into the models that read them, as ephemeral models are: the results are the same, but no view is created for other tools to query. To create views, build on DuckDB with `wvlet build -t duckdb` or another connector.
+- The wvlet engine keeps views only until a session ends, so its builds inline `view` models (built on the default engine) into the models that read them, as ephemeral models are: the results are the same, but no view is created for other tools to query. To create views, build on DuckDB with `wvlet build -t duckdb` or another connector.
 - Builds before L-Store became the default kept Iceberg tables in `target/warehouse`. Builds no longer read them, so the first build after upgrading builds every materialized model again, and a selection whose upstream models exist only in `target/warehouse` fails until they are built. To keep using those tables, set `"warehouse": "target/warehouse"` on the profile's `wvlet` connector.
 
 ### JVM, npm, and Native CLIs
