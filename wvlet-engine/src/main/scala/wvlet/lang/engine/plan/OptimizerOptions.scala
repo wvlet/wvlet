@@ -98,9 +98,9 @@ enum Optimization(val name: String):
   case ParallelFolderFooters extends Optimization("parallel_folder_footers")
 
   /**
-    * A local CSV file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]]) is typed and
-    * read as parts in parallel, instead of one part after another on the thread of its query. Set
-    * by the engine's options for the files a query names
+    * A local CSV or JSON Lines file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]])
+    * is typed and read as parts in parallel, instead of one part after another on the thread of its
+    * query. Set by the engine's options for the files a query names
     */
   case ParallelTextScans extends Optimization("parallel_text_scans")
 

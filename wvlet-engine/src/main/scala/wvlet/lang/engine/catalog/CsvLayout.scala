@@ -100,6 +100,9 @@ private[catalog] object CsvLayout:
   // A layout of a huge file holds this many parts
   private val MaxParts = 4096
 
+  /** The bytes from the start of one part to that of the next, in a text of `size` bytes */
+  def stepOf(size: Long, partBytes: Int): Long = math.max(partBytes.toLong, size / MaxParts + 1)
+
   private val HeaderWindow = 64 * 1024
 
   // The text of a part and the end of its last record, mostly
@@ -155,7 +158,7 @@ private[catalog] object CsvLayout:
     if header.isEmpty then
       CsvLayout(IndexedSeq.empty, IndexedSeq.empty, IndexedSeq.empty, delimiter)
     else
-      val step                = math.max(partBytes.toLong, (size - first) / MaxParts + 1)
+      val step                = stepOf(size - first, partBytes)
       val n                   = math.max(1L, (size - first + step - 1) / step).toInt
       def until(k: Int): Long = math.min(size, first + step * (k + 1))
       val guessed             =

@@ -166,7 +166,9 @@ class WvletEngine(
     else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
       lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz") || lower.endsWith(".ndjson.gz")
     then
-      Some(JsonSource(name, resolved))
+      Some(
+        JsonSource(name, resolved, parallel = optimizer.isEnabled(Optimization.ParallelTextScans))
+      )
     else if lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".csv.gz") ||
       lower.endsWith(".tsv.gz")
     then

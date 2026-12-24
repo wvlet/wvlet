@@ -49,8 +49,8 @@ engine-bench tpch --sf 1 --queries q1,q6 --duckdb-threads 1
 The published comparison uses one preset, `--preset fair`, with five fresh JVMs:
 
 ```bash
-engine-bench tpch --sf 10 --preset fair --jvms 5
-engine-bench tpcds --sf 10 --preset fair --jvms 5
+engine-bench tpch --sf 10 --preset fair --jvms 5 --heap 24g
+engine-bench tpcds --sf 10 --preset fair --jvms 5 --heap 24g
 ```
 
 `--preset fair` expands to these options, so that the engine knows no more than DuckDB does and both start every run from query text:
@@ -89,7 +89,7 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 
 ### Other options
 
-- `--duckdb-defaults` keeps DuckDB's default settings. `--keys pk` or `--keys none` withholds the declared keys from the engine, and `--cold` drops the engine's cached footers and file statistics before every run (and turns DuckDB's footer cache off), to time queries on files neither engine has seen. See [Performance](../engines/wvlet-engine-performance.md) for their SF10 effect.
+- `--duckdb-defaults` keeps DuckDB's default settings. `--keys pk` or `--keys none` withholds the declared keys from the engine, and `--cold` drops the engine's cached footers and file statistics before every run (and turns DuckDB's footer cache off), to time queries on files neither engine has seen.
 - `--stats per_run` (with `--keys none`) recomputes the statistics the engine reads from the data (string distinct counts, value samples, key run lengths) in every run.
 - `--last q1` runs one query after all the others. `--timeout` bounds the engine runs of one query (default 300 s); the remaining queries are skipped after a timeout.
 - `--explain` writes each engine plan, `--duckdb-profile` DuckDB's JSON profile of one extra run, and `--engine-only` skips DuckDB, e.g. to measure the engine's peak RSS alone.
@@ -164,7 +164,7 @@ spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpch-sf1 5
 SUITE=tpcds spec/tpch/bench/run_native_bench.sh target/wvc-immix target/tpcds-sf1 3
 ```
 
-Results of these commands with Immix on an NVIDIA DGX Spark (Linux aarch64, 20 cores, 121 GB), commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. Every run succeeded:
+Results of these commands with Immix on an NVIDIA DGX Spark (Linux aarch64, 20 cores, 121 GiB), commit [`d3ae5a85`](https://github.com/wvlet/wvlet/commit/d3ae5a856), 2026-12-23. Every run succeeded:
 
 | Suite at SF1 | Queries × rounds | Sum of median wall times | Median query | Peak RSS, median query | Peak RSS, largest query |
 | --- | ---: | ---: | ---: | ---: | ---: |
