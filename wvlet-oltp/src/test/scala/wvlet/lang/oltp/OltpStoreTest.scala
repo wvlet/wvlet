@@ -273,4 +273,33 @@ class OltpStoreTest extends UniTest:
     reopened.close()
   }
 
+  test("should reject a merge of fewer than two runs") {
+    val e = intercept[WvletLangException] {
+      OltpStore.inMemory(OltpConfig().withMergeWidth(1))
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should free the space of deleted rows") {
+    val store = OltpStore.open(
+      OltpTestDirs.newDir("deletes"),
+      OltpConfig().withMemtableBytes(20000)
+    )
+    def write(value: Option[Bytes]): Unit =
+      for i <- 0 until 200 do
+        val t = store.begin()
+        value.fold(t.delete(k(f"d${i}%04d")))(t.put(k(f"d${i}%04d"), _))
+        t.commit()
+    write(Some(Bytes("x" * 1000)))
+    write(None)
+    write(None)
+    write(None)
+    val deadline    = System.currentTimeMillis() + 10000
+    def bytes: Long = store.stats.lsm.runs.map(_.bytes).sum
+    while bytes > 50000 && System.currentTimeMillis() < deadline do
+      Thread.sleep(20)
+    (bytes <= 50000) shouldBe true
+    store.close()
+  }
+
 end OltpStoreTest

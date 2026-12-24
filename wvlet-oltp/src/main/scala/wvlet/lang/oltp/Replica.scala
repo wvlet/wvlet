@@ -92,12 +92,10 @@ class Replica private[oltp] (store: OltpStore)
             while lsm.flushOldest().nonEmpty do
               (
             )
-            var next = lsm.nextMerge(policy)
-            while next.isDefined do
+            while lsm.needsMerge(policy) do
               val minVersion = snapshots.oldest(applied)
               horizon = horizon.max(minVersion)
-              lsm.merge(next.get, minVersion)
-              next = lsm.nextMerge(policy)
+              lsm.mergeNext(policy, minVersion)
         catch
           case e: Throwable =>
             error("The replica stopped following the store", e)

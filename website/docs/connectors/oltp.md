@@ -63,7 +63,7 @@ Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't crea
 Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
 :::
 
-The folder takes more space than the rows, since Wvlet keeps old versions until it rewrites the files in the background. Plan for about 2.5 times the size of the rows.
+The folder takes more space than the rows, since Wvlet keeps old versions until it rewrites the files in the background. Plan for about 2.5 times the size of the rows. After you delete many rows, the space becomes free once Wvlet has rewritten the files.
 
 :::warning Upgrading a store
 The first time this version opens a folder that an older Wvlet wrote, it converts the files, which takes longer for a larger store. Older versions can't open the folder afterwards. Copy the folder first if you may need to go back.

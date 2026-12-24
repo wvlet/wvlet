@@ -166,8 +166,18 @@ class LsmStore private (
     if n > 1 then
       merge(0 until n, minVersion)
 
-  /** The runs `policy` would merge next, as indexes into the runs */
-  def nextMerge(policy: CompactionPolicy): Option[Range] = policy.pick(current.runs.map(_.bytes))
+  /** Whether `policy` calls for a merge */
+  def needsMerge(policy: CompactionPolicy): Boolean = pick(current.runs, policy).isDefined
+
+  /** Merges the runs `policy` picks, if any. See [[merge]] */
+  def mergeNext(policy: CompactionPolicy, minVersion: Long): Unit =
+    // One snapshot for both, since a flush may add a run in between
+    val runs = current.runs
+    pick(runs, policy).foreach(mergeOf(runs, _, minVersion))
+
+  private def pick(runs: Vector[Run], policy: CompactionPolicy): Option[Range] = policy.pick(
+    runs.map(r => CompactionPolicy.RunSize(r.bytes, r.size))
+  )
 
   /**
     * Merges the neighbouring runs at `range` (newest first) into one, streaming from and to files.
@@ -176,8 +186,13 @@ class LsmStore private (
     * ends with the oldest run: an older value under another run would come back
     * (`Compaction.lean`). Called by one thread.
     */
-  private[oltp] def merge(range: Range, minVersion: Long): Unit =
-    val all    = current.runs
+  private[oltp] def merge(range: Range, minVersion: Long): Unit = mergeOf(
+    current.runs,
+    range,
+    minVersion
+  )
+
+  private def mergeOf(all: Vector[Run], range: Range, minVersion: Long): Unit =
     val runs   = all.slice(range.start, range.end)
     val older  = all.size - range.end
     val merged = compactEntries(mergeAll(runs.map(_.entries)), minVersion, oldest = older == 0)
