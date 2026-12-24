@@ -3181,6 +3181,8 @@ class LogWarehouse(
     */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
     val head = catalog.head
+    if staged.isEmpty then
+      followRoot()
     if staged.isDefined || (head <= pinned && touched.isEmpty) then
       (Nil, Nil)
     else
@@ -3205,6 +3207,16 @@ class LogWarehouse(
       touched = Set.empty
       (changed, dropped)
   }
+
+  // The root adopted stays when the newer one can't be read
+  private def followRoot(): Unit =
+    if OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreFollowRoots) then
+      // A process that writes compacts at `compactionBytes` itself
+      try
+        catalog.followRootIfDue(2 * compactionBytes)
+      catch
+        case NonFatal(e) =>
+          warn(s"Can't move to the latest root of ${alias.getOrElse(root)}: ${e.getMessage}")
 
 end LogWarehouse
 

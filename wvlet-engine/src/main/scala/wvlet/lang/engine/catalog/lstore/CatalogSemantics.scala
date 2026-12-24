@@ -1634,7 +1634,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
         if !relations.root.exists(_.seq >= seq) then
           tx.operations
             .filter(op => CatalogCodec.isAddFiles(op) || CatalogCodec.changesPaths(op))
-            .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op)))
+            .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op), seq))
       }
 
   // The bytes and number of the data files that the batch's retires and drops make unreadable at

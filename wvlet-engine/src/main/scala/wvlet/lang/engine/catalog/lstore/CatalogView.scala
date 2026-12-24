@@ -157,7 +157,17 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     */
   def inlineBytes: Long = tailBytes
 
-  private[lstore] def addInlineBytes(n: Long): Unit = tailBytes += n
+  // Of some seqs after the root, the inline bytes up to each: one per `InlineMarkBytes`
+  private var inlineMarks = Vector.empty[(Long, Long)]
+
+  private[lstore] def addInlineBytes(n: Long, seq: Long): Unit =
+    if tailBytes - inlineMarks.lastOption.fold(0L)(_._2) >= CatalogRelations.InlineMarkBytes then
+      inlineMarks :+= (seq - 1, tailBytes)
+    tailBytes += n
+
+  /** At most the [[inlineBytes]] when `seq` was the latest applied seq, for a root another wrote */
+  private[lstore] def inlineBytesUpTo(seq: Long): Long =
+    inlineMarks.takeWhile(_._1 <= seq).lastOption.fold(0L)(_._2)
 
   @volatile
   private var retired = 0L
@@ -203,6 +213,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
         }
     adopted = Some(r)
     tailBytes = (tailBytes - covered).max(0L)
+    inlineMarks = inlineMarks.filter(_._1 > r.seq).map((seq, n) => (seq, (n - covered).max(0L)))
     if r.columnar then
       partitions.retainVersions((k, v) => v.row.isDelete || !r.covers(k._2))
       tombstones.retainVersions((k, v) => v.addedSeq > r.seq || !foldsRemoval(r, k._1, k._2))
@@ -415,6 +426,9 @@ end CatalogRelations
 object CatalogRelations:
   /** The key of the one row of the `horizon` relation */
   val horizonKey = "horizon"
+
+  // How often a catalog notes its inline bytes ([[CatalogRelations.inlineBytesUpTo]])
+  private val InlineMarkBytes = 64L * 1024
 
 /**
   * Reads the catalog's state. The primitives are per-table lookups; [[files]] and [[columns]] add
