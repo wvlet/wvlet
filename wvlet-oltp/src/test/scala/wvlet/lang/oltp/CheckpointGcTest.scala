@@ -236,7 +236,7 @@ class CheckpointGcTest extends UniTest:
           release.await()
           super.putIfAbsent(uri, content, contentType)
     val cs     = CheckpointStore(objects, ObjectUri("test", "hang"))
-    val config = OltpConfig().withMemtableBytes(2000).withMaxFrozenMemtables(1).withMaxRuns(2)
+    val config = OltpConfig().withMemtableBytes(2000).withMaxFrozenMemtables(1).withMergeWidth(2)
     val store  = OltpStore.inMemory(config, checkpoints = Some(cs))
     try
       val writer = Thread { () =>

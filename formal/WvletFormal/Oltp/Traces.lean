@@ -38,6 +38,11 @@ and log entries are natural numbers.
   the horizon or not applied yet (`replica_reads`, `read_your_writes`). The cases are hand-written
   (repeated, overlapping, and gapped batches, switches, tokens) and, for every checkpoint of a
   six-version log, a run of batches and a switch with reads of every key at every version.
+- `compactions`: a store's flushes and merges of neighbouring runs (`mrun`), with the number of runs
+  and the value of every key at every version from the highest horizon to the flushed version
+  after each step (`mrun_valid`). A flush is `[upTo]` and a merge `[h, i, n]`, of the n runs from
+  the i-th oldest. The cases are hand-written (a delete over an older run, a delete in the oldest
+  run) and every merge of four one- or two-version runs at every horizon, then a merge of all.
 - `checkpoints`: published checkpoints and runs under replica leases and collection
   (`Checkpoints.gstep`): whether each step applies, and the published checkpoint versions and
   sorted run names after it (`reads_published`). The cases are hand-written (keep the newest, a
@@ -47,6 +52,7 @@ and log entries are natural numbers.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index
@@ -538,6 +544,36 @@ def replicaGenerated : List (String × Nat × Nat × List RTrace) :=
         [.switch (min 6 (f + 2)) (min 6 (f + 2))] ++ readsAll))
 
 
+/-! ### Compactions -/
+
+def jmstep : MStep → String
+  | .flush f => jobj [("flush", toString f)]
+  | .merge h i n => jobj [("merge", jnats [h, i, n])]
+
+def compactionJson (name : String) (log : List (Writes Nat Nat)) (steps : List MStep) : String :=
+  let (results, _) := steps.foldl (fun (acc : List String × MState Nat Nat) st =>
+    let s := mstep log acc.2 st
+    let versions := (List.range (s.flushed + 1)).filter (s.horizon ≤ ·)
+    let reads := versions.map fun v =>
+      jarr (toString v :: [1, 2, 3, 4].map fun k => jopt (readAt s.runs.flatten v k))
+    (acc.1 ++ [jobj [("runs", toString s.runs.length), ("reads", jarr reads)]], s))
+    ([], ⟨0, 0, []⟩)
+  jobj [("name", jstr name),
+    ("log", jarr (log.map fun ws => jarr (ws.map fun w => jarr [toString w.1, jopt w.2]))),
+    ("steps", jarr (steps.map jmstep)), ("results", jarr results)]
+
+def compactionScenarios : List (String × List MStep) :=
+  [("a delete stays while an older run holds the key",
+      [.flush 1, .flush 2, .flush 3, .merge 3 1 2, .merge 3 0 2]),
+    ("a delete in the oldest run goes", [.flush 3, .flush 5, .merge 4 0 1, .merge 5 0 2]),
+    ("versions above the horizon stay", [.flush 2, .flush 4, .flush 6, .merge 3 1 2, .merge 3 0 2]),
+    ("a horizon past the flushed version", [.flush 1, .flush 2, .merge 4 0 2, .flush 4, .flush 6])]
+
+def compactionGenerated : List (String × List MStep) :=
+  (List.range 4).flatMap fun i => (List.range (4 - i)).flatMap fun m => (List.range 6).map fun h =>
+    (s!"merge {m + 1} runs from {i} at {h + 1}",
+      [.flush 1, .flush 3, .flush 4, .flush 6, .merge (h + 1) i (m + 1), .merge 6 0 4])
+
 /-! ### Checkpoint collection -/
 
 def jgstep : GStep → String
@@ -657,6 +693,8 @@ def fixture : String :=
   let mirrorFiles := (filesScenarios ++ filesGenerated).map fun (n, log, st) => filesJson n log st
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
     replicaJson n replicaLog f h st
+  let compactions := (compactionScenarios ++ compactionGenerated).map fun (n, st) =>
+    compactionJson n replicaLog st
   let ckpts := (ckptScenarios ++ ckptGenerated).map fun (n, st) => ckptJson n st
   let objectLogs := (objectLogScenarios ++ objectLogGenerated).map fun (n, as) => objectLogJson n as
   "{\n" ++
@@ -667,6 +705,7 @@ def fixture : String :=
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"compactions\": [\n" ++ ",\n".intercalate (compactions.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"checkpoints\": [\n" ++ ",\n".intercalate (ckpts.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"objectLogs\": [\n" ++ ",\n".intercalate (objectLogs.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"

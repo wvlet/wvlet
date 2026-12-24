@@ -23,6 +23,9 @@ trait Run extends VersionedSource:
   /** The number of entries */
   def size: Long
 
+  /** The size in bytes */
+  def bytes: Long
+
   /** The files that hold the run, in key order; none for a run in memory */
   def files: Vector[RunFile] = Vector.empty
 
@@ -34,6 +37,9 @@ final class SortedRun private (
     override val maxVersion: Long
 ) extends Run:
   override def size: Long = keys.length
+
+  override val bytes: Long =
+    keys.iterator.map(_.length.toLong).sum + values.iterator.flatten.map(_.length.toLong).sum
 
   /** The first index whose entry is at or after (key, version) */
   private def lowerBound(key: Bytes, version: Long): Int =

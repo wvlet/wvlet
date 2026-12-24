@@ -133,7 +133,7 @@ class OltpStoreTest extends UniTest:
 
   test("should recover from runs and the log after flushes and compactions") {
     val dir    = OltpTestDirs.newDir("recover")
-    val config = OltpConfig().withMemtableBytes(2000).withMaxRuns(2)
+    val config = OltpConfig().withMemtableBytes(2000).withMergeWidth(2)
     val store  = OltpStore.open(dir, config)
     val old    = store.begin()
     (1 to 200).foreach { i =>
@@ -250,7 +250,7 @@ class OltpStoreTest extends UniTest:
     val config = OltpConfig()
       .withMemtableBytes(2000)
       .withMaxFrozenMemtables(1)
-      .withMaxRuns(2)
+      .withMergeWidth(2)
       .withBufferBytes(20000)
     val store = OltpStore.open(dir, config)
     // One group may freeze a memtable after the check, so at most two wait
@@ -271,6 +271,35 @@ class OltpStoreTest extends UniTest:
     check(reopened)
     (reopened.stats.buffer.misses > 0) shouldBe true
     reopened.close()
+  }
+
+  test("should reject a merge of fewer than two runs") {
+    val e = intercept[WvletLangException] {
+      OltpStore.inMemory(OltpConfig().withMergeWidth(1))
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should free the space of deleted rows") {
+    val store = OltpStore.open(
+      OltpTestDirs.newDir("deletes"),
+      OltpConfig().withMemtableBytes(20000)
+    )
+    def write(value: Option[Bytes]): Unit =
+      for i <- 0 until 200 do
+        val t = store.begin()
+        value.fold(t.delete(k(f"d${i}%04d")))(t.put(k(f"d${i}%04d"), _))
+        t.commit()
+    write(Some(Bytes("x" * 1000)))
+    write(None)
+    write(None)
+    write(None)
+    val deadline    = System.currentTimeMillis() + 10000
+    def bytes: Long = store.stats.lsm.runs.map(_.bytes).sum
+    while bytes > 50000 && System.currentTimeMillis() < deadline do
+      Thread.sleep(20)
+    (bytes <= 50000) shouldBe true
+    store.close()
   }
 
 end OltpStoreTest

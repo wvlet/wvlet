@@ -77,8 +77,11 @@ class OltpStore(
   private var failure: Option[Throwable] = None
 
   // Recent committed records for client replicas, oldest first
-  private val tail      = mutable.ArrayDeque.empty[TxnRecord]
-  private val progress  = Object()
+  private val tail     = mutable.ArrayDeque.empty[TxnRecord]
+  private val progress = Object()
+  // Before any thread starts, since it rejects a bad setting
+  private val policy = CompactionPolicy(config.mergeWidth)
+
   private val publisher = checkpoints.map(CheckpointPublisher(_))
 
   /** The client replicas' leases on checkpoints, renewed by their tail requests */
@@ -460,7 +463,7 @@ class OltpStore(
         error("Flush failed", e)
 
   private def scheduleCompaction(): Unit =
-    if lsm.current.runs.size > config.maxRuns.max(1) && compacting.compareAndSet(false, true) then
+    if lsm.needsMerge(policy) && compacting.compareAndSet(false, true) then
       submit(compactor)(compact())
 
   private def compact(): Unit =
@@ -468,14 +471,14 @@ class OltpStore(
     try
       val minVersion = snapshots.oldest(applied)
       horizon = minVersion
-      lsm.compact(minVersion)
+      lsm.mergeNext(policy, minVersion)
       done = true
     catch
       case e: Throwable =>
         error("Compaction failed", e)
     finally
       compacting.set(false)
-    // Flushes meanwhile may have added enough runs for another one. A failed one waits for a flush
+    // The merged run or flushes meanwhile may call for another merge. A failed one waits for a flush
     if done && running.get() then
       scheduleCompaction()
 

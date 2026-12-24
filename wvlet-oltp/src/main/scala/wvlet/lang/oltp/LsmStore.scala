@@ -160,29 +160,58 @@ class LsmStore private (
     val run = newRun(entries, maxVersion)
     updateRuns(s => s.copy(runs = run +: s.runs, flushedVersion = maxVersion))
 
-  /**
-    * Merges every run into one, streaming from and to files. Per key it keeps the versions above
-    * `minVersion` and the newest one at or below it, which readers at `minVersion` or later may
-    * still see; a tombstone there is dropped, since no older run remains under it.
-    */
+  /** Merges every run into one. See [[merge]] */
   def compact(minVersion: Long): Unit =
+    val n = current.runs.size
+    if n > 1 then
+      merge(0 until n, minVersion)
+
+  /** Whether `policy` calls for a merge */
+  def needsMerge(policy: CompactionPolicy): Boolean = pick(current.runs, policy).isDefined
+
+  /** Merges the runs `policy` picks, if any. See [[merge]] */
+  def mergeNext(policy: CompactionPolicy, minVersion: Long): Unit =
+    // One snapshot for both, since a flush may add a run in between
     val runs = current.runs
-    if runs.size > 1 then
-      val merged = compactEntries(mergeAll(runs.map(_.entries)), minVersion).map { e =>
+    pick(runs, policy).foreach(mergeOf(runs, _, minVersion))
+
+  private def pick(runs: Vector[Run], policy: CompactionPolicy): Option[Range] = policy.pick(
+    runs.map(r => CompactionPolicy.RunSize(r.bytes, r.size))
+  )
+
+  /**
+    * Merges the neighbouring runs at `range` (newest first) into one, streaming from and to files.
+    * Per key it keeps the versions above `minVersion` and the newest one at or below it, which
+    * readers at `minVersion` or later may still see. A delete there is dropped only when the range
+    * ends with the oldest run: an older value under another run would come back
+    * (`Compaction.lean`). Called by one thread.
+    */
+  private[oltp] def merge(range: Range, minVersion: Long): Unit = mergeOf(
+    current.runs,
+    range,
+    minVersion
+  )
+
+  private def mergeOf(all: Vector[Run], range: Range, minVersion: Long): Unit =
+    val runs   = all.slice(range.start, range.end)
+    val older  = all.size - range.end
+    val merged = compactEntries(mergeAll(runs.map(_.entries)), minVersion, oldest = older == 0)
+      .map { e =>
         if stopping then
           throw CompactionStopped()
         e
       }
-      try
-        val run = newRun(merged, runs.head.maxVersion)
-        updateRuns { s =>
-          // Runs flushed meanwhile stay in front of the compacted one
-          s.copy(runs = s.runs.take(s.runs.size - runs.size) :+ run)
-        }
-        retire(runs)
-      catch
-        case _: CompactionStopped =>
-          debug("Stopped a compaction, since the store is closing")
+    try
+      val run = newRun(merged, runs.head.maxVersion)
+      updateRuns { s =>
+        // Runs flushed meanwhile are in front, so count from the oldest
+        val until = s.runs.size - older
+        s.copy(runs = s.runs.patch(until - runs.size, Vector(run), runs.size))
+      }
+      retire(runs)
+    catch
+      case _: CompactionStopped =>
+        debug("Stopped a compaction, since the store is closing")
 
   /**
     * Makes a running compaction give up, and later ones too. A store that closes must not write to
@@ -477,8 +506,15 @@ object LsmStore:
           queue.enqueue(VersionedKey(heads(i).head.key, heads(i).head.version) -> i)
         e
 
-  /** The entries a full compaction keeps, from (key, newest version first) order */
-  def compactEntries(it: Iterator[Versioned], minVersion: Long): Iterator[Versioned] =
+  /**
+    * The entries a merge keeps, from (key, newest version first) order. `oldest` tells whether it
+    * includes the oldest run, so that no older value lies under a delete.
+    */
+  def compactEntries(
+      it: Iterator[Versioned],
+      minVersion: Long,
+      oldest: Boolean = true
+  ): Iterator[Versioned] =
     var lastKey: Bytes = null
     var keptOld        = false
     it.filter { e =>
@@ -491,7 +527,7 @@ object LsmStore:
         false
       else
         keptOld = true
-        e.value.isDefined
+        !oldest || e.value.isDefined
     }
 
 end LsmStore
