@@ -17,6 +17,9 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.RowKeyFilter
 import wvlet.lang.engine.vector.*
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
 /** The keys of a delete file, for finding the rows it deletes. Keys with a null are left out */
 trait DeleteKeySet:
   def size: Int
@@ -41,6 +44,79 @@ object DeleteKeySet:
       None
     else
       PackedKeys.of(packed.map(_.keys))
+
+/**
+  * The keys of several delete files. Rows are looked up in each of `sets` until those lookups have
+  * cost about as much as merging the sets, and from then on in one merged set: a scan of few rows
+  * never pays for a merge, and one thread merges while the others go on
+  */
+class MergingKeySet(sets: Seq[DeleteKeySet], room: MergingKeySet.Room) extends DeleteKeySet:
+  import MergingKeySet.*
+
+  private val keys     = sets.map(_.size.toLong).sum
+  private val rows     = AtomicLong(0L)
+  private val building = AtomicBoolean(false)
+
+  @volatile
+  private var merged: Option[DeleteKeySet] = None
+
+  /** The keys of all sets, those in several counted for each */
+  def size: Int = keys.min(Int.MaxValue).toInt
+
+  /** Whether lookups use one merged set (for tests) */
+  def isMerged: Boolean = merged.isDefined
+
+  def mark(vecs: Array[Vec], out: Array[Boolean]): Unit =
+    val seen = rows.addAndGet(out.length)
+    merged match
+      case Some(m) =>
+        m.mark(vecs, out)
+      case None =>
+        sets.foreach(_.mark(vecs, out))
+        if seen *
+            (sets.size - 1) >= keys * LookupsPerMergedKey && building.compareAndSet(false, true)
+        then
+          merge(seen)
+
+  // Sets that don't merge aren't tried again
+  private def merge(seen: Long): Unit =
+    if room.admits(this, seen) then
+      merged = DeleteKeySet.merged(sets)
+    else
+      rows.set(0L)
+      building.set(false)
+
+  private def drop(): Unit =
+    merged = None
+    rows.set(0L)
+    building.set(false)
+
+end MergingKeySet
+
+object MergingKeySet:
+  // Merging a key costs about as much as this many lookups
+  private val LookupsPerMergedKey = 4L
+
+  /** Bounds how many merged sets a table holds, to those that rows are looked up in most */
+  class Room(max: Int = 8):
+    private var held = Vector.empty[MergingKeySet]
+
+    private[MergingKeySet] def admits(s: MergingKeySet, seen: Long): Boolean = synchronized {
+      if held.size < max then
+        held :+= s
+        true
+      else
+        val least = held.minBy(_.rows.get)
+        val fits  = least.rows.get < seen
+        // Those of table versions no longer read make room in time
+        held.foreach(h => h.rows.set(h.rows.get / 2))
+        if fits then
+          least.drop()
+          held = held.filterNot(_ eq least) :+ s
+        fits
+    }
+
+end MergingKeySet
 
 /** Keys of any type: one value per key column for a single key column, else a list of the values */
 class BoxedKeys(keys: java.util.HashSet[Any]) extends DeleteKeySet:

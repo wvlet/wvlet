@@ -558,6 +558,29 @@ class LogDeleteFilesTest extends UniTest:
     found shouldBe scanned(deleted(largeAndSmall()))
   }
 
+  test("merge the keys of delete files once enough rows were looked up") {
+    val sets                         = Seq.tabulate(3)(i => DeleteKeySet.of(keys(i, i + 10)))
+    val room                         = MergingKeySet.Room(max = 1)
+    def look(s: MergingKeySet): Unit =
+      val b   = keys((0L until 5L).toSeq*).head
+      val out = Array.fill(b.size)(false)
+      s.mark(b.columns, out)
+      out.toSeq shouldBe Seq(true, true, true, false, false)
+    val s = MergingKeySet(sets, room)
+    // 6 keys take 12 rows of two more lookups each
+    look(s)
+    look(s)
+    s.isMerged shouldBe false
+    look(s)
+    s.isMerged shouldBe true
+    look(s)
+    // Another set takes the room once it is used more
+    val t = MergingKeySet(sets, room)
+    (0 until 20).foreach(_ => look(t))
+    (t.isMerged, s.isMerged) shouldBe (true, false)
+    look(s)
+  }
+
   test("hide the same rows with the keys of several delete files merged") {
     val w = largeAndSmall()
     // Keys upserted again, deleted for good, and outside the range of the other files' keys
