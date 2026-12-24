@@ -78,43 +78,34 @@ object DuckDBHash:
         hashBytes(other.toString.getBytes("UTF-8"))
 
   /**
-    * DuckDB's hash of values of a type. A list hashes as its elements in order, a struct as its
+    * DuckDB's hash of a value of a type. A list hashes as its elements in order, a struct as its
     * fields, and a map as the list of its (key, value) structs; a NULL struct has NULL fields
     */
-  def hashOf(t: PType): Any => Long =
+  def hashOf(v: Any, t: PType): Long =
     t match
       case PType.ListT(e) =>
-        val element = hashOf(e)
-
-        {
+        v match
           case xs: Seq[?] =>
-            combined(xs.iterator.map(element))
-          case other =>
-            hash(other)
-        }
+            combined(xs.iterator.map(hashOf(_, e)))
+          case _ =>
+            hash(v)
       case PType.StructT(fields) =>
-        val hashes = fields.map((name, ft) => name -> hashOf(ft))
-
-        {
+        v match
           case null =>
-            combined(hashes.iterator.map((_, h) => h(null)))
+            combined(fields.iterator.map((_, ft) => hashOf(null, ft)))
           case m: Map[?, ?] =>
             val values = m.asInstanceOf[Map[String, Any]]
-            combined(hashes.iterator.map((name, h) => h(values.getOrElse(name, null))))
-          case other =>
-            hash(other)
-        }
-      case PType.MapT(k, v) =>
-        val (key, value) = (hashOf(k), hashOf(v))
-
-        {
+            combined(fields.iterator.map((name, ft) => hashOf(values.getOrElse(name, null), ft)))
+          case _ =>
+            hash(v)
+      case PType.MapT(kt, vt) =>
+        v match
           case m: Map[?, ?] =>
-            combined(m.iterator.map((k, v) => combineHash(key(k), value(v))))
-          case other =>
-            hash(other)
-        }
+            combined(m.iterator.map((k, x) => combineHash(hashOf(k, kt), hashOf(x, vt))))
+          case _ =>
+            hash(v)
       case _ =>
-        hash
+        hash(v)
 
   /** The hashes of a list's elements as one; an empty list hashes as NULL */
   private def combined(hashes: Iterator[Long]): Long = hashes
@@ -132,15 +123,13 @@ object DuckDBHash:
     x ^ b
 
   /** DuckDB's `hash(v1, v2, ...)` of one or more values of the given types */
-  def hashAll(types: Seq[PType]): Array[Any] => Long =
-    val hashes = types.map(hashOf).toArray
-    vs =>
-      var h = hashes(0)(vs(0))
-      var i = 1
-      while i < vs.length do
-        h = combineHash(h, hashes(i)(vs(i)))
-        i += 1
-      h
+  def hashAll(vs: Array[Any], types: IndexedSeq[PType]): Long =
+    var h = hashOf(vs(0), types(0))
+    var i = 1
+    while i < vs.length do
+      h = combineHash(h, hashOf(vs(i), types(i)))
+      i += 1
+    h
 
   /**
     * The filter condition of a rendezvous sample over `keys`: true when every key is non-null and

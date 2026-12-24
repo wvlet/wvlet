@@ -35,7 +35,10 @@ class DuckDBHashTest extends UniTest:
     unsigned(DuckDBHash.hash(-2L)) shouldBe "391848476256295582"
   }
 
-  private def hashAll(vs: Any*): Long = DuckDBHash.hashAll(vs.map(_ => PType.AnyT))(vs.toArray)
+  private def hashAll(vs: Any*): Long = DuckDBHash.hashAll(
+    vs.toArray,
+    vs.map(_ => PType.AnyT).toIndexedSeq
+  )
 
   test("should combine the hashes of several values as DuckDB does") {
     unsigned(hashAll(42, 1)) shouldBe "15939545652191236702"
@@ -44,7 +47,7 @@ class DuckDBHashTest extends UniTest:
   }
 
   test("should hash lists, structs, and maps as DuckDB does") {
-    def hash(t: PType, v: Any): String = unsigned(DuckDBHash.hashOf(t)(v))
+    def hash(t: PType, v: Any): String = unsigned(DuckDBHash.hashOf(v, t))
     val longs                          = PType.ListT(PType.Int64)
     hash(longs, Seq(1L)) shouldBe "4717996019076358352"
     hash(longs, Seq(1L, 2L)) shouldBe "6530802887144669425"
