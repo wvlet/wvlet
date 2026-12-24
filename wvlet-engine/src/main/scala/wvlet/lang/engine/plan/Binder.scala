@@ -207,8 +207,9 @@ class AggContext(
       )
 
   def addCall(c: AggCall): VExpr =
-    val i =
-      calls.indexWhere(_.id == c.id) match
+    val id = c.id
+    val i  =
+      calls.indexWhere(_.id == id) match
         case -1 =>
           calls += c
           calls.size - 1
