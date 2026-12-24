@@ -55,10 +55,21 @@ class ThreadPoolRunnerFairTest extends UniTest:
       runner.shutdown()
   }
 
-  // Runs out of memory in the given calls of add and poll, counted from 0
-  private class FailingQueue(adds: Set[Int], polls: Set[Int]) extends FairTaskQueue[PoolTask[?]]:
+  // Runs out of memory in the given calls of add, poll, and finished, counted from 0
+  private class FailingQueue(
+      adds: Set[Int] = Set.empty,
+      polls: Set[Int] = Set.empty,
+      finishes: Set[Int] = Set.empty
+  ) extends FairTaskQueue[PoolTask[?]]:
     private var added  = 0
     private var polled = 0
+    private var ended  = 0
+
+    override def finished(p: FairTaskQueue.Picked[PoolTask[?]], nanos: Long): Unit =
+      ended += 1
+      if finishes(ended - 1) then
+        throw OutOfMemoryError("test finished")
+      super.finished(p, nanos)
 
     override def add(group: TaskGroup, task: PoolTask[?], now: Long): Unit =
       added += 1
@@ -86,7 +97,7 @@ class ThreadPoolRunnerFairTest extends UniTest:
     finally pool.shutdown()
 
   test("should fail a task that can't be queued for lack of memory, and run the next ones") {
-    withPool(FailingQueue(adds = Set(0, 2), polls = Set.empty)) { pool =>
+    withPool(FailingQueue(adds = Set(0, 2))) { pool =>
       val g       = TaskGroup.newGroup()
       val results = (0 until 5).map { i =>
         val f = pool.submit(g, () => i)
@@ -101,10 +112,19 @@ class ThreadPoolRunnerFairTest extends UniTest:
   }
 
   test("should run a task that couldn't be taken for lack of memory later") {
-    withPool(FailingQueue(adds = Set.empty, polls = Set(0, 1, 3))) { pool =>
+    withPool(FailingQueue(polls = Set(0, 1, 3))) { pool =>
       val g     = TaskGroup.newGroup()
       val tasks = (0 until 5).map(i => pool.submit(g, () => i))
       tasks.map(_.get(10, TimeUnit.SECONDS)) shouldBe (0 until 5)
+    }
+  }
+
+  test("should keep its workers when accounting a task runs out of memory") {
+    withPool(FailingQueue(finishes = Set(0, 1, 3))) { pool =>
+      val g     = TaskGroup.newGroup()
+      val tasks = (0 until 5).map(i => pool.submit(g, () => i))
+      tasks.map(_.get(10, TimeUnit.SECONDS)) shouldBe (0 until 5)
+      pool.submit(g, () => 5).get(10, TimeUnit.SECONDS) shouldBe 5
     }
   }
 

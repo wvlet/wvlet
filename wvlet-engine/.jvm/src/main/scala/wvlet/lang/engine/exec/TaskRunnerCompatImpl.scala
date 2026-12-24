@@ -268,13 +268,19 @@ private[exec] final class FairPool(
     finally idle.decrementAndGet()
 
   private def work(): Unit =
-    try
-      while true do
+    var running = true
+    while running do
+      try
         awaitTask()
         runTasks()
-    catch
-      case _: InterruptedException =>
-        ()
+      catch
+        case _: InterruptedException =>
+          running = false
+        case _: Throwable =>
+          // Any step here may run out of heap. The permit may be that of a task still queued; one
+          // too many only makes a worker look at an empty queue
+          permits.release()
+          LockSupport.parkNanos(FairPool.RetryNanos)
 
   /**
     * Run tasks until none is queued. The caller holds a permit. Not a part of [[work]], whose frame
