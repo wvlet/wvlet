@@ -538,6 +538,22 @@ How commands run:
 - All values are read before the first command starts. If one is `null` or can't be passed, or if two rows with the same key have different commands, the stage fails and no command runs.
 - Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused.
 
+To pass data to later stages, a command writes text to the file `$WVLET_OUTPUT`. It becomes the `output` of its row. With JSON lines, for example, a flow can query the numbers of a benchmark:
+
+```wvlet
+flow bench(commit: string) = {
+  stage queries = from [['q1'], ['q2']] as t(query)
+  stage measure with { exclusive: true, concurrency: 1 } =
+    from queries | for each _.query sh"run-bench ${commit} ${_.query} > $WVLET_OUTPUT"
+  stage lines = from measure | select item_key, unnest(output.split(chr(10))) as line | where line != ''
+  stage times = from lines | select item_key, line.json_extract_string('$.ms').to_int as ms
+  stage result = from times | group by item_key | agg ms.min as best_ms
+}
+```
+
+- `output` is null for a command that wrote nothing, or that failed. What a command prints is in the log of its job instead (`wvlet job logs <job_id>`).
+- The file can hold up to 1 MB of UTF-8 text. A command that writes more, or something else, fails.
+
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
 
 `-> AnotherFlow` transfers control to another flow: when the jumping stage succeeds, the target flow starts as a new run after the current flow completes. Jump chains stop at a depth limit, so mutually referencing flows cannot loop forever:

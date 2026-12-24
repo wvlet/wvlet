@@ -36,6 +36,10 @@ case class CommandOutcome(
     endedAt: Option[Instant] = None
 )
 
+object CommandRunner:
+  /** Where the result of a command has what it wrote to `$WVLET_OUTPUT` */
+  val OutputKey: String = "output"
+
 /** Runs the commands of `sh"..."` stages on machines, for one user. Only a server has machines */
 trait CommandRunner:
   /** Whether the user may run commands where these needs allow it */

@@ -154,12 +154,19 @@ enum TaskOutcome:
   /** The command couldn't be started */
   case NOT_STARTED
 
+/**
+  * @param error
+  *   why the task failed, if its exit code doesn't tell
+  * @param outputBytes
+  *   how much [[MachineApi.appendOutput]] sent in all
+  */
 case class TaskFinishRequest(
     machine: String,
     attempt: TaskAttempt,
     outcome: TaskOutcome,
     exitCode: Option[Int] = None,
-    error: Option[String] = None
+    error: Option[String] = None,
+    outputBytes: Long = 0
 )
 
 /**
@@ -197,6 +204,15 @@ trait MachineApi:
 
   /** Sends output of a running task. Send all of it before the end is reported */
   def appendLog(
+      request: TaskLogAppend,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskLogAppended
+
+  /**
+    * Sends what a task that is about to end wrote to `$WVLET_OUTPUT`, as [[appendLog]] sends its
+    * log
+    */
+  def appendOutput(
       request: TaskLogAppend,
       attributes: RequestAttributes = RequestAttributes.empty
   ): TaskLogAppended

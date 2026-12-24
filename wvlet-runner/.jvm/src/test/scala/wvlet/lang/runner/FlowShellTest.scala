@@ -231,6 +231,40 @@ class FlowShellTest extends UniTest:
         rows(r.runId, "none") shouldBe Nil
   }
 
+  // The example in flow.md
+  test("read what commands wrote to $WVLET_OUTPUT as JSON lines") {
+    for c <- List(duckdb, engine) do
+      val m = FakeMachine(text =>
+        ActivityResult.Completed(
+          if text.startsWith("run-bench c1 q1 ") then
+            Map(CommandRunner.OutputKey -> "{\"ms\": 30, \"s\": \"it's\"}\n{\"ms\": 20}\n")
+          else
+            Map.empty
+        )
+      )
+      val r = run(
+        """flow bench(commit: string) = {
+          |  stage queries = from [['q1'], ['q2']] as t(query)
+          |  stage measure with { exclusive: true, concurrency: 1 } =
+          |    from queries | for each _.query sh"run-bench ${commit} ${_.query} > $WVLET_OUTPUT"
+          |  stage lines = from measure | select item_key, unnest(output.split(chr(10))) as line | where line != ''
+          |  stage times = from lines | select item_key, line.json_extract_string('$.ms').to_int as ms
+          |  stage result = from times | group by item_key | agg ms.min as best_ms
+          |}""".stripMargin,
+        m,
+        c,
+        args("bench('c1')")
+      )
+      r.getAllErrors shouldBe Nil
+      if c eq duckdb then
+        def table(stage: String) = duckdb
+          .asInstanceOf[wvlet.lang.connector.DBConnector]
+          .queryJsonRows(s"""select * from "${FlowExecutor.stageTableName(r.runId, stage)}"""")
+          .map(ActivityJson.decode(_).view.mapValues(String.valueOf).toMap)
+        table("result") shouldBe List(Map("item_key" -> "q1", "best_ms" -> "20"))
+        table("measure").count(_("output") == "null") shouldBe 1
+  }
+
   test("go on with other commands after a failure, and repeat only the failed one") {
     val seen = ConcurrentHashMap[String, Integer]()
     val m    = FakeMachine { text =>
