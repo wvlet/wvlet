@@ -34,6 +34,9 @@ trait KvTxn:
   def delete(key: Bytes): Unit
   def scanPrefix(prefix: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)]
 
+  /** The first `limit` rows from key `from` on */
+  def scan(from: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)]
+
 /** A store the benchmark drives. [[transact]] retries a transaction that hits a conflict */
 trait KvTarget extends AutoCloseable:
   def name: String
@@ -53,6 +56,22 @@ trait KvTarget extends AutoCloseable:
           retries.incrementAndGet()
     result.get
 
+  /** Transactions of one operation, which a database may run in one round trip */
+  def getOne(key: Bytes): Option[Bytes]                            = transact(_.get(key))
+  def updateOne(key: Bytes, value: Bytes): Unit                    = transact(_.put(key, value))
+  def scanOne(from: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)] = transact(_.scan(from, limit))
+
+  /** Writes new rows in one transaction */
+  def insertAll(rows: Seq[(Bytes, Bytes)]): Unit = transact { t =>
+    rows.foreach((k, v) => t.put(k, v))
+  }
+
+  /** Called once after the initial rows are written */
+  def finishLoad(): Unit = ()
+
+  /** Counts a conflict of a transaction that runs again */
+  protected def countRetry(): Unit = retries.incrementAndGet()
+
   /** One try: Some(result) when it committed, None on a conflict */
   protected def attempt[A](body: KvTxn => A): Option[A]
 
@@ -64,6 +83,8 @@ trait KvTarget extends AutoCloseable:
     * has a replica
     */
   def sampleReplicaLagMicros(): Option[Long] = None
+
+end KvTarget
 
 /**
   * The prototype store. With a replica, transactions read on the replica and commit through the
@@ -81,6 +102,7 @@ class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) ex
           override def put(key: Bytes, value: Bytes)         = t.put(key, value)
           override def delete(key: Bytes)                    = t.delete(key)
           override def scanPrefix(prefix: Bytes, limit: Int) = t.scanPrefix(prefix, limit)
+          override def scan(from: Bytes, limit: Int)         = t.scan(from, None, limit)
       )
       t.commit()
       Some(a)
@@ -97,7 +119,11 @@ class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) ex
       "commits/group"  -> f"${s.commits.toDouble / s.groups.max(1)}%.1f",
       "aborts"         -> s.aborts.toString,
       "runs"           -> s.runs.toString,
-      "flushedVersion" -> s.lsm.flushedVersion.toString
+      "flushedVersion" -> s.lsm.flushedVersion.toString,
+      "buffer"         ->
+        s"${s.buffer.usedBytes >> 20} of ${s.buffer.maxBytes >> 20} MB, hits=${s
+            .buffer
+            .hits} misses=${s.buffer.misses} evictions=${s.buffer.evictions}"
     )
 
   override def sampleReplicaLagMicros(): Option[Long] = replica.map { r =>
@@ -179,7 +205,7 @@ end OltpTarget
 /**
   * Postgres holding the same keys and values in one table `kv(k bytea primary key, v bytea)`, at
   * REPEATABLE READ (snapshot isolation, for SI) or SERIALIZABLE (for SSI), with one connection per
-  * client thread
+  * client thread, and another one in autocommit for transactions of one operation
   */
 class PostgresTarget(
     url: String,
@@ -189,14 +215,91 @@ class PostgresTarget(
 ) extends KvTarget:
   override def name: String = "postgres"
 
-  private val all   = mutable.ArrayBuffer.empty[Connection]
-  private val local = ThreadLocal.withInitial[Connection] { () =>
-    val c = DriverManager.getConnection(url, user, password)
-    c.setAutoCommit(false)
+  private val all    = mutable.ArrayBuffer.empty[Connection]
+  private val local  = ThreadLocal.withInitial(() => connect(autoCommit = false))
+  private val single = ThreadLocal.withInitial(() => connect(autoCommit = true))
+
+  private def connect(autoCommit: Boolean): Connection =
+    val p = java.util.Properties()
+    p.setProperty("user", user)
+    p.setProperty("password", password)
+    // Sends a batch of inserts as statements of many rows
+    p.setProperty("reWriteBatchedInserts", "true")
+    val c = DriverManager.getConnection(url, p)
     c.setTransactionIsolation(PostgresTarget.jdbcLevel(isolation))
+    c.setAutoCommit(autoCommit)
     all.synchronized(all += c)
     c
-  }
+
+  // One statement in autocommit, so one round trip; retried when it fails to serialize
+  private def statement[A](sql: String)(body: java.sql.PreparedStatement => A): A =
+    var result: Option[A] = None
+    while result.isEmpty do
+      val ps = single.get().prepareStatement(sql)
+      try
+        result = Some(body(ps))
+      catch
+        case e: SQLException if PostgresTarget.isConflict(e) =>
+          countRetry()
+      finally
+        ps.close()
+    result.get
+
+  private def rows(ps: java.sql.PreparedStatement): IndexedSeq[(Bytes, Bytes)] =
+    val rs  = ps.executeQuery()
+    val out = IndexedSeq.newBuilder[(Bytes, Bytes)]
+    while rs.next() do
+      out += Bytes(rs.getBytes(1)) -> Bytes(rs.getBytes(2))
+    out.result()
+
+  override def getOne(key: Bytes): Option[Bytes] =
+    statement("select k, v from kv where k = ?") { ps =>
+      ps.setBytes(1, key.toArray)
+      rows(ps).headOption.map(_._2)
+    }
+
+  override def updateOne(key: Bytes, value: Bytes): Unit =
+    val n =
+      statement("update kv set v = ? where k = ?") { ps =>
+        ps.setBytes(1, value.toArray)
+        ps.setBytes(2, key.toArray)
+        ps.executeUpdate()
+      }
+    if n != 1 then
+      throw IllegalStateException(s"No row ${key}")
+
+  override def scanOne(from: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)] =
+    statement(PostgresTarget.scanSql) { ps =>
+      ps.setBytes(1, from.toArray)
+      ps.setInt(2, limit)
+      rows(ps)
+    }
+
+  override def insertAll(rows: Seq[(Bytes, Bytes)]): Unit =
+    val c  = local.get()
+    val ps = c.prepareStatement("insert into kv (k, v) values (?, ?)")
+    rows.foreach { (k, v) =>
+      ps.setBytes(1, k.toArray)
+      ps.setBytes(2, v.toArray)
+      ps.addBatch()
+    }
+    ps.executeBatch()
+    ps.close()
+    c.commit()
+
+  override def finishLoad(): Unit =
+    val s = single.get().createStatement()
+    s.execute("vacuum analyze kv")
+    s.execute("checkpoint")
+    s.close()
+
+  override def stats: Map[String, String] =
+    val rs = single
+      .get()
+      .createStatement()
+      .executeQuery("select pg_table_size('kv') / 1048576, pg_indexes_size('kv') / 1048576")
+    rs.next()
+    Map("table" -> s"${rs.getLong(1)} MB", "index" -> s"${rs.getLong(2)} MB")
 
   def reset(): Unit =
     val c = local.get()
@@ -250,17 +353,22 @@ class PostgresTarget(
               i += 1
             }
             ps.setInt(i, limit)
-            val rs  = ps.executeQuery()
-            val out = IndexedSeq.newBuilder[(Bytes, Bytes)]
-            while rs.next() do
-              out += Bytes(rs.getBytes(1)) -> Bytes(rs.getBytes(2))
+            val out = rows(ps)
             ps.close()
-            out.result()
+            out
+
+          override def scan(from: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)] =
+            val ps = c.prepareStatement(PostgresTarget.scanSql)
+            ps.setBytes(1, from.toArray)
+            ps.setInt(2, limit)
+            val out = rows(ps)
+            ps.close()
+            out
       )
       c.commit()
       Some(a)
     catch
-      case e: SQLException if e.getSQLState == "40001" || e.getSQLState == "40P01" =>
+      case e: SQLException if PostgresTarget.isConflict(e) =>
         c.rollback()
         None
       case e: Throwable =>
@@ -275,6 +383,11 @@ class PostgresTarget(
 end PostgresTarget
 
 object PostgresTarget:
+  private val scanSql = "select k, v from kv where k >= ? order by k limit ?"
+
+  private def isConflict(e: SQLException): Boolean =
+    e.getSQLState == "40001" || e.getSQLState == "40P01"
+
   /** The Postgres level of an OLTP isolation: REPEATABLE READ is SI, SERIALIZABLE is SSI */
   def jdbcLevel(isolation: Isolation): Int =
     isolation match

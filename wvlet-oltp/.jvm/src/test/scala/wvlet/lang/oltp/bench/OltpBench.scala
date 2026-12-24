@@ -35,11 +35,14 @@ import scala.collection.mutable
   * }}}
   *
   * Options (`--name=value`): target (oltp-memory, oltp-disk, oltp-replicated,
-  * oltp-replicated-local, postgres), workload (ycsb-a, ycsb-b, tpcc), clients, seconds, warmup
-  * (seconds), records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres runs si at REPEATABLE
-  * READ and ssi at SERIALIZABLE), resolvers, replica (true: transactions read on a client replica,
-  * and its lag is sampled), dir (oltp-disk, oltp-replicated), and for Postgres url, user, password
-  * (or OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
+  * oltp-replicated-local, postgres), workload (ycsb-a, ycsb-b, ycsb-c, scan, tpcc), clients,
+  * seconds, warmup (seconds), records (YCSB), dist (zipf or uniform keys, YCSB), warehouses
+  * (TPC-C), home (TPC-C; false: each transaction picks a warehouse), load (false: use the rows an
+  * earlier run left in the same `dir` or database), buffer-mb (the store's buffer), iso (si or ssi;
+  * Postgres runs si at REPEATABLE READ and ssi at SERIALIZABLE), resolvers, replica (true:
+  * transactions read on a client replica, and its lag is sampled), dir (oltp-disk,
+  * oltp-replicated), and for Postgres url, user, password (or OLTP_BENCH_PG_URL,
+  * OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
   */
 object OltpBench extends LogSupport:
   case class Options(
@@ -56,6 +59,10 @@ object OltpBench extends LogSupport:
       resolvers: Int = 1,
       replica: Boolean = true,
       dir: Option[String] = None,
+      uniform: Boolean = false,
+      homeWarehouse: Boolean = true,
+      load: Boolean = true,
+      bufferMb: Option[Int] = None,
       pgUrl: Option[String] = sys.env.get("OLTP_BENCH_PG_URL"),
       pgUser: String = sys.env.getOrElse("OLTP_BENCH_PG_USER", "postgres"),
       pgPassword: String = sys.env.getOrElse("OLTP_BENCH_PG_PASSWORD", "")
@@ -90,6 +97,15 @@ object OltpBench extends LogSupport:
           o.copy(replica = v.toBoolean)
         case Array("dir", v) =>
           o.copy(dir = Some(v))
+        case Array("dist", v) =>
+          require(v == "zipf" || v == "uniform", s"Unknown distribution: ${v}")
+          o.copy(uniform = v == "uniform")
+        case Array("home", v) =>
+          o.copy(homeWarehouse = v.toBoolean)
+        case Array("load", v) =>
+          o.copy(load = v.toBoolean)
+        case Array("buffer-mb", v) =>
+          o.copy(bufferMb = Some(v.toInt))
         case Array("url", v) =>
           o.copy(pgUrl = Some(v))
         case Array("user", v) =>
@@ -129,9 +145,9 @@ object OltpBench extends LogSupport:
     val result = run(parse(args.toSeq))
     println(result.report)
 
-  private def storeConfig(o: Options): OltpConfig = OltpConfig()
-    .withIsolation(o.isolation)
-    .withResolvers(o.resolvers)
+  private def storeConfig(o: Options): OltpConfig =
+    val c = OltpConfig().withIsolation(o.isolation).withResolvers(o.resolvers)
+    o.bufferMb.fold(c)(mb => c.withBufferBytes(mb.toLong << 20))
 
   def newTarget(o: Options): KvTarget =
     o.target match
@@ -155,19 +171,20 @@ object OltpBench extends LogSupport:
           o.pgPassword,
           o.isolation
         )
-        pg.reset()
+        if o.load then
+          pg.reset()
         pg
       case other =>
         throw IllegalArgumentException(s"Unknown target: ${other}")
 
   def newWorkload(o: Options): Workload =
     o.workload match
-      case "ycsb-a" =>
-        Ycsb.a(o.records)
-      case "ycsb-b" =>
-        Ycsb.b(o.records)
+      case w if Ycsb.readFractions.contains(w) =>
+        Ycsb.core(w, o.records, o.uniform)
+      case "scan" =>
+        Ycsb.scans(o.records, o.uniform)
       case "tpcc" =>
-        TpccLite(o.warehouses, o.customersPerDistrict, o.items)
+        TpccLite(o.warehouses, o.customersPerDistrict, o.items, o.homeWarehouse)
       case other =>
         throw IllegalArgumentException(s"Unknown workload: ${other}")
 
@@ -175,9 +192,10 @@ object OltpBench extends LogSupport:
     val target   = newTarget(o)
     val workload = newWorkload(o)
     try
-      val loadStart = System.nanoTime()
-      workload.load(target)
-      info(f"Loaded ${workload.name} in ${(System.nanoTime() - loadStart) / 1e9}%.1f s")
+      if o.load then
+        val loadStart = System.nanoTime()
+        workload.load(target)
+        info(f"Loaded ${workload.name} in ${(System.nanoTime() - loadStart) / 1e9}%.1f s")
       run(o, target, workload)
     finally
       target.close()
