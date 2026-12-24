@@ -95,6 +95,10 @@ pg_start() {
   printf '%s\n' "${PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
   "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -l "${work}/pg.log" -w start > /dev/null \
     || { tail -20 "${work}/pg.log" >&2; exit 1; }
+  pg_settings
+}
+
+pg_settings() {
   "${PG_BIN}/psql" -h 127.0.0.1 -p "${PG_PORT}" -U postgres -Atc \
     "select version()" -c "select name || '=' || current_setting(name) from pg_settings
       where source not in ('default', 'override') order by name" > "${out}/settings.log"
@@ -102,14 +106,14 @@ pg_start() {
 
 pg_stop() {
   if [[ -d "${work}/pgdata" ]]; then
-    "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -w stop > /dev/null 2>&1 || true
+    "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -w -t 300 stop > /dev/null 2>&1 || true
     rm -rf "${work}/pgdata"
   fi
   # Postgres logs every serialization failure: ~1 GB per matrix
   rm -f "${work}/pg.log"
 }
 
-trap 'pg_stop; if declare -F server_stop > /dev/null; then server_stop; fi' EXIT
+trap 'pg_stop; limit_stop; if declare -F server_stop > /dev/null; then server_stop; fi' EXIT
 
 kv() { # KV API: YCSB-A, YCSB-B, TPC-C on Postgres and on the durable OLTP store
   pg_start
@@ -237,53 +241,84 @@ analytics() { # O2: analytic queries over the mirror vs the OLTP snapshot at the
   rm -rf "${work}/analytics"
 }
 
-limited() { # runs a command within MEMORY_LIMIT, page cache included
-  systemd-run --user --scope -q -p "MemoryMax=${MEMORY_LIMIT}" -p MemorySwapMax=0 "$@"
+# One slice holds everything a system runs from its load to its last run. A scope of its own per run
+# would leave its pages in the page cache, where the next run reads them outside its limit.
+beyond_slice=oltpbench.slice
+
+limit_start() { # a new slice, which the holder keeps while no run is in it
+  systemd-run --user -q --slice="${beyond_slice}" --unit=oltpbench-hold sleep infinity
+  systemctl --user set-property --runtime "${beyond_slice}" "MemoryMax=${MEMORY_LIMIT}" MemorySwapMax=0
 }
 
-beyond_run() { # system (pg or wvlet) and options; one locked JVM per run
+limit_stop() {
+  systemctl --user stop oltpbench-hold.service "${beyond_slice}" 2>/dev/null || true
+}
+
+limit_stats() { # the limit in force and the memory in use, and the MB read and written since boot
+  local cg
+  cg="/sys/fs/cgroup$(systemctl --user show "${beyond_slice}" -p ControlGroup --value)"
+  log "  memory max=$(cat "${cg}/memory.max") current=$(cat "${cg}/memory.current") file=$(awk '$1=="file"{print $2}' "${cg}/memory.stat")" \
+    "device $(awk '/^pgpgin/{r=$2} /^pgpgout/{w=$2} END{printf "read_mb=%d written_mb=%d", r/1024, w/1024}' /proc/vmstat)"
+}
+
+limited() { systemd-run --user --scope -q --slice="${beyond_slice}" "$@"; }
+
+beyond_run() { # system (pg or wvlet) and options
   local system="$1"; shift
   local opts="--clients=16 --replica=false $*" main=wvlet.lang.oltp.bench.OltpBench
   log "run ${system} ${opts}"
   if [[ "${system}" == pg ]]; then
-    flock "${lock}" "${JAVA}" -Xmx4g -cp "$(cat "${out}/classpath")" ${main} --target=postgres --url="${PG_URL}" ${opts} 2>&1
+    "${JAVA}" -Xmx4g -cp "$(cat "${out}/classpath")" ${main} --target=postgres --url="${PG_URL}" ${opts} ${EXTRA_ARGS} 2>&1
   else
-    limited flock "${lock}" \
-      "${JAVA}" ${BEYOND_JVM_OPTS} -cp "$(cat "${out}/classpath")" ${main} --target=oltp-disk \
-      --dir="${work}/beyond" --buffer-mb="${BEYOND_BUFFER_MB}" ${opts} 2>&1
+    limited "${JAVA}" ${BEYOND_JVM_OPTS} -cp "$(cat "${out}/classpath")" ${main} --target=oltp-disk \
+      --dir="${work}/beyond" --buffer-mb="${BEYOND_BUFFER_MB}" ${opts} ${EXTRA_ARGS} 2>&1
   fi | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
+  limit_stats
 }
 
 beyond() { # each system loads once, then runs the same workloads in the same order
-  local system kind data w d
-  for system in ${BEYOND_SYSTEMS:-pg wvlet}; do
-    for kind in ycsb tpcc; do
+  local system kind data timed w d i
+  timed="--load=false --seconds=${SECONDS_PER_RUN} --warmup=${WARMUP}"
+  exec 9> "${lock}"
+  for kind in ${BEYOND_KINDS:-ycsb tpcc}; do
+    for system in ${BEYOND_SYSTEMS:-pg wvlet}; do
+      # Held until the server stops, so that its checkpoints don't disturb another benchmark
+      flock 9
       rm -rf "${work}/beyond"
+      limit_stop
+      limit_start
       if [[ "${system}" == pg ]]; then
-        pg_stop
         "${PG_BIN}/initdb" -D "${work}/pgdata" -U postgres --auth=trust -E UTF8 > "${work}/initdb.log"
         printf '%s\n' "${PG_SETTINGS[@]}" "${BEYOND_PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
-        limited "${PG_BIN}/postgres" -D "${work}/pgdata" > "${work}/pg.log" 2>&1 &
-        until "${PG_BIN}/pg_isready" -q -h 127.0.0.1 -p "${PG_PORT}"; do kill -0 $! || return 1; sleep 0.5; done
+        limited "${PG_BIN}/postgres" -D "${work}/pgdata" > "${work}/pg.log" 2>&1 9>&- &
+        until "${PG_BIN}/pg_isready" -q -h 127.0.0.1 -p "${PG_PORT}"; do
+          kill -0 $! || { tail -20 "${work}/pg.log" >&2; exit 1; }
+          sleep 0.5
+        done
+        pg_settings
       fi
       if [[ "${kind}" == tpcc ]]; then
         data="--workload=tpcc --warehouses=${BEYOND_WAREHOUSES} --home=false"
         beyond_run "${system}" ${data} --seconds=0 --warmup=0
-        beyond_run "${system}" ${data} --load=false --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}"
+        for i in 1 2; do beyond_run "${system}" ${data} ${timed}; done
       else
         data="--records=${BEYOND_RECORDS}"
         beyond_run "${system}" ${data} --workload=ycsb-c --seconds=0 --warmup=0
         for w in ycsb-c scan ycsb-b ycsb-a; do
           for d in uniform zipf; do
-            beyond_run "${system}" ${data} --workload="${w}" --dist="${d}" --load=false \
-              --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}"
+            beyond_run "${system}" ${data} --workload="${w}" --dist="${d}" ${timed}
           done
         done
+        for w in ycsb-c scan; do # after the updates
+          beyond_run "${system}" ${data} --workload="${w}" --dist=uniform ${timed}
+        done
       fi
+      pg_stop
+      limit_stop
+      rm -rf "${work}/beyond"
+      flock -u 9
     done
   done
-  pg_stop
-  rm -rf "${work}/beyond"
 }
 
 phases=("$@")

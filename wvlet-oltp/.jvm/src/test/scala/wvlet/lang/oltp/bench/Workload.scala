@@ -65,14 +65,16 @@ class Ycsb(
     Workload.loadBatches(target, Iterator.range(0, records).map(i => key(i) -> value(rnd)))
 
   override def runOne(target: KvTarget, client: Int, rnd: ThreadLocalRandom): String =
-    val k = key(
+    val i =
       if uniform then
         rnd.nextLong(records)
       else
         zipf.nextScrambled(rnd)
-    )
+    val k = key(i)
     if scanRows > 0 then
-      target.scanOne(k, scanRows)
+      val n = target.scanOne(k, scanRows).size
+      if n != scanRows.toLong.min(records - i) then
+        throw IllegalStateException(s"A scan from row ${i} of ${records} returned ${n} rows")
       "scan"
     else if rnd.nextDouble() < readFraction then
       if target.getOne(k).isEmpty then

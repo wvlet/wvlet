@@ -69,7 +69,11 @@ class OltpBenchTest extends UniTest:
     debug(r.report)
     r.kinds.map(_.kind) shouldBe Seq("scan")
     // A read of a missing row fails instead of counting as a fast one
-    intercept[IllegalStateException](OltpBench.run(o.copy(records = 100000, load = false)))
+    Seq("ycsb-c", "scan").foreach { w =>
+      intercept[IllegalStateException](
+        OltpBench.run(o.copy(workload = w, records = 100000, load = false))
+      )
+    }
   }
 
   test("should run YCSB-A on the replicated log") {

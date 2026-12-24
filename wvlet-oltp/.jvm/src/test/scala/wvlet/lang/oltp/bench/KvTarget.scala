@@ -66,7 +66,7 @@ trait KvTarget extends AutoCloseable:
     rows.foreach((k, v) => t.put(k, v))
   }
 
-  /** Called once after the initial rows are written */
+  /** Called once after the initial rows are written, to finish the work that they caused */
   def finishLoad(): Unit = ()
 
   /** Counts a conflict of a transaction that runs again */
@@ -111,6 +111,18 @@ class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) ex
         None
     finally
       t.rollback()
+
+  // Merges that the load left would slow down the first runs, and closing the store abandons them
+  override def finishLoad(): Unit =
+    val policy             = CompactionPolicy(store.config.mergeWidth)
+    def isSettled: Boolean =
+      val s = store.stats.lsm
+      s.frozen.isEmpty &&
+      policy.pick(s.runs.map(r => CompactionPolicy.RunSize(r.bytes, r.size))).isEmpty
+    while !isSettled do
+      if store.hasFailed then
+        throw IllegalStateException("The store failed while loading")
+      Thread.sleep(100)
 
   override def stats: Map[String, String] =
     val s = store.stats
