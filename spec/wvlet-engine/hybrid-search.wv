@@ -40,6 +40,7 @@ model hy_hits(words: string, query: array, t: int) = {
 from hy_hits('columnar OR engine', [1.0, 0.2, 0.0], 1) as h
 join hy_chunks as c on h.id = c.id
 join hy_docs as d on c.doc_id = d.doc_id
+where c.tenant = 1
 order by h.rrf desc, c.id
 limit 3
 select c.id, d.title, h.rrf.round(5) as rrf

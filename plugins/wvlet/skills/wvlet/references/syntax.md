@@ -235,7 +235,7 @@ test _.rows should be [[1], [3]]
 
 ### Hybrid search (RAG)
 
-Merge `search` and `nearest` by reciprocal rank: scores and distances aren't comparable, ranks are. Put the same filters before both, and use `OR` between the words of a question.
+Merge `search` and `nearest` by reciprocal rank: scores and distances aren't comparable, ranks are. Put the same filters before both, and again after joining the rows back by `id` when ids are unique only within a tenant. Use `OR` between the words of a question, each in double quotes (`"error:" OR "disk"`), since punctuation is query syntax.
 
 ```wvlet
 val chunks(id, tenant, body, embedding) = [[1, 1, 'a columnar engine', [0.9, 0.1]], [2, 1, 'near vectors', [0.1, 0.9]], [3, 1, 'an engine', [0.8, 0.3]]]
