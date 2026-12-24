@@ -73,6 +73,24 @@ class TextIndexCallTest extends UniTest:
     }
   }
 
+  test("should build the index for the files that rewrite_files merges") {
+    withArticles { (e, root) =>
+      def missing(table: String): String = call(e, s"call build_text_index('${table}')")
+      e.query("create schema prod.notes")
+      e.query("from [[1, 'hello world']] as t(id, title)\nsave to prod.notes.memos")
+      call(e, "call create_text_index('articles', columns: 'title, body')")
+      call(e, "call create_text_index('notes.memos', columns: 'title')")
+      append(e, 2)
+      call(e, "call rewrite_files('articles')") shouldContain "\"files_after\":1"
+      missing("articles") shouldContain "\"files\":1,\"files_built\":0"
+      append(e, 3)
+      e.query("from [[2, 'hello']] as t(id, title)\nappend to prod.notes.memos")
+      call(e, "call rewrite_files()") shouldContain "\"files_merged\":2"
+      missing("articles") shouldContain "\"files\":1,\"files_built\":0"
+      missing("notes.memos") shouldContain "\"files\":1,\"files_built\":0"
+    }
+  }
+
   test("should search through the index, and explain it") {
     withArticles { (e, root) =>
       val query = "from articles\napply search('hello', title)\norder by score desc, id\nlimit 2"

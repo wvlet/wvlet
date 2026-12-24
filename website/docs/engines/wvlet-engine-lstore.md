@@ -688,7 +688,7 @@ call drop_text_index('articles')                             -- the table has no
 - `search` over the table uses the index by itself when it searches only indexed columns with the same tokenizer. Rows and scores are the same with and without it. `explain` shows how many files it reads through the index and how many it scans.
 - A `where` before `search` changes which rows are scored, so such a search reads the text of the rows instead. Filter after `search` when you can.
 - `tokenizer:` takes the [tokenizers of `search`](../syntax/full-text-search.md#choose-a-tokenizer). A table has one index; another `create_text_index` replaces it.
-- Each write builds the index for the files it adds, after its commit. Files that another version of Wvlet or an interrupted write left out are picked up by `build_text_index` or a later write.
+- Each write builds the index for the files it adds, after its commit, and [`rewrite_files`](#rewrite-files) for the files it merges. Files that another version of Wvlet or an interrupted write left out are picked up by `build_text_index` or a later write.
 - The index follows the table through column renames, restores, clones, and branches. [Expiry](#retention-and-expiry) deletes its files with the data files, and those of a dropped index after three days.
 - `call check()` reports a damaged index file; `call build_text_index('articles', rebuild: true)` writes all of them again.
 - These calls can't run inside a `transaction` block.
