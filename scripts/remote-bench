@@ -91,11 +91,25 @@ named=""
 ! "${cli[@]}" submit --help 2>&1 | grep -e --label > /dev/null || named=1
 # submit <name> <options of job submit>... <command>
 submit() {
-  local names=()
-  [ -z "$named" ] || names=(--name "${1:0:100}" --label tool=remote-bench)
+  local names=() error
+  [ -z "$named" ] || names=(--name "${1:0:100}" "${labels[@]}")
   shift
-  "${cli[@]}" submit "${server[@]}" ${names[@]+"${names[@]}"} -C '~' "$@" | cut -f1
+  error=$(mktemp)
+  if ! "${cli[@]}" submit "${server[@]}" ${names[@]+"${names[@]}"} -C '~' "$@" 2> "$error" | cut -f1; then
+    cat "$error" >&2
+    # The server took nothing. A branch may look like a secret, and that must not stop the benchmark
+    grep -q 'name or a label' "$error" || { rm -f "$error"; return 1; }
+    echo "Submitting without a name and labels" >&2
+    "${cli[@]}" submit "${server[@]}" -C '~' "$@" | cut -f1
+  else
+    cat "$error" >&2
+  fi
+  rm -f "$error"
 }
+# The Machines page finds the pull request by the branch
+labels=(--label tool=remote-bench --label "commit=$(git rev-parse --short "${commits[${#commits[@]} - 1]#*=}")")
+branch=$(git symbolic-ref -q --short HEAD || true)
+[ -z "$branch" ] || labels+=(--label "branch=${branch:0:200}")
 name="${name:-Benchmark ${command%% --*}}"
 # Often not in the PATH of a service, which a runner is
 # shellcheck disable=SC2016
