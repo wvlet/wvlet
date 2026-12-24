@@ -135,6 +135,8 @@ The operators of the [language](../syntax/index.md) mean the same on every engin
 - **Functions.** [Standard library](../syntax/stdlib.md) functions compile to each engine's own function, and the library page lists the engines that each one runs on. A function that belongs to one engine, or a `sql"..."` fragment, works only there.
 - **Files.** The Wvlet engine and DuckDB read local files by path. With a Trino or Snowflake profile, a query that reads only local files runs on the Wvlet engine, and a query that joins them with warehouse tables is a [federated query](../usage/federated-queries.md).
 - **Graph operators.** `connected_components` and `reachable` don't run on every engine. See the [engine table](../syntax/graphs.md#engines).
+- **Full-text search.** [`search`](../syntax/full-text-search.md) runs only on the Wvlet engine.
+- **Vector search.** [`nearest`](../syntax/vector-search.md) runs only on the Wvlet engine. The distance functions also run on DuckDB and Trino.
 
 To check a query before you switch, compile it for the other engine with `wvlet compile -t <engine>`.
 

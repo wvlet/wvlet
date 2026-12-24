@@ -5,6 +5,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
@@ -942,6 +943,26 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(u) {
             applyHead(u.child) + ws + text(u.name) + paren(cl(u.args.map(expr)))
           }
+      case s: TextSearch =>
+        val tokenizer =
+          Option.when(s.analyzer != TextAnalyzer.default)(
+            text(s"${TextSearch.tokenizerArg} = '${s.analyzer.name}'")
+          )
+        relation(s.child) /
+          code(s) {
+            applyHead(s.child) + ws + text(TextSearch.name) +
+              paren(cl(expr(s.query) :: s.columns.map(expr) ++ tokenizer))
+          }
+      case n: Nearest =>
+        val metric =
+          Option.when(n.metric != NearestMetric.Cosine)(
+            text(s"${Nearest.metricArg} = '${n.metric.name}'")
+          )
+        relation(n.child) /
+          code(n) {
+            applyHead(n.child) + ws + text(Nearest.name) +
+              paren(cl(List(expr(n.column), expr(n.query), expr(n.k)) ++ metric))
+          }
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {
@@ -1111,6 +1132,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(f) {
             group(wl("for each", expr(f.keyExpr), "activity", expr(f.activity.activityType)))
           }
+      case s: FlowShell =>
+        s.forEachKey match
+          case Some(key) =>
+            relation(s.child) /
+              code(s) {
+                group(wl("for each", expr(key), expr(s.command)))
+              }
+          case None =>
+            code(s) {
+              expr(s.command)
+            }
       case other =>
         unsupportedNode(s"relation ${other.nodeName}", other.span)
 
@@ -1714,6 +1746,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 text(
                   if i.isTripleQuote then
                     s.value.replace("${", "\\${")
+                  else if i.prefix.leafName == FlowShell.Prefix then
+                    s.value.replace("${", "\\${").replace("\"", "\\\"")
                   else
                     // The scanner drops the backslash of \$ too, so it needs one of its own
                     s.value.replaceAll("(?<=\\\\)\\$|\\$(?=\\{)|\"", "\\\\$0")

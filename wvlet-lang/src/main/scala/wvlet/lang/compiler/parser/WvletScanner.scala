@@ -27,6 +27,7 @@ import wvlet.lang.compiler.parser.Scanner.Region
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.model.plan.FlowShell
 import wvlet.uni.log.LogSupport
 
 import java.io.ObjectInputFilter.Status
@@ -43,7 +44,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   def inStringInterpolation: Boolean =
     currentRegion match
-      case InString(_, _, _) =>
+      case _: InString =>
         true
       case _ =>
         false
@@ -72,7 +73,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   private def inMultiLineStringInterpolation: Boolean =
     currentRegion match
-      case InBraces(InString(true, _, _)) =>
+      case InBraces(s: InString) if s.multiline =>
         true
       case _ =>
         false
@@ -82,8 +83,8 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
     if next.token == WvletToken.EMPTY then
       current.lastOffset = lastCharOffset
       currentRegion match
-        case InString(multiline, _, _) =>
-          startStringPart(multiline)
+        case s: InString =>
+          startStringPart(s.multiline)
         case InBackquoteString(outer) =>
           getBackquotePart()
         case _ =>
@@ -165,6 +166,8 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
   end fetchToken
 
   private def getDoubleQuoteString(): Unit =
+    // A shell command writes \$ itself
+    val isShell = current.str == FlowShell.Prefix
     if current.token == WvletToken.STRING_INTERPOLATION_PREFIX then
       nextRawChar()
       if ch == '"' then
@@ -174,10 +177,10 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         current.str = flushTokenString()
       else
         // Single-line string interpolation
-        currentRegion = InString(false, current.offset, currentRegion)
+        currentRegion = InString(false, isShell, current.offset, currentRegion)
         startStringPart(multiline = false)
     else if current.token == WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX then
-      currentRegion = InString(true, current.offset, currentRegion)
+      currentRegion = InString(true, true, current.offset, currentRegion)
       // Skip the three opening quotes
       nextRawChar()
       nextRawChar()
@@ -190,6 +193,13 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
   private def startStringPart(multiline: Boolean): Unit =
     current.offset = charOffset - 1
     getStringPart(multiline)
+
+  private def keepsDollarEscape: Boolean =
+    currentRegion match
+      case s: InString =>
+        s.keepsDollarEscape
+      case _ =>
+        false
 
   @tailrec
   private def getStringPart(multiline: Boolean): Unit =
@@ -213,7 +223,11 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       case '\\' =>
         // escape character
         lookAheadChar() match
-          case '$' | '"' if !multiline || (lookAheadChar() == '$' && lookAheadChar(1) == '{') =>
+          case '$' if lookAheadChar(1) == '{' || !keepsDollarEscape =>
+            nextRawChar() // skip '\'
+            putChar(ch)
+            nextRawChar()
+          case '"' if !multiline =>
             nextRawChar() // skip '\'
             putChar(ch)
             nextRawChar()

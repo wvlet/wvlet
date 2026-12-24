@@ -121,6 +121,8 @@ case class RowFn private[expr] (
         d.eval(args.head, b)
       case k: AsciiByteReaders.Kernel if k.accepts(args) =>
         k.eval(args.head, b)
+      case k: VectorDistance =>
+        k.eval(args(0).eval(b), args(1).eval(b), b.size)
       case k: IntegerRangeKernel =>
         val v = args.head.eval(b)
         if k.holds(v) then

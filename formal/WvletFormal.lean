@@ -67,6 +67,7 @@ import WvletFormal.LogCatalog.Visibility
 import WvletFormal.LogCatalog.Commit
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
+import WvletFormal.LogCatalog.Reuse
 import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
 import WvletFormal.LogCatalog.ExpirySkip

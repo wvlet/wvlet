@@ -405,7 +405,9 @@ class MachineRunnerTest extends UniTest:
         e.await("the container's cores")(Files.exists(e.file("updates")))
         Files.delete(e.file("updates"))
         // Its own daemon doesn't disturb it
-        val daemon = "(setsid timeout 9 sh -c 'while :; do :; done' &)"
+        Files.copy(Path.of("/bin/bash"), e.file("own-daemon"))
+        e.file("own-daemon").toFile.setExecutable(true)
+        val daemon = "(setsid timeout 9 ./own-daemon -c 'while :; do :; done' &)"
         val bench  = e.submit(
           TaskSpec(
             s"${Cores}; echo $$WVLET_TASK_LOCK; cat updates; ${daemon}; sleep 6; while [ ! -e go ]; do sleep 0.1; done"
@@ -422,7 +424,9 @@ class MachineRunnerTest extends UniTest:
         e.log(later) shouldBe beside
         Files.createFile(e.file("go"))
         e.awaitState(bench, JobState.FINISHED)
-        e.log(bench) shouldContain "No other program was seen using them"
+        // Not that nothing did: this JVM may be busy on all cores
+        e.log(bench) shouldContain "[bench cores]"
+        e.log(bench) shouldNotContain "own-daemon"
         e.await("the cores back")(now == before)
         e.await("the container's cores back")(
           Files.readString(e.file("updates")).linesIterator.distinct.size == 2

@@ -77,4 +77,22 @@ class CommitBackoffTest extends UniTest:
     ra.waits.size shouldBe 0
   }
 
+  test("should keep committing after a transaction whose conditions can't be checked") {
+    val a       = Recorded().node(MemoryLogStorage(), "a")
+    val unknown = tx("t1", Seq(put("x", 1)), Seq(LogCondition(99, Nil)))
+    val results = a.committer.submitAll(Seq(unknown, tx("t2", Seq(put("x", 2)))))
+    results.head shouldMatch { case Conflict(_) =>
+    }
+    results.last shouldBe Committed(1)
+    a.committer.stoppedBy shouldBe None
+    // After an accepted one, the error may be of that one
+    val b = Recorded().node(MemoryLogStorage(), "b")
+    b.committer
+      .submitAll(Seq(tx("t2", Seq(put("x", 2))), unknown))
+      .collect { case Committed(_) =>
+        1
+      } shouldBe Nil
+    b.committer.stoppedBy.isDefined shouldBe true
+  }
+
 end CommitBackoffTest

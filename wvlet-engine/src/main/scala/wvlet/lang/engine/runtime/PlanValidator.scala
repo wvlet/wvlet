@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.vector.PType
 
 /**
   * Checks the invariants of a [[RuntimePlan]] that passes and [[Lowering]] rely on: every column an
@@ -116,6 +117,14 @@ object PlanValidator:
           if columns.size != fn.columns.size then
             b += s"TableFunction ${fn.name} has ${columns.size} columns for ${fn.columns.size}"
           checkExprs(b, "TableFunction", args, child.output)
+        case SearchText(child, spec, texts, score, _, _) =>
+          if texts.size != spec.fields.size || score.ptype != PType.Float64 then
+            b += s"Search has ${texts.size} texts for ${spec.fields.size} fields"
+          checkExprs(b, "Search", texts, child.output)
+        case Nearest(child, _, vector, distance, _) =>
+          if distance.ptype != PType.Float64 then
+            b += s"Nearest has a distance of ${distance.ptype}"
+          checkExprs(b, "Nearest", Seq(vector), child.output)
         case CTERef(cte, columns) =>
           // A reader bound before long keys were added for joins reads the columns before them
           val body = cte.body.output

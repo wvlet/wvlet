@@ -1,0 +1,29 @@
+-- Vector distances of array methods, in every engine's natives
+from [
+  [1, [1.0, 2.0, 3.0], [4.0, 6.0, 3.0]],
+  [2, [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+  [3, [1.0, 2.0, 2.0], [-1.0, -2.0, -2.0]]
+] as t(id, a, b)
+select
+  id,
+  a.euclidean_distance(b).round(6) as l2,
+  a.inner_product(b).round(6) as ip,
+  a.cosine_similarity(b).round(6) as sim,
+  a.cosine_distance(b).round(6) as dist
+order by id
+
+test _.columns should be ['id', 'l2', 'ip', 'sim', 'dist']
+test _.rows should be [
+  [1, 5.0, 25.0, 0.855482, 0.144518],
+  [2, 2.236068, 0.0, 0.0, 1.0],
+  [3, 6.0, -9.0, -1.0, 2.0]
+]
+
+-- The nearest rows to a query vector
+from [['x', [0.0, 1.0]], ['y', [1.0, 0.1]], ['z', [1.0, 1.0]]] as docs(id, embedding)
+add embedding.cosine_distance([1.0, 0.0]) as distance
+order by distance
+limit 2
+select id
+
+test _.rows should be [['y'], ['z']]

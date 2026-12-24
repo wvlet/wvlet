@@ -916,7 +916,13 @@ final class ObjVec(
     while i < n do
       val k = idx(i)
       if k >= 0 then
-        out(i) = vs(k)
+        out(i) =
+          vs(k) match
+            // A few rows take their own copies, rather than keeping the row group's array
+            case f: FlatDoubles if n.toLong * f.length <= f.heldLength / 8 =>
+              f.detached
+            case v =>
+              v
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
     ObjVec(ptype, out, outNulls)

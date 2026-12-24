@@ -18,6 +18,7 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
@@ -1561,6 +1562,89 @@ object Reachable:
   val nodeColumn: String   = "node"
   val depthColumn: String  = "depth"
   val maxDepthArg: String  = "max_depth"
+
+/**
+  * `search(query, column, ...)`: the rows of the child whose text columns match a full-text search
+  * query, each with its BM25 score ([[wvlet.lang.api.search]]). The score depends on all rows of
+  * the child, so nothing that removes rows may move below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the search query, a constant string
+  * @param columns
+  *   the text columns to search
+  * @param fieldNames
+  *   the names that `name: word` in the query can use, by column
+  */
+case class TextSearch(
+    child: Relation,
+    query: Expression,
+    columns: List[Expression],
+    fieldNames: List[String],
+    analyzer: TextAnalyzer,
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"TextSearch(${query}, ${columns.mkString(", ")}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(TextSearch.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(TextSearch.scoreColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+object TextSearch:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String         = "search"
+  val scoreColumn: String  = "score"
+  val tokenizerArg: String = "tokenizer"
+
+/**
+  * `nearest(column, query, k)`: the k rows of the child whose vector in `column` is nearest to the
+  * query vector, nearest first, with their distances. Rows with a NULL vector are never returned.
+  * Which rows are nearest depends on all rows of the child, so nothing that removes rows may move
+  * below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the query vector, a constant list of numbers
+  * @param k
+  *   the number of rows, a constant
+  */
+case class Nearest(
+    child: Relation,
+    column: Expression,
+    query: Expression,
+    k: Expression,
+    metric: NearestMetric,
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(Nearest.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(Nearest.distanceColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+object Nearest:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String           = "nearest"
+  val distanceColumn: String = "distance"
+  val metricArg: String      = "metric"
+
+/** What `nearest` measures; a smaller distance is nearer */
+enum NearestMetric(val name: String):
+  /** 1 - the cosine of the angle between the vectors */
+  case Cosine extends NearestMetric("cosine")
+
+  /** The length of the difference (L2) */
+  case Euclidean extends NearestMetric("euclidean")
+
+  /** The inner product, negated */
+  case InnerProduct extends NearestMetric("inner_product")
+
+object NearestMetric:
+  def of(name: String): Option[NearestMetric] = values.find(_.name == name)
 
 /**
   * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so

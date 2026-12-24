@@ -87,7 +87,8 @@ class ScanOp(
       parallelStringDecode,
       plainStringBytes,
       keyFilters(),
-      stringKeyFilters()
+      stringKeyFilters(),
+      flatFloatLists
     )
 
   /** The string build keys of the runtime filters set by now, for the columns the source takes */
@@ -190,6 +191,16 @@ class ScanOp(
     this
 
   /**
+    * Whether Parquet lists of floats are held as primitive arrays (`flat_float_lists`,
+    * [[ScanSpec.flatFloatLists]])
+    */
+  var flatFloatLists: Boolean = false
+
+  def withFlatFloatLists(enabled: Boolean): this.type =
+    flatFloatLists = enabled
+    this
+
+  /**
     * Whether [[spec]] moves selective per-row runtime filters into the source's row filter
     * (`scan_join_row_filters`)
     */
@@ -275,6 +286,7 @@ class ScanOp(
     .withDictionaryEntries(s.dictionaryEntries)
     .withLazyStrings(s.lazyStrings)
     .withPlainStringBytes(s.plainStringBytes)
+    .withFlatFloatLists(s.flatFloatLists)
     .withSourceJoinFilters(s.sourceJoinFilters)
     .withJoinFiltersFirst(s.joinFiltersFirst)
     .withSparseKeyPassRates(s.sparseKeyPassRates)

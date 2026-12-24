@@ -69,6 +69,18 @@ trait Warehouse:
   def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable
 
   /**
+    * Adds rows that a keyed write inserts because no row in [[parts]] has their keys, already cast
+    * to the table schema. `filter` is implied by those keys; a warehouse that can tell fails when a
+    * concurrent write added rows it may match, as they may have the keys
+    */
+  def insertUnmatched(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filter: Option[ParquetFilter]
+  ): WarehouseTable = append(key, schema, batches)
+
+  /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
     * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
     * changes; a warehouse that knows the statistics of its files may let a concurrent write of

@@ -85,6 +85,8 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `apply` a fragment, operator, or registered table function | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
 | `connected_components` (ID unification) | `from links apply connected_components(email, device)` gives `(node, component)` |
 | `reachable` (hierarchies, lineage) | `from org apply reachable(manager, employee) where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
+| `search` (full-text search, wvlet engine only) | `from docs apply search('columnar engine', title, body) order by score desc limit 10` gives the matching rows plus `score`; query syntax: `a OR b`, `a NOT b`, `"a phrase"`, `prefix*`, `title: word` |
+| `nearest` (vector search, wvlet engine only) | `from docs where tenant = 1 apply nearest(embedding, [0.1, 0.2, 0.3], 10)` gives the 10 nearest rows plus `distance`, nearest first; `metric = 'euclidean'` or `'inner_product'` instead of cosine |
 | `interval_depth`, `interval_merge` | `from jobs apply interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
 | `extend X as interval[A]` / `edge[A]`, `cast as X` | Name the columns once: `extend job_run as interval[timestamp] = { def interval_start = created_at; def interval_end = finished_at }`, then `from runs cast as job_run apply interval_depth` |
 | `join` (`left`, `right`, `full`, `cross`, `asof`) | `join customers on orders.customer_id = customers.id` |

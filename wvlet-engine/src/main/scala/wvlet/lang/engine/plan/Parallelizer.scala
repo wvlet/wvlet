@@ -321,6 +321,10 @@ object Parallelizer:
           // What a sample keeps depends on the parts
           _.withoutRangeRows.map(s.copies(s.withChild)).copy(sampled = true)
         )
+      case m: SearchMatchOp if m.parallel =>
+        pipeline(m.child, runner).map(_.map(m.copies(m.withChild)))
+      case n: NearestOp if n.parallel =>
+        pipeline(n.child, runner).map(_.map(n.copies(n.withChild)))
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
@@ -641,6 +645,10 @@ object Parallelizer:
         startsPipeline(f.child)
       case s: PercentageSampleOp =>
         startsPipeline(s.child)
+      case m: SearchMatchOp =>
+        m.parallel && startsPipeline(m.child)
+      case n: NearestOp =>
+        n.parallel && startsPipeline(n.child)
       case p: ProjectOp =>
         startsPipeline(p.child)
       case j: HashJoinOp =>
@@ -664,6 +672,10 @@ object Parallelizer:
         readsWindow(f.child)
       case s: PercentageSampleOp =>
         readsWindow(s.child)
+      case m: SearchMatchOp =>
+        readsWindow(m.child)
+      case n: NearestOp =>
+        readsWindow(n.child)
       case p: ProjectOp =>
         readsWindow(p.child)
       case j: HashJoinOp =>
@@ -991,6 +1003,12 @@ object Parallelizer:
             s.withChild(r(s.child))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
+          case s: SearchScoreOp =>
+            s.withChild(r(s.child))
+          case m: SearchMatchOp =>
+            m.withChild(r(m.child))
+          case n: NearestOp =>
+            n.withChild(r(n.child))
           case w: ReachableOp =>
             // The edges are read in parallel; with `parallel`, the node ids and the searches
             // run as tasks too

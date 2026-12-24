@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.RemoteListing
@@ -37,12 +38,15 @@ import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.exec.AsOfOp
 import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.SearchSpec
+import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SpillBlocks
 import wvlet.lang.engine.exec.SpillValues
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
+import wvlet.lang.model.plan.NearestMetric
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogValue
 import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
@@ -464,6 +468,24 @@ private[distributed] class FragmentReader(
         P.Unnest(plan(), bexprs(), bool(), bool(), columns())
       case T.CTERef =>
         P.CTERef(local(), columns())
+      case T.Search =>
+        val child = plan()
+        val spec  = SearchSpec(opt(str()).orNull, seq(str()).toIndexedSeq, TextAnalyzer.of(str()))
+        P.SearchText(child, spec, bexprs(), columns().head, bool(), bool())
+      case T.Nearest =>
+        val child  = plan()
+        val query  = opt(seq(double())).map(q => FlatDoubleList(q.toArray, 0, q.size)).orNull
+        val metric = str()
+        val spec   = NearestSpec(
+          query,
+          NearestMetric
+            .of(metric)
+            .getOrElse(
+              throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown nearest metric ${metric}")
+            ),
+          long()
+        )
+        P.Nearest(child, spec, bexpr(), column(), bool())
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown plan node tag ${tag}")
     end match

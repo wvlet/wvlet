@@ -316,6 +316,24 @@ enum Optimization(val name: String):
     */
   case ParallelReachable extends Optimization("parallel_reachable")
 
+  /**
+    * `search` tokenizes and matches rows in the tasks of the scan below it. Off, one thread does
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]])
+    */
+  case ParallelSearch extends Optimization("parallel_search")
+
+  /**
+    * A sort by the score of `search` with a limit gets only the rows that can be in its result,
+    * instead of all matches ([[wvlet.lang.engine.exec.SearchScoreOp]])
+    */
+  case SearchTopK extends Optimization("search_top_k")
+
+  /**
+    * The tasks of the scan below `nearest` compute the distances, and each keeps only its nearest
+    * rows. Off, one thread does ([[wvlet.lang.engine.exec.NearestOp]])
+    */
+  case ParallelNearest extends Optimization("parallel_nearest")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */
@@ -989,6 +1007,13 @@ enum Optimization(val name: String):
     * index
     */
   case PlainStringBytes extends Optimization("plain_string_bytes")
+
+  /**
+    * Parquet lists of FLOAT or DOUBLE without NULL elements are held as ranges of their row group's
+    * primitive array ([[FlatDoubles]]) instead of a boxed Double per element, which the vector
+    * distance functions read in place ([[wvlet.lang.engine.expr.VectorDistance]])
+    */
+  case FlatFloatLists extends Optimization("flat_float_lists")
 
   /**
     * Filter conditions over one string column, made of comparisons, IN lists, LIKE, and IS NULL,
