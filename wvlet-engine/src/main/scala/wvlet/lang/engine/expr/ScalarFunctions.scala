@@ -2165,10 +2165,10 @@ object ScalarFunctions:
     reg("hash")(atLeast(1)) { args =>
       // DuckDB's hash() returns a UBIGINT
       // NULL arguments hash too, as in DuckDB
-      nullSafeFn("hash", args, PType.Decimal(20, 0)) { a =>
-        val h = DuckDBHash.hashAll(a)
-        JBigDecimal(java.lang.Long.toUnsignedString(h))
-      }
+      val hash = DuckDBHash.hashAll(args.map(_.ptype))
+      nullSafeFn("hash", args, PType.Decimal(20, 0))(a =>
+        JBigDecimal(java.lang.Long.toUnsignedString(hash(a)))
+      )
     }
 
     // ---- timestamps ----

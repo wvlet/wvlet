@@ -18,7 +18,7 @@ import wvlet.lang.model.plan.RendezvousSampling
 
 /**
   * DuckDB's hash functions (src/common/types/hash.cpp), as DuckDB's `hash(...)` computes them for
-  * strings, integers, and booleans. Other values hash their text
+  * strings, integers, booleans, lists, structs, and maps. Other values hash their text
   */
 object DuckDBHash:
   /** The hash of a null value */
@@ -57,13 +57,14 @@ object DuckDBHash:
       case s: String =>
         hashBytes(s.getBytes("UTF-8"))
       case i: Int =>
-        murmurHash64(i.toLong)
+        // Integers narrower than BIGINT hash as unsigned 32 bits
+        murmurHash64(i & 0xffffffffL)
       case l: Long =>
         murmurHash64(l)
       case x: Short =>
-        murmurHash64(x.toLong)
+        murmurHash64(x & 0xffffffffL)
       case x: Byte =>
-        murmurHash64(x.toLong)
+        murmurHash64(x & 0xffffffffL)
       case b: Boolean =>
         murmurHash64(
           if b then
@@ -71,8 +72,54 @@ object DuckDBHash:
           else
             0L
         )
+      case xs: Seq[?] =>
+        combined(xs.iterator.map(hash))
       case other =>
         hashBytes(other.toString.getBytes("UTF-8"))
+
+  /**
+    * DuckDB's hash of values of a type. A list hashes as its elements in order, a struct as its
+    * fields, and a map as the list of its (key, value) structs; a NULL struct has NULL fields
+    */
+  def hashOf(t: PType): Any => Long =
+    t match
+      case PType.ListT(e) =>
+        val element = hashOf(e)
+
+        {
+          case xs: Seq[?] =>
+            combined(xs.iterator.map(element))
+          case other =>
+            hash(other)
+        }
+      case PType.StructT(fields) =>
+        val hashes = fields.map((name, ft) => name -> hashOf(ft))
+
+        {
+          case null =>
+            combined(hashes.iterator.map((_, h) => h(null)))
+          case m: Map[?, ?] =>
+            val values = m.asInstanceOf[Map[String, Any]]
+            combined(hashes.iterator.map((name, h) => h(values.getOrElse(name, null))))
+          case other =>
+            hash(other)
+        }
+      case PType.MapT(k, v) =>
+        val (key, value) = (hashOf(k), hashOf(v))
+
+        {
+          case m: Map[?, ?] =>
+            combined(m.iterator.map((k, v) => combineHash(key(k), value(v))))
+          case other =>
+            hash(other)
+        }
+      case _ =>
+        hash
+
+  /** The hashes of a list's elements as one; an empty list hashes as NULL */
+  private def combined(hashes: Iterator[Long]): Long = hashes
+    .reduceOption(combineHash)
+    .getOrElse(NullHash)
 
   /**
     * DuckDB's combination of the hash `a` of the preceding values with the hash `b` of the next
@@ -84,14 +131,16 @@ object DuckDBHash:
     x *= 0xd6e8feb86659fd93L
     x ^ b
 
-  /** DuckDB's `hash(v1, v2, ...)` of one or more values */
-  def hashAll(vs: Array[Any]): Long =
-    var h = hash(vs(0))
-    var i = 1
-    while i < vs.length do
-      h = combineHash(h, hash(vs(i)))
-      i += 1
-    h
+  /** DuckDB's `hash(v1, v2, ...)` of one or more values of the given types */
+  def hashAll(types: Seq[PType]): Array[Any] => Long =
+    val hashes = types.map(hashOf).toArray
+    vs =>
+      var h = hashes(0)(vs(0))
+      var i = 1
+      while i < vs.length do
+        h = combineHash(h, hashes(i)(vs(i)))
+        i += 1
+      h
 
   /**
     * The filter condition of a rendezvous sample over `keys`: true when every key is non-null and
