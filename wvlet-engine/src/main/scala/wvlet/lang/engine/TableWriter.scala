@@ -32,6 +32,7 @@ import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.distributed.FolderTarget
 import wvlet.lang.engine.distributed.SinkTarget
 import wvlet.lang.engine.distributed.WriteCommit
@@ -1550,7 +1551,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         }
       if enabled(Optimization.LogTextIndexBuild) then
         // A file without a segment is scanned
-        attempt(s"Building the text index of ${name}")(l.buildNewTextIndex(name))
+        attempt(s"Building the text index of ${name}")(l.buildNewIndex(TextIndexes, name))
       if enabled(Optimization.LogIcebergExportRefresh) then
         // A failed refresh leaves the export at its older version
         attempt(s"Refreshing the Iceberg export of ${name}")(l.refreshIcebergExport(name))

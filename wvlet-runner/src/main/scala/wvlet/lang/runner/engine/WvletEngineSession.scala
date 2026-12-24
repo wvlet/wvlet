@@ -83,6 +83,7 @@ import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.StagedMerges
+import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.LogMerges
@@ -1920,10 +1921,10 @@ class WvletEngineSession private (
                   s"Argument rebuild of build_text_index must be true or false: ${other}",
                   loc
                 )
-        List(db, name, "ok", w.buildTextIndex(w.keyOfArg(args("table")), rebuild).toJSON)
+        List(db, name, "ok", w.buildIndex(TextIndexes, w.keyOfArg(args("table")), rebuild).toJSON)
       case "drop_text_index" =>
         val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropTextIndex(w.keyOfArg(table))
+        val dropped = w.dropIndex(TextIndexes, w.keyOfArg(table))
         List(
           db,
           name,

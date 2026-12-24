@@ -263,14 +263,14 @@ class TextIndexesTest extends UniTest:
             TextAnalyzer.all(random.nextInt(2))
           )
         case 12 =>
-          w.dropTextIndex(table)
+          w.dropIndex(TextIndexes, table)
         case 13 =>
           val id = w.catalog.latest.tableId(table).get
           val v  = w.catalog.latest
           if TextIndexes.of(v.table(id).get.properties, v.schema(id)).isDefined then
-            w.buildTextIndex(table, rebuild = random.nextInt(3) == 0)
+            w.buildIndex(TextIndexes, table, rebuild = random.nextInt(3) == 0)
         case _ =>
-          w.buildNewTextIndex(table)
+          w.buildNewIndex(TextIndexes, table)
       end match
       w.refresh()
 
@@ -384,12 +384,12 @@ class TextIndexesTest extends UniTest:
               .of(v.table(id).get.properties, v.schema(id))
               .foreach { settings =>
                 if h.random.nextInt(4) == 0 then
-                  w.buildTextIndex(t)
+                  w.buildIndex(TextIndexes, t)
                   val named = indexFiles(w).toSet
                   liveFiles(w, t)
                     .flatMap(IndexFiles.pathOf(_, settings))
                     .filterNot(named.contains) shouldBe Nil
-                  w.buildTextIndex(t).built shouldBe 0
+                  w.buildIndex(TextIndexes, t).built shouldBe 0
               }
           }
       end for
@@ -413,15 +413,15 @@ class TextIndexesTest extends UniTest:
     indexFiles(w).size shouldBe 1
     w.alter("t", Seq(TableAlteration.RenameColumn("title", "name")), () => Nil, false)
     w.refresh()
-    val again = w.buildTextIndex("t")
+    val again = w.buildIndex(TextIndexes, "t")
     (again.columns, again.files, again.built) shouldBe (Seq("name", "body"), 1, 0)
     w.append("t", w.table("t").schema, batch(schema, Seq(Seq(3L, "d", "e"))))
-    w.buildNewTextIndex("t") shouldBe 1
-    w.buildNewTextIndex("t") shouldBe 0
-    w.dropTextIndex("t") shouldBe true
-    w.dropTextIndex("t") shouldBe false
-    w.buildNewTextIndex("t") shouldBe 0
-    val e = intercept[WvletLangException](w.buildTextIndex("t"))
+    w.buildNewIndex(TextIndexes, "t") shouldBe 1
+    w.buildNewIndex(TextIndexes, "t") shouldBe 0
+    w.dropIndex(TextIndexes, "t") shouldBe true
+    w.dropIndex(TextIndexes, "t") shouldBe false
+    w.buildNewIndex(TextIndexes, "t") shouldBe 0
+    val e = intercept[WvletLangException](w.buildIndex(TextIndexes, "t"))
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "create_text_index"
   }
@@ -481,7 +481,7 @@ class TextIndexesTest extends UniTest:
     w.alter(
       "t",
       Seq(
-        TableAlteration.SetProperty(TextIndexes.Property, """{"columns":[1],"tokenizer":"newer"}""")
+        TableAlteration.SetProperty(TextIndexes.property, """{"columns":[1],"tokenizer":"newer"}""")
       ),
       () => Nil,
       rewriteFiles = false
@@ -498,8 +498,8 @@ class TextIndexesTest extends UniTest:
       if k % 2 == 0 then
         w.catalog.compact()
       w.refresh()
-      w.buildNewTextIndex("t") shouldBe 1
-    w.buildTextIndex("t").built shouldBe 0
+      w.buildNewIndex(TextIndexes, "t") shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
   }
 
   test("should report a changed index file, and rebuild it") {
@@ -510,8 +510,8 @@ class TextIndexesTest extends UniTest:
     bytes(20) = (bytes(20) ^ 1).toByte
     storage.put(path, bytes)
     w.checkNow().issues.map(i => (i.kind, i.path)) shouldBe Seq(("index", path))
-    w.buildTextIndex("t").built shouldBe 0
-    w.buildTextIndex("t", rebuild = true).built shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+    w.buildIndex(TextIndexes, "t", rebuild = true).built shouldBe 1
     w.checkNow().issues shouldBe Nil
   }
 
@@ -547,7 +547,7 @@ class TextIndexesTest extends UniTest:
     w.append("t", schema, rows(1000))
     w.append("t", schema, rows(2000))
     w.refresh()
-    w.buildNewTextIndex("t") shouldBe 2
+    w.buildNewIndex(TextIndexes, "t") shouldBe 2
     w.catalog.database.delete(indexFiles(w).last)
     TextIndexLookup.clear()
     for
@@ -575,7 +575,7 @@ class TextIndexesTest extends UniTest:
     val w = indexed()
     w.append("t", schema, batch(schema, Seq(Seq(3L, "a", "c c"), Seq(4L, "z", null))))
     w.refresh()
-    w.buildNewTextIndex("t") shouldBe 1
+    w.buildNewIndex(TextIndexes, "t") shouldBe 1
     val storage = w.catalog.database
     val paths   = indexFiles(w)
     val files   = paths.map(p => storage.read(p).get)
@@ -615,7 +615,7 @@ class TextIndexesTest extends UniTest:
 
   test("should ignore a declaration it doesn't know") {
     val ok = """{"columns":[1],"tokenizer":"words"}"""
-    TextIndexes.declared(Map(TextIndexes.Property -> ok)).isDefined shouldBe true
+    TextIndexes.declared(Map(TextIndexes.property -> ok)).isDefined shouldBe true
     Seq(
       "",
       "x",
@@ -623,7 +623,7 @@ class TextIndexesTest extends UniTest:
       """{"columns":[],"tokenizer":"words"}""",
       """{"columns":["a"],"tokenizer":"words"}""",
       """{"columns":[1],"tokenizer":"newer"}"""
-    ).foreach(v => TextIndexes.declared(Map(TextIndexes.Property -> v)) shouldBe None)
+    ).foreach(v => TextIndexes.declared(Map(TextIndexes.property -> v)) shouldBe None)
   }
 
 end TextIndexesTest
