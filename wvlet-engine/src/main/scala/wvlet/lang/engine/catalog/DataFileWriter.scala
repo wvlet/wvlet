@@ -28,6 +28,7 @@ import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.cloud.parquet.format.ColumnChunkMeta
 import wvlet.uni.cloud.parquet.format.CompressionCodec
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
@@ -297,8 +298,9 @@ object DataFileWriter extends LogSupport:
 
   end writeParquet
 
-  // About the bytes that uni counts for `rows` rows like the first of `head`: it ends row groups
-  // by bytes only, which are those of the pages written and, unencoded, of each column's open page
+  // The most bytes that uni counts until row `rows` of a row group whose rows are like the first of
+  // `head`: it ends row groups by bytes only, which are those of the pages written and, before
+  // encoding, of each column's open page
   private def rowGroupBytes(
       pschema: ParquetSchema,
       schema: Schema,
@@ -312,11 +314,36 @@ object DataFileWriter extends LogSupport:
       left -= n
       Option.when(n > 0)(b.slice(0, n))
     }
-    val bytes = CountingStream()
-    writeBatches(Parquet.newBatchWriter(bytes, pschema, options), pschema, schema, sample)
-    val written   = (bytes.count.toDouble / sample.map(_.size).sum * rows).toLong
-    val openPages = pschema.columns.size.toLong * options.pageSize
-    (written + openPages).max(MinRowGroupBytes).min(options.rowGroupSize)
+    val out = java.io.ByteArrayOutputStream()
+    writeBatches(Parquet.newBatchWriter(out, pschema, options), pschema, schema, sample)
+    val file    = Parquet.open(out.toByteArray)
+    val columns =
+      try file.rowGroups.flatMap(g => g.columns.map(SampledColumn(_, g.numRows, options.pageSize)))
+      finally file.close()
+    val bytes = Iterator
+      .range(SampleRows, rows + 1, SampleRows)
+      .map(n => columns.map(_.bytesAt(n)).sum)
+    bytes.max.toLong.max(MinRowGroupBytes).min(options.rowGroupSize)
+
+  // What a leaf column adds to the bytes of a row group, from its chunk of `rows` sampled rows
+  private class SampledColumn(c: ColumnChunkMeta, rows: Long, pageSize: Long):
+    private val values      = c.numValues.toDouble / rows
+    private val writtenSize = c.totalCompressedSize.toDouble / c.numValues.max(1L)
+    // Of a value in the open page: a dictionary index or the plain value, and half a byte of levels
+    private val openSize =
+      0.5 + (
+        if c.dictionaryPageOffset.isDefined then
+          4.0
+        else
+          c.totalUncompressedSize.toDouble / c.numValues.max(1L)
+      )
+
+    private val pageValues = pageSize / openSize
+
+    def bytesAt(row: Long): Double =
+      val n    = row * values
+      val open = n % pageValues
+      (n - open) * writtenSize + open * openSize
 
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
   val RowGroupRows: Int = 1 << 19
@@ -330,11 +357,6 @@ object DataFileWriter extends LogSupport:
       RowGroupRows
     else
       Int.MaxValue
-
-  private class CountingStream extends java.io.OutputStream:
-    var count: Long                                              = 0L
-    override def write(b: Int): Unit                             = count += 1
-    override def write(b: Array[Byte], off: Int, len: Int): Unit = count += len
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =
