@@ -29,6 +29,7 @@ import wvlet.lang.api.v1.monitor.MonitoredCi
 import wvlet.lang.api.v1.monitor.MonitoredMachines
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
@@ -37,6 +38,10 @@ import wvlet.lang.server.ScriptRunnerSessions
 import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
+
+import scala.annotation.tailrec
+import scala.concurrent.duration.Duration
+import scala.concurrent.duration.MILLISECONDS
 
 /**
   * [[MonitorApi]] over the tables of scripts/monitor/schema.sql, read with Wvlet queries under the
@@ -83,14 +88,13 @@ class MonitorApiImpl(sessions: ScriptRunnerSessions, profile: Profile)
     val since  = startOf(request, now)
     val point  = ((now - since) / MaxPoints + 1).max(SampleMillis)
     val reader = readerFor(attributes)
-    val ended  = reader.rows(
+    // Live tasks first: one that ends between the reads is then in both, not in neither
+    val live  = reader.rows("tasks", "where state in ('running', 'waiting') order by queued_at")
+    val ended = reader.rows(
       "tasks",
       s"where state = 'ended' and ended_at >= ${since} order by ended_at desc",
       MaxEndedTasks + 1
     )
-    val live = Seq("running", "waiting").flatMap { state =>
-      reader.rows("tasks", s"where state = '${state}' order by queued_at")
-    }
     MonitoredMachines(
       nowMillis = now,
       sinceMillis = since,
@@ -98,7 +102,6 @@ class MonitorApiImpl(sessions: ScriptRunnerSessions, profile: Profile)
       sources = sourcesOf(reader).filter(_.kind == "machine"),
       points = pointsOf(reader, since, point),
       loads = loadsOf(reader, now),
-      // A task that ended between the reads is in both
       tasks = (ended.take(MaxEndedTasks) ++ live).map(taskOf).distinctBy(_.id),
       containers = containersOf(reader),
       missing = reader.missing,
@@ -192,9 +195,10 @@ class MonitorApiImpl(sessions: ScriptRunnerSessions, profile: Profile)
          |order by job_id desc""".stripMargin,
       MaxCiJobs + 1
     )
+    val oldestJob = jobs.flatMap(_.long("job_id")).minOption.getOrElse(0L)
     val logStates =
       reader
-        .rows("ci_logs", "select job_id, state")
+        .rows("ci_logs", s"where job_id >= ${oldestJob} select job_id, state order by job_id desc")
         .flatMap(r => r.long("job_id").zip(r.text("state")))
         .toMap
     MonitoredCi(
@@ -245,43 +249,64 @@ class MonitorApiImpl(sessions: ScriptRunnerSessions, profile: Profile)
 
   override def getLog(request: MonitorLogRequest, attributes: RequestAttributes): MonitorLog =
     val reader = readerFor(attributes)
-    (request.taskId, request.jobId) match
-      case (Some(taskId), None) =>
-        logOf(reader, "task_logs", "task_log_parts", s"task_id = ${MonitorReader.literal(taskId)}")
-      case (None, Some(jobId)) =>
-        logOf(reader, "ci_logs", "ci_log_parts", s"job_id = ${jobId}").copy(steps =
-          stepsOf(reader, jobId)
-        )
-      case _ =>
-        throw ServiceStatus.INVALID_ARGUMENT_U2.newException("Name either a task or a CI job")
+    val log    =
+      (request.taskId, request.jobId) match
+        case (Some(taskId), None) =>
+          logOf(
+            reader,
+            "task_logs",
+            "task_log_parts",
+            s"task_id = ${SqlGenerator.sqlStringLiteral(taskId)}"
+          )
+        case (None, Some(jobId)) =>
+          logOf(reader, "ci_logs", "ci_log_parts", s"job_id = ${jobId}").copy(steps =
+            stepsOf(reader, jobId)
+          )
+        case _ =>
+          throw ServiceStatus.INVALID_ARGUMENT_U2.newException("Name either a task or a CI job")
+    log.copy(missing = reader.missing)
 
   private def logOf(
       reader: MonitorReader,
       logs: String,
       logParts: String,
       isTheLog: String
-  ): MonitorLog = reader
-    .rows(logs, s"where ${isTheLog}")
-    .headOption
-    .map { r =>
-      // A log fetched again can have fewer parts, and the older ones stay
-      val stored = r.int("parts").getOrElse(0)
-      val parts  = reader.rows(
-        logParts,
-        s"where ${isTheLog} and part < ${stored} order by part desc",
-        MaxLogParts
-      )
-      val text = parts.reverseIterator.flatMap(_.text("text")).mkString
-      MonitorLog(
-        state = r.textOrEmpty("state"),
-        text = text.takeRight(MonitorApi.MaxLogChars),
-        truncated =
-          r.boolean("truncated") || stored > parts.size || text.length > MonitorApi.MaxLogChars,
-        fetchedAt = r.long("fetched_at"),
-        error = r.text("error")
-      )
-    }
-    .getOrElse(MonitorLog(state = "none"))
+  ): MonitorLog =
+    @tailrec
+    def read(retries: Int): MonitorLog =
+      reader.rows(logs, s"where ${isTheLog}").headOption match
+        case None =>
+          MonitorLog(state = "none")
+        case Some(log) =>
+          // A log fetched again can have fewer parts, and the older ones stay
+          val stored = log.int("parts").getOrElse(0)
+          val parts  = reader.rows(
+            logParts,
+            s"where ${isTheLog} and part < ${stored} order by part desc",
+            MaxLogParts
+          )
+          // The collector writes the parts before the log's row, so a newer part belongs to a
+          // log that is being replaced
+          val fetchedAt = log.long("fetched_at")
+          if retries > 0 &&
+            fetchedAt.exists(at => parts.exists(_.long("fetched_at").exists(_ > at)))
+          then
+            Thread.sleep(LogRetryMillis)
+            read(retries - 1)
+          else
+            val text = parts.reverseIterator.flatMap(_.text("text")).mkString
+            MonitorLog(
+              state = log.textOrEmpty("state"),
+              text = text.takeRight(MonitorApi.MaxLogChars),
+              truncated =
+                log.boolean("truncated") || stored > parts.size ||
+                  text.length > MonitorApi.MaxLogChars,
+              fetchedAt = fetchedAt,
+              error = log.text("error")
+            )
+    read(LogRetries)
+
+  end logOf
 
   private def stepsOf(reader: MonitorReader, jobId: Long): Seq[CiStep] = reader
     .rows("ci_steps", s"where job_id = ${jobId} order by number")
@@ -310,6 +335,8 @@ object MonitorApiImpl:
   private val MaxCiRuns         = 2_000
   private val MaxCiJobs         = 10_000
   private val MaxLogParts       = 100
+  private val LogRetries        = 3
+  private val LogRetryMillis    = 200L
   private val AuditPeriodMillis = 60L * 60 * 1000
 
   private def startOf(request: MonitorRequest, now: Long): Long = request
@@ -331,7 +358,7 @@ object MonitorApiImpl:
       connectorProvider,
       threadManager,
       taskQueue,
-      ScriptRunnerSessions.DefaultIdleTimeout
+      Duration(MonitorReader.SessionMillis, MILLISECONDS)
     ),
     config.profile
   )

@@ -198,6 +198,9 @@ case class CiStep(
   *   the log's end; `truncated` tells that the start is left out
   * @param error
   *   why it is missing, or why the last attempt to fetch it failed
+  * @param missing
+  *   the tables that are absent or hidden from the caller. If any is, `none` doesn't mean that
+  *   nobody asked
   */
 case class MonitorLog(
     state: String,
@@ -205,7 +208,8 @@ case class MonitorLog(
     truncated: Boolean = false,
     fetchedAt: Option[Long] = None,
     error: Option[String] = None,
-    steps: Seq[CiStep] = Nil
+    steps: Seq[CiStep] = Nil,
+    missing: Seq[String] = Nil
 )
 
 /** Reads what happened since `sinceMillis`, at most [[MonitorApi.MaxWindowMillis]] ago */

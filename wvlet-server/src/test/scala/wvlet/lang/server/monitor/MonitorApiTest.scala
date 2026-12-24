@@ -195,6 +195,28 @@ class MonitorApiTest extends WvletDITest:
     }
   }
 
+  test("should not mix the parts of a log that is being replaced with older ones") {
+    def part(n: Int, at: Long, text: String) =
+      append("ci_log_parts", "job_id, part", "job_id, part, fetched_at, text")(
+        s"[30, ${n}, ${at}, '${text}']"
+      )
+    def header(at: Long) =
+      append("ci_logs", "job_id", "job_id, state, parts, fetched_at")(s"[30, 'stored', 2, ${at}]")
+    recorded
+    withRpc(rootKey) { rpc =>
+      Seq(part(0, 10, "a"), part(1, 11, "b"), header(12), part(0, 20, "A")).foreach(run(rpc, _))
+      val writer = Thread(() =>
+        Thread.sleep(200)
+        Seq(part(1, 21, "B"), header(22)).foreach(run(rpc, _))
+      )
+      writer.start()
+      val log =
+        try rpc.MonitorApi.getLog(MonitorLogRequest(jobId = Some(30L)))
+        finally writer.join()
+      (log.text, log.fetchedAt) shouldBe ("AB", Some(22L))
+    }
+  }
+
   test("should name what a caller may not see instead of showing it as empty") {
     recorded
     withRpc(bobKey) { rpc =>
@@ -202,7 +224,9 @@ class MonitorApiTest extends WvletDITest:
       val m = rpc.MonitorApi.getMachines(lastHour)
       m.tasks shouldBe Nil
       m.missing.toSet shouldBe Set("tasks", "sources", "host_samples", "containers")
-      rpc.MonitorApi.getLog(MonitorLogRequest(jobId = Some(20L))).text shouldBe ""
+      val log = rpc.MonitorApi.getLog(MonitorLogRequest(jobId = Some(20L)))
+      log.text shouldBe ""
+      log.missing.toSet shouldBe Set("ci_logs", "ci_steps")
     }
   }
 

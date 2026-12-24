@@ -21,10 +21,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.PlanResult
-import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
-import wvlet.lang.runner.TableRows
+import wvlet.lang.server.QueryService
 import wvlet.lang.server.ScriptRunnerSessions
 import wvlet.uni.log.LogSupport
 
@@ -97,7 +94,10 @@ private[monitor] class MonitorReader(
       maxRows = Some(limit),
       language = Some("wvlet")
     )
-    val runner = sessions.runnerFor(None, None, caller)
+    // A runner keeps every statement it compiled, so a page that polls needs a new one at times.
+    // The old one is evicted once idle
+    val period = System.currentTimeMillis() / MonitorReader.SessionMillis
+    val runner = sessions.runnerFor(Some(s"monitor-${period}"), None, caller)
     // A session's compiler is not thread-safe
     val result = runner.synchronized {
       runner.runStatement(request)(using QueryProgressMonitor.noOp)
@@ -109,8 +109,8 @@ private[monitor] class MonitorReader(
       case Some(e) =>
         throw e
       case None =>
-        val rows = MonitorReader
-          .tableRows(result)
+        val rows = QueryService
+          .lastTableRows(result)
           .toSeq
           .flatMap { t =>
             val names = t.schema.fields.map(_.name.name)
@@ -126,25 +126,14 @@ private[monitor] object MonitorReader:
   /** The most rows of one table that a call reads */
   val MaxRows: Int = 20_000
 
+  /** How long the statements of a caller share a session */
+  val SessionMillis: Long = 10L * 60 * 1000
+
   private val missingCodes = Set(
     StatusCode.TABLE_NOT_FOUND,
     StatusCode.SCHEMA_NOT_FOUND,
     StatusCode.CATALOG_NOT_FOUND,
     StatusCode.PERMISSION_DENIED
   )
-
-  /** A text as a Wvlet string literal */
-  def literal(text: String): String = s"'${text.replace("'", "''")}'"
-
-  private def tableRows(r: QueryResult): Option[TableRows] =
-    r match
-      case t: TableRows =>
-        Some(t)
-      case l: QueryResultList =>
-        l.list.reverseIterator.flatMap(tableRows).nextOption()
-      case p: PlanResult =>
-        tableRows(p.result)
-      case _ =>
-        None
 
 end MonitorReader

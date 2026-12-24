@@ -861,7 +861,7 @@ class QueryService(
     val preview = queryResult.toPrettyBox()
     // The final tabular result (row count already bounded by the runner's row limit /
     // request.maxRows); test and command outcomes have no tabular shape
-    val result = lastTableRows(queryResult).map(toApiResult)
+    val result = QueryService.lastTableRows(queryResult).map(toApiResult)
     complete(queryId)(
       _.copy(
         pageToken = "2",
@@ -1017,17 +1017,6 @@ class QueryService(
       case _ =>
         None
 
-  private def lastTableRows(r: QueryResult): Option[TableRows] =
-    r match
-      case t: TableRows =>
-        Some(t)
-      case l: QueryResultList =>
-        l.list.reverseIterator.flatMap(x => lastTableRows(x)).nextOption()
-      case p: PlanResult =>
-        lastTableRows(p.result)
-      case _ =>
-        None
-
   private def toApiResult(t: TableRows): ApiQueryResult = ApiQueryResult(
     schema = t.schema.fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
     rows = t.valueRows,
@@ -1038,6 +1027,17 @@ class QueryService(
 end QueryService
 
 object QueryService:
+  /** The rows of the last statement that returned rows */
+  private[server] def lastTableRows(r: QueryResult): Option[TableRows] =
+    r match
+      case t: TableRows =>
+        Some(t)
+      case l: QueryResultList =>
+        l.list.reverseIterator.flatMap(x => lastTableRows(x)).nextOption()
+      case p: PlanResult =>
+        lastTableRows(p.result)
+      case _ =>
+        None
 
   /**
     * Whether `viewer` may see queries and jobs of `owner` under `access`: their own, their org's
