@@ -2082,11 +2082,11 @@ class ClusterCoordinator(
           )
           tasks(s.id) = Array.fill(a.tasks)(TaskState())
           stats.bucketReplans.incrementAndGet()
-          if largeTaskInputs && Replanner.maxTasks(s, outputStats, options.maxTaskBytes) > s.tasks
-          then
-            stats.largeInputStages.incrementAndGet()
           val splits = a.assign.count(_.distinct.size > 1)
           stats.bucketSplits.addAndGet(splits)
+          val splitTasks = a.assign.map(_.distinct.size - 1).sum
+          if largeTaskInputs && a.tasks - splitTasks > s.tasks then
+            stats.largeInputStages.incrementAndGet()
           if a.splitInput.exists(i => !Replanner.splitInput(s).contains(i)) then
             stats.skewJoinSplits.addAndGet(splits)
         }

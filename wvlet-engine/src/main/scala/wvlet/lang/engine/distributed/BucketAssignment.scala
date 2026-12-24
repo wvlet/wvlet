@@ -96,30 +96,32 @@ object BucketAssignment:
   /**
     * An assignment from measured bytes: `bytes(b)(p)` is bucket b's bytes from producer task p.
     * Buckets are packed in order into consumer tasks of about `total / maxTasks` bytes (at least
-    * `minTaskBytes`), so small buckets coalesce; with `split`, a bucket larger than that is split
-    * by producer task into consumers of about that size each. The result depends only on `bytes`.
+    * `minTaskBytes`), so small buckets coalesce; with `split`, a bucket larger than
+    * `total / splitTasks` bytes is split by producer task into consumers of about that size each,
+    * as each of them reads the other join side of the bucket again. The result depends only on
+    * `bytes`
     */
   def fromBytes(
       bytes: IndexedSeq[IndexedSeq[Long]],
       maxTasks: Int,
       minTaskBytes: Long,
-      split: Boolean
+      split: Boolean,
+      splitTasks: Int
   ): IndexedSeq[IndexedSeq[Int]] =
-    val total  = bytes.iterator.flatMap(_.iterator).sum
-    val target = math.max(
-      math.max(minTaskBytes, 1L),
-      (total + maxTasks - 1) / math.max(maxTasks, 1)
-    )
-    var task = 0
-    var size = 0L
+    val total           = bytes.iterator.flatMap(_.iterator).sum
+    def perTask(n: Int) = math.max(math.max(minTaskBytes, 1L), (total + n - 1) / math.max(n, 1))
+    val target          = perTask(maxTasks)
+    val splitTarget     = perTask(splitTasks)
+    var task            = 0
+    var size            = 0L
     bytes.map { streams =>
       val b = streams.sum
-      if split && b > target && streams.size > 1 then
+      if split && b > splitTarget && streams.size > 1 then
         if size > 0 then
           task += 1
           size = 0
         val out = streams.map { s =>
-          if size > 0 && size + s > target then
+          if size > 0 && size + s > splitTarget then
             task += 1
             size = 0
           size += s

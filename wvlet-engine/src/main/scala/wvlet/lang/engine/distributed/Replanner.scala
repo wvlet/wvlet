@@ -282,9 +282,9 @@ object Replanner:
 
   /**
     * An assignment of `stage`'s hashed buckets from its hashed producers' statistics, at most about
-    * `maxTasks` consumer tasks of at least `minTaskBytes` each, splitting hot buckets of
-    * [[splitInput]] when `split` (of the [[splitInputs]] with the largest bucket, when
-    * `bothSides`). None when the stage reads nothing by hash.
+    * `maxTasks` consumer tasks of at least `minTaskBytes` each, splitting buckets that are hot for
+    * the stage's planned number of tasks, of [[splitInput]] when `split` (of the [[splitInputs]]
+    * with the largest bucket, when `bothSides`). None when the stage reads nothing by hash.
     */
   def reads(
       stage: QueryStage,
@@ -329,7 +329,7 @@ object Replanner:
             val per = hashed.map(stats(_).bucketBytes.map(_.sum))
             per.head.indices.map(b => IndexedSeq(per.map(_(b)).sum))
       BucketAssignment(
-        BucketAssignment.fromBytes(bytes, maxTasks, minTaskBytes, splitOn.nonEmpty),
+        BucketAssignment.fromBytes(bytes, maxTasks, minTaskBytes, splitOn.nonEmpty, stage.tasks),
         splitOn
       )
     }
