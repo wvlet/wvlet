@@ -72,24 +72,25 @@ object Lowering:
     * ([[ScanOp.dictionaryCodes]]); with `dictionaryEntries`, such rows are read as their dictionary
     * entries only ([[ScanOp.dictionaryEntries]]); with `lazyStrings`, such vectors hold only their
     * codes and entries ([[ScanOp.lazyStrings]]); with `plainStringBytes`, PLAIN strings are held as
-    * their bytes ([[ScanOp.plainStringBytes]]). With `maskedCaseWhen`, a CASE of one WHEN without
-    * ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window calls with
-    * the same PARTITION BY and ORDER BY are partitioned and sorted once ([[WindowOp.callGroups]]).
-    * With `constCaseSelect`, a CASE of one WHEN with constant THEN and ELSE picks one per row
-    * ([[MaskCaseWhen]]). With `caseLookup`, a CASE whose conditions test one operand for equality
-    * with constants looks each row's branch up in a table ([[MaskCaseWhen]]). With
-    * `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE aggregates its THEN value
-    * with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`, aggregate
-    * FILTERs over one string column run once per dictionary entry ([[AggCall.dictionaryFilter]]);
-    * with `routedAggFilters`, several such FILTERs over one column route each row by its code in
-    * one pass ([[AggCall.routedFilter]]). With `byteMinMax`, MIN and MAX compare rows held as bytes
-    * in place ([[AggCall.byteMinMax]]). With `substringInLists`, `substring(s, k, n) IN (strings)`
-    * compares string regions with the values ([[SubstringInLists]]). With `windowTopNStream`, a
-    * window under a rank bound keeps each input chunk's top rows as it reads them
-    * ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With `valueSelectivity`, the row-filter gate
-    * estimates string conjuncts from the source's sampled values
-    * ([[ScanFilters.valueSelectivity]]). With `columnImpliedRowFilters`, a row filter also takes
-    * the per-column filters implied by a multi-column `or` conjunct
+    * their bytes ([[ScanOp.plainStringBytes]]), and with `flatFloatLists`, lists of floats as
+    * primitive arrays ([[ScanOp.flatFloatLists]]). With `maskedCaseWhen`, a CASE of one WHEN
+    * without ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window
+    * calls with the same PARTITION BY and ORDER BY are partitioned and sorted once
+    * ([[WindowOp.callGroups]]). With `constCaseSelect`, a CASE of one WHEN with constant THEN and
+    * ELSE picks one per row ([[MaskCaseWhen]]). With `caseLookup`, a CASE whose conditions test one
+    * operand for equality with constants looks each row's branch up in a table ([[MaskCaseWhen]]).
+    * With `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE aggregates its THEN
+    * value with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`,
+    * aggregate FILTERs over one string column run once per dictionary entry
+    * ([[AggCall.dictionaryFilter]]); with `routedAggFilters`, several such FILTERs over one column
+    * route each row by its code in one pass ([[AggCall.routedFilter]]). With `byteMinMax`, MIN and
+    * MAX compare rows held as bytes in place ([[AggCall.byteMinMax]]). With `substringInLists`,
+    * `substring(s, k, n) IN (strings)` compares string regions with the values
+    * ([[SubstringInLists]]). With `windowTopNStream`, a window under a rank bound keeps each input
+    * chunk's top rows as it reads them ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With
+    * `valueSelectivity`, the row-filter gate estimates string conjuncts from the source's sampled
+    * values ([[ScanFilters.valueSelectivity]]). With `columnImpliedRowFilters`, a row filter also
+    * takes the per-column filters implied by a multi-column `or` conjunct
     * ([[ScanFilters.columnImplied]]). With `deferredNullChecks`, IS NULL of a column not gathered
     * yet reads the column's positions and source nulls ([[DeferredNullChecks]]). With
     * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]]). With
@@ -121,6 +122,7 @@ object Lowering:
       dictionaryEntries: Boolean = false,
       lazyStrings: Boolean = false,
       plainStringBytes: Boolean = false,
+      flatFloatLists: Boolean = false,
       selectiveRowFilters: Boolean = false,
       maskedCaseWhen: Boolean = false,
       windowSharePartitions: Boolean = false,
@@ -176,6 +178,7 @@ object Lowering:
       dictionaryEntries,
       lazyStrings,
       plainStringBytes,
+      flatFloatLists,
       selectiveRowFilters,
       maskedCaseWhen,
       windowSharePartitions,
@@ -250,6 +253,7 @@ object Lowering:
       dictionaryEntries: Boolean,
       lazyStrings: Boolean,
       plainStringBytes: Boolean,
+      flatFloatLists: Boolean,
       selectiveRowFilters: Boolean,
       maskedCaseWhen: Boolean,
       windowSharePartitions: Boolean,
@@ -327,6 +331,7 @@ object Lowering:
               dictionaryEntries = dictionaryEntries,
               lazyStrings = lazyStrings,
               plainStringBytes = plainStringBytes,
+              flatFloatLists = flatFloatLists,
               selectiveRowFilters = selectiveRowFilters,
               maskedCaseWhen = maskedCaseWhen,
               constCaseSelect = constCaseSelect,
@@ -534,6 +539,7 @@ object Lowering:
             .withDictionaryEntries(dictionaryEntries)
             .withLazyStrings(lazyStrings)
             .withPlainStringBytes(plainStringBytes)
+            .withFlatFloatLists(flatFloatLists)
         case Values(columns, rows) if columns.isEmpty && rows.size == 1 =>
           // One row without columns (a query without FROM), as the planner plans it
           SingleRowOp()

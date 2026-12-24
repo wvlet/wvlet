@@ -363,6 +363,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // EnginePlainStringBytesTest checks that the flag reaches the scans and that the results
     // match String vectors
     Optimization.PlainStringBytes -> "Changes how scans hold PLAIN strings, not the plan",
+    // EngineVectorDistanceTest checks that the flag reaches the scans and that the results match
+    // boxed lists
+    Optimization.FlatFloatLists -> "Changes how scans hold lists of floats, not the plan",
     // EngineLazyDictionaryStringsTest checks that the flag reaches the scans and that the
     // entries-backed vectors give the same strings
     Optimization.LazyDictionaryStrings ->

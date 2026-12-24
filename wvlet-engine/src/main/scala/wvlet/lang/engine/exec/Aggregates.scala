@@ -1055,7 +1055,7 @@ object Aggregates:
         if !seen(g) then
           val x = v.get(i)
           if x != null || !skipNulls then
-            values(g) = x
+            values(g) = FlatDoubles.detach(x)
             seen(g) = true
         i += 1
 
@@ -1066,7 +1066,7 @@ object Aggregates:
       val v = args(0)
       var i = 0
       while i < n do
-        values(groups(i)) = v.get(i)
+        values(groups(i)) = FlatDoubles.detach(v.get(i))
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(ptype, values.take(numGroups).toSeq)
@@ -1097,7 +1097,7 @@ object Aggregates:
             )
           then
             keys(g) = key
-            values(g) = v.get(i)
+            values(g) = FlatDoubles.detach(v.get(i))
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(ptype, values.take(numGroups).toSeq)
@@ -1178,10 +1178,10 @@ object Aggregates:
         values(g) match
           case null =>
             val b = mutable.ArrayBuffer.empty[Any]
-            b += v.get(i)
+            b += FlatDoubles.detach(v.get(i))
             values(g) = b
           case b: mutable.ArrayBuffer[Any] @unchecked =>
-            b += v.get(i)
+            b += FlatDoubles.detach(v.get(i))
           case _ =>
         i += 1
 

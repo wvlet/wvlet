@@ -984,6 +984,13 @@ enum Optimization(val name: String):
   case PlainStringBytes extends Optimization("plain_string_bytes")
 
   /**
+    * Parquet lists of FLOAT or DOUBLE without NULL elements are held as ranges of their row group's
+    * primitive array ([[FlatDoubles]]) instead of a boxed Double per element, which the vector
+    * distance functions read in place ([[wvlet.lang.engine.expr.VectorDistance]])
+    */
+  case FlatFloatLists extends Optimization("flat_float_lists")
+
+  /**
     * Filter conditions over one string column, made of comparisons, IN lists, LIKE, and IS NULL,
     * run once per distinct dictionary entry of a batch whose column carries the codes that
     * `dictionary_group_keys` scans keep, and each row takes its entry's result (TPC-H q16's

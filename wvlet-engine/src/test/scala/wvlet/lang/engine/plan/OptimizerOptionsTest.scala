@@ -162,6 +162,7 @@ class OptimizerOptionsTest extends UniTest:
         "dictionary_entry_scans",
         "lazy_dictionary_strings",
         "plain_string_bytes",
+        "flat_float_lists",
         "dictionary_filters",
         "dictionary_selection",
         "decimal_float_scan_filters",

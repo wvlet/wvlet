@@ -264,7 +264,8 @@ private[catalog] final class DatasetFiles(
               types,
               spec.dictionaryCodes,
               spec.lazyStrings,
-              spec.plainStringBytes
+              spec.plainStringBytes,
+              spec.flatFloatLists
             )
           ),
           () => ds.close()
