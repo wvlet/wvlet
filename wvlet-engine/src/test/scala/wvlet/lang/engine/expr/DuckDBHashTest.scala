@@ -71,4 +71,29 @@ class DuckDBHashTest extends UniTest:
     hash(map, ListMap.empty) shouldBe "13787848793156543929"
   }
 
+  test("should thread the preceding hash through structs and lists as DuckDB does") {
+    def hash(vs: (Any, PType)*): String = unsigned(
+      DuckDBHash.hashAll(vs.map(_._1).toArray, vs.map(_._2).toIndexedSeq)
+    )
+    val (int, ints) = (PType.Int32, PType.ListT(PType.Int32))
+    hash(
+      7                                   -> int,
+      ListMap("a" -> 1, "b" -> Seq(2, 3)) -> PType.StructT(List("a" -> int, "b" -> ints)),
+      "x"                                 -> PType.Str
+    ) shouldBe "12619953925233263100"
+    hash(ListMap("l" -> Nil, "i" -> 7) -> PType.StructT(List("l" -> ints, "i" -> int))) shouldBe
+      "4240507715043081206"
+    hash(
+      1                                              -> int,
+      ListMap("a" -> ListMap("b" -> null, "c" -> 2)) ->
+        PType.StructT(List("a" -> PType.StructT(List("b" -> int, "c" -> int))))
+    ) shouldBe "6308168488669934938"
+  }
+
+  test("should hash an object of an unknown type by its values, whatever its class") {
+    val fields = List("a" -> 1, "b" -> "x")
+    DuckDBHash.hash(ListMap.from(fields)) shouldBe
+      DuckDBHash.hash(scala.collection.immutable.VectorMap.from(fields))
+  }
+
 end DuckDBHashTest
