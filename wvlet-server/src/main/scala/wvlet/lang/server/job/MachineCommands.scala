@@ -32,6 +32,7 @@ import wvlet.lang.runner.activity.CancelAck
 import wvlet.lang.runner.activity.CommandOutcome
 import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.StageCommand
+import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
@@ -66,6 +67,29 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
       )
     }
 
+  override def resultOf(attemptId: String): Option[ActivityResult] = tasks
+    .find(attemptId)
+    .filter(j => j.state.isFinished || j.cancelRequestedAt.isDefined)
+    .map(_ => await(attemptId))
+
+  override def cancel(attemptId: String): Unit = tasks.withdraw(attemptId, owner)
+
+  private def await(id: String): ActivityResult =
+    tasks.awaitEnd(id) match
+      case None =>
+        ActivityResult.Uncertain("The history of the job is gone")
+      case Some(j) =>
+        def error = j.error.getOrElse(s"The job is ${j.state}")
+        j.state match
+          case JobState.FINISHED =>
+            ActivityResult.Completed()
+          case JobState.CANCELED =>
+            ActivityResult.Cancelled
+          case JobState.LOST =>
+            ActivityResult.Uncertain(error)
+          case _ =>
+            ActivityResult.Failed(error)
+
   override def executorOf(
       commands: Map[String, StageCommand],
       needs: ShellNeeds
@@ -79,16 +103,19 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
 
       override def execute(request: ActivityRequest, heartbeat: () => Unit): ActivityResult =
         val id = request.attemptId
-        if canceled.contains(id) then
-          ActivityResult.Cancelled
-        else if tasks.find(id).isDefined then
-          await(id)
-        else
-          submit(id, commands(request.input("item").toString)).getOrElse {
-            if canceled.contains(id) then
+        // A task that is stored but not known here would run after a restart, long after its run
+        val refusal = Uninterruptible {
+          if tasks.find(id).isDefined then
+            None
+          else if canceled.contains(id) then
+            Some(ActivityResult.Cancelled)
+          else
+            val refused = submit(id, commands(request.input("item").toString))
+            if refused.isEmpty && canceled.contains(id) then
               tasks.withdraw(id, owner)
-            await(id)
-          }
+            refused
+        }
+        refusal.getOrElse(await(id))
 
       private def submit(id: String, command: StageCommand): Option[ActivityResult] =
         try
@@ -105,25 +132,10 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
             warn(s"Submitting ${id} failed: ${e.getMessage}")
             Some(ActivityResult.Uncertain(s"The command may have started: ${e.getMessage}"))
 
-      private def await(id: String): ActivityResult =
-        tasks.awaitEnd(id) match
-          case None =>
-            ActivityResult.Uncertain("The history of the job is gone")
-          case Some(j) =>
-            def error = j.error.getOrElse(s"The job is ${j.state}")
-            j.state match
-              case JobState.FINISHED =>
-                ActivityResult.Completed()
-              case JobState.CANCELED =>
-                ActivityResult.Cancelled
-              case JobState.LOST =>
-                ActivityResult.Uncertain(error)
-              case _ =>
-                ActivityResult.Failed(error)
-
       override def cancel(attemptId: String): CancelAck =
         canceled.add(attemptId)
-        if tasks.withdraw(attemptId, owner).exists(_.state.isFinished) then
+        // One that ended otherwise reports its own result
+        if tasks.withdraw(attemptId, owner).exists(_.state == JobState.CANCELED) then
           CancelAck.Acknowledged
         else
           CancelAck.Unknown

@@ -198,6 +198,20 @@ class MachineCommandsTest extends UniTest:
     }
   }
 
+  test("stop the commands of a run that a stopped server left") {
+    withEnv("""flow f = { stage a with { machine: 'm1' } = sh"make" }""") { e =>
+      val runId = e.start()
+      val a     = e.next()
+      e.restart()
+      e.server.flows.stopCommands(e.runs.get(runId).get, alice)
+      e.server
+        .tasks
+        .heartbeat(runner, TaskHeartbeatRequest("m1", Seq(a.attempt)))
+        .cancel
+        .size shouldBe 1
+    }
+  }
+
   test("refuse a secret in a value") {
     withEnv(
       """flow f = { stage a = from [['hunter22']] as t(p) | for each _.p sh"login --password ${_.p}" }"""

@@ -32,10 +32,9 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 
 /** `sh"..."` stages with a runner that records the commands instead of running them */
@@ -55,24 +54,49 @@ class FlowShellTest extends UniTest:
     val commands = ConcurrentLinkedQueue[StageCommand]()
     val needs    = ConcurrentLinkedQueue[ShellNeeds]()
     // By attempt id. They stay when a run ends, as jobs on a server do
-    val jobs = ConcurrentHashMap[String, ActivityResult]()
+    private val jobs = ConcurrentHashMap[String, (String, CompletableFuture[ActivityResult])]()
+    val canceled     = ConcurrentHashMap.newKeySet[String]()
+
     @volatile
     var allows = true
 
+    // Whether commands run until `end` or a cancellation
     @volatile
-    var afterEach: () => Unit = () => ()
+    var hangs = false
+
+    @volatile
+    var beforeBatch: () => Unit = () => ()
 
     def texts: List[String] = commands.asScala.map(_.text).toList.sorted
 
-    override def isAllowed(needs: ShellNeeds): Boolean                = allows
+    def end(text: String, result: ActivityResult): Unit = jobs
+      .values
+      .asScala
+      .filter(_._1 == text)
+      .foreach(_._2.complete(result))
+
+    override def isAllowed(needs: ShellNeeds): Boolean = allows
+
+    override def resultOf(attemptId: String): Option[ActivityResult] = Option(jobs.get(attemptId))
+      .filter(_._2.isDone)
+      .map(_._2.get())
+
+    override def cancel(attemptId: String): Unit = Option(jobs.get(attemptId)).foreach {
+      (text, result) =>
+        // An interruption ends this, as it ends a write to the job store
+        Thread.sleep(30)
+        canceled.add(text)
+        result.complete(ActivityResult.Cancelled)
+    }
+
     override def outcomeOf(attemptId: String): Option[CommandOutcome] = Option(jobs.get(attemptId))
-      .map { r =>
+      .map { (_, result) =>
         val at = Instant.parse("2026-12-24T01:02:03.456Z")
         CommandOutcome(
           attemptId,
           Some("m1"),
           Some(
-            if r == ActivityResult.Completed() then
+            if result.getNow(ActivityResult.Cancelled) == ActivityResult.Completed() then
               0
             else
               3
@@ -84,18 +108,23 @@ class FlowShellTest extends UniTest:
 
     override def executorOf(cs: Map[String, StageCommand], n: ShellNeeds): ActivityExecutor =
       needs.add(n)
+      beforeBatch()
       new ActivityExecutor:
         override def name: String                                                             = "sh"
         override def outlivesBatch: Boolean                                                   = true
         override def execute(request: ActivityRequest, heartbeat: () => Unit): ActivityResult =
-          if !jobs.containsKey(request.attemptId) then
+          val id = request.attemptId
+          if !jobs.containsKey(id) then
             val command = cs(request.input("item").toString)
+            val result  = CompletableFuture[ActivityResult]()
+            jobs.put(id, command.text -> result)
             commands.add(command)
-            jobs.put(request.attemptId, ActivityResult.Uncertain("running"))
-            jobs.put(request.attemptId, outcome(command.text))
-          afterEach()
-          jobs.get(request.attemptId)
-        override def cancel(attemptId: String): CancelAck  = CancelAck.Unknown
+            if !hangs then
+              result.complete(outcome(command.text))
+          jobs.get(id)._2.get()
+        override def cancel(attemptId: String): CancelAck =
+          FakeMachine.this.cancel(attemptId)
+          CancelAck.Unknown
         override def canResume(attemptId: String): Boolean = jobs.containsKey(attemptId)
 
   end FakeMachine
@@ -118,16 +147,19 @@ class FlowShellTest extends UniTest:
       args: List[FunctionArg] = Nil,
       store: Option[FlowRunStore] = None,
       items: ItemStore = InMemoryItemStore(),
-      resumeFrom: Option[FlowRunRecord] = None
+      resumeFrom: Option[FlowRunRecord] = None,
+      onStart: FlowExecutor => Unit = _ => ()
   ): FlowExecutionResult =
     val (flow, ctx) = compile(wv)
-    FlowExecutor(
+    val executor    = FlowExecutor(
       connector,
       workEnv,
       registry = store,
       itemStore = Some(items),
       commandRunner = Some(machine)
-    ).execute(flow, resumeFrom = resumeFrom, args = args)(using ctx)
+    )
+    onStart(executor)
+    executor.execute(flow, resumeFrom = resumeFrom, args = args)(using ctx)
 
   private def rows(runId: String, stage: String): List[Map[String, Any]] = duckdb
     .asInstanceOf[wvlet.lang.connector.DBConnector]
@@ -183,8 +215,7 @@ class FlowShellTest extends UniTest:
       if c eq duckdb then
         val result = rows(r.runId, "a")
         result.map(_("item_key")) shouldBe List("a", "b")
-        result.head("job_id") shouldBe
-          m.jobs.keySet.asScala.find(_ == result.head("job_id")).getOrElse("no job")
+        m.outcomeOf(result.head("job_id").toString).isDefined shouldBe true
         List("state", "attempts", "output", "error", "exit_code", "machine", "started_at").map(c =>
           String.valueOf(result.head(c))
         ) shouldBe
@@ -282,18 +313,19 @@ class FlowShellTest extends UniTest:
       |    from [['a'], ['b'], ['c']] as t(k) | for each _.k sh"run ${_.k}"
       |}""".stripMargin
 
-  test("leave commands to the resumed run when the server stops") {
-    val started = CountDownLatch(2)
-    val go      = CountDownLatch(1)
-    val m       = FakeMachine()
-    // The machine goes on, but nobody waits for it any more
-    m.afterEach =
-      () =>
-        started.countDown()
-        go.await()
-    val store  = FlowRunStore.inFolder(java.nio.file.Files.createTempDirectory("wvlet-sh-runs"))
-    val items  = InMemoryItemStore()
-    val server = Thread(() =>
+  private def await(what: String)(cond: => Boolean): Unit =
+    val until = System.nanoTime() + 20000000000L
+    while !cond do
+      if System.nanoTime() > until then
+        fail(s"waited too long for ${what}")
+      Thread.sleep(10)
+
+  /** A run of `matrix` whose server stopped while its first two commands ran */
+  private class StoppedRun(m: FakeMachine):
+    val store = FlowRunStore.inFolder(java.nio.file.Files.createTempDirectory("wvlet-sh-runs"))
+    val items = InMemoryItemStore()
+    m.hangs = true
+    private val server = Thread(() =>
       try
         run(matrix, m, store = Some(store), items = items)
         ()
@@ -301,25 +333,101 @@ class FlowShellTest extends UniTest:
         case _: InterruptedException =>
           ()
     )
+
     server.start()
-    started.await(20, TimeUnit.SECONDS) shouldBe true
+    await("two commands")(m.commands.size == 2)
     // Longer than the `timeout`, which counts on the machine
     Thread.sleep(1200)
     server.interrupt()
     server.join(20000)
-    val stopped = store.list().head
+    private val stopped = store.list().head
     // Its lease ends
     store.refreshLease(stopped.runId, stopped.owner, System.currentTimeMillis() - 1) shouldBe true
-    val record = store.get(stopped.runId).get
+    private val record = store.get(stopped.runId).get
+    m.canceled.size shouldBe 0
     items.listItems(record.runId, "a").map(r => r.itemKey -> r.state).toMap shouldBe
       Map("a" -> "running", "b" -> "running", "c" -> "queued")
+
     m.texts shouldBe List("run a", "run b")
 
-    go.countDown()
-    val resumed = run(matrix, m, store = Some(store), items = items, resumeFrom = Some(record))
+    def resume(onStart: FlowExecutor => Unit = _ => ()): FlowExecutionResult = run(
+      matrix,
+      m,
+      store = Some(store),
+      items = items,
+      resumeFrom = Some(record),
+      onStart = onStart
+    )
+
+  end StoppedRun
+
+  test("leave commands to the resumed run when the server stops") {
+    val m   = FakeMachine()
+    val run = StoppedRun(m)
+    // One ends while nobody waits for it, one later
+    m.end("run a", ActivityResult.Completed())
+    m.hangs = false
+    val later = Thread(() =>
+      Thread.sleep(300)
+      m.end("run b", ActivityResult.Completed())
+    )
+    later.start()
+    val resumed = run.resume()
     resumed.isSuccess shouldBe true
     m.texts shouldBe List("run a", "run b", "run c")
     rows(resumed.runId, "a").map(_("attempts").toString) shouldBe List("1", "1", "1")
+  }
+
+  test("run commands again on resume that failed or were canceled while no run waited") {
+    val m   = FakeMachine()
+    val run = StoppedRun(m)
+    m.end("run a", ActivityResult.Failed("The command ended with exit code 3"))
+    m.end("run b", ActivityResult.Cancelled)
+    m.hangs = false
+    run.resume().isSuccess shouldBe true
+    m.texts shouldBe List("run a", "run a", "run b", "run b", "run c")
+  }
+
+  // Cancels a run while its stage has no batch yet, as when it still reads the values
+  private def cancelBeforeBatch(m: FakeMachine)(executor: FlowExecutor): Unit =
+    m.beforeBatch =
+      () =>
+        executor.cancel()
+        val until = System.nanoTime() + 500000000L
+        while System.nanoTime() < until do
+          Thread.onSpinWait()
+
+  test("start no command after a cancellation") {
+    val m = FakeMachine()
+    m.hangs = true
+    val r = run(matrix, m, onStart = cancelBeforeBatch(m))
+    r.stageResult("a").map(_.state) shouldBe Some(StageState.Cancelled)
+    // The run doesn't wait for the worker, which goes on to its batch
+    Thread.sleep(1500)
+    m.texts shouldBe Nil
+  }
+
+  test("stop the commands of the execution before when a resumed run is canceled") {
+    val m   = FakeMachine()
+    val run = StoppedRun(m)
+    run.resume(cancelBeforeBatch(m))
+    await("the cancellation")(m.canceled.size == 2)
+    m.texts shouldBe List("run a", "run b")
+  }
+
+  test("stop all commands at the timeout of the flow") {
+    val m = FakeMachine()
+    m.hangs = true
+    val r = run(
+      """flow f with { timeout: 700ms } = {
+        |  stage a with { concurrency: 8 } =
+        |    from [[1], [2], [3], [4], [5], [6], [7], [8]] as t(k) | for each _.k sh"run ${_.k}"
+        |}""".stripMargin,
+      m
+    )
+    r.stageResult("a").map(_.state) shouldBe Some(StageState.Failed)
+    m.texts.size shouldBe 8
+    await("the cancellation")(m.canceled.size == 8)
   }
 
 end FlowShellTest

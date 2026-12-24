@@ -46,6 +46,7 @@ import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.StageCommand
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
+import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
@@ -289,6 +290,9 @@ class FlowExecutor(
 
   // The batch of each running activity attempt, so a cancellation can drain it
   private val activeBatches = ConcurrentHashMap[(String, Int), BatchExecutor]()
+
+  // Runs whose commands must stop. Only a server that stops leaves them to a resumed run
+  private val stoppedRuns = ConcurrentHashMap.newKeySet[String]()
 
   /** Ask the batch of an activity attempt to drain; false when the attempt has no batch */
   private def requestBatchCancel(key: (String, Int)): Boolean =
@@ -574,6 +578,27 @@ class FlowExecutor(
       Option(activeFutures.remove(key)).foreach(_.cancel(true))
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
+
+    // Asks the batches of the in-flight attempts to drain, and returns the attempts that have one
+    def stopBatches(): Set[(String, Int)] =
+      // Before the look at the batches, as one may be created right now
+      stoppedRuns.add(runId)
+      val draining = inFlightAttempts.filter(requestBatchCancel)
+      if resumeFrom.isDefined then
+        // Commands of the execution before this one, which no batch may wait for yet
+        for
+          runner <- commandRunner
+          ls     <- flowStages
+          if ls.shell.isDefined
+          item <- activityItemStore.listItems(runId, ls.name)
+          if !item.isTerminal
+        do
+          try
+            Uninterruptible(runner.cancel(item.attemptId))
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to stop the command of ${item.itemKey}: ${e.getMessage}")
+      draining
 
     def inFlightAttempts: Set[(String, Int)] =
       (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala).toSet
@@ -1007,7 +1032,7 @@ class FlowExecutor(
     def stopLostRun(): Nothing =
       // Nobody will ask for the commands of a deleted run
       if registry.exists(_.get(runId).isEmpty) then
-        inFlightAttempts.foreach(requestBatchCancel)
+        stopBatches()
       inFlightAttempts.foreach(cancelAttempt)
       stopPools()
       val e = FlowExecutor.runLost(runId)
@@ -1231,9 +1256,8 @@ class FlowExecutor(
         cancellationDone = true
         // Stop in-flight attempts before marking the remaining stages cancelled. An activity
         // attempt drains its batch instead, so its stage stays running until the attempt returns
-        val inFlight = inFlightAttempts
-        val draining = inFlight.filter(requestBatchCancel)
-        (inFlight -- draining).foreach(cancelAttempt)
+        val draining = stopBatches()
+        (inFlightAttempts -- draining).foreach(cancelAttempt)
         flowStages.foreach { ls =>
           val drainingStage = draining.exists(_._1 == ls.name)
           if !states(ls.name).isTerminal && !drainingStage then
@@ -1250,11 +1274,8 @@ class FlowExecutor(
         flowTimeoutDone = true
         val message = s"Flow ${flow.name.name} timed out after ${timeoutMillis}ms (run: ${runId})"
         workEnv.error(message)
-        inFlightAttempts.foreach { key =>
-          // An interrupted batch may leave its commands to a later one
-          requestBatchCancel(key)
-          cancelAttempt(key)
-        }
+        stopBatches()
+        inFlightAttempts.foreach(cancelAttempt)
         flowStages.foreach { ls =>
           if !states(ls.name).isTerminal then
             errors(ls.name) = StatusCode.OPERATION_TIMED_OUT.newException(message)
@@ -1755,14 +1776,19 @@ class FlowExecutor(
       batchConfig
     )
     activeBatches.put(attemptKey, batch)
+    if stoppedRuns.contains(runId) then
+      batch.cancel()
     val result =
-      try batch.execute(
+      try
+        batch.recordEnded(runId, ls.name)(runner.resultOf)
+        batch.execute(
           runId = runId,
           stageName = ls.name,
           activityType = FlowShell.Prefix,
           itemKeys = commands.map(_._1)
         )
-      finally activeBatches.remove(attemptKey)
+      finally
+        activeBatches.remove(attemptKey)
 
     writeRows(
       result

@@ -51,6 +51,19 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
     }
     submit(spec, loaded, principal, None)
 
+  /**
+    * Stops the commands of a run that no process executes any more, such as one that a stopped
+    * server left. The runs of projects have them in the same item store
+    */
+  def stopCommands(record: FlowRunRecord, principal: Principal): Unit =
+    for
+      runner <- jobs.commands(principal)
+      stage  <- record.stages
+      item   <- taskQueue.store.listItems(record.runId, stage.name)
+      if !item.isTerminal
+    do
+      runner.cancel(item.attemptId)
+
   /** The body of a waiting run that a previous server process submitted */
   def bodyOf(spec: JobSpec): FlowJobs.Body = body(spec, CompiledOnce(() => load()))
 

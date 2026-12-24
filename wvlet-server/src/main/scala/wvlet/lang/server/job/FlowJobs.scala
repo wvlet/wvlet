@@ -209,8 +209,11 @@ class FlowJobs(
         runs.remove(runId, r)
     }
 
-  /** Asks a run of this process that has started to stop */
-  def requestCancel(runId: String): Unit = Option(runs.get(runId)).foreach(_.cancelRequested = true)
+  /** Asks a run of this process that has started to stop. Returns false if there is none */
+  def requestCancel(runId: String): Boolean =
+    val run = Option(runs.get(runId))
+    run.foreach(_.cancelRequested = true)
+    run.isDefined
 
   // `record` writes the waiting job to the store once the run has its place in the queue
   private def admit(job: JobInfo, body: Body)(record: => Unit): Unit =

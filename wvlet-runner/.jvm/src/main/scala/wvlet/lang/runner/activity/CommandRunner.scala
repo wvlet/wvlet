@@ -44,5 +44,13 @@ trait CommandRunner:
   /** An executor for the commands of one stage, which are given by item key */
   def executorOf(commands: Map[String, StageCommand], needs: ShellNeeds): ActivityExecutor
 
+  /**
+    * The result of an attempt that has ended, if it is known. Waits for one that is being canceled
+    */
+  def resultOf(attemptId: String): Option[ActivityResult]
+
+  /** Stops an attempt that no executor waits for. Nothing happens if it isn't known or has ended */
+  def cancel(attemptId: String): Unit
+
   /** What is known of an attempt; None if it was never submitted */
   def outcomeOf(attemptId: String): Option[CommandOutcome]

@@ -188,7 +188,8 @@ class FlowApiImpl(
         message = s"Run ${r.runId} is already ${r.state}"
       )
     else
-      jobs.requestCancel(r.runId)
+      if !jobs.requestCancel(r.runId) then
+        workFolderRuns.stopCommands(r, principal)
       if runStore.get(r.runId).isDefined then
         runStore.requestCancel(r.runId)
       FlowRunActionResult(

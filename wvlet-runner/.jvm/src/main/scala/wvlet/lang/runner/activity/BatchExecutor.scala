@@ -117,6 +117,20 @@ class BatchExecutor(
   def cancel(): Unit = cancelRequested = true
 
   /**
+    * Records the results of attempts that ended after their batch was interrupted, so that the next
+    * batch applies its rerun policies to them
+    */
+  def recordEnded(runId: String, stageName: String)(
+      resultOf: String => Option[ActivityResult]
+  ): Unit =
+    for
+      r <- store.listItems(runId, stageName)
+      if !r.isTerminal
+      result <- resultOf(r.attemptId)
+    do
+      reportLate(terminalRecord(r, result))
+
+  /**
     * Reconcile the batch's items with the store when the batch starts (the restart path): reuse
     * terminal items, keep queued items, await in-flight attempts the executor still tracks, mark
     * other in-flight attempts uncertain, and create records for unseen keys. Items whose rerun
@@ -440,6 +454,8 @@ class BatchExecutor(
 
     def handleCancellation(): Unit =
       cancelDeadline = Some(System.currentTimeMillis() + config.cancelGraceMillis)
+      // The work of these runs already, so it must be stopped as well
+      pending.dequeueAll(r => resumable.contains(r.itemId)).foreach(submitItem)
       // Cancel queued items
       while pending.nonEmpty do
         val item = pending.dequeue()
@@ -494,7 +510,8 @@ class BatchExecutor(
     def handleCancelRequest(): Unit =
       if cancelRequested && !cancellationHandled then
         cancellationHandled = true
-        handleCancellation()
+        // A second interruption would leave the other items running
+        Uninterruptible(handleCancellation())
 
     // Running items keep the event loop alive until the cancel grace period ends
     def awaitingItems: Boolean =
