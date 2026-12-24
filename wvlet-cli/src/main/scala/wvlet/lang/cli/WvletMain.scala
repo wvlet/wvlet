@@ -3,6 +3,7 @@ package wvlet.lang.cli
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
+import wvlet.uni.http.HttpException
 import wvlet.uni.log.LogLevel
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -42,7 +43,10 @@ object WvletMain:
       "project",
       "List deployed projects and their revisions, or roll back"
     )
-    .addModule[WvletJobCommand]("job", "List, show, cancel, and retry the jobs of a wvlet server")
+    .addModule[WvletJobCommand](
+      "job",
+      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
+    )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
   private def wrap(body: => Unit): Unit =
@@ -65,7 +69,18 @@ object WvletMain:
     else if args.isEmpty && isInteractiveTerminal then
       WvletREPLMain.main(args)
     else
-      wrap(launcher.execute(args))
+      try
+        wrap(launcher.execute(args))
+      catch
+        // A server's refusal, or a failed task: a stack trace would bury the message
+        case e: HttpException =>
+          fail(e)
+        case e: WvletLangException if e.statusCode == StatusCode.TASK_FAILED =>
+          fail(e)
+
+  private def fail(e: Throwable): Unit =
+    Console.err.println(s"error: ${e.getMessage}")
+    sys.exit(1)
 
   // git reads a remote helper's errors from standard error and its exit code
   private def runGitRemoteHelper(args: Array[String]): Unit =

@@ -28,6 +28,8 @@ import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskLogPage
+import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
@@ -146,6 +148,10 @@ class JobApiImpl(
   ): JobActionResult = MachineApiImpl.answer(
     tasks.submit(request.task, principalOf(attributes), request.requestId)
   )
+
+  override def getTaskLog(request: TaskLogRequest, attributes: RequestAttributes): TaskLogPage =
+    val job = getJob(JobRequest(request.jobId), attributes)
+    MachineApiImpl.answer(tasks.readLog(job, principalOf(attributes), request))
 
   private def retryFlowRun(
       job: JobInfo,

@@ -21,6 +21,8 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
+import wvlet.lang.api.v1.job.TaskLogPage
+import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.uni.http.*
 import wvlet.uni.http.rpc.RPCClient
@@ -63,6 +65,12 @@ object JobApiClient:
       Seq(request)
     )
 
+    def getTaskLog(request: TaskLogRequest): TaskLogPage = rpc.callSync(
+      client,
+      "getTaskLog",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -95,6 +103,12 @@ object JobApiClient:
     def submitTask(request: TaskSubmitRequest): Rx[JobActionResult] = rpc.callAsync(
       client,
       "submitTask",
+      Seq(request)
+    )
+
+    def getTaskLog(request: TaskLogRequest): Rx[TaskLogPage] = rpc.callAsync(
+      client,
+      "getTaskLog",
       Seq(request)
     )
 

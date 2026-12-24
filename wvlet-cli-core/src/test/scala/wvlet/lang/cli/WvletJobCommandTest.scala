@@ -13,13 +13,16 @@
  */
 package wvlet.lang.cli
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.MachineInfo
 import wvlet.lang.api.v1.job.QueueInfo
+import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.test.UniTest
 
@@ -55,6 +58,32 @@ class WvletJobCommandTest extends UniTest:
     statusCode = Some("TABLE_NOT_FOUND"),
     error = Some("Table t not found")
   )
+
+  test("should print a task with its command, needs, and exit code") {
+    val task = job.copy(
+      kind = JobKind.TASK,
+      target = "bench-1",
+      exitCode = Some(2),
+      spec = JobSpec(task =
+        Some(TaskSpec("make test").withCpus(4).withMemoryBytes(8L << 30).withExclusive(true))
+      )
+    )
+    WvletJobCommand.describe(task) shouldContain "make test"
+    val text = WvletJobCommand.details(task)
+    text shouldContain "machine:   bench-1"
+    text shouldContain "needs:     4 CPUs, 8.0 GB, at most 3600 s, the machine alone"
+    text shouldContain "exit code: 2"
+    WvletJobCommand.describe(
+      MachineInfo("bench-1", 20, 100L << 30, true, None, 4, 8L << 30, 1)
+    ) shouldBe "bench-1\tconnected\t1 tasks\t4 of 20 CPUs\t8.0 GB of 100.0 GB"
+  }
+
+  test("should read time limits") {
+    Seq("90s", "30m", "2h", "1d").map(WvletJobCommand.parseSeconds) shouldBe
+      Seq(90L, 1800L, 7200L, 86400L)
+    for bad <- Seq("", "10", "1w", "-1s") do
+      intercept[WvletLangException](WvletJobCommand.parseSeconds(bad))
+  }
 
   test("should print a job on one line") {
     WvletJobCommand.describe(job) shouldBe

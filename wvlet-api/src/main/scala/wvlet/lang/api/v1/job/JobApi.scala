@@ -207,6 +207,40 @@ case class JobInfo(
   */
 case class TaskSubmitRequest(task: TaskSpec, requestId: ULID = ULID.newULID)
 
+/**
+  * Which part of a task's log [[JobApi.getTaskLog]] reads.
+  *
+  * @param offset
+  *   the byte to begin at: the `nextOffset` of the page before. None for the end of the log
+  * @param waitMillis
+  *   how long to wait for more output while the task runs, to follow it
+  */
+case class TaskLogRequest(
+    jobId: String,
+    offset: Option[Long] = None,
+    maxBytes: Int = TaskLogRequest.MaxBytes,
+    waitMillis: Long = 0
+)
+
+object TaskLogRequest:
+  val MaxBytes: Int = 256 * 1024
+
+/**
+  * A part of a task's log.
+  *
+  * @param size
+  *   the bytes of the log so far
+  * @param state
+  *   the state of the task when the log was read. After a final one, the log doesn't grow
+  */
+case class TaskLogPage(
+    text: String = "",
+    offset: Long = 0,
+    nextOffset: Long = 0,
+    size: Long = 0,
+    state: Option[JobState] = None
+)
+
 /** Which job [[JobApi.getJob]] reads */
 case class JobRequest(jobId: String)
 
@@ -298,6 +332,12 @@ trait JobApi:
       request: TaskSubmitRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): JobActionResult
+
+  /** Reads the output of a task. Needs to see the job, and `run_task` on its machine */
+  def getTaskLog(
+      request: TaskLogRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskLogPage
 
 end JobApi
 

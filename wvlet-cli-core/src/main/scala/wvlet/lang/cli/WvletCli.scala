@@ -148,7 +148,10 @@ object WvletCli:
       "project",
       "List deployed projects and their revisions, or roll back"
     )
-    .addModule[WvletJobCommand]("job", "List, show, cancel, and retry the jobs of a wvlet server")
+    .addModule[WvletJobCommand](
+      "job",
+      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
+    )
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
   /** Commands that only the JVM CLI (`WvletMain`) has */

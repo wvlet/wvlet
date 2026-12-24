@@ -205,9 +205,13 @@ List the machines and what their tasks may use together in a file, and pass it w
   "machines": {
     "bench-1": { "cpus": 20, "memory": "110GB" },
     "bench-2": { "cpus": 20, "memory": "110GB" }
-  }
+  },
+  "logs": { "perTask": "64MB", "total": "10GB" },
+  "leaseSeconds": 60
 }
 ```
+
+`logs` limits the output that the server keeps, and `leaseSeconds` is how long a runner may be silent before its tasks are given up. Both are optional, and the values above are the defaults.
 
 Then let users run commands, and one account per machine take its tasks:
 
@@ -216,12 +220,34 @@ grant run_task on machine 'bench-1' to group developers
 grant serve on machine 'bench-1' to user 'bench-1-runner'
 ```
 
-- Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user.
+Start [`scripts/runner/runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) on each machine. It is one file and needs only Python 3.9 on Linux or macOS:
+
+```bash
+export WVLET_SERVER_TOKEN=...   # of the account that has `serve`
+python3 runner.py --server https://wvlet.example.com --machine bench-1
+```
+
+Now anyone with `run_task` can submit commands:
+
+```bash
+wvlet job submit --server https://wvlet.example.com --cpus 8 --memory 16GB --follow 'make test'
+wvlet job machines --server https://wvlet.example.com
+```
+
+See [`wvlet job`](./cli-reference.md#wvlet-job) for all options.
+
+- Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user. They could also read the runner's token, so give its account `serve` on that machine and nothing else.
+- The runner connects to the server, never the other way around, and only over `https` or to `localhost`, for example through an ssh tunnel.
+- `--lock <file>` makes the runner share the machine with programs outside the queue that use `flock` on the same file. An `--exclusive` task holds the lock alone, others share it, and none starts while another program waits to hold it alone (on Linux).
+- `--folder` is where commands run that name no folder of their own.
+- When a command ends, times out, or is canceled, the processes it left in its process group are stopped too. If a command must leave something running, start that outside the queue.
+- Ctrl-C lets the runner finish what it runs and take nothing new. A second Ctrl-C stops the commands. A runner started for the same machine takes over from the one before.
 - The server starts with `--machines` only when it authenticates requests (`--auth-token`, `--api-keys`, or `--oidc-issuer`), on `localhost` too.
-- `JobApi.submitTask` submits a command, and `MachineApi` is what a runner calls. `MachineApi.listMachines` shows the machines you may use, whether their runner is connected, and what is in use.
 - Tasks start in the order they were submitted. While one waits for a machine to have room, no later task starts there, so small tasks don't keep a large one waiting forever. A task with `exclusive` runs on its machine alone.
 - A job shows why it waits: another task has the machine, too few CPUs or too little memory are free, no runner is connected.
-- A task whose runner stops answering for a minute is `LOST`. It is not run again by itself; retry it.
+- Output is kept with the job history, in the server's `--jobs-dir`. You can read it if you can see the job and have `run_task` on its machine. Of an output longer than `perTask`, the middle is left out. When all logs exceed `total`, the oldest ones are deleted.
+- When the server restarts, commands go on running, and their runner reports to it again.
+- A task whose runner stops answering for `leaseSeconds` is `LOST`. It is not run again by itself; retry it.
 - Don't put secrets in a command. Commands are kept in the job history, so one that seems to hold a password or a token is refused. Read it from a file on the machine instead. The check can't recognize every secret.
 
 ## Remote files
