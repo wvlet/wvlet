@@ -65,7 +65,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
     conn,
     id => selection.map(_.contains(QueueSelection.Job(id))),
     openJob,
-    keepFocus
+    Widgets.keepFocus
   )
 
   private var ticks        = 0L
@@ -117,7 +117,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           pollSince = None
           error := None
           val left = board.get.toSeq.flatMap(_.jobs).map(_.jobId).diff(b.jobs.map(_.jobId))
-          keepFocus(board := Some(b))
+          Widgets.keepFocus(board := Some(b))
           if live.jobHistory.get then
             timeline.refresh(b.queues, b.jobs)
           left.take(MaxLeft).foreach(loadEnded)
@@ -144,28 +144,9 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
     }
     .run()
 
-  private def showLeft(): Unit = keepFocus(
+  private def showLeft(): Unit = Widgets.keepFocus(
     finished := QueueBoard.justLeft((ended ++ recent).distinctBy(_.jobId), MaxLeft)
   )
-
-  /** Runs a change that draws buttons anew, and focuses the new button of the same job or queue */
-  private def keepFocus(change: => Unit): Unit =
-    val key = Option(dom.document.activeElement).flatMap(e => Option(e.getAttribute("data-key")))
-    change
-    key.foreach { k =>
-      dom
-        .window
-        .setTimeout(
-          () =>
-            if dom.document.activeElement == dom.document.body then
-              dom
-                .document
-                .querySelectorAll("[data-key]")
-                .find(_.getAttribute("data-key") == k)
-                .foreach(_.asInstanceOf[dom.html.Element].focus()),
-          0
-        )
-    }
 
   private def loadFinished(): Unit = conn
     .rpc

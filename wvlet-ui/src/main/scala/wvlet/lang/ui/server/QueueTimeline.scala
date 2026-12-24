@@ -26,7 +26,6 @@ import wvlet.uni.ui.Button
 import wvlet.uni.ui.ButtonSize
 
 import java.time.Instant
-import scala.scalajs.js
 
 /**
   * The job history of the Queues view: a band over time for each queue, where a job is a dashed
@@ -447,7 +446,7 @@ class QueueTimeline(
       cs.zipWithIndex
         .map { (c, i) =>
           val text =
-            s"${hhmm(c.from)} to ${hhmm(c.to)}: ${Fmt.count(c.jobs)} ${Attention.plural(
+            s"${Fmt.hhmm(c.from)} to ${Fmt.hhmm(c.to)}: ${Fmt.count(c.jobs)} ${Attention.plural(
                 c.jobs,
                 "job",
                 "jobs"
@@ -523,21 +522,21 @@ class QueueTimeline(
         .getOrElse(span())
     ),
     JobTimeline
-      .ticks(d.window, range.get.tick, zoneOffset(d.window.to))
+      .ticks(d.window, range.get.tick, Fmt.zoneOffset(d.window.to))
       // The label of now needs the room
       .filter(t => !d.isLive || d.window.at(t) < 0.88)
       .map(t =>
         span(
           cls       -> "wv-time__tick",
           styleAttr -> s"left: ${percent(d.window.at(t))}",
-          span(hhmm(t))
+          span(Fmt.hhmm(t))
         )
       ),
     if d.isLive then
       span(
         cls       -> "wv-time__tick wv-time__tick--now",
         styleAttr -> "left: 100%",
-        span(s"now ${hhmm(d.window.to)}")
+        span(s"now ${Fmt.hhmm(d.window.to)}")
       )
     else
       span()
@@ -648,25 +647,20 @@ object QueueTimeline:
       rest: Option[JobListRequest] = None
   )
 
-  private def zoneOffset(t: Long): Long =
-    -(new js.Date(t.toDouble).getTimezoneOffset().toLong * 60_000L)
-
-  private def hhmm(t: Long): String = Fmt.clock(Instant.ofEpochMilli(t)).take(5)
-
   /** With the day, if the window starts on another one */
   private def endTime(w: TimeWindow): String =
     def day(t: Long) = Fmt.dateTime(Instant.ofEpochMilli(t)).take(10)
     if day(w.from) == day(w.to) then
-      hhmm(w.to)
+      Fmt.hhmm(w.to)
     else
-      s"${day(w.to)} ${hhmm(w.to)}"
+      s"${day(w.to)} ${Fmt.hhmm(w.to)}"
 
   /** With the day, unless it is today */
   private def dayTime(t: Long): String =
     val day = Fmt.dateTime(Instant.ofEpochMilli(t)).take(10)
     if day == Fmt.dateTime(Instant.now()).take(10) then
-      hhmm(t)
+      Fmt.hhmm(t)
     else
-      s"${day} ${hhmm(t)}"
+      s"${day} ${Fmt.hhmm(t)}"
 
 end QueueTimeline
