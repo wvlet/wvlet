@@ -12,6 +12,10 @@ bench lock, stops by itself after the budget, and releases the lock before the n
 Run ./sbt bench/pack first, and generate a large dataset with `cdp-bench generate`, because
 a chunk can't continue a half-written one. Run it again to continue after an interruption.
 
+In a task of the job queue it runs one chunk and exits with 75 if cells are left, so that others
+get the machine in between:
+  wvlet job submit --exclusive --time-limit 30m -C <checkout> 'wvlet-bench/scripts/cdp-bench-chunks ...'
+
 CDP_BENCH_LOCK    lock file (default: ~/wvlet-bench.lock)
 CDP_BENCH_BUDGET  time after which a chunk starts no more work (default: 25m)
 CDP_BENCH_LIMIT   time after which a chunk is killed (default: 29m); it loses only its last unit
@@ -31,7 +35,7 @@ bench=wvlet-bench/target/pack/bin/cdp-bench
 for c in flock timeout; do
   command -v "$c" >/dev/null || { echo "$c not found" >&2; exit 2; }
 done
-lock="${CDP_BENCH_LOCK:-$HOME/wvlet-bench.lock}"
+lock="$(scripts/runner/bench-lock "${CDP_BENCH_LOCK:-$HOME/wvlet-bench.lock}")"
 budget="${CDP_BENCH_BUDGET:-25m}"
 limit="${CDP_BENCH_LIMIT:-29m}"
 pause="${CDP_BENCH_PAUSE:-60}"
@@ -66,5 +70,9 @@ while true; do
       ;;
     *) exit "$status" ;;
   esac
+  if [ -n "${WVLET_TASK_LOCK:-}" ]; then
+    echo "Cells are left: submit this task again" >&2
+    exit 75
+  fi
   sleep "$pause"
 done

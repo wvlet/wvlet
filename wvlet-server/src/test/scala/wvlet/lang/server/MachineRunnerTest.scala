@@ -78,20 +78,25 @@ class MachineRunnerTest extends UniTest:
         .redirectErrorStream(true)
         .redirectOutput(ProcessBuilder.Redirect.appendTo(dir.resolve("runner.out").toFile))
       p.environment().put("WVLET_SERVER_TOKEN", Token)
+      p.environment().put("PATH", s"${dir}:${sys.env("PATH")}")
       val started = p.start()
       procs += started
       started
 
-    def runner(): Process = python(
-      script.toString,
-      "--server",
-      s"http://localhost:${port}",
-      "--machine",
-      "box",
-      "--lock",
-      lock.toString,
-      "--folder",
-      dir.toString
+    def runner(options: String*): Process = python(
+      (
+        Seq(
+          script.toString,
+          "--server",
+          s"http://localhost:${port}",
+          "--machine",
+          "box",
+          "--lock",
+          lock.toString,
+          "--folder",
+          dir.toString
+        ) ++ options
+      )*
     )
 
     /** Holds the machine's lock as another program does, until it is destroyed */
@@ -238,6 +243,31 @@ class MachineRunnerTest extends UniTest:
       e.await("the end of the lease", 90)(e.job(id).state != JobState.RUNNING)
       (e.job(id).state, e.job(id).statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
       Files.readString(e.file("runs")) shouldBe "x\n"
+    }
+  }
+
+  test("should run commands over ssh, and stop them when the runner is killed") {
+    withEnv { e =>
+      // Runs its last argument here, as sshd does there
+      val ssh = Files.writeString(
+        e.file("ssh"),
+        "#!/bin/sh\nfor c; do :; done\nexec sh -c \"$c\"\n"
+      )
+      ssh.toFile.setExecutable(true)
+      val r  = e.runner("--ssh", "bench-host")
+      val ok = e.submit(TaskSpec("pwd; echo lock: $WVLET_TASK_LOCK; exit 6"))
+      e.awaitState(ok, JobState.FAILED).exitCode shouldBe Some(6)
+      e.log(ok) shouldBe s"${e.dir.toRealPath()}\nlock: shared\n"
+      // Leaves the process group with the output open
+      val escapes = "python3 -c 'import os, time; os.setsid(); time.sleep(40)' & sleep 1; echo done"
+      e.awaitState(e.submit(TaskSpec(escapes)), JobState.FINISHED)
+      val alone = e.submit(TaskSpec("echo $WVLET_TASK_LOCK").withExclusive(true))
+      e.awaitState(alone, JobState.FINISHED)
+      e.log(alone) shouldBe "exclusive\n"
+      val id = e.submit(TaskSpec(longCommand("main.pid")))
+      e.await("the start")(e.log(id).nonEmpty)
+      r.destroyForcibly()
+      e.await("the end of the command")(!e.isAlive("main.pid"))
     }
   }
 

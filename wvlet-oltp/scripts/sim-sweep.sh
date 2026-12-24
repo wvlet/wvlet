@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p target/oltp-sim
 log="target/oltp-sim/sweep-${from}-${to}${workload}.log"
 : > "${log}"
-lock="${HOME}/wvlet-bench.lock"
+lock="$(scripts/runner/bench-lock "${HOME}/wvlet-bench.lock")"
 flock "${lock}" ./sbt "oltpJVM/Test/compile"
 failed=0
 for ((s = from; s < to; s += chunk)); do
