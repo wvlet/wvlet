@@ -79,8 +79,12 @@ trait PostingsSource:
 
 /**
   * The postings of the terms of one query, made by reading the texts of rows. For one thread
+  *
+  * @param listener
+  *   receives every term of the texts too, for their places
   */
-class ScannedPostings(query: SearchQuery) extends PostingsSource:
+class ScannedPostings(query: SearchQuery, listener: Option[TermConsumer] = None)
+    extends PostingsSource:
   private case class Key(text: String, isPrefix: Boolean)
 
   private val tokenizer = query.analyzer.newTokenizer()
@@ -130,6 +134,15 @@ class ScannedPostings(query: SearchQuery) extends PostingsSource:
             lists(field * keys.length + prefixes(i)).add(rows, position)
           i += 1
 
+  private val consumer: TermConsumer =
+    listener match
+      case None =>
+        collect
+      case Some(l) =>
+        (chars, length, position, start, end) =>
+          collect.accept(chars, length, position, start, end)
+          l.accept(chars, length, position, start, end)
+
   private def hash(chars: Array[Char], length: Int): Int =
     var h = length
     var i = 0
@@ -158,7 +171,7 @@ class ScannedPostings(query: SearchQuery) extends PostingsSource:
         if text == null then
           0
         else
-          tokenizer.tokenize(text, collect)
+          tokenizer.tokenize(text, consumer)
       if rows == lengths(field).length then
         lengths(field) = Arrays.copyOf(lengths(field), rows * 2)
       lengths(field)(rows) = length
