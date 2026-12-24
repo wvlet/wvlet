@@ -521,10 +521,11 @@ object FormatBench extends LogSupport:
   )
 
   private def ops(source: ColumnBatch, select: Double): Seq[Op] =
-    val keys = source.column(Key).asInstanceOf[LongColumn].values
-    val from = keys.length / 2
-    val lo   = keys(from)
-    val hi   = keys(math.min(keys.length - 1, from + math.max(0, (keys.length * select).toInt - 1)))
+    val keys   = source.column(Key).asInstanceOf[LongColumn].values
+    val count  = math.max(1, (keys.length * select).toInt)
+    val from   = (keys.length - count) / 2
+    val lo     = keys(from)
+    val hi     = keys(from + count - 1)
     val filter = ParquetFilter.col(Key) >= lo && ParquetFilter.col(Key) <= hi
 
     def eachMpc1(d: Dataset)(f: MPC1File => Long): Timer => Long =
@@ -693,7 +694,32 @@ object FormatBench extends LogSupport:
     runs += "rows_per_file\top\tformat\tround\twall_ms\tcpu_ms\talloc_mb"
     stored += "rows_per_file\tcolumn\tformat\tfiles\tbytes"
 
+    def write(suffix: String, lines: Seq[String]): Unit =
+      val f = File(out, s"formats${suffix}")
+      Files.writeString(f.toPath, lines.mkString("", "\n", "\n"))
+      info(s"Wrote ${f}")
+    write(
+      ".env.txt",
+      environment ++ EngineBench.machineLines ++
+        Seq(
+          s"versions: ${uniVersion}, wvlet ${BuildInfo.version}",
+          s"data: ${source.numRows} rows of ${dataDir}/lineitem.parquet; decimals as doubles, " +
+            "dates as 64-bit days, no nulls",
+          s"rounds: ${o.warmup} untimed, ${o.runs} timed, one thread; range of ${o
+              .select} of the rows",
+          s"parquet: ${o
+              .fileFormats
+              .collect { case p: ParquetFormat =>
+                s"${p.name}: ${p.options}"
+              }
+              .mkString("; ")}"
+        )
+    )
+
+    // A size over the number of rows would time the same single file again
     o.fileSizes
+      .map(math.min(_, source.numRows))
+      .distinct
       .foreach { perFile =>
         val dir = Files.createTempDirectory(out.toPath, "formats-")
         try
@@ -750,32 +776,11 @@ object FormatBench extends LogSupport:
           Option(dir.toFile.listFiles()).foreach(_.foreach(_.delete()))
           Files.delete(dir)
         end try
+        // After each size, so that a failure at a later one keeps these
+        write(".tsv", summary.result())
+        write(".runs.tsv", runs.result())
+        write(".sizes.tsv", stored.result())
       }
-
-    def write(suffix: String, lines: Seq[String]): Unit =
-      val f = File(out, s"formats${suffix}")
-      Files.writeString(f.toPath, lines.mkString("", "\n", "\n"))
-      info(s"Wrote ${f}")
-    write(".tsv", summary.result())
-    write(".runs.tsv", runs.result())
-    write(".sizes.tsv", stored.result())
-    write(
-      ".env.txt",
-      environment ++ EngineBench.machineLines ++
-        Seq(
-          s"versions: ${uniVersion}, wvlet ${BuildInfo.version}",
-          s"data: ${source.numRows} rows of ${dataDir}/lineitem.parquet; decimals as doubles, " +
-            "dates as 64-bit days, no nulls",
-          s"rounds: ${o.warmup} untimed, ${o.runs} timed, one thread; range of ${o
-              .select} of the rows",
-          s"parquet: ${o
-              .fileFormats
-              .collect { case p: ParquetFormat =>
-                s"${p.name}: ${p.options}"
-              }
-              .mkString("; ")}"
-        )
-    )
 
   end run
 

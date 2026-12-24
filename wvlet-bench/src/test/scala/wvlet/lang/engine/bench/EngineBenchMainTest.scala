@@ -119,7 +119,8 @@ class EngineBenchMainTest extends UniTest:
     val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-test")
     val opts = FormatBenchOption(
       rows = 2500,
-      rowsPerFile = "1000,2500",
+      // 5000 is more than the rows, so it is the 2500 of one file
+      rowsPerFile = "1000,2500,5000",
       runs = 1,
       warmup = 0,
       dataDir = "spec/tpch/data",
