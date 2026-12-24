@@ -330,10 +330,15 @@ class LogExpiryModelTest extends UniTest:
           val at = s"seed ${seed}, step ${step}"
           // A file that was pinned when its versions expired counts as expired or as garbage, by
           // whether the root that the process started from still lists it
-          val (gone, garbage) = expected
-          val counted         = pass.files + pass.partitionSets
+          val (gone, garbage, refused) = expected
+          val counted                  = pass.files + pass.partitionSets
           (at, counted, counted >= gone && counted <= gone + garbage) shouldBe (at, counted, true)
-          (at, FullExpiry.files(storage).diff(FullExpiry.files(oracle))) shouldBe (at, Nil)
+          // The files of a change that can't commit any more stay for another pass when that root
+          // still lists them
+          (
+            at,
+            FullExpiry.files(storage).diff(FullExpiry.files(oracle)).filterNot(refused.contains)
+          ) shouldBe (at, Nil)
           (at, FullExpiry.files(oracle).diff(FullExpiry.files(storage))) shouldBe (at, Nil)
           // Truncating the log may read the sets a new root merges, or those of a newer root
           if storage.rootsPut == roots && pass.logBatches == 0 then

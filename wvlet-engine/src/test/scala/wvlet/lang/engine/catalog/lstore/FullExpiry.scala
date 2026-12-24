@@ -110,15 +110,16 @@ object FullExpiry:
   /**
     * A whole pass at `now` over `main`: records the floors, deletes the expired files, truncates
     * the logs, then deletes the data files and partition sets of tables that nothing names. Returns
-    * how many of both expired, and how many were garbage. `staged` is the version an open changeset
-    * of a branch names, of one table or all of them, whose files stay
+    * how many of both expired, how many were garbage, and the files of `staged` that no longer
+    * stay. `staged` is the version an open changeset of a branch names, of one table or all of
+    * them, whose files stay unless the log is truncated past it
     */
   def expire(
       main: LogCatalog,
       policy: RetentionPolicy,
       now: Long,
       staged: Option[(String, Option[LogId], Long)] = None
-  ): (Int, Int) =
+  ): (Int, Int, Set[String]) =
     val storage  = main.database
     val branches = CatalogExpiry.branchesOf(main).map(b => b -> b.head)
     def scopes   = CatalogExpiry.branchesOf(main).map(IcebergExport.scopeOf)
@@ -165,7 +166,7 @@ object FullExpiry:
       !named.contains(p) && storage.info(p).exists(_.modifiedMillis < now - LogStorage.GraceMillis)
     )
     storage.deleteAll(garbage)
-    (gone.size, garbage.size)
+    (gone.size, garbage.size, pinned.filterNot(_ => committable).toSet)
 
   end expire
 
