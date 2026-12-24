@@ -354,6 +354,13 @@ class ClusterLocalFilesTest extends UniTest:
       shouldFailAsChanged("Delta data file")(run())
     }
     write(t.resolve("part-1.parquet"), PerFile, 0)
+    // Without the log, the files that aren't in the table would be read too
+    val log = Files.move(t.resolve("_delta_log"), newDir().resolve("log"))
+    Files.createSymbolicLink(t.resolve("_delta_log"), log)
+    withPlan(t.toString) { (plan, run) =>
+      plan.processBound.values.mkString shouldContain "ParquetSource"
+      run().size shouldBe 3 * PerFile
+    }
     // As a shallow clone lists its files, which uni doesn't read from an object store
     add(3, s"file://${folder().resolve("part-3.parquet")}")
     withPlan(t.toString) { (plan, run) =>

@@ -173,8 +173,8 @@ private[catalog] final class LocalSnapshot private (
 
   private def listNow(dir: String): IndexedSeq[(String, FileVersion)] = listFiles(
     dir,
-    // A table names its files by path, behind links too
-    refuseLinkedFolders = !isDelta && !isIceberg
+    // Iceberg metadata names its files by path. A Delta table's log is found in the listing
+    refuseLinkedFolders = !isIceberg
   )
 
   /** Take the versions of the files now, before planning reads any of them */
