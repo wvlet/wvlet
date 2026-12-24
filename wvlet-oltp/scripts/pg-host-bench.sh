@@ -5,8 +5,9 @@
 #   PG_HOME=<root of an unpacked postgresql-16> wvlet-oltp/scripts/pg-host-bench.sh [phase...]
 #
 # Phases: build, kv, mirror, analytics (the default), and O1's o1-inprocess (Wvlet statements
-# against the keyed-table API, no Postgres) and o1-server (TPC-C as Wvlet blocks sent to a wvlet
-# server, against Postgres over JDBC), which run only when named. SERVER_CLASSPATH is a file with
+# against the keyed-table API, no Postgres), o1-server (TPC-C as Wvlet blocks sent to a wvlet
+# server, against Postgres over JDBC), and beyond (a database larger than memory: each system within
+# MEMORY_LIMIT, page cache included), which run only when named. SERVER_CLASSPATH is a file with
 # another build's server classpath, to compare builds. PG_HOME holds
 # usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
@@ -53,6 +54,13 @@ PG_SETTINGS=(
   "port=${PG_PORT}"
   "unix_socket_directories='${work}'"
 )
+# beyond: 10M rows of 1 KB, and 180 warehouses, are about 5 times the limit
+MEMORY_LIMIT=${MEMORY_LIMIT:-2G}
+BEYOND_RECORDS=${BEYOND_RECORDS:-10000000}
+BEYOND_WAREHOUSES=${BEYOND_WAREHOUSES:-180}
+BEYOND_PG_SETTINGS=("shared_buffers=512MB" "effective_cache_size=1500MB" "max_wal_size=8GB" "jit=off")
+BEYOND_JVM_OPTS=${BEYOND_JVM_OPTS:-"-Xmx1g -XX:+UseG1GC"}
+BEYOND_BUFFER_MB=${BEYOND_BUFFER_MB:-400}
 PG_URL="jdbc:postgresql://127.0.0.1:${PG_PORT}/postgres"
 export OLTP_BENCH_PG_USER=postgres OLTP_BENCH_PG_PASSWORD=""
 
@@ -227,6 +235,55 @@ analytics() { # O2: analytic queries over the mirror vs the OLTP snapshot at the
       --update-seconds=20 --cut-millis=1000 --reps=5 --dir="${work}/analytics"
   done
   rm -rf "${work}/analytics"
+}
+
+limited() { # runs a command within MEMORY_LIMIT, page cache included
+  systemd-run --user --scope -q -p "MemoryMax=${MEMORY_LIMIT}" -p MemorySwapMax=0 "$@"
+}
+
+beyond_run() { # system (pg or wvlet) and options; one locked JVM per run
+  local system="$1"; shift
+  local opts="--clients=16 --replica=false $*" main=wvlet.lang.oltp.bench.OltpBench
+  log "run ${system} ${opts}"
+  if [[ "${system}" == pg ]]; then
+    flock "${lock}" "${JAVA}" -Xmx4g -cp "$(cat "${out}/classpath")" ${main} --target=postgres --url="${PG_URL}" ${opts} 2>&1
+  else
+    limited flock "${lock}" \
+      "${JAVA}" ${BEYOND_JVM_OPTS} -cp "$(cat "${out}/classpath")" ${main} --target=oltp-disk \
+      --dir="${work}/beyond" --buffer-mb="${BEYOND_BUFFER_MB}" ${opts} 2>&1
+  fi | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
+}
+
+beyond() { # each system loads once, then runs the same workloads in the same order
+  local system kind data w d
+  for system in ${BEYOND_SYSTEMS:-pg wvlet}; do
+    for kind in ycsb tpcc; do
+      rm -rf "${work}/beyond"
+      if [[ "${system}" == pg ]]; then
+        pg_stop
+        "${PG_BIN}/initdb" -D "${work}/pgdata" -U postgres --auth=trust -E UTF8 > "${work}/initdb.log"
+        printf '%s\n' "${PG_SETTINGS[@]}" "${BEYOND_PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
+        limited "${PG_BIN}/postgres" -D "${work}/pgdata" > "${work}/pg.log" 2>&1 &
+        until "${PG_BIN}/pg_isready" -q -h 127.0.0.1 -p "${PG_PORT}"; do kill -0 $! || return 1; sleep 0.5; done
+      fi
+      if [[ "${kind}" == tpcc ]]; then
+        data="--workload=tpcc --warehouses=${BEYOND_WAREHOUSES} --home=false"
+        beyond_run "${system}" ${data} --seconds=0 --warmup=0
+        beyond_run "${system}" ${data} --load=false --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}"
+      else
+        data="--records=${BEYOND_RECORDS}"
+        beyond_run "${system}" ${data} --workload=ycsb-c --seconds=0 --warmup=0
+        for w in ycsb-c scan ycsb-b ycsb-a; do
+          for d in uniform zipf; do
+            beyond_run "${system}" ${data} --workload="${w}" --dist="${d}" --load=false \
+              --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}"
+          done
+        done
+      fi
+    done
+  done
+  pg_stop
+  rm -rf "${work}/beyond"
 }
 
 phases=("$@")

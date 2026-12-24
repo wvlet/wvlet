@@ -150,5 +150,8 @@ Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and enco
 ## Known limits
 
 - Commit latency is bound by the log's sync: one sync per group locally, a majority of syncs when replicated. Group commit amortizes it; nothing hides it.
+- The segment log writes about 1.8 bytes to the device per byte of records, since it fills its region with zeros first. Measure device writes with `/proc/diskstats`: `write_bytes` in `/proc/self/io` counts more than reaches the disk.
+- After a large load, merges of its runs go on in the background and slow down reads until they end.
+- With data in memory, PostgreSQL 16 commits more small transactions per second on the same disk. Larger than memory, the store does. `wvlet-oltp/scripts/pg-host-bench.sh beyond` runs that comparison, with both systems in the same memory limit, page cache included.
 - Commits are optimistic. Under hot keys, conflicting transactions fail with `COMMIT_CONFLICT` and retry; there are no locks.
 - The replicated log has been benchmarked only with all nodes on one host, so cross-host latency is unmeasured.
