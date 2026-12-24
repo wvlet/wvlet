@@ -29,18 +29,22 @@ import scala.util.control.NonFatal
   * What the last expiry pass checked (`retention/checked.json`), which later passes don't check
   * again: every data file last modified before `cutoffMillis` was named by the log, an export, or
   * an open transaction, when the live branches were `branches` (by id) and the export folders
-  * `exports`; and the root partition sets `sets` matched their checksums and had these sizes. The
-  * last pass that trusted no record was at `fullMillis`
+  * `exports`; `held` are the data files only an export still names; and the root partition sets
+  * `sets` matched their checksums and had these sizes. The last pass that trusted no record was at
+  * `fullMillis`
   */
 private[lstore] case class PassRecord(
     cutoffMillis: Long,
     fullMillis: Long,
     branches: Set[String] = Set.empty,
     exports: Set[String] = Set.empty,
-    sets: Map[String, Long] = Map.empty
+    sets: Map[String, Long] = Map.empty,
+    held: Set[String] = Set.empty
 ):
   def withFullMillis(t: Long): PassRecord        = copy(fullMillis = t)
   def withSets(s: Map[String, Long]): PassRecord = copy(sets = s)
+
+  def withHeld(h: Set[String]): PassRecord = copy(held = h)
 
   def encode: Array[Byte] = JSONObject(
     Seq(
@@ -48,6 +52,7 @@ private[lstore] case class PassRecord(
       "full_millis"   -> JSONLong(fullMillis),
       "branches"      -> JSONArray(branches.toIndexedSeq.sorted.map(JSONString(_))),
       "exports"       -> JSONArray(exports.toIndexedSeq.sorted.map(JSONString(_))),
+      "held"          -> JSONArray(held.toIndexedSeq.sorted.map(JSONString(_))),
       "sets"          -> JSONObject(sets.toSeq.sortBy(_._1).map((p, n) => p -> JSONLong(n)))
     )
   ).toJSON.getBytes(StandardCharsets.UTF_8)
@@ -73,7 +78,12 @@ private[lstore] object PassRecord extends LogSupport:
         None
 
   /** A plain put: a racing pass leaves the record of either, and each checked what it says */
-  def write(storage: LogStorage, record: PassRecord): Unit = storage.put(path, record.encode)
+  def write(storage: LogStorage, record: PassRecord): Unit =
+    try
+      storage.put(path, record.encode)
+    catch
+      case NonFatal(e) =>
+        warn(s"${path} can't be written: ${e.getMessage}")
 
   private def decode(bytes: Array[Byte]): PassRecord =
     JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
@@ -108,7 +118,8 @@ private[lstore] object PassRecord extends LogSupport:
           millis("full_millis"),
           strings("branches"),
           strings("exports"),
-          sets
+          sets,
+          strings("held")
         )
       case _ =>
         throw IllegalArgumentException("not an object")
@@ -153,11 +164,11 @@ private[lstore] class SetChecks(
     .filterNot(passed.contains)
     .foreach(p => sizes.get(p).orElse(storage.info(p).map(_.size)).foreach(passed(p) = _))
 
-  /** The sets to record: those of the roots this pass checked, or `known` when it checked none */
+  /** The sets to record: those of the roots this pass checked, and those of `known` still stored */
   def result: Map[String, Long] =
     if passed.isEmpty then
       known
     else
-      passed.toMap
+      known.filter((p, n) => sizes.get(p).contains(n)) ++ passed
 
 end SetChecks

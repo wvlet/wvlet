@@ -177,7 +177,9 @@ object CatalogOrphans extends LogSupport:
     val since     = last.filter(r => r.branches.subsetOf(branchIds) && r.exports.subsetOf(exports))
     // Data files to look up in the partition sets, which few passes have
     val data = found(folders.indexOf("data/")).filter { (p, info) =>
-      since.forall(r => info.forall(_.modifiedMillis >= r.cutoffMillis - marginMillis))
+      since.forall(r =>
+        r.held.contains(p) || info.forall(_.modifiedMillis >= r.cutoffMillis - marginMillis)
+      )
     }
     listed ++= data
     val unknown = data

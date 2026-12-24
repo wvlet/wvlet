@@ -29,20 +29,28 @@ private[lstore] case class ExpiryBranch(catalog: LogCatalog, floor: BranchFloor,
   * that retires all of its files. So before a file goes, the sets that may name its path again are
   * read too: those another branch lists the file in, and those of its table's clones and ancestors
   * that hold files such a transaction added after it, or, when one added the file itself, older
-  * files
+  * files.
+  *
+  * A partition set a root absorbed may also name files a root under a horizon left out. They were
+  * deleted before the horizon passed them, unless an Iceberg export held them: with `readAbsorbed`,
+  * such sets are read to find them
   */
-private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: PassPartitionSets):
+private[lstore] class ExpiryScope(
+    branches: IndexedSeq[ExpiryBranch],
+    pass: PassPartitionSets,
+    readAbsorbed: Boolean = true
+):
   import ExpiryScope.*
 
   private val fileOrder = summon[Ordering[FileId]]
   private val opOrder   = summon[Ordering[LogId]]
 
   /**
-    * The files and partition sets, by path, that the logs reference, that no retained version
-    * reads, and that `pinned` doesn't name
+    * The files and partition sets, by path, that the logs reference and no retained version reads:
+    * those `pinned` doesn't name, and the paths of those it does
     */
-  def gone(pinned: Set[String]): Map[String, Ref] =
-    var result = Option.empty[Map[String, Ref]]
+  def gone(pinned: Set[String]): (Map[String, Ref], Set[String]) =
+    var result = Option.empty[(Map[String, Ref], Set[String])]
     while result.isEmpty do
       // A root adopted meanwhile lists the files in other sets: start over
       val roots = branches.map(_.catalog.relations.root)
@@ -54,7 +62,7 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
   private def sameRoot(a: Option[CatalogRoot], b: Option[CatalogRoot]): Boolean =
     a.zip(b).forall(_ eq _) && a.isDefined == b.isDefined
 
-  private def round(pinned: Set[String]): Map[String, Ref] =
+  private def round(pinned: Set[String]): (Map[String, Ref], Set[String]) =
     // The sets left unread. A root before format 3 holds only statistics: read all then
     var unread =
       if branches.forall(_.catalog.relations.root.forall(_.columnar)) then
@@ -64,7 +72,7 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
         kept.map(_._1).filterNot(s => needed.contains(s.path))
       else
         IndexedSeq.empty[ListedSet]
-    var result = Option.empty[Map[String, Ref]]
+    var result = Option.empty[(Map[String, Ref], Set[String])]
     while result.isEmpty do
       val skipped = unread.map(_.path).toSet
       val source  = pass.without(skipped)
@@ -73,14 +81,16 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
         .reduce(_ ++ _)
       val keep =
         branches.flatMap(b => CatalogExpiry.kept(b.catalog, b.floor, b.head, Some(source))).toSet
-      val gone = refs.filterNot((p, _) => keep.contains(p) || pinned.contains(p))
+      val (held, gone) = refs
+        .filterNot((p, _) => keep.contains(p))
+        .partition((p, _) => pinned.contains(p))
       val more =
         if unread.isEmpty || gone.isEmpty then
           Set.empty[String]
         else
           mayName(unread, goneFiles(gone, source))
       if more.isEmpty then
-        result = Some(gone)
+        result = Some((gone, held.keySet))
       else
         unread = unread.filterNot(s => more.contains(s.path))
     result.get
@@ -104,9 +114,8 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
           removedFrom > at &&
           (at >= floor || s.last.seq <= at) && !removedBy(relations, s.table, s.first, s.last, at)
         }
-    val root = relations.root
-    // A root under a horizon left out files removed below it, and their removals with them
-    val pruned = b.catalog.latest.horizon > 0
+    val root   = relations.root
+    val pruned = readAbsorbed && b.catalog.latest.horizon > 0
     val own    =
       for
         ((t, p), vs) <- relations.partitionSets.entries.toSeq

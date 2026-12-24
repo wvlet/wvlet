@@ -49,7 +49,8 @@ object LogGoldenDatabases:
     "1.0-columnar",
     "1.0-columnar-truncated",
     "1.0-metadata",
-    "1.0-nested"
+    "1.0-nested",
+    "1.0-nested-truncated"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */

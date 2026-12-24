@@ -766,9 +766,13 @@ object CatalogExpiry:
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
-    val sets            = PassPartitionSets(c.relations.setSource)
-    val (e, record)     = expireFiles(c, policy, now, sets)
-    val last            = PassRecord.read(c.database, now)
+    val sets              = PassPartitionSets(c.relations.setSource)
+    val last              = PassRecord.read(c.database, now)
+    val (e, record, held) = expireFiles(c, policy, now, sets, last)
+    // Before the log is truncated, which may leave only this record of them
+    last
+      .filter(_.held != held)
+      .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held)))
     val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
     val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
     val (orphans, done) = CatalogOrphans.removeSince(
@@ -780,7 +784,7 @@ object CatalogExpiry:
     )
     PassRecord.write(
       c.database,
-      done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result)
+      done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result).withHeld(held)
     )
     e.copy(logBatches = batches, orphans = orphans)
 
@@ -788,8 +792,9 @@ object CatalogExpiry:
       c: LogCatalog,
       policy: Option[RetentionPolicy],
       now: Long,
-      sets: PassPartitionSets
-  ): (Expiry, RetentionRecord) =
+      sets: PassPartitionSets,
+      last: Option[PassRecord]
+  ): (Expiry, RetentionRecord, Set[String]) =
     val storage          = c.database
     val (listed, latest) = both(
       LogBranches.list(storage, LogCatalog.parallelCalls),
@@ -831,10 +836,12 @@ object CatalogExpiry:
     )
     val scope = ExpiryScope(
       branches.map((b, h) => ExpiryBranch(b, record.floorOf(b.branchId), h)).toIndexedSeq,
-      sets
+      sets,
+      readAbsorbed = last.forall(!_.held.subsetOf(exported))
     )
+    val (unread, pinned) = scope.gone(exported)
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
-    val gone = scope.gone(exported).values.toSeq.sortBy(r => (r.isSet, r.path))
+    val gone = unread.values.toSeq.sortBy(r => (r.isSet, r.path))
     // Files an earlier pass deleted are not counted again
     val stored            = present(storage, gone.map(_.path))
     val deleted           = gone.filter(r => stored.contains(r.path))
@@ -856,7 +863,8 @@ object CatalogExpiry:
           TableExpiry(names.getOrElse(id, id.toString), expired, fs.size, fs.map(_.bytes).sum)
         )
       }
-    (Expiry(now_.floor, tables, goneSets.size), record)
+    val held = pinned ++ last.toSeq.flatMap(_.held).filter(exported.contains)
+    (Expiry(now_.floor, tables, goneSets.size), record, held)
 
   end expireFiles
 

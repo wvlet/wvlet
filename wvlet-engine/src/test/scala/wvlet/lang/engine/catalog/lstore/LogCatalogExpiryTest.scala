@@ -371,6 +371,30 @@ class LogCatalogExpiryTest extends UniTest:
     storage.reads.toSeq shouldBe Nil
   }
 
+  test("should not read again the partition sets a root absorbed when nothing expired") {
+    val storage = CountingStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    for i <- 1 to 3 do
+      val files = Seq(file(storage, s"data/${i}a"), file(storage, s"data/${i}b"))
+      val bytes = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), files)
+      val path  = s"partition_sets/${t}/own-${i}.parquet"
+      storage.putIfAbsent(path, bytes)
+      committed(
+        c.commit(
+          Seq(AttachPartitionSet(t, 1, PartitionSets.pointer(path, bytes, cols.indices, files)))
+        )
+      )
+    c.compact()
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 4 * day)
+    (c.latest.horizon > 0) shouldBe true
+    c.relations.root.get.tables(t).absorbed.size shouldBe 3
+    storage.reads.clear()
+    c.expire(keepLast(1), now = System.currentTimeMillis() + 5 * day).files shouldBe 0
+    storage.reads.toSeq shouldBe Nil
+  }
+
   test("should read only the partition sets of the tables with expired files") {
     val storage = CountingStorage()
     val c       = checkedTables(storage)

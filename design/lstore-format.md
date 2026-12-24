@@ -21,6 +21,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-columnar-truncated` | `1.0-columnar` expired and truncated as `1.0-truncated`, so it lists the `columnar_roots` reader feature |
 | `1.0-metadata` | `1.0-columnar`'s writes, then an append under a request id with `TransactionMetadata`, so it lists the `transaction_metadata` reader feature, and one more append |
 | `1.0-nested` | `1.0-metadata`'s writes, then a table with list, struct, and map columns, so it lists the `nested_columns` reader feature: a rename of the struct column, an added list of structs, and an append after them |
+| `1.0-nested-truncated` | `1.0-nested` expired and truncated as `1.0-truncated`, so it has a record of what the pass checked (`retention/checked.json`) |
 
 ## Layout
 
@@ -311,11 +312,11 @@ Readers read formats 1 to 3; writers write format 3. They reuse nothing of an ol
 - A version below a table's floor, and not named by a snapshot, is expired: a read of it fails with `VERSION_EXPIRED`, and its files may be gone. An expiry pass writes its floors before deleting any file, and deletes only files no retained version of any branch reads and no Iceberg export names ([engine.md](engine.md) has the kept set). `check` doesn't report a missing file that no retained version reads.
 
 ```json
-{"cutoff_millis":1765584000000,"full_millis":1764547200000,"branches":["main"],"exports":["iceberg/events/"],"sets":{"partition_sets/4.0.0/root-12-<ulid>-0.parquet":18320}}
+{"cutoff_millis":1765584000000,"full_millis":1764547200000,"branches":["main"],"exports":["iceberg/events/"],"held":[],"sets":{"partition_sets/4.0.0/root-12-<ulid>-0.parquet":18320}}
 ```
 
-- `retention/checked.json` lets a pass leave out what an earlier one checked. When the pass ended, every data file last modified before `cutoff_millis` was named by the log of a live branch, an Iceberg export, or an open transaction; the live branches were `branches` (by id) and the export folders `exports`; and the root partition sets `sets` matched their checksums and had these sizes in bytes. Checked sets needn't be read again because a partition set is never replaced.
-- A pass checks everything when the record is missing or unreadable, or 30 days after `full_millis`, the time of the last pass that did. It looks at every data file again when a branch or an export the record names is gone, and otherwise at those modified since a day before `cutoff_millis`. `call remove_orphans()` always looks at every data file. Before a pass deletes a data file as an orphan, it has read every partition set, or found that no file is unnamed. Older builds ignore the record.
+- `retention/checked.json` lets a pass leave out what an earlier one checked. When the pass ended, every data file last modified before `cutoff_millis` was named by the log of a live branch, an Iceberg export, or an open transaction; the live branches were `branches` (by id) and the export folders `exports`; only an export named the data files `held`; and the root partition sets `sets` matched their checksums and had these sizes in bytes. Checked sets needn't be read again because a partition set is never replaced.
+- A pass checks everything when the record is missing or unreadable, or 30 days after `full_millis`, the time of the last pass that did. It looks at every data file again when a branch or an export the record names is gone, and otherwise at those modified since a day before `cutoff_millis` and those in `held`. A partition set a root absorbed may name files that a root left out below the horizon, and expiry reads those sets only in a full check or when no export names a file in `held` any more. `call remove_orphans()` always looks at every data file. Before a pass deletes a data file as an orphan, it has read every partition set, or found that no file is unnamed. Older builds ignore the record.
 - Of two files with the same path, the later one is always added by a restore: a transaction may add a path the log already names only when it restores a table, and it then retires all the table's files (`RetireAll`) before it adds them. Expiry relies on it to leave partition sets unread (`WvletFormal/LogCatalog/ExpirySkip.lean`), so a new writer must not add a path again in any other way. Commits don't check it.
 
 ## Subscriptions
