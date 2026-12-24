@@ -139,10 +139,17 @@ class EngineListTypeTest extends UniTest:
     )
   }
 
-  test("should refuse ranges of timestamps, which step by an interval") {
-    val q =
-      "select generate_series(timestamp '2020-01-01', timestamp '2020-03-01', interval 1 month) as x"
-    run(q)._2 shouldContain "not supported"
+  test("should step a range of timestamps by an interval") {
+    check(
+      "select generate_series(timestamp '2020-01-31', timestamp '2020-05-01', interval 1 month) as x",
+      "select range(date '2020-01-01', date '2020-01-04', interval 1 day) as x",
+      "select range(timestamp '2020-01-02', timestamp '2020-01-01', -interval 6 hour) as x"
+    )
+    rejects(
+      "select range(date '2020-01-01', date '2020-01-04') as x",
+      "select range(1.5) as x",
+      "select generate_series(timestamp '2020-01-31', timestamp '2020-05-01', interval '1 month -1 day') as x"
+    )
   }
 
   test("should refuse lists, structs and maps without a common type, as DuckDB does") {

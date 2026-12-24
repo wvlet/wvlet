@@ -1512,7 +1512,12 @@ class Planner(
 
   private def isUnnest(name: NameExpr): Boolean = name.leafName.equalsIgnoreCase("unnest")
 
-  /** unnest(...) as a relation, with its alias */
+  /** DuckDB's table functions that return the elements of the function's list as rows */
+  private def isSeries(name: NameExpr): Boolean = Set("range", "generate_series").contains(
+    name.fullName.toLowerCase
+  )
+
+  /** unnest(...), range(...), or generate_series(...) as a relation, with its alias */
   private[engine] def unnestCall(
       r: Relation
   ): Option[(TableFunctionCall, Option[AliasedRelation])] =
@@ -1521,9 +1526,10 @@ class Planner(
         Some((unnestOf(u), None))
       case a @ AliasedRelation(u: Unnest, _, _, _) if !u.withOrdinality =>
         Some((unnestOf(u), Some(a)))
-      case t: TableFunctionCall if isUnnest(t.name) =>
+      case t: TableFunctionCall if isUnnest(t.name) || isSeries(t.name) =>
         Some((t, None))
-      case a @ AliasedRelation(t: TableFunctionCall, _, _, _) if isUnnest(t.name) =>
+      case a @ AliasedRelation(t: TableFunctionCall, _, _, _)
+          if isUnnest(t.name) || isSeries(t.name) =>
         Some((t, Some(a)))
       case _ =>
         None
@@ -1558,13 +1564,19 @@ class Planner(
       alias: Option[AliasedRelation]
   ): (IndexedSeq[VExpr], IndexedSeq[Field]) =
     val binder = Binder(this, BindScope(schema))
-    val lists  = call.args.map(a => binder.bind(a.value)).toIndexedSeq
+    val lists  =
+      if isSeries(call.name) then
+        val list = FunctionApply(call.name, call.args, None, span = call.span)
+        IndexedSeq(binder.bind(list))
+      else
+        call.args.map(a => binder.bind(a.value)).toIndexedSeq
     val names  = alias.flatMap(_.columnNames).map(_.map(_.name.name)).getOrElse(Nil)
     val q      = alias.map(_.alias.leafName).toList
+    val column = call.name.leafName.toLowerCase
     val fields = lists
       .indices
       .map { i =>
-        Field(names.lift(i).getOrElse("unnest"), unnestedType(lists(i)), q)
+        Field(names.lift(i).getOrElse(column), unnestedType(lists(i)), q)
       }
     (lists, fields)
 
