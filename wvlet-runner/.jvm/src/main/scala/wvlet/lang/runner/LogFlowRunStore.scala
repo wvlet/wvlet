@@ -68,7 +68,7 @@ class LogFlowRunStore(
   )
 
   private val readAll: Seq[String] => Seq[Option[Array[Byte]]] =
-    ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i)))
+    ps => LogCatalog.parallelRequests(ps.size)(i => storage.read(ps(i)))
 
   private val roots = LogRoots(storage, decodeRoot, Some(readAll), clock)
 
@@ -280,7 +280,7 @@ class LogFlowRunStore(
         .fold(run.record)((_, lease) => run.record.copy(leaseExpiresAtMillis = Some(lease)))
 
   private def withLeases(runs: Seq[Run]): Seq[FlowRunRecord] =
-    LogCatalog.parallelCalls(runs.size)(i => withLease(runs(i)))
+    LogCatalog.parallelRequests(runs.size)(i => withLease(runs(i)))
 
   override def get(runId: String): Option[FlowRunRecord] = request {
     latest().get(keyOf(runId)).map(withLease)
