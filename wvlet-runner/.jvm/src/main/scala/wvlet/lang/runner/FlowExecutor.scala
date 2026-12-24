@@ -27,6 +27,7 @@ import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -37,10 +38,15 @@ import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.BatchConfig
 import wvlet.lang.runner.activity.BatchExecutor
 import wvlet.lang.runner.activity.BatchResult
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.InMemoryItemStore
+import wvlet.lang.runner.activity.ItemRecord
+import wvlet.lang.runner.activity.ItemState
 import wvlet.lang.runner.activity.ItemStore
+import wvlet.lang.runner.activity.StageCommand
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.activity.TaskQueueActivityExecutor
+import wvlet.lang.runner.activity.Uninterruptible
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.lang.runner.connector.SourceTableStaging
@@ -215,7 +221,8 @@ class FlowExecutor(
     waitForRunSlot: Boolean = false,
     isCancelRequested: () => Boolean = () => false,
     stageSlots: StageSlots = StageSlots.unlimited,
-    typeStage: StageTyping = StageTyping.none
+    typeStage: StageTyping = StageTyping.none,
+    commandRunner: Option[CommandRunner] = None
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -283,6 +290,9 @@ class FlowExecutor(
 
   // The batch of each running activity attempt, so a cancellation can drain it
   private val activeBatches = ConcurrentHashMap[(String, Int), BatchExecutor]()
+
+  // Runs whose commands must stop. Only a server that stops leaves them to a resumed run
+  private val stoppedRuns = ConcurrentHashMap.newKeySet[String]()
 
   /** Ask the batch of an activity attempt to drain; false when the attempt has no batch */
   private def requestBatchCancel(key: (String, Int)): Boolean =
@@ -569,6 +579,27 @@ class FlowExecutor(
       Option(heartbeatChecks.remove(key)).foreach(_.cancel(false))
       lastBeats.remove(key)
 
+    // Asks the batches of the in-flight attempts to drain, and returns the attempts that have one
+    def stopBatches(): Set[(String, Int)] =
+      // Before the look at the batches, as one may be created right now
+      stoppedRuns.add(runId)
+      val draining = inFlightAttempts.filter(requestBatchCancel)
+      if resumeFrom.isDefined then
+        // Commands of the execution before this one, which no batch may wait for yet
+        for
+          runner <- commandRunner
+          ls     <- flowStages
+          if ls.shell.isDefined
+          item <- activityItemStore.listItems(runId, ls.name)
+          if !item.isTerminal
+        do
+          try
+            Uninterruptible(runner.cancel(item.attemptId))
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to stop the command of ${item.itemKey}: ${e.getMessage}")
+      draining
+
     def inFlightAttempts: Set[(String, Int)] =
       (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala).toSet
 
@@ -637,7 +668,7 @@ class FlowExecutor(
             AccessCheck.checkStage(ls.stage, stageNames)
             ls.activateTargets
               .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
-            if ls.shell.isDefined then
+            if ls.shell.isDefined && commandRunner.isEmpty then
               throw StatusCode
                 .NOT_IMPLEMENTED
                 .newException(
@@ -704,8 +735,24 @@ class FlowExecutor(
                       beat(attemptKey)
                 )(using typedContext)
               }
-            typedStage.activity match
-              case Some(spec) =>
+            // Re-executed stages restart their attempt count on resume, so attempt 1 is the resume
+            // itself and later attempts are stage retries within this run
+            val resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
+            (typedStage.activity, typedStage.shell) match
+              case (_, Some(shell)) =>
+                val commands =
+                  runShellStage(
+                    typedStage,
+                    shell,
+                    runId,
+                    table,
+                    stageConfigs(ls.name),
+                    materialize,
+                    attemptKey,
+                    resumeStart
+                  )(using typedContext)
+                activityItems.put(ls.name, commands)
+              case (Some(spec), None) =>
                 val items =
                   runActivityStage(
                     typedStage,
@@ -715,12 +762,10 @@ class FlowExecutor(
                     stageConfigs(ls.name),
                     materialize,
                     attemptKey,
-                    // Re-executed stages restart their attempt count on resume, so attempt 1 is
-                    // the resume itself and later attempts are stage retries within this run
-                    resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
+                    resumeStart
                   )(using typedContext)
                 activityItems.put(ls.name, items)
-              case None =>
+              case (None, None) =>
                 materialize(typedStage)
             // Deliver the materialized output to activation sinks. A missing sink logs the
             // delivery instead of failing (local stub); a sink exception fails the attempt
@@ -985,6 +1030,9 @@ class FlowExecutor(
     // Another execution took the run over, or it was deleted. Its stages write the same run tables
     // as the ones here, so stop at once and leave the record, hooks, and jumps to the new owner
     def stopLostRun(): Nothing =
+      // Nobody will ask for the commands of a deleted run
+      if registry.exists(_.get(runId).isEmpty) then
+        stopBatches()
       inFlightAttempts.foreach(cancelAttempt)
       stopPools()
       val e = FlowExecutor.runLost(runId)
@@ -1067,9 +1115,10 @@ class FlowExecutor(
     def submitAttempt(ls: FlowLowering.LoweredStage, attempt: Int): Unit =
       val name = ls.name
       // An activity stage's timeout and heartbeat bound each item (enforced by its batch), not
-      // the attempt: stopping the attempt would not stop the items' external work
+      // the attempt: stopping the attempt would not stop the items' external work. Those of a
+      // command count from its start on the machine
       val stageConfig =
-        if ls.activity.isEmpty then
+        if ls.activity.isEmpty && ls.shell.isEmpty then
           stageConfigs(name)
         else
           stageConfigs(name).noTimeout().noHeartbeat()
@@ -1207,9 +1256,8 @@ class FlowExecutor(
         cancellationDone = true
         // Stop in-flight attempts before marking the remaining stages cancelled. An activity
         // attempt drains its batch instead, so its stage stays running until the attempt returns
-        val inFlight = inFlightAttempts
-        val draining = inFlight.filter(requestBatchCancel)
-        (inFlight -- draining).foreach(cancelAttempt)
+        val draining = stopBatches()
+        (inFlightAttempts -- draining).foreach(cancelAttempt)
         flowStages.foreach { ls =>
           val drainingStage = draining.exists(_._1 == ls.name)
           if !states(ls.name).isTerminal && !drainingStage then
@@ -1226,6 +1274,7 @@ class FlowExecutor(
         flowTimeoutDone = true
         val message = s"Flow ${flow.name.name} timed out after ${timeoutMillis}ms (run: ${runId})"
         workEnv.error(message)
+        stopBatches()
         inFlightAttempts.foreach(cancelAttempt)
         flowStages.foreach { ls =>
           if !states(ls.name).isTerminal then
@@ -1624,7 +1673,7 @@ class FlowExecutor(
             .map { body =>
               Distinct(
                 Project(
-                  BracedRelation(body, Span.NoSpan),
+                  FlowExecutor.forEachInput(body),
                   List(SingleColumn(UnquotedIdentifier(itemColumn, Span.NoSpan), key, Span.NoSpan)),
                   Span.NoSpan
                 ),
@@ -1632,7 +1681,7 @@ class FlowExecutor(
               )
             }
           materialize(ls.copy(body = keys))
-          engineFor(ls).columnValues(table, itemColumn).flatten
+          engineFor(ls).rowValues(table, List(itemColumn)).flatten.flatten
         case None =>
           // A single invocation: the input is evaluated (and must succeed), not shipped
           materialize(ls)
@@ -1681,6 +1730,170 @@ class FlowExecutor(
     result.items.size.toLong
 
   end runActivityStage
+
+  /**
+    * Runs the commands of an `sh"..."` stage, and replaces the stage table with one row per
+    * command. Returns their number
+    */
+  private def runShellStage(
+      ls: FlowLowering.LoweredStage,
+      shell: FlowShell,
+      runId: String,
+      table: String,
+      stageConfig: StageExecutionConfig,
+      materialize: FlowLowering.LoweredStage => Unit,
+      attemptKey: (String, Int),
+      resumeStart: Boolean
+  )(using ctx: Context): Long =
+    val runner                                 = commandRunner.get
+    val needs                                  = ShellStage.needsOf(ls.stage)
+    def writeRows(rows: List[List[Any]]): Unit = engineFor(ls).replaceTableWithRows(
+      table,
+      FlowShell.resultType.fields.map(f => f.name.name -> f.dataType).toList,
+      rows
+    )
+    val commands =
+      try
+        commandsOf(ls, shell, table, materialize)
+      catch
+        case NonFatal(e) =>
+          // A stage that runs after a failure reads the rows of commands, not the values
+          writeRows(Nil)
+          throw e
+    val batchConfig = BatchConfig(
+      concurrency = stageConfig.concurrency.getOrElse(BatchConfig().concurrency),
+      retryUncertain = stageConfig.retryUncertain,
+      // Whoever sets `retries` of a command, or resumes the run, asks for it
+      retryFailed = true,
+      rerunCancelled = resumeStart
+    )
+    workEnv.info(
+      s"Stage ${ls.name} runs ${commands.size} command(s) (concurrency: ${batchConfig.concurrency})"
+    )
+    val batch = BatchExecutor(
+      runner.executorOf(commands.toMap, needs),
+      activityItemStore,
+      batchConfig
+    )
+    activeBatches.put(attemptKey, batch)
+    if stoppedRuns.contains(runId) then
+      batch.cancel()
+    val result =
+      try
+        batch.recordEnded(runId, ls.name)(runner.resultOf)
+        batch.execute(
+          runId = runId,
+          stageName = ls.name,
+          activityType = FlowShell.Prefix,
+          itemKeys = commands.map(_._1)
+        )
+      finally
+        activeBatches.remove(attemptKey)
+
+    writeRows(
+      result
+        .items
+        .map { r =>
+          val outcome = runner.outcomeOf(r.attemptId)
+          List(
+            r.itemKey,
+            r.state,
+            r.attempts,
+            r.output.filter(_ != "{}").orNull,
+            r.error.orNull,
+            outcome.flatMap(_.exitCode).getOrElse(null),
+            outcome.flatMap(_.machine).orNull,
+            outcome.flatMap(_.startedAt).orNull,
+            outcome.flatMap(_.endedAt).orNull,
+            outcome.map(_.jobId).orNull
+          )
+        }
+    )
+
+    val others = result.items.filter(_.state != ItemState.Succeeded.stateName)
+    if others.nonEmpty then
+      def describe(r: ItemRecord): String =
+        val key = shell.forEachKey.fold("")(_ => s"${r.itemKey}: ")
+        val job = runner.outcomeOf(r.attemptId).fold("")(o => s" (job ${o.jobId})")
+        s"${key}${r.error.getOrElse(r.state)}${job}"
+      val counts = others
+        .groupMapReduce(_.state)(_ => 1)(_ + _)
+        .toList
+        .sorted
+        .map((state, n) => s"${n} ${state}")
+        .mkString(", ")
+      // Which `retries` don't repeat
+      val code =
+        if runner.isAllowed(needs) then
+          StatusCode.TASK_FAILED
+        else
+          StatusCode.PERMISSION_DENIED
+      throw code.newException(
+        s"${others.size} of ${result.items.size} command(s) of stage ${ls
+            .name} did not succeed: ${counts}. ${describe(others.head)}"
+      )
+    result.items.size.toLong
+
+  end runShellStage
+
+  /** The commands of a stage by item key, in the order of the keys */
+  private def commandsOf(
+      ls: FlowLowering.LoweredStage,
+      shell: FlowShell,
+      table: String,
+      materialize: FlowLowering.LoweredStage => Unit
+  )(using ctx: Context): List[(String, StageCommand)] =
+    val command = ShellStage.commandOf(shell)
+    val holes   = ShellStage.holesOf(shell)
+    val values  = shell.forEachKey.toList ++ holes
+    val names   = values.indices.map(i => s"__wv_value_${i}").toList
+    val rows    =
+      if values.isEmpty then
+        List(Nil)
+      else
+        val columns = values
+          .zip(names)
+          .map { (v, name) =>
+            SingleColumn(
+              UnquotedIdentifier(name, Span.NoSpan),
+              Cast(v, DataType.StringType, span = Span.NoSpan),
+              Span.NoSpan
+            )
+          }
+        val input = shell
+          .forEachKey
+          .flatMap(_ => ls.body)
+          .map(FlowExecutor.forEachInput)
+          .getOrElse(EmptyRelation(Span.NoSpan))
+        materialize(
+          ls.copy(body = Some(Distinct(Project(input, columns, Span.NoSpan), Span.NoSpan)))
+        )
+        engineFor(ls).rowValues(table, names)
+
+    def fail(message: String) = throw StatusCode.INVALID_ARGUMENT.newException(message)
+    val commands              = rows.map { row =>
+      row
+        .zip(values)
+        .collectFirst { case (None, v) =>
+          fail(s"A value of the command of stage ${ls.name} is null (${v.span})")
+        }
+      val texts         = row.flatten
+      val (key, filled) =
+        if shell.forEachKey.isDefined then
+          (texts.head, texts.tail)
+        else
+          (ls.name, texts)
+      key -> StageCommand(command.render(filled), command.textOf(filled))
+    }
+    commands
+      .groupBy(_._1)
+      .find(_._2.size > 1)
+      .foreach { (key, _) =>
+        fail(s"Stage ${ls.name} has two different commands for the key '${key}'")
+      }
+    commands.sortBy(_._1)
+
+  end commandsOf
 
   /** Replace the stage table with one row per activity item */
   private def materializeActivityResult(
@@ -1929,6 +2142,15 @@ class FlowExecutor(
 end FlowExecutor
 
 object FlowExecutor:
+
+  // The columns that a stage computes from the input of its `for each`
+  private def forEachInput(body: Relation): Relation =
+    body match
+      case _: Values | AliasedRelation(_: Values, _, _, _) =>
+        // The SQL generator would select the columns from these twice
+        body
+      case _ =>
+        BracedRelation(body, Span.NoSpan)
 
   /**
     * The activation sinks available by default: sinks registered via the Java ServiceLoader

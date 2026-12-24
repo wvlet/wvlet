@@ -507,7 +507,7 @@ flow investigate_customers = {
 `sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
 
 :::note
-Commands are checked, but nothing runs them yet: a flow fails at such a stage with a message that it needs a server with machines.
+Commands run on the machines of a [`wvlet server`](../usage/remote-server.md#commands-on-machines) that has them, never on the server itself. Anywhere else, such as `wvlet flow run` on your own computer, the flow fails at such a stage.
 :::
 
 ```wvlet
@@ -527,6 +527,16 @@ flow test_commit(commit: string) = {
 - Settings in `with { }` are `machine`, `cpus`, `memory`, `exclusive`, `folder`, `timeout`, `concurrency`, `retry_uncertain`, and the retry settings of every stage. An unknown setting is an error.
 - The stage output has one row per command: `item_key`, `state`, `attempts`, `output`, `error`, `exit_code`, `machine`, `started_at`, `ended_at`, and `job_id`.
 - A command is the last step of its stage, and it can't be used in other queries.
+
+How commands run:
+
+- Each command is a task on a machine, like one of `wvlet job submit`. It shows up in the list of jobs with its output, and it belongs to the user who runs the flow, who needs `run_task` on the machine. For flows deployed in a project, that is checked when they are deployed, too.
+- A stage succeeds when all of its commands ended with exit code 0. The others still run after one fails, and then the stage fails. Its rows are there for later stages either way, such as `stage failures if shard.failed = from shard | where state != 'succeeded'`.
+- `retries` runs only the commands that failed again. If a machine stops answering, its command is *lost*: `state` is `uncertain`, as it may have done its work. Such a command runs again only with `retry_uncertain: true`.
+- `timeout` is the time a command may run, from its start on the machine. Waiting for a free machine doesn't count.
+- Canceling the run stops its commands. When the server restarts, running commands go on, and resuming the run waits for them instead of starting them again. Resuming also runs failed commands again, but never those that succeeded.
+- All values are read before the first command starts. If one is `null` or can't be passed, or if two rows with the same key have different commands, the stage fails and no command runs.
+- Commands, with their values, are kept in the job history. One that seems to hold a password or a token is refused.
 
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
 

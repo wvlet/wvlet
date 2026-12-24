@@ -47,6 +47,10 @@ case class ShellCommand private (texts: List[String], inDoubleQuotes: List[Boole
       }
     script.result()
 
+  /** The command with its values in their places. Not safe to run */
+  def textOf(values: Seq[String]): String =
+    texts.head + values.zip(texts.tail).map((v, text) => v + text).mkString
+
 end ShellCommand
 
 object ShellCommand:

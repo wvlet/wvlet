@@ -20,6 +20,7 @@ import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.*
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.server.monitor.PeriodicAudit
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ThreadUtil
@@ -146,9 +147,31 @@ class MachineTasks(
   private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
     access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
 
+  /** The commands of `sh"..."` stages, for runs of `owner`; None if the server has no machines */
+  def commandsOf(owner: Principal, outlivesRun: Boolean): Option[CommandRunner] =
+    Option.when(config.isEnabled)(MachineCommands(this, owner, outlivesRun))
+
   // The machines a task names. Its benchmark cores are part of a machine, with the same grants
-  private def askedFor(task: TaskSpec): Seq[String] =
-    task.machine.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+  private def askedFor(task: TaskSpec): Seq[String] = machinesOf(task.machine)
+
+  private def machinesOf(name: Option[String]): Seq[String] =
+    name.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+
+  /** Whether `p` may run tasks on the machine, or on one of them all */
+  def mayRun(p: Principal, machine: Option[String]): Boolean =
+    access.refresh()
+    machinesOf(machine).exists(m =>
+      config.machines.contains(m) && isAllowed(p, m, Privilege.run_task)
+    )
+
+  /**
+    * Fails unless `p` may run tasks on each of `machines`, and on all there are for None. Who
+    * deploys a project chooses the commands that its runs start as another user
+    */
+  def requireDeploy(p: Principal, machines: Set[Option[String]]): Unit =
+    if machines.nonEmpty && !access.isAllowAll && !access.isAdmin(p) then
+      requireEnabled()
+      machines.toSeq.flatMap(machinesOf).distinct.sorted.foreach(m => requireRunTask(p, Seq(m)))
 
   private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = askedFor(task)
     .filter(config.machines.contains)
@@ -276,10 +299,7 @@ class MachineTasks(
       refuse("A command can't hold a NUL character")
     // Without quoting it
     if texts.exists(CommandSecrets.isIn) then
-      refuse(
-        "The command seems to hold a secret, which the job history would keep. Have the command " +
-          "read it from a file on the machine, or from a variable set there"
-      )
+      refuse(SecretInCommand)
     if task.cpus < 1 || task.memoryBytes < 1 then
       refuse("A task needs at least 1 CPU and some memory")
     if task.exclusive && needsOf(task).bench then
@@ -319,17 +339,46 @@ class MachineTasks(
         requireRunTask(caller, asked)
       else
         report(caller, asked, allowed = true)
-      tasks
-        .get(job.jobId)
-        .foreach { t =>
-          if t.isRunning then
-            store.write(Seq(JobWrite.RequestCancel(job.jobId, t.job.attemptId, now)))
-            reload(t)
-          else
-            end(t, JobState.CANCELED, None, Some(s"Canceled by ${caller}"))
-            dispatch()
-        }
+      stop(job.jobId, s"Canceled by ${caller}")
     }
+
+  private def stop(jobId: String, reason: String): Unit = tasks
+    .get(jobId)
+    .foreach { t =>
+      if t.isRunning then
+        store.write(Seq(JobWrite.RequestCancel(jobId, t.job.attemptId, now)))
+        reload(t)
+      else
+        end(t, JobState.CANCELED, None, Some(reason))
+        dispatch()
+    }
+
+  /**
+    * Cancels a task with the run that submitted it, also when `owner` may not run tasks any more.
+    * Returns the job as it is now
+    */
+  def withdraw(jobId: String, owner: Principal): Option[JobInfo] = lock.synchronized {
+    stop(jobId, s"Canceled with the flow run of ${owner}")
+    store.get(jobId)
+  }
+
+  /** The job of a task, if the store still has it */
+  def find(jobId: String): Option[JobInfo] = store.get(jobId).filter(_.kind == JobKind.TASK)
+
+  /**
+    * Waits until a task has ended, and returns its job if the store still has it
+    *
+    * @throws InterruptedException
+    *   if the server stops before
+    */
+  def awaitEnd(jobId: String): Option[JobInfo] =
+    lock.synchronized {
+      while tasks.contains(jobId) && !closed do
+        lock.wait(TickMillis)
+      if tasks.contains(jobId) then
+        throw InterruptedException("The server stops")
+    }
+    find(jobId)
 
   /** Why each waiting task doesn't run yet */
   def waitingReasons: Map[String, String] = lock.synchronized {
@@ -648,6 +697,7 @@ class MachineTasks(
         .head
     tasks -= id
     placement.remove(id)
+    lock.notifyAll()
     logs.wakeUp()
     applied
 
@@ -750,6 +800,10 @@ object MachineTasks:
 
   // How long a machine counts as locked after a task last waited for its lock
   private val LockMemoryMillis = TimeUnit.MINUTES.toMillis(5)
+
+  private[job] val SecretInCommand: String =
+    "The command seems to hold a secret, which the job history would keep. Have the command read " +
+      "it from a file on the machine, or from a variable set there"
 
   /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L

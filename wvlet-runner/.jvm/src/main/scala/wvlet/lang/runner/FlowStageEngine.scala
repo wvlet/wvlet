@@ -76,8 +76,8 @@ private[runner] trait FlowStageEngine:
   def dropTable(table: String): Unit
 
   /**
-    * Create or replace the table with the given columns and rows. Values are String, Int, Long, or
-    * null; columns are StringType, IntType, or LongType
+    * Create or replace the table with the given columns and rows. Values are String, Int, Long,
+    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp with time zone
     */
   def replaceTableWithRows(table: String, columns: List[(String, DataType)], rows: List[List[Any]])(
       using Context
@@ -86,8 +86,8 @@ private[runner] trait FlowStageEngine:
   /** Whether the query returns at least one row */
   def hasRows(query: Relation)(using Context): Boolean
 
-  /** The values of a column of the table, as strings (None for NULL) */
-  def columnValues(table: String, column: String)(using Context): List[Option[String]]
+  /** The values of some columns of each row, as strings (None for NULL) */
+  def rowValues(table: String, columns: List[String])(using Context): List[List[Option[String]]]
 
   /** Whether the table exists and is readable */
   def tableExists(table: String): Boolean
@@ -210,6 +210,12 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
+      case _: DataType.TimestampType =>
+        db.dbType match
+          case DBType.Hive =>
+            "timestamp"
+          case _ =>
+            "timestamp with time zone"
       case _ =>
         "varchar"
 
@@ -277,20 +283,27 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     debug(s"Sensor poll:\n${poll}")
     db.queryJsonRows(poll).nonEmpty
 
-  override def columnValues(table: String, column: String)(using Context): List[Option[String]] = db
-    .queryJsonRows(s"""select "${column}" from ${quoted(table)}""")
+  override def rowValues(table: String, columns: List[String])(using
+      Context
+  ): List[List[Option[String]]] = db
+    .queryJsonRows(
+      s"""select ${columns.map(c => s"\"${c}\"").mkString(", ")} from ${quoted(table)}"""
+    )
     .map { row =>
-      JSON.parse(row) match
-        case o: JSONObject =>
-          o.get(column) match
-            case Some(JSONString(s)) =>
-              Some(s)
-            case Some(JSONNull) | None =>
-              None
-            case Some(other) =>
-              Some(other.toJSON)
-        case _ =>
-          None
+      val json = JSON.parse(row)
+      columns.map { column =>
+        json match
+          case o: JSONObject =>
+            o.get(column) match
+              case Some(JSONString(s)) =>
+                Some(s)
+              case Some(_: JSONNull) | None =>
+                None
+              case Some(other) =>
+                Some(other.toJSON)
+          case _ =>
+            None
+      }
     }
 
   override def tableExists(table: String): Boolean =
@@ -399,14 +412,15 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
     session.execute(query, rowLimit = 1).rows.nonEmpty
   )
 
-  override def columnValues(table: String, column: String)(using Context): List[Option[String]] =
-    locked(
-      session
-        .execute(tableRef(table), rowLimit = Int.MaxValue)
-        .rows
-        .map(row => row.get(column).flatMap(Option(_)).map(_.toString))
-        .toList
-    )
+  override def rowValues(table: String, columns: List[String])(using
+      Context
+  ): List[List[Option[String]]] = locked(
+    session
+      .execute(tableRef(table), rowLimit = Int.MaxValue)
+      .rows
+      .map(row => columns.map(c => row.get(c).flatMap(Option(_)).map(_.toString)))
+      .toList
+  )
 
   override def tableExists(table: String): Boolean = locked(session.hasTable(table))
 

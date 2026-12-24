@@ -33,8 +33,11 @@ case class ShellNeeds(
 
 /** The rules of `sh"..."` stages that hold before one runs */
 object ShellStage:
+  /** The setting that names the machine of a command */
+  val MachineKey = "machine"
+
   // The keys of ShellNeeds, and those of every stage that make sense for a command
-  private val needKeys  = List("machine", "cpus", "memory", "exclusive", "folder", "timeout")
+  private val needKeys  = List(MachineKey, "cpus", "memory", "exclusive", "folder", "timeout")
   private val otherKeys = List(
     "retries",
     "retry_delay",
@@ -94,7 +97,7 @@ object ShellStage:
             case _ =>
               expected(what)
         key match
-          case "machine" =>
+          case MachineKey =>
             needs.withMachine(string("the name of a machine, such as 'm1'"))
           case "folder" =>
             needs.withFolder(string("a folder on the machine, such as '~/work'"))

@@ -519,6 +519,13 @@ object WvletServerConfig:
 
 end WvletServerConfig
 
+/** What the script runners of all sessions share. A provider takes at most five parameters */
+private[server] class SessionServices(
+    val threads: ThreadManager,
+    val taskQueue: TaskQueue,
+    val machines: MachineTasks
+)
+
 object WvletServer extends LogSupport:
 
   /** How often the task queue resolves attempts whose worker stopped heartbeating */
@@ -779,8 +786,8 @@ object WvletServer extends LogSupport:
     .newSilentDesign
     .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
     .bindInstance[AccessControl](access)
-    .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
-      ProjectStore(projectsDir, authorizer)
+    .bindProvider { (authorizer: ProjectAuthorizer, machines: MachineTasks) =>
+      ProjectStore(projectsDir, authorizer, authorizeCommands = machines.requireDeploy)
     }
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
@@ -819,6 +826,7 @@ object WvletServer extends LogSupport:
         accessAudit = audit
       )
     }
+    .bindSingleton[SessionServices]
     // One script runner (compiler + executor) per client session, so concurrent sessions
     // racing `use` statements cannot corrupt each other's active engine (#1867). Explicit
     // provider: the idle-timeout parameter should not be DI-resolved
@@ -827,16 +835,17 @@ object WvletServer extends LogSupport:
           workEnv: WorkEnv,
           config: WvletScriptRunnerConfig,
           connectorProvider: ConnectorProvider,
-          threadManager: ThreadManager,
-          taskQueue: TaskQueue
+          services: SessionServices
       ) =>
         ScriptRunnerSessions(
           workEnv,
           config,
           connectorProvider,
-          threadManager,
-          taskQueue,
-          ScriptRunnerSessions.DefaultIdleTimeout
+          services.threads,
+          services.taskQueue,
+          ScriptRunnerSessions.DefaultIdleTimeout,
+          // Canceling the query interrupts its flow
+          services.machines.commandsOf(_, outlivesRun = false)
         )
     }
     // Durable server state: a restart marks the queries it interrupted as failed
@@ -897,9 +906,9 @@ object WvletServer extends LogSupport:
     }
 
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
-  private def jobDesign: Design = Design
+  private def jobDesign(access: AccessControl): Design = Design
     .newSilentDesign
-    .add(flowJobDesign)
+    .add(flowJobDesign(access))
     .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
@@ -914,7 +923,7 @@ object WvletServer extends LogSupport:
     .bindImpl[MachineApi, MachineApiImpl]
 
   // Each part is apart because the JVM limits the size of a method
-  private def flowJobDesign: Design = Design
+  private def flowJobDesign(access: AccessControl): Design = Design
     .newSilentDesign
     .bindProvider((queries: QueryService) => queries.admission)
     .bindProvider { (cluster: ServerCluster, profile: Profile) =>
@@ -928,11 +937,18 @@ object WvletServer extends LogSupport:
       (
           store: JobStore,
           admission: JobAdmission,
-          access: AccessControl,
           threads: ThreadManager,
-          cluster: StageCluster
+          cluster: StageCluster,
+          machines: MachineTasks
       ) =>
-        FlowJobs(store, admission, access, threads, cluster)
+        FlowJobs(
+          store,
+          admission,
+          access,
+          threads,
+          cluster,
+          machines.commandsOf(_, outlivesRun = true)
+        )
     }
     .onShutdown(_.close())
     .bindSingleton[QueueLimitStore]
@@ -942,8 +958,10 @@ object WvletServer extends LogSupport:
     .newSilentDesign
     .bindImpl[FrontendApi, FrontendApiImpl]
     .bindImpl[FileApi, FileApiImpl]
-    .bindImpl[FlowApi, FlowApiImpl]
     .bindImpl[TaskApi, TaskApiImpl]
+    .add(flowApiDesign)
+
+  private def flowApiDesign: Design = Design.newSilentDesign.bindImpl[FlowApi, FlowApiImpl]
 
   private def monitorDesign: Design = Design
     .newSilentDesign
@@ -1015,7 +1033,7 @@ object WvletServer extends LogSupport:
       .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .add(apiDesign)
-      .add(jobDesign)
+      .add(jobDesign(access))
       .add(machineDesign)
       .add(monitorDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))

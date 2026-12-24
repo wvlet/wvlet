@@ -265,12 +265,13 @@ class ProjectFlowRuns(
           spec,
           () =>
             val c = compiled.get()
-            (c.loaded, c.profile, c.principal.user)
+            (c.loaded, c.profile, c.principal)
           ,
           workEnv,
           runStore,
           taskQueue,
-          options.copy(project = spec.project, revision = spec.revision)
+          options.copy(project = spec.project, revision = spec.revision),
+          jobs.commands
         )
       }
 

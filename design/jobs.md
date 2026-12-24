@@ -67,6 +67,13 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 ## Flow runs
 
 - [`FlowJobs`](../wvlet-server/src/main/scala/wvlet/lang/server/job/FlowJobs.scala) submits every run the server starts, resumes, or fires. `FlowRunStore` keeps the run's stages and results; the job says who waits where, and ends as the run's record does. Runs of other processes and of `run flow` statements are not jobs.
+- `sh"..."` stages run through [`MachineCommands`](../wvlet-server/src/main/scala/wvlet/lang/server/job/MachineCommands.scala), a `CommandRunner` that submits each command to `MachineTasks` as the user the run executes as. The id of the item's attempt is the job id, so a resumed run finds the task it left: `submit` starts nothing new for it, and a stage keeps no other record of its tasks.
+  - A LOST task is an `uncertain` item, never a failed one, since it may have done its work.
+  - When the server stops, the batch leaves its tasks running (`ActivityExecutor.outlivesBatch`). A cancel, a flow `timeout:`, or a deleted run stops them. So does the end of a query with `run flow`, which nothing can resume. An interruption alone looks the same in all of these cases, so whoever stops a run for good says so first (`FlowExecutor.stoppedRuns`).
+  - Submitting and canceling run to their end when the thread is interrupted (`Uninterruptible`): the job store may write a task although its caller was interrupted, and nobody would know of it.
+  - A resumed run first records how the tasks ended that no run waited for (`BatchExecutor.recordEnded`), so that failed and canceled ones run again. Canceling a run that no process executes stops its tasks by the item store (`WorkFolderFlowRuns.stopCommands`).
+  - Deploying a project checks `run_task` for the machines its files name (`machinesOf`), and each submission checks it again. The first check is a convenience: only the second protects a machine.
+  - Values reach the script only as quoted assignments before it ([`ShellCommand`](../wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/ShellCommand.scala)). `ShellLexer` is a list of what is allowed around them: refuse new syntax there unless `ShellCommandTest` shows with hostile values in a real bash that it is safe.
 - Only with a queues file (`QueueConfig.isConfigured`) do runs wait and take slots. Without one they start at once and count against nothing, and a run over `concurrency:` is skipped, as with the local CLI.
 - `concurrency:` has two gates with a queues file: the flow's own queue, and `claimRunSlot` in the run store, where the executor waits (`waitForRunSlot`) for runs of other processes.
 - Unlike queries, a run is written to the store before its submission returns, and as started before it starts: a queued run survives a restart (`JobWrite.Requeue` gives it a new attempt), so a run must never look queued once it ran. A run that ended without a run record (the server stopped while it waited in `claimRunSlot`) is shown from its job, so it can still be resumed. Close `FlowJobs` before the thread pool, or waiting runs start during the shutdown.
@@ -74,7 +81,7 @@ A task is a shell command (`JobSpec.task`) that runs on a machine outside the se
 - One run never executes twice at once: `FlowJobs.runs` holds a run id until its job ended, and until then `FlowApi` shows the run as running even if its record is final.
 - A run that has to wait drops what it compiled at submission and compiles again when it starts, a project's run from its recorded revision.
 - A run belongs to its caller, a scheduled one to the project's run-as principal. A schedule that finds its queue full saves a `skipped` run.
-- Gate: `./sbt "server/testOnly *ProjectFlowRunsTest *FlowApiImplTest *WvletServerFlowAccessTest"`.
+- Gate: `./sbt "server/testOnly *ProjectFlowRunsTest *FlowApiImplTest *WvletServerFlowAccessTest *MachineCommandsTest"` and `"runnerJVM/testOnly *FlowShellTest"`.
 
 ## Queue rules
 
