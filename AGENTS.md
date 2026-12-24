@@ -9,7 +9,7 @@
 - `./sbt` opens the sbt shell. `./sbt compile`, `./sbt test`.
 - Format: `./sbt scalafmtAll`, and `./sbt scalafmtSbt` for `*.sbt` files (CI runs `scalafmtCheckAll` and `scalafmtSbtCheck`). `scalafmtOnly` needs an absolute path, one file per call.
 - Compile one platform: `./sbt "projectJVM/Test/compile"`, `projectJS/...`, `projectNative/...`.
-- Module tests: `./sbt "langJVM/test"`, `"runnerJVM/test"`, `"engineJVM/test"`, `"langJS/test"`. One class: `./sbt "langJVM/testOnly *SqlParserTest"` (keep the quotes so the shell does not glob `*`).
+- Module tests: `./sbt "langJVM/test"`, `"runnerJVM/test"`, `"engineJVM/test"`, `"langJS/test"`. One class: `./sbt "langJVM/testOnly *DataTypeParserTest"` (keep the quotes so the shell does not glob `*`).
 - Spec files: `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"` (wildcards like `query*.wv` work). More runners are in [testing](design/testing.md).
 - On another machine (`WVLET_TEST_HOST=<ssh host>`): `scripts/remote-test 'runnerJVM/testOnly *FlowTest'`, or `scripts/remote-test --full` for the format and CI's Scala 3 tests. With `WVLET_TEST_QUEUE` set, runs wait in the job queue. See [testing](design/testing.md#tests-on-another-machine).
 - Debug logs: append `-- -l debug`; SQL generator trace: `-L *GenSQL=trace`.
