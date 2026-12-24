@@ -15,6 +15,7 @@ package wvlet.lang.engine
 package bench
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -73,10 +74,11 @@ class EngineBenchMainTest extends UniTest:
           db = s"${out}/db",
           dataDir = "spec/tpch/data",
           outDir = out
-        )
+        ),
+        Nil
       )
       // Three arms, a warm-up and one run each
-      Files.readAllLines(Paths.get(out, s"upserts-${pattern}-sf1.tsv")).size shouldBe
+      Files.readAllLines(Paths.get(out, s"upserts-${pattern}-2-sf1.tsv")).size shouldBe
         1 + UpsertBench.queries.size * 3 * 2
     }
   }
@@ -103,6 +105,11 @@ class EngineBenchMainTest extends UniTest:
       )
       Files.readAllLines(Paths.get(opts.outDir, "tpch-sf1-ab.tsv")).size shouldBe 3
     }
+    // A database loaded at another scale isn't taken for this one
+    val nation = ParquetSource("nation", "spec/tpch/data/nation.parquet")
+    intercept[BenchFailed](
+      LStoreBench.loadOnce(LStoreBench.open(s"${out}/db"), "nation", nation, 10)
+    )
   }
 
   test("require dist's data folder and check its optimizations before starting a JVM") {

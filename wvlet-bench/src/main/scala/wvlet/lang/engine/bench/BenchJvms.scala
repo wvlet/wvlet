@@ -201,7 +201,7 @@ object BenchJvms extends LogSupport:
             ).mkString("\n")
           )
     }
-    Seq(".runs.tsv", ".passes.tsv").foreach { suffix =>
+    Seq(".runs.tsv", "-ab.runs.tsv", ".passes.tsv").foreach { suffix =>
       val files = dirs.map(r.file(_, suffix)).zipWithIndex.filter(_._1.exists())
       if files.nonEmpty then
         val tables = files.map((f, i) => (readTsv(f), i + 1))

@@ -66,8 +66,31 @@ private[bench] object LStoreBench extends LogSupport:
     w.refresh()
     w
 
-  /** Loads `source` as table `table` in one commit, in its row order */
-  def load(w: LogWarehouse, table: String, source: TableSource): Unit =
+  /** The table property that tells what a table was loaded from, set once it is complete */
+  val LoadedProperty = "bench.loaded"
+
+  /** Whether table `table` is complete. One loaded from something else than `from` is an error */
+  def isLoaded(w: LogWarehouse, table: String, from: String): Boolean =
+    w.exists(table) && (
+      w.propertiesAt(table, w.catalog.latest.seq).flatMap(_.get(LoadedProperty)) match
+        case Some(`from`) =>
+          true
+        case None | Some("") =>
+          false
+        case Some(other) =>
+          throw BenchFailed(
+            s"${table} in ${w.root} is ${other}, not ${from}: use another database folder"
+          )
+    )
+
+  /** Loads `source` as table `table` in one commit, unless it is there */
+  def loadOnce(w: LogWarehouse, table: String, source: ParquetSource, sf: Double): Unit =
+    val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}"
+    if !isLoaded(w, table, from) then
+      load(w, table, source, from)
+
+  // Loads the rows of `source` in their order
+  private def load(w: LogWarehouse, table: String, source: TableSource, from: String): Unit =
     val start                  = System.nanoTime()
     val splits                 = source.scanSplits(ScanSpec())
     val parts: Iterator[Batch] = splits
@@ -96,6 +119,7 @@ private[bench] object LStoreBench extends LogSupport:
       }
       if pending.nonEmpty || !written then
         flush()
+      w.setProperties(table, Map(LoadedProperty -> from))
       w.endTransaction(publish = true)
     catch
       case e: Throwable =>
@@ -249,13 +273,10 @@ private[bench] object UpsertBench extends LogSupport:
     )
   )
 
-  private def compile(sql: String): (Relation, Context) =
-    val unit = CompilationUnit.fromSqlString(sql)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-      .compileSingleUnit(unit)
-    if r.hasFailures then
-      throw r.failureException
-    (queryOf(unit).get, r.context)
+  private def compile(sql: String): (Relation, Context) = compileQuery(
+    CompilationUnit.fromSqlString(sql),
+    "The query"
+  )
 
   private def rowsOf(e: WvletEngine, sql: String): Seq[String] =
     val (q, ctx) = compile(sql)
@@ -282,14 +303,13 @@ private[bench] object UpsertBench extends LogSupport:
   private def load(o: UpsertBenchOption, w: LogWarehouse, dataDir: String): Unit =
     def source(t: String) = ParquetSource(t, s"${dataDir}/${t}.parquet")
     val lineitem          = source("lineitem")
-    val e                 = WvletEngine()
+    Seq("orders", "lineitem").foreach(t => LStoreBench.loadOnce(w, t, source(t), o.sf))
+    val e = WvletEngine()
     e.catalog.register(lineitem)
     lazy val maxKey = rowsOf(e, "select max(l_orderkey) as k from lineitem").head.toLong
-    if !w.exists("orders") then
-      LStoreBench.load(w, "orders", source("orders"))
-    val columns = lineitem
-      .schema
-      .names
+    val names       = lineitem.schema.names
+    val keyAt       = keys.map(names.indexOf(_)).toArray
+    val columns     = names
       .map {
         case "l_quantity" =>
           "cast(l_quantity + 1 as decimal(15,2)) as l_quantity"
@@ -297,54 +317,44 @@ private[bench] object UpsertBench extends LogSupport:
           c
       }
       .mkString(", ")
+    // Makes table `t` once from a clone of table `of`, which shares its data files
+    def changedClone(t: String, of: String)(change: => Unit): Unit =
+      if !LStoreBench.isLoaded(w, t, t) then
+        if w.exists(t) then
+          w.drop(t)
+        w.refresh()
+        w.cloneTable(t, of, None)
+        w.setProperties(t, Map(LStoreBench.LoadedProperty -> ""))
+        change
+        w.setProperties(t, Map(LStoreBench.LoadedProperty -> t))
+        w.refresh()
+        val view   = w.catalog.latest
+        val id     = view.tableNamed(t, None).get._1
+        val files  = view.files(id).map(_._2.file)
+        val hidden = view.deleteFiles(id).map(_._2.file.rows)
+        info(
+          s"${t}: ${files.size} data files, ${files.map(_.bytes).sum >> 20} MB, ${hidden
+              .size} delete files of ${hidden.sum} keys"
+        )
     o.percentages
       .foreach { p =>
         val (deletes, compacted) = tableNames(o, p)
-        // The commit that marks a table as complete comes last
-        def isLoaded(t: String) = w.exists(t) && w.tableState(t).exists(_ => done(w, t))
-        Seq(deletes -> false, compacted -> true)
-          .filterNot((t, _) => isLoaded(t))
-          .foreach { (t, compact) =>
-            LStoreBench.load(w, t, lineitem)
-            (0 until o.commits).foreach { c =>
-              val (q, ctx) = compile(
-                s"select ${columns} from lineitem where ${upserted(
-                    o.pattern,
-                    p,
-                    c,
-                    o.commits,
-                    maxKey
-                  )}"
-              )
-              val rows    = e.execute(q)(using ctx).batches.filter(_.size > 0)
-              val keyAt   = keys.map(lineitem.schema.names.indexOf(_)).toArray
-              val deleted = rows.map(_.select(keyAt))
-              w.upsertByKey(t, lineitem.schema, keys, deleted, rows)
-            }
-            if compact then
-              w.rewriteFiles(t, RewriteOptions().withDeleteCoverage(0))
-            w.setProperties(t, Map(DoneProperty -> "true"))
-            w.refresh()
-            val view  = w.catalog.latest
-            val id    = view.tableNamed(t, None).get._1
-            val files = view.files(id).map(_._2.file)
-            info(
-              s"${t}: ${files.size} data files, ${files.map(_.bytes).sum >> 20} MB, ${view
-                  .deleteFiles(id)
-                  .size} delete files of ${view.deleteFiles(id).map(_._2.file.rows).sum} keys"
-            )
+        changedClone(deletes, "lineitem") {
+          (0 until o.commits).foreach { c =>
+            val changed  = upserted(o.pattern, p, c, o.commits, maxKey)
+            val (q, ctx) = compile(s"select ${columns} from lineitem where ${changed}")
+            val rows     = e.execute(q)(using ctx).batches.filter(_.size > 0)
+            w.upsertByKey(deletes, lineitem.schema, keys, rows.map(_.select(keyAt)), rows)
           }
+        }
+        changedClone(compacted, deletes) {
+          w.rewriteFiles(compacted, RewriteOptions().withDeleteCoverage(0))
+        }
       }
 
   end load
 
-  private val DoneProperty = "bench.loaded"
-
-  private def done(w: LogWarehouse, t: String): Boolean = w
-    .propertiesAt(t, w.catalog.latest.seq)
-    .exists(_.contains(DoneProperty))
-
-  def run(o: UpsertBenchOption): Unit =
+  def run(o: UpsertBenchOption, environment: Seq[String]): Unit =
     val dataDir = Option(o.dataDir).filter(_.nonEmpty).getOrElse(prepareData(o.sf))
     val root    = Option(o.db)
       .filter(_.nonEmpty)
@@ -352,18 +362,31 @@ private[bench] object UpsertBench extends LogSupport:
     val w = LStoreBench.open(root, o.s3Settings)
     load(o, w, dataDir)
     if !o.loadOnly then
-      time(o, w)
+      time(o, w, environment)
 
-  private def time(o: UpsertBenchOption, w: LogWarehouse): Unit =
+  // The engine over the tables of `w` with the optimizations `ab` off
+  private def engineWithout(ab: String, o: UpsertBenchOption, w: LogWarehouse): WvletEngine =
+    val options = OptimizerOptions
+      .fromSystem()
+      .withDisabled(OptimizerOptions.parse(ab).disabled.toSeq*)
+    val e        = WvletEngine(optimizer = options, s3 = o.s3Settings)
+    val property = OptimizerOptions.PropertyName
+    val before   = sys.props.get(property)
+    // A warehouse reads the system's options as it makes its tables
+    sys.props(property) = options.disabled.map(_.name).mkString(",")
+    try register(e, LStoreBench.open(w.root, o.s3Settings))
+    finally
+      before match
+        case Some(v) =>
+          sys.props(property) = v
+        case None =>
+          sys.props.remove(property)
+    e
+
+  private def time(o: UpsertBenchOption, w: LogWarehouse, environment: Seq[String]): Unit =
     val on = WvletEngine(s3 = o.s3Settings)
     register(on, w)
-    val off = Option(o.ab)
-      .filter(_.nonEmpty)
-      .map(ab =>
-        on.withOptimizer(
-          OptimizerOptions.fromSystem().withDisabled(OptimizerOptions.parse(ab).disabled.toSeq*)
-        )
-      )
+    val off    = Option(o.ab).filter(_.nonEmpty).map(engineWithout(_, o, w))
     val picked = EngineBenchMain.list(o.queries).toSet
     val key    = rowsOf(on, "select max(o_orderkey) as k from orders").head.toLong / 2 / 32 * 32 + 1
     val lines  = Seq.newBuilder[String]
@@ -417,7 +440,12 @@ private[bench] object UpsertBench extends LogSupport:
         )
     end for
     File(o.outDir).mkdirs()
-    val tsv = File(o.outDir, s"upserts-${o.pattern}-sf${sfLabel(o.sf)}.tsv").toPath
+    val name = s"upserts-${o.pattern}-${o.commits}-sf${sfLabel(o.sf)}"
+    val tsv  = File(o.outDir, s"${name}.tsv").toPath
+    Files.writeString(
+      File(o.outDir, s"${name}.env.txt").toPath,
+      (environment ++ machineLines).mkString("", "\n", "\n")
+    )
     Files.writeString(tsv, lines.result().mkString("", "\n", "\n"))
     info(s"Medians of ${o.runs} runs, x compacted:\n${report.result().mkString("\n")}")
     info(s"Wrote ${tsv}")

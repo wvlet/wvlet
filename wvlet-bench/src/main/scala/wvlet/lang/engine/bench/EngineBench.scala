@@ -89,9 +89,11 @@ object EngineBench extends LogSupport:
     require(!(abOff.isDefined && cluster.isDefined), "--ab and --cluster can't be used together")
 
     require(
-      lstore.isEmpty ||
-        (abOff.isEmpty && cluster.isEmpty && !cold && keys != BenchKeys.PrimaryOnly),
-      "--lstore can't be used with --ab, --cluster, --cold, or --keys pk"
+      lstore.isEmpty || (
+        abOff.isEmpty && cluster.isEmpty && !cold && keys != BenchKeys.PrimaryOnly &&
+          stats == BenchStats.Cached
+      ),
+      "--lstore can't be used with --ab, --cluster, --cold, --keys pk, or --stats"
     )
 
     require(
@@ -221,15 +223,10 @@ object EngineBench extends LogSupport:
             .filter(_.nonEmpty)
             .getOrElse(s"target/lstore-${label}-sf${sfLabel(opts.sf)}")
         )
-        tables
-          .filterNot(w.exists)
-          .foreach(t =>
-            LStoreBench.load(
-              w,
-              t,
-              catalog.ParquetSource(t, folder(t).getOrElse(s"${dataDir}/${t}.parquet"))
-            )
-          )
+        tables.foreach { t =>
+          val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
+          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf)
+        }
         w
       def newEngine(): WvletEngine =
         val e = WvletEngine(baseDir = specPath, accelerator = accelerator)
@@ -655,6 +652,10 @@ object EngineBench extends LogSupport:
       clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
+      if opts.lstore.isDefined then
+        val bad = abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
+        if bad.nonEmpty then
+          throw BenchFailed(s"Failed, or other row counts than Parquet: ${bad.mkString(", ")}")
       withContents
     finally
       worker.shutdownNow()
@@ -1131,13 +1132,19 @@ object EngineBench extends LogSupport:
         duck += s"${rs.getString(1)}=${rs.getString(2)}"
     finally
       st.close()
+    // --lstore tells neither side any key
+    val reportedKeys =
+      if opts.lstore.isDefined then
+        BenchKeys.NoKeys
+      else
+        opts.keys
     val rt    = Runtime.getRuntime
     val lines =
       opts.environment ++ machineLines ++
         Seq(
           s"engine: parallelism ${exec
               .TaskRunner
-              .configuredParallelism(rt.availableProcessors())}, keys ${opts.keys}, cold ${opts
+              .configuredParallelism(rt.availableProcessors())}, keys ${reportedKeys}, cold ${opts
               .cold}, stats ${opts.stats}",
           s"duckdb: ${duck.result().mkString(", ")}${
               if opts.duckdbDefaults then
@@ -1225,6 +1232,17 @@ object EngineBench extends LogSupport:
         os.getProcessCpuTime
       case _ =>
         0L
+
+  /** Compiles a query that reads registered tables only; `what` names it in an error */
+  private[bench] def compileQuery(unit: CompilationUnit, what: String): (Relation, Context) =
+    val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+      .compileSingleUnit(unit)
+    if r.hasFailures then
+      throw BenchFailed(s"${what}: ${r.failureReport.values.mkString("\n")}")
+    val q = queryOf(unit).getOrElse(
+      throw BenchFailed(s"${what} is not a query: ${unit.sourceFile.getContentAsString}")
+    )
+    (q, r.context)
 
   def timed(body: => Long): (Double, Long) =
     val start = System.nanoTime()

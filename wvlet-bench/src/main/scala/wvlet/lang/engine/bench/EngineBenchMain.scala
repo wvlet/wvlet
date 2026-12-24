@@ -618,7 +618,7 @@ class EngineBenchMain:
     require(jvm.jvms == 1, s"upserts runs in one JVM: leave out --jvms (got ${jvm.jvms})")
     opts.validate()
     BenchJvms.runOrLaunch(jvm, None) {
-      UpsertBench.run(opts)
+      UpsertBench.run(opts, commandLines)
     }
 
   @command(description =
