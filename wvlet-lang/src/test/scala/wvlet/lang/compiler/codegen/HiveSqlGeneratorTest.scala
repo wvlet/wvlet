@@ -89,6 +89,21 @@ class HiveSqlGeneratorTest extends UniTest:
     sql shouldNotContain "(values"
   }
 
+  test("should name the columns of a table value with Hive's table function") {
+    printSQL("select * from (values (1, 10)) as t(id, x)") shouldContain
+      "from table(values (1, 10)) as t(id, x)"
+    printSQL("select * from (values (1, 10)) as t") shouldContain "from (values (1, 10)) as t"
+    printSQL("select * from (values (1, 10))") shouldContain "from (values (1, 10)) as wv_values"
+    printSQL("select * from (values (1)) cross join (values (2))") shouldContain
+      "(values (2)) as wv_values2"
+    printSQL("select * from (values 1, 2) as t(id)") shouldContain
+      "from table(values (1), (2)) as t(id)"
+    generateSQL("from [[1, 10]] as t(id, x)").replaceAll("\\s+", " ") shouldContain
+      "from table(values (1, 10)) as t(id, x)"
+    printSQL("select * from (values (1, 10)) as t(id, x)", DBType.DuckDB) shouldContain
+      "from (values (1, 10)) as t(id, x)"
+  }
+
   test("should quote identifiers with backquotes for Hive") {
     printSQL("select a as \"order count\" from t") shouldBe "select a as `order count` from t"
     printSQL("select \"a`b\" from \"my table\" as \"x y\"") shouldBe
@@ -124,7 +139,7 @@ class HiveSqlGeneratorTest extends UniTest:
       printSQL("select x from (select a as x from t) as s", t) shouldNotContain "( ("
       printSQL("select x from (select a from t union all select b from u) as s", t) shouldNotContain
         "( ("
-      printSQL("select * from (values (1, 2)) as t(a, b)", t) shouldContain "from (values (1, 2"
+      printSQL("select * from (values (1, 2)) as t(a, b)", t) shouldContain "(values (1, 2"
       printSQL("select * from (select * from (values (1, 2)) as t(a, b)) as s", t).replace(
         "( ",
         "("

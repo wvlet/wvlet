@@ -1817,13 +1817,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         v.relationType match
           case s: SchemaType if s.isFullyNamed =>
             // VALUES with alias and schema
-            val tableAlias: Doc = tableAliasOf(
-              NameExpr.fromString(s.typeName.name),
-              Some(s.columnTypes)
-            )
-            selectAll(group(wl(paren(values(v)), "as", tableAlias)), block)
+            val alias = NameExpr.fromString(s.typeName.name)
+            selectAll(tableValue(v, Some(alias), Some(s.columnTypes)), block)
           case _ =>
-            selectAll(paren(values(v)), block)
+            selectAll(tableValue(v, None, None), block)
       case a: AliasedRelation =>
         val tableAlias: Doc = tableAliasOf(a)
 
@@ -1838,7 +1835,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             selectAll(group(wl(unnest(u), "as", tableAlias)), block)
           case v: Values =>
             // VALUES with alias needs parentheses
-            selectAll(group(wl(paren(values(v, a.columnNames)), "as", tableAlias)), block)
+            selectAll(tableValue(v, Some(a.alias), columnNamesOf(a)), block)
           case child =>
             selectAll(
               group(wl(relation(child, SQLBlock())(using InSubQuery), "as", tableAlias)),
@@ -3336,20 +3333,23 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   private def tableAliasOf(a: AliasedRelation)(using sc: SyntaxContext): Doc = tableAliasOf(
     a.alias,
-    a.columnNames
-      .orElse(
-        // A table val has column names, which its values alone don't
-        a.child match
-          case v: Values =>
-            v.relationType match
-              case s: SchemaType if s.isFullyNamed =>
-                Some(s.columnTypes)
-              case _ =>
-                None
-          case _ =>
-            None
-      )
+    columnNamesOf(a)
   )
+
+  private def columnNamesOf(a: AliasedRelation): Option[List[NamedType]] = a
+    .columnNames
+    .orElse(
+      // A table val has column names, which its values alone don't
+      a.child match
+        case v: Values =>
+          v.relationType match
+            case s: SchemaType if s.isFullyNamed =>
+              Some(s.columnTypes)
+            case _ =>
+              None
+        case _ =>
+          None
+    )
 
   private def indented(d: Doc): Doc = nest(maybeNewline + d)
 
@@ -3853,6 +3853,31 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end groupBy
 
+  private var unnamedValues = 0
+
+  // Table values joined in one FROM need different aliases
+  private def nextValuesAlias(): String =
+    unnamedValues += 1
+    if unnamedValues == 1 then
+      "wv_values"
+    else
+      s"wv_values${unnamedValues}"
+
+  /** A table value in FROM, with its alias and the names of its columns */
+  private def tableValue(v: Values, alias: Option[NameExpr], columns: Option[List[NamedType]])(using
+      sc: SyntaxContext
+  ): Doc =
+    val rows = paren(values(v, columns))
+    dbType match
+      case DBType.Hive if columns.isEmpty || v.rows.isEmpty =>
+        // Hive requires an alias, and rejects one that starts with an underscore
+        group(wl(rows, "as", alias.map(expr).getOrElse(text(nextValuesAlias()))))
+      case DBType.Hive =>
+        // The alias of a table function can name the columns, that of a subquery can't
+        group(wl(text("table") + rows, "as", alias.map(tableAliasOf(_, columns))))
+      case _ =>
+        alias.fold(rows)(a => group(wl(rows, "as", tableAliasOf(a, columns))))
+
   /** The rows of a table value, whose alias has the column names `aliased` */
   private def values(values: Values, aliased: Option[List[NamedType]] = None)(using
       sc: SyntaxContext
@@ -3860,7 +3885,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     val columns =
       values.schema match
         case s: SchemaType if s.columnTypes.nonEmpty =>
-          s.columnTypes
+          aliased match
+            case Some(names) if names.size == s.columnTypes.size =>
+              s.columnTypes.zip(names).map((c, n) => c.copy(name = n.name))
+            case _ =>
+              s.columnTypes
         case _ =>
           aliased.getOrElse(Nil)
     if values.rows.isEmpty && columns.nonEmpty then
@@ -3871,6 +3900,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         .map {
           case a: ArrayConstructor =>
             paren(cl(a.values.map(expr)))
+          case other if dbType == DBType.Hive =>
+            paren(expr(other))
           case other =>
             expr(other)
         }
@@ -3879,13 +3910,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   // SQL has no VALUES without rows
   private def noRows(columns: List[NamedType])(using sc: SyntaxContext): Doc =
     val nulls = columns.map { c =>
-      val n = NullLiteral(NoSpan)
-      expr(
+      val n     = NullLiteral(NoSpan)
+      val value = expr(
         if c.dataType.isResolved then
           Cast(n, c.dataType, span = NoSpan)
         else
           n
       )
+      // The alias of a subquery has no column names in Hive
+      if dbType == DBType.Hive && !c.name.isEmpty then
+        wl(value, "as", sqlName(NameExpr.quotedName(c.name.name)))
+      else
+        value
     }
     wl("select", cl(nulls), "where", "1 = 0")
 
