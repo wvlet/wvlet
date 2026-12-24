@@ -245,6 +245,10 @@ theorem load_filter_le (q : Placed → Bool) (running : List Placed) (m : Nat) :
   simp only [load, on, List.length_map]
   exact (List.filter_sublist.filter _).length_le
 
+/-- Changes the machines a waiting task may use: a grant changed, or something outside locked one. -/
+def allow (id : Nat) (machines : List Nat) (s : State) : State :=
+  { s with waiting := s.waiting.map fun t => if t.id = id then { t with machines } else t }
+
 /-! ## The system -/
 
 inductive Event where
@@ -252,12 +256,14 @@ inductive Event where
   | start (live : Nat → Bool)
   | remove (id : Nat)
   | giveBack (id : Nat)
+  | allow (id : Nat) (machines : List Nat)
 
 def Event.apply (machine : Nat → Machine) : Event → State → State
   | .submit t, s => Placement.submit t s
   | .start live, s => ((startNext ⟨machine, live⟩ s).map (·.2)).getD s
   | .remove id, s => Placement.remove id s
   | .giveBack id, s => Placement.giveBack id s
+  | .allow id ms, s => Placement.allow id ms s
 
 inductive Reachable (machine : Nat → Machine) : State → Prop where
   | init : Reachable machine ⟨[], []⟩
@@ -303,6 +309,7 @@ theorem always_fits {machine : Nat → Machine} {s : State} (h : Reachable machi
   | step e _ ih =>
     cases e with
     | submit t => exact ih
+    | allow id ms => exact ih
     | remove id => exact fits_filter _ ih
     | giveBack id =>
       simp only [Event.apply, giveBack]

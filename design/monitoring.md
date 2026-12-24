@@ -96,7 +96,7 @@ Gate: `./sbt "server/testOnly *MonitorApiTest *PeriodicAuditTest"`, over HTTP on
 - Command lines can hold secrets, so the sampler redacts them before they leave the machine. Don't read a process's environment, and don't store text that `redact` didn't see.
 - The sampler must cost less than 1% of a core, or it disturbs the benchmarks it watches. The collector prints the CPU time it used at the end.
 - The server refuses a request over 64 KB, which limits the tasks per sample (`MAX_TASKS`) and the length of a command.
-- `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step.
+- `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step. A run that is a task of the [job queue](jobs.md#tasks-on-machines) writes none, or the Machines page would show it twice.
 - What the CI collector has done is read from the tables, never kept elsewhere, so that a restart fills the gap since the last run (up to `days`) without duplicates. Mark a run complete (`jobs_recorded_at`) only after its jobs are written.
 - GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. Following live runs always goes on, and the backfill stops while fewer than `reserve` calls are left. A run costs a call, since only the REST API tells when a job was queued.
 - The collector deletes samples and ended tasks older than `keep_days` (default 90), and CI rows too.
