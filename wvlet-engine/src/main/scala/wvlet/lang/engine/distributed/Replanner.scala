@@ -397,10 +397,14 @@ object Replanner:
       case f: Filter =>
         probeKeys(f.child, keys)
       case x: Project =>
-        val sources = keys.map(k => x.exprs(x.columns.indexWhere(_.id == k)).expr)
-        val columns = sources.collect { case c: ColRef =>
-          ColumnId(c.index)
-        }
+        // A key of a join's build side is no column here
+        val columns = keys
+          .map(k => x.columns.indexWhere(_.id == k))
+          .filter(_ >= 0)
+          .map(x.exprs(_).expr)
+          .collect { case c: ColRef =>
+            ColumnId(c.index)
+          }
         if columns.size == keys.size then
           probeKeys(x.child, columns)
         else

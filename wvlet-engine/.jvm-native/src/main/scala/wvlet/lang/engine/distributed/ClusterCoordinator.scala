@@ -1437,9 +1437,11 @@ class ClusterCoordinator(
     // waiting to map their buckets from statistics, the bucket assignments made, and the stages
     // whose tasks are queued
     private val pendingBroadcast = mutable.LinkedHashSet.empty[Int]
-    private val unmapped         = mutable.LinkedHashSet.empty[Int]
-    private val assignments      = mutable.Map.empty[Int, BucketAssignment]
-    private val queued           = mutable.Set.empty[Int]
+    // Whether each stage that could merge into its consumer does (distributed_copartitioned_joins)
+    private val mergeDecisions = mutable.Map.empty[Int, Boolean]
+    private val unmapped       = mutable.LinkedHashSet.empty[Int]
+    private val assignments    = mutable.Map.empty[Int, BucketAssignment]
+    private val queued         = mutable.Set.empty[Int]
     // Probe stages waiting for their build's keys, and the builds' key columns
     private val pendingFilters = mutable.LinkedHashMap.empty[Int, IndexedSeq[StageJoinFilter]]
 
@@ -1794,7 +1796,7 @@ class ClusterCoordinator(
           }
         if copartitionedJoins then
           Replanner
-            .copartitioned(stages, mergesUnexchanged)
+            .copartitioned(stages, (p, c) => mergesUnexchanged(p, c) && decidesMerge(p, true))
             .foreach { (p, c) =>
               changed = true
               replaceProbe(Replanner.mergeCopartitioned(stages, p, c), p, c)
@@ -1839,7 +1841,8 @@ class ClusterCoordinator(
           .foreach { s =>
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
-              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage)))
+              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage))) &&
+              !(copartitionedJoins && mayMerge(s.id) && decidesMerge(s.id, false))
             then
               queued += s.id
               changed = true
@@ -1884,6 +1887,25 @@ class ClusterCoordinator(
       !queued(p) && !queued(c) && !keyColumns.contains(p) && !pendingBroadcast(p) &&
         !pendingFilters.contains(p) && !pendingFilters.contains(c) && !inBroadcast(p) &&
         !broadcastStages.exists(_._3 == c)
+
+    private def mayMerge(stage: Int): Boolean =
+      Replanner.copartitioned(stages, (p, _) => p == stage).nonEmpty
+
+    // Whether stage `p` merges into its consumer: `merge`, or as an earlier coordinator recorded
+    private def decidesMerge(p: Int, merge: Boolean): Boolean = mergeDecisions.getOrElseUpdate(
+      p, {
+        val made =
+          decide(s"merge-${p}")(
+            Array(
+              if merge then
+                1.toByte
+              else
+                0.toByte
+            )
+          )
+        made(0) != 0
+      }
+    )
 
     // Run `next`, the plan with stage `probe` merged into its consumer `c`
     private def replaceProbe(next: StagePlan, probe: Int, c: Int): Unit =
