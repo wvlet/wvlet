@@ -33,11 +33,12 @@ Lane: Standard. It decides what is deleted, so it needs approval.
 - It checks everything again when a branch or an export was dropped, and at least every 30 days.
 - Before it deletes a file it reads every set that isn't ruled out, so a wrong record can only delay a deletion.
 
-**Found while building: the truncation check (needs a decision)**
+**The truncation check reads each set once**
 
 - Before a pass deletes old log batches, it reads every partition set of the root to check that the root is intact ([lstore-format.md](../design/lstore-format.md), log truncation). The first PR let it reuse the sets expiry had just read. When expiry skips sets, truncation reads them itself.
 - A set never changes after it is written, and its checksum is in the root. A set checked by an earlier pass only has to exist still, which the listing of `partition_sets/` shows with its size.
-- Option: the same small record names the sets already checked. A pass reads only the others, and compares the rest with the listing. A full check runs every 30 days.
+- The same small record (`retention/checked.json`) names the sets already checked. A pass reads only the others, and compares the rest with the listing. A full check runs every 30 days.
+- The record also names the files that only an export holds. Once a root leaves such a file out, few other places name it, so a pass knows to look for it when the export lets go.
 
 ## Alternatives and Why Not?
 
