@@ -255,6 +255,8 @@ object AccessCheck extends Phase("access-check"):
         SecurableObject.org(name.fullName)
       case "project" if parts == 1 =>
         SecurableObject.project(name.fullName)
+      case "machine" if parts == 1 =>
+        SecurableObject.machine(name.fullName)
       case _ =>
         invalid
 
@@ -366,7 +368,7 @@ object AccessCheck extends Phase("access-check"):
             case SecurableObject.Table(c, _, _) =>
               g.serves(conn, c)
             case _: SecurableObject.Connection | _: SecurableObject.Org |
-                _: SecurableObject.Project =>
+                _: SecurableObject.Project | _: SecurableObject.Machine =>
               true
         }
 

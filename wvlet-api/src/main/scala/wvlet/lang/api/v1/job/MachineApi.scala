@@ -1,0 +1,163 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.api.v1.job
+
+import wvlet.uni.http.RequestAttributes
+import wvlet.uni.http.router.RxRouter
+import wvlet.uni.http.router.RxRouterProvider
+
+import java.time.Instant
+
+/**
+  * A machine that runs tasks.
+  *
+  * @param cpus
+  *   the CPUs its tasks may use together
+  * @param memoryBytes
+  *   the memory its tasks may use together
+  * @param isConnected
+  *   whether its runner answers now. Its tasks wait while it doesn't
+  * @param lastSeenAt
+  *   when its runner last called, since the server started
+  * @param usedCpus
+  *   the CPUs set aside for the tasks it has now
+  * @param usedMemoryBytes
+  *   the memory set aside for them
+  * @param tasks
+  *   how many tasks it has now
+  */
+case class MachineInfo(
+    name: String,
+    cpus: Int,
+    memoryBytes: Long,
+    isConnected: Boolean = false,
+    lastSeenAt: Option[Instant] = None,
+    usedCpus: Int = 0,
+    usedMemoryBytes: Long = 0,
+    tasks: Int = 0
+)
+
+case class MachineList(machines: Seq[MachineInfo] = Nil)
+
+/** A task that a runner has. Reports of another attempt change nothing */
+case class TaskAttempt(jobId: String, attemptId: String)
+
+/** Asks for a task of `machine`, for at most `waitMillis` */
+case class TaskLeaseRequest(machine: String, waitMillis: Long = 0)
+
+/** A task for the runner. It must report the start, and be told to go on, before it runs it */
+case class LeasedTask(attempt: TaskAttempt, task: TaskSpec)
+
+/**
+  * @param task
+  *   None when nothing came in time; ask again
+  * @param heartbeatMillis
+  *   how often to send heartbeats at least
+  */
+case class TaskLeaseResponse(task: Option[LeasedTask] = None, heartbeatMillis: Long)
+
+case class TaskStartRequest(machine: String, attempt: TaskAttempt)
+
+/**
+  * @param accepted
+  *   whether the runner may run the task. If not, it must drop it
+  */
+case class TaskStartResponse(accepted: Boolean)
+
+/**
+  * Tells the server that a runner lives and still has these tasks.
+  *
+  * @param waitsForMachine
+  *   the job ids among them that wait for the machine's lock, which something else holds
+  */
+case class TaskHeartbeatRequest(
+    machine: String,
+    attempts: Seq[TaskAttempt] = Nil,
+    waitsForMachine: Seq[String] = Nil
+)
+
+/**
+  * What to do with the tasks of a heartbeat.
+  *
+  * @param cancel
+  *   job ids to stop, and to report as canceled
+  * @param unknown
+  *   job ids to stop without a report: the server gave them up
+  */
+case class TaskHeartbeatResponse(cancel: Seq[String] = Nil, unknown: Seq[String] = Nil)
+
+/** How a task ended */
+enum TaskOutcome:
+  /** The command ended by itself. Any exit code but 0 is a failure */
+  case EXITED
+
+  /** The runner stopped it, as a heartbeat's answer asked */
+  case CANCELED
+
+  /** The runner stopped it at its time limit */
+  case TIMED_OUT
+
+  /** The command couldn't be started */
+  case NOT_STARTED
+
+case class TaskFinishRequest(
+    machine: String,
+    attempt: TaskAttempt,
+    outcome: TaskOutcome,
+    exitCode: Option[Int] = None,
+    error: Option[String] = None
+)
+
+/**
+  * @param accepted
+  *   false when the task had ended already, or was given up
+  */
+case class TaskFinishResponse(accepted: Boolean)
+
+/**
+  * The machines that run tasks ([[JobApi.submitTask]]), and the calls of their runners. A runner
+  * leases a task, takes the machine as the task needs it, reports the start, runs the command, and
+  * reports its end. The runner calls need `serve` on the machine.
+  *
+  * The `attributes` are filled by the server with the caller's identity; clients leave them out
+  */
+trait MachineApi:
+  /** The machines the caller may run tasks on or serve. Empty on a server without `--machines` */
+  def listMachines(attributes: RequestAttributes = RequestAttributes.empty): MachineList
+
+  /** Waits for a task of a machine. Only one runner per machine should ask */
+  def leaseTask(
+      request: TaskLeaseRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskLeaseResponse
+
+  def startTask(
+      request: TaskStartRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskStartResponse
+
+  def heartbeat(
+      request: TaskHeartbeatRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskHeartbeatResponse
+
+  def finishTask(
+      request: TaskFinishRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): TaskFinishResponse
+
+end MachineApi
+
+object MachineApi extends RxRouterProvider:
+  override def router: RxRouter = RxRouter.of[MachineApi]

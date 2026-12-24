@@ -29,7 +29,8 @@ object PrivilegeSyntax:
     "table",
     "connection",
     "org",
-    "project"
+    "project",
+    "machine"
   )
 
   val granteeKinds: Set[String] = Set("user", "group", "org")

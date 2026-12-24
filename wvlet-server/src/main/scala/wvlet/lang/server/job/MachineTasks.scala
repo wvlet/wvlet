@@ -1,0 +1,580 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import wvlet.lang.access.AccessAudit
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.job.*
+import wvlet.lang.server.monitor.PeriodicAudit
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ThreadUtil
+import wvlet.uni.util.ULID
+
+import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/**
+  * Runs tasks on the machines of [[MachineConfig]]: gives them to the machines' runners as
+  * [[TaskPlacement]] decides, and records what the runners report.
+  *
+  *   - A runner has a task for as long as it sends heartbeats. When they stop, a task that hadn't
+  *     started waits again under a new attempt, and one that had is LOST.
+  *   - The store has every change before a runner is told of it, so a restarted server goes on with
+  *     what it finds there.
+  *   - Everyone needs `run_task` on a machine to run something there, and a runner needs `serve`.
+  *     The owner's grant is checked again when its task is given to a runner and when it starts.
+  *
+  * @param leaseMillis
+  *   how long a silent runner keeps its tasks
+  */
+class MachineTasks(
+    store: JobStore,
+    val config: MachineConfig,
+    access: AccessControl,
+    audit: AccessAudit,
+    leaseMillis: Long = MachineTasks.DefaultLeaseMillis,
+    clock: () => Long = () => System.currentTimeMillis()
+) extends AutoCloseable
+    with LogSupport:
+  import MachineTasks.*
+
+  /** How often runners should send heartbeats */
+  val heartbeatMillis: Long = leaseMillis / 6
+
+  private class Live(var job: JobInfo, val task: TaskSpec):
+    val owner: Principal = Principal(
+      job.ownerUser,
+      job.spec.runAsGroups.toSet,
+      job.ownerOrg,
+      isAdmin = job.ownerAdmin
+    )
+
+    // Whether a runner was given the task, and until when it has it without another heartbeat
+    var isDelivered     = false
+    var leaseUntil      = 0L
+    var waitsForMachine = false
+
+    def isRunning: Boolean = job.state == JobState.RUNNING
+
+  // Guards all below
+  private val lock      = Object()
+  private val placement = TaskPlacement(config.machines)
+  private val tasks     = mutable.LinkedHashMap.empty[String, Live]
+  private val lastSeen  = mutable.HashMap.empty[String, Long]
+  private var lastTick  = clock()
+  private var closed    = false
+
+  // Runners call every few seconds
+  private val runnerAudit = PeriodicAudit(audit, TimeUnit.HOURS.toMillis(1), clock)
+  private val timer       = Executors.newSingleThreadScheduledExecutor(
+    ThreadUtil.newDaemonThreadFactory("wvlet-machine-tasks")
+  )
+
+  /** Goes on with the tasks in the store, and starts to watch the runners */
+  def start(): Unit =
+    lock.synchronized {
+      store
+        .active()
+        .filter(_.kind == JobKind.TASK)
+        .sortBy(j => (j.createdAt, j.jobId))
+        .foreach { j =>
+          val live = Live(j, j.spec.task.get)
+          tasks += j.jobId -> live
+          if live.isRunning then
+            placement.adopt(j.jobId, needsOf(live.task), j.target)
+            live.isDelivered = true
+            live.leaseUntil = clock() + leaseMillis
+          else
+            // A runner may have got it from the previous server, and must not start it
+            newAttempt(live)
+            placement.submit(j.jobId, needsOf(live.task))
+        }
+    }
+    timer.scheduleWithFixedDelay(() => tick(), TickMillis, TickMillis, TimeUnit.MILLISECONDS)
+
+  override def close(): Unit =
+    timer.shutdownNow()
+    lock.synchronized {
+      closed = true
+      lock.notifyAll()
+    }
+
+  private[job] def tick(): Unit =
+    try
+      access.refresh()
+      lock.synchronized {
+        if !closed then
+          expire()
+          dispatch()
+      }
+    catch
+      case NonFatal(e) =>
+        warn(s"Could not check the tasks on machines: ${e.getMessage}")
+
+  private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
+    access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
+
+  private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = task
+    .machine
+    .fold(config.names)(Seq(_).filter(config.machines.contains))
+    .filter(isAllowed(p, _, Privilege.run_task))
+
+  private def isConnected(machine: String): Boolean = lastSeen
+    .get(machine)
+    .exists(clock() - _ < leaseMillis)
+
+  // For the audit log: one decision per machine asked for
+  private def report(p: Principal, machines: Seq[String], allowed: Boolean): Unit = machines
+    .foreach(m => audit.decided(p, SecurableObject.machine(m), Privilege.run_task, allowed))
+
+  /** Fails unless `p` may run tasks on one of `machines`, and returns those */
+  private def requireRunTask(p: Principal, machines: Seq[String]): Seq[String] =
+    access.refresh()
+    // A name that isn't configured answers like a forbidden one
+    val known   = machines.filter(config.machines.contains)
+    val allowed = known.filter(isAllowed(p, _, Privilege.run_task))
+    if allowed.isEmpty then
+      report(p, machines, allowed = false)
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException(
+          s"${p} needs ${Privilege.run_task} on ${machines
+              .map(m => s"machine ${m}")
+              .mkString(" or ")}"
+        )
+    report(p, allowed, allowed = true)
+    allowed
+
+  private def requireServe(p: Principal, machine: String): Unit =
+    access.refresh()
+    val allowed = config.machines.contains(machine) && isAllowed(p, machine, Privilege.serve)
+    runnerAudit.decided(p, SecurableObject.machine(machine), Privilege.serve, allowed)
+    if !allowed then
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException(s"${p} needs ${Privilege.serve} on machine ${machine}")
+
+  private def requireEnabled(): Unit =
+    if !config.isEnabled then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("This server runs no tasks on machines. Start it with --machines")
+
+  /**
+    * Puts a task of `owner` in the line. The same `requestId` of the same owner starts one task,
+    * also after a restart
+    */
+  def submit(task: TaskSpec, owner: Principal, requestId: ULID): JobActionResult =
+    requireEnabled()
+    val allowed = requireRunTask(owner, task.machine.fold(config.names)(Seq(_)))
+    check(task, allowed)
+    val id = requestId.toString
+    lock.synchronized {
+      store.get(id) match
+        case Some(j)
+            if j.kind == JobKind.TASK && j.spec.task.contains(task) && j.ownerUser == owner.user &&
+              j.ownerOrg == owner.org && j.ownerAdmin == owner.isAdmin =>
+          JobActionResult(id, j.state)
+        case Some(_) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Request id ${id} was used for something else")
+        case None =>
+          if placement.waitingCount >= MaxWaiting then
+            throw StatusCode
+              .RESOURCE_EXHAUSTED
+              .newException(s"${placement.waitingCount} tasks are waiting already")
+          val job = JobInfo(
+            jobId = id,
+            kind = JobKind.TASK,
+            state = JobState.QUEUED,
+            queue = Queue,
+            target = task.machine.getOrElse(AnyMachine),
+            attemptId = ULID.newULIDString,
+            ownerUser = owner.user,
+            ownerOrg = owner.org,
+            ownerAdmin = owner.isAdmin,
+            requestId = Some(id),
+            spec = JobSpec(
+              runAsUser = owner.user,
+              runAsOrg = owner.org,
+              runAsGroups = owner.groups.toSeq.sorted,
+              task = Some(task)
+            ),
+            createdAt = now
+          )
+          store.write(Seq(JobWrite.Create(job)))
+          tasks += id -> Live(job, task)
+          placement.submit(id, needsOf(task))
+          dispatch()
+          JobActionResult(id, JobState.QUEUED)
+    }
+
+  end submit
+
+  private def check(task: TaskSpec, machines: Seq[String]): Unit =
+    def refuse(why: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(why)
+    val texts                        = task.command +: task.folder.toSeq
+    if task.command.isBlank then
+      refuse("The task has no command")
+    if texts.exists(_.length > MaxCommandLength) then
+      refuse(s"A task's command and folder may have ${MaxCommandLength} characters at most")
+    if texts.exists(_.contains('\u0000')) then
+      refuse("A command can't hold a NUL character")
+    // Without quoting it
+    if texts.exists(CommandSecrets.isIn) then
+      refuse(
+        "The command seems to hold a secret, which the job history would keep. Have the command " +
+          "read it from a file on the machine, or from a variable set there"
+      )
+    if task.cpus < 1 || task.memoryBytes < 1 then
+      refuse("A task needs at least 1 CPU and some memory")
+    if task.timeLimitSeconds < 1 || task.timeLimitSeconds > MaxTimeLimitSeconds then
+      refuse(s"The time limit must be within 1 second and ${MaxTimeLimitSeconds / 86400} days")
+    if !machines.exists(m => needsOf(task).fitsIn(config.machines(m))) then
+      refuse(
+        s"No machine is large enough for ${task.cpus} CPUs and ${gigabytes(task.memoryBytes)}: " +
+          machines
+            .map { m =>
+              val c = config.machines(m)
+              s"${m} has ${c.cpus} CPUs and ${gigabytes(c.memoryBytes)}"
+            }
+            .mkString(", ")
+      )
+
+  /** Drops a waiting task, or asks the runner of a running one to stop it */
+  def cancel(job: JobInfo, caller: Principal): Unit =
+    requireEnabled()
+    val task = job.spec.task.get
+    lock.synchronized {
+      val on = placement.machineOf(job.jobId).orElse(task.machine)
+      requireRunTask(caller, on.fold(config.names)(Seq(_)))
+      tasks
+        .get(job.jobId)
+        .foreach { t =>
+          if t.isRunning then
+            store.write(Seq(JobWrite.RequestCancel(job.jobId, t.job.attemptId, now)))
+            reload(t)
+          else
+            end(t, JobState.CANCELED, None, Some(s"Canceled by ${caller}"))
+            dispatch()
+        }
+    }
+
+  /** Why each waiting task doesn't run yet */
+  def waitingReasons: Map[String, String] = lock.synchronized {
+    val waits = placement.waits(usableBy)
+    tasks
+      .valuesIterator
+      .filterNot(_.isRunning)
+      .map { t =>
+        val id = t.job.jobId
+        id -> (
+          placement.machineOf(id) match
+            case Some(m) if t.waitsForMachine =>
+              s"${m} is locked by a command that isn't in this queue"
+            case Some(m) =>
+              s"it is starting on ${m}"
+            case None =>
+              describe(t, waits.getOrElse(id, TaskWait.Turn))
+        )
+      }
+      .toMap
+  }
+
+  private def describe(t: Live, wait: TaskWait): String =
+    wait match
+      case TaskWait.NoRunner =>
+        val asked   = t.task.machine.fold(config.names)(Seq(_))
+        val allowed = mayRunOn(t.owner, t.task)
+        val large   = allowed.filter(m => needsOf(t.task).fitsIn(config.machines(m)))
+        if !config.isEnabled then
+          "the server runs no tasks on machines now"
+        else if allowed.isEmpty then
+          s"${t.owner.user} may not run tasks on ${asked.mkString(" or ")} any more"
+        else if large.isEmpty then
+          s"${allowed.mkString(" and ")} can't hold a task of this size any more"
+        else
+          s"no runner is connected on ${large.mkString(" or ")}"
+      case TaskWait.Behind(m) =>
+        s"an older task waits for ${m}"
+      case TaskWait.NotAlone(m, 1) =>
+        s"it needs ${m} alone, and another task runs there"
+      case TaskWait.NotAlone(m, n) =>
+        s"it needs ${m} alone, and ${n} other tasks run there"
+      case TaskWait.Reserved(m) =>
+        s"a task that needs ${m} alone has it"
+      case TaskWait.Cpus(m, free) =>
+        s"it needs ${t.task.cpus} CPUs, and ${m} has ${free} free"
+      case TaskWait.Memory(m, free) =>
+        s"it needs ${gigabytes(t.task.memoryBytes)} of memory, and ${m} has ${gigabytes(free)} free"
+      case TaskWait.Turn =>
+        "it is about to start"
+
+  /** The machines `viewer` may run tasks on or serve */
+  def machines(viewer: Principal): Seq[MachineInfo] =
+    access.refresh()
+    lock.synchronized {
+      config
+        .names
+        .filter(m => Seq(Privilege.run_task, Privilege.serve).exists(isAllowed(viewer, m, _)))
+        .map { m =>
+          val capacity   = config.machines(m)
+          val (used, on) = placement.usageOf(m)
+          MachineInfo(
+            m,
+            capacity.cpus,
+            capacity.memoryBytes,
+            isConnected(m),
+            lastSeen.get(m).map(Instant.ofEpochMilli),
+            used.cpus,
+            used.memoryBytes,
+            on
+          )
+        }
+    }
+
+  /** Waits up to `waitMillis` for a task of `machine` */
+  def lease(runner: Principal, machine: String, waitMillis: Long): Option[LeasedTask] =
+    requireEnabled()
+    requireServe(runner, machine)
+    val until = System.nanoTime() + waitMillis.max(0).min(MaxPollMillis) * 1000000L
+    lock.synchronized {
+      def next(): Option[Live] =
+        lastSeen(machine) = clock()
+        dispatch()
+        tasks
+          .valuesIterator
+          .find { t =>
+            !t.isDelivered && placement.machineOf(t.job.jobId).contains(machine)
+          }
+      var found = next()
+      while found.isEmpty && !closed && System.nanoTime() < until do
+        lock.wait(((until - System.nanoTime()) / 1000000L).max(1L).min(TickMillis))
+        found = next()
+      found.map { t =>
+        t.isDelivered = true
+        t.leaseUntil = clock() + leaseMillis
+        LeasedTask(TaskAttempt(t.job.jobId, t.job.attemptId), t.task)
+      }
+    }
+
+  // The task of an attempt that a runner of `machine` has
+  private def held(machine: String, a: TaskAttempt): Option[Live] = tasks
+    .get(a.jobId)
+    .filter { t =>
+      t.isDelivered && t.job.attemptId == a.attemptId &&
+      placement.machineOf(a.jobId).contains(machine)
+    }
+
+  /** Records that a runner starts a task; false if it must not */
+  def started(runner: Principal, machine: String, attempt: TaskAttempt): Boolean =
+    requireServe(runner, machine)
+    lock.synchronized {
+      lastSeen(machine) = clock()
+      held(machine, attempt).exists { t =>
+        if t.isRunning then
+          // The answer to the first report was lost
+          true
+        else if !isAllowed(t.owner, machine, Privilege.run_task) then
+          report(t.owner, Seq(machine), allowed = false)
+          giveBack(t)
+          false
+        else
+          val applied =
+            store
+              .write(Seq(JobWrite.Start(attempt.jobId, attempt.attemptId, now, Some(machine))))
+              .head
+          reload(t)
+          t.waitsForMachine = false
+          t.leaseUntil = clock() + leaseMillis
+          applied
+      }
+    }
+
+  def heartbeat(runner: Principal, request: TaskHeartbeatRequest): TaskHeartbeatResponse =
+    requireServe(runner, request.machine)
+    lock.synchronized {
+      lastSeen(request.machine) = clock()
+      val (known, unknown) = request.attempts.partition(held(request.machine, _).isDefined)
+      val live             = known.map(a => tasks(a.jobId))
+      live.foreach { t =>
+        t.leaseUntil = clock() + leaseMillis
+        t.waitsForMachine = !t.isRunning && request.waitsForMachine.contains(t.job.jobId)
+      }
+      TaskHeartbeatResponse(
+        cancel = live.filter(_.job.cancelRequestedAt.isDefined).map(_.job.jobId),
+        unknown = unknown.map(_.jobId)
+      )
+    }
+
+  /** Records how a running task ended; false if it had ended, or was given up */
+  def finished(runner: Principal, r: TaskFinishRequest): Boolean =
+    requireServe(runner, r.machine)
+    lock.synchronized {
+      lastSeen(r.machine) = clock()
+      held(r.machine, r.attempt)
+        .filter(_.isRunning)
+        .exists { t =>
+          val said                 = r.error.map(cleaned)
+          val (state, code, error) =
+            r.outcome match
+              case TaskOutcome.EXITED if r.exitCode.contains(0) =>
+                (JobState.FINISHED, None, None)
+              case TaskOutcome.EXITED =>
+                val text = s"The command ended with exit code ${r.exitCode.getOrElse("unknown")}"
+                (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
+              case TaskOutcome.CANCELED =>
+                (JobState.CANCELED, None, said)
+              case TaskOutcome.TIMED_OUT =>
+                val text = s"Stopped at its time limit of ${t.task.timeLimitSeconds} s"
+                (JobState.FAILED, Some(StatusCode.OPERATION_TIMED_OUT), said.orElse(Some(text)))
+              case TaskOutcome.NOT_STARTED =>
+                val text = "The runner could not start the command"
+                (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
+          val applied = end(t, state, code, error, r.exitCode)
+          dispatch()
+          applied
+        }
+    }
+
+  // A runner's message may quote the command's output
+  private def cleaned(error: String): String =
+    if CommandSecrets.isIn(error) then
+      "The runner's message is left out, since it seems to hold a secret"
+    else
+      error.take(MaxErrorLength)
+
+  private def end(
+      t: Live,
+      state: JobState,
+      code: Option[StatusCode],
+      error: Option[String],
+      exitCode: Option[Int] = None
+  ): Boolean =
+    val id      = t.job.jobId
+    val applied =
+      store
+        .write(
+          Seq(
+            JobWrite.Finish(
+              id,
+              t.job.attemptId,
+              state,
+              now,
+              code.map(_.name),
+              error,
+              exitCode = exitCode
+            )
+          )
+        )
+        .head
+    tasks -= id
+    placement.remove(id)
+    applied
+
+  private def reload(t: Live): Unit = store.get(t.job.jobId).foreach(j => t.job = j)
+
+  private def newAttempt(t: Live): Unit =
+    val target = t.task.machine.getOrElse(AnyMachine)
+    store.write(
+      Seq(JobWrite.Requeue(t.job.jobId, t.job.attemptId, ULID.newULIDString, t.job.queue, target))
+    )
+    reload(t)
+    t.isDelivered = false
+    t.waitsForMachine = false
+
+  // The runner that had it can't start it any more
+  private def giveBack(t: Live): Unit =
+    newAttempt(t)
+    placement.giveBack(t.job.jobId)
+
+  private def expire(): Unit =
+    val at = clock()
+    // The server itself stood still, as on a laptop that slept: the runners couldn't reach it
+    val pause = at - lastTick - TickMillis
+    if pause > leaseMillis / 2 then
+      tasks.valuesIterator.foreach(_.leaseUntil += pause)
+    lastTick = at
+    tasks
+      .valuesIterator
+      .filter(t => placement.machineOf(t.job.jobId).isDefined && t.leaseUntil < at)
+      .toSeq
+      .foreach { t =>
+        val machine = placement.machineOf(t.job.jobId).get
+        if t.isRunning then
+          warn(s"Task ${t.job.jobId} is lost: the runner of ${machine} stopped answering")
+          end(
+            t,
+            JobState.LOST,
+            Some(StatusCode.RUNNER_LOST),
+            Some(s"The runner of ${machine} stopped answering while the task ran")
+          )
+        else
+          giveBack(t)
+      }
+
+  private def usableBy(jobId: String): Seq[String] =
+    val t = tasks(jobId)
+    mayRunOn(t.owner, t.task).filter(isConnected)
+
+  private def dispatch(): Unit =
+    if !closed then
+      val started = Iterator.continually(placement.startNext(usableBy)).takeWhile(_.isDefined)
+      started
+        .flatten
+        .foreach { (id, _) =>
+          val t = tasks(id)
+          t.isDelivered = false
+          t.leaseUntil = clock() + leaseMillis
+          lock.notifyAll()
+        }
+
+  private def now: Instant = Instant.ofEpochMilli(clock())
+
+end MachineTasks
+
+object MachineTasks:
+  /** The queue that tasks show. They wait in a line of their own, not in the tree of the queues */
+  val Queue: String = "machines"
+
+  /** The target of a task that may run on any machine, until it starts */
+  val AnyMachine: String = "any"
+
+  val DefaultLeaseMillis: Long = 60000L
+
+  /** The longest time a call waits for a task */
+  val MaxPollMillis: Long = 20000L
+
+  private val TickMillis          = 1000L
+  private val MaxWaiting          = 1000
+  private val MaxCommandLength    = 16 * 1024
+  private val MaxErrorLength      = 2000
+  private val MaxTimeLimitSeconds = 7 * 86400L
+
+  private def needsOf(t: TaskSpec): TaskNeeds = TaskNeeds(t.cpus, t.memoryBytes, t.exclusive)
+
+  private def gigabytes(bytes: Long): String = f"${bytes.toDouble / (1L << 30)}%.1f GB".replace(
+    ".0 GB",
+    " GB"
+  )
+
+end MachineTasks

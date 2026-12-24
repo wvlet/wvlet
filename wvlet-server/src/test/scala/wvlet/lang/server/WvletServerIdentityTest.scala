@@ -196,7 +196,7 @@ object WvletServerIdentityTest:
 
   private val dir = FileSystem.createTempDirectory("wvlet-identity-test")
 
-  private def write(name: String, content: String): String =
+  private[server] def write(name: String, content: String): String =
     val path = IOPath.parse(s"${dir}/${name}")
     FileSystem.writeString(path, content)
     path.toString

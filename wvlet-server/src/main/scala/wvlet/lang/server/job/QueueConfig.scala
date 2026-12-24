@@ -405,10 +405,13 @@ object QueueConfig extends LogSupport:
                 kinds = strings(m, "kind").map(k =>
                   JobKind
                     .fromLabel(k)
+                    // Tasks on machines don't wait in queues
+                    .filter(_ != JobKind.TASK)
                     .getOrElse(
                       fail(
                         s"unknown kind '${k}' (known: ${JobKind
                             .values
+                            .filter(_ != JobKind.TASK)
                             .map(_.label)
                             .mkString(", ")})"
                       )

@@ -116,7 +116,7 @@ class QueueTimeline(
       .JobApi
       .listJobs(request)
       .map { l =>
-        add(l.jobs)
+        add(QueueBoard.queued(l.jobs))
         if seq == loadSeq then
           if request.pageToken.isEmpty && isLive.get then
             readUntil = l
@@ -213,7 +213,7 @@ class QueueTimeline(
         )
       )
       .map { l =>
-        add(l.jobs)
+        add(QueueBoard.queued(l.jobs))
         if seq == loadSeq then
           if l.nextPageToken.isDefined then
             // Too much happened since, such as while the computer slept

@@ -32,6 +32,9 @@ enum JobKind(val label: String):
   /** A run of a flow: started, resumed, or fired by a schedule */
   case FLOW_RUN extends JobKind("flow_run")
 
+  /** A command that runs on a machine outside the server, under that machine's runner */
+  case TASK extends JobKind("task")
+
 object JobKind:
   def fromLabel(label: String): Option[JobKind] = values.find(_.label == label)
 
@@ -50,6 +53,47 @@ enum JobState(val isFinished: Boolean):
 
 object JobState:
   def fromName(name: String): Option[JobState] = values.find(_.toString == name)
+
+/**
+  * A command to run on a machine, and what it needs there.
+  *
+  * @param command
+  *   the command line, which the runner gives to `bash -c`. One that holds a secret is refused,
+  *   since the job history keeps it
+  * @param folder
+  *   the folder it runs in; the runner's own if None
+  * @param machine
+  *   the machine it runs on; None for any machine the caller may use
+  * @param cpus
+  *   the CPUs set aside for it
+  * @param memoryBytes
+  *   the memory set aside for it
+  * @param timeLimitSeconds
+  *   the runner ends it after this time
+  * @param exclusive
+  *   whether it needs the machine alone, as a benchmark does
+  */
+case class TaskSpec(
+    command: String,
+    folder: Option[String] = None,
+    machine: Option[String] = None,
+    cpus: Int = 1,
+    memoryBytes: Long = TaskSpec.DefaultMemoryBytes,
+    timeLimitSeconds: Long = TaskSpec.DefaultTimeLimitSeconds,
+    exclusive: Boolean = false
+):
+  def withFolder(folder: String): TaskSpec        = copy(folder = Some(folder))
+  def noFolder(): TaskSpec                        = copy(folder = None)
+  def withMachine(machine: String): TaskSpec      = copy(machine = Some(machine))
+  def noMachine(): TaskSpec                       = copy(machine = None)
+  def withCpus(n: Int): TaskSpec                  = copy(cpus = n)
+  def withMemoryBytes(n: Long): TaskSpec          = copy(memoryBytes = n)
+  def withTimeLimitSeconds(n: Long): TaskSpec     = copy(timeLimitSeconds = n)
+  def withExclusive(exclusive: Boolean): TaskSpec = copy(exclusive = exclusive)
+
+object TaskSpec:
+  val DefaultMemoryBytes: Long      = 1L << 30
+  val DefaultTimeLimitSeconds: Long = 3600L
 
 /**
   * What a job runs, complete enough for a runner outside the server (a container launched per job)
@@ -83,6 +127,11 @@ object JobState:
   *   the principal the job runs as
   * @param runAsOrg
   *   that principal's org
+  * @param runAsGroups
+  *   the groups its identity provider named, of a task's owner, whose grants are checked again when
+  *   the task starts
+  * @param task
+  *   the command of a task
   */
 case class JobSpec(
     statement: Option[String] = None,
@@ -99,7 +148,9 @@ case class JobSpec(
     runTime: Option[Instant] = None,
     resume: Boolean = false,
     runAsUser: String = "",
-    runAsOrg: Option[String] = None
+    runAsOrg: Option[String] = None,
+    runAsGroups: Seq[String] = Nil,
+    task: Option[TaskSpec] = None
 )
 
 /**
@@ -111,7 +162,8 @@ case class JobSpec(
   *   the queue the job was admitted through
   * @param target
   *   the execution target that runs it (`cluster`: its queue sends it to the server's cluster;
-  *   `local`: any other job of this server)
+  *   `local`: any other job of this server). For a task, the name of its machine, or `any` until it
+  *   starts on one
   * @param attemptId
   *   the current attempt; a state change naming another attempt is rejected
   * @param ownerAdmin
@@ -121,6 +173,10 @@ case class JobSpec(
   * @param waitingReason
   *   why a queued job, or a stage of a running flow, doesn't run yet, such as `queue 'batch' is at
   *   4/4 running`. Not stored
+  * @param exitCode
+  *   the exit code of a task's command, if it ended by itself
+  * @param cancelRequestedAt
+  *   when a running task was asked to stop; it is CANCELED once its runner has stopped it
   */
 case class JobInfo(
     jobId: String,
@@ -140,8 +196,16 @@ case class JobInfo(
     statusCode: Option[String] = None,
     error: Option[String] = None,
     resultRows: Option[Long] = None,
-    waitingReason: Option[String] = None
+    waitingReason: Option[String] = None,
+    exitCode: Option[Int] = None,
+    cancelRequestedAt: Option[Instant] = None
 )
+
+/**
+  * A task to run with [[JobApi.submitTask]]. The same `requestId`, which becomes the job's id,
+  * starts one task however often it is sent
+  */
+case class TaskSubmitRequest(task: TaskSpec, requestId: ULID = ULID.newULID)
 
 /** Which job [[JobApi.getJob]] reads */
 case class JobRequest(jobId: String)
@@ -206,7 +270,8 @@ trait JobApi:
 
   /**
     * Cancel a waiting or running job. A finished job stays as it is, and the result tells its
-    * state. Fails with NOT_FOUND like [[getJob]]
+    * state. A running task stays RUNNING until its runner has stopped it. Fails with NOT_FOUND like
+    * [[getJob]]
     */
   def cancelJob(
       request: JobRequest,
@@ -216,12 +281,21 @@ trait JobApi:
   /**
     * Run a FAILED, CANCELED, or LOST job again as a new job of the caller, in the queue the rules
     * choose for the caller. Of a statement, read the result's first rows with `getQueryInfo`; a
-    * flow run goes on from the stages that succeeded, as `FlowApi.resumeRun` does. Fails for a
-    * statement whose text isn't known in full: one that ran a part of its text, or with credentials
-    * that were redacted
+    * flow run goes on from the stages that succeeded, as `FlowApi.resumeRun` does. A task waits in
+    * line again. Fails for a statement whose text isn't known in full: one that ran a part of its
+    * text, or with credentials that were redacted
     */
   def retryJob(
       request: JobRetryRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): JobActionResult
+
+  /**
+    * Run a command on a machine, once one has room. Needs `run_task` on the machine, as cancelling
+    * and retrying the task do. Fails with NOT_IMPLEMENTED on a server without `--machines`
+    */
+  def submitTask(
+      request: TaskSubmitRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): JobActionResult
 

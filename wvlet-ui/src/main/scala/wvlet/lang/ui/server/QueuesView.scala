@@ -110,7 +110,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
               limit = JobListRequest.MaxLimit
             )
           )
-          .map(js => Board(qs.queues, js.jobs))
+          .map(js => Board(qs.queues, QueueBoard.queued(js.jobs)))
       }
       .map { b =>
         if seq == pollSeq then
@@ -153,7 +153,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
     .JobApi
     .listJobs(JobListRequest(states = JobState.values.toSeq.filter(_.isFinished), limit = 50))
     .map { l =>
-      recent = l.jobs
+      recent = QueueBoard.queued(l.jobs)
       showLeft()
     }
     .recover { case e: Throwable =>

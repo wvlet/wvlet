@@ -365,6 +365,9 @@ object ObjectCommitLog:
     *
     * @param content
     *   the consumer and its row format; a log of another content is refused
+    * @param upgrades
+    *   older contents whose rows `content` can hold as they are. Such a log is relabeled as
+    *   `content` once this writer owns it, so older builds refuse it from then on
     * @param parallel
     *   reads the batches of a long log
     * @param checkpointInterval
@@ -378,12 +381,13 @@ object ObjectCommitLog:
       writerId: String = ULID.newULIDString,
       parallel: ParallelCalls = ParallelCalls.sequential,
       checkpointInterval: Int = DefaultCheckpointInterval,
-      clock: () => Long = () => System.currentTimeMillis()
+      clock: () => Long = () => System.currentTimeMillis(),
+      upgrades: Set[String] = Set.empty
   ): ObjectCommitLog =
-    val format = readFormat(storage).getOrElse {
-      val mine  = ObjectLogFormat(LayoutVersion, ULID.newULIDString, content)
-      val bytes = formatWeaver.toJson(mine).getBytes(StandardCharsets.UTF_8)
-      if storage.putOwnIfAbsent(FormatPath, bytes) then
+    def bytesOf(f: ObjectLogFormat) = formatWeaver.toJson(f).getBytes(StandardCharsets.UTF_8)
+    val found                       = readFormat(storage).getOrElse {
+      val mine = ObjectLogFormat(LayoutVersion, ULID.newULIDString, content)
+      if storage.putOwnIfAbsent(FormatPath, bytesOf(mine)) then
         mine
       else
         // Another process created the log first
@@ -391,15 +395,19 @@ object ObjectCommitLog:
           throw StatusCode.UNEXPECTED_STATE.newException(s"Could not create ${FormatPath}")
         )
     }
-    if format.version != LayoutVersion || format.content != content then
+    if found.version != LayoutVersion || (found.content != content && !upgrades(found.content)) then
       throw StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(
-          s"The log holds ${format.content} in layout ${format.version}, but this build reads " +
+          s"The log holds ${found.content} in layout ${found.version}, but this build reads " +
             s"${content} in layout ${LayoutVersion}"
         )
-    val log = ObjectCommitLog(storage, format, writerId, parallel, checkpointInterval, clock)
+    val format = found.copy(content = content)
+    val log    = ObjectCommitLog(storage, format, writerId, parallel, checkpointInterval, clock)
     log.open()
+    if found != format then
+      // Before the first append of this writer
+      storage.put(FormatPath, bytesOf(format))
     log
 
   end open

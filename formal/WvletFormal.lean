@@ -112,5 +112,6 @@ import WvletFormal.Oltp.Epoch
 import WvletFormal.Oltp.ObjectLog
 import WvletFormal.Oltp.Traces
 import WvletFormal.JobQueue.Admission
+import WvletFormal.JobQueue.Placement
 import WvletFormal.JobQueue.Record
 import WvletFormal.JobQueue.Traces

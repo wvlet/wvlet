@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.frontend.client.{
   FlowApiClient,
   FrontendApiClient,
   JobApiClient,
+  MachineApiClient,
   MonitorApiClient,
   ProjectApiClient,
   QueueApiClient,
@@ -49,6 +50,7 @@ object FrontendRPC:
     val JobApi: JobApiClient.SyncClient           = new JobApiClient.SyncClient(http)
     val QueueApi: QueueApiClient.SyncClient       = new QueueApiClient.SyncClient(http)
     val MonitorApi: MonitorApiClient.SyncClient   = new MonitorApiClient.SyncClient(http)
+    val MachineApi: MachineApiClient.SyncClient   = new MachineApiClient.SyncClient(http)
     override def close(): Unit                    = http.close()
   end RPCSyncClient
 
@@ -62,6 +64,7 @@ object FrontendRPC:
     val JobApi: JobApiClient.AsyncClient           = new JobApiClient.AsyncClient(http)
     val QueueApi: QueueApiClient.AsyncClient       = new QueueApiClient.AsyncClient(http)
     val MonitorApi: MonitorApiClient.AsyncClient   = new MonitorApiClient.AsyncClient(http)
+    val MachineApi: MachineApiClient.AsyncClient   = new MachineApiClient.AsyncClient(http)
     override def close(): Unit                     = http.close()
   end RPCAsyncClient
 

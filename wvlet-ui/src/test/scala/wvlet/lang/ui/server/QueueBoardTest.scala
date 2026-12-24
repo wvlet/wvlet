@@ -91,6 +91,12 @@ class QueueBoardTest extends UniTest:
     l.gate shouldBe Gate.Shut
   }
 
+  test("should leave out tasks on machines") {
+    val j = job("q", "default", JobState.QUEUED, 1)
+    QueueBoard.queued(Seq(j, j.copy(jobId = "t", kind = JobKind.TASK, queue = "machines"))) shouldBe
+      Seq(j)
+  }
+
   test("should keep a job whose queue is no longer listed") {
     val rows = QueueBoard.rows(
       Seq(QueueInfo("etl")),

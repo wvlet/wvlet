@@ -21,6 +21,7 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
+import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.uni.http.*
 import wvlet.uni.http.rpc.RPCClient
 import wvlet.uni.rx.Rx
@@ -56,6 +57,12 @@ object JobApiClient:
       Seq(request)
     )
 
+    def submitTask(request: TaskSubmitRequest): JobActionResult = rpc.callSync(
+      client,
+      "submitTask",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -82,6 +89,12 @@ object JobApiClient:
     def retryJob(request: JobRetryRequest): Rx[JobActionResult] = rpc.callAsync(
       client,
       "retryJob",
+      Seq(request)
+    )
+
+    def submitTask(request: TaskSubmitRequest): Rx[JobActionResult] = rpc.callAsync(
+      client,
+      "submitTask",
       Seq(request)
     )
 

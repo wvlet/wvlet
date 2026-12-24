@@ -1,0 +1,200 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import scala.collection.mutable
+
+/** What the tasks of a machine may use together */
+case class MachineCapacity(cpus: Int, memoryBytes: Long)
+
+/**
+  * What a task asks for.
+  *
+  * @param alone
+  *   whether it needs its machine alone
+  */
+case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false):
+  def fitsIn(c: MachineCapacity): Boolean = cpus <= c.cpus && memoryBytes <= c.memoryBytes
+
+/** What keeps a waiting task from starting */
+enum TaskWait:
+  /** None of its machines has a runner that answers */
+  case NoRunner
+
+  /** An older waiting task holds each of its machines */
+  case Behind(machine: String)
+
+  /** `machine` runs `tasks` others, and this one needs it alone */
+  case NotAlone(machine: String, tasks: Int)
+
+  /** A task that needs `machine` alone runs there */
+  case Reserved(machine: String)
+  case Cpus(machine: String, free: Int)
+  case Memory(machine: String, freeBytes: Long)
+
+  /** It starts with the next dispatch */
+  case Turn
+
+/**
+  * Decides which task starts next, and on which machine. Tasks wait in one line, oldest first.
+  *
+  *   - A task starts on the least busy of its machines that has room.
+  *   - One that can't start holds the least busy of its machines: no younger task starts there, so
+  *     the machine drains until the task fits.
+  *
+  * The rules are modeled in `formal/WvletFormal/JobQueue/Placement.lean`: change the model first.
+  * This class only decides, and isn't thread-safe.
+  *
+  * @param machines
+  *   the capacity of each machine
+  */
+class TaskPlacement(machines: Map[String, MachineCapacity]):
+  private case class Entry(taskId: String, seq: Long, needs: TaskNeeds)
+
+  private var nextSeq = 0L
+  private val waiting = mutable.TreeMap.empty[Long, Entry]
+  private val seqs    = mutable.HashMap.empty[String, Long]
+  private val placed  = mutable.LinkedHashMap.empty[String, (Entry, String)]
+
+  /** Puts a task at the end of the line */
+  def submit(taskId: String, needs: TaskNeeds): Unit =
+    require(!seqs.contains(taskId) && !placed.contains(taskId), s"${taskId} is here already")
+    val e = Entry(taskId, nextSeq, needs)
+    nextSeq += 1
+    waiting += e.seq -> e
+    seqs += taskId   -> e.seq
+
+  /** Takes up a task that `machine` has already */
+  def adopt(taskId: String, needs: TaskNeeds, machine: String): Unit =
+    placed += taskId -> (Entry(taskId, nextSeq, needs), machine)
+    nextSeq += 1
+
+  /** The machine a task was given to */
+  def machineOf(taskId: String): Option[String] = placed.get(taskId).map(_._2)
+
+  def waitingCount: Int = waiting.size
+
+  /** What the tasks on `machine` have, and how many they are */
+  def usageOf(machine: String): (MachineCapacity, Int) =
+    val here = on(machine)
+    (MachineCapacity(here.map(_.cpus).sum, here.map(_.memoryBytes).sum), here.size)
+
+  private def on(machine: String): Seq[TaskNeeds] =
+    placed
+      .valuesIterator
+      .collect {
+        case (e, m) if m == machine =>
+          e.needs
+      }
+      .toSeq
+
+  // What keeps a task from starting on a machine that no older task holds
+  private def blocker(needs: TaskNeeds, machine: String): Option[TaskWait] =
+    val capacity   = machines(machine)
+    val here       = on(machine)
+    val freeCpus   = capacity.cpus - here.map(_.cpus).sum
+    val freeMemory = capacity.memoryBytes - here.map(_.memoryBytes).sum
+    if here.exists(_.alone) then
+      Some(TaskWait.Reserved(machine))
+    else if needs.alone && here.nonEmpty then
+      Some(TaskWait.NotAlone(machine, here.size))
+    else if needs.cpus > freeCpus then
+      Some(TaskWait.Cpus(machine, freeCpus))
+    else if needs.memoryBytes > freeMemory then
+      Some(TaskWait.Memory(machine, freeMemory))
+    else
+      None
+
+  // The first one on a tie
+  private def leastBusy(names: Seq[String]): Option[String] = names.minByOption(on(_).size)
+
+  /**
+    * Walks the line, oldest first, until a task can start or `visit` returns true for one that has
+    * to wait
+    *
+    * @param allowed
+    *   the machines a task may use now, preferred ones first: those with a runner, by the rules of
+    *   the caller
+    */
+  private def walk(allowed: String => Seq[String])(
+      visit: (String, TaskWait) => Boolean
+  ): Option[(Entry, String)] =
+    val held  = mutable.HashSet.empty[String]
+    var start = Option.empty[(Entry, String)]
+    val line  = waiting.valuesIterator
+    var done  = false
+    while !done && line.hasNext do
+      val e      = line.next()
+      val usable = allowed(e.taskId).filter(m => machines.get(m).exists(e.needs.fitsIn))
+      val open   = usable.filterNot(held.contains)
+      leastBusy(open.filter(blocker(e.needs, _).isEmpty)) match
+        case Some(m) =>
+          start = Some((e, m))
+          done = true
+        case None =>
+          val hold = leastBusy(open)
+          held ++= hold
+          val why = hold
+            .flatMap(blocker(e.needs, _))
+            .orElse(usable.headOption.map(TaskWait.Behind(_)))
+            .getOrElse(TaskWait.NoRunner)
+          done = visit(e.taskId, why)
+    start
+
+  end walk
+
+  /** Gives the next task to a machine; None when no waiting task can start */
+  def startNext(allowed: String => Seq[String]): Option[(String, String)] = walk(allowed)((_, _) =>
+    false
+  ).map { (e, machine) =>
+    waiting -= e.seq
+    seqs -= e.taskId
+    placed += e.taskId -> (e, machine)
+    (e.taskId, machine)
+  }
+
+  /** Why each waiting task doesn't start, once no other one can */
+  def waits(allowed: String => Seq[String]): Map[String, TaskWait] =
+    val out   = Map.newBuilder[String, TaskWait]
+    val start =
+      walk(allowed) { (id, why) =>
+        out += id -> why
+        false
+      }
+    val known = out.result()
+    // Those behind a task that starts with the next dispatch aren't decided yet
+    if start.isEmpty then
+      known
+    else
+      known ++
+        waiting.valuesIterator.map(_.taskId).filterNot(known.contains).map(_ -> TaskWait.Turn)
+
+  /** Drops a waiting task, or frees the machine of one that ended; false for an unknown one */
+  def remove(taskId: String): Boolean =
+    seqs.remove(taskId) match
+      case Some(seq) =>
+        waiting -= seq
+        true
+      case None =>
+        placed.remove(taskId).isDefined
+
+  /** Puts a task that didn't start back in its place in the line */
+  def giveBack(taskId: String): Unit = placed
+    .remove(taskId)
+    .foreach { (e, _) =>
+      waiting += e.seq -> e
+      seqs += e.taskId -> e.seq
+    }
+
+end TaskPlacement

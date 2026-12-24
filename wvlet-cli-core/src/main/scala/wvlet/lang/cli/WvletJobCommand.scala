@@ -140,10 +140,33 @@ object WvletJobCommand:
       s"${of.getOrElse("")}flow ${f}"
     }
 
+  private def commandOf(j: JobInfo): Option[String] = j.spec.task.map(_.command)
+
+  // Where a task runs, and what it asked for
+  private def needsOf(j: JobInfo): Option[String] = j
+    .spec
+    .task
+    .map { t =>
+      val memory = f"${t.memoryBytes.toDouble / (1L << 30)}%.1f GB"
+      val alone  =
+        if t.exclusive then
+          ", the machine alone"
+        else
+          ""
+      s"${t.cpus} CPUs, ${memory}, at most ${t.timeLimitSeconds} s${alone}"
+    }
+
   /** One line of `wvlet job list` */
   def describe(j: JobInfo): String =
-    val statement = j.spec.statement.orElse(flowOf(j)).getOrElse("").trim.replaceAll("\\s+", " ")
-    val head      =
+    val statement = j
+      .spec
+      .statement
+      .orElse(flowOf(j))
+      .orElse(commandOf(j))
+      .getOrElse("")
+      .trim
+      .replaceAll("\\s+", " ")
+    val head =
       if statement.length > HeadLength then
         s"${statement.take(HeadLength)}..."
       else
@@ -176,6 +199,11 @@ object WvletJobCommand:
       "error"     -> error,
       "flow"      -> flowOf(j),
       "run"       -> j.spec.flowRunId,
+      "machine"   -> j.spec.task.map(_ => j.target),
+      "needs"     -> needsOf(j),
+      "folder"    -> j.spec.task.flatMap(_.folder),
+      "exit code" -> j.exitCode.map(_.toString),
+      "command"   -> commandOf(j),
       "statement" -> j.spec.statement
     ).collect { case (k, Some(v)) =>
         s"${k}:".padTo(11, ' ') + v

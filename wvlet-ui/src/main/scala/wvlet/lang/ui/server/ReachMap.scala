@@ -113,7 +113,9 @@ object ReachMap:
     "create",
     "run_job",
     "deploy",
-    "trigger"
+    "trigger",
+    "run_task",
+    "serve"
   )
 
   private val kindsOf: Map[String, Set[String]] = Map(
@@ -122,10 +124,12 @@ object ReachMap:
     "append"    -> Set("catalog", "schema", "table"),
     "write"     -> Set("catalog", "schema", "table"),
     "create"    -> Set("org", "catalog", "schema"),
-    "ownership" -> Set("catalog", "schema", "table", "connection", "org", "project"),
+    "ownership" -> Set("catalog", "schema", "table", "connection", "org", "project", "machine"),
     "run_job"   -> Set("org"),
     "trigger"   -> Set("project"),
-    "deploy"    -> Set("project")
+    "deploy"    -> Set("project"),
+    "run_task"  -> Set("machine"),
+    "serve"     -> Set("machine")
   )
 
   /** `database` is another word for `catalog` */
@@ -178,7 +182,7 @@ object ReachMap:
       .map(o => TreeNode(o, o.parts.size - 1, counts.getOrElse(o, 0)))
       .toList
 
-  /** Connections, orgs, and projects named in the policy or the overview */
+  /** Connections, orgs, projects, and machines named in the policy or the overview */
   def others(overview: AccessOverview, kind: String): List[AccessObject] =
     val fromGrants = overview.grants.map(objectOf).filter(_.kind == kind)
     val extra      =
