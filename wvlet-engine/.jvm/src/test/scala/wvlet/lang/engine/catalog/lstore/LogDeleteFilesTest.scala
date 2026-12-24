@@ -36,6 +36,7 @@ import wvlet.lang.model.plan.Query
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.test.UniTest
 
 /**
@@ -175,7 +176,7 @@ class LogDeleteFilesTest extends UniTest:
     scanned(LogWarehouse(root).table("t")) shouldBe Seq((1L, 11L), (2L, 20L))
   }
 
-  test("fail closed on an Iceberg export and a restore of a table with deletes") {
+  test("fail closed on an Iceberg export of a table with deletes") {
     val w = LogWarehouse(newRoot())
     w.replace("t", schema, rows((1, 10), (2, 20)))
     w.exportIceberg("t")
@@ -186,11 +187,88 @@ class LogDeleteFilesTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
     // A refresh of the following export stays at its version
     w.refreshIcebergExport("t") shouldBe Nil
-    val withDeletes = w.catalog.head
-    w.rewriteFiles("t")
+  }
+
+  // The rows of table `t` in versions after `from`, from the rows at `from` and the changes
+  private def changed(w: LogWarehouse, from: Long, net: Boolean): Seq[(Long, Long)] =
+    val counts = scala.collection.mutable.Map.empty[(Long, Long), Int].withDefaultValue(0)
+    scanned(w.tableAtVersion("t", from, "o")).foreach(counts(_) += 1)
+    w.changesTable("t", from, w.catalog.head, net, Nil, "c")
+      .scan(ScanSpec(columns = Some(Seq("id", "v", "_change"))))
+      .foreach(b =>
+        (0 until b.size).foreach { i =>
+          val row = (b.column(0).get(i).asInstanceOf[Long], b.column(1).get(i).asInstanceOf[Long])
+          b.column(2).get(i).toString match
+            case "insert" | "update_after" =>
+              counts(row) += 1
+            case _ =>
+              counts(row) -= 1
+        }
+      )
+    counts.toSeq.flatMap((r, n) => Seq.fill(n)(r)).sorted
+
+  private def objectRoot(): String =
+    val bucket = s"s3://lstore-deletes-${System.nanoTime()}"
+    LogDatabases.setStore(bucket, MemoryObjectStore())
+    s"${bucket}/db"
+
+  for (storage, root) <- Seq("local" -> (() => newRoot()), "object" -> (() => objectRoot())) do
+    test(s"restore a version with delete files on ${storage} storage") {
+      val w = upserted(root())
+      w.append("t", schema, rows((5, 50)))
+      val version = w.catalog.head
+      val want    = Seq((1L, 11L), (2L, 20L), (5L, 50L))
+      // The restored table has deletes of its own, and the version's delete file is retired
+      w.upsertByKey("t", schema, Seq("id"), keys(1, 2, 5), rows((2, 22)))
+      w.rewriteFiles("t")
+      val before = w.catalog.head
+      w.refresh()
+      scanned(w.restoreTable("t", Some(version), None)._1) shouldBe want
+      scanned(w.tableAtVersion("t", before, "o")) shouldBe Seq((2L, 22L))
+      scanned(w.tableAtVersion("t", version, "o")) shouldBe want
+      changed(w, before, net = true) shouldBe want
+      changed(w, before, net = false) shouldBe want
+      changed(w, version, net = true) shouldBe want
+      changed(w, version, net = false) shouldBe want
+      // A delete after the restore hides the rows it wrote
+      w.upsertByKey("t", schema, Seq("id"), keys(1), Nil)
+      w.refresh()
+      scanned(w.table("t")) shouldBe Seq((2L, 20L), (5L, 50L))
+      w.checkNow().issues shouldBe Nil
+    }
+
+    test(s"restore a dropped table with delete files on ${storage} storage") {
+      val w       = upserted(root())
+      val version = w.catalog.head
+      w.upsertByKey("t", schema, Seq("id"), keys(2), rows((2, 22)))
+      w.drop("t")
+      // As of its drop, without writing files
+      val files = w.catalog.database.list("data/", limit = Int.MaxValue).size
+      scanned(w.restoreTable("t", None, None)._1) shouldBe Seq((1L, 11L), (2L, 22L))
+      w.catalog.database.list("data/", limit = Int.MaxValue).size shouldBe files
+      w.drop("t")
+      // As of an older version
+      scanned(w.restoreTable("t", Some(version), None)._1) shouldBe Seq((1L, 11L), (2L, 20L))
+      w.catalog.latest.deleteFiles(tableId(w)) shouldBe Nil
+      scanned(LogWarehouse(w.root).table("t")) shouldBe Seq((1L, 11L), (2L, 20L))
+    }
+
+  end for
+
+  test("restore a version whose delete files hide every row, and one with older columns") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10)))
+    w.upsertByKey("t", schema, Seq("id"), keys(1), Nil)
+    val empty = w.catalog.head
+    w.upsertByKey("t", schema, Seq("id"), keys(2), rows((2, 20), (3, 30)))
+    w.upsertByKey("t", schema, Seq("id"), keys(3), Nil)
+    val older = w.catalog.head
     w.refresh()
-    intercept[WvletLangException](w.restoreTable("t", Some(withDeletes), Some("u")))
-      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    w.alter("t", Seq(TableAlteration.RenameColumn("v", "x")), () => Nil, rewriteFiles = false)
+    scanned(w.restoreTable("t", Some(empty), None)._1) shouldBe Nil
+    val t = w.restoreTable("t", Some(older), None)._1
+    t.schema.names shouldBe Seq("id", "v")
+    scanned(t) shouldBe Seq((2L, 20L))
   }
 
   test("diff a table with delete files into the rows they hid and the rows added") {

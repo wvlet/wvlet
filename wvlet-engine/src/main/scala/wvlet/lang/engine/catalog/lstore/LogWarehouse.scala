@@ -945,8 +945,9 @@ class LogWarehouse(
     * Restores table `key` (`restore table`) as table `as` (`key` by default), in one commit that
     * keeps the table's id, so its versions continue: the latest dropped table named `key`, as of
     * the version before its drop, or with `seq` the table named `key` at version `seq`, dropped or
-    * live. Files that differ from that version's are retired and re-added. Returns the table and
-    * the key of the name it no longer has, when it was live under another name
+    * live. Files that differ from that version's are retired and re-added, those with deleted rows
+    * as new files of the rows left. Returns the table and the key of the name it no longer has,
+    * when it was live under another name
     */
   def restoreTable(
       key: String,
@@ -1004,20 +1005,26 @@ class LogWarehouse(
         val t  = tx.ref(id)
         // Before reading the version's files, which expiry keeps only once it is staged
         tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
-        val want = c.at(at).files(id)
-        if c.at(at).deleteFiles(id).nonEmpty then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(
-              s"${name} has delete files at version ${at}, which restore table can't restore yet"
-            )
-        val (now, deletes) =
+        val old                = c.at(at)
+        val now: CatalogReader =
           if view.table(id).isDefined then
-            (view.files(id), view.deleteFiles(id))
+            view
           else
-            (c.at(last).files(id), c.at(last).deleteFiles(id))
-        if want.map(_._1) != now.map(_._1) || deletes.nonEmpty then
+            c.at(last)
+        if !sameFiles(id, old, now) then
           tx.stage(Seq(RetireAll(t)))
+          // A delete file hides only rows dated before it, and the files added here are dated from
+          // this commit, so the rows a delete file leaves of a file go to new files
+          val deletes        = old.deleteFiles(id)
+          val (hidden, want) = old
+            .files(id)
+            .partition((f, p) => deletes.exists((d, _) => p.sinceOf(f) < d.seq))
+          if hidden.nonEmpty then
+            val source = tableAt(old, id, old.table(id).get, only = Some(hidden))
+            val files = writeChunks(tx, t, source.schema, source.scan(ScanSpec()), maxDataFileBytes)
+            val version = tx.overlay.table(tx.overlayId(t)).get.schemaVersion
+            if files.nonEmpty then
+              tx.stage(Seq(filesOp(tx, t, version, files)))
           want
             .groupBy(_._2.schemaVersion)
             .toSeq
@@ -1032,14 +1039,17 @@ class LogWarehouse(
     // No condition can say that the table is still dropped: another restore may have committed
     // first, and changes after it. The table is live now, so restoring again replaces them. Changes
     // after this commit are of the restored table, and stay
-    val changed =
-      asDropped && seq.isDefined && view.files(id).map(_._1) != c.at(at).files(id).map(_._1)
+    val changed = asDropped && seq.isDefined && !sameFiles(id, view, c.at(at))
     if changed then
       (restoreTable(key, seq, Some(target))._1, freed)
     else
       (table, freed)
 
   end restoreTable
+
+  private def sameFiles(id: LogId, a: CatalogReader, b: CatalogReader): Boolean =
+    a.files(id).map(_._1) == b.files(id).map(_._1) &&
+      a.deleteFiles(id).map(_._1) == b.deleteFiles(id).map(_._1)
 
   // The tables and workspaces of the current branch dropped under the name `key` names, by drop
   private def droppedNamed(key: String): Seq[CatalogExpiry.Dropped] =
