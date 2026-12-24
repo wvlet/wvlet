@@ -39,14 +39,17 @@ object BranchUsage:
       now,
       CatalogExpiry.pinsOf(LogSubscriptions.byBranch(c.database), now)
     )
-    val keeps   = branches.map((b, h) => (b, h, CatalogExpiry.kept(b, floors(b.branchId), h)))
-    val holders = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
-    val bytes   =
+    val sets  = PassPartitionSets(c.relations.setSource)
+    val bytes =
       branches
-        .flatMap((b, h) => CatalogExpiry.referenced(b, h).values.filterNot(_.isSet))
+        .flatMap((b, h) => CatalogExpiry.referenced(b, h, sets).values.filterNot(_.isSet))
         .map(r => r.path -> r.bytes)
         .toMap
-    val forks = c.onBranch(LogBranches.Main).branches.map(b => b.name -> b).toMap
+    val keeps = branches.map((b, h) =>
+      (b, h, CatalogExpiry.kept(b, floors(b.branchId), h, Some(sets)))
+    )
+    val holders = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
+    val forks   = c.onBranch(LogBranches.Main).branches.map(b => b.name -> b).toMap
     keeps
       .map { (b, h, keep) =>
         val own = keep.toSeq.filter(holders(_) == 1).flatMap(bytes.get)

@@ -260,4 +260,26 @@ class LogCatalogExpiryTest extends UniTest:
     RetentionRecord.decode(b.encode) shouldBe b
   }
 
+  test("should write a root after expiry deleted a partition set that no root holds") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols), CreateTable("u", cols))))
+    val t     = c.latest.tableId("t").get
+    val files = (1 to 3).map(i => file(storage, s"data/t/${i}.parquet"))
+    val path  = "partition_sets/t/1.parquet"
+    val bytes = PartitionSets.encode(t.toString, 1, Seq(0 -> PType.Int64), files)
+    storage.put(path, bytes)
+    committed(
+      c.commit(Seq(AttachPartitionSet(t, 1, PartitionSets.pointer(path, bytes, Seq(0), files))))
+    )
+    committed(c.commit(Seq(DropTable(t))))
+    c.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 1000).files shouldBe
+      3
+    storage.read(path) shouldBe None
+    // Another process, which has no row of the partition set in memory
+    val other = LogCatalog.open(storage)
+    other.compact().map(_.seq) shouldBe Some(other.head)
+    LogCatalog.open(storage).latest.tables.map(_._2.name).toSeq shouldBe Seq("u")
+  }
+
 end LogCatalogExpiryTest

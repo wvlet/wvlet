@@ -31,13 +31,15 @@ object CatalogTruncation:
 
   /**
     * Truncates the log of every branch of the database of `c` at time `now`; returns the batches
-    * deleted. `record` holds the floors the expiry pass just wrote
+    * deleted. `record` holds the floors the expiry pass just wrote, and `sets` the partition sets
+    * it read
     */
   def truncate(
       c: LogCatalog,
       record: RetentionRecord,
       now: Long,
-      graceMillis: Long = CatalogOrphans.DefaultGraceMillis
+      graceMillis: Long = CatalogOrphans.DefaultGraceMillis,
+      sets: Option[PassPartitionSets] = None
   ): Int =
     val branches = LogBranches.list(c.database, LogCatalog.parallelCalls)
     val catalogs = CatalogExpiry.branchesOf(c, branches)
@@ -47,7 +49,7 @@ object CatalogTruncation:
         val readers = descendants(b.branch, branches).flatMap((d, cap) =>
           byName.get(d.name).map(_ -> cap)
         )
-        truncateBranch(b, readers, record, now - graceMillis)
+        truncateBranch(b, readers, record, now - graceMillis, p => sets.exists(_.hasRoot(p)))
       }
       .sum
 
@@ -93,7 +95,8 @@ object CatalogTruncation:
       b: LogCatalog,
       readers: Seq[(LogCatalog, Long)],
       record: RetentionRecord,
-      cutoff: Long
+      cutoff: Long,
+      intact: String => Boolean
   ): Int =
     val head   = b.head
     val h      = horizonFor(b, readers, record, head)
@@ -119,7 +122,8 @@ object CatalogTruncation:
     val gone    = deletable(horizon)
     // The roots that stand in for the batches, None when one is missing
     lazy val roots =
-      rootFrom(b, horizon).toSeq ++ readers.flatMap((r, _) => rootFrom(r, horizon - 1))
+      rootFrom(b, horizon, intact).toSeq ++
+        readers.flatMap((r, _) => rootFrom(r, horizon - 1, intact))
     if gone.isEmpty || roots.size <= readers.size then
       0
     else
@@ -133,9 +137,9 @@ object CatalogTruncation:
   end truncateBranch
 
   // The latest valid root of branch `b`, when at or above `seq`, writing one at its head if not
-  private def rootFrom(b: LogCatalog, seq: Long): Option[CatalogRoot] =
+  private def rootFrom(b: LogCatalog, seq: Long, intact: String => Boolean): Option[CatalogRoot] =
     def found = CatalogRoots
-      .load(b.storage, b.database, Long.MaxValue)
+      .load(b.storage, b.database, Long.MaxValue, intact = intact)
       .map(_._1)
       .filter(_.seq >= seq)
     found.orElse {

@@ -387,7 +387,16 @@ class LogCatalog private (
         rootSetFiles
       )
       val built = CatalogRoots
-        .build(relations, relations.root, seq, content, database, pruning, rootSetFiles)
+        .build(
+          relations,
+          relations.root,
+          seq,
+          content,
+          database,
+          pruning,
+          rootSetFiles,
+          () => floor
+        )
         .copy(stateHash = hash)
       if pruning.horizon > 0 then
         requireColumnarRoots()

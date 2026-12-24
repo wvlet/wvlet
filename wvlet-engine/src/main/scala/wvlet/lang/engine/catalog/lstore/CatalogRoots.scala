@@ -20,6 +20,7 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.RowVersion
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
@@ -317,7 +318,8 @@ object CatalogRoots extends LogSupport:
     * and lists `roots/` only without a usable hint. With `lazyFiles`, what a reader reads on first
     * use isn't read or checked here: the workspace chunks, and the partition sets, file indexes,
     * and commit chunks of a root of format 3. Without it, the root returned is intact as a whole,
-    * which truncation relies on
+    * which truncation relies on. `intact` names the root partition sets the caller read and checked
+    * already, which aren't read again
     */
   private[lstore] def load(
       storage: LogStorage,
@@ -326,7 +328,8 @@ object CatalogRoots extends LogSupport:
       readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None,
       hint: Option[RootHint] = None,
       tail: Option[TailWindow] = None,
-      lazyFiles: Boolean = false
+      lazyFiles: Boolean = false,
+      intact: String => Boolean = _ => false
   ): Option[(CatalogRoot, LoadedState)] =
     def segmentsOf(r: CatalogRoot, read: String => Option[Array[Byte]]): LoadedState =
       CatalogSegments
@@ -347,12 +350,24 @@ object CatalogRoots extends LogSupport:
       case Some(0L) if storage.read(LogStorage.logPath(1)).isDefined =>
         None
       case Some(seq) if seq > 0 =>
-        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail, lazyFiles)(
-          segmentsOf
-        ).filter((r, _) => followed(storage, r, readAll))
-          .orElse(readWith(storage, database, maxSeq, segments = true, tail, lazyFiles)(segmentsOf))
+        readAt(
+          storage,
+          database,
+          seq,
+          segments = true,
+          h.flatMap(_.bytes),
+          tail,
+          lazyFiles,
+          intact
+        )(segmentsOf)
+          .filter((r, _) => followed(storage, r, readAll))
+          .orElse(
+            readWith(storage, database, maxSeq, segments = true, tail, lazyFiles, intact)(
+              segmentsOf
+            )
+          )
       case _ =>
-        readWith(storage, database, maxSeq, segments = true, tail, lazyFiles)(segmentsOf)
+        readWith(storage, database, maxSeq, segments = true, tail, lazyFiles, intact)(segmentsOf)
 
   end load
 
@@ -375,14 +390,23 @@ object CatalogRoots extends LogSupport:
       maxSeq: Long,
       segments: Boolean,
       tail: Option[TailWindow] = None,
-      lazyFiles: Boolean = false
+      lazyFiles: Boolean = false,
+      intact: String => Boolean = _ => false
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     LogRootCodec
       .seqs(storage)
       .iterator
       .filter(_ <= maxSeq)
       .flatMap(seq =>
-        readAt(storage, database, seq, segments, tail = tail, lazyFiles = lazyFiles)(load)
+        readAt(
+          storage,
+          database,
+          seq,
+          segments,
+          tail = tail,
+          lazyFiles = lazyFiles,
+          intact = intact
+        )(load)
       )
       .nextOption()
 
@@ -394,7 +418,8 @@ object CatalogRoots extends LogSupport:
       segments: Boolean,
       known: Option[Array[Byte]] = None,
       tail: Option[TailWindow] = None,
-      lazyFiles: Boolean = false
+      lazyFiles: Boolean = false,
+      intact: String => Boolean = _ => false
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     try
       val path  = LogStorage.rootPath(seq)
@@ -406,10 +431,12 @@ object CatalogRoots extends LogSupport:
         throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${path} is of seq ${root.seq}")
       // Before format 3, opening reads the statistics from the sets
       val sets =
-        if lazyFiles && root.columnar then
+        if !root.columnar then
+          root.sets.toIndexedSeq
+        else if lazyFiles then
           IndexedSeq.empty
         else
-          root.sets.toIndexedSeq
+          root.sets.filterNot(s => intact(s.set.path)).toIndexedSeq
       val indexes =
         if lazyFiles then
           Nil
@@ -473,7 +500,8 @@ object CatalogRoots extends LogSupport:
   /**
     * The root at `seq` with `state`: tables whose files didn't change since `prev` keep its sets,
     * and another table keeps those none of whose files changed. New root partition sets, of about
-    * `setFiles` files each, are written to `database`. `seq` must be applied
+    * `setFiles` files each, are written to `database`. `seq` must be applied. `floor` gives the
+    * branch's recorded floors: a table's partition set that expiry deleted stays out of the root
     */
   def build(
       relations: CatalogRelations,
@@ -482,8 +510,10 @@ object CatalogRoots extends LogSupport:
       state: RootState,
       database: LogStorage,
       pruning: RootPruning = RootPruning.none,
-      setFiles: Int = setFiles
+      setFiles: Int = setFiles,
+      floor: () => BranchFloor = () => BranchFloor()
   ): CatalogRoot =
+    lazy val floors = floor()
     // An older format's files are all in memory, so its sets are written again
     val previous = prev.filter(_.columnar)
     val prevSeq  = previous.fold(0L)(_.seq)
@@ -499,8 +529,18 @@ object CatalogRoots extends LogSupport:
         tr.isEmpty || relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
       val built =
         if changed || moved then
-          TableRootWriter(relations, t, tr, prevSeq, seq, database, pruning, moved, setFiles)
-            .write()
+          TableRootWriter(
+            relations,
+            t,
+            tr,
+            prevSeq,
+            seq,
+            database,
+            pruning,
+            moved,
+            setFiles,
+            () => floors.of(t)
+          ).write()
         else
           tr.get
       Option.when(built.sets.nonEmpty || built.absorbed.nonEmpty)(t -> built)
@@ -519,7 +559,8 @@ object CatalogRoots extends LogSupport:
       database: LogStorage,
       pruning: RootPruning,
       moved: Boolean,
-      setFiles: Int
+      setFiles: Int,
+      floor: () => Long
   ):
     private val source  = relations.setSource
     private val opOrder = summon[Ordering[LogId]]
@@ -541,6 +582,17 @@ object CatalogRoots extends LogSupport:
       .versions(t)
       .filter(v => v.addedSeq <= seq)
       .map(v => v.row -> v.addedSeq)
+
+    // Whether expiry deleted partition set `v`: storage lacks it, and no version at or above the
+    // table's floor reads it
+    private def expired(v: RowVersion[PartitionSetRow]): Boolean =
+      val readable = relations
+        .tables
+        .versions(t)
+        .exists(tv =>
+          tv.addedSeq.max(v.addedSeq).max(floor().min(seq)) < tv.removedSeq.min(v.removedSeq)
+        )
+      !readable && database.info(v.row.set.path).isEmpty
 
     private var written = 0
 
@@ -577,6 +629,7 @@ object CatalogRoots extends LogSupport:
                   vs.last.row.set.count < maxAbsorbedFiles =>
               ptr -> RootPruning.asOf(vs.last, seq)
           }
+          .filterNot((_, v) => expired(v))
           .toSeq
       val absorbedFiles = absorbed.flatMap { (ptr, v) =>
         val e = v.row
@@ -620,8 +673,7 @@ object CatalogRoots extends LogSupport:
 
     // Whether a read at or above the horizon, or at a pin, sees the removed file
     private def retained(f: RootFile): Boolean =
-      pruning == RootPruning.none ||
-        pruning.keep(wvlet.lang.lstore.RowVersion(f.id.seq, f.removed, ()))
+      pruning == RootPruning.none || pruning.keep(RowVersion(f.id.seq, f.removed, ()))
 
     // A history set under the moved horizon, without the files no read sees any more
     private def pruned(s: RootSet): Either[RootSet, Seq[RootFile]] =
