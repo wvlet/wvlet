@@ -138,6 +138,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       ifNotExists: Boolean = false,
       replace: Boolean = false
   ): Option[TableSource] =
+    checkDefaults(spec.columns)
     catalog.find(name) match
       case Some(_) if ifNotExists =>
         None
@@ -927,6 +928,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             columns = columns.updated(i, columns(i).copy(default = null))
           case AlterOp.RenameTable(_) =>
         }
+        checkDefaults(columns.map(c => ColumnSpec(c.name, c.ptype, c.default)))
         val schema  = Schema(columns.map(c => Field(c.name, c.ptype)))
         val hasSpec = columns.exists(c => c.notNull || c.default != null) || uniqueKeys.nonEmpty
         val spec    =
@@ -1809,6 +1811,15 @@ object TableWriter:
           s"A column of type null can't hold the value ${v}. Give the column a type when creating the table, such as null::string"
         )
     ValueOps.cast(v, from, to)
+
+  /** Rejects a default of a list, struct, or map column: defaults are scalar literals */
+  private def checkDefaults(columns: Seq[ColumnSpec]): Unit = columns
+    .find(c => c.default != null && c.ptype != PType.AnyT && c.ptype.isNested)
+    .foreach { c =>
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"Column ${c.name} of type ${c.ptype.name} can't have a default value")
+    }
 
   /** Re-arrange and cast the columns of a query batch into the table schema */
   private[engine] def castBatch(

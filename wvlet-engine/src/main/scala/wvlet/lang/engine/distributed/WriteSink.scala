@@ -223,6 +223,14 @@ object DatabaseSink:
       fieldIds: Seq[Int],
       rows: Iterator[Batch]
   )(hasRoom: Long => Boolean): WrittenFile =
+    schema
+      .fields
+      .find(_.ptype.isNested)
+      .foreach { f =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"L-Store can't store column ${f.name} of type ${f.ptype} yet")
+      }
     val stats                          = ColumnStatistics.Collector(schema, columnIds)
     var written                        = 0L
     var bytes: LogFiles.ChecksumStream = null
@@ -241,14 +249,16 @@ object DatabaseSink:
     }
     WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 
+  end writeFile
+
 end DatabaseSink
 
 /**
   * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to, on the object store
   * `store` unless it is a local folder. Only the coordinator creates the file `marker` in it, so
   * that a worker with another folder at that path, or without access to it, writes nothing.
-  * `fieldIds` are the table's ids of the sink's columns. A task starts another file once one has
-  * `fileBytes`
+  * `fieldIds` are the table's ids of the sink's columns and of the fields inside them, in the order
+  * of [[DataFileWriter.fieldIdsOf]]. A task starts another file once one has `fileBytes`
   */
 final case class IcebergSink(
     root: String,
