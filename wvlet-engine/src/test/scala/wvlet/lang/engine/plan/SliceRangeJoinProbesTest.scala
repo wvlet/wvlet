@@ -65,8 +65,22 @@ class SliceRangeJoinProbesTest extends UniTest:
       }
     ScanOp(RowGroups(schema, data), schema, None, None)
 
+  /** How often each row of `op` occurs, which partial aggregates count per part */
+  private def counted(op: Operator): Operator =
+    val keys = op.schema.fields.indices.map(col)
+    HashAggOp(
+      op,
+      keys,
+      IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
+      Schema(op.schema.fields :+ Field("n", PType.Int64))
+    )
+
+  private def plan(probe: Seq[Int], build: Int, kind: JoinKind): Operator = counted(
+    join(probe, build, kind)
+  )
+
   /** The probe values joined with the build values up to 2 above them, except multiples of 5 */
-  private def plan(probe: Seq[Int], build: Int, kind: JoinKind): Operator =
+  private def join(probe: Seq[Int], build: Int, kind: JoinKind): Operator =
     val left  = table("a", probe)(i => (i * 7919) % 10007)
     val right = table("b", Seq(build))(i => (i * 104729) % 10007)
     val cond  = AndExpr(
@@ -91,10 +105,13 @@ class SliceRangeJoinProbesTest extends UniTest:
         Schema(left.schema.fields ++ right.schema.fields)
     )
 
-  end plan
+  end join
 
   private def rows(op: Operator): Seq[String] =
-    try op.drain().flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString(",")))
+    try
+      op.drain()
+        .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString(",")))
+        .sorted
     finally op.close()
 
   private def morsels(op: Operator): Seq[MorselOp] =
@@ -111,12 +128,6 @@ class SliceRangeJoinProbesTest extends UniTest:
     (out, morsels(op).map(_.slicedParts).sum)
 
   for kind <- Seq(JoinKind.Inner, JoinKind.Left, JoinKind.Semi, JoinKind.Anti) do
-    // A LEFT join emits a batch's unmatched rows after its matches, so its order follows the ranges
-    def ordered(rows: Seq[String]) =
-      if kind == JoinKind.Left then
-        rows.sorted
-      else
-        rows
     test(s"join row ranges of a probe input of one batch with the same rows: ${kind}") {
       val p            = Seq(6000)
       val (out, parts) = run(plan(p, 6000, kind))
@@ -124,8 +135,8 @@ class SliceRangeJoinProbesTest extends UniTest:
       out.size > 0 shouldBe true
       val (whole, noParts) = run(plan(p, 6000, kind), slice = false)
       noParts shouldBe 0
-      ordered(out) shouldBe ordered(whole)
-      ordered(out) shouldBe ordered(rows(plan(p, 6000, kind)))
+      out shouldBe whole
+      out shouldBe rows(plan(p, 6000, kind))
     }
 
   test("join row ranges of an input of fewer parts than half the threads") {
@@ -166,9 +177,16 @@ class SliceRangeJoinProbesTest extends UniTest:
     pool.reservedBytes shouldBe 0L
   }
 
+  test("stream joined rows that nothing aggregates") {
+    val p            = join(Seq(6000), 6000, JoinKind.Inner)
+    val (out, parts) = run(p)
+    parts shouldBe 0
+    out shouldBe rows(join(Seq(6000), 6000, JoinKind.Inner))
+  }
+
   test("keep the parts of an input that a percentage sample reads") {
-    val join = plan(Seq(6000), 6000, JoinKind.Inner)
-    run(PercentageSampleOp(join, 50.0, 1L))._2 shouldBe 0
+    val sample = PercentageSampleOp(join(Seq(6000), 6000, JoinKind.Inner), 50.0, 1L)
+    run(counted(sample))._2 shouldBe 0
   }
 
 end SliceRangeJoinProbesTest

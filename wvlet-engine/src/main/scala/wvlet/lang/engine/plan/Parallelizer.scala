@@ -249,7 +249,7 @@ object Parallelizer:
       )
     )
 
-    /** The parts are those of the scans: what a sample keeps depends on them */
+    /** The parts are those of the scans */
     def withoutRangeRows: Pipeline = copy(segments = segments.map(_.copy(rangeRows = None)))
 
     /** The parts of every segment in order, as one [[MorselOp]] */
@@ -318,6 +318,7 @@ object Parallelizer:
         }
       case s: PercentageSampleOp =>
         pipeline(s.child, runner).map(
+          // What a sample keeps depends on the parts
           _.withoutRangeRows.map(s.copies(s.withChild)).copy(sampled = true)
         )
       case pr: ProjectOp =>
@@ -968,7 +969,9 @@ object Parallelizer:
             // are over it
             rebuildOver(op, b.op)
           case _ =>
-            p.morsels(op.schema, runner, prepareSteps(p, runner))
+            // Joined rows that no part aggregates stream as they are found, instead of a whole
+            // range at a time
+            p.withoutRangeRows.morsels(op.schema, runner, prepareSteps(p, runner))
       case None =>
         op match
           case a: HashAggOp =>
