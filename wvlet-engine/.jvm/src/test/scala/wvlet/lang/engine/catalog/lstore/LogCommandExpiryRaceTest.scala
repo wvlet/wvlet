@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
@@ -248,6 +249,24 @@ class LogCommandExpiryRaceTest extends UniTest:
       open(w.catalog.database).replace("t", schema, row(5))
       w.createSnapshot("s")
     }
+  }
+
+  test("run passes after one that found a branch before its floors were recorded") {
+    inline = 0
+    try
+      val s = copyOf(history())
+      val w = open(s)
+      expire(w)
+      val head = w.catalog.head
+      // What the creator has done when it is suspended before it records the floors
+      LogBranches.create(s, "b", LogBranches.Main, head)
+      // The policy alone keeps versions that the pass before deleted
+      w.catalog.expire(Some(RetentionPolicy(0, 100, 0)), now)
+      open(s).catalog.onBranch("b").floor.floor shouldBe head
+      w.catalog.expire(Some(RetentionPolicy(0, 100, 0)), now)
+      FullExpiry.missing(s) shouldBe Nil
+    finally
+      inline = LogWarehouse.DefaultMaxInlineFileBytes
   }
 
 end LogCommandExpiryRaceTest

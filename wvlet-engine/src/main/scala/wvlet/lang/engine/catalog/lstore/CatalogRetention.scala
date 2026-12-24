@@ -155,6 +155,23 @@ case class RetentionRecord(
 ):
   def floorOf(key: String): BranchFloor = branches.getOrElse(key, BranchFloor())
 
+  /**
+    * The floor of `branch`, whose ancestors are in `listed` by id. A branch without one yet starts
+    * with its parent's up to its fork, as its creator checked and will record (`Reuse.lean`,
+    * `new_branch_floor`)
+    */
+  private[lstore] def floorOf(branch: LogBranch, listed: Map[String, LogBranch]): BranchFloor =
+    branches.getOrElse(
+      branch.id, {
+        val parent =
+          listed
+            .get(branch.parentId)
+            .filter(_.id != branch.id)
+            .fold(floorOf(branch.parentId))(floorOf(_, listed))
+        parent.atMost(branch.forkSeq).copy(retiredBytes = 0L, retiredFiles = 0L)
+      }
+    )
+
   def merge(other: RetentionRecord): RetentionRecord = RetentionRecord(
     other.policy,
     (branches.keySet ++ other.branches.keySet)
@@ -729,11 +746,13 @@ object CatalogExpiry:
       now: Long,
       pins: (LogCatalog, Long) => Seq[SubscriptionRecord]
   ): Map[String, BranchFloor] =
+    val listed = branches.flatMap(_._1.branchInfo).map(b => b.id -> b).toMap
     branches
       .map { (b, h) =>
-        val key = b.branchId
+        val key  = b.branchId
+        val prev = b.branchInfo.fold(current.floorOf(key))(current.floorOf(_, listed))
         key ->
-          floorOf(b, policy, current.floorOf(key), now, h, pins(b, h)).copy(
+          floorOf(b, policy, prev, now, h, pins(b, h)).copy(
             retiredBytes = b.retiredBytes,
             retiredFiles = b.retiredFiles
           )
@@ -895,18 +914,12 @@ object CatalogExpiry:
       previous: RetentionRecord,
       record: RetentionRecord
   ): IndexedSeq[ExpiryBranch] =
-    val listed                           = LogBranches.list(c.database, LogCatalog.parallelCalls)
-    val ids                              = known.map(_._1.branchId).toSet
-    val byId                             = listed.map(b => b.id -> b).toMap
-    def floorOf(id: String): BranchFloor =
-      byId.get(id) match
-        case Some(b) if !previous.branches.contains(id) =>
-          floorOf(b.parentId)
-        case _ =>
-          previous.floorOf(id)
-    val added = listed
+    val listed = LogBranches.list(c.database, LogCatalog.parallelCalls)
+    val ids    = known.map(_._1.branchId).toSet
+    val byId   = listed.map(b => b.id -> b).toMap
+    val added  = listed
       .filterNot(b => ids.contains(b.id))
-      .map(b => ExpiryBranch(c.onBranch(b.name, listed), floorOf(b.id), 0L))
+      .map(b => ExpiryBranch(c.onBranch(b.name, listed), previous.floorOf(b, byId), 0L))
     (known.map((b, _) => ExpiryBranch(b, record.floorOf(b.branchId), 0L)) ++ added)
       .map(b => b.copy(head = b.catalog.head))
       .toIndexedSeq

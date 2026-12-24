@@ -16,6 +16,9 @@ what the versions of the pins and of the commits it found read.
 - `reuse_keeps`: so no pass deletes a file that the read at `v` sees, as long as the pin or the
   command's commit is there, whatever the number of passes.
 - `check_first_loses`: with the check before the pin, a pass may see neither.
+- `new_branch_floor`: a pass that finds a branch with no recorded floors yet gives it at least its
+  parent's floor, up to the fork, so it retains only versions that the parent's passes kept, and the
+  fork. `new_branch_policy_loses`: the policy's floor alone retains versions that are gone.
 -/
 import WvletFormal.LogCatalog.Expiry
 
@@ -96,5 +99,15 @@ theorem check_first_loses : ∃ (c : Command) (p : Pass) (v : Nat),
       v < p.floor ∧ seesPin c p = false ∧ seesCommit c p = false :=
   ⟨⟨5, 0, 6, 7⟩, ⟨2, 1, 2, 3⟩, 1, by decide, by decide, by decide, ⟨by decide, by decide⟩,
     by intro p hp h; simp at hp; subst hp; simp at h, by decide, by decide, by decide⟩
+
+/-- A new branch forked at `fork` from a parent with floor `parent` retains, of the versions it
+shares with the parent, those the parent retains and its fork. -/
+theorem new_branch_floor (parent fork policy v : Nat) (hf : max policy (min parent fork) ≤ v)
+    (hv : v ≤ fork) : parent ≤ v ∨ v = fork := by omega
+
+/-- With the policy's floor alone, it retains a version that the parent doesn't. -/
+theorem new_branch_policy_loses : ∃ parent fork policy v : Nat,
+    policy ≤ v ∧ v ≤ fork ∧ ¬(parent ≤ v ∨ v = fork) :=
+  ⟨2, 3, 0, 1, by decide, by decide, by decide⟩
 
 end Wvlet.LogCatalog.Reuse
