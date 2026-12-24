@@ -612,7 +612,7 @@ class LogWarehouse(
             .VERSION_EXPIRED
             .newException(
               s"Versions of ${name} before ${floor} have expired; changes() needs a from of at " +
-                s"least ${floor - 1}, or net: true"
+                s"least ${floor}, or net: true"
             )
         LogTableChanges.txFiles(
           catalog,
@@ -992,9 +992,9 @@ class LogWarehouse(
       .map(keyOf(latest, _))
       .filterNot(_.equalsIgnoreCase(canonical(target)))
     // Whether the table was dropped at the commit's base and keeps the files of its drop
-    var asDropped = false
-    val table     =
-      committed(target) { (tx, view) =>
+    var asDropped     = false
+    val (view, table) =
+      committedView(target) { (tx, view) =>
         // The schema named by the target wins over the table's schema at `at`
         val in = requireSchema(view, target).map(tx.ref)
         val t  = tx.ref(id)
@@ -1026,12 +1026,10 @@ class LogWarehouse(
           asDropped = true
       }
     // No condition can say that the table is still dropped: another restore may have committed
-    // first, and changes after it. The table is live now, so restoring again replaces them
+    // first, and changes after it. The table is live now, so restoring again replaces them. Changes
+    // after this commit are of the restored table, and stay
     val changed =
-      asDropped && seq.isDefined && {
-        val now = c.latest
-        now.table(id).isDefined && now.files(id).map(_._1) != c.at(at).files(id).map(_._1)
-      }
+      asDropped && seq.isDefined && view.files(id).map(_._1) != c.at(at).files(id).map(_._1)
     if changed then
       (restoreTable(key, seq, Some(target))._1, freed)
     else
@@ -2145,6 +2143,12 @@ class LogWarehouse(
     }
 
   private def committed(key: String)(body: (StagedChanges, CatalogReader) => Unit): WarehouseTable =
+    committedView(key)(body)._2
+
+  // Commits as [[commit]] does, returning the catalog at the commit and the table in it
+  private def committedView(key: String)(
+      body: (StagedChanges, CatalogReader) => Unit
+  ): (CatalogReader, WarehouseTable) =
     var before: Option[LogId] = None
     val view                  =
       commit(key) { (tx, view) =>
@@ -2154,7 +2158,7 @@ class LogWarehouse(
     touch(key)
     // By id: a concurrent rename may have committed first, and the name may be another table's
     val (id, row) = before.flatMap(id => view.table(id).map(id -> _)).getOrElse(require(view, key))
-    tableAt(view, id, row)
+    (view, tableAt(view, id, row))
 
   /**
     * Compacts the catalog when the inline rows since its last root take more than

@@ -187,6 +187,25 @@ class LogConcurrentCommandsTest extends UniTest:
     }
   }
 
+  test("should keep rows appended to a dropped table right after its restore") {
+    var appended = false
+    interrupted { w =>
+      w.replace("t", schema, batches(1L -> 10L))
+      w.drop("t")
+      appended = false
+    } { w =>
+      w.restoreTable("t", Some(1), None)
+      ()
+    } { w =>
+      // Fails until the restore has committed
+      w.append("t", schema, batches(2L -> 20L))
+      appended = true
+    } { (w, failure) =>
+      failure shouldBe None
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L) ++ Option.when(appended)(2L -> 20L)
+    }
+  }
+
   test("should not report a committed write as failed when its table got another name") {
     interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
       w.append("t", schema, batches(2L -> 20L))
