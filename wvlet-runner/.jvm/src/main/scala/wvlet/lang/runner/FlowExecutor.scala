@@ -35,6 +35,7 @@ import wvlet.lang.connector.CancellableStatement
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.runner.activity.ActivityExecutor
+import wvlet.lang.runner.activity.ActivityJson
 import wvlet.lang.runner.activity.BatchConfig
 import wvlet.lang.runner.activity.BatchExecutor
 import wvlet.lang.runner.activity.BatchResult
@@ -1799,7 +1800,7 @@ class FlowExecutor(
             r.itemKey,
             r.state,
             r.attempts,
-            r.output.filter(_ != "{}").orNull,
+            r.output.flatMap(o => ActivityJson.decode(o).get(CommandRunner.OutputKey)).orNull,
             r.error.orNull,
             outcome.flatMap(_.exitCode).getOrElse(null),
             outcome.flatMap(_.machine).orNull,

@@ -212,6 +212,48 @@ class MachineCommandsTest extends UniTest:
     }
   }
 
+  test("give what commands write to $WVLET_OUTPUT to the next stage") {
+    withEnv("""flow f = {
+        |  stage a with { machine: 'm1' } =
+        |    from [['x'], ['y']] as t(k) | for each _.k sh"bench ${_.k} > $WVLET_OUTPUT"
+        |  stage b = from a | where output like '%"q": 1%' | test _.size should be 1
+        |}""".stripMargin) { e =>
+      val runId              = e.start()
+      val Seq(x, y)          = Seq(e.next(), e.next()): @unchecked
+      def send(text: String) = e
+        .server
+        .tasks
+        .appendOutput(runner, TaskLogAppend("m1", x.attempt, 0, text))
+      val text = """{"q": 1, "note": "it's"}"""
+      send(text) shouldBe TaskLogAppended(true, text.length)
+      e.server
+        .tasks
+        .finished(
+          runner,
+          TaskFinishRequest("m1", x.attempt, TaskOutcome.EXITED, Some(0), outputBytes = text.length)
+        ) shouldBe true
+      send(text).accepted shouldBe false
+      e.end(y, 0)
+      val record = e.awaitRun(runId)
+      record.stages.map(s => (s.name, s.state, s.error)) shouldBe
+        List(("a", "success", None), ("b", "success", None))
+    }
+  }
+
+  test("fail a command whose output the server doesn't have") {
+    withEnv("""flow f = { stage a with { machine: 'm1' } = sh"make" }""") { e =>
+      val runId = e.start()
+      val a     = e.next()
+      e.server
+        .tasks
+        .finished(
+          runner,
+          TaskFinishRequest("m1", a.attempt, TaskOutcome.EXITED, Some(0), outputBytes = 5)
+        ) shouldBe true
+      e.awaitRun(runId).stages.head.error.get shouldContain "could not keep"
+    }
+  }
+
   test("refuse a secret in a value") {
     withEnv(
       """flow f = { stage a = from [['hunter22']] as t(p) | for each _.p sh"login --password ${_.p}" }"""

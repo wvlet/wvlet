@@ -191,6 +191,39 @@ class MachineRunnerTest extends UniTest:
     }
   }
 
+  test("should send what a command writes to $WVLET_OUTPUT") {
+    withEnv { e =>
+      e.runner()
+      def output(id: String): String =
+        val f = e.dir.resolve(s"jobs/task-outputs/${id}.log")
+        if Files.exists(f) then
+          Files.readString(f)
+        else
+          ""
+      def run(command: String, state: JobState): (String, Option[String]) =
+        val id  = e.submit(TaskSpec(command))
+        val job = e.awaitState(id, state)
+        (output(id), job.error)
+      run("""echo '{"q": 1}' > "$WVLET_OUTPUT"; echo log""", JobState.FINISHED) shouldBe
+        ("{\"q\": 1}\n", None)
+      run("true", JobState.FINISHED) shouldBe ("", None)
+      // Its folder goes with the task
+      run("""dirname "$WVLET_OUTPUT" > folder""", JobState.FINISHED)
+      Files.exists(Path.of(Files.readString(e.dir.resolve("folder")).trim)) shouldBe false
+      // The largest one. Each character takes 6 bytes in JSON
+      run("""head -c 1048576 /dev/zero | tr '\0' '\1' > "$WVLET_OUTPUT"""", JobState.FINISHED)
+        ._1
+        .length shouldBe 1048576
+      def refused(command: String) = run(command, JobState.FAILED)._2.get
+      refused("""head -c 1048577 /dev/zero > "$WVLET_OUTPUT"""") shouldContain "more than 1 MB"
+      refused("""printf '\377' > "$WVLET_OUTPUT"""") shouldContain "isn't UTF-8"
+      refused("""rm "$WVLET_OUTPUT"; mkfifo "$WVLET_OUTPUT"""") shouldContain "no file any more"
+      refused("""ln -sf /etc/hosts "$WVLET_OUTPUT"""") shouldContain "Can't read"
+      run("""echo x > "$WVLET_OUTPUT"; exit 3""", JobState.FAILED) shouldBe
+        ("", Some("The command ended with exit code 3"))
+    }
+  }
+
   test("should keep both ends of an output that is too long") {
     withEnv { e =>
       e.runner()

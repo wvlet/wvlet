@@ -82,7 +82,7 @@ class MachineCommands(tasks: MachineTasks, owner: Principal, outlivesRun: Boolea
         def error = j.error.getOrElse(s"The job is ${j.state}")
         j.state match
           case JobState.FINISHED =>
-            ActivityResult.Completed()
+            ActivityResult.Completed(tasks.outputOf(id).map(CommandRunner.OutputKey -> _).toMap)
           case JobState.CANCELED =>
             ActivityResult.Cancelled
           case JobState.LOST =>

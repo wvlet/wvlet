@@ -70,6 +70,12 @@ object MachineApiClient:
       Seq(request)
     )
 
+    def appendOutput(request: TaskLogAppend): TaskLogAppended = rpc.callSync(
+      client,
+      "appendOutput",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -102,6 +108,12 @@ object MachineApiClient:
     def appendLog(request: TaskLogAppend): Rx[TaskLogAppended] = rpc.callAsync(
       client,
       "appendLog",
+      Seq(request)
+    )
+
+    def appendOutput(request: TaskLogAppend): Rx[TaskLogAppended] = rpc.callAsync(
+      client,
+      "appendOutput",
       Seq(request)
     )
 

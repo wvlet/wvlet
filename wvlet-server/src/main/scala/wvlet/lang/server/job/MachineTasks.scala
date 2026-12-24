@@ -89,6 +89,12 @@ class MachineTasks(
 
   private val logs = TaskLogs(s"${store.config.dir}/${LogFolder}", config.logs)
 
+  // What tasks wrote to $WVLET_OUTPUT. Flows read it once the task has ended
+  private val outputs = TaskLogs(
+    s"${store.config.dir}/${OutputFolder}",
+    config.logs.copy(perTask = MaxOutputBytes)
+  )
+
   // Runners, and readers that follow a log, call every few seconds
   private val pollAudit = PeriodicAudit(audit, TimeUnit.HOURS.toMillis(1), clock)
   private val timer     = Executors.newSingleThreadScheduledExecutor(
@@ -139,7 +145,8 @@ class MachineTasks(
 
   private[job] def sweepLogs(): Unit =
     try
-      logs.sweep(id => store.get(id).map(!_.state.isFinished))
+      for files <- Seq(logs, outputs) do
+        files.sweep(id => store.get(id).map(!_.state.isFinished))
     catch
       case NonFatal(e) =>
         warn(s"Could not delete old logs of tasks: ${e.getMessage}")
@@ -597,15 +604,27 @@ class MachineTasks(
       moved.map(_.job.jobId).toSet
 
   /** Adds output of a running task to its log */
-  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended =
+  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(logs, runner, r)
+
+  /** Adds to what a running task wrote to `$WVLET_OUTPUT` */
+  def appendOutput(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(
+    outputs,
+    runner,
+    r
+  )
+
+  /** What a task wrote to `$WVLET_OUTPUT` */
+  def outputOf(jobId: String): Option[String] = Some(outputs.readAll(jobId)).filter(_.nonEmpty)
+
+  private def append(files: TaskLogs, runner: Principal, r: TaskLogAppend): TaskLogAppended =
     requireServe(runner, r.machine)
     if lock.synchronized(held(r.machine, r.attempt).exists(_.isRunning)) then
       try
-        TaskLogAppended(true, logs.append(r.attempt.jobId, r.offset, r.text))
+        TaskLogAppended(true, files.append(r.attempt.jobId, r.offset, r.text))
       catch
         // The runner would send it again and again, and never report the end of the task
         case NonFatal(e) =>
-          warn(s"Could not keep the log of ${r.attempt.jobId}: ${e.getMessage}")
+          warn(s"Could not keep the output of ${r.attempt.jobId}: ${e.getMessage}")
           TaskLogAppended(false)
     else
       TaskLogAppended(false)
@@ -646,7 +665,11 @@ class MachineTasks(
           val (state, code, error) =
             r.outcome match
               case TaskOutcome.EXITED if r.exitCode.contains(0) =>
-                (JobState.FINISHED, None, None)
+                if outputs.sizeOf(r.attempt.jobId) == r.outputBytes then
+                  (JobState.FINISHED, None, None)
+                else
+                  val text = "The server could not keep what the command wrote to $WVLET_OUTPUT"
+                  (JobState.FAILED, Some(StatusCode.TASK_FAILED), Some(text))
               case TaskOutcome.EXITED =>
                 val text = s"The command ended with exit code ${r.exitCode.getOrElse("unknown")}"
                 (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
@@ -663,6 +686,8 @@ class MachineTasks(
           applied
         }
     }
+
+  end finished
 
   // A runner's message may quote the command's output
   private def cleaned(error: String): String =
@@ -813,7 +838,11 @@ object MachineTasks:
 
   private val MaxReplaced = 100
 
-  private val LogFolder           = "task-logs"
+  private val LogFolder    = "task-logs"
+  private val OutputFolder = "task-outputs"
+
+  // As in scripts/runner/runner.py. An item of a flow holds it, and a row of the stage's table
+  private val MaxOutputBytes      = 1L << 20
   private val LogSweepMinutes     = 10L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000
