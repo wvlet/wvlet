@@ -528,7 +528,7 @@ class EngineBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|upserts|dist|duckdb-rows> [options] (--help for options)"
+    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|upserts|formats|dist|duckdb-rows> [options] (--help for options)"
   )
 
   @command(description = "Time spec/tpch on the engine and DuckDB over the same Parquet files")
@@ -619,6 +619,16 @@ class EngineBenchMain:
     opts.validate()
     BenchJvms.runOrLaunch(jvm, None) {
       UpsertBench.run(opts, commandLines)
+    }
+
+  @command(description =
+    "Compare the size, write time, and read time of Parquet and MPC1 files of the same rows"
+  )
+  def formats(opts: FormatBenchOption, jvm: JvmOption): Unit =
+    require(jvm.jvms == 1, s"formats runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    opts.validate()
+    BenchJvms.runOrLaunch(jvm, None) {
+      FormatBench.run(opts, commandLines)
     }
 
   @command(description =

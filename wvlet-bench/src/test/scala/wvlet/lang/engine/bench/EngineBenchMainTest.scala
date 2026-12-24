@@ -112,6 +112,44 @@ class EngineBenchMainTest extends UniTest:
     )
   }
 
+  test("write the same rows as Parquet and MPC1 files, and time them") {
+    intercept[WvletLangException](FormatBenchOption(formats = "orc").validate())
+    intercept[WvletLangException](FormatBenchOption(rowsPerFile = "many").validate())
+    intercept[WvletLangException](FormatBenchOption(select = 0).validate())
+    val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-test")
+    val opts = FormatBenchOption(
+      rows = 2500,
+      rowsPerFile = "1000,2500",
+      runs = 1,
+      warmup = 0,
+      dataDir = "spec/tpch/data",
+      outDir = out.toString
+    )
+    opts.validate()
+    FormatBench.run(opts, Nil)
+    val times = BenchJvms.readTsv(out.resolve("formats.tsv").toFile)
+    // 10 operations for every format, and 3 only for Parquet's four
+    times.rows.size shouldBe 2 * (10 * 6 + 3 * 4)
+    val sizes = BenchJvms.readTsv(out.resolve("formats.sizes.tsv").toFile)
+    sizes.rows.size shouldBe 2 * 17 * 6
+    // The files themselves are removed
+    Files.list(out).filter(Files.isDirectory(_)).count() shouldBe 0L
+  }
+
+  test("reject a file that doesn't hold the source's rows") {
+    val source = FormatBench.load("spec/tpch/data/lineitem.parquet", 200)
+    val other  = FormatBench.load("spec/tpch/data/lineitem.parquet", 199)
+    source.numRows shouldBe 200
+    FormatBench
+      .allFormats(1)
+      .foreach { format =>
+        val file = java.io.ByteArrayOutputStream()
+        FormatBench.writeRows(format, source, file, FormatBench.Timer())
+        FormatBench.verify(format, file.toByteArray, source)
+        intercept[BenchFailed](FormatBench.verify(format, file.toByteArray, other))
+      }
+  }
+
   test("require dist's data folder and check its optimizations before starting a JVM") {
     intercept[WvletLangException](DistBenchOption().validate()).getMessage shouldContain "--data"
     intercept[WvletLangException](DistBenchOption(data = "no-such-dir").validate())
