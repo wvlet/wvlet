@@ -72,7 +72,7 @@ class PlanScriptRunner(
     workEnv,
     rowLimit = resultLimit,
     initialEngineSessions = engineSession.map(engine -> _).toMap
-  )
+  ).setGroupPreview(true)
 
   private val compiler =
     val c = Compiler(

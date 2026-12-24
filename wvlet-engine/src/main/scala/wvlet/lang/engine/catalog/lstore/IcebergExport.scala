@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
@@ -91,8 +92,74 @@ object IcebergExport:
   /** The export folder of table `name` in `scope` */
   def folderOf(scope: String, name: String): String = s"${scope}${Folder}${name.toLowerCase}/"
 
-  /** Iceberg's type for an L-Store column type, if it maps exactly */
-  def icebergType(dataType: String): Option[String] =
+  /**
+    * Iceberg's type for column id `columnId` of an L-Store type, if it maps exactly: a type name,
+    * or the JSON of a list, struct, or map with the field ids of [[LogTable.fieldIdsOf]]
+    */
+  def icebergType(columnId: Int, dataType: String): Option[String] =
+    if NestedTypeNames.isNested(dataType) then
+      val t   = LogWarehouse.ptypeOf(dataType)
+      val ids = LogTable.fieldIdsOf(columnId, t).iterator.drop(1)
+      nestedType(t, ids).map(_.toJSON)
+    else
+      scalarType(dataType)
+
+  // Iceberg's type for `t`, whose fields take `ids` in the order of DataFileWriter.fieldIdsOf
+  private def nestedType(t: PType, ids: Iterator[Int]): Option[JSONValue] =
+    def nested(kind: String, fields: (String, JSONValue)*) = JSONObject(
+      ("type" -> JSONString(kind)) +: fields
+    )
+    t match
+      case PType.ListT(e) =>
+        val id = ids.next()
+        nestedType(e, ids).map(x =>
+          nested(
+            "list",
+            "element-id"       -> JSONLong(id),
+            "element"          -> x,
+            "element-required" -> JSONBoolean(false)
+          )
+        )
+      case PType.MapT(k, v) =>
+        val keyId = ids.next()
+        for
+          key <- nestedType(k, ids)
+          id = ids.next()
+          value <- nestedType(v, ids)
+        yield nested(
+          "map",
+          "key-id"         -> JSONLong(keyId),
+          "key"            -> key,
+          "value-id"       -> JSONLong(id),
+          "value"          -> value,
+          "value-required" -> JSONBoolean(false)
+        )
+      case PType.StructT(fields) =>
+        val types = fields.map { (n, f) =>
+          val id = ids.next()
+          nestedType(f, ids).map(schemaField(id, n, _))
+        }
+        Option.when(types.forall(_.isDefined))(
+          nested("struct", "fields" -> JSONArray(types.flatten.toIndexedSeq))
+        )
+      case PType.TimeT =>
+        Some(JSONString("time"))
+      case scalar =>
+        scalarType(LogWarehouse.catalogName(scalar)).map(JSONString(_))
+    end match
+
+  end nestedType
+
+  private def schemaField(id: Int, name: String, tpe: JSONValue): JSONValue = JSONObject(
+    Seq(
+      "id"       -> JSONLong(id),
+      "name"     -> JSONString(name),
+      "required" -> JSONBoolean(false),
+      "type"     -> tpe
+    )
+  )
+
+  private def scalarType(dataType: String): Option[String] =
     dataType.toLowerCase match
       case "boolean" =>
         Some("boolean")
@@ -194,7 +261,7 @@ object IcebergExport:
     val columns = view.schema(id)
     val types   = columns.map { (cid, col) =>
       cid ->
-        icebergType(col.dataType).getOrElse(
+        icebergType(cid, col.dataType).getOrElse(
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
@@ -214,7 +281,7 @@ object IcebergExport:
         typeOf
           .get(cid)
           .foreach { t =>
-            if !promotes(col.dataType, t) then
+            if !promotes(icebergType(cid, col.dataType), t) then
               throw StatusCode
                 .NOT_IMPLEMENTED
                 .newException(
@@ -300,10 +367,17 @@ object IcebergExport:
 
     // Every schema version, so readers know the field ids of dropped columns that older files hold
     // and map those files by id (uni reads a file by id only when every id in it is known)
-    val history = (1 until row.schemaVersion).map { v =>
-      val cols = view.columns(id, v).filter((_, c) => icebergType(c.dataType).isDefined)
-      icebergSchema(v, cols, cols.map((cid, c) => cid -> icebergType(c.dataType).get).toMap)
-    }
+    val typed = (1 until row.schemaVersion).map(v =>
+      v -> view.columns(id, v).flatMap((cid, c) => icebergType(cid, c.dataType).map((cid, c, _)))
+    )
+    val history = typed.map((v, cols) =>
+      icebergSchema(v, cols.map(x => x._1 -> x._2), cols.map(x => x._1 -> x._3).toMap)
+    )
+    // The ids of the fields inside nested columns are above those of the columns
+    val lastFieldId = (typed.flatMap(_._2).map(x => x._1 -> x._2) ++ columns)
+      .flatMap((cid, c) => LogTable.fieldIdsOf(cid, LogWarehouse.ptypeOf(c.dataType)))
+      .appended(fieldId(row.nextColumnId - 1))
+      .max
     val rows = entries.map(_._1.file.rows).sum
     val list = manifestListBytes(
       Option.when(entries.nonEmpty)(
@@ -320,7 +394,7 @@ object IcebergExport:
         "location"             -> JSONString(location),
         "last-sequence-number" -> JSONLong(seq),
         "last-updated-ms"      -> JSONLong(now.max(time)),
-        "last-column-id"       -> JSONLong(fieldId(row.nextColumnId - 1).toLong),
+        "last-column-id"       -> JSONLong(lastFieldId.toLong),
         "current-schema-id"    -> JSONLong(schemaId),
         "schemas"              -> JSONArray((history :+ schemaJson).map(JSON.parse).toIndexedSeq),
         "default-spec-id"      -> JSONLong(0),
@@ -738,8 +812,8 @@ object IcebergExport:
 
   // Iceberg v2 promotes int to long and widens a decimal's precision at the same scale; it can't
   // read a file's column as any other type
-  private def promotes(fileType: String, icebergType: String): Boolean =
-    (IcebergExport.icebergType(fileType), icebergType) match
+  private def promotes(fileType: Option[String], icebergType: String): Boolean =
+    (fileType, icebergType) match
       case (Some(t), _) if t == icebergType =>
         true
       case (Some("int"), "long") =>
@@ -807,14 +881,12 @@ object IcebergExport:
           JSONArray(
             columns
               .map { (cid, col) =>
-                JSONObject(
-                  Seq(
-                    "id"       -> JSONLong(fieldId(cid)),
-                    "name"     -> JSONString(col.name),
-                    "required" -> JSONBoolean(false),
-                    "type"     -> JSONString(typeOf(cid))
-                  )
-                )
+                val tpe =
+                  if NestedTypeNames.isNested(col.dataType) then
+                    JSON.parse(typeOf(cid))
+                  else
+                    JSONString(typeOf(cid))
+                schemaField(fieldId(cid), col.name, tpe)
               }
               .toIndexedSeq
           )
@@ -884,10 +956,16 @@ object IcebergExport:
   ): Array[Byte] =
     val records = entries.map { (p, bytes) =>
       // Counts and bounds only for the columns the file holds; a column added later reads as null
-      val held  = columns.map(_._1).filter(fileCols(p.schemaVersion).contains)
-      val stats = p.file.stats.map(s => s.columnId -> s).toMap
-      val nulls = held.flatMap(cid => stats.get(cid).map(s => fieldId(cid) -> s.nulls))
-      val lower = held.flatMap(cid =>
+      val held = columns.map(_._1).filter(fileCols(p.schemaVersion).contains)
+      // Iceberg counts the values of the fields inside a nested column, not the column's
+      val nested = columns.collect {
+        case (cid, c) if NestedTypeNames.isNested(c.dataType) =>
+          cid
+      }
+      val counted = held.diff(nested)
+      val stats   = p.file.stats.map(s => s.columnId -> s).toMap
+      val nulls   = held.flatMap(cid => stats.get(cid).map(s => fieldId(cid) -> s.nulls))
+      val lower   = held.flatMap(cid =>
         stats.get(cid).flatMap(s => bound(s.min, typeOf(cid), upper = false)).map(fieldId(cid) -> _)
       )
       val upper = held.flatMap(cid =>
@@ -905,7 +983,7 @@ object IcebergExport:
           Nil,
           p.file.rows,
           bytes,
-          Some(held.map(fieldId(_) -> p.file.rows)),
+          Some(counted.map(fieldId(_) -> p.file.rows)),
           Some(nulls),
           Some(lower),
           Some(upper)

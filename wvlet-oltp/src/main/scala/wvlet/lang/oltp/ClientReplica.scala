@@ -240,10 +240,10 @@ class ClientReplica(
     finally
       unpin(s)
 
-  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): SnapshotScan =
     val s = view
     checkReadable(s, v)
-    LsmStore.scanFrom(s.sources, range.from, range.until, v)
+    SnapshotScan(LsmStore.scanFrom(s.sources, range.from, range.until, v))
 
   private def checkReadable(s: View, v: Long): Unit =
     if leaseExpired then

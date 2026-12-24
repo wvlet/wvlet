@@ -145,7 +145,12 @@ class HttpClusterWorker(
     worker = ClusterWorker(
       info,
       engine,
-      HttpCoordinatorClient(coordinatorUri, token, tls = tls),
+      HttpCoordinatorClient(
+        coordinatorUri,
+        token,
+        tls = tls,
+        writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites)
+      ),
       localPages(HttpPageTransport(token, pollMillis, tls)),
       options,
       spoolDir

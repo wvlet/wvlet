@@ -77,7 +77,7 @@ class ReplicaTest extends UniTest:
   }
 
   test("should keep up with concurrent writers through flushes and compactions") {
-    val config  = OltpConfig().withMemtableBytes(4000).withMaxRuns(2)
+    val config  = OltpConfig().withMemtableBytes(4000).withMergeWidth(2)
     val store   = OltpStore.inMemory(config)
     val replica = store.newReplica()
     val pool    = Executors.newFixedThreadPool(8)

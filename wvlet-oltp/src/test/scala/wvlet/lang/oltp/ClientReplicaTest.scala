@@ -50,16 +50,29 @@ class ClientReplicaTest extends UniTest:
     run.scan(k(98), Some(k(203)), 1).map(_.key).toIndexedSeq shouldBe (98 until 203).map(k)
   }
 
+  test("should read a run that an older build published") {
+    val cs    = newStore()
+    val bytes = OldRunFiles.published(1, entries(500), perBlock = 7)
+    cs.store.put(cs.runUri("old.run"), bytes)
+    val ref = RunRef("old.run", bytes.length, 1, k(0), k(499))
+    val run = RemoteRun(ref, cs.store, cs.runUri(ref.name), BlockCache())
+    run.entries.toIndexedSeq shouldBe entries(500)
+    run.get(k(123), 1).flatMap(_.value) shouldBe Some(v("v123"))
+    run.get(Bytes("key-"), 1) shouldBe None
+    run.scan(k(98), Some(k(203)), 1).map(_.key).toIndexedSeq shouldBe (98 until 203).map(k)
+  }
+
   test("should fetch only the blocks a read touches") {
     val cs      = newStore()
     val c       = checkpoint(cs, 20000)
     val replica = ClientReplica(cs, c)
     val total   = c.runs.map(_.size).sum
     replica.get(k(777), 1) shouldBe Some(v("v777"))
-    replica.cache.fetches shouldBe 1L
+    // The index leaf and the data block
+    replica.cache.fetches shouldBe 2L
     (replica.cache.fetchedBytes * 50 < total) shouldBe true
     replica.get(k(778), 1) shouldBe Some(v("v778"))
-    replica.cache.hits shouldBe 1L
+    replica.cache.hits shouldBe 2L
   }
 
   test("should read the tail over the checkpoint and reject a batch with a gap") {

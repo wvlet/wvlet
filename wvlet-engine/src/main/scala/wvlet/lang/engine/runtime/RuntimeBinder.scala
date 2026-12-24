@@ -18,6 +18,7 @@ import wvlet.lang.engine.udf.UserFunctionParam
 import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.api.TracedError
 import wvlet.lang.compiler.SourceLocator
+import wvlet.lang.compiler.analyzer.SelectOverGroups
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -200,6 +201,8 @@ class RuntimeBinder(planner: Planner):
         bind(sql)
       case f: Filter =>
         filter(f)
+      case SelectOverGroupsAt(rewritten) =>
+        bind(rewritten)
       case s: Sort =>
         sort(s, None)
       case l: Limit =>
@@ -759,13 +762,31 @@ class RuntimeBinder(planner: Planner):
       fields.map(newColumn)
     )
 
+  /** The joins inside of joins whose inputs are named, since a name depends on the outer inputs */
+  private val namedJoins = java.util.IdentityHashMap[Join, Join]()
+
+  private def withInputNames(j: Join): Join =
+    def register(r: Relation): Unit =
+      r match
+        case nested: Join =>
+          namedJoins.put(nested, nested)
+          register(nested.left)
+          register(nested.right)
+        case _ =>
+    if namedJoins.containsKey(j) then
+      j
+    else
+      val named = JoinInput.withHiddenNames(j)
+      register(named)
+      named
+
   /** A join and filter conditions over it */
   private def join(j: Join, filters: List[Expression]): RuntimePlan =
     planner.lateralUnnest(j) match
       case Some(u) =>
         lateralUnnest(j, u, filters)
       case None =>
-        nonLateralJoin(j, filters)
+        nonLateralJoin(withInputNames(j), filters)
 
   /**
     * A lateral unnest over the left input and the conditions over it (its ON conjuncts, then the
@@ -1401,6 +1422,13 @@ class RuntimeBinder(planner: Planner):
 
   end plans
 
+  private object SelectOverGroupsAt:
+    def unapply(p: Relation): Option[Relation] = SelectOverGroups.rewrite(
+      p,
+      planner.exprName,
+      returnsRows = true
+    )
+
   /** A projection without aggregates, windows, or unnest */
   private def isPlainProjection(p: Project): Boolean =
     !planner.isAggregationInput(p.child) &&
@@ -1625,7 +1653,7 @@ class RuntimeBinder(planner: Planner):
         SingleColumn(NameExpr.fromString(name), key(k), NoSpan)
       )
       val extended: Option[Relation] =
-        s.child match
+        SelectOverGroupsAt.unapply(s.child).getOrElse(s.child) match
           case p: Project =>
             // A flow `order by` reads the columns the projection computes
             def key(k: SortItem): Expression =
@@ -1640,6 +1668,9 @@ class RuntimeBinder(planner: Planner):
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>
             Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems(_.sortKey)))
+          case g if planner.isAggregationInput(g) =>
+            val star = AllColumns(Wildcard(NoSpan), None, NoSpan)
+            Some(Project(g, star :: hiddenItems(_.sortKey), s.span))
           case _ =>
             None
       extended match

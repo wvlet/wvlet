@@ -41,6 +41,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.annotation.tailrec
@@ -68,7 +69,7 @@ class LogFlowRunStore(
   )
 
   private val readAll: Seq[String] => Seq[Option[Array[Byte]]] =
-    ps => LogCatalog.parallelCalls(ps.size)(i => storage.read(ps(i)))
+    ps => LogCatalog.parallelRequests(ps.size)(i => storage.read(ps(i)))
 
   private val roots = LogRoots(storage, decodeRoot, Some(readAll), clock)
 
@@ -111,7 +112,8 @@ class LogFlowRunStore(
 
   end OpenLog
 
-  private val cleaning = AtomicBoolean(false)
+  private val writingRoot = AtomicBoolean(false)
+  private val cleaning    = AtomicBoolean(false)
 
   @volatile
   private var log: OpenLog = request {
@@ -280,7 +282,7 @@ class LogFlowRunStore(
         .fold(run.record)((_, lease) => run.record.copy(leaseExpiresAtMillis = Some(lease)))
 
   private def withLeases(runs: Seq[Run]): Seq[FlowRunRecord] =
-    LogCatalog.parallelCalls(runs.size)(i => withLease(runs(i)))
+    LogCatalog.parallelRequests(runs.size)(i => withLease(runs(i)))
 
   override def get(runId: String): Option[FlowRunRecord] = request {
     latest().get(keyOf(runId)).map(withLease)
@@ -370,31 +372,59 @@ class LogFlowRunStore(
       storage.delete(leasePath(runId))
   }
 
-  /** Waits for a cleanup under way, so that short-lived processes get to finish one */
+  /**
+    * Waits for a cleanup under way, and longer for a root: if no short-lived process finished one,
+    * opening would read an ever longer log
+    */
   override def close(): Unit =
     io.shutdown()
     try
-      io.awaitTermination(CloseWaitMillis, TimeUnit.MILLISECONDS)
+      if !io.awaitTermination(CloseWaitMillis, TimeUnit.MILLISECONDS) && writingRoot.get() then
+        io.awaitTermination(RootWaitMillis, TimeUnit.MILLISECONDS)
+        if writingRoot.get() then
+          warn("Closed the flow run store before a root of its log was written")
     catch
       case _: InterruptedException =>
         Thread.currentThread().interrupt()
 
+  /**
+    * Writes a root of the runs in the background, then cleans up. The save that calls it doesn't
+    * wait: the root holds every run, and only makes opening faster
+    */
   private def putRoot(runs: RunLog): Unit =
-    try
-      if roots.put(runs.root) && cleaning.compareAndSet(false, true) then
+    if writingRoot.compareAndSet(false, true) then
+      try
+        val root = runs.root
         io.execute { () =>
-          try
-            roots.cleanUp()
-          catch
-            case NonFatal(e) =>
-              warn(s"Failed to clean up the flow run log: ${e.getMessage}")
-          finally
-            cleaning.set(false)
+          val written =
+            try
+              roots.put(root())
+            catch
+              case NonFatal(e) =>
+                warn(s"Failed to write a root of the flow run log: ${e.getMessage}")
+                false
+            finally
+              writingRoot.set(false)
+          if written then
+            cleanUp()
         }
-    catch
-      case NonFatal(e) =>
-        // A root only makes opening faster
-        warn(s"Failed to write a root of the flow run log: ${e.getMessage}")
+      catch
+        case _: RejectedExecutionException =>
+          // Closed meanwhile
+          writingRoot.set(false)
+
+  private def cleanUp(): Unit =
+    if cleaning.compareAndSet(false, true) then
+      try
+        roots.cleanUp()
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to clean up the flow run log: ${e.getMessage}")
+      finally
+        cleaning.set(false)
+
+  /** Whether a root is being written, for tests */
+  private[runner] def isWritingRoot: Boolean = writingRoot.get()
 
 end LogFlowRunStore
 
@@ -410,6 +440,7 @@ object LogFlowRunStore:
 
   private val MaxTries        = 5
   private val CloseWaitMillis = 10000L
+  private val RootWaitMillis  = 50000L
 
   /** Opens the store that WVLET_FLOW_STORE_URL names */
   def fromEnv(): LogFlowRunStore = open(
@@ -611,31 +642,33 @@ object LogFlowRunStore:
     def load(seq: Long, timeMillis: Long, runs: Runs): Unit =
       version = Version(seq, timeMillis, runs)
 
-    def root: LogRoot =
+    /** The root of the current version, encoded when called */
+    def root: () => LogRoot =
       val v = version
-      LogRoot(
-        v.seq,
-        FormatVersion,
-        ArrayValue(
-          Seq(
-            LongValue(v.timeMillis),
-            ArrayValue(
-              v.runs
-                .toSeq
-                .sortBy(_._1)
-                .map((_, r) =>
-                  ArrayValue(
-                    Seq(
-                      StringValue(runWeaver.toJson(r.record)),
-                      LongValue(r.savedSeq),
-                      BoolValue(r.cancelRequested)
+      () =>
+        LogRoot(
+          v.seq,
+          FormatVersion,
+          ArrayValue(
+            Seq(
+              LongValue(v.timeMillis),
+              ArrayValue(
+                v.runs
+                  .toSeq
+                  .sortBy(_._1)
+                  .map((_, r) =>
+                    ArrayValue(
+                      Seq(
+                        StringValue(runWeaver.toJson(r.record)),
+                        LongValue(r.savedSeq),
+                        BoolValue(r.cancelRequested)
+                      )
                     )
                   )
-                )
+              )
             )
           )
         )
-      )
 
   end RunLog
 

@@ -77,8 +77,8 @@ class FlowQueryRowsTest extends UniTest:
       ),
       (
         "exclude, rename, and shift the columns of grouped rows",
-        "from t\ngroup by i > 9 as x, s\nshift s\nrename x as y\nexclude `arbitrary(i)`, `arbitrary(b)`",
-        "select s, false, n, s from t"
+        "from t\ngroup by i > 9 as x, s\nshift s\nrename x as y\nexclude `_`",
+        "select s, false from t"
       ),
       (
         "select a computed grouping key by its name",

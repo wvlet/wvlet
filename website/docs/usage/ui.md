@@ -24,6 +24,7 @@ A rail on the left names the jobs, each a question you bring to the server, then
 - **Explore**: a notebook of Wvlet and text cells run on the server. ⌘-enter runs a cell. **Open in Explore** on a Pulse card or a signature adds that query as a cell that keeps where it came from. Cells are saved in the browser.
 - **Access**: who can reach what under the server's [access policy](./remote-server.md#access-control). Pick a catalog, schema, or table (or an org, connection, or project) to see one row per privilege with the users, groups, and orgs that hold it; grants inherited from an enclosing catalog or schema are faded and say where they come from. **View as** picks a user, group, or org named in the policy and dims the objects its grants don't reach; it counts only what the policy says, since groups and orgs from your identity provider are known once that user signs in. On objects you own, **Grant…** and the × on a grant run `grant` and `revoke` statements, checked and recorded like typed ones. Users who aren't admins see **My access**: their grants and the objects they may see. **Audit log** lists recent decisions (allowed and denied, one per query, object, and privilege) and grant changes, filtered by user, object, or denials only; the server keeps every event as daily JSON files under its `logs` folder.
 - **Queues**: the jobs that wait, run, and just ended in each queue ([Queues](#queues)).
+- **Machines**: what runs and waits on the machines and in the CI that the server monitors ([Machines](#machines)).
 - **Queries** and **Flow runs**: the full query list (with the inspector, timeline, and editor described below) and the recorded flow runs.
 
 ### Usual run times
@@ -52,11 +53,22 @@ The server keeps the last hour of tasks, so older queries have stages but no bar
 
 You see your own jobs, those of your org as its admin, and all jobs as a server admin. Slots that other people's jobs use show as *taken*, and their waiting jobs only as a number. The history draws only the jobs you may see.
 
+## Machines
+
+**Machines** shows how busy your test machines are, what runs there, what waits and why, and what GitHub Actions does. It is there on a server with a monitor: an [`oltp` connector](../connectors/oltp.md) named `monitor` that has the tables of [`scripts/monitor`](https://github.com/wvlet/wvlet/tree/main/scripts/monitor), whose collector fills them.
+
+- **Each machine is a track over time.** The height is the CPU in use. A frame is a task that held the machine: a solid one held it alone, a dashed one shared it. An empty frame is a machine that is held but idle. Under the track, a dotted line is a task that waits.
+- **GitHub Actions** has a row for each change, with a bar for each job. Failed jobs are red, and a thin amber line is the wait for a runner.
+- **Click a task, a job, or the title of a change** for its times, why it waits, and its log. A log opens at its first error. **Get the log** has one fetched that isn't stored yet, and **Get newer lines** follows a test run. Only test runs and CI jobs have logs. The URL (`#/machines/task/<id>`, `#/machines/job/<id>`) links to it.
+- **Unknown isn't idle.** A machine that can't be reached, or whose collector is off, says so, and striped times have no recorded load.
+
+Pick the last hour, 6 hours, or day at the top right. The page only reads: it can't cancel or start a task.
+
 ## Queries
 
 - **Query list**: newest first, with filter chips counted per status, session, and profile, and a search over the query text. Each row shows its status, query, id, session, age, a time bar (amber: queued, then running), and a memory bar relative to the largest query in view. Hover a row to cancel it, open it in the editor, or copy its id; check rows to cancel several at once. **Timeline** shows the same queries as bars, one lane per session.
 - **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. For a query that ran on a cluster, **Stages** draws its stages from the tables they read to the result, with the data moved between them, the median and slowest task time, and the stage with the slowest task marked. The URL (`#/q/<query id>`) links to it.
-- **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab.
+- **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab. A query that ends in a `group by` shows its keys and a sample of each column, such as `arbitrary(price)`, as `wvlet run` does; `save to`, `test`, and API clients get [the rows of each group](../syntax/aggregation.md#group-by-without-agg).
 
 With `--auth-token`, `--api-keys`, or `--oidc-issuer`, the UI asks you to sign in. A server with `--oidc-client-id` shows **Sign in with** your identity provider: the provider signs you in and returns to the page you were on, and the UI renews the session before it expires, usually without a prompt. **Use a token** (and servers without a client id) asks for the server token or your API key instead. Either is kept until the browser tab closes; the rail shows who you are, with **Sign out**. Register the UI's address (e.g. `https://wvlet.example.com/`) as a redirect URI of the public client ([Signing in](./remote-server.md#signing-in)). Users other than admins see only their own queries, and the flow and file views need an admin.
 

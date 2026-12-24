@@ -45,6 +45,7 @@ Rules for a holder that spills:
 - **Hashes.** The hash that picks a spill file must not also pick the in-memory partition or the split: all rows of a file would land in one.
 - **Merged partials.** A spilling aggregation merges equal keys within a chunk before writing it (`merge_spilled_partials`) only for aggregates that `SpilledPartials.of` accepts: their result must be the same when some of the input is already merged.
 - **Files.** No task may read or write after the query's spill files close: wait for them on failure too.
+- **Full heap.** Code that ends a wait (a pool taking a task, `ComputeOnce` recording a failure) must not depend on an allocation: if it fails, the waiting query never ends.
 - **Settled state.** `JoinBuild.spilled` is assigned once, when reading ends. A build refused memory for a moment that wrote nothing out is an in-memory build.
 
 A pipeline above an aggregation reads it through `BreakerSource`, which drains every group before any part runs. `SpilledGroupFilter` drops groups that the filter directly above would drop, and takes only the condition forms listed in `movable`: they are tested twice, so they must not fail or draw random values. Reserving the rest would only change the error; streaming it needs a byte bound in `MorselOp`, as streaming on one thread is much slower.

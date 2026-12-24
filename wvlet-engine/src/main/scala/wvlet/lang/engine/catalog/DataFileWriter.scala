@@ -210,7 +210,7 @@ object DataFileWriter extends LogSupport:
       }
     if opts.contains("row_group_size") || opts.contains("row_group_size_bytes") then
       debug("row_group_size is not applied by the wvlet engine; using the default row group size")
-    val pschema = plainFileSchemaOf(schema)
+    val pschema = parquetSchemaOf(schema)
     writeBatches(
       Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts)),
       pschema,
@@ -252,8 +252,8 @@ object DataFileWriter extends LogSupport:
   )
 
   /**
-    * The bytes of one Parquet file of `batches` whose top-level fields carry the Parquet
-    * `field_id`s `fieldIds` (one per column of `schema`; none when empty)
+    * The bytes of one Parquet file of `batches` whose fields carry the Parquet `field_id`s
+    * `fieldIds`, in the order of [[fieldIdsOf]] (none when empty)
     */
   def parquetBytes(schema: Schema, batches: Seq[Batch], fieldIds: Seq[Int]): Array[Byte] =
     val out = java.io.ByteArrayOutputStream()
@@ -287,28 +287,8 @@ object DataFileWriter extends LogSupport:
       case Some(c) =>
         ParquetWriteOptions.default.withCompression(compressionOf(c))
 
-  /** The Parquet schema of a plain file, which can have nested columns: every level optional */
-  private def plainFileSchemaOf(schema: Schema): ParquetSchema =
-    def typeOf(f: Field, t: PType): ParquetType =
-      t match
-        case PType.ListT(e) =>
-          ParquetType.list(typeOf(f, e), optionalElements = true)
-        case PType.StructT(fields) if fields.nonEmpty =>
-          ParquetType.struct(fields.map((n, ft) => ParquetColumn.optional(n, typeOf(f, ft)))*)
-        case PType.MapT(k, v) if !k.isNested =>
-          ParquetType.map(typeOf(f, k), typeOf(f, v), optionalValues = true)
-        case _ =>
-          primitiveTypeOf(f, t)
-    schema
-      .fields
-      .foldLeft(ParquetSchema.builder("schema"))((b, f) => b.optional(f.name, typeOf(f, f.ptype)))
-      .build()
-
-  /**
-    * The Parquet schema of a table's data files: every column optional. Tables store no nested
-    * columns, whose layout would be part of the table format
-    */
-  private[catalog] def parquetSchemaOf(schema: Schema): ParquetSchema = schema
+  /** The Parquet schema of a data file: every column, and every level inside it, optional */
+  private[engine] def parquetSchemaOf(schema: Schema): ParquetSchema = schema
     .fields
     .foldLeft(ParquetSchema.builder("schema")) { (b, f) =>
       b.optional(f.name, parquetTypeOf(f))
@@ -316,23 +296,43 @@ object DataFileWriter extends LogSupport:
     .build()
 
   /**
-    * `pschema` with `ids` as the `field_id`s of its top-level fields, in order (unchanged if empty)
+    * The `field_id`s of the fields of `pschema`: each column's, followed by those of the fields
+    * inside it. The repeated groups of lists and maps have none
+    */
+  private[engine] def fieldIdsOf(pschema: ParquetSchema): IndexedSeq[Int] =
+    def of(f: ParquetField): Seq[Int] =
+      f match
+        case g: ParquetField.Group if g.isRepeated =>
+          g.children.flatMap(of)
+        case g: ParquetField.Group =>
+          g.fieldId.get +: g.children.flatMap(of)
+        case p =>
+          Seq(p.fieldId.get)
+    pschema.fields.flatMap(of).toIndexedSeq
+
+  /**
+    * `pschema` with `ids`, in the order of [[fieldIdsOf]], as its `field_id`s (unchanged if empty)
     */
   private[engine] def withFieldIds(pschema: ParquetSchema, ids: Seq[Int]): ParquetSchema =
     if ids.isEmpty then
       pschema
     else
-      require(ids.size == pschema.fields.size, s"${ids.size} field ids for ${pschema.fields.size}")
-      val children = pschema
-        .fields
-        .zip(ids)
-        .map {
-          case (p: ParquetField.Primitive, id) =>
-            p.copy(fieldId = Some(id))
-          case (g: ParquetField.Group, id) =>
-            g.copy(fieldId = Some(id))
-        }
-      ParquetSchema(pschema.root.copy(children = children))
+      val left          = ids.iterator
+      def nextId(): Int =
+        require(left.hasNext, s"${ids.size} field ids are too few")
+        left.next()
+      def withId(f: ParquetField): ParquetField =
+        f match
+          case g: ParquetField.Group if g.isRepeated =>
+            g.copy(children = g.children.map(withId))
+          case g: ParquetField.Group =>
+            val id = nextId()
+            g.copy(fieldId = Some(id), children = g.children.map(withId))
+          case p: ParquetField.Primitive =>
+            p.copy(fieldId = Some(nextId()))
+      val out = ParquetSchema(pschema.root.copy(children = pschema.fields.map(withId)))
+      require(!left.hasNext, s"${ids.size} field ids are too many")
+      out
 
   /** An engine batch as a uni column batch of `pschema` (from [[parquetSchemaOf]]) */
   private[catalog] def columnBatchOf(
@@ -363,11 +363,17 @@ object DataFileWriter extends LogSupport:
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported Parquet compression: ${other}")
 
-  private[catalog] def parquetTypeOf(f: Field): ParquetType = primitiveTypeOf(f, f.ptype)
+  private[catalog] def parquetTypeOf(f: Field): ParquetType = parquetTypeOf(f, f.ptype)
 
   // The Parquet type of `t`, the type of column `f` or of a value inside it
-  private def primitiveTypeOf(f: Field, t: PType): ParquetType =
+  private def parquetTypeOf(f: Field, t: PType): ParquetType =
     t match
+      case PType.ListT(e) =>
+        ParquetType.list(parquetTypeOf(f, e), optionalElements = true)
+      case PType.StructT(fields) if fields.nonEmpty =>
+        ParquetType.struct(fields.map((n, ft) => ParquetColumn.optional(n, parquetTypeOf(f, ft)))*)
+      case PType.MapT(k, v) if !k.isNested =>
+        ParquetType.map(parquetTypeOf(f, k), parquetTypeOf(f, v), optionalValues = true)
       case PType.Bool =>
         ParquetType.BOOLEAN
       case PType.Int32 =>

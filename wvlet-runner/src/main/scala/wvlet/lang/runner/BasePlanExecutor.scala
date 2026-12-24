@@ -19,6 +19,7 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
@@ -352,6 +353,19 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** How the last query of a statement returns its rows */
   protected def finalQueryOutput: PlanExecutor.FinalQueryOutput = currentFinalQueryOutput
 
+  private var previewsGroups = false
+
+  /** Whether [[setGroupPreview]] is on */
+  def isGroupPreview: Boolean = previewsGroups
+
+  /**
+    * Show any value of each column for a query that ends in a `group by`, instead of the rows of
+    * each group. For a CLI that only prints the result
+    */
+  def setGroupPreview(enabled: Boolean): this.type =
+    previewsGroups = enabled
+    this
+
   /** Set how the last query of a statement returns its rows */
   def setFinalQueryOutput(output: PlanExecutor.FinalQueryOutput): this.type =
     currentFinalQueryOutput = output
@@ -578,6 +592,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         if all.isSuccessfulQueryResult then
           lastResult = all
         shown
+      else if previewsGroups && !countsRows then
+        report(executeQuery(GroupedRows.preview(plan)))
       else
         report(executeQuery(plan))
 

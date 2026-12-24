@@ -58,6 +58,40 @@ class RunAllTest extends UniTest:
       runner.shutdown()
   }
 
+  test("should wait for the running tasks when the runner can't run one") {
+    val pool     = ThreadPoolRunner(2)
+    val slowDone = AtomicInteger(0)
+    // Fails its first task without running it, once the second one runs
+    val started = CountDownLatch(1)
+    val runner  =
+      new TaskRunner:
+        private var submitted = 0
+
+        def parallelism: Int                               = 2
+        def submit[A](task: () => A): TaskRunner.Handle[A] =
+          submitted += 1
+          if submitted == 1 then
+            new TaskRunner.Handle[A]:
+              def get(): A =
+                started.await(10, TimeUnit.SECONDS)
+                throw OutOfMemoryError("not run")
+              def cancel(): Unit = ()
+          else
+            pool.submit(task)
+    try
+      val e = intercept[OutOfMemoryError] {
+        TaskRunner.runAll(runner, 2) { _ =>
+          started.countDown()
+          Thread.sleep(200)
+          slowDone.incrementAndGet()
+        }
+      }
+      e.getMessage shouldBe "not run"
+      slowDone.get() shouldBe 1
+    finally
+      pool.shutdown()
+  }
+
   test("should wait for a running task after cancel, and drop a queued one") {
     val runner = ThreadPoolRunner(2)
     try

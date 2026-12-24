@@ -2335,6 +2335,13 @@ enum Optimization(val name: String):
     */
   case DistributedWrites extends Optimization("distributed_writes")
 
+  /**
+    * A worker process of an HTTP cluster writes large requests to the coordinator, such as a task's
+    * Bloom filter of join keys, in pieces of 64 KB instead of 16 KB, which a Linux host's receive
+    * queue drops now and then, stalling the task for 200 ms
+    */
+  case DistributedLargeRequestWrites extends Optimization("distributed_large_request_writes")
+
 end Optimization
 
 object Optimization:

@@ -18,8 +18,10 @@ package wvlet.lang.oltp
   *
   * @param memtableBytes
   *   the memtable size at which it is frozen and flushed into a sorted run
-  * @param maxRuns
-  *   the number of sorted runs above which they are compacted into one
+  * @param maxFrozenMemtables
+  *   the number of frozen memtables above which commits wait for a flush
+  * @param mergeWidth
+  *   the number of neighbouring sorted runs of similar size that are merged into one
   * @param maxGroupSize
   *   the most transactions the sequencer puts in one log append
   * @param isolation
@@ -33,22 +35,30 @@ package wvlet.lang.oltp
   *   the number of recent committed records kept in memory for client replicas following the tail
   * @param checkpointRetention
   *   which published checkpoints and runs the store keeps for client replicas
+  * @param bufferBytes
+  *   the memory for blocks of run files that reads fetched, shared by all tables and indexes of a
+  *   store in a folder; a quarter of the maximum heap (at least 64 MB) when not set
   */
 case class OltpConfig(
     memtableBytes: Long = 64L << 20,
-    maxRuns: Int = 8,
+    maxFrozenMemtables: Int = 2,
+    mergeWidth: Int = 4,
     maxGroupSize: Int = 1024,
     isolation: Isolation = Isolation.SSI,
     resolvers: Int = 1,
     resolverWindow: Long = 1000000L,
     tailRecords: Int = 100000,
-    checkpointRetention: CheckpointRetention = CheckpointRetention()
+    checkpointRetention: CheckpointRetention = CheckpointRetention(),
+    bufferBytes: Option[Long] = None
 ):
   def withIsolation(iso: Isolation): OltpConfig                   = copy(isolation = iso)
   def withResolvers(n: Int): OltpConfig                           = copy(resolvers = n)
   def withResolverWindow(n: Long): OltpConfig                     = copy(resolverWindow = n)
   def withMemtableBytes(n: Long): OltpConfig                      = copy(memtableBytes = n)
-  def withMaxRuns(n: Int): OltpConfig                             = copy(maxRuns = n)
+  def withMaxFrozenMemtables(n: Int): OltpConfig                  = copy(maxFrozenMemtables = n)
+  def withMergeWidth(n: Int): OltpConfig                          = copy(mergeWidth = n)
   def withMaxGroupSize(n: Int): OltpConfig                        = copy(maxGroupSize = n)
   def withTailRecords(n: Int): OltpConfig                         = copy(tailRecords = n)
   def withCheckpointRetention(r: CheckpointRetention): OltpConfig = copy(checkpointRetention = r)
+  def withBufferBytes(n: Long): OltpConfig                        = copy(bufferBytes = Some(n))
+  def noBufferBytes(): OltpConfig                                 = copy(bufferBytes = None)

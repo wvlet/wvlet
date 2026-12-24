@@ -15,8 +15,11 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -24,12 +27,14 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.Connection
 import java.sql.DriverManager
+import scala.collection.immutable.ListMap
 import scala.util.Random
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
-  * The engine writes nested columns to Parquet files with their types: DuckDB makes a file, the
-  * engine copies it, and DuckDB finds the same types and rows in both
+  * The engine writes nested columns to Parquet files and Iceberg tables with their types: DuckDB
+  * makes a file, the engine copies it, and DuckDB finds the same types and rows in all of them
   */
 class NestedParquetWriteTest extends UniTest:
   Class.forName("org.duckdb.DuckDBDriver")
@@ -38,6 +43,20 @@ class NestedParquetWriteTest extends UniTest:
   Files.createDirectories(dir)
 
   override def afterAll: Unit = conn.close()
+
+  // Whether DuckDB reads Iceberg tables here, whose extension it downloads
+  private lazy val readsIceberg =
+    try
+      Using.resource(conn.createStatement()) { st =>
+        st.execute("install iceberg")
+        st.execute("load iceberg")
+        st.execute("set unsafe_enable_version_guessing = true")
+      }
+      true
+    catch
+      case NonFatal(e) =>
+        warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
+        false
 
   private def query(sql: String): Seq[Seq[String]] =
     Using.resource(conn.createStatement()) { st =>
@@ -59,15 +78,48 @@ class NestedParquetWriteTest extends UniTest:
     val source = ParquetSource(file, file)
     val cols   = source.schema.fields.map(_.name)
     DataFileWriter.write(copy, source.schema, source.scan(ScanSpec(Some(cols))))
-    def types(path: String) = query(
-      s"select column_name, column_type from (describe select * from '${path}')"
+    checkSame(select, s"'${file}'", s"'${copy}'")
+    // Two snapshots, so that the second write finds the table's field ids
+    val w     = IcebergWarehouse(Files.createTempDirectory(dir, "iceberg").toString)
+    val rows  = source.scan(ScanSpec(Some(cols))).toSeq
+    val bare  = source.schema.mapFields(_.noQualifier)
+    val table = w.pathOf("t")
+    w.create("t", bare, Map.empty, replace = false)
+    w.append("t", bare, rows)
+    w.table("t").schema.types shouldBe bare.types
+    val back = dir.resolve(s"${name}-iceberg.parquet").toString
+    DataFileWriter.write(back, bare, w.table("t").scan(ScanSpec(Some(cols))))
+    checkSame(select, s"'${file}'", s"'${back}'")
+    if readsIceberg then
+      checkSame(select, s"'${file}'", s"iceberg_scan('${table}')")
+    checkLStore(select, file, bare, rows)
+
+  // Two versions of an L-Store table, the second one read by the types the catalog keeps
+  private def checkLStore(select: String, file: String, schema: Schema, rows: Seq[Batch]): Unit =
+    val root = Files.createTempDirectory(dir, "lstore").toString
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    w.create("t", schema, Map.empty, replace = false)
+    w.append("t", schema, rows)
+    val reopened = new LogWarehouse(root, LogWarehouse.open(root))
+    reopened.table("t").schema.types shouldBe schema.types
+    val back = s"${root}/back.parquet"
+    val cols = Some(schema.fields.map(_.name))
+    DataFileWriter.write(back, schema, reopened.table("t").scan(ScanSpec(cols)))
+    checkSame(select, s"'${file}'", s"'${back}'")
+    if readsIceberg then
+      val exported = reopened.exportIceberg("t").path
+      checkSame(select, s"'${file}'", s"iceberg_scan('${exported}')")
+
+  private def checkSame(select: String, expected: String, actual: String): Unit =
+    def types(from: String) = query(
+      s"select column_name, column_type from (describe select * from ${from})"
     )
-    types(copy) shouldBe types(file)
+    types(actual) shouldBe types(expected)
     def missing(a: String, b: String) = query(
-      s"select * from '${a}' except all select * from '${b}' limit 3"
+      s"select * from ${a} except all select * from ${b} limit 3"
     )
-    (select, missing(file, copy), missing(copy, file)) shouldBe (select, Nil, Nil)
-    query(s"select count(*) from '${copy}'") shouldBe query(s"select count(*) from '${file}'")
+    (select, missing(expected, actual), missing(actual, expected)) shouldBe (select, Nil, Nil)
+    query(s"select count(*) from ${actual}") shouldBe query(s"select count(*) from ${expected}")
 
   test("copy lists, structs and maps with NULL and empty values at each level") {
     checkCopy(
@@ -180,10 +232,90 @@ class NestedParquetWriteTest extends UniTest:
     write(PType.MapT(PType.ListT(PType.Int32), PType.Int32)) shouldContain "can't be written"
   }
 
-  test("table formats still reject nested columns") {
-    val schema = Schema(Vector(Field("c", PType.ListT(PType.Int32))))
-    intercept[WvletLangException](DataFileWriter.parquetBytes(schema, Nil)).getMessage shouldContain
-      "Column c of type int[] can't be written"
+  test("keep the ids of struct fields when a table's columns change") {
+    val point                 = PType.StructT(List("x" -> PType.Int32, "y" -> PType.Str))
+    val schema                = Schema(Vector(Field("id", PType.Int64), Field("p", point)))
+    def row(id: Long, p: Any) = Batch(
+      Array(Vec.fromValues(PType.Int64, Seq(id)), Vec.fromValues(point, Seq(p))),
+      1
+    )
+    val w = IcebergWarehouse(Files.createTempDirectory(dir, "iceberg").toString)
+    w.create("t", schema, Map.empty, replace = false)
+    w.append("t", schema, Seq(row(1, ListMap("x" -> 1, "y" -> "a"))))
+    w.alter("t", Seq(TableAlteration.RenameColumn("p", "q")), () => Nil, rewriteFiles = false)
+    val list = PType.ListT(point)
+    w.alter("t", Seq(TableAlteration.AddColumn(Field("l", list))), () => Nil, rewriteFiles = false)
+    val now = w.table("t").schema.mapFields(_.noQualifier)
+    now shouldBe Schema(Vector(Field("id", PType.Int64), Field("q", point), Field("l", list)))
+    w.append(
+      "t",
+      now,
+      Seq(
+        Batch(
+          row(2, null).columns :+ Vec.fromValues(list, Seq(Seq(ListMap("x" -> 3, "y" -> null)))),
+          1
+        )
+      )
+    )
+    w.table("t")
+      .scan(ScanSpec())
+      .flatMap(b => (0 until b.size).map(b.row(_).toSeq))
+      .toSeq
+      .sortBy(_.head.toString) shouldBe
+      Seq(
+        Seq(1L, ListMap("x" -> 1, "y" -> "a"), null),
+        Seq(2L, null, Seq(ListMap("x" -> 3, "y" -> null)))
+      )
+  }
+
+  test("keep nested values of an L-Store table over column changes, deletes and partition sets") {
+    val point         = PType.StructT(List("x" -> PType.Int32, "Y z" -> PType.ListT(PType.Str)))
+    val schema        = Schema(Vector(Field("id", PType.Int64), Field("p", point)))
+    val list          = PType.ListT(point)
+    def value(i: Int) = ListMap("x" -> i, "Y z" -> Seq(s"s${i}", null))
+    def batch(s: Schema, rows: Seq[Any]*) = Seq(
+      Batch(
+        s.fields.indices.map(i => Vec.fromValues(s(i).ptype, rows.map(_(i)))).toArray,
+        rows.size
+      )
+    )
+    val root = Files.createTempDirectory(dir, "lstore").toString
+    // Every write lists its files in a partition set
+    val w = new LogWarehouse(root, LogWarehouse.openOrCreate(root), maxInlineFileBytes = 1)
+    def rows(): Seq[Seq[Any]] =
+      val now = new LogWarehouse(root, LogWarehouse.open(root))
+      now.checkNow().issues shouldBe Nil
+      now
+        .table("t")
+        .scan(ScanSpec())
+        .flatMap(b => (0 until b.size).map(b.row(_).toSeq))
+        .toSeq
+        .sortBy(_.head.toString)
+    w.create("t", schema, Map.empty, replace = false)
+    w.append("t", schema, batch(schema, Seq(1L, value(1)), Seq(2L, null)))
+    w.alter("t", Seq(TableAlteration.RenameColumn("p", "q")), () => Nil, rewriteFiles = false)
+    w.alter("t", Seq(TableAlteration.AddColumn(Field("l", list))), () => Nil, rewriteFiles = false)
+    val now = w.table("t").schema.mapFields(_.noQualifier)
+    now shouldBe Schema(Vector(Field("id", PType.Int64), Field("q", point), Field("l", list)))
+    w.append("t", now, batch(now, Seq(3L, value(3), Seq(value(4), null))))
+    rows() shouldBe
+      Seq(Seq(1L, value(1), null), Seq(2L, null, null), Seq(3L, value(3), Seq(value(4), null)))
+    val key = Schema(Vector(Field("id", PType.Int64)))
+    w.upsertByKey("t", now, Seq("id"), batch(key, Seq(1L)), batch(now, Seq(1L, null, Nil)))
+    w.catalog.compact(stateHash = true)
+    rows() shouldBe
+      Seq(Seq(1L, null, Nil), Seq(2L, null, null), Seq(3L, value(3), Seq(value(4), null)))
+    w.alter("t", Seq(TableAlteration.DropColumn("q")), () => Nil, rewriteFiles = false)
+    rows() shouldBe Seq(Seq(1L, Nil), Seq(2L, null), Seq(3L, Seq(value(4), null)))
+  }
+
+  test("reject a file whose field ids don't cover its nested fields") {
+    val schema  = Schema(Vector(Field("c", PType.ListT(PType.Int32)), Field("d", PType.Int32)))
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    DataFileWriter.fieldIdsOf(DataFileWriter.withFieldIds(pschema, Seq(4, 6, 5))) shouldBe
+      Seq(4, 6, 5)
+    intercept[IllegalArgumentException](DataFileWriter.withFieldIds(pschema, Seq(4, 5)))
+    intercept[IllegalArgumentException](DataFileWriter.withFieldIds(pschema, Seq(4, 5, 6, 7)))
   }
 
 end NestedParquetWriteTest

@@ -51,7 +51,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         WorkEnv(opt.workFolder, logLevel = wvlet.uni.log.LogLevel.WARN),
         // The CLI prints every returned row (for piping); no interactive truncation
         rowLimit = Int.MaxValue
-      )
+      ).setGroupPreview(!allRows)
       val plan = ExecutionPlanner.plan(unit, ctx)
       executor.execute(plan, ctx)
     finally

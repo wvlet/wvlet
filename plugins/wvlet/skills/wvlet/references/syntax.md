@@ -105,7 +105,14 @@ test _.rows should be [['eu', 1, 50, 1, 'a'], ['us', 2, 70, 2, 'b']]
 - A row method may come before the aggregation: `price.round(0).sum`, `name.lower.count_distinct`.
 - Other aggregations: `x.avg`, `x.min`, `x.max`, `x.to_array`, `x.min_by(y)`; any SQL
   aggregate function call such as `approx_distinct(x)` also works.
-- `from t count` counts all rows; `group by k` without `agg` returns the distinct keys.
+- `from t count` counts all rows. For the distinct keys, write `group by k select k`.
+- `group by k` without `agg` returns the keys and the rows of each group as a list of structs, `_`:
+  - `select k, _ as items` names the rows, and `select k, price` gives the list of the group's prices.
+  - Both work inside expressions (`array_length(array_distinct(price))`), and `add _.count as c` keeps the rows.
+  - After a join, each row has one struct per input: `{a: {...}, b: {...}}`.
+  - Works on DuckDB, the Wvlet engine, and Trino 479 or later. Other targets fail to compile: add `agg`.
+- `order by` before `group by` orders the rows of each group for `_`, column lists, `x.first`, `x.last`,
+  `x.to_array`, and `x.string_agg(',')`.
 
 ## Joins
 

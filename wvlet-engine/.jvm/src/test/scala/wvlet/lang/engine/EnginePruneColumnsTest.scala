@@ -127,6 +127,32 @@ class EnginePruneColumnsTest extends UniTest:
     calls(pruned(plan, options.withDisabled(Optimization.PruneAggregates))._1) shouldBe Some(2)
   }
 
+  for later <- List(
+      "select l_orderkey",
+      "order by l_orderkey\nlimit 3\nselect l_orderkey",
+      "where l_orderkey > 1\norder by l_orderkey\nlimit 3\nselect l_orderkey"
+    )
+  do
+    test(s"don't build the rows of the groups that nothing reads: ${later.replace("\n", " | ")}") {
+      def aggregates(p: RuntimePlan): List[String] =
+        val calls =
+          p match
+            case Aggregate(_, _, calls, _) =>
+              calls.map(_.toString).toList
+            case _ =>
+              Nil
+        calls ++ p.children.flatMap(aggregates)
+      def columns(p: RuntimePlan): List[String] =
+        p match
+          case s: Scan =>
+            s.columns.map(_.name).toList
+          case other =>
+            other.children.flatMap(columns).toList
+      val (p, _) = pruned(bound(s"from lineitem\ngroup by l_orderkey\n${later}"))
+      aggregates(p) shouldBe Nil
+      columns(p) shouldBe List("l_orderkey")
+    }
+
   test("leave a plan unchanged when every column is read") {
     val p      = bound("from nation select n_nationkey, n_name, n_regionkey, n_comment")
     val (q, o) = pruned(p)

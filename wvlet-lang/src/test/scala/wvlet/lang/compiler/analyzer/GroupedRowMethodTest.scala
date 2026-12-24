@@ -243,7 +243,7 @@ class GroupedRowMethodTest extends UniTest:
     unknown("group by k agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
     unknown("group by k agg x.concat('a').max over () as y") shouldContain "list_concat(x,'a')"
     unknown("agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
-    grouped("s.concat('a')") shouldContain "list_concat(s,'a')"
+    grouped("s.concat('a')") shouldContain "list_concat(list(s),'a')"
   }
 
   test("keep the array concat when a column is read outside of the aggregation") {

@@ -52,6 +52,9 @@ enum Page:
   /** What the cluster's slots did while the query `selected`, or the newest one, ran */
   case Cluster(selected: Option[String] = None)
 
+  /** What runs, waits, and ended on the machines and in the CI that the monitor watches */
+  case Machines(selected: Option[MonitorSelection] = None)
+
   /** Who holds which privilege on each object, with `selected` (`kind/name`) open */
   case Access(selected: Option[String] = None)
 
@@ -88,6 +91,8 @@ enum Page:
         "#/cluster"
       case Cluster(Some(id)) =>
         s"#/cluster/${URIUtils.encodeURIComponent(id)}"
+      case Machines(sel) =>
+        "#/machines" + sel.map(s => s"/${s.path}").getOrElse("")
       case Access(None) =>
         "#/access"
       case Access(Some(key)) =>
@@ -131,6 +136,10 @@ object Page:
         Cluster(Some(URIUtils.decodeURIComponent(id)))
       case "cluster" :: Nil =>
         Cluster(None)
+      case "machines" :: kind :: id :: _ =>
+        Machines(MonitorSelection.parse(kind, id))
+      case "machines" :: _ =>
+        Machines(None)
       case "access" :: "audit" :: Nil =>
         Audit
       case "access" :: kind :: name :: _ =>
@@ -164,7 +173,7 @@ object Page:
   def go(r: Page): Unit =
     (current.get, r) match
       case (Console(_), Console(_)) | (Agents(_), Agents(_)) | (Access(_), Access(_)) |
-          (Queues(_, _), Queues(_, _)) =>
+          (Queues(_, _), Queues(_, _)) | (Machines(_), Machines(_)) =>
         if dom.window.location.hash != r.hash then
           dom.window.history.replaceState(null, "", r.hash)
       case _ =>

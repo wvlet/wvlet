@@ -104,6 +104,7 @@ import WvletFormal.Incremental.Window
 import WvletFormal.Incremental.Traces
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index

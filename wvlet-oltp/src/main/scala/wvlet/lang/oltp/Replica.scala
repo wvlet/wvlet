@@ -48,6 +48,8 @@ class Replica private[oltp] (store: OltpStore)
   @volatile
   private var horizon: Long = 0L
 
+  private val policy = CompactionPolicy(config.mergeWidth)
+
   @volatile
   private var failure: Option[Throwable] = None
 
@@ -90,10 +92,10 @@ class Replica private[oltp] (store: OltpStore)
             while lsm.flushOldest().nonEmpty do
               (
             )
-            if lsm.current.runs.size > config.maxRuns then
+            while lsm.needsMerge(policy) do
               val minVersion = snapshots.oldest(applied)
               horizon = horizon.max(minVersion)
-              lsm.compact(minVersion)
+              lsm.mergeNext(policy, minVersion)
         catch
           case e: Throwable =>
             error("The replica stopped following the store", e)
@@ -102,6 +104,8 @@ class Replica private[oltp] (store: OltpStore)
             failure = Some(e)
             running = false
             progress.synchronized(progress.notifyAll())
+
+  end follow
 
   /** The newest version the replica has applied */
   def appliedVersion: Long = applied
@@ -146,7 +150,7 @@ class Replica private[oltp] (store: OltpStore)
     checkReadable(v)
     lsm.get(key, v)
 
-  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
     lsm.scan(range.from, range.until, v)
 

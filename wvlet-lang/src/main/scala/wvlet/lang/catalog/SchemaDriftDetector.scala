@@ -88,14 +88,22 @@ object SchemaDriftDetector:
     * fallback for types outside the Wvlet grammar) matches any catalog type
     */
   def typesMatch(declared: DataType, actual: DataType, dbType: DBType): Boolean =
-    declared == DataType.AnyType || declared.wvExpr.equalsIgnoreCase(actual.wvExpr) || (
+    def sameField(d: DataType, a: DataType): Boolean =
+      (d, a) match
+        case (d: DataType.NamedType, a: DataType.NamedType) =>
+          d.name.name.equalsIgnoreCase(a.name.name) && typesMatch(d.dataType, a.dataType, dbType)
+        case _ =>
+          typesMatch(d, a, dbType)
+    declared == DataType.AnyType ||
+    !DataType.hasNamedField(declared) &&
+    !DataType.hasNamedField(actual) && declared.wvExpr.equalsIgnoreCase(actual.wvExpr) || (
       DataType.toSQLType(declared, dbType).equalsIgnoreCase(DataType.toSQLType(actual, dbType)) &&
         declared.typeParams.size == actual.typeParams.size &&
         declared
           .typeParams
           .zip(actual.typeParams)
           .forall { case (d, a) =>
-            typesMatch(d, a, dbType)
+            sameField(d, a)
           }
     )
 

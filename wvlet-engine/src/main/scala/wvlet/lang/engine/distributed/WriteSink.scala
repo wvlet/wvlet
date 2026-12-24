@@ -195,7 +195,7 @@ final case class DatabaseSink(
         path,
         schema,
         columnIds.map(Some(_)),
-        columnIds.map(LogTable.fieldIdOf),
+        columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype)),
         rows
       )(hasRoom)
     if store.isEmpty then
@@ -213,7 +213,8 @@ object DatabaseSink:
   /**
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
-    * columns to collect statistics of, and `fieldIds` the Parquet field ids
+    * columns to collect statistics of, and `fieldIds` the Parquet field ids, as
+    * [[DataFileWriter.writeParquet]] takes them
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -241,14 +242,16 @@ object DatabaseSink:
     }
     WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
 
+  end writeFile
+
 end DatabaseSink
 
 /**
   * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to, on the object store
   * `store` unless it is a local folder. Only the coordinator creates the file `marker` in it, so
   * that a worker with another folder at that path, or without access to it, writes nothing.
-  * `fieldIds` are the table's ids of the sink's columns. A task starts another file once one has
-  * `fileBytes`
+  * `fieldIds` are the table's ids of the sink's columns and of the fields inside them, in the order
+  * of [[DataFileWriter.fieldIdsOf]]. A task starts another file once one has `fileBytes`
   */
 final case class IcebergSink(
     root: String,

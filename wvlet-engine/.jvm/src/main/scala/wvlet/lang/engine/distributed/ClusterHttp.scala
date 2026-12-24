@@ -30,10 +30,13 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.Flow
+import java.util.concurrent.atomic.AtomicLong
 
 /**
   * Plain HTTP for a cluster whose workers run in other processes (`design/distributed.md`, Pull
@@ -175,11 +178,60 @@ object ClusterHttp:
 
   end Server
 
-  /** A client of [[Server]]s, sending the shared `token` */
+  /** The size of the pieces a [[Client]] writes a large body in */
+  final val WriteBytes = 64 * 1024
+
+  /**
+    * `body` in pieces of [[WriteBytes]]. The JDK's own publisher cuts it into 16 KB, which
+    * overflows the receive queue of a Linux host now and then, and a segment dropped there can cost
+    * 200 ms
+    */
+  private[distributed] def largeWrites(body: Array[Byte]): HttpRequest.BodyPublisher =
+    val pieces = (0 until body.length by WriteBytes).map(i =>
+      ByteBuffer.wrap(body, i, math.min(WriteBytes, body.length - i)).slice()
+    )
+    HttpRequest
+      .BodyPublishers
+      .fromPublisher(
+        subscriber =>
+          subscriber.onSubscribe(
+            new Flow.Subscription:
+              private val demand = AtomicLong()
+              private var next   = 0
+              @volatile
+              private var cancelled = false
+
+              def request(n: Long): Unit =
+                if n <= 0 then
+                  cancelled = true
+                  subscriber.onError(IllegalArgumentException(s"request(${n})"))
+                // A request made from onNext only adds to the demand of the loop that called it
+                else if demand.getAndAccumulate(n, (a, b) => math.max(a + b, a)) == 0 then
+                  var left = demand.get()
+                  while left > 0 && !cancelled do
+                    subscriber.onNext(pieces(next).duplicate())
+                    next += 1
+                    if next == pieces.size then
+                      cancelled = true
+                      subscriber.onComplete()
+                    left = demand.decrementAndGet()
+
+              def cancel(): Unit = cancelled = true
+          ),
+        body.length
+      )
+
+  end largeWrites
+
+  /**
+    * A client of [[Server]]s, sending the shared `token`. With `writesLarge`, it writes large
+    * bodies in pieces of [[WriteBytes]]
+    */
   final class Client(
       token: ClusterToken,
       tls: Option[ClusterTls] = None,
-      connectTimeoutMillis: Long = 5_000
+      connectTimeoutMillis: Long = 5_000,
+      writesLarge: Boolean = true
   ):
     private val client =
       val b = HttpClient
@@ -199,7 +251,13 @@ object ClusterHttp:
         .newBuilder(uri)
         .timeout(Duration.ofMillis(timeoutMillis))
         .header(TokenHeader, token.current)
-        .method(method, HttpRequest.BodyPublishers.ofByteArray(body))
+        .method(
+          method,
+          if writesLarge && body.length > WriteBytes then
+            largeWrites(body)
+          else
+            HttpRequest.BodyPublishers.ofByteArray(body)
+        )
         .build()
       val res = client.send(req, HttpResponse.BodyHandlers.ofByteArray())
       res.statusCode() match
@@ -358,11 +416,12 @@ final class HttpCoordinatorClient(
     uri: String,
     token: ClusterToken,
     timeoutMillis: Long = 30_000,
-    tls: Option[ClusterTls] = None
+    tls: Option[ClusterTls] = None,
+    writesLarge: Boolean = true
 ) extends CoordinatorApi:
   import ClusterWire.*
 
-  private val client = ClusterHttp.Client(token, tls)
+  private val client = ClusterHttp.Client(token, tls, writesLarge = writesLarge)
   private val base   = uri.stripSuffix("/")
 
   // Sooner than other calls, so that a worker is heard again soon after a connection died

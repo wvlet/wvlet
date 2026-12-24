@@ -1974,11 +1974,12 @@ class LogWarehouse(
       // Each field carries its column id, so reads follow later renames (design/lstore-format.md)
       val fieldIds = ids
         .zip(schema.fields)
-        .map((id, f) =>
-          LogTable.fieldIdOf(
+        .flatMap((id, f) =>
+          LogTable.fieldIdsOf(
             id.getOrElse(
               throw StatusCode.UNEXPECTED_STATE.newException(s"Column ${f.name} isn't in the table")
-            )
+            ),
+            f.ptype
           )
         )
       val storage = catalog.database
@@ -2820,6 +2821,7 @@ class LogWarehouse(
             LogWarehouse.checkTableName(nameOf(key))
           val in = requireSchema(view, key).map(tx.ref)
           val t  = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema), in))))
+          checkFieldIds(tx, t)
           StagedTable(t, 1, created = true)
         case Some((id, row)) =>
           val t       = tx.ref(id)
@@ -2827,6 +2829,7 @@ class LogWarehouse(
             schemaColumns(view, id, row, schema) match
               case Some(cols) =>
                 tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
+                checkFieldIds(tx, t)
                 row.schemaVersion + 1
               case None =>
                 row.schemaVersion
@@ -2836,6 +2839,10 @@ class LogWarehouse(
     staged
 
   end stageTable
+
+  private def checkFieldIds(tx: StagedChanges, t: LogId): Unit = LogTable.checkFieldIds(
+    tx.overlay.schema(tx.overlayId(t)).map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
+  )
 
   private def stageRows(tx: StagedChanges, s: StagedTable, files: Seq[DataFile]): Unit =
     if !s.created then
@@ -3131,12 +3138,10 @@ class LogWarehouse(
           case TableAlteration.SetProperty(_, _) =>
         }
         tx.stage(Seq(SetSchema(t, row.schemaVersion, cols)))
+        checkFieldIds(tx, t)
         // A column whose type doesn't read back exactly (LogTable.typedColumns) has no schema
         // to read older files by, so those tables keep rewriting
-        val untyped = cols.exists { c =>
-          val t = LogWarehouse.ptypeOf(c.dataType)
-          t == PType.AnyT || !t.name.equalsIgnoreCase(c.dataType)
-        }
+        val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
           val files  = writeFiles(tx, t, schema, rows())
@@ -3427,44 +3432,68 @@ object LogWarehouse:
 
   private val DecimalType = """decimal\((\d+),(\d+)\)""".r
 
-  /** A column type as the catalog stores it. Lists, structs, and maps are stored as `any` */
+  /**
+    * A column type as the catalog stores it. A list, struct, or map that data files can't hold,
+    * such as a list of `any`, is stored as `any`. A type the catalog has no name for is an error: a
+    * reader would fail on the table
+    */
   def catalogName(t: PType): String =
     t match
       case _: PType.ListT | _: PType.StructT | _: PType.MapT =>
-        PType.AnyT.name
+        NestedTypeNames.nameOf(t).getOrElse(PType.AnyT.name)
+      case PType.TimeT | PType.IntervalT =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"L-Store can't store a column of type ${t.name}: cast it to string")
       case _ =>
         t.name
 
-  /** The engine type of a catalog column type, as [[PType.name]] writes it */
+  /** Whether the catalog type `dataType` is the name of the engine type it reads as, not `any` */
+  private[lstore] def isTyped(dataType: String): Boolean =
+    val t = ptypeOf(dataType)
+    t != PType.AnyT && catalogName(t).equalsIgnoreCase(dataType)
+
+  /** The engine type of a catalog column type, as [[catalogName]] writes it */
   def ptypeOf(dataType: String): PType =
+    val t =
+      if NestedTypeNames.isNested(dataType) then
+        NestedTypeNames.parse(dataType)
+      else
+        scalarOf(dataType)
+    t.getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Unknown column type in the catalog: ${dataType}")
+    )
+
+  /** The type of a catalog column type other than a list, struct, or map, if it is one */
+  private[lstore] def scalarOf(dataType: String): Option[PType] =
     dataType.toLowerCase match
       case "boolean" =>
-        PType.Bool
+        Some(PType.Bool)
       case "int" | "integer" =>
-        PType.Int32
+        Some(PType.Int32)
       case "long" | "bigint" =>
-        PType.Int64
+        Some(PType.Int64)
       case "double" | "float" | "real" =>
-        PType.Float64
+        Some(PType.Float64)
       case "string" | "varchar" =>
-        PType.Str
+        Some(PType.Str)
       case "date" =>
-        PType.Date
+        Some(PType.Date)
       case "timestamp" =>
-        PType.Timestamp
+        Some(PType.Timestamp)
       case "timestamptz" =>
-        PType.TimestampTz
+        Some(PType.TimestampTz)
       case "binary" =>
-        PType.BinaryT
+        Some(PType.BinaryT)
       case "null" =>
-        PType.Null
+        Some(PType.Null)
       case "any" =>
-        PType.AnyT
+        Some(PType.AnyT)
       case DecimalType(p, s) =>
-        PType.Decimal(p.toInt, s.toInt)
-      case other =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Unknown column type in the catalog: ${other}")
+        Some(PType.Decimal(p.toInt, s.toInt))
+      case _ =>
+        None
 
 end LogWarehouse

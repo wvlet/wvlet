@@ -4153,3 +4153,474 @@ button.wv-segment__item--on {
     .wv-time { --wv-time-names: 84px; }
     .wv-queues__tools, .wv-time__tools { justify-content: flex-start; }
 }
+
+/* Machines: load, tasks, and CI as tracks over time */
+.wv-icon-machines {
+    --wv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 13.5h14M2 12V7.5l3-3 3 4 3-6 3 5V12z' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.wv-machines {
+    --wv-wait: #b45309;
+    --wv-row-h: 26px;
+    --wv-plot-h: 128px;
+    max-width: 1700px;
+    margin: 0 auto;
+    padding: 24px 28px 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .wv-machines { --wv-wait: #f0a94a; }
+}
+
+:root[data-theme='dark'] .wv-machines {
+    --wv-wait: #f0a94a;
+}
+
+.wv-machines h1 {
+    max-width: 34ch;
+    margin: 0 0 6px;
+    font-size: 30px;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+}
+
+.wv-machines h2 {
+    font-size: 20px;
+}
+
+.wv-machines p {
+    margin: 2px 0;
+}
+
+.wv-machines button:not([class*='uni-'], .wv-segment__item) {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.wv-machines button:focus-visible, .wv-mlog__lines:focus-visible {
+    outline: 2px solid var(--uni-accent);
+    outline-offset: 2px;
+}
+
+.wv-machines .wv-machines__tools {
+    float: right;
+}
+
+.wv-track, .wv-ci__rows {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr) 250px;
+    column-gap: 18px;
+}
+
+.wv-track, .wv-ci {
+    margin-top: 34px;
+}
+
+.wv-track__who {
+    font-size: var(--uni-font-size-sm);
+    overflow-wrap: anywhere;
+}
+
+.wv-track__plot {
+    position: relative;
+    height: var(--wv-plot-h);
+    border-bottom: 1px solid var(--uni-muted);
+}
+
+.wv-track__curve {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.wv-track__area {
+    fill: var(--uni-accent);
+    fill-opacity: 0.45;
+}
+
+.wv-track__line {
+    fill: none;
+    stroke: var(--uni-accent);
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+}
+
+.wv-track__gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: flex-end;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    overflow: hidden;
+    background: repeating-linear-gradient(135deg, transparent 0 6px, var(--uni-line) 6px 7px);
+    color: var(--uni-muted);
+    font-size: var(--uni-font-size-sm);
+}
+
+.wv-machines button.wv-track__hold {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    box-sizing: border-box;
+    min-width: 3px;
+    border: 1.5px solid var(--uni-accent);
+    border-bottom: 0;
+    border-radius: 6px 6px 0 0;
+    overflow: hidden;
+    font-size: var(--uni-font-size-sm);
+    line-height: 1.3;
+}
+
+.wv-machines button.wv-track__hold--ended {
+    border-color: var(--uni-faint);
+}
+
+.wv-machines button.wv-track__hold--shared {
+    border-style: dashed;
+}
+
+.wv-machines button.wv-track__hold:hover, .wv-machines button.wv-track__hold.wv-track--open {
+    background: var(--uni-accent-soft);
+}
+
+.wv-track__label {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-width: calc(100% - 8px);
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--uni-canvas) 78%, transparent);
+}
+
+.wv-track__name {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wv-track__past {
+    position: relative;
+    height: 14px;
+}
+
+.wv-track__row {
+    position: relative;
+    height: var(--wv-row-h);
+}
+
+.wv-track__wait {
+    position: absolute;
+    top: calc(var(--wv-row-h) / 2);
+    right: -18px;
+    border-top: 2px dotted var(--wv-wait);
+}
+
+.wv-track__wait::before {
+    content: '';
+    position: absolute;
+    top: -5px;
+    left: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--wv-wait);
+}
+
+.wv-track__wait--past {
+    top: 8px;
+    right: auto;
+    border-top: 1px dotted var(--uni-faint);
+}
+
+.wv-track__wait--past::before {
+    background: var(--uni-faint);
+}
+
+.wv-track__axis {
+    position: relative;
+    height: 22px;
+    color: var(--uni-muted);
+    font-size: var(--uni-font-size-sm);
+    font-variant-numeric: tabular-nums;
+}
+
+.wv-track__axis > span {
+    position: absolute;
+    top: 3px;
+    transform: translateX(-50%);
+}
+
+.wv-track__right {
+    min-width: 0;
+    font-size: var(--uni-font-size-sm);
+}
+
+.wv-track__now {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    height: calc(var(--wv-plot-h) + 1px);
+    overflow: hidden;
+}
+
+.wv-machines button.wv-track__waiter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    padding-left: 8px;
+}
+
+.wv-track__waiter .wv-track__name {
+    font-weight: 400;
+}
+
+.wv-machines button.wv-track__waiter:hover, .wv-machines button.wv-ci__title:hover, .wv-sheet__job:hover {
+    text-decoration: underline;
+}
+
+.wv-machines button.wv-track__waiter.wv-track--open, .wv-machines button.wv-ci__title.wv-track--open {
+    font-weight: 600;
+}
+
+.wv-track__time {
+    margin-left: auto;
+    color: var(--wv-wait);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.wv-track__unknown {
+    color: var(--uni-danger);
+}
+
+.wv-ci__rows {
+    margin-top: 8px;
+}
+
+.wv-ci__name, .wv-machines button.wv-ci__title {
+    height: var(--wv-row-h);
+    line-height: var(--wv-row-h);
+    font-size: var(--uni-font-size-sm);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.wv-ci__name {
+    color: var(--uni-muted);
+}
+
+.wv-machines button.wv-ci__title--bad, .wv-machines button.wv-sheet__job--bad {
+    color: var(--uni-danger);
+}
+
+.wv-ci__lane {
+    position: relative;
+    border-bottom: 1px solid var(--uni-line);
+}
+
+.wv-machines button.wv-ci__job {
+    position: absolute;
+    top: 8px;
+    height: 10px;
+    min-width: 3px;
+    border-radius: 3px;
+    background: var(--uni-accent);
+    opacity: 0.75;
+}
+
+.wv-machines button.wv-ci__job--running {
+    border-radius: 3px 0 0 3px;
+    opacity: 1;
+}
+
+.wv-machines button.wv-ci__job--canceled {
+    background: var(--uni-faint);
+}
+
+.wv-machines button.wv-ci__job--bad {
+    z-index: 1;
+    top: 5px;
+    height: 16px;
+    background: var(--uni-danger);
+    opacity: 1;
+}
+
+.wv-machines button.wv-ci__job:hover, .wv-machines button.wv-ci__job.wv-track--open {
+    z-index: 2;
+    outline: 2px solid var(--uni-fg);
+}
+
+.wv-ci__wait {
+    position: absolute;
+    top: 11px;
+    box-sizing: border-box;
+    height: 4px;
+    border: 1px solid var(--wv-wait);
+}
+
+.wv-machines button.wv-ci__more {
+    margin: 10px 0;
+    color: var(--uni-accent);
+}
+
+.wv-machines::after {
+    content: '';
+    display: block;
+    height: 48px;
+}
+
+.wv-sheet {
+    position: sticky;
+    z-index: 5;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 52vh;
+    margin: 24px -28px 0;
+    border-top: 2px solid var(--uni-accent);
+    background: var(--uni-surface);
+    box-shadow: var(--uni-overlay-shadow);
+}
+
+.wv-sheet__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 18px;
+    padding: 12px 28px;
+    font-size: var(--uni-font-size-sm);
+}
+
+.wv-machines button.wv-sheet__close {
+    padding: 2px 8px;
+    border-radius: var(--uni-radius);
+}
+
+.wv-machines button.wv-sheet__close:hover {
+    background: var(--uni-accent-soft);
+}
+
+.wv-machines .wv-sheet__head h2 {
+    font-size: 16px;
+    overflow-wrap: anywhere;
+}
+
+.wv-sheet__main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.wv-sheet__main:has(+ .wv-sheet__log) {
+    flex: none;
+}
+
+.wv-sheet__log {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0 28px 16px;
+}
+
+.wv-sheet__body {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 28px 12px;
+    overflow: auto;
+}
+
+.wv-sheet__command {
+    flex: none;
+    max-height: 5em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.wv-sheet__jobs {
+    display: flex;
+    flex-direction: column;
+}
+
+.wv-machines button.wv-sheet__job {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 2fr);
+    gap: 12px;
+    padding: 4px 0;
+}
+
+.wv-mlog__pane, .wv-mlog {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+}
+
+.wv-mlog__step {
+    color: var(--uni-danger);
+}
+
+.wv-mlog__bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.wv-mlog__lines {
+    min-height: 60px;
+    overflow: auto;
+    font: 12px/1.55 var(--uni-font-mono);
+}
+
+.wv-mlog__line {
+    display: flex;
+    gap: 12px;
+    padding: 0 8px;
+}
+
+.wv-mlog__line--bad {
+    background: var(--uni-danger-soft);
+    color: var(--uni-danger);
+}
+
+.wv-mlog__time {
+    flex: none;
+    min-width: 60px;
+    color: var(--uni-faint);
+}
+
+.wv-mlog__text {
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 1000px) {
+    .wv-track { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+    .wv-track__now { height: auto; }
+    .wv-track__right .wv-track__past { display: none; }
+    .wv-track__wait { right: 0; }
+    .wv-ci__rows { grid-template-columns: 70px minmax(0, 1fr) minmax(0, 130px); column-gap: 10px; }
+    .wv-machines .wv-machines__tools { float: none; margin-bottom: 14px; }
+    .wv-machines h1 { font-size: 24px; }
+}

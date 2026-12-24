@@ -294,6 +294,41 @@ class ClusterIcebergWriteTest extends UniTest:
     }
   }
 
+  test("should write lists, structs and maps that DuckDB reads with their types") {
+    val nested =
+      s"from '${source}' select id, [k, null] as l, {name: name, ks: [k]} as s, map {name: k} as m"
+    withSession { s =>
+      s.save(s"${nested}\nwhere id < 100")
+      s.append(s"${nested}\nwhere id >= 100")
+      s.cluster.stats.resultRows.get() shouldBe 0L
+      s.w.table("t").schema.types.tail shouldBe
+        Seq(
+          PType.ListT(PType.Int64),
+          PType.StructT(List("name" -> PType.Str, "ks" -> PType.ListT(PType.Int64))),
+          PType.MapT(PType.Str, PType.Int64)
+        )
+      val found = rows(s.w)
+      found.size shouldBe Rows
+      found(9) shouldBe
+        Seq(9L, Seq(2L, null), Map("name" -> "n9", "ks" -> Seq(2L)), Map("n9" -> 2L))
+      val table = s"iceberg_scan('${folder(s.w)}')"
+      duckdb(s"""select typeof(l), typeof(s), typeof(m), l::varchar, s::varchar, m::varchar
+           |from ${table} where id = 9""".stripMargin).foreach(
+        _ shouldBe
+          Seq(
+            Seq(
+              "BIGINT[]",
+              "STRUCT(\"name\" VARCHAR, ks BIGINT[])",
+              "MAP(VARCHAR, BIGINT)",
+              "[2, NULL]",
+              "{'name': n9, 'ks': [2]}",
+              "{n9=2}"
+            )
+          )
+      )
+    }
+  }
+
   test("should start another file once one is large") {
     val w      = newWarehouse()
     val target = IcebergTableTarget(w, "t", "01TESTPARTS", append = false)

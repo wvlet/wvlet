@@ -30,10 +30,26 @@ run_id = f"{os.getpid()}-{int(time.time())}"
 work = ROOT / "work" / run_id
 logs = ROOT / "logs" / run_id
 containers = set()
+status = {}
 
 
 def say(*words):
     print(time.strftime("%H:%M:%S"), *words, flush=True)
+
+
+def record(**changes):
+    """Tells the monitor (scripts/monitor) what this run does. Losing it must not end the run"""
+    status.update(changes)
+    try:
+        part = logs / "status.json.part"
+        part.write_text(json.dumps(status))
+        part.rename(logs / "status.json")
+    except OSError:
+        pass
+
+
+def now():
+    return int(time.time() * 1000)
 
 
 def leave(code):
@@ -42,6 +58,9 @@ def leave(code):
         sys.stdout.flush()
     except BrokenPipeError:
         pass  # the ssh client is gone
+    if status:
+        record(state="ended", waits_for="", ended_at=now(),
+               result={0: "passed", 130: "canceled"}.get(code, "failed"))
     for name in list(containers):
         subprocess.run(["docker", "kill", name], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
@@ -127,6 +146,7 @@ def finish(steps, limit):
     """Waits for the containers: step -> whether it succeeded"""
     begin = said = time.time()
     result = {}
+    record(step=", ".join(steps))
     while len(result) < len(steps):
         for step, (name, process) in steps.items():
             if step in result:
@@ -226,12 +246,15 @@ def main(args):
     work.mkdir()
     logs.mkdir()
     say("logs:", logs)
+    record(state="waiting", waits_for="a test slot", command=args, queued_at=now())
     # Before the machine lock: cached after the first build, and slow only when the Dockerfile changes
     sh("docker", "build", "-q", "-t", image, "--build-arg", f"CI_UID={os.getuid()}", "--build-arg",
        f"CI_GID={os.getgid()}", BIN)
     held = []
     wait_for(lambda: take_slot(held), "a free test slot")
+    record(waits_for="the machine")
     wait_for(lambda: share_machine(held), "the machine")
+    record(state="running", waits_for="", started_at=now())
 
     source, home = work / "source", work / "home"
     sh("git", "clone", "-q", "--no-checkout", ROOT / "repo.git", source)
@@ -297,7 +320,7 @@ try:
 except subprocess.CalledProcessError as e:
     say("ERROR", " ".join(map(str, e.cmd)), e.stderr[-1500:])
 except BrokenPipeError:
-    pass  # the ssh client is gone
+    code = 130  # the ssh client is gone
 except Exception:
     say("ERROR", traceback.format_exc())
 finally:
