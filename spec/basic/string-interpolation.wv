@@ -37,8 +37,9 @@ test _.rows should be [['2024']]
 ;
 
 -- Triple-quoted strings interpolate too, and quotes need no escape
-val part = 'b'
-select s"""a "${part}" ${1 + 1}"""
+-- Files of this folder see each other's vals, so their names must be unusual
+val interpolated_part = 'b'
+select s"""a "${interpolated_part}" ${1 + 1}"""
 test _.rows should be [['a "b" 2']]
 ;
 
@@ -47,10 +48,10 @@ select s"""\${x} \$y $z \n"""
 test _.rows should be [['${x} \$y $z \n']]
 ;
 
-val n = 4
+val interpolated_n = 4
 from sql"""
-  select ${n} as "x",
-         ${n + 1} as y
+  select ${interpolated_n} as "x",
+         ${interpolated_n + 1} as y
 """
 test _.rows should be [[4, 5]]
 ;
