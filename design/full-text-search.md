@@ -60,6 +60,7 @@ Warm top-10 queries that return id, text, and score, in ms: medians of 5 interle
 | phrase | 162 | 1637 | - | 291 | 69 | 1232 | - | 170 |
 | prefix | 229 | 1730 | - | 2585 | 51 | 1069 | - | 24 |
 
+- Each index was built once, while other tasks used the machine, so the build times are rough.
 - Orders: `o_comment` of TPC-H SF10, 15M short texts. The index takes 3.6 s to build and 235 MB, next to 348 MB of data (DuckDB 2.8 s and 284 MB, SQLite 20.4 s and 523 MB).
 - Corpus: 1M generated documents with 107M words, by Zipf over a dictionary. The index takes 3.0 s and 226 MB, next to 457 MB of data (DuckDB 3.7 s and 253 MB, SQLite 22.4 s and 315 MB).
 - In a new process with nothing in the page cache (measured on a build just before the last change to the row lookup), opening the database and one query take 1.3 to 1.5 s, against 2.6 to 3.3 s with the scan, 0.3 to 0.5 s in DuckDB, and 0.04 to 9 s in SQLite. That includes the start of the JVM's code without an AOT cache.
