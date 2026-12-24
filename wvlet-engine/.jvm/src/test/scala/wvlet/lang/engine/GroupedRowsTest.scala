@@ -521,4 +521,25 @@ class GroupedRowsTest extends UniTest:
     sql shouldNotContain "last("
   }
 
+  for q <- List(
+      "select * from t group by s, k, n",
+      "select distinct * from t group by s, k, n",
+      "select *, count(*) as c from t group by s, k, n",
+      "select k, first(s) as f from (select * from t order by n desc) group by k"
+    )
+  do
+    test(s"read a group by of SQL as SQL does: ${q}") {
+      val sql      = cte + q
+      val expected = FlowRows.duckdb(sql).sorted
+      FlowRows.engineSql(sql).sorted shouldBe expected
+      FlowRows.duckdb(FlowRows.sqlFromSql(sql)).sorted shouldBe expected
+    }
+
+  test("don't read a column of a SQL query that isn't a key as a list") {
+    val sql = s"${cte}select k, s from t group by k"
+    FlowRows.sqlFromSql(sql) shouldNotContain "list("
+    intercept[WvletLangException](FlowRows.engineSql(sql)).getMessage shouldContain
+      "must appear in the GROUP BY clause"
+  }
+
 end GroupedRowsTest

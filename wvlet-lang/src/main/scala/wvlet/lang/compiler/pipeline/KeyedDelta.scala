@@ -98,7 +98,7 @@ object KeyedDelta:
         case a: AddColumnsToRelation if windowsOf(a.newColumns).nonEmpty =>
           Some(windowed(a.child, a.selectItems, a.span))
         // `select ... group by` in Wvlet: the projection's items are the aggregation's
-        case g @ GroupBy(p: Project, _, _, _, _) if p.selectItems.exists(isAggregate) =>
+        case g @ GroupBy(p: Project, _, _, _, _, _) if p.selectItems.exists(isAggregate) =>
           Some(sqlAggregation(g, p.child, p.selectItems, post))
         case p: Project if p.selectItems.exists(isAggregate) =>
           // An aggregation without `group by`: one group

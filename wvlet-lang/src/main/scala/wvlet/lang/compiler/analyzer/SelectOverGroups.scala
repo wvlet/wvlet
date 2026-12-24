@@ -83,7 +83,7 @@ object SelectOverGroups:
 
     def over(child: Relation, items: List[Attribute]): Option[(Relation, List[Attribute])] =
       groupingBelow(child)
-        .filterNot(_.isInSqlText)
+        .filterNot(_.isSql)
         .flatMap { g =>
           val keys    = GroupedRows.keyItems(g, textOf)
           val columns = GroupedRows.GroupKeys(g, textOf)

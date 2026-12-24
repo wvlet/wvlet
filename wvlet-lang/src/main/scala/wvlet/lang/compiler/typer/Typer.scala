@@ -1157,7 +1157,7 @@ object Typer extends Phase("typer") with LogSupport:
         n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
-      case g: GroupBy if !g.isInSqlText =>
+      case g: GroupBy if !g.isSql =>
         GroupedRows
           .keyItems(g, _.toString)
           .find(_.nameExpr.leafName == GroupedRows.ColumnName)

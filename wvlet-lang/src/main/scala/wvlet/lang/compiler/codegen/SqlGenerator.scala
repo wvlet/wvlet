@@ -2544,7 +2544,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   /** `having` with the order of a sorted input in its aggregates that depend on it */
   private def sortedHaving(having: Filter, g: GroupBy)(using SyntaxContext): Filter =
-    if OrderedAggregates.isIn(having.filterExpr) && !g.isInSqlText then
+    if OrderedAggregates.isIn(having.filterExpr) && !g.isSql then
       having.copy(filterExpr =
         OrderedAggregates.sorted(having.filterExpr, rowsBelow(g.child).order, dbType)
       )
@@ -2560,7 +2560,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       sc: SyntaxContext
   ): (List[Attribute], Relation) =
     val items     = GroupedRows.expandStars(selected, g, e => formatter.render(0, expr(e)))
-    val readsRows = !g.isInSqlText && items.exists(isGroupedItem(_, g))
+    val readsRows = !g.isSql && items.exists(isGroupedItem(_, g))
     if readsRows && !returnsGroupedRows then
       groupedRowsNotSupported(g)
     if !readsRows && !(
@@ -2616,7 +2616,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     lazy val keys = GroupedRows.GroupKeys(g, e => formatter.render(0, expr(e)))
     item match
       case c @ SingleColumn(_, column: (Identifier | DotRef), _)
-          if !g.isInSqlText && !c.isInSqlText && keys.nameOf(column).isEmpty &&
+          if !g.isSql && keys.nameOf(column).isEmpty &&
             !SqlGenerator.outputName(c).exists(keys.isSelectAlias) && g
               .child
               .relationType

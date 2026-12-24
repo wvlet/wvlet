@@ -11,6 +11,7 @@ import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.parser.WvletToken
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
@@ -107,6 +108,55 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         text("|")
       case _ =>
         text(WvletParser.applyKeyword)
+
+  /**
+    * SQL's `select *` over a `group by` reads the columns of the input, while a flow's also returns
+    * the rows of each group. Its keys determine every column, so alone it removes duplicate rows
+    */
+  private def starOverGroups(p: Project): Relation =
+    def isStar(item: Attribute): Boolean =
+      item match
+        case _: AllColumns | SingleColumn(_, _: Wildcard, _) =>
+          true
+        case _ =>
+          false
+    def expanded(g: GroupBy): Relation =
+      GroupedRows.namedColumns(g.child.relationType) match
+        case Some(names) =>
+          p.copy(selectItems =
+            p.selectItems
+              .flatMap { item =>
+                if isStar(item) then
+                  names.map(n =>
+                    SingleColumn(NameExpr.EmptyName, NameExpr.fromString(n), item.span)
+                  )
+                else
+                  List(item)
+              }
+          )
+        case None =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "SELECT * with GROUP BY can't be converted to Wvlet when the columns of the input " +
+                "aren't known: list the columns"
+            )
+    if !p.selectItems.exists(isStar) then
+      p
+    else
+      p.child match
+        case g: GroupBy
+            if g.isSql && p.selectItems.size == 1 &&
+              g.groupingKeys.forall(_.isInstanceOf[UnresolvedGroupingKey]) =>
+          Dedup(g.child, p.span)
+        case g: GroupBy if g.isSql =>
+          expanded(g)
+        case Filter(g: GroupBy, _, _) if g.isSql =>
+          expanded(g)
+        case _ =>
+          p
+
+  end starOverGroups
 
   private def unary(r: UnaryRelation, op: String, item: Expression)(using sc: SyntaxContext): Doc =
     unary(r, op, List(item))
@@ -546,7 +596,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         // Ignore Hive partition hints in Wvlet and just process the child
         relation(h.child)
       case p: Project =>
-        unary(p, "select", p.selectItems)
+        starOverGroups(p) match
+          case same: Project if same eq p =>
+            unary(p, "select", p.selectItems)
+          case other =>
+            relation(other)
       case g: GroupBy if g.distinct =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -702,7 +756,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case d: Dedup =>
         unary(d, "dedup", Nil)
       case d: Distinct =>
-        unary(d.child, "select distinct", d.child.selectItems)
+        starOverGroups(d.child) match
+          case p: Project =>
+            unary(p, "select distinct", p.selectItems)
+          case dedup =>
+            relation(dedup)
       case d: Describe =>
         unary(d, "describe", Nil)
       case s: SelectAsAlias =>

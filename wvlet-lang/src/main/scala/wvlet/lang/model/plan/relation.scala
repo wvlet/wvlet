@@ -981,13 +981,16 @@ end ShiftColumns
   *   CUBE, or GROUPING SETS, since it changes nothing otherwise
   * @param isPreview
   *   show any value of each column instead of the rows of each group ([[GroupedRows.preview]])
+  * @param isSql
+  *   the GROUP BY of a SQL query, whose SELECT reads only the keys and aggregates of a group
   */
 case class GroupBy(
     child: Relation,
     groupingKeys: List[GroupingKey],
     span: Span,
     distinct: Boolean = false,
-    isPreview: Boolean = false
+    isPreview: Boolean = false,
+    isSql: Boolean = false
 ) extends UnaryRelation:
   override def toString: String = s"GroupBy[${groupingKeys.mkString(",")}](${child})"
 

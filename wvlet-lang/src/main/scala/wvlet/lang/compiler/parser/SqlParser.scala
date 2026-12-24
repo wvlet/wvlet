@@ -2083,7 +2083,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           case _ =>
             false
         }
-        GroupBy(input, items, spanFrom(t), distinct = distinct && hasSets)
+        GroupBy(input, items, spanFrom(t), distinct = distinct && hasSets, isSql = true)
       case _ =>
         input
 
@@ -2204,7 +2204,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               g
             case other =>
               // HAVING without GROUP BY filters the single group of all rows
-              GroupBy(other, Nil, spanFrom(t))
+              GroupBy(other, Nil, spanFrom(t), isSql = true)
         Filter(grouped, cond, spanFrom(t))
       case _ =>
         input

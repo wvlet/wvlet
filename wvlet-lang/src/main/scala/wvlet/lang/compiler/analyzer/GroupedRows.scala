@@ -607,7 +607,7 @@ object GroupedRows:
       g: GroupBy,
       nameOf: Expression => String
   ): List[Attribute] =
-    if g.isInSqlText || !items.exists(isStar) then
+    if g.isSql || !items.exists(isStar) then
       items
     else
       expandStars(items, keyItems(g, nameOf))
