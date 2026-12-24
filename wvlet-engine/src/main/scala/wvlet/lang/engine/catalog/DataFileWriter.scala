@@ -350,7 +350,7 @@ object DataFileWriter extends LogSupport:
       (n - open) * writtenSize + open * openSize
 
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
-  val RowGroupRows: Int = 1 << 19
+  val RowGroupRows: Int = 1 << 17
 
   private val SampleRows = 16 * 1024
   // The first rows of a file may take far fewer bytes than later ones
