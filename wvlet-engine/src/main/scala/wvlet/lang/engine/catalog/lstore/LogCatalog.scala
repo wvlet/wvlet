@@ -493,8 +493,8 @@ class LogCatalog private (
         throw e
     // The branch starts with this branch's floors, so its reads of expired versions fail too, but
     // for the fork, which a snapshot may retain below them
-    if f != BranchFloor() then
-      RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
+    // Recorded even at 0, which tells passes that the creation is done
+    RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
     created
 
   // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a

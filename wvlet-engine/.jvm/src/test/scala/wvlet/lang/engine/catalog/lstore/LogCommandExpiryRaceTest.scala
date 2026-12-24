@@ -269,4 +269,14 @@ class LogCommandExpiryRaceTest extends UniTest:
       inline = LogWarehouse.DefaultMaxInlineFileBytes
   }
 
+  test("keep a branch's versions by the policy when it was made before the first pass") {
+    val s = copyOf(history())
+    val w = open(s)
+    w.catalog.createBranch("b", Some(5))
+    // As a pass that listed the branches before `b` was created
+    RetentionRecord.update(s)(_.copy(branches = Map(LogBranches.Main -> BranchFloor(6))))
+    w.catalog.expire(Some(RetentionPolicy(0, 2, 0)), now)
+    open(s).catalog.onBranch("b").floor.floor shouldBe 4L
+  }
+
 end LogCommandExpiryRaceTest
