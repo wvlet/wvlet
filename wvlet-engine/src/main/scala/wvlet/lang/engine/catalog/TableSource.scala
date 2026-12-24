@@ -170,6 +170,14 @@ trait TableSource:
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] = None
 
   /**
+    * The smallest and largest non-null values of a signed integer (or date) column of the rows a
+    * scan without a filter returns now, exactly, for answering a query from metadata
+    * (`footer_min_max`); [[columnRange]] and [[partRanges]] are estimates, which deletes, loose
+    * bounds, or a rewritten file may make wider or stale. None when unknown or without such values
+    */
+  def exactRange(column: String): Option[(Long, Long)] = None
+
+  /**
     * Whether the scan emits rows in non-decreasing order of integer (or date) column `column`
     * (NULLs anywhere), as the writer recorded, so that a merge join can read it without sorting
     */
@@ -1260,6 +1268,8 @@ class ParquetSource(
                 .flatMap { s =>
                   if s.nullCount.contains(c.numValues) then
                     Some(None)
+                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+                    None
                   else
                     for
                       min <- s.min
@@ -1322,6 +1332,28 @@ class ParquetSource(
       catch
         case _: Exception =>
           false
+
+  /** From the footers: of the single file, or of every file of a folder read as its plain files */
+  override def exactRange(column: String): Option[(Long, Long)] =
+    if !isSingleFile then
+      folder.flatMap(_.exactRange(column))
+    else if isRemote then
+      remoteRanges.get(column)
+    else
+      // As the file is now, as in fileHasNoNulls
+      try
+        val f = openFile(cached = true).file
+        try ParquetSource.rangeOf(f, column)
+        finally f.close()
+      catch
+        case _: Exception =>
+          None
+
+  // As remoteNoNulls
+  private lazy val remoteRanges: Map[String, (Long, Long)] =
+    val f = openFile(footerCache).file
+    try schema.names.flatMap(c => ParquetSource.rangeOf(f, c).map(c -> _)).toMap
+    finally f.close()
 
   // From the footer of the one version this source reads, opened once. A failure or a cancel is the
   // query's, and the next call reads again
@@ -1858,6 +1890,58 @@ object ParquetSource:
           )
       case _ =>
         false
+
+  /**
+    * The smallest and largest values of a signed integer or date column, when every row group with
+    * a non-null value has both statistics. Not for unsigned integers, whose order differs, nor
+    * types that the engine reads as other values (decimals, times)
+    */
+  private def rangeOf(f: ParquetFile, column: String): Option[(Long, Long)] =
+    val width =
+      f.schema.field(column) match
+        case Some(p: ParquetField.Primitive) if !p.isRepeated =>
+          (p.physicalType, p.logicalType) match
+            case (
+                  PhysicalType.INT32,
+                  None | Some(LogicalType.Integer(_, true) | LogicalType.Date)
+                ) =>
+              Some((p.columnIndex, 4))
+            case (PhysicalType.INT64, None | Some(LogicalType.Integer(_, true))) =>
+              Some((p.columnIndex, 8))
+            case _ =>
+              None
+        case _ =>
+          None
+    width.flatMap { (i, n) =>
+      def valueOf(b: Option[Array[Byte]]): Option[Long] = b
+        .filter(_.length == n)
+        .map(DecimalStats.littleEndian(_, n))
+      // None: unknown; Some(None): no value
+      val groups = f
+        .rowGroups
+        .filter(_.numRows > 0)
+        .map { g =>
+          g.columns
+            .lift(i)
+            .flatMap { c =>
+              c.statistics
+                .flatMap { s =>
+                  if s.nullCount.contains(c.numValues) then
+                    Some(None)
+                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+                    None
+                  else
+                    valueOf(s.min).zip(valueOf(s.max)).map(Some(_))
+                }
+            }
+        }
+      val known = groups.flatten.flatten
+      Option.when(groups.forall(_.isDefined) && known.nonEmpty)(
+        (known.map(_._1).min, known.map(_._2).max)
+      )
+    }
+
+  end rangeOf
 
   /**
     * At least how many uncompressed bytes of column chunks a task decoding part of a single row

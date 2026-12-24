@@ -173,7 +173,7 @@ private[distributed] class FragmentReader(
           bool()
         )
       case 1 =>
-        SourceDescriptor.Json(str(), str(), opt(fileVersion()), bool())
+        SourceDescriptor.Json(str(), str(), opt(fileVersion()), bool(), bool())
       case 2 =>
         SourceDescriptor.Csv(str(), str(), opt(fileVersion()), bool())
       case 3 =>

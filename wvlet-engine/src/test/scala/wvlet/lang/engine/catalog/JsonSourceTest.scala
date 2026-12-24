@@ -126,6 +126,9 @@ class JsonSourceTest extends UniTest:
               " \t"
             case 2 =>
               "[1, 2]"
+            case 4 =>
+              // What the parser takes beyond strict JSON, and an integer of 19 digits
+              "{\"a\": 1234567890123456789, /* x */ \"b\": 1e3,}"
             case 3 =>
               "  " + randomObject(r, 2, 2) + " "
             case _ =>
@@ -153,7 +156,13 @@ class JsonSourceTest extends UniTest:
           // Every part opens the file, so that a long text has at most about 30 of them
           val least = 1 + bytes.length / 30
           Seq(least, least + 1 + r.nextInt(10), 40 + r.nextInt(100)).foreach { partBytes =>
-            val s = JsonSource("x", path, parallel = r.nextBoolean(), partBytes = partBytes)
+            val s = JsonSource(
+              "x",
+              path,
+              parallel = r.nextBoolean(),
+              partBytes = partBytes,
+              fromBytes = r.nextInt(4) > 0
+            )
             (clue, shown(s, s.scan(ScanSpec()))) shouldBe (clue, want)
             (clue, shown(s, splits(s, ScanSpec()))) shouldBe (clue, want)
             if s.scanSplits(ScanSpec()).isDefined then
@@ -161,11 +170,35 @@ class JsonSourceTest extends UniTest:
             val columns = r.shuffle(whole.schema.names.toList).take(2)
             val spec    = ScanSpec(columns = Some(columns))
             (clue, shown(s, splits(s, spec))) shouldBe (clue, shown(whole, whole.scan(spec)))
+            val asBytes = spec.copy(plainStringBytes = true)
+            (clue, shown(s, splits(s, asBytes))) shouldBe (clue, shown(whole, whole.scan(spec)))
           }
         }
       }
     }
     inParts > 100 shouldBe true
+  }
+
+  test("read what bytes can't tell as the parser does") {
+    val lines = Seq(
+      """{"d": 1.5, "s": "a", "\ud800": 1}""",
+      """{"d": -0, "s": "\ud83d", "?": 2}""",
+      """{"d": -0.0, "s": "\ud83c", "?": 3}""",
+      """{"d": null, "s": null}""",
+      """{"d": 7, "s": "?"}"""
+    )
+    val bytes = lines.mkString("\n").getBytes("UTF-8")
+    val whole = JsonSource("x", "x.json", Some(bytes))
+    withFile(bytes) { path =>
+      for
+        partBytes <- Seq(1, 40, bytes.length - 1)
+        asBytes   <- Seq(true, false)
+      do
+        val s = JsonSource("x", path, partBytes = partBytes)
+        s.schema.names shouldBe whole.schema.names
+        val rows = splits(s, ScanSpec(plainStringBytes = asBytes))
+        shown(s, rows) shouldBe shown(whole, whole.scan(ScanSpec()))
+    }
   }
 
   private def uniqueNames(v: JSONValue): JSONValue =
@@ -359,6 +392,8 @@ class JsonSourceTest extends UniTest:
       Seq(true, false).foreach { parallel =>
         val d = JsonSource("x", path, parallel = parallel).descriptor.get
         SourceDescriptor.open(d).asInstanceOf[JsonSource].parallel shouldBe parallel
+        val f = JsonSource("x", path, fromBytes = parallel).descriptor.get
+        SourceDescriptor.open(f).asInstanceOf[JsonSource].fromBytes shouldBe parallel
       }
     }
   }

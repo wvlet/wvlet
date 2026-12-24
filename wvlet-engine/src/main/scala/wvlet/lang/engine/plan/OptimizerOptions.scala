@@ -105,6 +105,13 @@ enum Optimization(val name: String):
   case ParallelTextScans extends Optimization("parallel_text_scans")
 
   /**
+    * A local JSON Lines file larger than one part is typed and read from the bytes of its lines
+    * ([[wvlet.lang.engine.catalog.JsonFields]]), instead of building a JSON value for every line in
+    * both passes. Lines that aren't common, strict JSON still go to the parser
+    */
+  case JsonFromBytes extends Optimization("json_from_bytes")
+
+  /**
     * Bound [[wvlet.lang.engine.catalog.ParquetFooterCache]] by the column chunks its footers
     * describe (up to 8192 files) instead of by 256 files, so that a table of more files, such as
     * TPC-H SF1000's 500-file tables, keeps its footers across scans and queries. The cache is
@@ -541,6 +548,13 @@ enum Optimization(val name: String):
     * first column for its row count
     */
   case RowCountScans extends Optimization("row_count_scans")
+
+  /**
+    * Answer `min` and `max` of integer and date columns of whole Parquet files from their footers,
+    * reading no data, in an aggregation without keys that computes only those over an unfiltered
+    * scan. Off, it reads the columns
+    */
+  case FooterMinMax extends Optimization("footer_min_max")
 
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 

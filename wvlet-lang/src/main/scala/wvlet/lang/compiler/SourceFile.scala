@@ -65,6 +65,14 @@ class SourceFile(val file: VirtualFile):
   private var content: IArray[Char]   = IArray.emptyCharIArray
   private var lineIndexes: Array[Int] = Array.emptyIntArray
 
+  // The file's time before its text was read
+  private var loadedVersion: Long = 0L
+
+  /** Whether the file is another one than the text was read of. False when the file is gone */
+  def isChanged: Boolean =
+    val t = lastUpdatedAt
+    t != 0L && t != loadedVersion
+
   def ensureLoaded: Unit = getContent
 
   def getContent: IArray[Char] =
@@ -76,6 +84,7 @@ class SourceFile(val file: VirtualFile):
 
   private def loadContent: IArray[Char] =
     try
+      loadedVersion = lastUpdatedAt
       content = file.content
       lineIndexes = computeLineIndexes
       content

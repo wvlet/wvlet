@@ -52,7 +52,8 @@ enum SourceDescriptor:
       name: String,
       path: String,
       version: Option[FileVersion] = None,
-      parallel: Boolean = true
+      parallel: Boolean = true,
+      fromBytes: Boolean = true
   )
 
   /** A local CSV or TSV file with a header row, read in parts with `parallel` */
@@ -182,8 +183,8 @@ object SourceDescriptor:
         files(l)
       case EmptyLStore(name, path, schema, keys) =>
         EmptyLogTable(name, path, schema, keys, Map.empty)
-      case Json(name, path, version, parallel) =>
-        JsonSource(name, path, version = version, parallel = parallel)
+      case Json(name, path, version, parallel, fromBytes) =>
+        JsonSource(name, path, version = version, parallel = parallel, fromBytes = fromBytes)
       case Csv(name, path, version, parallel) =>
         CsvSource(name, path, version = version, parallel = parallel)
       case Generated(catalog, sf, table) =>

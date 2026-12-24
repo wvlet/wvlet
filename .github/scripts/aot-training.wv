@@ -105,3 +105,22 @@ join {
 select a.k, b.m
 order by (a.k % 11) * 3 + a.k desc, b.m % 5 + b.m
 limit 3
+
+-- Text files that add-jlink-runtime.sh writes, larger than a part, so that they are read in parts
+from 'aot-training.csv'
+agg _.count as n, k.sum as ks, price.sum as ps
+
+from 'aot-training.csv'
+group by name
+agg _.count as n, price.avg as pa, day.max as dm
+order by name
+limit 3
+
+from 'aot-training.jsonl'
+agg _.count as n, k.sum as ks, price.sum as ps
+
+from 'aot-training.jsonl'
+group by item.name as name
+agg _.count as n, price.avg as pa
+order by name
+limit 3

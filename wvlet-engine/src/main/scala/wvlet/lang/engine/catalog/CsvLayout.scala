@@ -241,13 +241,16 @@ private[catalog] object CsvLayout:
 
 end CsvLayout
 
-/** The values of one column of a [[CsvPart]] */
+/** The values of one column of a [[CsvPart]] or a [[JsonPart]] */
 private[catalog] sealed abstract class CsvColumn(rows: Int):
   protected var n                     = 0
   protected var nulls: Array[Boolean] = null
 
   /** Add the cell in bytes `from` until `to` of `b`, not empty and of the column's type */
   def add(b: Array[Byte], from: Int, to: Int, escaped: Boolean): Unit
+
+  /** Add a value of the column's type, not null */
+  def addValue(v: Any): Unit
   def result(): Vec
 
   def addNull(): Unit =
@@ -277,12 +280,20 @@ private[catalog] object CsvColumn:
       values(n) = CsvCell.longOf(b, from, to)
       n += 1
 
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[Long]
+      n += 1
+
     def result(): Vec = LongVec(PType.Int64, values, nulls)
 
   private final class Doubles(rows: Int) extends CsvColumn(rows):
     private val values                                                  = new Array[Double](rows)
     def add(b: Array[Byte], from: Int, to: Int, escaped: Boolean): Unit =
       values(n) = CsvCell.doubleOf(b, from, to)
+      n += 1
+
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[Double]
       n += 1
 
     def result(): Vec = DoubleVec(values, nulls)
@@ -296,6 +307,10 @@ private[catalog] object CsvColumn:
           s.replace("\"\"", "\"")
         else
           s
+      n += 1
+
+    def addValue(v: Any): Unit =
+      values(n) = v.asInstanceOf[String]
       n += 1
 
     def result(): Vec = StrVec(values, nulls)
@@ -338,11 +353,35 @@ private[catalog] object CsvColumn:
       n += 1
       offsets(n) = used
 
+    // Strings that UTF-8 can't hold (half a surrogate pair), by row
+    private var unencodable = Map.empty[Int, String]
+
+    def addValue(v: Any): Unit =
+      val s = v.asInstanceOf[String]
+      val b = s.getBytes(StandardCharsets.UTF_8)
+      if String(b, StandardCharsets.UTF_8) != s then
+        unencodable += n -> s
+      add(b, 0, b.length, escaped = false)
+
     override def addNull(): Unit =
       super.addNull()
       offsets(n) = used
 
-    def result(): Vec = StrVec.ofBytes(bytes, offsets, nulls, rows, ascii)
+    def result(): Vec =
+      if unencodable.isEmpty then
+        StrVec.ofBytes(bytes, offsets, nulls, rows, ascii)
+      else
+        val values =
+          Array.tabulate(rows) { i =>
+            if nulls != null && nulls(i) then
+              null
+            else
+              unencodable.getOrElse(
+                i,
+                String(bytes, offsets(i), offsets(i + 1) - offsets(i), StandardCharsets.UTF_8)
+              )
+          }
+        StrVec(values, nulls)
 
   end StringBytes
 
@@ -353,6 +392,7 @@ private[catalog] object CsvColumn:
       CsvCell.valueOf(b, from, to)
     )
 
+    def addValue(v: Any): Unit   = values.add(v)
     override def addNull(): Unit = values.addNull()
     def result(): Vec            = values.result()
 

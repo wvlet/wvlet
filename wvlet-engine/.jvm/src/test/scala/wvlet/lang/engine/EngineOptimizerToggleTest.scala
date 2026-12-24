@@ -441,6 +441,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // CsvSourceTest checks that a file reads the same rows with the flag off
     Optimization.ParallelTextScans ->
       "Changes how a CSV or JSON Lines file is read, not the plan of the golden queries",
+    // JsonSourceTest checks the rows with and without it
+    Optimization.JsonFromBytes -> "Changes how the parts of a JSON Lines file are parsed",
     // Folder scans and estimates read the same footers, only on more threads
     Optimization.ParallelFolderFooters ->
       "Changes how many threads parse a folder's footers, not the plan",
@@ -745,6 +747,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.RowCountScans ->
       "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",
+    // SmallReadsTest checks the rows and what is read with and without it
+    Optimization.FooterMinMax ->
+      "No golden TPC-H or TPC-DS plan has only the min or max of an unfiltered table",
     // ConnectedComponentsOpTest and ConnectedComponentsQueryTest check both algorithms' rows
     Optimization.UnionFindComponents ->
       "Changes how connected_components computes, not the plan; no TPC-H or TPC-DS query has one",
@@ -778,6 +783,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.LateColumns,
     Optimization.PruneAggregates,
     Optimization.RowCountScans,
+    Optimization.FooterMinMax,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,
