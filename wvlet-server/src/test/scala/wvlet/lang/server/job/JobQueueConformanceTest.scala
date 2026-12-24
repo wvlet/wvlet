@@ -287,13 +287,7 @@ class JobQueueConformanceTest extends UniTest:
                 asked(id) = indexes(op, "machines")
                 placement.submit(
                   id,
-                  TaskNeeds(
-                    op.int("cpus"),
-                    op.int("memory"),
-                    op.bool("alone"),
-                    op.bool("bench"),
-                    asksForOne = asked(id).size == 1
-                  )
+                  TaskNeeds(op.int("cpus"), op.int("memory"), op.bool("alone"), op.bool("bench"))
                 )
               case "dispatch" =>
                 now = op.int("now")
@@ -318,7 +312,7 @@ class JobQueueConformanceTest extends UniTest:
                 placement.giveBack(op.int("id").toString)
           }
       }
-    starts shouldBe 752
+    starts shouldBe 758
   }
 
 end JobQueueConformanceTest

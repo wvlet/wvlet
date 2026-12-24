@@ -247,7 +247,7 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several 
 - Ctrl-C lets the runner finish what it runs and take nothing new. A second Ctrl-C stops the commands. A runner started for the same machine takes over from the one before.
 - The server starts with `--machines` only when it authenticates requests (`--auth-token`, `--api-keys`, or `--oidc-issuer`), on `localhost` too.
 - Tasks start in the order they were submitted. While one waits for a machine to have room, no later task starts there, so small tasks don't keep a large one waiting forever.
-- A task with `exclusive` runs on its machine alone. While it waits, later tasks that can share and name the same machine (`-m`) may still start there, for 10 minutes from the first one. After that it is next.
+- A task with `exclusive` runs on its machine alone. While it waits, later tasks that can share may still start there, for 10 minutes from the first one: those that name the machine (`-m`), and those for any machine when each machine has an exclusive task, running or waiting. After that it is next.
 - A job shows why it waits: another task has the machine, too few CPUs or too little memory are free, no runner is connected.
 - Output is kept with the job history, in the server's `--jobs-dir`. You can read it if you can see the job and have `run_task` on its machine. Of an output longer than `perTask`, the middle is left out. When all logs exceed `total`, the oldest ones are deleted.
 - When the server restarts, commands go on running, and their runner reports to it again.

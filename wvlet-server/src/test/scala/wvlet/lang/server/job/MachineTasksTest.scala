@@ -150,13 +150,12 @@ class MachineTasksTest extends UniTest:
       val test  = e.submit(TaskSpec("test").withMachine("big").withCpus(12))
       val run   = e.run("big")
       val bench = e.submit(TaskSpec("bench").withMachine("big").withExclusive(true))
-      val later = e.submit(TaskSpec("later"))
       e.reason(bench) shouldBe "it needs big alone, and another task runs there"
-      e.reason(later) shouldBe "an older task waits for big"
       e.finish(run, "big", TaskOutcome.EXITED, Some(0))
       e.state(test) shouldBe JobState.FINISHED
       val b = e.run("big")
       b.attempt.jobId shouldBe bench
+      val later = e.submit(TaskSpec("later"))
       e.reason(later) shouldBe "a task that needs big alone has it"
       e.finish(b, "big", TaskOutcome.EXITED, Some(0))
       e.run("big").attempt.jobId shouldBe later
@@ -185,8 +184,6 @@ class MachineTasksTest extends UniTest:
       val b2    = bench("b2")
       val a     = shared("a")
       val b     = shared("b")
-      // It could run elsewhere, and would only make them wait
-      val any = e.submit(TaskSpec("any"))
       pass(1200, first)
       ends(first)
       // Those that waited run together before the next benchmark
@@ -207,10 +204,39 @@ class MachineTasksTest extends UniTest:
       e.reason(d) shouldBe "an older task waits for big"
       ends(sa)
       ends(sb)
-      for id <- Seq(b1, b2, any, d) do
+      for id <- Seq(b1, b2, d) do
         val l = e.run("big")
         l.attempt.jobId shouldBe id
         ends(l)
+    }
+  }
+
+  test("should let a task for any machine pass a benchmark once each machine has one") {
+    Seq(true, false).foreach { benchOnSmall =>
+      withEnv { e =>
+        e.lease("big")
+        e.lease("small")
+        def bench(machine: String) = e.submit(
+          TaskSpec("bench").withMachine(machine).withExclusive(true)
+        )
+        bench("big")
+        val first = e.run("big")
+        if benchOnSmall then
+          bench("small")
+        else
+          e.submit(TaskSpec("full").withMachine("small").withCpus(4))
+        e.run("small")
+        val next = bench("big")
+        val any  = e.submit(TaskSpec("any"))
+        e.finish(first, "big", TaskOutcome.EXITED, Some(0))
+        // Where others share a machine, it waits there
+        e.run("big").attempt.jobId shouldBe {
+          if benchOnSmall then
+            any
+          else
+            next
+        }
+      }
     }
   }
 
@@ -350,7 +376,7 @@ class MachineTasksTest extends UniTest:
       e.lease("small")
       e.submit(TaskSpec("s").withMachine("small"))
       val s = e.run("small")
-      e.submit(TaskSpec("x").withMachine("small").withExclusive(true))
+      e.submit(TaskSpec("x").withMachine("small").withCpus(4))
       val ls = Seq(1, 2, 2).map { n =>
         e.submit(TaskSpec("test").withCpus(n))
         e.lease("big").get

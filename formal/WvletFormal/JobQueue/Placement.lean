@@ -10,10 +10,10 @@ Tasks wait in one line. One that can't start yet holds a machine: no younger tas
 the machine drains until the older one fits. Without this, a stream of small tasks would keep a
 benchmark, which needs the machine alone, waiting forever.
 
-One that needs a machine alone lets others pass for a while: tasks that can share, and ask for one
-machine. Those that wait then run together before it. Others can run elsewhere, and would only make
-it wait. The time starts when the first one passes it, and once it is over, nothing younger starts
-there.
+One that needs a machine alone lets others pass for a while, so that those that wait run together
+before it: tasks that can share, once such a task has each machine they can use. One that can still
+run elsewhere would only make it wait. The time starts when the first one passes it, and once it is
+over, nothing younger starts there.
 -/
 
 namespace Wvlet.JobQueue.Placement
@@ -97,39 +97,49 @@ def yields (f : Fleet) (passed : List (Nat × Nat)) (t : Task) : Bool :=
     | none => decide (0 < f.window)
     | some since => decide (f.now < since + f.window)
 
-/-- Whether task `t` may pass others: it shares, and asks for one machine. -/
-def mayPass (t : Task) : Bool := !t.alone && decide (t.machines.length ≤ 1)
+/--
+Whether a task that needs machine `m` alone has it: one runs there, or waits for it. `over` has those
+that wait and let others pass, by machine, and `taken` the machines of those that let no one pass.
+-/
+def aloneHas (running : List Placed) (taken : List Nat) (over : List (Nat × Nat)) (m : Nat) : Bool :=
+  over.any (·.2 == m) || taken.contains m || (on m running).any (·.alone)
 
-/-- The machines where task `t` may start: `over` has the tasks that let others pass, by machine. -/
-def free (f : Fleet) (t : Task) (held : List Nat) (over : List (Nat × Nat)) : List Nat :=
-  (candidates f t held).filter fun m => mayPass t || !over.any (·.2 == m)
+/-- Whether task `t` may pass others: it shares, and has no machine left that it could wait for. -/
+def mayPass (f : Fleet) (running : List Placed) (t : Task) (taken : List Nat)
+    (over : List (Nat × Nat)) : Bool :=
+  !t.alone && (candidates f t []).all (aloneHas running taken over)
+
+/-- The machines where task `t` may start. -/
+def free (f : Fleet) (running : List Placed) (t : Task) (held taken : List Nat)
+    (over : List (Nat × Nat)) : List Nat :=
+  (candidates f t held).filter fun m => mayPass f running t taken over || !over.any (·.2 == m)
 
 /--
 The next task to start, its machine, and the tasks it passes. `later` is the first one that could
 start, but lets others pass: it starts if none does.
 -/
 def pickFrom (f : Fleet) (passed : List (Nat × Nat)) (running : List Placed) :
-    List Task → List Nat → List (Nat × Nat) → Option Placed → Option (Placed × List Nat)
-  | [], _, _, later => later.map (·, [])
-  | t :: ts, held, over, later =>
-    let start := least running ((free f t held over).filter (hasRoom f running t))
+    List Task → List Nat → List Nat → List (Nat × Nat) → Option Placed → Option (Placed × List Nat)
+  | [], _, _, _, later => later.map (·, [])
+  | t :: ts, held, taken, over, later =>
+    let start := least running ((free f running t held taken over).filter (hasRoom f running t))
     if yields f passed t then
       match start with
-      | some m => pickFrom f passed running ts held ((t.id, m) :: over) (later <|> some (t, m))
+      | some m => pickFrom f passed running ts held taken ((t.id, m) :: over) (later <|> some (t, m))
       | none =>
         match least running (candidates f t held) with
-        | some h => pickFrom f passed running ts held ((t.id, h) :: over) later
-        | none => pickFrom f passed running ts held over later
+        | some h => pickFrom f passed running ts held taken ((t.id, h) :: over) later
+        | none => pickFrom f passed running ts held taken over later
     else
       match start with
       | some m => some ((t, m), (over.filter (·.2 == m)).map (·.1))
       | none =>
-        match least running (if t.alone then candidates f t held else free f t held over) with
-        | some h => pickFrom f passed running ts (h :: held) over later
-        | none => pickFrom f passed running ts held over later
+        match least running (if t.alone then candidates f t held else free f running t held taken over) with
+        | some h => pickFrom f passed running ts (h :: held) (if t.alone then h :: taken else taken) over later
+        | none => pickFrom f passed running ts held taken over later
 
 def pick (f : Fleet) (s : State) : Option (Placed × List Nat) :=
-  pickFrom f s.passed s.running s.waiting [] [] none
+  pickFrom f s.passed s.running s.waiting [] [] [] none
 
 /-! ## The operations -/
 
@@ -199,22 +209,35 @@ theorem mem_candidates {f : Fleet} {t : Task} {held : List Nat} {m : Nat} :
       m ∈ t.machines ∧ f.live m = true ∧ suits (f.machine m) t = true ∧ m ∉ held := by
   simp [candidates, and_assoc]
 
-theorem free_sub {f : Fleet} {t : Task} {held : List Nat} {over : List (Nat × Nat)} {m : Nat}
-    (h : m ∈ free f t held over) : m ∈ candidates f t held := (List.mem_filter.mp h).1
-
-theorem start_spec {f : Fleet} {running : List Placed} {t : Task} {held : List Nat}
+theorem free_sub {f : Fleet} {running : List Placed} {t : Task} {held taken : List Nat}
     {over : List (Nat × Nat)} {m : Nat}
-    (h : least running ((free f t held over).filter (hasRoom f running t)) = some m) :
-    m ∈ free f t held over ∧ hasRoom f running t m = true :=
+    (h : m ∈ free f running t held taken over) : m ∈ candidates f t held := (List.mem_filter.mp h).1
+
+theorem start_spec {f : Fleet} {running : List Placed} {t : Task} {held taken : List Nat}
+    {over : List (Nat × Nat)} {m : Nat}
+    (h : least running ((free f running t held taken over).filter (hasRoom f running t)) = some m) :
+    m ∈ free f running t held taken over ∧ hasRoom f running t m = true :=
   List.mem_filter.mp (least_spec _ _ _ h).1
+
+/--
+Who passes another task has no other place to go: a task that starts where an older one lets others
+pass can share, and each machine it can use now is one that such a task has.
+-/
+theorem passes_only_when_blocked {f : Fleet} {running : List Placed} {t : Task}
+    {held taken : List Nat} {over : List (Nat × Nat)} {i m : Nat}
+    (h : m ∈ free f running t held taken over) (ho : (i, m) ∈ over) :
+    t.alone = false ∧ ∀ x ∈ candidates f t [], aloneHas running taken over x = true := by
+  have ha : over.any (·.2 == m) = true := List.any_eq_true.mpr ⟨_, ho, by simp⟩
+  have := (List.mem_filter.mp h).2
+  simpa [ha, mayPass] using this
 
 /-- What holds for a task and its machine when it starts. -/
 def Startable (f : Fleet) (running : List Placed) (held : List Nat) (p : Placed) : Prop :=
   p.2 ∈ p.1.machines ∧ f.live p.2 = true ∧ hasRoom f running p.1 p.2 = true ∧ p.2 ∉ held
 
-theorem startable {f : Fleet} {running : List Placed} {t : Task} {held : List Nat}
+theorem startable {f : Fleet} {running : List Placed} {t : Task} {held taken : List Nat}
     {over : List (Nat × Nat)} {m : Nat}
-    (h : least running ((free f t held over).filter (hasRoom f running t)) = some m) :
+    (h : least running ((free f running t held taken over).filter (hasRoom f running t)) = some m) :
     Startable f running held (t, m) := by
   obtain ⟨h1, h2⟩ := start_spec h
   obtain ⟨a, b, _, d⟩ := mem_candidates.mp (free_sub h1)
@@ -226,19 +249,19 @@ theorem Startable.weaken {f : Fleet} {running : List Placed} {held held' : List 
 
 /-- A task starts only on a live machine it names, that has room and that no older task holds. -/
 theorem pickFrom_spec {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} :
-    ∀ {ts : List Task} {held : List Nat} {over : List (Nat × Nat)} {later : Option Placed}
+    ∀ {ts : List Task} {held taken : List Nat} {over : List (Nat × Nat)} {later : Option Placed}
       {p : Placed} {ids : List Nat} (base : List Nat), (∀ m ∈ base, m ∈ held) →
       (∀ q, later = some q → Startable f running base q) →
-      pickFrom f passed running ts held over later = some (p, ids) → Startable f running base p := by
+      pickFrom f passed running ts held taken over later = some (p, ids) → Startable f running base p := by
   intro ts
   induction ts with
   | nil =>
-    intro held over later p ids base _ hl h
+    intro held taken over later p ids base _ hl h
     cases later with
     | none => simp [pickFrom] at h
     | some q => simp [pickFrom] at h; exact hl p (by rw [h.1])
   | cons a as ih =>
-    intro held over later p ids base hb hl h
+    intro held taken over later p ids base hb hl h
     simp only [pickFrom] at h
     split at h
     next =>
@@ -264,13 +287,13 @@ theorem pickFrom_spec {f : Fleet} {passed : List (Nat × Nat)} {running : List P
 
 /-- Once a task could start, one does. -/
 theorem pickFrom_isSome {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} :
-    ∀ {ts : List Task} {held : List Nat} {over : List (Nat × Nat)} {later : Option Placed},
-      later.isSome = true → (pickFrom f passed running ts held over later).isSome = true := by
+    ∀ {ts : List Task} {held taken : List Nat} {over : List (Nat × Nat)} {later : Option Placed},
+      later.isSome = true → (pickFrom f passed running ts held taken over later).isSome = true := by
   intro ts
   induction ts with
-  | nil => intro held over later h; simpa [pickFrom] using h
+  | nil => intro held taken over later h; simpa [pickFrom] using h
   | cons a as ih =>
-    intro held over later h
+    intro held taken over later h
     simp only [pickFrom]
     split
     next =>
@@ -287,14 +310,14 @@ Who passes is counted: a task that starts beside others on a machine where an ol
 pass has that one in its list, so the time of the older one runs from then on.
 -/
 theorem pickFrom_counts {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} :
-    ∀ {ts : List Task} {held : List Nat} {over : List (Nat × Nat)} {later : Option Placed}
+    ∀ {ts : List Task} {held taken : List Nat} {over : List (Nat × Nat)} {later : Option Placed}
       {p : Placed} {ids : List Nat}, (∀ q, later = some q → q.1.alone = true) →
-      pickFrom f passed running ts held over later = some (p, ids) → p.1.alone = false →
+      pickFrom f passed running ts held taken over later = some (p, ids) → p.1.alone = false →
       ∀ i, (i, p.2) ∈ over → i ∈ ids := by
   intro ts
   induction ts with
   | nil =>
-    intro held over later p ids hl h ha
+    intro held taken over later p ids hl h ha
     cases later with
     | none => simp [pickFrom] at h
     | some q =>
@@ -302,7 +325,7 @@ theorem pickFrom_counts {f : Fleet} {passed : List (Nat × Nat)} {running : List
       have := hl q rfl
       rw [h.1, ha] at this; cases this
   | cons a as ih =>
-    intro held over later p ids hl h ha i hi
+    intro held taken over later p ids hl h ha i hi
     simp only [pickFrom] at h
     split at h
     next hy =>
@@ -348,10 +371,10 @@ theorem passed_stays {f : Fleet} {s s' : State} {p : Placed} {i since : Nat}
 theorem no_overtaking {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed}
     {ts : List Task} {t : Task} {h : Nat} {p : Placed} {ids : List Nat}
     (hy : yields f passed t = false)
-    (hw : pickFrom f passed running [t] [] [] none = none)
+    (hw : pickFrom f passed running [t] [] [] [] none = none)
     (hh : least running (candidates f t []) = some h)
-    (hp : pickFrom f passed running (t :: ts) [] [] none = some (p, ids)) : p.2 ≠ h := by
-  have hf : free f t [] [] = candidates f t [] := by simp [free]
+    (hp : pickFrom f passed running (t :: ts) [] [] [] none = some (p, ids)) : p.2 ≠ h := by
+  have hf : free f running t [] [] [] = candidates f t [] := by simp [free]
   simp only [pickFrom, hy, hf, Bool.false_eq_true, ite_false, ite_self, hh] at hw hp
   split at hw
   next => cases hw
@@ -368,9 +391,9 @@ theorem hasRoom_idle {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
 
 theorem oldest_has_room {f : Fleet} {running : List Placed} {t : Task} {h : Nat}
     (hh : least running (candidates f t []) = some h) (hi : load running h = 0) :
-    ∃ m, least running ((free f t [] []).filter (hasRoom f running t)) = some m := by
+    ∃ m, least running ((free f running t [] [] []).filter (hasRoom f running t)) = some m := by
   have hr := hasRoom_idle (least_spec _ _ _ hh).1 hi
-  have hf : free f t [] [] = candidates f t [] := by simp [free]
+  have hf : free f running t [] [] [] = candidates f t [] := by simp [free]
   rw [hf]
   cases hn : least running ((candidates f t []).filter (hasRoom f running t)) with
   | some m => exact ⟨m, rfl⟩
@@ -383,7 +406,7 @@ theorem oldest_has_room {f : Fleet} {running : List Placed} {t : Task} {h : Nat}
 theorem oldest_starts {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} {t : Task}
     {ts : List Task} {h : Nat} (hy : yields f passed t = false)
     (hh : least running (candidates f t []) = some h) (hi : load running h = 0) :
-    ∃ m, pickFrom f passed running (t :: ts) [] [] none = some ((t, m), []) := by
+    ∃ m, pickFrom f passed running (t :: ts) [] [] [] none = some ((t, m), []) := by
   obtain ⟨m, hm⟩ := oldest_has_room hh hi
   exact ⟨m, by simp [pickFrom, hy, hm]⟩
 
@@ -391,7 +414,7 @@ theorem oldest_starts {f : Fleet} {passed : List (Nat × Nat)} {running : List P
 theorem never_idle {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} {t : Task}
     {ts : List Task} {h : Nat}
     (hh : least running (candidates f t []) = some h) (hi : load running h = 0) :
-    (pickFrom f passed running (t :: ts) [] [] none).isSome = true := by
+    (pickFrom f passed running (t :: ts) [] [] [] none).isSome = true := by
   obtain ⟨m, hm⟩ := oldest_has_room hh hi
   simp only [pickFrom, hm]
   split
@@ -409,8 +432,8 @@ starts after the tasks that machine runs now have ended, whatever is submitted m
 -/
 theorem oldest_drains {f : Fleet} {passed : List (Nat × Nat)} {running : List Placed} {t : Task}
     {ts : List Task} {p : Placed} {ids : List Nat} {h h' : Nat} (hy : yields f passed t = false)
-    (hw : pickFrom f passed running [t] [] [] none = none)
-    (hp : pickFrom f passed running (t :: ts) [] [] none = some (p, ids))
+    (hw : pickFrom f passed running [t] [] [] [] none = none)
+    (hp : pickFrom f passed running (t :: ts) [] [] [] none = some (p, ids))
     (hh : least running (candidates f t []) = some h)
     (hh' : least (p :: running) (candidates f t []) = some h') :
     load (p :: running) h' ≤ load running h := by
@@ -511,7 +534,7 @@ theorem always_fits {machine : Nat → Machine} {window : Nat} {s : State}
       · exact fits_filter _ ih
     | start live now =>
       simp only [Event.apply, startNext, pick]
-      cases hp : pickFrom ⟨machine, live, now, window⟩ _ _ _ [] [] none with
+      cases hp : pickFrom ⟨machine, live, now, window⟩ _ _ _ [] [] [] none with
       | none => simpa using ih
       | some p =>
         obtain ⟨⟨t, k⟩, ids⟩ := p
