@@ -117,7 +117,12 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       server: WvletProjectServerOption,
       @argument(description = "The command line, in quotes")
       commandLine: String,
-      @option(prefix = "-m,--machine", description = "The machine to run on (default: any)")
+      @option(
+        prefix = "-m,--machine",
+        description =
+          "The machine to run on (default: any). <machine>-bench is its benchmark cores, beside other " +
+            "commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more"
+      )
       machine: Option[String] = None,
       @option(prefix = "--cpus", description = "CPUs it needs (default: 1)")
       cpus: Int = 1,
@@ -286,7 +291,7 @@ object WvletJobCommand:
       s"${m.tasks} tasks",
       s"${m.usedCpus} of ${m.cpus} CPUs",
       s"${gigabytes(m.usedMemoryBytes)} of ${gigabytes(m.memoryBytes)}"
-    ).mkString("\t")
+    ).appendedAll(m.benchCores.map(c => s"cores ${c} as ${m.name}-bench")).mkString("\t")
 
   /**
     * The first `limit` jobs over the pages of `fetch`. A page may hold fewer jobs than asked for,
@@ -337,7 +342,9 @@ object WvletJobCommand:
           ", the machine alone"
         else
           ""
-      s"${t.cpus} CPUs, ${gigabytes(t.memoryBytes)}, at most ${t.timeLimitSeconds} s${alone}"
+      // Its machine is another line
+      val part = t.machine.filter(_ != j.target).map(m => s", on ${m}").getOrElse("")
+      s"${t.cpus} CPUs, ${gigabytes(t.memoryBytes)}, at most ${t.timeLimitSeconds} s${alone}${part}"
     }
 
   /** One line of `wvlet job list` */

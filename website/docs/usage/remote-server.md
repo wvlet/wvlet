@@ -241,7 +241,7 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options.
 - The runner connects to the server, never the other way around, and only over `https` or to `localhost`, for example through an ssh tunnel.
 - `--lock <file>` makes the runner share the machine with programs outside the queue that use `flock` on the same file. An `--exclusive` task holds the lock alone, others share it, and none starts while another program waits to hold it alone (on Linux).
 - `--ssh <host>` runs the commands on another host over ssh, so that the runner and its token stay where they are, out of the commands' reach. The host needs Python 3.9 and nothing else. A command is stopped within about a minute when the connection breaks. `--lock` and `--folder` are paths on that host.
-- A command finds `exclusive` or `shared` in `WVLET_TASK_LOCK` when the runner holds the `--lock` file for it. It must not lock that file again, or it waits for itself.
+- A command finds `exclusive`, `shared`, or `bench` (on [benchmark cores](#benchmark-cores)) in `WVLET_TASK_LOCK` when the runner holds the `--lock` file for it. It must not lock that file again, or it waits for itself.
 - `--folder` is where commands run that name no folder of their own.
 - When a command ends, times out, or is canceled, the processes it left in its process group are stopped too. If a command must leave something running, start that outside the queue.
 - Ctrl-C lets the runner finish what it runs and take nothing new. A second Ctrl-C stops the commands. A runner started for the same machine takes over from the one before.
@@ -252,6 +252,24 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options.
 - When the server restarts, commands go on running, and their runner reports to it again.
 - A task whose runner stops answering for `leaseSeconds` is `LOST`. It is not run again by itself; retry it.
 - Don't put secrets in a command. Commands are kept in the job history, so one that seems to hold a password or a token is refused. Read it from a file on the machine instead. The check can't recognize every secret.
+
+### Benchmark cores
+
+A benchmark that needs its machine alone keeps everything else waiting. With `benchCores`, a benchmark can instead have some cores of a machine for itself, while other commands use the rest:
+
+```json
+{ "machines": { "bench-1": { "cpus": 20, "memory": "110GB", "benchCores": "5-9,15-19" } } }
+```
+
+```bash
+wvlet job submit --server https://wvlet.example.com -m bench-1-bench --memory 32GB 'bash compare.sh'
+```
+
+- `<machine>-bench` needs no grant of its own, and is for one command at a time. The command gets all benchmark cores, whatever `--cpus` says.
+- Before it starts, the runner moves the machine's other commands, and the containers they started with `docker run --name`, to the other cores. They get all cores back when it ends.
+- The runner needs Linux and `--lock`. While a program outside the queue shares the lock file, the benchmark waits.
+- The output ends with `[bench cores] No other program was seen using them`, or with `DISTURBED` and the programs that did.
+- The commands still share memory bandwidth, the disk, and heat, so timings are less exact than alone. Use it only to compare two versions, alternating between them (A B A B …) for at least 5 rounds in one command, and trust only a difference of 5% or more. For a single number, or for one you publish, use `--exclusive`.
 
 ## Remote files
 

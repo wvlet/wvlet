@@ -175,9 +175,9 @@ def recordTraces : List String :=
 section
 open Placement
 
-def machines : List Machine := [⟨20, 100⟩, ⟨20, 100⟩, ⟨8, 32⟩]
+def machines : List Machine := [⟨20, 100, 10⟩, ⟨20, 100, 0⟩, ⟨8, 32, 4⟩]
 
-def machineOf (m : Nat) : Machine := (machines[m]?).getD ⟨0, 0⟩
+def machineOf (m : Nat) : Machine := (machines[m]?).getD ⟨0, 0, 0⟩
 
 private def jnats (ns : List Nat) : String := jarr (ns.map toString)
 
@@ -203,9 +203,11 @@ def randomTaskOp (r : Nat) (s : Placement.State) (next : Nat) : String × Placem
       cpus := [1, 2, 4, 6, 8, 16, 20, 24][c1 % 8]!
       memory := [1, 8, 16, 30, 60, 100][c1 / 8 % 6]!
       alone := c1 / 48 % 4 == 0
+      bench := c1 / 48 % 4 == 1
       machines := [[0], [1], [2], [0, 1], [1, 0], [0, 1, 2]][c2 % 6]! }
     (jobj [("op", jstr "submit"), ("id", toString next), ("cpus", toString t.cpus),
-      ("memory", toString t.memory), ("alone", jbool t.alone), ("machines", jnats t.machines)],
+      ("memory", toString t.memory), ("alone", jbool t.alone),
+      ("bench", jbool t.bench), ("machines", jnats t.machines)],
       Placement.submit t s, next + 1)
   else if kind < 8 then
     let live := (List.range machines.length).filter fun m => c1 / 6 ^ m % 6 != 0
@@ -233,7 +235,8 @@ def taskRuns : List String :=
     jarr (randomTaskRun 40 (nextRandom (i * 104729 + 31)) ⟨[], []⟩ 0)
 
 def machineJson (m : Machine) : String :=
-  jobj [("cpus", toString m.cpus), ("memory", toString m.memory)]
+  jobj [("cpus", toString m.cpus), ("memory", toString m.memory),
+    ("benchCores", toString m.benchCores)]
 
 end
 

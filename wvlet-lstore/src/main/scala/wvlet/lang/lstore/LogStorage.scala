@@ -137,6 +137,15 @@ trait LogStorage:
     limit = Int.MaxValue
   ).to(LazyList).map(p => p -> info(p))
 
+  /**
+    * The entries of [[listInfo]] that `keep` takes, in any order. Only those stay in memory once it
+    * returns, so a caller that wants few files of a large folder doesn't hold the whole listing
+    */
+  def listInfoWhere(
+      prefix: String
+  )(keep: (String, Option[LogFileInfo]) => Boolean): Seq[(String, Option[LogFileInfo])] =
+    listInfo(prefix).iterator.filter((p, i) => keep(p, i)).toIndexedSeq
+
 end LogStorage
 
 /**

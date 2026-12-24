@@ -132,10 +132,12 @@ def share_machine(held):
 def start(step, source, home, cpus, memory, args=()):
     name = f"wvlet-test-{run_id}-{step}"
     containers.add(name)
+    # A container doesn't inherit them. The job queue's runner takes cores away while a benchmark uses them
+    cores = ",".join(map(str, sorted(os.sched_getaffinity(0))))
     log = open(logs / f"{step}.log", "w")
     process = subprocess.Popen(
-        ["docker", "run", "--rm", "--init", "--name", name, "--cpus", str(cpus), "--memory", memory,
-         "--memory-swap", memory, "--pids-limit", "8192", "--cap-drop", "ALL",
+        ["docker", "run", "--rm", "--init", "--name", name, "--cpus", str(cpus), "--cpuset-cpus", cores,
+         "--memory", memory, "--memory-swap", memory, "--pids-limit", "8192", "--cap-drop", "ALL",
          "--security-opt", "no-new-privileges",
          "-e", "CI=true", "-e", "HOME=/home/ci", "-e", "USER=ci", "-e", "LOGNAME=ci",
          "-v", f"{source}:/work", "-v", f"{home}:/home/ci", "-v", f"{BIN}/in-container.sh:/run.sh:ro",

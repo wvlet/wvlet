@@ -106,6 +106,17 @@ object CatalogOrphans extends LogSupport:
           i.size
       }
 
+    // The data files to look at after the pass of record `r`. A database has far more data files than
+    // other files, so the listing keeps only these: not those within the grace period, which stay
+    // anyway
+    def dataFiles(r: Option[PassRecord]): Seq[(String, Option[LogFileInfo])] =
+      storage.listInfoWhere("data/") { (p, info) =>
+        info.exists { i =>
+          i.modifiedMillis < cutoff &&
+          r.forall(r => i.modifiedMillis >= r.cutoffMillis - marginMillis || r.held.contains(p))
+        }
+      }
+
     // List the candidates before reading what names them, so a file written in between is never
     // one; the grace period covers files written before the listing and named after it
     val folders = IndexedSeq(
@@ -117,7 +128,13 @@ object CatalogOrphans extends LogSupport:
       "roots/",
       WorkspaceGc.Folder
     )
-    val found = LogCatalog.parallelCalls(folders.size)(i => storage.listInfo(folders(i)).toList)
+    val found =
+      LogCatalog.parallelCalls(folders.size) { i =>
+        if folders(i) == "data/" then
+          dataFiles(last)
+        else
+          storage.listInfo(folders(i)).toList
+      }
     folders.zip(found).filterNot(_._1 == "data/").foreach(listed ++= _._2)
     val paths       = folders.zip(found.map(_.map(_._1))).toMap
     val staged      = paths("staging/")
@@ -175,12 +192,14 @@ object CatalogOrphans extends LogSupport:
       path.startsWith("partition_sets/") || path.startsWith("segments/")
     val branchIds = live.map(_.branchId).toSet
     val since     = last.filter(r => r.branches.subsetOf(branchIds) && r.exports.subsetOf(exports))
-    // Data files to look up in the partition sets, which few passes have
-    val data = found(folders.indexOf("data/")).filter { (p, info) =>
-      since.forall(r =>
-        r.held.contains(p) || info.forall(_.modifiedMillis >= r.cutoffMillis - marginMillis)
-      )
-    }
+    // Data files to look up in the partition sets, which few passes have. A listing made here for
+    // want of `since` has no file that the first one lacked: files past the grace period are older
+    // than either
+    val data =
+      if since == last then
+        found(folders.indexOf("data/"))
+      else
+        dataFiles(None)
     listed ++= data
     val unknown = data
       .map(_._1)
