@@ -26,10 +26,15 @@ import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.job.TaskSubmitRequest
+import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.http.HttpException
+import wvlet.uni.http.ServiceException
+
+import scala.util.control.NonFatal
 
 /**
   * The `wvlet job` group, shared by the JVM, npm, and Native CLIs: reads the job history of a wvlet
@@ -196,22 +201,50 @@ object WvletJobCommand:
       print(page.text)
     page
 
+  /**
+    * Repeats a read while the server doesn't answer, such as during its restart, which a task
+    * survives. An error that the server answers with ends it
+    */
+  private[cli] def untilAnswered[A](
+      read: => A,
+      attempts: Int = 120,
+      sleep: Long => Unit = Sleep.sleepMillis
+  ): A =
+    var left   = attempts
+    var answer = Option.empty[A]
+    while answer.isEmpty do
+      left -= 1
+      try
+        answer = Some(read)
+      catch
+        case e: ServiceException =>
+          throw e
+        case e: HttpException if e.statusCode.exists(c => c >= 400 && c < 500) =>
+          throw e
+        case NonFatal(e) if left > 0 =>
+          if left == attempts - 1 then
+            System.err.println("The server doesn't answer. Trying again")
+          sleep(RetryMillis)
+    answer.get
+
   /** Prints a task's output, and why it waits, until it ends. Fails unless it FINISHED */
   private def follow(client: FrontendRPC.RPCSyncClient, id: String): Unit =
     var reason = Option.empty[String]
     var page   = printLog(client, id)
     while !page.state.exists(_.isFinished) || page.nextOffset < page.size do
       if page.state.contains(JobState.QUEUED) then
-        val now = client.JobApi.getJob(JobRequest(id)).waitingReason
+        val now = untilAnswered(client.JobApi.getJob(JobRequest(id))).waitingReason
         now.filter(_ => now != reason).foreach(r => System.err.println(s"Waiting: ${r}"))
         reason = now
-      page = client
-        .JobApi
-        .getTaskLog(
-          TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
-        )
+      page = untilAnswered(
+        client
+          .JobApi
+          .getTaskLog(
+            TaskLogRequest(id, offset = Some(page.nextOffset), waitMillis = FollowWaitMillis)
+          )
+      )
       print(page.text)
-    val job = client.JobApi.getJob(JobRequest(id))
+    val job = untilAnswered(client.JobApi.getJob(JobRequest(id)))
     if job.state != JobState.FINISHED then
       throw StatusCode
         .TASK_FAILED
@@ -261,6 +294,8 @@ object WvletJobCommand:
     jobs
 
   private val HeadLength = 80
+
+  private val RetryMillis = 5000L
 
   /** Run `body` with an RPC client of the server the options name */
   def withClient[U](server: WvletProjectServerOption)(body: FrontendRPC.RPCSyncClient => U): U =
