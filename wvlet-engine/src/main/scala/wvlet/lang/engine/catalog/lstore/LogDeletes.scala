@@ -63,7 +63,7 @@ case class AppliedDeletes(groups: Seq[(Seq[String], Seq[DeleteKeys])]) extends R
 
   /** Whether each row of `b` (with the columns `names`) is hidden */
   def hidden(b: Batch, names: Seq[String]): Array[Boolean] =
-    val out = Array.fill(b.size)(false)
+    val out = new Array[Boolean](b.size)
     groups.foreach { (cols, sets) =>
       val vecs = cols.map(c => b.column(names.indexOf(c))).toArray
       sets.foreach(_.mark(vecs, out))
