@@ -2,6 +2,7 @@
 UPDATE=1 rewrites samples.wv, which MonitorScriptsTest runs on a real store."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -11,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import collect
+import install
 import sampler
 
 TICKS = os.sysconf("SC_CLK_TCK")
@@ -186,6 +188,78 @@ class SamplerTest(unittest.TestCase):
         self.assertIsNone(load.cpu_percent())
         self.proc.write("proc/stat", "cpu  150 0 100 850 100 0 0 0 0 0\n")
         self.assertEqual(load.cpu_percent(), 25.0)
+
+
+class SpoolTest(unittest.TestCase):
+    def test_a_file_per_day_and_old_ones_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            spool, day = sampler.Spool(folder + "/samples"), 86400
+            for at in (0, 1, day, (sampler.SPOOL_DAYS + 1) * day):
+                spool.write(str(at), at)
+            files = sorted(Path(folder, "samples").iterdir())
+            self.assertEqual([f.read_text() for f in files], [f"\n{day}\n", f"\n{(sampler.SPOOL_DAYS + 1) * day}\n"])
+
+    def test_install_keeps_the_rest_of_the_crontab_and_runs_the_sampler(self):
+        with tempfile.TemporaryDirectory() as home:
+            # A crontab command that keeps its table in a file
+            Path(home, "bin").mkdir()
+            fake = Path(home, "bin/crontab")
+            fake.write_text('#!/bin/sh\nif [ "$1" = -l ]; then cat "$HOME/table" || { echo "$MESSAGE" >&2; exit 1; }; else cp "$1" "$HOME/table"; fi\n')
+            fake.chmod(0o755)
+            table = Path(home, "table")
+            os.environ["MESSAGE"] = "cannot read"
+            self.addCleanup(os.environ.pop, "MESSAGE")
+            failing = {**os.environ, "HOME": home, "PATH": f"{home}/bin:{os.environ['PATH']}"}
+            command = ["bash", "-c", install.script("m", "* * * * * new " + install.MARK)]
+            nothing = install.archive({})
+            self.assertNotEqual(subprocess.run(command, input=nothing, env=failing, cwd=home, capture_output=True).returncode, 0)
+            self.assertFalse(table.exists())
+            first = {**failing, "MESSAGE": "no crontab for me"}
+            subprocess.run(command, input=nothing, env=first, cwd=home, check=True, stderr=subprocess.DEVNULL)
+            self.assertEqual(table.read_text(), "* * * * * new " + install.MARK + "\n")
+            mine = "# caf\u00e9\n\n0 1 * * * mine\n".encode("latin-1")
+            table.write_bytes(mine)
+            env = {**os.environ, "HOME": home, "PATH": f"{home}/bin:{os.environ['PATH']}"}
+
+            def run(line, content=b""):
+                subprocess.run(["bash", "-c", install.script("a b/monitor", line)], input=content, env=env, cwd="/", check=True)
+            line = install.crontab_line("a b/monitor")
+            content = install.archive({"sampler.py": b"import sys; open('ran', 'w').write(sys.argv[1])", "config.json": b'{"x": 1}'})
+            run(line, content)
+            run(line, content)
+            self.assertEqual(table.read_bytes(), mine + f"{line}\n".encode())
+            # What cron does with the line, with a flock command that macOS doesn't have
+            command = line.split(" ", 5)[5].replace("flock -n sampler.lock ", "")
+            subprocess.run(["sh", "-c", command], cwd=home, check=True)
+            self.assertEqual(Path(home, "a b/monitor/ran").read_text(), '{"x": 1}')
+            run(None)
+            self.assertEqual(table.read_bytes(), mine)
+            self.assertFalse(Path(home, "a b/monitor/sampler.py").exists())
+
+    def test_import_records_only_newer_samples(self):
+        with tempfile.TemporaryDirectory() as home:
+            folder = Path(home, "m/samples")
+            folder.mkdir(parents=True)
+            lines = [json.dumps(sample(at * 1000, [])) for at in (5 * 86400, 5 * 86400 + 10)]
+            (folder / "samples-1970-01-02.jsonl").write_text("not read\n")
+            (folder / "samples-1970-01-06.jsonl").write_text(lines[0] + "\n" + lines[1][:20] + "\n" + lines[1] + "\n")
+            ran = []
+
+            class Store:
+                def read(self, _):
+                    return [{"at": 5 * 86400_000}]
+
+                def run(self, query):
+                    if "bad" in query:
+                        raise ValueError("400")
+                    ran.append(query)
+            bad = json.dumps(sample(5 * 86400_000 + 5000, [{"id": "bad", "state": "running"}]))
+            with open(folder / "samples-1970-01-07.jsonl", "w") as f:
+                f.write(bad)
+            self.assertTrue(collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/m"}))
+            self.assertFalse(collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/none"}))
+            self.assertEqual(ran, [collect.transaction(collect.host_statements(
+                "m1", json.loads(lines[1]), 5 * 86400_000 + 10_000))])
 
 
 def sample(at, tasks, containers=()):
