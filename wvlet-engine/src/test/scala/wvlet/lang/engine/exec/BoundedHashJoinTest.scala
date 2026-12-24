@@ -159,6 +159,27 @@ class BoundedHashJoinTest extends UniTest:
       (actual.flatMap(_._3).max <= bound(kind)) shouldBe true
     }
 
+  for
+    kind <- Seq(JoinKind.RightSemi, JoinKind.RightAnti)
+    cond <- Seq(None, Some(residual))
+  do
+    test(s"should emit the same ${kind} rows when it marks each key once, residual=${cond.size}") {
+      val expected = drain(join(kind, cond, late = true).withMarkKeysOnce(false))
+      (expected._2 > 0) shouldBe true
+      drain(join(kind, cond, late = true)) shouldBe expected
+    }
+
+  test("should mark the build rows of a key once, however many probe rows have it") {
+    // Rows 0, 2, 4 share a key, as do 1 and 3; row 5's key is never probed
+    val chain  = Array(2, 3, 4, -1, -1, -1)
+    val marked = new Array[Boolean](6)
+    HashJoinOp.markKeys(Array(0, -1, 0, 1, 0, 1), marked, chain) shouldBe 5
+    marked.toSeq shouldBe Seq(true, true, true, true, true, false)
+    HashJoinOp.markKeys(Array(1, 0), marked, chain) shouldBe 0
+    // Unique keys have no chain
+    HashJoinOp.markKeys(Array(5, 5), marked, null) shouldBe 1
+  }
+
   test("should mark the excluded build rows of every step") {
     // Excludes the build rows matched by the probe rows of the late steps
     def semi(bounded: Boolean) =
