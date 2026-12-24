@@ -102,6 +102,8 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
         "SELECT id, sum(s) OVER w AS s FROM (SELECT id, sum(x) OVER w AS s FROM t WINDOW w AS (ORDER BY id)) q WINDOW w AS (ORDER BY id DESC)",
         // but, as in DuckDB, a nested ORDER BY sees those of the enclosing SELECT
         "SELECT id FROM (SELECT id FROM t ORDER BY sum(id) OVER w DESC LIMIT 2) q WINDOW w AS (ORDER BY id)",
+        "SELECT id, sum(x) OVER groups AS s FROM t WINDOW groups AS (ORDER BY id)",
+        "SELECT id, sum(x) OVER (\"rows\") AS s FROM t WINDOW \"rows\" AS (ORDER BY id)",
         "SELECT sum(1) OVER w AS s WINDOW w AS ()"
       )
     )
@@ -131,7 +133,13 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
       "SELECT sum(x) OVER (w) FROM t WINDOW w AS (ROWS UNBOUNDED PRECEDING)" -> "has a frame",
       "SELECT sum(x) OVER w FROM t WINDOW w (ORDER BY id)"                   -> "Expected AS",
       "SELECT sum(x) OVER w FROM t WINDOW w AS w"                            -> "Unexpected token",
-      "SELECT id FROM t QUALIFY row_number() OVER w = 1 WINDOW w AS ()"      -> "is not defined"
+      "SELECT id FROM t QUALIFY row_number() OVER w = 1 WINDOW w AS ()"      -> "is not defined",
+      "SELECT sum(x) OVER (GROUPS ROWS UNBOUNDED PRECEDING) FROM t WINDOW GROUPS AS (ORDER BY id)" ->
+        "Invalid window name",
+      "SELECT sum(x) OVER (\"rows\" ORDER BY id) FROM t WINDOW \"rows\" AS ()" ->
+        "Invalid window name",
+      "SELECT sum(x) OVER v FROM t WINDOW groups AS (ORDER BY id), v AS (groups)" ->
+        "Invalid window name"
     ).map((q, e) => (q.replace("FROM t", s"FROM ${rows}"), e))
     val unnest = List(
       "SELECT id FROM t WHERE unnest(l) = 1"          -> "unnest",

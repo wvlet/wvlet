@@ -1883,7 +1883,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         unexpected(start)
       val saved = windowReferences
       windowReferences = Some(Nil)
-      val spec = windowSpec(start)
+      val spec = windowSpec(start, isDefinition = true)
       // A window reads only those before it
       val window =
         spec.base match
@@ -4244,7 +4244,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   /**
     * `([w] [PARTITION BY ...] [ORDER BY ...] [frame])`, where `w` is the window that this extends
     */
-  private def windowSpec(start: TokenData[SqlToken]): Window =
+  private def windowSpec(start: TokenData[SqlToken], isDefinition: Boolean = false): Window =
 
     def partitionKeys(): List[Expression] =
       val t = scanner.lookAhead()
@@ -4428,7 +4428,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               .R_PAREN =>
           None
         case _ =>
-          Some(windowReference())
+          val name = windowReference()
+          // As in DuckDB, which reads these names only in `over w` and `over (w)`, quoted or not
+          val extended = isDefinition || scanner.lookAhead().token != SqlToken.R_PAREN
+          if extended &&
+            Set("partition", "range", "rows", "groups").contains(name.leafName.toLowerCase)
+          then
+            unexpected(name, s"Invalid window name: ${name.leafName}")
+          Some(name)
     val partition = partitionBy()
     val order     = orderBy()
     val frame     = windowFrame()
