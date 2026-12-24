@@ -45,6 +45,7 @@ final class FileSpillSpace(parent: String, val latin1Strings: Boolean = true) ex
   private val counter = AtomicInteger(0)
   private val written = AtomicLong(0L)
   private val files   = ConcurrentHashMap.newKeySet[FileSpillFile]()
+  private val texts   = ConcurrentHashMap.newKeySet[File]()
 
   def bytesWritten: Long = written.get()
 
@@ -81,6 +82,11 @@ final class FileSpillSpace(parent: String, val latin1Strings: Boolean = true) ex
       throw StatusCode.RESOURCE_EXHAUSTED.newException("The query's spill files were closed")
     file
 
+  def newTextFile(): String =
+    val f = File(folder, s"text-${counter.getAndIncrement()}")
+    texts.add(f)
+    f.getPath
+
   private[exec] def checkOpen(): Unit =
     if closed then
       throw StatusCode.RESOURCE_EXHAUSTED.newException("The query's spill files were closed")
@@ -97,6 +103,7 @@ final class FileSpillSpace(parent: String, val latin1Strings: Boolean = true) ex
     if d != null then
       files.forEach(_.delete())
       files.clear()
+      texts.forEach(_.delete())
       // Only the files this space created: anything else in the folder stays, with the folder
       d.delete()
       FileSpillSpace.open.remove(this)

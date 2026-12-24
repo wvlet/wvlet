@@ -64,11 +64,13 @@ object JSONAnalyzer extends LogSupport:
       path: String,
       dataFile: DataFilePath,
       sampleSize: Int = DefaultSampleSize
-  ): RelationType =
-    if dataFile.isGzip then
-      analyzeBytes(SourceIO.readGzipAsBytes(path), dataFile.isJsonLines, sampleSize)
-    else
-      analyzePrefix(path, dataFile.isJsonLines, sampleSize, FirstPrefixBytes)
+  ): RelationType = analyzePrefix(
+    path,
+    dataFile.isJsonLines,
+    sampleSize,
+    FirstPrefixBytes,
+    dataFile.isGzip
+  )
 
   // The part of a file to read first. The sampled records of most files are in it
   private val FirstPrefixBytes = 4 * 1024 * 1024
@@ -77,14 +79,16 @@ object JSONAnalyzer extends LogSupport:
   private val MaxPrefixBytes = 1 << 30
 
   /**
-    * Read the start of a file, twice as much each time, until it has the records to sample. A start
-    * that ends within a record isn't JSON, so what it gives is what the whole file would
+    * Read the start of a file, gunzipped if it `isGzip`, twice as much each time, until it has the
+    * records to sample. A start that ends within a record isn't JSON, so what it gives is what the
+    * whole file would
     */
   private[analyzer] def analyzePrefix(
       path: String,
       isJsonLines: Boolean,
       sampleSize: Int,
-      firstBytes: Int
+      firstBytes: Int,
+      isGzip: Boolean = false
   ): RelationType =
     val file = IOPath.parse(path)
     val size =
@@ -92,7 +96,11 @@ object JSONAnalyzer extends LogSupport:
         val info = FileSystem.info(file)
         // A pipe has no size, and can be read only once
         if info.isFile then
-          info.size
+          if isGzip then
+            // Not known until it is inflated
+            Long.MaxValue
+          else
+            info.size
         else
           0L
       catch
@@ -101,11 +109,23 @@ object JSONAnalyzer extends LogSupport:
 
     def fromPrefix(bytes: Int): RelationType =
       if bytes >= size || bytes == MaxPrefixBytes then
-        analyzeBytes(SourceIO.readAsBytes(path), isJsonLines, sampleSize)
+        val whole =
+          if isGzip then
+            SourceIO.readGzipAsBytes(path)
+          else
+            SourceIO.readAsBytes(path)
+        analyzeBytes(whole, isJsonLines, sampleSize)
       else
-        val prefix = readPrefix(file, bytes)
-        val found  =
-          if isJsonLines then
+        val prefix =
+          if isGzip then
+            SourceIO.readGzipPrefix(path, bytes)
+          else
+            readPrefix(file, bytes)
+        val found =
+          if isGzip && prefix.length < bytes then
+            // The whole text
+            Some(analyzeBytes(prefix, isJsonLines, sampleSize))
+          else if isJsonLines then
             // The last line may go on after the prefix
             val end  = prefix.lastIndexOf('\n'.toByte) + 1
             val text = String(prefix, 0, end, StandardCharsets.UTF_8)

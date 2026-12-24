@@ -268,7 +268,7 @@ private[catalog] object TextSource:
 
   /** The bytes of the local file or pipe at `path`, gunzipped */
   private[catalog] def readFile(path: String): Array[Byte] =
-    if path.endsWith(".gz") then
+    if TextInput.isGzip(path) then
       SourceIO.readGzipAsBytes(path)
     else
       SourceIO.readAsBytes(path)
@@ -371,7 +371,7 @@ class JsonSource(
   )
 
   override private[engine] def isReadInParts: Boolean =
-    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
+    isLocalFile && TextInput.versionInParts(path, None, partBytes).isDefined
 
   // The parts of a large JSON Lines file
   private case class Parts(layout: JsonLayout, input: TextInput):
@@ -385,21 +385,27 @@ class JsonSource(
       fromBytes
     )
 
+  // Known without inflating the whole file, which is then read whole
+  private def isGzippedArray: Boolean =
+    TextInput.isGzip(path) &&
+      SourceIO.readGzipPrefix(path, 4096).find(b => b < 0 || b > ' ').contains('['.toByte)
+
   private lazy val parts: Option[Parts] =
     val fileVersion =
-      if isLocalFile && !path.endsWith(".gz") then
-        version.orElse(FileVersion.of(path))
+      if isLocalFile then
+        TextInput.versionInParts(path, version, partBytes)
       else
         None
     fileVersion
-      .filter(_.size > partBytes)
+      .filterNot(_ => isGzippedArray)
       .flatMap { v =>
+        val input  = TextInput.ofFile(path, v)
         val layout =
           if partBytes == CsvLayout.PartBytes && fromBytes then
-            JsonLayoutCache.getOrElseUpdate(path, v, parallel)
+            JsonLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
-            JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes, fromBytes)
-        layout.map(Parts(_, TextInput.ofFile(path, v)))
+            JsonLayout.of(input, parallel, partBytes, fromBytes)
+        layout.map(Parts(_, input))
       }
 
   private def positions(s: Schema, spec: ScanSpec): IndexedSeq[Int] =
@@ -481,7 +487,8 @@ end JsonSource
   * A local file larger than `partBytes` is read twice, a part at a time: once for its
   * [[CsvLayout]], and then for the rows, as parts that tasks read on their own with `parallel`
   * (`parallel_text_scans`). Both reads see one version of the file, or the query fails. Other text
-  * (a small or gzipped file, a pipe, or `held` bytes) is parsed once and kept
+  * (a small file, a pipe, or `held` bytes) is parsed once and kept. A large gzipped file is
+  * inflated to a file first ([[TextInput]])
   */
 class CsvSource(
     val name: String,
@@ -511,30 +518,26 @@ class CsvSource(
   )
 
   override private[engine] def isReadInParts: Boolean =
-    isLocalFile && !path.endsWith(".gz") && FileVersion.of(path).exists(_.size > partBytes)
+    isLocalFile && TextInput.versionInParts(path, None, partBytes).isDefined
 
   // The parts of a large file, or the batches of any other text
   private case class Loaded(layout: CsvLayout, input: Option[TextInput], batches: IndexedSeq[Batch])
 
   private lazy val loaded: Loaded =
     val fileVersion =
-      if held.isEmpty && !path.endsWith(".gz") then
-        version.orElse(FileVersion.of(path))
+      if held.isEmpty then
+        TextInput.versionInParts(path, version, partBytes)
       else
         None
     fileVersion match
-      case Some(v) if v.size > partBytes =>
+      case Some(v) =>
+        val input  = TextInput.ofFile(path, v)
         val layout =
           if partBytes == CsvLayout.PartBytes then
-            CsvLayoutCache.getOrElseUpdate(path, v, parallel)
+            CsvLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
-            CsvLayout.of(
-              TextInput.ofFile(path, v),
-              CsvLayout.delimiterOf(path),
-              parallel,
-              partBytes
-            )
-        Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
+            CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
+        Loaded(layout, Some(input), IndexedSeq.empty)
       case _ =>
         val input  = TextInput.ofBytes(held.getOrElse(reading(TextSource.readFile(path))))
         val layout = CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)

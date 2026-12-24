@@ -40,7 +40,7 @@ Relative paths resolve against the working folder. The S3 properties override th
 | `.json`, `.jsonl` | JSON; written as JSON lines | Yes, also `.gz` | Yes |
 | `.ndjson` | JSON lines | Yes, also `.ndjson.gz` | Yes |
 
-The type of a CSV column comes from all its values, not from a sample. A CSV or JSON Lines file of more than 4 MB is read in parts, in parallel, so it doesn't have to fit in memory. If the file changes while a query reads it, the query fails. A `.gz` file, and a JSON file that is one array or object, are read whole.
+The type of a CSV column comes from all its values, not from a sample. A CSV or JSON Lines file of more than 4 MB is read in parts, in parallel, so it doesn't have to fit in memory. If the file changes while a query reads it, the query fails. A `.gz` file of more than 4 MB is first inflated to the folder for temporary files (`java.io.tmpdir`), which needs room for its text; the copy is deleted a minute after its last use. A JSON file that is one array or object is read whole.
 
 A Parquet column of bytes that isn't marked as text is `binary`, as in DuckDB. To read such columns as text, set the connector property `binaryAsString`, or cast one column with `b.to_string` if its bytes are printable ASCII.
 
