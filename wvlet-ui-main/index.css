@@ -4523,6 +4523,16 @@ button.wv-segment__item--on {
     overflow-wrap: anywhere;
 }
 
+.wv-sheet__main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.wv-sheet__main:has(+ .wv-sheet__log) {
+    flex: none;
+}
+
 .wv-sheet__log {
     display: flex;
     flex-direction: column;

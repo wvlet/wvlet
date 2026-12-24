@@ -527,6 +527,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   // ---- sheet ----
 
   private def sheet(title: String, facts: Seq[String], content: RxElement*): RxElement = div(
+    cls -> "wv-sheet__main",
     div(
       cls -> "wv-sheet__head",
       h2(title),
