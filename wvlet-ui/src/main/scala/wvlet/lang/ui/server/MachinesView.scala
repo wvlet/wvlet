@@ -427,7 +427,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
           span(cls -> "wv-track__name", name),
           span(
             cls -> "wv-muted",
-            (TaskLabel.main(t.labels).map(TaskLabel(_, _)).toSeq :+ time).mkString(", ")
+            (time +: TaskLabel.main(t.labels).map(TaskLabel(_, _)).toSeq).mkString(", ")
           )
         )
       else
@@ -837,7 +837,13 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       else
         needs(j)
     )
-    .getOrElse(TaskText.place(t))
+    .getOrElse {
+      val place = TaskText.place(t)
+      if TaskText.isExclusive(t) then
+        s"${place}, alone"
+      else
+        place
+    }
 
   private def needs(j: JobInfo): String = j
     .spec
@@ -1035,6 +1041,11 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
             ariaLabel   -> s"Stop looking for ${k}=${v}",
             onclick     -> { (_: dom.MouseEvent) =>
               find(filter.get.noLabel())
+              // The button is gone, and the focus with it
+              dom.document.querySelector(".wv-machines__text") match
+                case e: dom.HTMLElement =>
+                  e.focus()
+                case _ =>
             },
             s"${k}=${v} ✕"
           )

@@ -235,6 +235,7 @@ case class TaskFilter(text: String = "", label: Option[(String, String)] = None)
 
 end TaskFilter
 
+/** How labels show on the page, where there is less room than for `key=value` */
 object TaskLabel:
   val PullRequest = "pr"
   val Branch      = "branch"

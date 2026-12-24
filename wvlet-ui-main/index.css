@@ -4340,6 +4340,12 @@ button.wv-segment__item--on {
     background: color-mix(in srgb, var(--uni-canvas) 78%, transparent);
 }
 
+.wv-track__label .wv-muted {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .wv-track__name {
     font-weight: 600;
     white-space: nowrap;
