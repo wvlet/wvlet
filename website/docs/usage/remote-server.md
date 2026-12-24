@@ -259,11 +259,12 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several 
 A command line rarely tells what a task is for. Give it a name and labels, which `wvlet job list` shows and can filter by:
 
 ```bash
-wvlet job submit --server https://wvlet.example.com --name 'TPC-H A/B' --label pr=123 --label scale=10 'bash compare.sh'
-wvlet job list --server https://wvlet.example.com --label pr=123
+wvlet job submit --server https://wvlet.example.com --name 'TPC-H A/B' --label pr=myorg/myrepo#123 --label scale=10 'bash compare.sh'
+wvlet job list --server https://wvlet.example.com --label pr=myorg/myrepo#123
 ```
 
 - A name has up to 100 characters. A task has up to 16 labels, with values of up to 200 characters. A key begins with a lower-case letter, followed by lower-case letters, digits, `_`, `.`, or `-`.
+- Write a pull request as `pr=<org>/<repo>#<number>`: the **Machines** page of the [web UI](./ui.md) then shows `#123`, which opens it on GitHub. A number alone is only shown.
 - They are for people only: they change neither where or when a task runs, nor who may see it.
 - Running a task again with `wvlet job retry` keeps them.
 - Commands of [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) get the name `<flow>.<stage>`, followed by the key of `for each`, and the labels `flow`, `stage`, and `item`.

@@ -153,7 +153,8 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       name: Option[String] = None,
       @option(
         prefix = "--label",
-        description = "A label for people, as key=value, such as pr=123. Repeat it for more"
+        description =
+          "A label for people, as key=value, such as pr=myorg/myrepo#123. Repeat it for more"
       )
       labels: Seq[String] = Nil,
       @option(

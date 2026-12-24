@@ -218,11 +218,12 @@ case class TaskFilter(text: String = "", label: Option[(String, String)] = None)
   def isEmpty: Boolean = text.isBlank && label.isEmpty
 
   def accepts(t: MachineTask): Boolean =
-    label.forall((k, v) => t.labels.get(k).contains(v)) && (
+    label.forall((k, v) => t.labels.get(k).exists(TaskLabel.isSame(k, v, _))) && (
       text.isBlank || {
         val wanted = text.trim.toLowerCase
-        (TaskText.name(t) +: t.labels.toSeq.flatMap((k, v) => Seq(s"${k}=${v}", TaskLabel(k, v))))
-          .exists(_.toLowerCase.contains(wanted))
+        (TaskText.name(t) +: t.labels.toSeq.flatMap(TaskLabel.searched(_, _))).exists(
+          _.toLowerCase.contains(wanted)
+        )
       }
     )
 
@@ -237,6 +238,26 @@ case class TaskFilter(text: String = "", label: Option[(String, String)] = None)
 
 end TaskFilter
 
+/** Pages of GitHub. The parts of an address come from labels and tables, so they are checked */
+object GitHubPage:
+  private val Repository  = """\w[\w.-]*/(?!\.{1,2}(?:#|$))[\w.-]+"""
+  private val PullRequest = s"""(${Repository})#(\\d{1,10})""".r
+
+  def of(repository: String, path: String): Option[String] =
+    Option.when(repository.matches(Repository))(s"https://github.com/${repository}/${path}")
+
+  /**
+    * The page of a pull request written as `org/repo#123`. A number alone doesn't tell where it is
+    */
+  def ofPullRequest(label: String): Option[String] =
+    label match
+      case PullRequest(repository, number) =>
+        of(repository, s"pull/${number}")
+      case _ =>
+        None
+
+end GitHubPage
+
 /** How labels show on the page, where there is less room than for `key=value` */
 object TaskLabel:
   val PullRequest = "pr"
@@ -245,33 +266,54 @@ object TaskLabel:
   /** How a label shows without its key */
   def apply(key: String, value: String): String =
     if key == PullRequest then
-      s"#${value.stripPrefix("#")}"
+      s"#${numberOf(value)}"
     else
       value
+
+  // Of `org/repo#123`, `#123`, or `123`
+  private def numberOf(pullRequest: String): String =
+    if GitHubPage.ofPullRequest(pullRequest).isDefined then
+      pullRequest.drop(pullRequest.indexOf('#') + 1)
+    else
+      pullRequest.stripPrefix("#")
+
+  /** Whether two values of a label mean the same: a pull request may lack its repository */
+  def isSame(key: String, a: String, b: String): Boolean =
+    a == b ||
+      key == PullRequest &&
+      numberOf(a) == numberOf(b) && Seq(a, b).exists(GitHubPage.ofPullRequest(_).isEmpty)
+
+  /** The texts by which people look for a label */
+  def searched(key: String, value: String): Seq[String] =
+    val shown = apply(key, value)
+    Seq(s"${key}=${value}", shown) ++
+      Option.when(key == PullRequest)(s"${key}=${shown.stripPrefix("#")}")
 
   /** The labels that tell whose work a task is, for a place with little room */
   def main(labels: Map[String, String]): Option[(String, String)] =
     Seq(PullRequest, Branch, "flow").flatMap(k => labels.get(k).map(k -> _)).headOption
 
   /**
-    * `tasks` with the pull requests of their branches. A test run knows its branch only, and CI
-    * knows the pull request of a branch
+    * `tasks` with the pull requests of their branches, as `org/repo#123`. A test run knows its
+    * branch only, and CI knows the pull request of a branch. A number that a task came with and
+    * that isn't the one of its branch stays without a repository
     */
   def withPullRequests(tasks: Seq[MachineTask], runs: Seq[CiRun]): Seq[MachineTask] =
-    val numbers =
-      runs
-        .sortBy(_.runId)
-        .filterNot(r => CiChange.SharedBranches.contains(r.branch))
-        .flatMap(r => r.pr.map(n => r.branch -> n.toString))
-        .toMap
+    val ofBranches = runs
+      .sortBy(_.runId)
+      .filterNot(r => CiChange.SharedBranches.contains(r.branch))
+      .flatMap(r => r.pr.map(n => (r.branch, r.repository, s"${r.repository}#${n}")))
+      .groupBy(_._1)
+      // A branch of this name in several repositories doesn't tell which one a task is about
+      .collect {
+        case (branch, found) if found.map(_._2).distinct.size == 1 =>
+          branch -> found.last._3
+      }
     tasks.map { t =>
-      val labels = t
-        .labels
-        .get(PullRequest)
-        .map(_.stripPrefix("#"))
-        .orElse(t.labels.get(Branch).flatMap(numbers.get))
-        .map(n => t.labels + (PullRequest -> n))
-      t.copy(labels = labels.getOrElse(t.labels))
+      val ofBranch = t.labels.get(Branch).flatMap(ofBranches.get)
+      val own      = t.labels.get(PullRequest).map(_.stripPrefix("#"))
+      val known    = ofBranch.filter(b => own.forall(_ == numberOf(b)))
+      known.orElse(own).fold(t)(pr => t.copy(labels = t.labels + (PullRequest -> pr)))
     }
 
 end TaskLabel
