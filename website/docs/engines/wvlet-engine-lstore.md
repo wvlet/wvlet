@@ -548,7 +548,7 @@ transaction {
 
 - Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
 - A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
-- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table. A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
+- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table or a change of the table's columns. A `delete` or a keyed `append to` conflicts with a concurrent append only when the appended files can hold rows it changes, by their column statistics.
 - A block writes to one L-Store database, and blocks don't nest. `import database '<path>'`, `create database`, `use database x` (or `use x`), and `create snapshot` can't run inside a block.
 
 - `run flow` in a block commits the `save to` and `append to` writes of the flow's stages with the block. See [Writing Tables from a Stage](../syntax/flow.md#writing-tables-from-a-stage).

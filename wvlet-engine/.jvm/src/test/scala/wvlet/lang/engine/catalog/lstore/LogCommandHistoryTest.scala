@@ -80,11 +80,20 @@ class LogCommandHistoryTest extends UniTest:
 end LogCommandHistoryTest
 
 object LogCommandHistoryTest:
-  /** The histories a run replays: 16, or those of `LSTORE_HISTORY_SEEDS`, such as `0-4999` */
+  /**
+    * The histories a run replays: 16, or those of `LSTORE_HISTORY_SEEDS`, such as `0-4999` or
+    * `7,12`
+    */
   def seeds: IndexedSeq[Int] =
-    sys.env.get("LSTORE_HISTORY_SEEDS").map(_.split("-").map(_.toInt)) match
-      case Some(bounds) =>
-        bounds.head to bounds.last
+    sys.env.get("LSTORE_HISTORY_SEEDS") match
+      case Some(ranges) =>
+        ranges
+          .split(",")
+          .toIndexedSeq
+          .flatMap { r =>
+            val bounds = r.split("-").map(_.toInt)
+            bounds.head to bounds.last
+          }
       case None =>
         0 until 16
 
@@ -119,17 +128,24 @@ object LogCommandHistoryTest:
   ):
     def put(name: String, t: Table): State = copy(tables = tables + (name -> t))
 
-    /** Changes table `uid`, whatever its name now: a commit names tables by id */
-    def change(uid: Int)(f: Table => Table): State =
-      val (n, t) = named(uid)
-      put(n, f(t))
+    /**
+      * Changes table `t`, whatever its name now: a commit names tables by id. Without it, the
+      * command found another table of the name `n`, or changes nothing
+      */
+    def change(n: String, t: Table)(f: Table => Table): State =
+      if !tables.values.exists(_.uid == t.uid) && !tables.contains(n) && f(t) == t then
+        this
+      else
+        val (m, x) = named(n, t)
+        put(m, f(x))
 
-    def rows(uid: Int)(f: Vector[Row] => Vector[Row]): State =
-      change(uid)(t => t.copy(rows = f(t.rows)))
+    def rows(n: String, t: Table)(f: Vector[Row] => Vector[Row]): State =
+      change(n, t)(x => x.copy(rows = f(x.rows)))
 
-    def named(uid: Int): (String, Table) = tables
-      .find(_._2.uid == uid)
-      .getOrElse(throw AssertionError(s"committed on table ${uid}, which is gone"))
+    def named(n: String, t: Table): (String, Table) = tables
+      .find(_._2.uid == t.uid)
+      .orElse(tables.get(n).map(n -> _))
+      .getOrElse(throw AssertionError(s"committed on table ${n} (${t.uid}), which is gone"))
 
   private class Branch(val name: String, val parent: Option[String]):
     val versions = mutable.TreeMap.empty[Long, State]
@@ -141,14 +157,20 @@ object LogCommandHistoryTest:
   // What a commit at a version makes of the state before it
   private type Effect = (Long, State) => State
 
-  /** `run` runs the command; `then_` follows its success; `reads` are old versions it names */
+  /**
+    * `run` runs the command; `then_` follows its success; `reads` are old versions it names.
+    * `other` is its effect when it read its base after another command, where that differs. With
+    * `readsLog`, it needs the log since the version it names, which truncation may have deleted
+    */
   private case class Command(
       kind: String,
       text: String,
       run: () => Unit,
       effect: Effect = (_, s) => s,
       then_ : () => Unit = () => (),
-      reads: Seq[(Int, Long)] = Nil
+      reads: Seq[(Int, Long)] = Nil,
+      other: Option[Effect] = None,
+      readsLog: Boolean = false
   )
 
   private class Stats:
@@ -220,6 +242,8 @@ object LogCommandHistoryTest:
     private var ids       = 10
     // Whether a pass ran inside the command that runs now
     private var expiredInside = false
+    // Whether a pass truncated the log
+    private var truncated = false
     // Whether a command is suspended
     private var running = false
 
@@ -297,9 +321,9 @@ object LogCommandHistoryTest:
 
     /**
       * Takes in the versions committed since the last call. The first new one of `branch` is that
-      * of `effect`, and the others change no rows. Returns whether `branch` had a new one
+      * of `command`, and the others change no rows. Returns whether `branch` had a new one
       */
-    private def absorb(branch: String, effect: Option[Effect]): Boolean =
+    private def absorb(branch: String, command: Option[Command]): Boolean =
       var applied = false
       branches
         .values
@@ -309,15 +333,32 @@ object LogCommandHistoryTest:
             namesNow = observer.onBranch(b.name).at(v).tables.map(_._2.name).toSet
             val before = b.latest
             b.versions(v) =
-              effect match
-                case Some(f) if b.name == branch && !applied =>
+              command match
+                case Some(c) if b.name == branch && !applied =>
                   applied = true
-                  f(v, before)
+                  (c.effect +: c.other.toSeq).map(_(v, before)).distinct match
+                    case Seq(one) =>
+                      one
+                    case either =>
+                      either.find(reads(b.name, v, _)).getOrElse(either.head)
                 case _ =>
                   before
           }
         }
       applied
+
+    // Whether version `v` reads as `st`
+    private def reads(branch: String, v: Long, st: State): Boolean =
+      val w = open(LogDatabases.storage(root))
+      w.useBranch(branch)
+      st.tables
+        .forall { (n, t) =>
+          try
+            contentOf(w.tableAtVersion(n, v, "at")) == t.content
+          catch
+            case _: WvletLangException =>
+              false
+        }
 
     // The tables' names at the version `absorb` takes in, to tell which of two orders happened
     private var namesNow = Set.empty[String]
@@ -395,7 +436,19 @@ object LogCommandHistoryTest:
               st.put(m, Table(t.uid, cols, rows))
             case None =>
               st.put(n, Table(st.tables.get(n).fold(uid)(_.uid), cols, rows))
+        ,
+        // Without a change of the columns it read, it keeps a concurrent one
+        other = old
+          .filter(_.cols == cols)
+          .map(o =>
+            (_, st) =>
+              st.tables
+                .find(_._2.uid == o.uid)
+                .fold(st)((m, t) => st.put(m, Table(t.uid, t.cols, rows)))
+          )
       )
+
+    end save
 
     // A command on table `n`, with columns `cols`
     private def write(s: Session, n: String, t: Table): Command =
@@ -407,7 +460,7 @@ object LogCommandHistoryTest:
             "append",
             s"append ${rows.size} rows to ${n}",
             () => s.writer.appendTo(n, query(s, cols, rows)),
-            (_, st) => st.rows(t.uid)(_ ++ rows)
+            (_, st) => st.rows(n, t)(_ ++ rows)
           )
         case 3 | 4 =>
           val rows = rowsOf(cols, 1 + rnd.nextInt(3), distinctKeys = true)
@@ -417,7 +470,7 @@ object LogCommandHistoryTest:
             s"append ${rows.size} rows to ${n} on k",
             () => s.writer.appendTo(n, query(s, cols, rows), keys = Seq("k")),
             (_, st) =>
-              st.rows(t.uid) { old =>
+              st.rows(n, t) { old =>
                 val found = old.map(_(K.id)).toSet
                 old.map(r => byK.getOrElse(r(K.id), r)) ++ rows.filterNot(r => found(r(K.id)))
               }
@@ -442,7 +495,7 @@ object LogCommandHistoryTest:
                     batchOf(cols, rows)
                   )
               ),
-            (_, st) => st.rows(t.uid)(_.filterNot(r => keys.contains(r(K.id))) ++ rows)
+            (_, st) => st.rows(n, t)(_.filterNot(r => keys.contains(r(K.id))) ++ rows)
           )
         case 7 | 8 =>
           val k     = rnd.nextInt(ks)
@@ -463,14 +516,14 @@ object LogCommandHistoryTest:
             "delete",
             s"delete from ${n} where ${cond}",
             () => s.writer.delete(n, Filter(scan(n, cols), cond, NoSpan)),
-            (_, st) => st.rows(t.uid)(_.filterNot(gone))
+            (_, st) => st.rows(n, t)(_.filterNot(gone))
           )
         case 9 =>
           Command(
             "delete all",
             s"delete from ${n}",
             () => s.writer.delete(n, scan(n, cols)),
-            (_, st) => st.rows(t.uid)(_ => Vector.empty)
+            (_, st) => st.rows(n, t)(_ => Vector.empty)
           )
         case _ =>
           alter(s, n, t)
@@ -483,7 +536,7 @@ object LogCommandHistoryTest:
         kind,
         s"alter table ${n}: ${op}",
         () => s.writer.alterTable(n, Seq(op)),
-        (_, st) => st.change(t.uid)(x => x.copy(cols = f(x.cols)))
+        (_, st) => st.change(n, t)(x => x.copy(cols = f(x.cols)))
       )
       t.cols.drop(2) match
         case extra if extra.nonEmpty && rnd.nextInt(3) > 0 =>
@@ -571,7 +624,11 @@ object LogCommandHistoryTest:
               s.w.endTransaction(publish = false)
         ,
         (v, st) => commands.foldLeft(st)((x, c) => c.effect(v, x)),
-        reads = commands.flatMap(_.reads).toSeq
+        reads = commands.flatMap(_.reads).toSeq,
+        other =
+          Option.when(commands.exists(_.other.isDefined))((v, st) =>
+            commands.foldLeft(st)((x, c) => c.other.getOrElse(c.effect)(v, x))
+          )
       )
 
     end transaction
@@ -590,7 +647,7 @@ object LogCommandHistoryTest:
                   s"rename ${n} to ${to}",
                   () => s.writer.alterTable(n, Seq(AlterOp.RenameTable(to))),
                   (_, st) =>
-                    val (m, x) = st.named(t.uid)
+                    val (m, x) = st.named(n, t)
                     st.copy(tables = st.tables - m + (to -> x))
                 )
               )
@@ -602,7 +659,7 @@ object LogCommandHistoryTest:
                 s"drop ${n}",
                 () => s.writer.dropTable(n),
                 (v, st) =>
-                  val (m, x) = st.named(t.uid)
+                  val (m, x) = st.named(n, t)
                   st.copy(tables = st.tables - m, drops = st.drops :+ Drop(m, v - 1, x))
               )
             )
@@ -623,7 +680,8 @@ object LogCommandHistoryTest:
                   s"restore ${n} at ${v} as ${as}",
                   () => s.restore(n, Some(v), as),
                   restoreAs(t.uid, as.getOrElse(n), t),
-                  reads = Seq(t.uid -> v)
+                  reads = Seq(t.uid -> v),
+                  readsLog = !view.tables.values.exists(_.uid == t.uid)
                 )
             }
           case 8 | 9 if view.drops.nonEmpty =>
@@ -645,7 +703,8 @@ object LogCommandHistoryTest:
                   val now = st.tables.values.find(_.uid == d.table.uid).getOrElse(d.table)
                   restoreAs(d.table.uid, as.getOrElse(n), now)(v, st)
                 ,
-                reads = Seq(d.table.uid -> d.last)
+                reads = Seq(d.table.uid -> d.last),
+                other = Some(restoreAs(d.table.uid, as.getOrElse(n), d.table))
               )
             )
           case 10 | 11 | 12 =>
@@ -682,7 +741,8 @@ object LogCommandHistoryTest:
                     branches(n) = x
                     lostDrops ++= x.latest.drops.map(d => d.table.uid -> d.last)
                 ,
-                reads = (0, at) +: b.versions(at).tables.values.map(_.uid -> at).toSeq
+                reads = (0, at) +: b.versions(at).tables.values.map(_.uid -> at).toSeq,
+                readsLog = at < b.head
               )
             )
           case 16 =>
@@ -736,6 +796,8 @@ object LogCommandHistoryTest:
             )
           val expected =
             w.statusCode match
+              case StatusCode.VERSION_EXPIRED if c.readsLog && truncated =>
+                true
               case StatusCode.VERSION_EXPIRED | StatusCode.TABLE_NOT_FOUND =>
                 expired
               case StatusCode.NOT_IMPLEMENTED =>
@@ -769,7 +831,7 @@ object LogCommandHistoryTest:
       inside.foreach { body =>
         s.storage
           .arm(1 + rnd.nextInt(24)) {
-            applied = absorb(branch, Some(c.effect))
+            applied = absorb(branch, Some(c))
             disturbed = true
             running = true
             try body()
@@ -795,7 +857,7 @@ object LogCommandHistoryTest:
               if applied then
                 None
               else
-                Some(c.effect)
+                Some(c)
             ) || applied
           if !applied then
             val st = b.latest
@@ -894,6 +956,7 @@ object LogCommandHistoryTest:
             absorb(m.w.branch, None)
             mark()
             if ahead > Day then
+              truncated = true
               observer = LogCatalog.open(LogDatabases.storage(root))
               sessions.indices.foreach(i => sessions(i) = reopened(sessions(i)))
               maintenance = reopened(m)
@@ -932,6 +995,11 @@ object LogCommandHistoryTest:
                 )
               )
             )
+        // A session on a branch that another one dropped
+        sessions
+          .indices
+          .filterNot(i => branches.contains(sessions(i).w.branch))
+          .foreach(i => sessions(i) = Session())
         if rnd.nextInt(4) == 0 then
           check(open(LogDatabases.storage(root)))
       }

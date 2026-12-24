@@ -23,6 +23,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
@@ -221,6 +222,103 @@ class LogConcurrentCommandsTest extends UniTest:
           2
       )
     }
+  }
+
+  // Every row of `t`, whose files must all have the table's three columns
+  private def wide(w: LogWarehouse): Seq[Seq[Any]] = w
+    .table("t")
+    .scan(ScanSpec())
+    .flatMap(b => (0 until b.size).map(i => (0 until 3).map(b.column(_).get(i))))
+    .toSeq
+    .sortBy(_.head.asInstanceOf[Long])
+
+  private def addColumn(w: LogWarehouse): Unit =
+    w.alter(
+      "t",
+      Seq(TableAlteration.AddColumn(Field("w", PType.Int64))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    ()
+
+  test("should not write rows without a column that another command added") {
+    Seq[LogWarehouse => Unit](
+      _.append("t", schema, batches(2L -> 20L)),
+      upsert(_, 2, 20),
+      upsert(_, 1, 11)
+    ).foreach { write =>
+      var refused = 0
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(write)(addColumn) { (w, failure) =>
+        failure.foreach { e =>
+          refused += 1
+          e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          wide(w) shouldBe Seq(Seq(1L, 10L, null))
+        }
+        // The column is there unless the write had committed before its first stop
+        if w.table("t").schema.size == 3 then
+          wide(w).map(_.last).distinct shouldBe Seq(null)
+      }
+      refused > 0 shouldBe true
+    }
+  }
+
+  test("should not keep a deleted name by deleting every row of a table renamed meanwhile") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      w.removeRows("t", schema)
+      ()
+    } { w =>
+      w.rename("t", "u")
+      ()
+    } { (w, failure) =>
+      w.tables.map(_.name) shouldBe Seq("u")
+      contentOf(w.table("u")).isEmpty shouldBe failure.isEmpty
+    }
+  }
+
+  test("should not report a committed write as failed when its version has expired since") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      w.replace("t", schema, batches(2L -> 20L))
+      ()
+    } { w =>
+      w.append("t", schema, batches(3L -> 30L))
+      w.append("t", schema, batches(4L -> 40L))
+      w.catalog
+        .expire(Some(RetentionPolicy(0, 1, 0)), System.currentTimeMillis() + 4 * 24 * 3600 * 1000L)
+      ()
+    } { (w, failure) =>
+      failure.foreach { e =>
+        // A pass so late also discards changes that were staged before it
+        e.getMessage.contains("were discarded") ||
+        e.asInstanceOf[WvletLangException].statusCode == StatusCode.COMMIT_CONFLICT shouldBe true
+        contentOf(w.table("t")).map(_._1) shouldBe Seq(1L, 3L, 4L)
+      }
+    }
+  }
+
+  test("should forget a table it made that another command dropped before the next refresh") {
+    val db = Database(_ => ())
+    db.second.replace("other", schema, batches(9L -> 90L))
+    db.first.replace("t", schema, batches(1L -> 10L))
+    db.first.replace("v", schema, batches(1L -> 10L))
+    db.first.rename("v", "u")
+    db.second.drop("t")
+    db.second.drop("u")
+    db.first.refresh()._2.sorted shouldBe Seq("t", "u", "v")
+  }
+
+  test("should say that a dropped table's version expired when only a snapshot retains it") {
+    val db = Database(_ => ())
+    val w  = db.first
+    w.replace("t", schema, batches(1L -> 10L))
+    w.createSnapshot("s")
+    w.append("t", schema, batches(2L -> 20L))
+    w.drop("t")
+    (1 to 3).foreach(i => w.replace("o", schema, batches(i.toLong -> 0L)))
+    w.catalog
+      .expire(Some(RetentionPolicy(0, 1, 0)), System.currentTimeMillis() + 4 * 24 * 3600 * 1000L)
+    val e = intercept[WvletLangException](w.restoreTable("t", Some(1), None))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    e.getMessage shouldContain "whose log has expired"
   }
 
 end LogConcurrentCommandsTest
