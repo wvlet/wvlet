@@ -104,8 +104,11 @@ class LogCatalogOrphansTest extends UniTest:
     val exp    = main.onBranch("exp")
     committed(exp.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/exp.parquet"))))))
     val folder = LogBranches.folder("exp", branch.id)
-    // A live branch's log and files stay
-    main.removeOrphans(now = afterGrace) shouldBe Orphans()
+    // A live branch's log and files stay. The one file is the retention record before the branch's
+    val live = storage.list(folder) ++ storage.list("data/")
+    main.removeOrphans(now = afterGrace) shouldBe
+      Orphans(files = 1, bytes = RetentionRecord().encode.length)
+    storage.list(folder) ++ storage.list("data/") shouldBe live
     main.dropBranch("exp")
     storage.list(folder).nonEmpty shouldBe true
     // The first pass marks the drop; its grace period starts then
