@@ -37,6 +37,7 @@ class ShellCommandTest extends UniTest:
     val out  = Files.createTempFile("wvlet-shell", ".out")
     val proc = ProcessBuilder("bash", "-c", script)
       .directory(folder.toFile)
+      .redirectInput(java.io.File("/dev/null"))
       .redirectErrorStream(true)
       .redirectOutput(out.toFile)
       .start()
@@ -90,7 +91,7 @@ class ShellCommandTest extends UniTest:
       run("x=@; show \"$x\"", v) shouldBe (0, s"<${v}>")
       run("for i in @ @; do show \"$i\"; done", v, "z") shouldBe (0, s"<${v}><z>")
       run("show 'q' \"$(show 1)\" @", v) shouldBe (0, s"<q><<1>><${v}>")
-      run("if [ @ = z ]; then show y; else show @; fi", s"n${v}", v) shouldBe (0, s"<${v}>")
+      run("if false; then show y; else show @; fi", v) shouldBe (0, s"<${v}>")
       run("cat <<< @", v) shouldBe (0, s"${v}\n")
     }
   }
@@ -121,8 +122,9 @@ class ShellCommandTest extends UniTest:
     refusal("show ${x:-@}") shouldContain "${ }"
     refusal("show $[@]") shouldContain "$[ ]"
     refusal("((x = @))") shouldContain "(( ))"
-    refusal("[[ @ -eq 1 ]]") shouldContain "[[ ]]"
-    refusal("a[@]=1") shouldContain "[ ] of a word"
+    refusal("[[ @ -eq 1 ]]") shouldContain "[["
+    refusal("a[@]=1") shouldContain "follows a ["
+    refusal("show [@]*") shouldContain "follows a ["
     refusal("show x # @") shouldContain "comment"
     refusal("cat <<EOF\n@\nEOF") shouldContain "heredoc"
     refusal("cat <(show @)") shouldContain "process substitution"
@@ -147,14 +149,7 @@ class ShellCommandTest extends UniTest:
       "2> f @",
       ">| f @",
       "&> f @",
-      "< f A=1 @",
-      // A command begins without a separator
-      "function f { @; }; f",
-      "set -- a; for i do @; done",
-      "for ((i=0;i<1;i++)) do @; done",
-      "coproc P { @; }",
-      "if [[ a ]] then @; fi",
-      "while [[ a ]] do @; break; done"
+      "< f A=1 @"
     ).foreach(c => refusal(c) shouldContain "program")
   }
 
@@ -178,11 +173,21 @@ class ShellCommandTest extends UniTest:
       "enable -f @ foo",
       "read -r @ <<< /evil",
       "unset @",
-      "getopts o @"
+      "getopts o @",
+      "sleep 0 & wait -p @ $!",
+      "set -o @",
+      "eval : fi A=@",
+      "eval : do x @",
+      "eval : [[ a ]] x @",
+      "read -r do x @ <<< a",
+      "printf -v @ x",
+      "printf \"-v\" @ x",
+      "printf \"abc%n\" @",
+      "test -v @",
+      "[ a -a -v @ ]",
+      "[ \"-v\" @ ]"
     ).foreach(c => refusal(c) shouldContain "could run it")
-    List("export @", "declare -x @", "A=1 export \"@\"").foreach(c =>
-      refusal(c) shouldContain "variable"
-    )
+    List("export @", "A=1 export \"@\"").foreach(c => refusal(c) shouldContain "variable")
   }
 
   test("refuse holes after what the lexer doesn't follow") {
@@ -191,6 +196,36 @@ class ShellCommandTest extends UniTest:
       "show \"${x:-{}\"; eval \":}\" @",
       "show \"${x:-it's}\" '}\" @ '",
       "{fd}>/dev/null @",
+      "function f { @; }; f",
+      "coproc P { @; }",
+      "select x in a; do show @; done",
+      "show ${ eval : } @; }",
+      "show \"${ eval : } @; }\"",
+      "show ${|eval : } @; }",
+      "show \"$$(show '\"') \"; show \"'\"; eval : @ '\"' #'",
+      "[[ a =~ (#) ]] || show '\n]] ; show \" ' ; eval : @ '\"' #'",
+      "[[ a =~ ( ]] ) || 1 -eq @ ]] || true",
+      "[[ (a) ]] && show @",
+      "[[ a ]] && show @",
+      "A=1 [[ || eval : ]] x @",
+      "> /dev/null [[ || eval : ]] x @",
+      "for i in do [[ ; do eval : ]] x @; done",
+      "case [[ in\n[[) eval : ]] x @ ;; esac",
+      "case @ in a) show b ;; esac",
+      "set -- a; for i do eval @; done",
+      "for ((i=0;i<1;i++)) do @; done",
+      "{eval,:,${x}/a} @",
+      "declare -x @",
+      "declare -n r=@",
+      "declare \"-n\" r=@",
+      "declare \\-n r=@",
+      "declare $o r=@",
+      "declare -n r; r=@",
+      "shopt -s @",
+      "shopt -s expand_aliases\nalias x=\"eval : \"\nx @",
+      "\"alias\" x=eval; x @",
+      "${x}eval @",
+      "E=eval; $E @",
       "$'eval' @",
       "$'\\145val' @",
       "$\"eval\" @",
@@ -216,10 +251,11 @@ class ShellCommandTest extends UniTest:
     run("show @ 2> /dev/null > /dev/stdout", "a") shouldBe (0, "<a>")
     run("((1 < 2)) && show \"${#x}\" @", "a") shouldBe (0, "<0><a>")
     run("x=@; show \"$(show \"$x\" 'b c' | cat)\" @", "a  b", "d") shouldBe (0, "<<a  b><b c>><d>")
-    run("if [ ! -f @ ]; then show no; fi", "x y") shouldBe (0, "<no>")
-    run("if [[ a == a ]]; then show @; fi", "x y") shouldBe (0, "<x y>")
+    run("if [ ! -f none ]; then show @; fi", "x y") shouldBe (0, "<x y>")
+    run("for i in 1 2\ndo show $i @; done", "x y") shouldBe (0, "<1><x y><2><x y>")
     run("for i in @; do show \"$i\"; done", "x y") shouldBe (0, "<x y>")
-    run("case @ in a*) show \"@\" ;; esac", "a b", "c d") shouldBe (0, "<c d>")
+    run("show do @", "x y") shouldBe (0, "<do><x y>")
+    run("show $$x @ > /dev/null; show \"${x:-a}\" @", "b", "c d") shouldBe (0, "<a><c d>")
   }
 
   test("refuse unclosed quotes and reserved names") {
@@ -313,6 +349,14 @@ class ShellCommandTest extends UniTest:
       "$'\\''",
       "${x:-{}",
       "{fd}>/dev/null ",
+      "do x ",
+      "read -r ",
+      "=~ ",
+      "${ ",
+      "declare -n r=",
+      "wait -p ",
+      "${x}eval ",
+      "in ",
       "x[",
       "x=(",
       "eval "

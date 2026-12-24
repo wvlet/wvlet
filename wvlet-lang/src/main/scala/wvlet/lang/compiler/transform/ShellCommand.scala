@@ -122,8 +122,9 @@ private class ShellLexer(texts: List[String]):
   // Whether the next word is the program, an assignment before it, or a keyword
   private var isCommand  = true
   private var isRedirect = false
-  private var isTest     = false
   private var program    = ""
+  // Why the arguments of the program must not be values
+  private var blocker: Option[String] = None
 
   // An end that no text has, also in the place of a hole
   private def ch(offset: Int = 0): Char =
@@ -155,19 +156,15 @@ private class ShellLexer(texts: List[String]):
   private def hole(inQuotes: Boolean): Unit =
     startWord()
     val word = input.substring(wordStart, pos)
-    if isTest then
-      refuse("it is inside [[ ]]")
+    if word.contains('[') then
+      // An index, or a pattern whose files the value would choose
+      refuse("it follows a [ in a word")
     else if isRedirect then
       accept(inQuotes)
     else if isCommand && !isAssignment(word) then
-      refuse(
-        if word.contains('[') then
-          "it is inside [ ] of a word"
-        else
-          "it would choose the program to run"
-      )
-    else if !isCommand && Evaluators.contains(program) then
-      refuse(s"${program} could run it, or set a variable that it chooses")
+      refuse("it would choose the program to run")
+    else if !isCommand && blocker.nonEmpty then
+      refuse(blocker.get)
     else if !isCommand && Declarations.contains(program) && !isAssignment(word) then
       refuse(s"${program} would set a variable that it chooses")
     else
@@ -190,29 +187,41 @@ private class ShellLexer(texts: List[String]):
     if inWord then
       inWord = false
       val word = input.substring(wordStart, pos)
-      if isTest then
-        if word == "]]" then
-          isTest = false
-          startCommand()
-      else if isRedirect then
+      if isRedirect then
         isRedirect = false
-      else if word == "[[" then
-        isTest = true
-      else if Keywords.contains(word) then
-        startCommand()
-      else if isCommand && !isAssignment(word) && !Prefixes.contains(word) && !word.startsWith("-")
-      then
-        isCommand = false
-        // "eval" and \\eval are eval
-        program = word.filterNot(c => c == '"' || c == '\'' || c == '\\')
-        // The shell makes other words of these
-        if word != "[" && word.exists(c => "{}[]*?".contains(c)) then
-          lose("a program name with { }, [ ], *, or ?")
+      else if isCommand then
+        if Keywords.contains(word) then
+          startCommand()
+        else if !isAssignment(word) && !Prefixes.contains(word) && !word.startsWith("-") then
+          startProgram(word)
+      else if program == "for" && Keywords.contains(word) then
+        lose(s"a for without a ; or a line break before ${word}")
+      else if Declarations.contains(program) && !isAssignment(word) && !isName(word) then
+        // With -n, a later assignment sets the variable that the value names
+        lose(s"an option of ${program}")
+
+  private def startProgram(word: String): Unit =
+    isCommand = false
+    // "eval" and \\eval are eval
+    program = word.filterNot(c => c == '"' || c == '\'' || c == '\\')
+    blocker =
+      Option.when(Builtins.contains(program))(
+        s"${program} could run it, or set a variable or an option that it chooses"
+      )
+    if Unfollowed.contains(program) then
+      lose(s"${program}, which changes how the next words are read")
+    // The shell makes other words of these
+    else if word != "[" && word.replaceAll("\\$\\{[^}]*\\}", "").exists("{}[]*?".contains(_)) then
+      lose("a program name with { }, [ ], *, or ?")
+    // One with a slash is a file, whatever the variable holds
+    else if word.contains('$') && !word.contains('/') then
+      lose("a program name in a variable")
 
   private def startCommand(): Unit =
     isCommand = true
     isRedirect = false
     program = ""
+    blocker = None
 
   /** Outside of quotes */
   private def plain(): Unit =
@@ -344,13 +353,25 @@ private class ShellLexer(texts: List[String]):
       substitution()
     else if ch() == '{' then
       pos += 1
-      skipSimple("${ }", '}', "'\"\\`{($\n")
+      braces()
     else if ch() == '[' then
       lose("$[ ]")
     else if ch() == '\\' then
       lose("a $ before a backslash")
     else if ch() == '$' then
+      // The process id. Some versions read "$$(" as the start of a $( )
       pos += 1
+      if "({[".contains(ch()) then
+        lose("$$ before a bracket")
+
+  /** The rest of `${x}`. `${ command; }` runs a command */
+  private def braces(): Unit =
+    if isHole then
+      refuse("it is inside ${ }")
+    else if isNamePart(ch()) || "#!@*?-".contains(ch()) then
+      skipSimple("${ }", '}', "'\"\\`{($\n")
+    else
+      loseInside("${ }")
 
   /** Skips to `end`, or gives up at one of `others`, which could move the end */
   private def skipSimple(what: String, end: Char, others: String): Unit =
@@ -403,7 +424,7 @@ private class ShellLexer(texts: List[String]):
         else if c == '$' && quote != '\'' then
           if ch(1) == '{' then
             pos += 2
-            skipSimple("${ }", '}', "'\"\\`{($\n")
+            braces()
           else if isNamePart(ch(1)) then
             pos += 1
           else
@@ -430,7 +451,7 @@ private object ShellLexer:
 
   private val Redirections = Set("<", ">", ">>", ">|", "<>", ">&", "<&", "&>", "&>>", "<<<")
 
-  // A command can begin after these, wherever they are: `for i do x`, `function f { x`
+  // A command begins after these
   private val Keywords = Set(
     "{",
     "}",
@@ -442,39 +463,72 @@ private object ShellLexer:
     "do",
     "done",
     "while",
-    "until",
-    "esac"
+    "until"
   )
 
   // A command goes on after these
-  private val Prefixes = Set("!", "time", "coproc")
+  private val Prefixes = Set("!", "time")
 
-  // Programs of the shell that run or load an argument, or set the variable that it names
-  private val Evaluators = Set(
-    ".",
+  // The words after these aren't arguments, or the next lines are read in another way
+  private val Unfollowed = Set(
+    "[[",
     "alias",
-    "bind",
     "builtin",
+    "case",
     "command",
+    "coproc",
+    "function",
+    "select",
+    "shopt"
+  )
+
+  // Programs of the shell, but for the few whose arguments are only data: `:`, cd, echo, exit, false,
+  // kill, pwd, return, and true. Others can run or load an argument, or set the variable or the
+  // option that it names
+  private val Builtins = Set(
+    ".",
+    "[",
+    "bg",
+    "bind",
+    "break",
+    "caller",
     "compgen",
     "complete",
     "compopt",
+    "continue",
+    "dirs",
+    "disown",
     "enable",
     "eval",
     "exec",
     "fc",
+    "fg",
     "getopts",
     "hash",
+    "help",
     "history",
     "jobs",
     "let",
+    "logout",
     "mapfile",
+    "popd",
+    "printf",
+    "pushd",
     "read",
     "readarray",
+    "set",
+    "shift",
     "source",
+    "suspend",
+    "test",
+    "times",
     "trap",
+    "type",
+    "ulimit",
+    "umask",
     "unalias",
-    "unset"
+    "unset",
+    "wait"
   )
 
   // Programs of the shell that take assignments
