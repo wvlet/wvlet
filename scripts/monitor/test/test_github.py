@@ -6,6 +6,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import collect
@@ -146,6 +147,15 @@ class GitHubTest(unittest.TestCase):
         server.answers = [[]]
         collector.fetch_older_jobs(NOW)
         self.assertIn("run_id not in (0, 1)", server.statements[-1])
+
+    def test_only_github_makes_github_unreachable(self):
+        for error, recorded in ((OSError("connection refused"), False), (github.Unavailable("HTTP 502"), True)):
+            server, stopping = FakeServer(), mock.Mock(is_set=mock.Mock(side_effect=[False, True]), wait=lambda _: False)
+            collector = github.GitHub({"repository": "o/n"}, server, stopping, FakeApi())
+            self.addCleanup(collector.workers.shutdown)
+            with mock.patch.object(collector, "cycle", side_effect=error):
+                collector.run()
+            self.assertEqual(any("monitor.sources" in s for s in server.statements), recorded)
 
     def test_a_log_that_is_not_there_yet_stays_requested(self):
         for ended_at, state in ((NOW - 1000, None), (NOW - DAY, "'missing'")):

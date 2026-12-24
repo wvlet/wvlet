@@ -113,7 +113,8 @@ class GitHub(threading.Thread):
                 if self.reachable is not False:
                     say(self.name_, "can't be recorded now, will retry:", repr(e))
                 self.reachable = False
-                self.source(reachable=False, checked_at=now(), error=str(e)[-300:])
+                if isinstance(e, Unavailable):  # else the Wvlet server failed, which says nothing about GitHub
+                    self.source(reachable=False, checked_at=now(), error=str(e)[-300:])
             self.stopping.wait(max(1, self.interval - (time.time() - begin)))
 
     def source(self, **values):

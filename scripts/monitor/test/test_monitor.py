@@ -255,9 +255,9 @@ class SpoolTest(unittest.TestCase):
                     ran.append(query)
             bad = json.dumps(sample(5 * 86400_000 + 5000, [{"id": "bad", "state": "running"}]))
             with open(folder / "samples-1970-01-07.jsonl", "w") as f:
-                f.write(bad)
-            self.assertTrue(collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/m"}))
-            self.assertFalse(collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/none"}))
+                f.write(bad + '\n{"sampled_at": 432009000}\n')
+            self.assertEqual(collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/m"}), (None, 0, 1))
+            self.assertIn("No such file", collect.import_samples(Store(), {"name": "m1", "folder": f"{home}/none"})[0])
             self.assertEqual(ran, [collect.transaction(collect.host_statements(
                 "m1", json.loads(lines[1]), 5 * 86400_000 + 10_000))])
 

@@ -1,11 +1,20 @@
 {
   "server": "http://localhost:9090",
+  "host": {
+    "ssh": "user@bench1.example.com",
+    "folder": "wvlet-monitor-server",
+    "port": 9191,
+    "java_home": "/home/user/jdk-25",
+    "memory": "1g",
+    "job_retention": "1d"
+  },
   "interval": 10,
   "keep_days": 90,
   "machines": [
     {
       "name": "bench1",
       "ssh": "user@bench1.example.com",
+      "ssh_from_host": "",
       "locks": [
         "/home/user/bench.lock"
       ],
