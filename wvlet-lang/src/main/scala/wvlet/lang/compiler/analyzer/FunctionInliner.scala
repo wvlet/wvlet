@@ -15,6 +15,9 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.search.SearchQuery
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
@@ -1341,6 +1344,8 @@ object FunctionInliner extends ContextLogSupport:
               )
       case None if partialQueryName.name == Reachable.name =>
         reachable(p)
+      case None if partialQueryName.name == TextSearch.name =>
+        textSearch(p)
       case None =>
         val hint =
           // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
@@ -1448,6 +1453,101 @@ object FunctionInliner extends ContextLogSupport:
         )
 
   end reachable
+
+  /**
+    * `search(query, column, ...)` or `search(query, column, ..., tokenizer = 'name')` as a
+    * [[TextSearch]] relation
+    */
+  private def textSearch(p: PartialQueryApply)(using ctx: Context): Relation =
+    def error(msg: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(msg, SourceLocator.locationOf(p))
+    val usage =
+      s"${TextSearch.name}('words to find', column, ... [, ${TextSearch.tokenizerArg} = 'words'])"
+    var analyzer   = TextAnalyzer.default
+    val positional = p
+      .args
+      .map {
+        // `x = v` can't be a text to search, so it names an argument
+        case a: FunctionArg =>
+          a.bindTo(a.paramName.toList)
+        case other =>
+          other
+      }
+      .flatMap {
+        case a: FunctionArg if a.name.exists(_.name == TextSearch.tokenizerArg) =>
+          a.value match
+            case s: StringLiteral =>
+              analyzer = atLocation(p)(TextAnalyzer.of(s.unquotedValue))
+            case _ =>
+              throw error(s"${TextSearch.tokenizerArg} must be a string literal: ${usage}")
+          None
+        case a: FunctionArg if a.name.isDefined =>
+          throw error(s"${TextSearch.name} has no argument ${a.name.get.name}: ${usage}")
+        case a: FunctionArg =>
+          Some(a.value)
+        case other =>
+          Some(other)
+      }
+    positional match
+      case query :: columns if columns.nonEmpty =>
+        val fieldNames = searchFieldNames(p.child, columns)
+        val search     = TextSearch(p.child, query, columns, fieldNames, analyzer, p.span)
+        val names      = fieldNames.map(_.toLowerCase)
+        names
+          .diff(names.distinct)
+          .headOption
+          .foreach { n =>
+            throw error(s"${TextSearch.name} takes the column ${n} twice")
+          }
+        query match
+          case s: StringLiteral =>
+            // A malformed query fails at compile time
+            atLocation(p)(SearchQuery.parse(s.unquotedValue, search.fieldNames, analyzer))
+          case _ =>
+        search
+      case _ =>
+        throw error(s"${TextSearch.name} takes a query and the text columns to search: ${usage}")
+
+  end textSearch
+
+  /**
+    * The names of searched columns in the query: `title` for the column `title`, `d.title`, or
+    * `title.lower`, and `column2` for another expression at the second place
+    */
+  private def searchFieldNames(child: Relation, columns: List[Expression]): List[String] =
+    val texts =
+      child
+        .relationType
+        .fields
+        .collect {
+          case f if f.dataType == DataType.StringType =>
+            f.name.name.toLowerCase
+        }
+        .toSet
+    // A method without arguments is a DotRef, as a qualified column is
+    def nameOf(n: NameExpr): String =
+      n match
+        case DotRef(q: NameExpr, _, _, _) if texts.contains(nameOf(q).toLowerCase) =>
+          nameOf(q)
+        case _ =>
+          n.leafName
+    columns
+      .zipWithIndex
+      .map {
+        case (n: NameExpr, _) =>
+          nameOf(n)
+        case (_, i) =>
+          s"column${i + 1}"
+      }
+
+  /** Runs body, whose errors are at p */
+  private def atLocation[A](p: PartialQueryApply)(body: => A)(using Context): A =
+    try
+      body
+    catch
+      case e: WvletLangException =>
+        throw e.statusCode.newException(e.message, SourceLocator.locationOf(p))
 
   /**
     * A SQL-style implicit alias (`select c1 total`) is parsed as a partial query application, since

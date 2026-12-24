@@ -33,6 +33,7 @@ import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.SampleOp
+import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.exec.UnionAllOp
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.exec.WindowOp
@@ -63,6 +64,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.Vec
 import wvlet.lang.model.DataType
 import wvlet.lang.compiler.codegen.QualifyRewrite
 import wvlet.lang.compiler.codegen.SqlGenerator
@@ -296,6 +298,8 @@ class RuntimeBinder(planner: Planner):
         reachable(r)
       case t: UserTableFunctionApply =>
         tableFunction(t)
+      case s: TextSearch =>
+        textSearch(s)
       case other =>
         val construct =
           other match
@@ -340,6 +344,50 @@ class RuntimeBinder(planner: Planner):
         RuntimePlan.TableFunction(in, f, args, outputs)
       case _ =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"${t.name} is not a table function")
+
+  /** The query of `s` is evaluated here, so its columns can't be used in it */
+  private def textSearch(s: TextSearch): RuntimePlan =
+    val in     = bind(s.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val query  =
+      binder.bind(s.query) match
+        case q if q.isConstant && (q.ptype == PType.Str || q.ptype == PType.Null) =>
+          q.eval(Batch(Array.empty[Vec], 1)).get(0).asInstanceOf[String]
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"The query of ${TextSearch.name} must be a constant string: ${s.query}")
+    val texts =
+      s.columns
+        .zip(s.fieldNames)
+        .map { (c, name) =>
+          binder.bind(c) match
+            case e if e.ptype == PType.Str =>
+              BExpr.of(e, in.output)
+            case e if e.ptype == PType.Null =>
+              BExpr.of(CastExpr(e, PType.Str), in.output)
+            case e =>
+              throw StatusCode
+                .TYPE_ERROR
+                .newException(
+                  s"${TextSearch.name} reads text, but ${name} is ${e.ptype}: cast it with " +
+                    s"${name}::string"
+                )
+        }
+        .toIndexedSeq
+    val spec = SearchSpec(query, s.fieldNames.toIndexedSeq, s.analyzer)
+    // A malformed query fails before any row is read
+    spec.parsed
+    RuntimePlan.SearchText(
+      in,
+      spec,
+      texts,
+      newColumn(Field(TextSearch.scoreColumn, PType.Float64)),
+      planner.enabled(Optimization.ParallelSearch),
+      planner.enabled(Optimization.SearchTopK)
+    )
+
+  end textSearch
 
   /**
     * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,

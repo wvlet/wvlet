@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
@@ -437,6 +438,22 @@ enum RuntimePlan:
   )
 
   /**
+    * The rows of `child` that match a full-text search over `texts`, with their BM25 scores in the
+    * column `score`. The scores depend on all rows of `child`, so no filter or limit moves below
+    * it. With `parallel`, the rows are matched in the tasks of the scan below; with `topK`, a sort
+    * by score with a limit above it leaves the rows that can't be in its result
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]])
+    */
+  case SearchText(
+      child: RuntimePlan,
+      spec: SearchSpec,
+      texts: IndexedSeq[BExpr],
+      score: Column,
+      parallel: Boolean,
+      topK: Boolean
+  )
+
+  /**
     * A read of a CTE that several relations read, computed once: `columns` are the output of its
     * body, by position, under ids of this reader
     */
@@ -491,6 +508,8 @@ enum RuntimePlan:
         columns
       case TableFunction(child, _, _, columns) =>
         child.output ++ columns
+      case SearchText(child, _, _, score, _, _) =>
+        child.output :+ score
 
   def children: Seq[RuntimePlan] =
     this match
@@ -529,6 +548,8 @@ enum RuntimePlan:
       case Unnest(child, _, _, _, _) =>
         Seq(child)
       case TableFunction(child, _, _, _) =>
+        Seq(child)
+      case SearchText(child, _, _, _, _, _) =>
         Seq(child)
 
   /**
@@ -578,6 +599,8 @@ enum RuntimePlan:
           u.copy(child = cs(0))
         case t: TableFunction =>
           t.copy(child = cs(0))
+        case x: SearchText =>
+          x.copy(child = cs(0))
     end if
 
   end withChildren
@@ -689,6 +712,8 @@ enum RuntimePlan:
         s"CTERef[${cte.name}]"
       case TableFunction(_, fn, args, _) =>
         s"TableFunction[${fn.name}](${args.mkString(", ")})"
+      case SearchText(_, spec, _, _, _, _) =>
+        s"SearchText(${spec.display})"
 
 end RuntimePlan
 

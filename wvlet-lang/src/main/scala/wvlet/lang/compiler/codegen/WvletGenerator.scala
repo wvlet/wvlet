@@ -5,6 +5,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
@@ -941,6 +942,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         relation(u.child) /
           code(u) {
             applyHead(u.child) + ws + text(u.name) + paren(cl(u.args.map(expr)))
+          }
+      case s: TextSearch =>
+        val tokenizer =
+          Option.when(s.analyzer != TextAnalyzer.default)(
+            text(s"${TextSearch.tokenizerArg} = '${s.analyzer.name}'")
+          )
+        relation(s.child) /
+          code(s) {
+            applyHead(s.child) + ws + text(TextSearch.name) +
+              paren(cl(expr(s.query) :: s.columns.map(expr) ++ tokenizer))
           }
       case c: ConnectedComponents =>
         relation(c.child) /

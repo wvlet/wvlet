@@ -182,6 +182,40 @@ object ColumnPruner:
         val (child, _) = prune(d.child, all(d.child))
         identity(DistinctOp(child))
 
+      case s: SearchScoreOp =>
+        // The last column of the child is the hits, and that of the output the scores
+        val last          = s.schema.size - 1
+        val (child, kept) = prune(s.child, (required :+ last).distinct)
+        (
+          SearchScoreOp(
+            child,
+            s.spec,
+            s.statistics,
+            Schema(kept.toIndexedSeq.map(s.schema(_))),
+            s.top
+          ),
+          kept
+        )
+
+      case s: SearchMatchOp =>
+        val last = s.schema.size - 1
+        val keep = required.filter(_ < last)
+        val need = mutable.BitSet(keep.map(s.keep(_))*)
+        s.texts.foreach(VExprs.collectRefs(_, need))
+        val (child, kept) = prune(s.child, sorted(need))
+        val m             = mapping(kept, s.child.schema.size)
+        (
+          SearchMatchOp(
+            child,
+            s.spec,
+            s.texts.map(VExprs.remap(_, m)),
+            s.statistics,
+            keep.map(i => m(s.keep(i))),
+            s.parallel
+          ),
+          keep :+ last
+        )
+
       case r: ReachableOp =>
         val need = mutable.BitSet()
         VExprs.collectRefs(r.src, need)

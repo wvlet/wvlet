@@ -1170,6 +1170,8 @@ object Typer extends Phase("typer") with LogSupport:
                 g.sourceLocation
               )
           }
+      case s: TextSearch =>
+        checkTextSearch(s)
       case r: Reachable
           if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
             r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>
@@ -1284,6 +1286,47 @@ object Typer extends Phase("typer") with LogSupport:
       }
 
   end structuralResolutionRule
+
+  private def checkTextSearch(s: TextSearch)(using ctx: Context): Unit =
+    def isText(e: Expression): Boolean =
+      e.dataType match
+        case DataType.StringType | DataType.NullType | DataType.AnyType =>
+          true
+        case _: DataType.VarcharType | _: DataType.CharType =>
+          true
+        case t =>
+          !t.isResolved
+    if !isText(s.query) then
+      throw StatusCode
+        .TYPE_ERROR
+        .newException(
+          s"The query of ${TextSearch.name} must be a string, not " +
+            s.query.dataType.typeDescription,
+          s.sourceLocation
+        )
+    s.columns
+      .zip(s.fieldNames)
+      .find((c, _) => !isText(c))
+      .foreach { (c, name) =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${TextSearch.name} reads text, but ${name} is ${c.dataType.typeDescription}: " +
+              s"cast it with ${name}::string",
+            s.sourceLocation
+          )
+      }
+    if s.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(TextSearch.scoreColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${TextSearch.name} adds a column ${TextSearch.scoreColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${TextSearch
+                .scoreColumn} as old_score",
+          s.sourceLocation
+        )
+
+  end checkTextSearch
 
   /** An argument other than the columns, such as `max_depth = n` of `reachable` */
   private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =

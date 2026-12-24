@@ -1973,6 +1973,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 .name} runs only on the Wvlet engine, not on ${dbType}",
             ctx.sourceLocationAt(u.span)
           )
+      case s: TextSearch =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${TextSearch.name} runs only on the Wvlet engine, not on ${dbType}: run the query " +
+              "with -t wvlet",
+            ctx.sourceLocationAt(s.span)
+          )
       case c: ConnectedComponents =>
         // Always parenthesized: a WITH may not follow another, as in the body of a `with` query
         val body = indentedParen(connectedComponents(c))

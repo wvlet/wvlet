@@ -18,6 +18,7 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
@@ -1561,6 +1562,41 @@ object Reachable:
   val nodeColumn: String   = "node"
   val depthColumn: String  = "depth"
   val maxDepthArg: String  = "max_depth"
+
+/**
+  * `search(query, column, ...)`: the rows of the child whose text columns match a full-text search
+  * query, each with its BM25 score ([[wvlet.lang.api.search]]). The score depends on all rows of
+  * the child, so nothing that removes rows may move below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the search query, a constant string
+  * @param columns
+  *   the text columns to search
+  * @param fieldNames
+  *   the names that `name: word` in the query can use, by column
+  */
+case class TextSearch(
+    child: Relation,
+    query: Expression,
+    columns: List[Expression],
+    fieldNames: List[String],
+    analyzer: TextAnalyzer,
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"TextSearch(${query}, ${columns.mkString(", ")}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(TextSearch.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(TextSearch.scoreColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+object TextSearch:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String         = "search"
+  val scoreColumn: String  = "score"
+  val tokenizerArg: String = "tokenizer"
 
 /**
   * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so

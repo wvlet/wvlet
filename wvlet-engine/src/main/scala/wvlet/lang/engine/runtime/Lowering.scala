@@ -296,6 +296,8 @@ object Lowering:
     // Windows under a rank bound: lowered without shared subexpressions, which would wrap the
     // WindowOp that takes the bound in a projection
     private val topNWindows = java.util.IdentityHashMap[RuntimePlan, Boolean]()
+    // The searches below a sort by their score, and the sort's limit
+    private val searchTops = java.util.IdentityHashMap[RuntimePlan, java.lang.Long]()
 
     /** Lower p as read only for its distinct rows */
     def markInSet(p: RuntimePlan): Unit = setNodes.put(p, true)
@@ -661,6 +663,7 @@ object Lowering:
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)
+          limit.foreach(k => topScores(child, keys).foreach(searchTops.put(_, k)))
           SortOp(lower(child), keys.map(k => k.lower(pos).copy(expr = keyExpr(k.expr, pos))), limit)
         case Limit(child, limit, offset) =>
           LimitOp(lower(child), limit, offset)
@@ -876,6 +879,41 @@ object Lowering:
         case TableFunction(child, fn, args, _) =>
           val pos = positions(child)
           UserTableFunctionOp(lower(child), fn, args.map(expr(_, pos)), p.schema)
+        case SearchText(child, spec, texts, _, parallel, _) =>
+          val pos        = positions(child)
+          val statistics = SearchStatisticsSum(spec)
+          val matches    = SearchMatchOp(
+            lower(child),
+            spec,
+            texts.map(expr(_, pos)),
+            statistics,
+            child.output.indices.toArray,
+            parallel
+          )
+          SearchScoreOp(
+            matches,
+            spec,
+            statistics,
+            p.schema,
+            Option(searchTops.get(p)).map(_.longValue)
+          )
+
+    /** The search with `topK` whose score decides first in the sort, highest first */
+    private def topScores(child: RuntimePlan, keys: Seq[OrderKey]): Option[SearchText] =
+      @scala.annotation.tailrec
+      def trace(p: RuntimePlan, e: VExpr): Option[SearchText] =
+        (p, e) match
+          case (s: SearchText, c: ColRef) if s.topK && c.index == s.score.id.value =>
+            Some(s)
+          case (Project(child, exprs, columns), c: ColRef) =>
+            columns.indexWhere(_.id.value == c.index) match
+              case -1 =>
+                None
+              case i =>
+                trace(child, exprs(i).expr)
+          case _ =>
+            None
+      keys.headOption.filter(!_.ascending).flatMap(k => trace(child, k.expr.expr))
 
     /** One RIGHT SEMI join probing T once for an EXISTS and a NOT EXISTS ([[SemiAntiProbe]]) */
     private def lowerFused(f: SemiAntiProbe.Fused): Operator =

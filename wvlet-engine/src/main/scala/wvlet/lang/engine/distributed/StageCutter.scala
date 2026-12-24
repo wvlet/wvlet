@@ -436,6 +436,9 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         allInOne(r)
       case t: TableFunction =>
         allInOne(t)
+      case s: SearchText =>
+        // A score depends on all rows
+        allInOne(s)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
     val (l, ld)       = cutNode(j.left)
