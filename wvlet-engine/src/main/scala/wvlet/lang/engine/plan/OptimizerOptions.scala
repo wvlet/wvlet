@@ -1208,6 +1208,13 @@ enum Optimization(val name: String):
   case SemiAntiOneProbe extends Optimization("semi_anti_one_probe")
 
   /**
+    * A semi or anti join that builds on its outer rows and has no further condition marks the build
+    * rows of a key once, however many probe rows have it. Walking them for every probe row made
+    * `where k in (select k from t)` quadratic when few values repeat on both sides
+    */
+  case MarkJoinKeysOnce extends Optimization("mark_join_keys_once")
+
+  /**
     * A join build's string columns give up their codes (`join_build_string_codes`) once their first
     * rows look nearly unique, and once one column gives up, the others aren't encoded. TPC-H q2's
     * supplier build hashed 10K rows of each of its four unique string columns on one thread before

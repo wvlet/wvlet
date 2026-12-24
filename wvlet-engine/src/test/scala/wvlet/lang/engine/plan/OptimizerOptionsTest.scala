@@ -189,6 +189,7 @@ class OptimizerOptionsTest extends UniTest:
         "set_op_joins",
         "parallel_outer_tail",
         "semi_anti_one_probe",
+        "mark_join_keys_once",
         "string_code_probe",
         "parallel_join_keys",
         "slice_single_batch_probes",
