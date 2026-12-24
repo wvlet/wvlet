@@ -77,7 +77,7 @@ trait PlannerAggregations:
         (items.getOrElse(Nil) ++ having).exists(GroupedRows.readsRowList)
       then
         groupBy.map(g => GroupedRows.sourceOf(g.child))
-      else if groupBy.exists(g => (items.getOrElse(Nil) ++ having).exists(readsOrder(_, g))) then
+      else if groupBy.exists(g => readsOrder(items.getOrElse(Nil) ++ having, g)) then
         groupBy.map(g => GroupedRows.sourceOf(g.child)).filter(_.order.nonEmpty)
       else
         None
@@ -554,14 +554,15 @@ trait PlannerAggregations:
         None
 
   /**
-    * Whether `e` over the groups of `g` may depend on the order of the rows in each: it has a
-    * column list, or an aggregate that follows the order
+    * Whether any of `exprs` over the groups of `g` may depend on the order of the rows in each: it
+    * has a column list, or an aggregate that follows the order
     */
-  private def readsOrder(e: Expression, g: GroupBy): Boolean =
-    def isKey(x: Expression): Boolean = GroupedRows
-      .keysOf(g.groupingKeys)
-      .exists { k =>
-        SourceKey.of(k.child) == SourceKey.of(x) || (
+  private def readsOrder(exprs: Seq[Expression], g: GroupBy): Boolean =
+    lazy val keys = GroupedRows.keysOf(g.groupingKeys).map(k => (k, SourceKey.of(k.child)))
+    def isKey(x: Expression): Boolean =
+      lazy val source = SourceKey.of(x)
+      keys.exists { (k, keySource) =>
+        keySource == source || (
           x match
             case i: Identifier =>
               k.name.leafName.equalsIgnoreCase(i.leafName)
@@ -603,7 +604,7 @@ trait PlannerAggregations:
           false
         case other =>
           other.children.exists(reads)
-    reads(e)
+    exprs.exists(reads)
 
   end readsOrder
 

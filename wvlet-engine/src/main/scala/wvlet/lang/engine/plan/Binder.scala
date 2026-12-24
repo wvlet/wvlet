@@ -64,8 +64,10 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
   ): Seq[Set[String]] =
     val found = schema
       .fields
-      .filter(f => !f.name.startsWith("__wv_") && matches(f, qualifier, name, exact = false))
-    if found.nonEmpty then
+      .filter(f => matches(f, qualifier, name, exact = false) && !f.name.startsWith("__wv_"))
+    if found.size == 1 then
+      Nil
+    else if found.nonEmpty then
       val inputs = found.map(_.qualifiers.map(_.toLowerCase).toSet).distinct
       def linked(a: Set[String], b: Set[String]): Boolean = a.exists(x => b.exists(equated(x, _)))
       // The inputs reachable from the first through equated columns read as one column
