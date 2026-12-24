@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
@@ -85,6 +86,39 @@ class HiveSyntaxTest extends UniTest:
       )
     }
     errors.mkString("\n") shouldBe ""
+  }
+
+  test("generate table values that Hive can parse") {
+    errorOf("select 1") shouldBe None
+    val sql = List(
+      "select * from (values (1, 10), (2, 20)) as t(id, x)",
+      "select * from (values (1, 10)) as t",
+      "select * from (values 1, 2) as t(id)",
+      "select * from (values 1, 2) as t(\"my id\")",
+      "select t.id from (values (1)) as t(id) join (values (1, 2)) as u(id, x) on t.id = u.id",
+      "with t(id, x) as (values (1, 10)) select id from t",
+      "with t as (select * from (values (1, 10)) as v(id, x)) select id from t",
+      "select id from (values (1)) as t(id) where id in (select x from (values (2)) as u(x))",
+      "select id from (values (1)) as t(id) union all select id from (values (2)) as u(id)",
+      "insert into z values (1, 2), (3, 4)"
+    ).map(CompilationUnit.fromSqlString)
+    val flows = List(
+      "from [[1, 10], [2, 20]] as t(id, x) select id",
+      "from [[1, 10], [2, 20]] as t(id, x) where id > 1",
+      "from [[1, 10], [2, 20]]",
+      "val t(id, x) = [[1, 10], [2, 20]]\nfrom t select id",
+      "val t(id:int, x:string) = []\nfrom t",
+      "val t(id:int, x:string) = []\nfrom t as u(a, b) select a"
+    ).map(CompilationUnit.fromWvletString)
+    val errors = (sql ++ flows).flatMap { unit =>
+      val generated = HiveCTEs
+        .generate(unit)
+        .linesIterator
+        .filterNot(_.startsWith("--"))
+        .mkString("\n")
+      errorOf(generated).map(e => s"${unit.sourceFile.getContentAsString}\n${generated}: ${e}")
+    }
+    errors.mkString("\n\n") shouldBe ""
   }
 
 end HiveSyntaxTest
