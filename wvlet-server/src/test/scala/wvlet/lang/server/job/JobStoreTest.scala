@@ -423,6 +423,45 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  test("should free the disk space of deleted jobs in the mirror") {
+    val config                      = newConfig().withRetention(Duration.ofDays(1))
+    def bytesIn(path: String): Long =
+      Using.resource(Files.walk(Path.of(path)))(
+        _.filter(Files.isRegularFile(_)).mapToLong(Files.size(_)).sum()
+      )
+    withStore(config) { s =>
+      val old = t0.minus(Duration.ofDays(3))
+      val sql = scala.util.Random(1).alphanumeric.take(4000).mkString
+      for cut <- 0 until 20 do
+        s.write(
+          (0 until 50).flatMap { i =>
+            val id = s"old-${cut}-${i}"
+            val j  = job(id, old)
+            Seq(
+              JobWrite.Create(j.copy(spec = j.spec.copy(statement = Some(s"${id} ${sql}")))),
+              JobWrite.Finish(id, s"${id}-a1", JobState.FINISHED, old)
+            )
+          }
+        )
+        s.cut()
+      s.write(Seq(JobWrite.Create(job("new", t0))))
+      s.cut()
+      val before = bytesIn(s.mirrorPath)
+      s.sweep(t0) shouldBe 1000
+      s.cut()
+      s.awaitMirror()
+      s.expireMirror()
+      // Readers may still use the versions of the last days
+      val kept = bytesIn(s.mirrorPath)
+      s.expireMirror(System.currentTimeMillis() + Duration.ofDays(9).toMillis)
+      val after = bytesIn(s.mirrorPath)
+      info(s"mirror: ${before} bytes, ${kept} after the sweep, ${after} after the expiry")
+      (kept >= before) shouldBe true
+      (after < before / 4) shouldBe true
+    }
+    withStore(config)(s => s.get("new").isDefined shouldBe true)
+  }
+
   test("should delete finished jobs past the retention, with their events") {
     withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
       val old = t0.minus(Duration.ofDays(3))

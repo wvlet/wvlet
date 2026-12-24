@@ -23,7 +23,7 @@ Only one process can open the store, so the server owns it and everything else g
 Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers. Machines and CI can have a collector each, on different hosts: leave out `machines` or `github`. CI needs a host where `gh` is logged in, so that no token goes to a test machine.
 
 - A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN`, or the key in the file that `token_file` of its configuration names.
-- Each sample is a statement in the server's query list and job history, with the source `wvlet-monitor`. Views of people's queries should leave that source out, and `--job-retention` can be short on such a server.
+- Each sample is a statement in the server's query list, with the source `wvlet-monitor`. Views of people's queries should leave that source out. It is in the job history too, about 0.7 GB a day, unless the collector signs in as a user of its own that the server names with `--unrecorded-user`. Otherwise use a short `--job-retention`.
 
 ### Without a server
 
@@ -41,7 +41,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - **Loopback only:** nothing listens beyond the host's loopback address. Without the job queue (below) no key is needed, so every program that can reach that address is an admin of the server. Use it only where no one else has an account, and see [remote servers](../website/docs/usage/remote-server.md) otherwise.
 - **This Mac:** two launchd agents, `org.xerial.wvlet-monitor-tunnel` and `-ci`, with their files and logs in `~/.local/share/wvlet-monitor`. The tunnel also opens the web UI at `http://localhost:<port>`. GitHub's login never leaves this Mac, so CI isn't recorded while it sleeps, and is filled in afterwards.
 - **A machine with `"import": true`** (set for all of them here) first records what its installed sampler kept, each time the collector connects to it.
-- **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. It records every statement of the collectors as a job, so `job_retention` is a day.
+- **Next to benchmarks:** the server has the lowest priority, 2 threads, and 1 GB of heap. With the job queue, successful statements of the collectors are not recorded (`--unrecorded-user`), and `job_retention` is 30 days. Without it there are no users, every statement is a job, and `job_retention` is a day.
 - The schema file is replaced by an update. Tables can be added, never changed.
 - **Going back:** an update with `--package` stops the server and copies its data and job history to `backups/<time>` in the folder, and keeps the last two copies. An older server may not read what a newer one wrote.
 

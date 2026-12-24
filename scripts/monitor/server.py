@@ -45,7 +45,8 @@ exec nice -n 19 {java}/bin/java -Xmx{memory} -XX:ActiveProcessorCount=2 -XX:+Exi
   --max-running-queries 4 --job-retention {job_retention}{queue}
 """
 QUEUE = """ \\
-  --machines "$root/machines.json" --api-keys "$root/api-keys.json" --access-policy "$root/access.json\""""
+  --machines "$root/machines.json" --api-keys "$root/api-keys.json" --access-policy "$root/access.json" \\
+  --unrecorded-user collector"""
 COLLECTOR = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > collector.pid
 exec nice -n 10 python3 -u scripts/collect.py collect.json
@@ -136,7 +137,7 @@ def host_files(config, keys=None):
     java = host["java_home"]
     return {
         "server.sh": SERVER.format(java=shlex.quote(java), memory=host.get("memory", "1g"), port=host["port"],
-                                    job_retention=host.get("job_retention", "1d"), queue=QUEUE if keys else "").encode(),
+                                    job_retention=host.get("job_retention", "30d" if keys else "1d"), queue=QUEUE if keys else "").encode(),
         "collector.sh": COLLECTOR.encode(),
         "collect.json": json.dumps(settings, indent=2).encode(),
         "profiles.json": json.dumps(profile, indent=2).encode(),
@@ -150,9 +151,9 @@ def host_files(config, keys=None):
 def crontab_lines(folder, runners=()):
     start = [f"* * * * * cd {shlex.quote(folder)} && flock -n {name}.lock bash {name}.sh >> {name}.log 2>&1 {MARK}"
              for name in ("server", "collector", *runners)]
-    # The server never deletes its log of queries, which gets a few hundred MB a day from the collectors
+    # The server never deletes its log of queries. Without keys it gets a few hundred MB a day from the collectors
     logs = "home/.cache/wvlet/target/logs"
-    return [*start, f"7 * * * * cd {shlex.quote(folder)} && find {logs} -name 'query-events-*' -mtime +2 -delete {MARK}"]
+    return [*start, f"7 * * * * cd {shlex.quote(folder)} && find {logs} -name 'query-events-*' -mtime +{30 if runners else 2} -delete {MARK}"]
 
 
 def install_script(folder, package, runners=()):

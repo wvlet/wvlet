@@ -16,6 +16,7 @@ package wvlet.lang.oltp.mirror
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.Expiry
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
@@ -334,6 +335,15 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               warn(s"The compaction of the mirror of ${config.sourceId} failed: ${e.getMessage}")
       }
   }
+
+  /**
+    * Deletes the files that only versions past the mirror database's retention policy read (7 days
+    * by default). Cuts and compactions never do, so an owner that keeps a mirror for long calls it
+    * from time to time, on the thread of its cuts
+    */
+  def expire(now: Long = System.currentTimeMillis()): Expiry =
+    refresh()
+    warehouse.catalog.expire(now = now)
 
   /** Waits until the compactions scheduled before this call have finished */
   def awaitCompaction(): Unit = compactionLock
