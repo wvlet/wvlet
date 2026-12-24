@@ -180,10 +180,25 @@ scripts/remote-test --full                           # format, compile, and CI's
 
   - Copy the script to a folder in the `PATH` of the runner's account. It takes `host.py` from the commit, so it rarely changes. It fetches the branches into the same `repo.git` that `remote-test` uses, and both skip a `--full` run of sources that passed.
   - It refuses a commit that is on no branch of the repository. GitHub also serves the commits of forks by id, and those must not run on the machines.
+  - `at-commit --resolve <name>` only fetches a commit and prints its id, by the same rules.
   - Give a commit id, not a branch, when several stages must test the same sources.
   - Gate: `./sbt "server/testOnly *AtCommitTest"` (Linux only).
 - **Take the machine alone only for a timing that is published or decides something**, such as an A/B or a threshold. Builds, data generation, correctness sweeps, smoke tests, and a first look at whether a scale fits share it: `scripts/runner/share-machine <lock file> <command>`, or `wvlet job submit` without `--exclusive`. Say with `--cpus` and `--memory` what the command uses. Split a script that does both, so that it holds the machine alone only while it measures.
-- **Benchmarks through the queue** need the machine alone: `wvlet job submit --exclusive --name '<what it measures>' --label pr=<n> --time-limit 30m -C <checkout> '<command>'`. A script that locks the machine itself must lock `"$(scripts/runner/bench-lock <lock file>)"`, as `pg-host-bench.sh` and `cdp-bench-chunks` do. Otherwise it waits for the lock that its own task holds. `bench/run.py` measures on two hosts at once and takes their locks for each JVM, beside the queue. Name the machine (`-m m1`): times of two machines don't compare. Run both sides of an A/B on the same one, in one task or in tasks that name it.
+- **Benchmarks through the queue** need the machine alone: `wvlet job submit --exclusive --name '<what it measures>' --label pr=<n> --time-limit 30m -C <checkout> '<command>'`. A script that locks the machine itself must lock `"$(scripts/runner/bench-lock <lock file>)"`, as `pg-host-bench.sh` and `cdp-bench-chunks` do. Otherwise it waits for the lock that its own task holds. `bench/run.py` measures on two hosts at once and takes their locks for each JVM, beside the queue. Without `-m` it takes the first free machine. Run both sides of an A/B in one task: times of two tasks don't compare, on one machine or two. Name a machine (`-m m1`) only for what exists on one, such as its GPU or a database loaded there, and for a published number, which names its host.
+- **A benchmark of commits on either machine:** [`scripts/remote-bench`](../scripts/remote-bench) needs no folder made by hand. It builds pushed commits and runs a command with each, in turns:
+
+  ```bash
+  scripts/remote-bench A=origin/develop B=HEAD --name 'q9 join order' --time-limit 15m -- \
+    'engine-bench tpch --sf 10 --data-dir $TPCH_SF10 --queries q9 --engine-only --heap 24g --out-dir $OUT'
+  ```
+
+  - It submits a build task for each connected machine, which shares it, and then the benchmark, which has the machine alone. The builds are older in the line, so no machine is kept free for a compiler. A finished build is used again.
+  - The output has the machine's name, the totals of each side, their ratio round by round, and the queries that moved by 5% or more in every round. It understands the reports of `engine-bench`, and compares the time of the whole command for others. The reports come back to `target/remote-bench/<job>`. A flow gets a JSON line per side, round, and query in `$WVLET_OUTPUT`.
+  - `--smoke` tries a command beside other work. Do this first, so that a typo doesn't cost a turn. `A=<commit> B=<commit>` with the same commit shows the noise.
+  - `-m <machine>-bench` uses the benchmark cores under the rule below.
+  - On a machine, [`bench-commits`](../scripts/runner/bench-commits) does the work. Copy it and `at-commit` to `~/.local/bin` of the runner's account. Its folder is `~/wvlet-bench`: `config.json` (`{"machine": <its name in the queue>, "java": <JDK folder>}`), `builds`, `results`, and `data`, where `data/tpch-sf10` becomes `$TPCH_SF10`. The data must be the same bytes on all machines (`SHA256SUMS` in each folder) and read-only. Builds that nobody used for 14 days and results of 30 days are deleted; only folders with its marker file are.
+  - `bench/run.py` stays the tool for toggles within one build.
+  - Gate: `./sbt "server/testOnly *BenchCommitsTest"` (Linux only).
 - **An A/B can run beside tests**, on the machine's [benchmark cores](jobs.md#benchmark-cores): `-m <machine>-bench` instead of `--exclusive`. Only one that alternates both sides (A B A B …) for at least 5 rounds within one task and looks for a difference of 5% or more. A first look at a single number, a published number, and a closer comparison need the machine alone.
   - The reason: beside `remote-test --full`, TPC-H SF10 took 3% longer on average, 5 to 8% while all three shards were busy, and 11% at worst. Alternating rounds meet the same load, so a build differed from itself by at most 2.9% over 5 rounds (109 timings on 2 runs, 2026-12-24).
   - `cdp-bench` wasn't measured beside `--full`, so its timings need the machine alone.

@@ -144,6 +144,9 @@ class AtCommitTest extends UniTest:
       for name <- Seq("--upload-pack=x", "main^", "main..gone", "$(id)", "main x", "") do
         e.atCommit(name, "--full")._1 shouldBe 2
       e.atCommit("main")._1 shouldBe 2
+      e.atCommit("--resolve", "main") shouldBe (0, e.git("rev-parse", "main"))
+      e.atCommit("--resolve", gone) shouldBe (1, s"No branch of the repository has ${gone}")
+      e.atCommit("--resolve", "main^")._1 shouldBe 2
     }
   }
 

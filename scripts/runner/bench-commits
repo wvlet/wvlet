@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""Builds commits of the repository on this machine and runs a benchmark with them, in turns.
+
+    bench-commits A=<commit> [B=<commit>...] -- '<command>'
+    bench-commits --build-only A=<commit> [B=<commit>...]
+
+For tasks of the job queue; scripts/remote-bench submits them. See design/testing.md
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(os.environ.get("WVLET_BENCH_DIR", Path.home() / "wvlet-bench"))
+MARKER = "bench-commits.json"  # only folders that have it are ever deleted
+KEEP_BUILDS_DAYS, KEEP_RESULTS_DAYS = 14, 30
+BENCH_CORES_ROUNDS = 5
+MAX_OUTPUT = 1 << 20  # bytes that the queue takes in $WVLET_OUTPUT
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def config():
+    """{"machine": its name in the queue, "java": a JDK's folder}. Both have defaults"""
+    file = ROOT / "config.json"
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def environment(conf):
+    env = dict(os.environ)
+    if conf.get("java"):
+        java = os.path.expanduser(conf["java"])
+        env.update(JAVA_HOME=java, PATH=f"{java}/bin:{env['PATH']}")
+    for data in sorted((ROOT / "data").glob("*")):
+        if data.is_dir():
+            env[re.sub(r"[^A-Z0-9]", "_", data.name.upper())] = str(data)
+    return env
+
+
+# ---- builds ----
+
+def resolve(name):
+    """The full id of a commit on a branch of the repository, by the rules of at-commit beside this file"""
+    at_commit = Path(__file__).resolve().parent / "at-commit"
+    r = subprocess.run([str(at_commit), "--resolve", name], stdout=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        sys.exit(f"Can't use {name}")
+    return r.stdout.strip()
+
+
+def repository():
+    return Path.home() / os.environ.get("WVLET_TEST_DIR", "wvlet-test") / "repo.git"
+
+
+def build(commit, env):
+    """The folder of a finished build: spec/ and wvlet-bench/target/pack. Others may wait for the same one"""
+    folder = ROOT / "builds" / commit[:12]
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    # Beside the folder, so that deleting the build doesn't take the lock away
+    with open(folder.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        marker = folder / MARKER
+        if marker.exists():
+            os.utime(marker)
+            say(f"{commit[:12]}: built before")
+            return folder
+        work = folder.with_suffix(".new")
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        start = time.time()
+        say(f"{commit[:12]}: building")
+        archive = subprocess.Popen(["git", "--git-dir", str(repository()), "archive", commit], stdout=subprocess.PIPE)
+        tar = subprocess.run(["tar", "-xf", "-", "-C", str(work)], stdin=archive.stdout)
+        if archive.wait() != 0 or tar.returncode != 0:
+            sys.exit(f"Can't read the sources of {commit}")
+        log = folder.with_suffix(".log")
+        with open(log, "w") as out:
+            code = subprocess.run(["./sbt", "bench/pack"], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=out).returncode
+        pack = "wvlet-bench/target/pack"
+        if code != 0 or not (work / pack / "bin" / "engine-bench").exists():
+            say("".join(log.read_text(errors="replace").splitlines(True)[-60:]))
+            sys.exit(f"{commit}: the build failed with exit code {code}: {log}")
+        shutil.rmtree(folder, ignore_errors=True)
+        slim = folder.with_suffix(".slim")
+        shutil.rmtree(slim, ignore_errors=True)
+        (slim / pack).parent.mkdir(parents=True)
+        (work / pack).rename(slim / pack)
+        (work / "spec").rename(slim / "spec")
+        (slim / MARKER).write_text(json.dumps({"commit": commit}))
+        slim.rename(folder)
+        shutil.rmtree(work, ignore_errors=True)
+        say(f"{commit[:12]}: built in {time.time() - start:.0f} s")
+        return folder
+
+
+def clean_up(now):
+    """Deletes what this script made and nobody used for weeks"""
+    for kind, days in (("builds", KEEP_BUILDS_DAYS), ("results", KEEP_RESULTS_DAYS)):
+        for marker in (ROOT / kind).glob(f"*/{MARKER}"):
+            if now - marker.stat().st_mtime < days * 86400:
+                continue
+            folder = marker.parent
+            with open(folder.with_suffix(".lock"), "a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue  # in use
+                # Someone may have used it since the first look
+                if now - marker.stat().st_mtime >= days * 86400:
+                    shutil.rmtree(folder)
+                    say(f"Deleted {folder}, unused for {days} days")
+
+
+# ---- runs ----
+
+def warm_page_cache(command, env):
+    """Reads the data that the command names, so that the first run doesn't measure the disk"""
+    for name, folder in env.items():
+        if folder.startswith(str(ROOT / "data")) and re.search(rf"\$\{{?{name}\b", command):
+            for file in Path(folder).rglob("*.parquet"):
+                with open(file, "rb", buffering=0) as f:
+                    while f.read(1 << 24):
+                        pass
+
+
+def query_times(folder):
+    """{query: median ms} of engine-bench's reports, and the errors in them"""
+    times, errors = {}, []
+    for file in sorted(folder.rglob("*.tsv")):
+        lines = [line.split("\t") for line in file.read_text().splitlines()]
+        if not lines or not {"query", "engine_median_ms", "error"} <= set(lines[0]):
+            continue
+        for row in (dict(zip(lines[0], line)) for line in lines[1:]):
+            name = f"{file.name.split('-')[0]} {row['query']}"
+            if row["error"]:
+                errors.append(f"{name}: {row['error']}")
+            else:
+                times[name] = float(row["engine_median_ms"])
+    return times, errors
+
+
+def spread(values):
+    return f"{statistics.median(values):10.1f} {min(values):10.1f} {max(values):10.1f}"
+
+
+def report(sides, runs):
+    """What to compare: totals per side, and each side against the first one of the same round"""
+    lines = []
+    measured = [r for r in runs if r["round"] > 0]
+    queries = set.intersection(*(set(r["queries"]) for r in measured)) if measured else set()
+    # The seconds of the whole command also have the JVM's start and the warm-up runs in them
+    unit = f"total of {len(queries)} queries, ms" if queries else "whole command, ms"
+
+    def total(run):
+        return sum(run["queries"][q] for q in queries) if queries else run["seconds"] * 1000
+
+    by_side = {s: [r for r in measured if r["side"] == s] for s in sides}
+    lines.append(f"{unit:34} {'median':>10} {'min':>10} {'max':>10}")
+    for s, commit in sides.items():
+        lines.append(f"  {s + ' ' + commit[:12]:32} {spread([total(r) for r in by_side[s]])}")
+    first, *others = sides
+    for s in others:
+        pairs = list(zip(by_side[first], by_side[s]))
+        ratios = [total(b) / total(a) for a, b in pairs]
+        lines.append(f"{s}/{first}, round by round: {statistics.median(ratios):.3f} "
+                     f"({min(ratios):.3f} to {max(ratios):.3f}, {len(ratios)} rounds)")
+        moved = []
+        for q in queries:
+            r = [b["queries"][q] / a["queries"][q] for a, b in pairs if a["queries"][q] > 0]
+            # Every round in the same direction
+            if len(r) >= 3 and (max(r) < 0.95 or min(r) > 1.05):
+                moved.append((statistics.median(r), q, statistics.median(a["queries"][q] for a, _ in pairs)))
+        for ratio, q, ms in sorted(moved):
+            lines.append(f"  {q}: {ratio:.3f} (of {ms:.1f} ms)")
+        if queries and not moved:
+            lines.append("  no query moved by 5% or more in every round")
+    return lines
+
+
+def write_output(machine, sides, runs):
+    """For flows: a JSON line per side, round, and query"""
+    path = os.environ.get("WVLET_OUTPUT")
+    if not path:
+        return
+    rows = []
+    for r in runs:
+        base = {"machine": machine, "side": r["side"], "commit": sides[r["side"]], "round": r["round"]}
+        rows.append(dict(base, query=None, ms=round(r["seconds"] * 1000, 1)))
+        rows += [dict(base, query=q, ms=ms) for q, ms in r["queries"].items()]
+    text = "".join(json.dumps(r) + "\n" for r in rows)
+    if len(text) > MAX_OUTPUT:
+        say("Too many queries for $WVLET_OUTPUT: it has the times of whole commands only")
+        text = "".join(json.dumps(r) + "\n" for r in rows if r["query"] is None)
+    Path(path).write_text(text)
+
+
+def run(a, sides, folders, env, machine):
+    name = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    results = ROOT / "results" / name
+    results.mkdir(parents=True)
+    (results / MARKER).write_text(json.dumps(
+        {"machine": machine, "sides": sides, "command": a.command, "rounds": a.rounds, "smoke": a.smoke}, indent=1))
+    say(f"Results: {results}")
+    warm_page_cache(a.command, env)
+    runs, failed = [], False
+    # Round 0 isn't measured: both sides start from the same caches and clock speed
+    for i in range(0 if a.warm_round else 1, a.rounds + 1):
+        for side, commit in sides.items():
+            out = results / f"{side}-{i}"
+            out.mkdir()
+            bin_folder = folders[side] / "wvlet-bench/target/pack/bin"
+            mine = dict(env, OUT=str(out), SIDE=side, ROUND=str(i), COMMIT=commit, PATH=f"{bin_folder}:{env['PATH']}")
+            start = time.monotonic()
+            with open(out / "log.txt", "w") as log:
+                code = subprocess.run(["bash", "-c", a.command], cwd=folders[side], env=mine,
+                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log).returncode
+            seconds = time.monotonic() - start
+            times, errors = query_times(out)
+            say(f"{time.strftime('%H:%M:%S')} {side}-{i}: exit code {code}, {seconds:.1f} s"
+                + (f", {len(times)} queries in {sum(times.values()):.1f} ms" if times else ""))
+            if code != 0 or errors:
+                failed = True
+                say("\n".join(errors) or "".join((out / "log.txt").read_text(errors="replace").splitlines(True)[-40:]))
+            runs.append({"side": side, "round": i, "seconds": seconds, "queries": times})
+        if failed:
+            break
+    if failed:
+        sys.exit("A run failed, so there is nothing to compare")
+    lines = [f"Machine: {machine}" + (", its benchmark cores" if os.environ.get("WVLET_TASK_LOCK") == "bench" else "")]
+    if a.smoke:
+        lines.append("SMOKE TEST: others used the machine, so these times say nothing")
+    lines += report(sides, runs)
+    (results / "summary.txt").write_text("\n".join(lines) + "\n")
+    say("\n".join(lines))
+    write_output(machine, sides, runs)
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(
+        prog="bench-commits", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="The command runs in the folder of a side's build, which has spec/, with engine-bench and cdp-bench "
+               "in the PATH. $OUT is a folder for its reports, $SIDE and $COMMIT tell the side, $ROUND the round, "
+               "and $TPCH_SF10 and $TPCDS_SF10 are the folders of the data.")
+    parser.add_argument("--build-only", action="store_true", help="only build the commits, for a later run")
+    parser.add_argument("--rounds", type=int, default=5, help="measured runs of each side, in turns (default 5)")
+    parser.add_argument("--no-warm-round", dest="warm_round", action="store_false",
+                        help="leave out the round before them that isn't measured")
+    parser.add_argument("--smoke", action="store_true", help="try the command once per side beside others; no timing")
+    parser.add_argument("sides", nargs="+", metavar="side=commit", help="the same commit twice shows the noise")
+    head, dashes, command = argv, [], []
+    if "--" in argv:
+        at = argv.index("--")
+        head, dashes, command = argv[:at], ["--"], argv[at + 1:]
+    a = parser.parse_args(head)
+    a.command = command[0] if len(command) == 1 else None
+    if a.build_only == bool(dashes) or not a.build_only and not (a.command or "").strip():
+        parser.error("give one command in quotes after --, or --build-only")
+    sides = {}
+    for word in a.sides:
+        side, eq, commit = word.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z0-9_]{1,20}", side) or side in sides or not commit:
+            parser.error(f"not a side=commit, or twice the same side: {word}")
+        sides[side] = commit
+    if a.smoke:
+        a.rounds, a.warm_round = 1, False
+    if a.rounds < 1:
+        parser.error("--rounds must be at least 1")
+    return a, sides
+
+
+def check_lock(a, sides):
+    lock = os.environ.get("WVLET_TASK_LOCK")
+    if a.build_only or a.smoke or lock == "exclusive":
+        return
+    if lock != "bench":
+        sys.exit("A timing needs the machine alone: submit it with scripts/remote-bench")
+    if len(sides) < 2 or a.rounds < BENCH_CORES_ROUNDS:
+        sys.exit(f"Beside others, only two or more sides in at least {BENCH_CORES_ROUNDS} rounds can be compared")
+
+
+def main():
+    a, names = parse(sys.argv[1:])
+    check_lock(a, names)
+    conf = config()
+    env = environment(conf)
+    sides = {side: resolve(name) for side, name in names.items()}
+    # Held shared while the builds are in use, so that nobody cleans them up
+    folders = {side: build(commit, env) for side, commit in sides.items()}
+    in_use = [open(f.with_suffix(".lock"), "a") for f in set(folders.values())]
+    for lock in in_use:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+    clean_up(time.time())
+    if not a.build_only:
+        run(a, sides, folders, env, conf.get("machine") or os.uname().nodename)
+
+
+if __name__ == "__main__":
+    main()
