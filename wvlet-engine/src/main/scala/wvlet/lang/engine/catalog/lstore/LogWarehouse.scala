@@ -2177,6 +2177,11 @@ class LogWarehouse(
           // Committed, but the version has expired since: the table as of now
           val now = catalog.latest
           tableAt(now, id, now.table(id).getOrElse(throw e))
+    // Another command may have renamed it since `key` was read
+    synchronized {
+      if ahead.contains(canonical(key)) then
+        ahead += canonical(table.name)
+    }
     (view, table)
 
   /**
@@ -2996,7 +3001,7 @@ class LogWarehouse(
 
   private def columnsChanged(key: String): WvletLangException = StatusCode
     .COMMIT_CONFLICT
-    .newException(s"Another commit changed the columns of table ${key}: run the write again")
+    .newException(s"The columns of table ${key} changed since this write read them: run it again")
 
   override def removeRows(key: String, schema: Schema): WarehouseTable =
     committed(key) { (tx, view) =>

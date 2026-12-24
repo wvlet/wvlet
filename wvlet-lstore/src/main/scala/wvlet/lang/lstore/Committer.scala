@@ -225,8 +225,9 @@ class Committer(
               try
                 rules.validate(base, txs, p.tx)
               catch
-                // Nothing is written yet, so only this transaction fails
-                case NonFatal(e) =>
+                // The state at `base` can't be read, so nothing is written. After an accepted
+                // transaction, an error may be of that one, which stops the committer
+                case NonFatal(e) if txs.isEmpty =>
                   Some(s"its conditions can't be checked: ${e.getMessage}")
             refused match
               case None =>

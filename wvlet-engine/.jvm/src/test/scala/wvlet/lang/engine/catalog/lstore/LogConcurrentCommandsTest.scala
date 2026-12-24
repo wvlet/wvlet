@@ -306,6 +306,29 @@ class LogConcurrentCommandsTest extends UniTest:
     db.first.refresh()._2.sorted shouldBe Seq("t", "u", "v")
   }
 
+  test("should forget the new name of a table renamed while it wrote, once that is dropped") {
+    val underNewName = (1 to 8).count { at =>
+      val db = Database(_.replace("t", schema, batches(1L -> 10L)))
+      db.storage
+        .arm(at) {
+          db.second.rename("t", "u")
+          ()
+        }
+      val name =
+        try
+          db.first.append("t", schema, batches(2L -> 20L)).name
+        catch
+          case _: WvletLangException =>
+            ""
+      db.storage.disarm()
+      if name == "u" then
+        db.second.drop("u")
+        db.first.refresh()._2 shouldContain "u"
+      name == "u"
+    }
+    underNewName > 0 shouldBe true
+  }
+
   test("should say that a dropped table's version expired when only a snapshot retains it") {
     val db = Database(_ => ())
     val w  = db.first

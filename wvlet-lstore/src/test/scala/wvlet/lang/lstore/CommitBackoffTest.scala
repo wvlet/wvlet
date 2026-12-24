@@ -85,6 +85,14 @@ class CommitBackoffTest extends UniTest:
     }
     results.last shouldBe Committed(1)
     a.committer.stoppedBy shouldBe None
+    // After an accepted one, the error may be of that one
+    val b = Recorded().node(MemoryLogStorage(), "b")
+    b.committer
+      .submitAll(Seq(tx("t2", Seq(put("x", 2))), unknown))
+      .collect { case Committed(_) =>
+        1
+      } shouldBe Nil
+    b.committer.stoppedBy.isDefined shouldBe true
   }
 
 end CommitBackoffTest
