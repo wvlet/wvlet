@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.DeletedLogTable
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.plan.Optimization
 
@@ -36,13 +38,17 @@ object PruneLogFiles extends Pass:
   private def prune(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
     p match
       case s @ Scan(t: LogTable, _, _, Some(f)) =>
-        val source = t.pruned(f)
-        if source eq t then
-          p
-        else
-          ctx.fired(name)
-          s.copy(source = source)
+        withSource(s, t.pruned(f), ctx)
+      case s @ Scan(t: DeletedLogTable, _, _, Some(f)) =>
+        withSource(s, t.pruned(f), ctx)
       case _ =>
         p.withChildren(p.children.map(prune(_, ctx)))
+
+  private def withSource(s: Scan, source: TableSource, ctx: OptimizerContext): RuntimePlan =
+    if source eq s.source then
+      s
+    else
+      ctx.fired(name)
+      s.copy(source = source)
 
 end PruneLogFiles

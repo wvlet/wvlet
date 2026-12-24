@@ -36,7 +36,7 @@ case class LogDataFile(file: DataFile, older: Boolean, deletes: Seq[LogDeleteFil
   * that version without opening the catalog: a commit, compaction, or schema change after the query
   * was planned changes none of them. `database` is the database when it is on an object store.
   * `tableFiles` counts the version's data files before pruning. With `deletable`, the table has
-  * delete files, and is read as a [[DeletedLogTable]]
+  * delete files, and is read as a [[DeletedLogTable]], with its `fileScans`
   */
 case class LogTableFiles(
     name: String,
@@ -47,7 +47,8 @@ case class LogTableFiles(
     tableFiles: Int,
     catalogStats: Boolean,
     deletable: Boolean,
-    database: Option[ObjectDatabase] = None
+    database: Option[ObjectDatabase] = None,
+    fileScans: Boolean = false
 ):
   /**
     * A new source that reads these files. It checks their sizes before it first reads one, so a
@@ -75,7 +76,10 @@ case class LogTableFiles(
             name,
             files.map(_.file) ++ files.flatMap(_.deletes).map(_.file).distinct
           )
-        )
+        ),
+        fileScans = fileScans,
+        catalogStats = catalogStats,
+        parallelOpen = parallelFooters
       )
     else
       LogTable(
