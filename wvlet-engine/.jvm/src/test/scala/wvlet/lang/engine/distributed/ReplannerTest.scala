@@ -17,6 +17,8 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.uni.test.UniTest
 
@@ -50,6 +52,41 @@ class ReplannerTest extends UniTest:
     ).cut(plan)
 
   private def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
+
+  // q3's stage that joins the exchanged orders and customers, and those two producer stages
+  private def ordersOfCustomers(plan: StagePlan): (QueryStage, Int, Int) =
+    def reads(stage: Int, table: String): Boolean =
+      plan.stages(stage).inputs.isEmpty &&
+        all(plan.stages(stage).plan).exists {
+          case s: RuntimePlan.Scan =>
+            s.source.name.contains(table)
+          case _ =>
+            false
+        }
+    val found =
+      for
+        s         <- plan.stages
+        orders    <- Replanner.hashedInputs(s).find(reads(_, "orders"))
+        customers <- Replanner.hashedInputs(s).find(reads(_, "customer"))
+      yield (s, orders, customers)
+    found.head
+
+  test("should estimate a stage's output from its producers' committed rows") {
+    val plan                       = q3
+    val (stage, orders, customers) = ordersOfCustomers(plan)
+    val width = stage.plan.output.map(c => MemoryContext.valueBytes(c.ptype)).sum.toDouble
+    def rows(committed: Map[Int, Double], plan: StagePlan = plan): Option[Double] = Replanner
+      .outputBytes(plan, stage.id, committed.get, OptimizerOptions())
+      .map(_ / width)
+    // A filter by 10 customers' keys left their 100 orders, which all join
+    rows(Map(customers -> 10.0, orders -> 100.0)).get >= 50.0 shouldBe true
+    rows(Map(customers -> 10.0)) shouldBe None
+    // The rows of a DISTINCT are not estimated
+    val distinct = plan.copy(stages =
+      plan.stages.updated(stage.id, stage.copy(plan = RuntimePlan.Distinct(stage.plan)))
+    )
+    rows(Map(customers -> 10.0, orders -> 100.0), distinct) shouldBe None
+  }
 
   test("should coalesce small buckets into fewer consumer tasks") {
     val a = BucketAssignment.fromBytes(

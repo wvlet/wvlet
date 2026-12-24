@@ -109,7 +109,8 @@ object Replanner:
 
   /**
     * The estimated bytes stage `stage` writes, its producers' rows as they committed them
-    * (`committed`) instead of guessed. None while one hasn't committed
+    * (`committed`) instead of guessed. None while one hasn't committed, or when the plan has no
+    * estimate of its rows
     */
   def outputBytes(
       plan: StagePlan,
@@ -119,16 +120,18 @@ object Replanner:
   ): Option[Double] =
     val s    = plan.stages(stage)
     val rows = s.inputs.map(i => i.stage -> committed(i.stage)).toMap
-    Option.when(rows.values.forall(_.nonEmpty)) {
+    if rows.values.exists(_.isEmpty) then
+      None
+    else
       def known(p: RuntimePlan): RuntimePlan =
         p match
           case x @ Scan(e: ExchangeInput, _, _, _) =>
             x.copy(source = CommittedInput(e, plan.stages(e.stage), rows(e.stage).get))
           case other =>
             other.withChildren(other.children.map(known))
-      Stats.buildRows(known(s.plan), options) *
-        s.plan.output.map(c => MemoryContext.valueBytes(c.ptype)).sum
-    }
+      Stats
+        .expectedRows(known(s.plan), options)
+        .map(_ * s.plan.output.map(c => MemoryContext.valueBytes(c.ptype)).sum)
 
   /**
     * How many times the estimated bytes of a probe a broadcast may cost instead of exchanging it:
@@ -143,7 +146,11 @@ object Replanner:
   def copiesOutweighProbe(buildBytes: Double, tasks: Int, probeBytes: Double): Boolean =
     buildBytes * tasks > buildBytes + ProbeEstimateMargin * probeBytes
 
-  /** Statistics of what `producer` committed, for estimates only */
+  /**
+    * Statistics of what `producer` committed, for estimates only. A key keeps its rows per value:
+    * with all the distinct values of its unfiltered table, a join with the build whose keys
+    * filtered it would count that filter twice
+    */
   private class CommittedInput(input: ExchangeInput, producer: QueryStage, rows: Double)
       extends TableSource:
     def name: String                                               = input.name
@@ -152,7 +159,10 @@ object Replanner:
     override def estimatedRows: Option[Long]                       = Some(rows.toLong)
     override def estimatedDistinct(column: String): Option[Double] =
       val i = schema.names.indexOf(column)
-      Option.when(i >= 0)(producer.plan.output(i).id).flatMap(Stats.distinct(producer.plan, _))
+      Option
+        .when(i >= 0)(producer.plan.output(i).id)
+        .flatMap(Stats.distinct(producer.plan, _))
+        .map(_ * math.min(1.0, rows / math.max(1.0, Stats.rows(producer.plan))))
 
   /**
     * The probe stage and the consumer stage of the join that reads stage `build` by hash, when

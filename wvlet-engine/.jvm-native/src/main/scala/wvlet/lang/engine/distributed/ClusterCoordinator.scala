@@ -1890,8 +1890,8 @@ class ClusterCoordinator(
     // Whether the decision for `build` needs rows that `probe`'s inputs haven't committed yet.
     // `probe` can't end before them, so waiting holds back little
     private def awaitsProbeInputs(build: Int, probe: Int): Boolean =
-      checksProbe(build, probe) && fitsBroadcast(build) &&
-        !stages.stages(probe).inputs.forall(i => committed(i.stage))
+      !stages.stages(probe).inputs.forall(i => committed(i.stage)) && checksProbe(build, probe) &&
+        fitsBroadcast(build)
 
     // Whether every task reading `build` whole costs far more than exchanging `probe`'s rows
     private def copiesOutweighProbe(build: Int, probe: Int): Boolean =
