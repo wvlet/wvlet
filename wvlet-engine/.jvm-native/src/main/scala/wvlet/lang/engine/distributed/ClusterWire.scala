@@ -297,7 +297,7 @@ object ClusterWire:
       BucketStats(in.readInt(), in.readLong(), in.readLong(), in.readLong())
     )
 
-  def writeKeys(out: DataOutputStream, keys: Option[KeyStats]): Unit =
+  def writeKeys(out: DataOutputStream, keys: Option[KeyStats], packed: Boolean = false): Unit =
     out.writeBoolean(keys.nonEmpty)
     keys.foreach { k =>
       out.writeLong(k.min)
@@ -305,18 +305,22 @@ object ClusterWire:
       out.writeInt(k.keys.fold(-1)(_.size))
       k.keys.foreach(_.foreach(out.writeLong))
       out.writeBoolean(k.bloom.nonEmpty)
-      k.bloom.foreach(_.write(out))
+      k.bloom.foreach(_.write(out, packed))
     }
 
-  /** The keys of a build task's columns, by column */
-  def writeKeyColumns(out: DataOutputStream, keys: Map[Int, KeyStats]): Unit =
+  /** The keys of a build task's columns, by column. `packed`: see [[KeyBloom.write]] */
+  def writeKeyColumns(
+      out: DataOutputStream,
+      keys: Map[Int, KeyStats],
+      packed: Boolean = false
+  ): Unit =
     out.writeInt(keys.size)
     keys
       .toSeq
       .sortBy(_._1)
       .foreach { (c, k) =>
         out.writeInt(c)
-        writeKeys(out, Some(k))
+        writeKeys(out, Some(k), packed)
       }
 
   def readKeyColumns(in: DataInputStream): Map[Int, KeyStats] =

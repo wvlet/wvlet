@@ -2379,6 +2379,12 @@ enum Optimization(val name: String):
     */
   case DistributedLargeRequestWrites extends Optimization("distributed_large_request_writes")
 
+  /**
+    * A worker process of an HTTP cluster reports a task's Bloom filter of join keys in a third to a
+    * half of the bytes: the positions of the few bits set in each word, instead of whole words
+    */
+  case DistributedPackedBlooms extends Optimization("distributed_packed_blooms")
+
 end Optimization
 
 object Optimization:

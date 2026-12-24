@@ -95,9 +95,87 @@ final class KeyBloom(val words: Array[Long]):
       words(i) |= o.words(i)
       i += 1
 
-  /** Its words, by index when under half are set (a build task's filter sets few) */
-  def write(out: java.io.DataOutput): Unit =
-    val set    = words.count(_ != 0)
+  /**
+    * Its words, by index when under half are set (a build task's filter sets few). With `packed`,
+    * the set words as [[KeyBloom.Packed]] when that is smaller
+    */
+  def write(out: java.io.DataOutput, packed: Boolean = false): Unit =
+    val set  = words.count(_ != 0)
+    val size =
+      if packed then
+        packedBytes
+      else
+        Long.MaxValue
+    if size < math.min(words.length * 8L, set * 12L) then
+      val bytes = pack(size.toInt)
+      out.writeInt(words.length)
+      out.writeInt(KeyBloom.Packed)
+      out.writeInt(bytes.length)
+      out.write(bytes)
+    else
+      writeWords(out, set)
+
+  // The bytes [[pack]] takes
+  private def packedBytes: Long =
+    var n    = 0L
+    var last = -1
+    var i    = 0
+    while i < words.length do
+      val w = words(i)
+      if w != 0 then
+        val bits = java.lang.Long.bitCount(w)
+        n += KeyBloom.gapBytes(i - last - 1) + KeyBloom.wordBytes(KeyBloom.kindOf(bits))
+        last = i
+      i += 1
+    n
+
+  private def pack(size: Int): Array[Byte] =
+    val a    = new Array[Byte](size)
+    var p    = 0
+    var last = -1
+    var i    = 0
+    while i < words.length do
+      val w = words(i)
+      if w != 0 then
+        val kind = KeyBloom.kindOf(java.lang.Long.bitCount(w))
+        val gap  = i - last - 1
+        last = i
+        a(p) = (kind << 6 | math.min(gap, KeyBloom.LongGap)).toByte
+        p += 1
+        if gap >= KeyBloom.LongGap then
+          var g = gap - KeyBloom.LongGap
+          while g >= 0x80 do
+            a(p) = (g | 0x80).toByte
+            p += 1
+            g >>>= 7
+          a(p) = g.toByte
+          p += 1
+        // The word, or the positions of its bits, 6 bits each, the last one repeated
+        var v = w
+        if kind != KeyBloom.WholeWord then
+          v = 0L
+          var rest = w
+          var bit  = 0
+          var n    = 0
+          while n < kind * 4 + 4 do
+            if rest != 0 then
+              bit = java.lang.Long.numberOfTrailingZeros(rest)
+              rest &= rest - 1
+            v |= bit.toLong << (6 * n)
+            n += 1
+        val end = p + KeyBloom.wordBytes(kind)
+        while p < end do
+          a(p) = v.toByte
+          v >>>= 8
+          p += 1
+      end if
+      i += 1
+    end while
+    a
+
+  end pack
+
+  private def writeWords(out: java.io.DataOutput, set: Int): Unit =
     val sparse = set < words.length / 2
     out.writeInt(words.length)
     out.writeInt(
@@ -163,11 +241,83 @@ object KeyBloom:
 
   def empty(words: Int): KeyBloom = KeyBloom(new Array[Long](words))
 
+  /**
+    * Written in place of the number of set words: a byte count and the set words follow. Each word
+    * is a byte of its kind (2 bits) and the clear words before it (6 bits, from [[LongGap]] on
+    * followed by the rest, 7 bits per byte), then the positions of its at most 4 or 8 bits in 3 or
+    * 6 bytes, or its 8 bytes. A word with one key takes 4 bytes instead of 12
+    */
+  private final val Packed = -2
+
+  private final val LongGap   = 63
+  private final val WholeWord = 2
+
+  private def kindOf(bits: Int): Int =
+    if bits <= 4 then
+      0
+    else if bits <= 8 then
+      1
+    else
+      WholeWord
+
+  // The bytes after a word's gap
+  private def wordBytes(kind: Int): Int =
+    if kind == WholeWord then
+      8
+    else
+      3 * kind + 3
+
+  // The bytes of a word's kind and gap
+  private def gapBytes(gap: Int): Int =
+    if gap < LongGap then
+      1
+    else
+      1 + math.max(1, (38 - Integer.numberOfLeadingZeros(gap - LongGap)) / 7)
+
+  private def unpack(words: Array[Long], a: Array[Byte]): Unit =
+    var p = 0
+    var i = -1
+    while p < a.length do
+      val head = a(p)
+      p += 1
+      val kind = (head & 0xff) >>> 6
+      var gap  = head & 0x3f
+      if gap == LongGap then
+        var shift = 0
+        while a(p) < 0 do
+          gap += (a(p) & 0x7f) << shift
+          shift += 7
+          p += 1
+        gap += a(p) << shift
+        p += 1
+      i += gap + 1
+      val n = wordBytes(kind)
+      var v = 0L
+      var k = 0
+      while k < n do
+        v |= (a(p + k) & 0xffL) << (8 * k)
+        k += 1
+      p += n
+      if kind != WholeWord then
+        var w = 0L
+        k = 0
+        while k < kind * 4 + 4 do
+          w |= 1L << ((v >>> (6 * k)) & 63)
+          k += 1
+        v = w
+      words(i) = v
+
+  end unpack
+
   /** A filter as [[KeyBloom.write]] wrote it */
   def read(in: java.io.DataInput): KeyBloom =
     val words = new Array[Long](in.readInt())
     val set   = in.readInt()
-    if set >= 0 then
+    if set == Packed then
+      val bytes = new Array[Byte](in.readInt())
+      in.readFully(bytes)
+      unpack(words, bytes)
+    else if set >= 0 then
       for _ <- 0 until set do
         val i = in.readInt()
         words(i) = in.readLong()
