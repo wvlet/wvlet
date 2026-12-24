@@ -200,6 +200,79 @@ object MachineNow:
 
 end MachineNow
 
+/**
+  * Which tasks the reader looks for
+  *
+  * @param text
+  *   what the name or a label contains, in any case
+  * @param label
+  *   a label that a task must have as it is
+  */
+case class TaskFilter(text: String = "", label: Option[(String, String)] = None):
+  def withText(text: String): TaskFilter                = copy(text = text)
+  def withLabel(key: String, value: String): TaskFilter = copy(label = Some(key -> value))
+  def noLabel(): TaskFilter                             = copy(label = None)
+
+  def isEmpty: Boolean = text.isBlank && label.isEmpty
+
+  def accepts(t: MachineTask): Boolean =
+    label.forall((k, v) => t.labels.get(k).contains(v)) && (
+      text.isBlank || {
+        val wanted = text.trim.toLowerCase
+        (TaskText.name(t) +: t.labels.toSeq.flatMap((k, v) => Seq(s"${k}=${v}", TaskLabel(k, v))))
+          .exists(_.toLowerCase.contains(wanted))
+      }
+    )
+
+  /** The first `n` of `tasks` in their order, but none that is accepted left out for another */
+  def first(n: Int, tasks: Seq[MachineTask]): Seq[MachineTask] =
+    if isEmpty || tasks.size <= n then
+      tasks.take(n)
+    else
+      val (found, others) = tasks.partition(accepts)
+      val ids             = (found ++ others).take(n).map(_.id).toSet
+      tasks.filter(t => ids.contains(t.id))
+
+end TaskFilter
+
+object TaskLabel:
+  val PullRequest = "pr"
+  val Branch      = "branch"
+
+  /** How a label shows without its key */
+  def apply(key: String, value: String): String =
+    if key == PullRequest then
+      s"#${value.stripPrefix("#")}"
+    else
+      value
+
+  /** The labels that tell whose work a task is, for a place with little room */
+  def main(labels: Map[String, String]): Option[(String, String)] =
+    Seq(PullRequest, Branch, "flow").flatMap(k => labels.get(k).map(k -> _)).headOption
+
+  /**
+    * `tasks` with the pull requests of their branches. A test run knows its branch only, and CI
+    * knows the pull request of a branch
+    */
+  def withPullRequests(tasks: Seq[MachineTask], runs: Seq[CiRun]): Seq[MachineTask] =
+    val numbers =
+      runs
+        .sortBy(_.runId)
+        .filterNot(r => CiChange.SharedBranches.contains(r.branch))
+        .flatMap(r => r.pr.map(n => r.branch -> n.toString))
+        .toMap
+    tasks.map { t =>
+      val labels = t
+        .labels
+        .get(PullRequest)
+        .map(_.stripPrefix("#"))
+        .orElse(t.labels.get(Branch).flatMap(numbers.get))
+        .map(n => t.labels + (PullRequest -> n))
+      t.copy(labels = labels.getOrElse(t.labels))
+    }
+
+end TaskLabel
+
 /** Short names and reasons for the tasks of a machine */
 object TaskText:
   private val TestOnly = """^(\w+)/testOnly\s+""".r
@@ -223,7 +296,9 @@ object TaskText:
   private def program(word: String): String = word.split('/').lastOption.getOrElse(word)
 
   /** What a task is about, e.g. `engine-bench tpch` for `timeout 600 path/engine-bench tpch …` */
-  def name(t: MachineTask): String =
+  def name(t: MachineTask): String = t.name.getOrElse(nameOfCommand(t))
+
+  private def nameOfCommand(t: MachineTask): String =
     if t.kind == "remote-test" then
       testRun(t.command.stripPrefix("remote-test").trim.stripPrefix("'").stripSuffix("'").trim)
     else if t.kind == MachineQueue.Kind then
@@ -235,7 +310,7 @@ object TaskText:
           val about = steps
             .find(s => !Preparations.contains(s.takeWhile(!_.isWhitespace)))
             .getOrElse(command)
-          name(t.copy(kind = "lock", command = about))
+          nameOfCommand(t.copy(kind = "lock", command = about))
     else if MachineQueue.supervised(t).isDefined then
       "A task of the queue"
     else
@@ -354,8 +429,8 @@ case class CiChange(key: String, title: String, branch: String, pr: Option[Int],
     .getOrElse(0L)
 
 object CiChange:
-  private val SharedBranches = Set("main", "develop")
-  private val Prefix         = """^(feature|fix|internal|doc|deps):\s*""".r
+  private[server] val SharedBranches = Set("main", "develop")
+  private val Prefix                 = """^(feature|fix|internal|doc|deps):\s*""".r
 
   def isFailed(j: CiJob): Boolean = j.conclusion == "failure" || j.conclusion == "timed_out"
 
