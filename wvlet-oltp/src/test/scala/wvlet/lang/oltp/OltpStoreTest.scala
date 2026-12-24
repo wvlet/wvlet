@@ -133,7 +133,7 @@ class OltpStoreTest extends UniTest:
 
   test("should recover from runs and the log after flushes and compactions") {
     val dir    = OltpTestDirs.newDir("recover")
-    val config = OltpConfig().withMemtableBytes(2000).withMaxRuns(2)
+    val config = OltpConfig().withMemtableBytes(2000).withMergeWidth(2)
     val store  = OltpStore.open(dir, config)
     val old    = store.begin()
     (1 to 200).foreach { i =>
@@ -250,7 +250,7 @@ class OltpStoreTest extends UniTest:
     val config = OltpConfig()
       .withMemtableBytes(2000)
       .withMaxFrozenMemtables(1)
-      .withMaxRuns(2)
+      .withMergeWidth(2)
       .withBufferBytes(20000)
     val store = OltpStore.open(dir, config)
     // One group may freeze a memtable after the check, so at most two wait

@@ -189,7 +189,8 @@ final class FileRun(override val files: Vector[RunFile], override val maxVersion
   @volatile
   private var retired = false
 
-  override val size: Long = files.map(_.size).sum
+  override val size: Long  = files.map(_.size).sum
+  override val bytes: Long = files.map(_.bytes).sum
 
   /** The last file whose first key is at or before `key`, or -1 */
   private def fileOf(key: Bytes): Int =

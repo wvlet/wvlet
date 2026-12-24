@@ -26,6 +26,9 @@ import java.util.concurrent.atomic.AtomicLong
   *   - `lsm`: builds runs of `records` rows, compacts them, and reports the live heap at each step
   *     and the highest live heap during the compaction
   *   - `open`: opens the folder `lsm` left and reports the time and the live heap
+  *   - `update`: inserts `records` rows through an [[OltpStore]], updates twice as many random
+  *     ones, and reports the bytes written (log, flushes, and compactions) per byte of rows, the
+  *     most disk space used, and then point reads and scans of 100 rows by one thread
   *   - `load`, `read`: writes `runs` runs whose key ranges overlap, then reads random keys
   *
   * Options (`--name=value`): records, value-bytes, dir, runs, clients, seconds, warmup, buffer-mb,
@@ -48,8 +51,10 @@ object StorageProbe:
 
   private def seconds(from: Long): String = f"${(System.nanoTime() - from) / 1e9}%.2f"
 
-  /** Bytes this process read from the device, on Linux */
-  private def deviceReadBytes(): Long =
+  /**
+    * A counter of this process in /proc/self/io: bytes read from or written to the device, on Linux
+    */
+  private def deviceBytes(counter: String): Long =
     val f = IOPath.parse("/proc/self/io")
     if FileSystem.exists(f) then
       scala
@@ -57,7 +62,7 @@ object StorageProbe:
         .Source
         .fromFile("/proc/self/io")
         .getLines()
-        .find(_.startsWith("read_bytes"))
+        .find(_.startsWith(counter))
         .fold(0L)(_.split(" ").last.toLong)
     else
       0L
@@ -79,6 +84,8 @@ object StorageProbe:
         lsm(dir, records, vbytes)
       case "open" =>
         open(dir)
+      case "update" =>
+        update(dir, records, vbytes)
       case "load" =>
         load(dir, records, vbytes, o.getOrElse("runs", "1").toInt)
       case "read" =>
@@ -138,6 +145,63 @@ object StorageProbe:
           .sum} open_s=${took} heap_mb=${mb(heap)}"
     )
 
+  private def update(dir: IOPath, records: Long, vbytes: Int): Unit =
+    val store = OltpStore.open(dir)
+    val rnd   = java.util.Random(1)
+    val most  = AtomicLong(0)
+    val runs  = AtomicLong(0)
+    val done  = java.util.concurrent.atomic.AtomicBoolean(false)
+    val poll  = Thread { () =>
+      while !done.get() do
+        // A file may go away between the listing and its size
+        try
+          most.accumulateAndGet(fileBytes(dir.resolve("runs")), math.max)
+        catch
+          case _: Exception =>
+            ()
+        runs.accumulateAndGet(store.stats.runs, math.max)
+        Thread.sleep(200)
+    }
+    poll.start()
+    def write(name: String, n: Long)(nextKey: Long => Long): Unit =
+      val (t0, w0) = (System.nanoTime(), deviceBytes("write_bytes"))
+      most.set(0)
+      runs.set(0)
+      var i = 0L
+      while i < n do
+        val t = store.begin(Isolation.SI)
+        for _ <- 0 until 100 do
+          t.put(key(nextKey(i)), value(i, vbytes))
+          i += 1
+        t.commit()
+      val written = deviceBytes("write_bytes") - w0
+      println(
+        s"update phase=${name} rows=${n} s=${seconds(t0)} " +
+          f"written_per_byte=${written.toDouble / (n * (vbytes + 12))}%.2f runs=${store
+              .stats
+              .runs} max_runs=${runs.get()} max_runs_mb=${mb(most.get())}"
+      )
+    write("insert", records)(identity)
+    write("update", 2 * records)(_ => (rnd.nextDouble() * records).toLong)
+    def timed(name: String, n: Int)(body: Long => Unit): Unit =
+      val t0 = System.nanoTime()
+      for _ <- 0 until n do
+        body((rnd.nextDouble() * (records - 100)).toLong)
+      println(
+        f"update phase=${name} us_per_op=${(System.nanoTime() - t0) / 1e3 / n}%.1f " +
+          s"runs=${store.stats.runs}"
+      )
+    val v = store.currentVersion
+    timed("get", 200000)(i => require(store.get(key(i), v).isDefined))
+    timed("scan100", 20000) { i =>
+      require(store.scan(KeyRange(key(i), Some(key(i + 100))), v).size == 100)
+    }
+    done.set(true)
+    poll.join()
+    store.close()
+
+  end update
+
   /** Loads `runs` runs whose key ranges overlap */
   private def load(dir: IOPath, records: Long, vbytes: Int, runs: Int): Unit =
     val start = System.nanoTime()
@@ -194,7 +258,7 @@ object StorageProbe:
       }.start()
     }
     Thread.sleep(warmup * 1000L)
-    val (s0, d0) = (cache.stats, deviceReadBytes())
+    val (s0, d0) = (cache.stats, deviceBytes("read_bytes"))
     done.await()
     Option(error.get()).foreach(throw _)
     val all  = lat.reduce(_ ++ _).sorted
@@ -205,7 +269,7 @@ object StorageProbe:
       f"read dist=${o.getOrElse("dist", "uniform")} runs=${store.current.runs.size} " +
         f"clients=${clients} reads/s=${n / secs}%.0f p50=${all((n * 0.5).toInt)}us " +
         f"p99=${all((n * 0.99).toInt)}us fetches/read=${miss / n}%.2f " +
-        f"device_kb/read=${(deviceReadBytes() - d0) / 1024.0 / n}%.1f " +
+        f"device_kb/read=${(deviceBytes("read_bytes") - d0) / 1024.0 / n}%.1f " +
         f"hit=${(s1.hits - s0.hits).toDouble / (s1.hits - s0.hits + miss)}%.3f open_s=${opened} " +
         s"heap_mb=${mb(heap)} buffer_mb=${mb(s1.usedBytes)}"
     )

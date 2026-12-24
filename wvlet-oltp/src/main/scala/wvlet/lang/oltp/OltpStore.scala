@@ -104,6 +104,7 @@ class OltpStore(
   private val background = daemonThread("oltp-flush")
   private val compactor  = daemonThread("oltp-compact")
   private val uploader   = daemonThread("oltp-publish")
+  private val policy     = CompactionPolicy(config.mergeWidth)
   private val compacting = AtomicBoolean(false)
   // Whether a publish is queued, which will see the runs of every flush until it starts
   private val publishQueued = AtomicBoolean(false)
@@ -460,7 +461,7 @@ class OltpStore(
         error("Flush failed", e)
 
   private def scheduleCompaction(): Unit =
-    if lsm.current.runs.size > config.maxRuns.max(1) && compacting.compareAndSet(false, true) then
+    if lsm.nextMerge(policy).isDefined && compacting.compareAndSet(false, true) then
       submit(compactor)(compact())
 
   private def compact(): Unit =
@@ -468,14 +469,14 @@ class OltpStore(
     try
       val minVersion = snapshots.oldest(applied)
       horizon = minVersion
-      lsm.compact(minVersion)
+      lsm.nextMerge(policy).foreach(lsm.merge(_, minVersion))
       done = true
     catch
       case e: Throwable =>
         error("Compaction failed", e)
     finally
       compacting.set(false)
-    // Flushes meanwhile may have added enough runs for another one. A failed one waits for a flush
+    // The merged run or flushes meanwhile may call for another merge. A failed one waits for a flush
     if done && running.get() then
       scheduleCompaction()
 
