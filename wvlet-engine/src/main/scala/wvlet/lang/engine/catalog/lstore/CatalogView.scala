@@ -796,6 +796,18 @@ trait CatalogReader:
       }
       inheritedFiles(id, predicate) ++ own
 
+  /**
+    * The live files of table `id` that were added on this branch after the latest root, in no
+    * order, without reading what the root covers
+    */
+  def filesAfterRoot(id: LogId): Seq[(FileId, PartitionRow)] =
+    if table(id).isEmpty then
+      Seq.empty
+    else
+      stable {
+        ownFiles(id).filter((_, p) => !p.isDelete).toSeq ++ setFiles(root, id, Nil)
+      }
+
   /** The live files of the table among `ids`, reading only the partition sets that hold them */
   def filesOf(id: LogId, ids: Set[FileId]): Seq[(FileId, PartitionRow)] =
     if ids.isEmpty || table(id).isEmpty then

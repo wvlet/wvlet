@@ -4,7 +4,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 
 ## Gate
 
-- Any change to a codec (`LogProtocol`, `LogBatchCodec`, `LogRootCodec`, `LogSegmentCodec`, `CatalogCodec`, `CatalogRoots`, `CatalogSegments`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
+- Any change to a codec (`LogProtocol`, `LogBatchCodec`, `LogRootCodec`, `LogSegmentCodec`, `CatalogCodec`, `CatalogRoots`, `CatalogSegments`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`, `TextSegment`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
 - A golden database is never edited or regenerated after merge. `LogGoldenDatabaseTest` replays every one on JVM, JS, and Native and compares its `expected.txt` (state hash at every version, the rows of every table at every version, and `check`). Add one with `WVLET_LSTORE_GOLDEN=<release> ./sbt "engineJVM/testOnly *LogGoldenWriteTest"` after extending `LogGoldenDatabases.write` with the new feature, and append the release to `LogGoldenDatabases.releases`; a name ending in `-truncated` is expired and truncated after the writes.
 - A change that older builds would misread needs a feature (see Protocol), not only a new golden database.
 
@@ -22,6 +22,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-metadata` | `1.0-columnar`'s writes, then an append under a request id with `TransactionMetadata`, so it lists the `transaction_metadata` reader feature, and one more append |
 | `1.0-nested` | `1.0-metadata`'s writes, then a table with list, struct, and map columns, so it lists the `nested_columns` reader feature: a rename of the struct column, an added list of structs, and an append after them |
 | `1.0-nested-truncated` | `1.0-nested` expired and truncated as `1.0-truncated`, so it has a record of what the pass checked (`retention/checked.json`) |
+| `1.0-text-index` | `1.0-nested`'s writes, then a table with a text index: segments of two files, one of which a delete file hides rows of, a rename of an indexed column, and a file without a segment |
 
 ## Layout
 
@@ -41,6 +42,7 @@ Names follow four rules: a folder of many files has a plural name (`log/`, `rete
 | `truncations/<n>` | a truncation mark: a horizon that a truncation of `main`'s batches deleted batches below, as ASCII digits | put-if-absent, before the truncation deletes any batch; never deleted |
 | `branches/<name>/<branch_id>/truncations/<n>` | the marks of truncations of the branch's own batches, and of the parents' batches it reads | as on main |
 | `data/<table>/<attempt_id>-<k>.parquet` | a data file (`k` tells apart the files of one transaction); `<table>` is the table id `seq.tx.ord`, or `<attempt_id>.<ord>` for a table the same transaction creates | put, before the commit that names it |
+| `indexes/<table>/<attempt_id>-<k>.<kind>-<settings>` | an index of the data file `data/<table>/<attempt_id>-<k>.parquet` (see Index files) | put, at any time after the data file; the same bytes whoever writes it |
 | `partition_sets/<table>/<attempt_id>-<k>.parquet` | a partition set | put, before its commit |
 | `gc_marks/<n>.json` | a workspace mark: `{"time_millis":t,"heads":{"<branch id>":seq,…},"paths":["workspaces/…",…]}`, the objects a garbage collection pass at `time_millis` found unnamed when each live branch was at its head | put-if-absent; deleted after its sweep |
 | `workspaces/<prefix>/<tx_id>-<k>` | a workspace object: the bytes of one entry, or of several packed entries read by offset (see Workspaces); `<prefix>` is any path the writer picks, and `k` any name that tells apart the objects of one transaction | put, before the commit that names it |
@@ -239,6 +241,24 @@ type   = nested | a column type above except any | "time"
 - A nested column is a Parquet `LIST`, `MAP`, or group, whose elements, values, and struct fields are optional. Field `k` inside column id `c` has the `field_id` `(c + 1) * 65536 + k`, where `k` counts from 1, depth first: a list's element, a map's key and then its value, and a struct's fields in order, each followed by the fields inside it. The repeated groups of lists and maps have none. So that the ids are distinct and below those Iceberg reserves, a nested column needs `c` < 32766 and fewer than 65536 fields inside it, and a table with a nested column needs every column id below 65535. A writer checks this before it commits the columns. These ids never change, since a change inside the type makes a new column. Readers of L-Store map only the column by its id and read the fields inside it by the file's own types; the inner ids are for Iceberg exports.
 - A reader maps each current column to a file's field: the one whose `field_id` is the column id + 1, whatever its name. A column the file has no field for reads as NULL. A field whose type is narrower than the column's (an allowed widening) is cast on read. Fields of dropped columns are ignored.
 - A schema change may commit `SetSchema` alone: files keep the columns they were written with. A type change that isn't an allowed widening (a new column id) rewrites the files in the same transaction (`RetireAll` + `AddFiles`), since the new id's values come only from a rewrite. `WvletFormal/LogCatalog/Schema.lean` proves that reading every file by id at the current schema gives the rows of rewriting it at every change.
+
+## Index files
+
+- An index file holds what a search needs of one data file, so that it can skip reading the file. It is only an access path: the log never names it, a reader that finds none reads the data file, and deleting any of them loses nothing. Builds that don't know index files ignore them, and need no feature to read or write the database.
+- **Never stale.** A data file never changes, and an index file is a function of the data file's bytes and of the settings in its own name. Rows hidden by delete files are in it, and the reader hides them, as in a scan. `WvletFormal/LogCatalog/IndexSegments.lean` proves that reading through any set of index files gives the rows of the scan, after any order of builds, commits, and garbage collection.
+- **Names.** `<kind>` tells what an index file is for; `text` is the only kind so far. The name of a text segment is `text-<format>-<analyzer version>-<hash>`: the segment format (1), `TextAnalyzer.Version`, and 16 hex digits of the FNV-1a hash of the UTF-8 text `<analyzer>|<column ids, ascending, with commas>`. A reader computes the name from the declaration and never lists the folder.
+- **Declaration.** The table property `index.text` is `{"columns":[1,2],"tokenizer":"words"}`: the ids of string columns, and the analyzer's name. An empty value declares none. It follows the table through renames, restores, clones, and branches. The ids stay as declared when a column is dropped; a table with none of them left has no index. A build ignores a value it can't read.
+- **Contents.** The columns are read by `field_id`, whatever the table's columns are now. A column that the file lacks is NULL in every row.
+- **Garbage collection.** `expire` and `remove_orphans` list `indexes/` before `data/`, and delete an index file of any kind whose data file is gone, since no data file gets its name again. A text segment of this or an older format and analyzer version whose name no table of a live branch declares, dropped tables included, goes once it is older than the grace period, unless a table declares an index that the build can't read. Files of unknown kinds and newer versions stay as long as their data file. Older builds never delete index files, so those of data files they expire wait for a newer build's pass.
+- `check` reads every text segment of the current versions, and reports one that is damaged or has another number of rows than its data file. A missing one is no issue.
+
+A text segment is `WVTI`, the chunks, the footer, the footer's length (4 bytes, little-endian), and `WVTI`:
+
+- The footer is a frame like the log's, with the magic `WVTI`: a MessagePack array `[1, analyzer name, analyzer version, [column id, …], [chunk, …]]`, then its CRC32 (4 bytes, big-endian). A chunk is `[offset, bytes, rows, [[length, terms, lengths at, dictionary at, postings at, postings bytes], …], [CRC32 of each 64 KiB page, …]]`, with one entry per column in the order of the ids; `length` is the total number of terms.
+- A chunk covers up to 2^20 rows, which follow those of the chunk before it, and ends early after 2^24 terms in one column. Rows are numbered from 0 in each chunk. A reader checks the CRC32 of each page it reads.
+- **Lengths:** blocks of 4096 rows, each one byte for the width (1, 2, or 4) and then the number of terms of each row, little-endian.
+- **Dictionary:** the offset of each block (4 bytes, little-endian), then blocks of 32 terms in ascending order. A block starts with the varint offset of its first term's postings. A term is the varints of the bytes it shares with the term before it and of those that follow, these bytes, and the varints of its rows, row bytes, and position bytes. Each UTF-16 unit of a term is encoded on its own as UTF-8 encodes a code point, so terms sort as `String` does.
+- **Postings** of a term: with more than 128 rows, first a table with one entry per block of 128 rows (last row minus that of the block before, row bytes, position bytes, highest frequency, smallest length, as varints). Then the blocks: a full one is the bit-packed row deltas minus 1 and frequencies minus 1, each after a byte for its width; the last, partial one is a varint per row, `(delta - 1) << 1`, plus 1 when a varint of the frequency follows. Then the positions of each row, as varint gaps.
 
 ## Statistics
 

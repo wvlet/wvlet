@@ -17,6 +17,7 @@ import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
@@ -1887,6 +1888,52 @@ class WvletEngineSession private (
         outsideTransaction("call repack")
         val ws = tableArgs(c, Set.empty)("table")
         List(db, name, "ok", w.repack(w.keyOfArg(ws)).toJSON)
+      case "create_text_index" =>
+        val args    = tableArgs(c, Set("columns", "tokenizer"))
+        val columns = args
+          .get("columns")
+          .map(_.split(',').map(_.trim).filter(_.nonEmpty).toSeq)
+          .filter(_.nonEmpty)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                "create_text_index needs columns: 'c1, c2', the string columns to index",
+                loc
+              )
+          )
+        val tokenizer = args.get("tokenizer").map(TextAnalyzer.of).getOrElse(TextAnalyzer.default)
+        val built     = w.createTextIndex(w.keyOfArg(args("table")), columns, tokenizer)
+        List(db, name, "ok", built.toJSON)
+      case "build_text_index" =>
+        val args    = tableArgs(c, Set("rebuild"))
+        val rebuild =
+          args.get("rebuild").map(_.toLowerCase) match
+            case None | Some("false") =>
+              false
+            case Some("true") =>
+              true
+            case Some(other) =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Argument rebuild of build_text_index must be true or false: ${other}",
+                  loc
+                )
+        List(db, name, "ok", w.buildTextIndex(w.keyOfArg(args("table")), rebuild).toJSON)
+      case "drop_text_index" =>
+        val table   = tableArgs(c, Set.empty)("table")
+        val dropped = w.dropTextIndex(w.keyOfArg(table))
+        List(
+          db,
+          name,
+          "ok",
+          JSON
+            .JSONObject(
+              Seq("table" -> JSON.JSONString(table), "dropped" -> JSON.JSONBoolean(dropped))
+            )
+            .toJSON
+        )
       case "export_iceberg" =>
         val args    = tableArgs(c, Set("version"))
         val version = args
@@ -4348,6 +4395,9 @@ object WvletEngineSession:
     "remove_orphans",
     "set_retention",
     "set_workspace",
+    "create_text_index",
+    "build_text_index",
+    "drop_text_index",
     "export_iceberg",
     "drop_iceberg_export"
   )

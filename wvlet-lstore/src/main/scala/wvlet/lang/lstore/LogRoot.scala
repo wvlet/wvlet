@@ -32,7 +32,7 @@ case class LogRoot(seq: Long, version: Int, payload: LogValue)
   * A framed record: the magic, a MessagePack body, then a big-endian CRC32 of everything before it,
   * as roots and segments are stored
   */
-private object LogFrame:
+private[lstore] object LogFrame:
   private val trailerSize = 4
 
   def encode(magic: Array[Byte])(pack: Packer => Unit): Array[Byte] =
