@@ -53,6 +53,19 @@ def batchStart (p : BatchPolicy) (canResume : Bool) (fresh : Nat) (i : Item) : I
   if p.rerunnable (batchRecover canResume i).state then { state := .queued, attempt := fresh }
   else batchRecover canResume i
 
+/-! ## Batch interruption -/
+
+/--
+The thread of a batch is interrupted (`BatchExecutor.interrupted`). With `detaches`, nobody asked
+to cancel and the executor's work outlives the batch, as commands on machines outlive the server:
+every item stays as it is for the next batch start. Otherwise queued items are cancelled, and
+in-flight ones are asked to stop.
+-/
+def batchInterrupt (detaches : Bool) (i : Item) : Item :=
+  if detaches then i
+  else if i.state = .queued then (StoreOp.report i.attempt .cancelled).step i
+  else (StoreOp.markCancelling i.attempt).step i
+
 /-! ## Queue restart -/
 
 /--
@@ -87,6 +100,8 @@ inductive Event where
   | queueRestarted (hasWorker leaseExpired : Bool)
   /-- The batch started again on the same store (`BatchExecutor.recoverItems`). -/
   | batchStarted (p : BatchPolicy) (canResume : Bool)
+  /-- The thread of the batch was interrupted (`BatchExecutor.execute`). -/
+  | batchInterrupted (detaches : Bool)
 
 def Event.apply : Event → Sys → Sys
   | .newAttempt, s => { item := ⟨.queued, s.next⟩, next := s.next + 1, claimed := s.claimed }
@@ -103,6 +118,7 @@ def Event.apply : Event → Sys → Sys
     else s
   | .queueRestarted w e, s => { s with item := queueRestart w e s.item }
   | .batchStarted p r, s => { s with item := batchStart p r s.next s.item, next := s.next + 1 }
+  | .batchInterrupted d, s => { s with item := batchInterrupt d s.item }
 
 def Sys.init : Sys := { item := ⟨.queued, 0⟩, next := 1, claimed := [] }
 
@@ -179,6 +195,30 @@ theorem batchStart_no_policy (r : Bool) (f : Nat) (i : Item) :
   have : BatchPolicy.none.rerunnable (batchRecover r i).state = false := by
     cases (batchRecover r i).state <;> rfl
   simp [this]
+
+/-- An interruption either keeps the item or changes it through the fenced store. -/
+theorem batchInterrupt_cases (d : Bool) (i : Item) :
+    batchInterrupt d i = i ∨ ∃ op : StoreOp, batchInterrupt d i = op.step i := by
+  unfold batchInterrupt
+  split
+  · exact .inl rfl
+  · split
+    · exact .inr ⟨_, rfl⟩
+    · exact .inr ⟨_, rfl⟩
+
+/--
+Work that outlives its batch is never started twice: after a detached interruption, the next
+batch start awaits the same attempt, whatever its rerun policy.
+-/
+theorem detached_then_resumed (p : BatchPolicy) (f : Nat) (i : Item)
+    (h : i.state.isInFlight = true) : batchStart p true f (batchInterrupt true i) = i := by
+  simpa [batchInterrupt] using batchStart_resumes p f i h
+
+/-- A detached item that no executor tracks any more is never run again blindly. -/
+theorem detached_then_untracked (f : Nat) (i : Item) (h : i.state.isInFlight = true) :
+    batchStart BatchPolicy.none false f (batchInterrupt true i) = ⟨.uncertain, i.attempt⟩ := by
+  simpa [batchInterrupt, BatchPolicy.none] using
+    batchStart_inflight_untracked BatchPolicy.none f i h
 
 /-- A queue restart keeps the attempt and either keeps the item or records an outcome. -/
 theorem queueRestart_cases (w e : Bool) (i : Item) :
@@ -276,6 +316,13 @@ theorem Inv.step {s : Sys} (e : Event) (hinv : Inv s) : Inv (e.apply s) := by
           rcases batchRecover_cases r s.item with heq | heq
           · exact heq
           · rw [heq] at h ⊢; exact (StoreOp.never_requeues _ _ h).2)
+
+  | batchInterrupted d =>
+    rcases batchInterrupt_cases d s.item with heq | ⟨op, heq⟩
+    · simp only [Event.apply, heq]; exact hinv
+    · simp only [Event.apply, heq]
+      exact Inv.of_fenced (i := s.item) (n := s.next) (c := s.claimed) hinv (Nat.le_refl _)
+        (StoreOp.attempt_preserved op _) (fun h => (StoreOp.never_requeues op _ h).2)
 
 theorem Inv.init : Inv Sys.init where
   attempt_lt := by decide
