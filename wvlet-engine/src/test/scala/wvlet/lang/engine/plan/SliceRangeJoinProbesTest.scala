@@ -50,7 +50,9 @@ class SliceRangeJoinProbesTest extends UniTest:
         ScanSplits(
           groups.map(b => () => read(b)).toIndexedSeq,
           () => (),
-          groups.map(_.size.toLong).toIndexedSeq
+          groups.map(_.size.toLong).toIndexedSeq,
+          // Estimated bytes of decoding each group
+          groups.map(_.size * 8L).toIndexedSeq
         )
       )
 
@@ -175,6 +177,19 @@ class SliceRangeJoinProbesTest extends UniTest:
     runs.head._2 < 16 shouldBe true
     runs.last._2 shouldBe 16
     pool.reservedBytes shouldBe 0L
+  }
+
+  test("not read parts first that the decode budget has no room for together") {
+    val groups                = Seq(3000, 3000)
+    def parts(capacity: Long) =
+      val op     = Parallelizer(plan(groups, 6000, JoinKind.Inner), FourAtATime)
+      val budget = ScanDecodeBudget(capacity)
+      morsels(op).foreach(_.withDecodeBudget(budget))
+      rows(op) shouldBe rows(plan(groups, 6000, JoinKind.Inner))
+      budget.inFlightBytes shouldBe 0L
+      morsels(op).map(_.slicedParts).sum
+    parts(48000L) shouldBe 16
+    parts(47999L) shouldBe 0
   }
 
   test("stream joined rows that nothing aggregates") {

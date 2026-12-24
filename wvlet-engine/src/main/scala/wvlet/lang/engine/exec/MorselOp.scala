@@ -537,12 +537,12 @@ class MorselOp(
 
   /**
     * The rows of `scan`, read now, as parts of row ranges that keep their order; `s` itself when
-    * the decode budget has no room for reading every part at once. What passes the query's memory
-    * isn't read ahead: it streams through its part
+    * the decode budget or the query has no room for reading every part at once. Batches after the
+    * one that fills the query's memory aren't read ahead: they stream through their part
     */
   private def probeSlices(scan: ScanOp, s: Option[ScanSplits]): Option[ScanSplits] =
     val bytes = s.fold(0L)(sp => sp.parts.indices.map(partBytes(sp, _)).sum)
-    if !acquire(bytes) then
+    if !acquireAhead(bytes) then
       s
     else
       val grant           = Grant(bytes, decodeBudget, queryMemory)
@@ -597,24 +597,33 @@ class MorselOp(
   end probeSlices
 
   /**
-    * The batches read while the query has room to hold them, with [[ProbeHeadroom]] times as much
-    * left for what the join emits, and the rest
+    * Acquire the bytes of every part of a segment at once, when the decode budget has them free and
+    * the query keeps [[ProbeHeadroom]] times as much for what the join emits
     */
+  private def acquireAhead(bytes: Long): Boolean =
+    bytes == 0 || {
+      val free =
+        bytes <= decodeBudget.capacityBytes && bytes <= queryMemory.room / ProbeHeadroom &&
+          decodeBudget.tryAcquire(bytes, force = false)
+      if free then
+        queryMemory.addScanBytes(bytes)
+      free
+    }
+
+  /** The batches read, reserved in `memory`, while the query has room for them, and the rest */
   private def readAhead(
       batches: Iterator[Batch],
       memory: MemoryContext
   ): (Vector[Batch], Iterator[Batch]) =
-    val rows     = batches.filter(_.size > 0)
-    val read     = Vector.newBuilder[Batch]
-    val headroom = queryMemory.child()
-    var room     = true
-    try
-      while room && rows.hasNext do
-        val b     = rows.next()
-        val bytes = MemoryContext.estimatedBytes(b)
-        room = headroom.reserveIfRoom(bytes * ProbeHeadroom) && memory.reserveIfRoom(bytes)
-        read += b
-    finally headroom.release()
+    val rows = batches.filter(_.size > 0)
+    val read = Vector.newBuilder[Batch]
+    var room = true
+    while room && rows.hasNext do
+      val b = rows.next()
+      room =
+        memory.reserveIfRoom(MemoryContext.estimatedBytes(b)) &&
+          memory.reservedBytes <= queryMemory.room / ProbeHeadroom
+      read += b
     (read.result(), rows)
 
   protected def nextBatch(): Batch =
