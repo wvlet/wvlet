@@ -1268,6 +1268,8 @@ class ParquetSource(
                 .flatMap { s =>
                   if s.nullCount.contains(c.numValues) then
                     Some(None)
+                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+                    None
                   else
                     for
                       min <- s.min
@@ -1926,6 +1928,8 @@ object ParquetSource:
                 .flatMap { s =>
                   if s.nullCount.contains(c.numValues) then
                     Some(None)
+                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+                    None
                   else
                     valueOf(s.min).zip(valueOf(s.max)).map(Some(_))
                 }

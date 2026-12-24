@@ -99,6 +99,10 @@ class SmallReadsTest extends UniTest:
     reads(s"from '${glob}' ${q}") shouldBe (Seq(Seq(0L, 299999L)), 0)
     reads(s"from '${file}' select g + 0 as g, id as i agg i.max as b") shouldBe
       (Seq(Seq(99999L)), 0)
+    // Inside other plans, and read twice
+    reads(
+      s"with m as { from '${file}' ${q} } from m cross join { from m select a as c } select b - c as d"
+    ) shouldBe (Seq(Seq(99999L)), 0)
     reads(s"from '${file}' ${q}", Optimization.FooterMinMax) shouldBe (Seq(Seq(0L, 99999L)), 10)
   }
 

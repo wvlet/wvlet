@@ -14,21 +14,25 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.Const
+import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.engine.vector.Vec
 
 /**
-  * Answers `min` and `max` of columns over a whole table from metadata: when an aggregation without
-  * keys computes only those, straight over a scan without a filter whose source knows the exact
-  * range of every column read, the scan becomes two rows, the smallest and the largest values. It
-  * runs after [[PruneColumns]], which leaves only the columns that the aggregation reads.
+  * Answers `min` and `max` of columns over a whole table from metadata: an aggregation without keys
+  * that computes only those, straight over a scan without a filter whose source knows the exact
+  * range of every column, becomes one row of constants. It runs after [[PruneColumns]] and before
+  * filters move into scans.
   */
 object FooterMinMax extends Pass:
   import RuntimePlan.*
 
   override def name: String = Optimization.FooterMinMax.name
+
+  /** One row of no column, the same for every plan so that equal plans stay equal */
+  private val OneRow = Values(IndexedSeq.empty, Batch.ofRows(1))
 
   override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
     if ctx.options.isEnabled(Optimization.FooterMinMax) then
@@ -37,61 +41,99 @@ object FooterMinMax extends Pass:
       p
 
   private def rewrite(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
-    p match
-      case Aggregate(child, keys, calls, _)
-          if keys.isEmpty && calls.nonEmpty && calls.forall(isRangeOfColumn) =>
-        ranges(child) match
-          case Some(rows) =>
-            ctx.fired(name)
-            p.withChildren(Seq(rows))
-          case None =>
-            p.withChildren(Seq(rewrite(child, ctx)))
-      case _ =>
+    val constants =
+      p match
+        case Aggregate(child, keys, calls, _) if keys.isEmpty && calls.nonEmpty =>
+          constantsOf(child, calls)
+        case _ =>
+          None
+    constants match
+      case Some(values) =>
+        ctx.fired(name)
+        Project(OneRow, values.map(BExpr(_)).toIndexedSeq, p.output)
+      case None =>
         p.withChildren(p.children.map(rewrite(_, ctx)))
 
-  private def isRangeOfColumn(c: AggregateCall): Boolean =
-    (c.name.equalsIgnoreCase("min") || c.name.equalsIgnoreCase("max")) && c.filter.isEmpty &&
-      c.order.isEmpty && c.args.size == 1 && isColumn(c.args.head)
-
-  private def isColumn(e: BExpr): Boolean = e.expr.isInstanceOf[ColRef]
-
-  /** `p`, a scan under projections of its columns, over the two rows of their ranges */
-  private def ranges(p: RuntimePlan): Option[RuntimePlan] =
-    p match
-      case Project(child, exprs, _) if exprs.forall(isColumn) =>
-        ranges(child).map(c => p.withChildren(Seq(c)))
-      case s @ Scan(source, columns, _, None) if columns.nonEmpty =>
-        val found =
-          columns
-            .indices
-            .iterator
-            .map(i => source.exactRange(s.sourceColumnName(i)))
-            .takeWhile(_.isDefined)
+  // Every call's column is found, and has a type with ranges, before any footer is read
+  private def constantsOf(child: RuntimePlan, calls: Seq[AggregateCall]): Option[Seq[VExpr]] =
+    val columns = calls.map(c => rangeOfColumn(c).flatMap(columnOf(child, _)))
+    if columns.forall(_.isDefined) then
+      val ranges =
+        columns
+          .flatten
+          .distinct
+          .iterator
+          .map((s, i) => (s, i) -> s.source.exactRange(s.sourceColumnName(i)))
+          .takeWhile(_._2.isDefined)
+          .toMap
+      val values = calls
+        .zip(columns.flatten)
+        .flatMap { case (call, (s, i)) =>
+          ranges
+            .get((s, i))
             .flatten
-            .toIndexedSeq
-        Option.when(found.size == columns.size)(
-          Values(
-            columns,
-            Batch(
-              columns
-                .zip(found)
-                .map { case (c, (min, max)) =>
-                  Vec.fromValues(c.ptype, Seq(valueOf(c.ptype, min), valueOf(c.ptype, max)))
-                }
-                .toArray,
-              2
-            )
-          )
-        )
+            .map { (min, max) =>
+              val t = s.columns(i).ptype
+              val v =
+                if isMin(call) then
+                  min
+                else
+                  max
+              Const(
+                if t == PType.Int64 then
+                  v
+                else
+                  // Dates are epoch days
+                  v.toInt
+                ,
+                t
+              )
+            }
+        }
+      Option.when(values.size == calls.size)(values)
+    else
+      None
+    end if
+
+  end constantsOf
+
+  private def isMin(c: AggregateCall): Boolean = c.name.equalsIgnoreCase("min")
+
+  // The id of the column whose min or max `c` is
+  private def rangeOfColumn(c: AggregateCall): Option[Int] =
+    if (isMin(c) || c.name.equalsIgnoreCase("max")) && c.filter.isEmpty && c.order.isEmpty &&
+      c.args.size == 1
+    then
+      c.args.head.expr match
+        case r: ColRef =>
+          Some(r.index)
+        case _ =>
+          None
+    else
+      None
+
+  /** The scan, read whole, and the position of its column that `p` returns as the column `id` */
+  private def columnOf(p: RuntimePlan, id: Int): Option[(Scan, Int)] =
+    p match
+      case Project(child, exprs, columns) =>
+        exprs
+          .lift(columns.indexWhere(_.id.value == id))
+          .map(_.expr)
+          .collect { case r: ColRef =>
+            r.index
+          }
+          .flatMap(columnOf(child, _))
+      case s @ Scan(_, columns, _, None) =>
+        val i = columns.indexWhere(_.id.value == id)
+        Option.when(i >= 0 && hasRange(columns(i).ptype))((s, i))
       case _ =>
         None
 
-  private def valueOf(t: PType, v: Long): Any =
+  private def hasRange(t: PType): Boolean =
     t match
-      case PType.Int64 =>
-        v
+      case PType.Int32 | PType.Int64 | PType.Date =>
+        true
       case _ =>
-        // Dates are epoch days
-        v.toInt
+        false
 
 end FooterMinMax
