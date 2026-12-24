@@ -168,6 +168,7 @@ object VerificationMode:
     MemoryAccounting,
     FairTaskScheduling,
     FairCoordinators,
+    LendRemoteWaits,
     BoundScanDecode,
     BoundNestedLoops,
     BoundHashJoins,

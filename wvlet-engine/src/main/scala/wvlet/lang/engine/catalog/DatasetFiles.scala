@@ -271,7 +271,7 @@ private[catalog] final class DatasetFiles(
         )
     val plain = rowGroups.fold(selected.map(_ => Option.empty[ParquetSource]))(_.sources(selected))
     val holders = IndexedSeq.newBuilder[ParquetFolder.FileHolder]
-    // Each file's parts, with the file's bucket for every part
+    // Each file's parts, with the file's bucket and the bytes that reading the part holds
     val parts = selected
       .zip(plain)
       .flatMap { (f, source) =>
@@ -285,16 +285,21 @@ private[catalog] final class DatasetFiles(
               val h = ParquetFolder.FileHolder(s, spec, groups)
               holders += h
               h.groups
-                .map(g => ((() => Iterator.single(h.read(g._1))): () => Iterator[Batch], bucket))
+                .map(g =>
+                  ((() => Iterator.single(h.read(g._1))): () => Iterator[Batch], bucket, g._3)
+                )
           case None =>
-            IndexedSeq((throughUni(f), bucket))
+            // Read as a stream of batches, of unknown size
+            IndexedSeq((throughUni(f), bucket, 0L))
       }
     val opened = holders.result()
     // No part row counts: a table's deletes may remove rows the manifests count
     ScanSplits(
       parts.map(_._1),
       () => opened.foreach(_.close()),
-      buckets = bucketColumn.fold(IndexedSeq.empty)(_ => parts.map(_._2))
+      bytes = parts.map(_._3),
+      buckets = bucketColumn.fold(IndexedSeq.empty)(_ => parts.map(_._2)),
+      remote = rowGroups.isDefined
     )
 
   end splitsOf

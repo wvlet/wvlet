@@ -22,6 +22,9 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.RangeServer
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
@@ -32,6 +35,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -187,6 +191,32 @@ class RemoteDatasetScanTest extends UniTest:
       Seq(Seq(200000L, sumOfA + (1000000L until 1100000L).sum, "name999"))
     run(s"from '${glob}' where id between 1050000 and 1050009 select id order by id") shouldBe
       (1050000L to 1050009L).map(Seq(_))
+  }
+
+  test("should have more reads in flight than the engine has threads with lend_remote_waits") {
+    fresh()
+    val c = dir.resolve("many-groups.parquet")
+    if !Files.exists(c) then
+      duckdb(s"""copy (select i as id from range(400000) t(i)) to '${c}'
+           |  (format parquet, row_group_size 2048)""".stripMargin)
+    server.put("/bucket/many/c.parquet", Files.readAllBytes(c), Some("\"c1\""))
+    val threads                             = TaskRunner.default.parallelism
+    def mostReads(engine: WvletEngine): Int =
+      val now  = AtomicInteger(0)
+      val most = AtomicInteger(0)
+      server.beforeGet =
+        _ =>
+          val n = now.incrementAndGet()
+          most.updateAndGet(math.max(_, n))
+          Thread.sleep(20)
+          now.decrementAndGet()
+      run("from 's3://bucket/many/*.parquet' agg id.sum as t", engine) shouldBe
+        Seq(Seq((0L until 400000L).sum))
+      most.get()
+    val off = OptimizerOptions().withDisabled(Optimization.LendRemoteWaits)
+    mostReads(WvletEngine(s3 = s3, optimizer = off)) <= threads shouldBe true
+    if threads > 1 && TaskRunner.maxSpareThreads(threads) > 0 then
+      mostReads(WvletEngine(s3 = s3)) > threads shouldBe true
   }
 
   test("should read a glob as one stream with remote_file_scans off") {

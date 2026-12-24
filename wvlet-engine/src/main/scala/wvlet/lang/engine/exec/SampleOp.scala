@@ -349,6 +349,8 @@ class SampledSource(val scan: ScanOp, limit: Long, seed: Long) extends TableSour
           hits.map((k, _) => s.bytes(k))
         else
           IndexedSeq.empty
+        ,
+        remote = s.remote
       )
     }
 

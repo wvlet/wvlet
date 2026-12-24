@@ -150,6 +150,8 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Op
                 IndexedSeq.empty
               else
                 mine.map(s.bytes)
+              ,
+              remote = s.remote
             )
         }
 

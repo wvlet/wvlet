@@ -1793,6 +1793,14 @@ enum Optimization(val name: String):
   case FairCoordinators extends Optimization("fair_coordinators")
 
   /**
+    * With `fair_task_scheduling`, a pool thread whose task waits for a remote read (Parquet on S3
+    * or https) lets another thread run a queued task meanwhile, so that more requests are in flight
+    * than the engine has threads, and a scan of remote row groups submits more of them ahead.
+    * Changes no plan, and nothing for local files
+    */
+  case LendRemoteWaits extends Optimization("lend_remote_waits")
+
+  /**
     * A partitioned aggregation whose input would take the query past its spill threshold
     * (`WvletEngine.withSpillThreshold`, by default half the JVM's max heap) splits the input by key
     * hash into spill files and aggregates them in waves that fit, instead of holding it all
