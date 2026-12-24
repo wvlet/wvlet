@@ -154,6 +154,7 @@ class OptimizerOptionsTest extends UniTest:
         "log_metadata_schema_changes",
         "lstore_delete_pruning",
         "lstore_delete_file_scans",
+        "lstore_follow_roots",
         "lstore_lazy_workspace_chunks",
         "scan_row_filters",
         "selective_scan_row_filters",

@@ -109,6 +109,22 @@ class LazyWorkspaceChunksTest extends UniTest:
     reads(opened, w) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0), w)
   }
 
+  test("should follow another process's root that names other chunks") {
+    val (storage, c, w, _) = written()
+    val follower           = LogCatalog.open(storage)
+    unloaded(follower).size shouldBe 4
+    // A path between two chunks makes the writer write the first one again
+    put(c, w, 2, "p02x")
+    c.compact()
+    follower.head
+    unloaded(follower).size shouldBe 4
+    follower.followRootIfDue(0L, Long.MaxValue) shouldBe true
+    follower.inlineBytes shouldBe 0L
+    // The chunk still named stays unread
+    unloaded(follower) shouldBe Seq("p03", "p06", "p09")
+    reads(follower, w) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0), w)
+  }
+
   test("should open every chunk at once with lstore_lazy_workspace_chunks off") {
     val (storage, _, w, _) = written()
     sys.props(wvlet.lang.engine.plan.OptimizerOptions.PropertyName) = "lstore_lazy_workspace_chunks"
