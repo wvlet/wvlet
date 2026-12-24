@@ -27,7 +27,7 @@ final class SpilledPartials private (
     schema: Schema,
     keys: IndexedSeq[VExpr],
     aggs: IndexedSeq[AggCall],
-    longDecimalKeys: Boolean
+    configure: HashAggOp => HashAggOp
 ):
   // The column of the groups that holds each input column
   private val positions =
@@ -47,15 +47,17 @@ final class SpilledPartials private (
     (keys ++ aggs.map(_.args.head)).map(e => schema.fields(SpilledPartials.columnOf(e)))
   )
 
-  /** The merged rows of `batches`, which hold about `groups` keys, in the keys' first-seen order */
-  def merge(batches: IndexedSeq[Batch], groups: Int, memory: MemoryContext): IndexedSeq[Batch] =
+  /**
+    * The merged rows of `batches`, which hold about `groups` keys, in the keys' first-seen order.
+    * Reserves nothing: the groups take the place of the copies that the router has reserved for the
+    * chunk, which hold twice as many rows or more
+    */
+  def merge(batches: IndexedSeq[Batch], groups: Int): IndexedSeq[Batch] =
     val merged =
-      MemoryContext.withCurrent(memory) {
-        HashAggOp(BatchesOp(schema, batches), keys, aggs, groupSchema, expectedGroups = groups)
-          .withKeyOptions(pack = true, longDecimals = longDecimalKeys)
-          .drain()
-          .map(b => Batch(positions.map(b.column), b.size))
-          .toIndexedSeq
+      MemoryContext.withCurrent(MemoryContext.NoOp) {
+        configure(
+          HashAggOp(BatchesOp(schema, batches), keys, aggs, groupSchema, expectedGroups = groups)
+        ).drain().map(b => Batch(positions.map(b.column), b.size)).toIndexedSeq
       }
     SpilledPartials
       .rowsMerged
@@ -84,13 +86,14 @@ object SpilledPartials:
   /**
     * How to merge rows of `schema` for these keys and aggregates, or None unless each column is a
     * key or the argument of one sum, min, or max of the column's own type. Floating-point sums
-    * don't qualify, since adding in another order can change them
+    * don't qualify, since adding in another order can change them. `configure` sets the options of
+    * the operator that merges
     */
   def of(
       schema: Schema,
       keys: IndexedSeq[VExpr],
       aggs: IndexedSeq[AggCall],
-      longDecimalKeys: Boolean
+      configure: HashAggOp => HashAggOp = identity
   ): Option[SpilledPartials] =
     def mergeable(a: AggCall): Boolean =
       !a.distinct && a.filter.isEmpty && a.order.isEmpty && a.args.size == 1 && {
@@ -109,7 +112,7 @@ object SpilledPartials:
     if aggs.forall(mergeable) && columns.distinct.size == columns.size &&
       columns.sorted == schema.types.indices
     then
-      Some(SpilledPartials(schema, keys, aggs, longDecimalKeys))
+      Some(SpilledPartials(schema, keys, aggs, configure))
     else
       None
 

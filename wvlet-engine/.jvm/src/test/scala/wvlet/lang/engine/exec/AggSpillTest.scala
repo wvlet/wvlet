@@ -300,12 +300,7 @@ class AggSpillTest extends UniTest:
   test("should merge only aggregates that read their own results") {
     def of(columns: Seq[Int], aggs: AggCall*): Boolean =
       SpilledPartials
-        .of(
-          Schema(columns.toIndexedSeq.map(partialSchema.fields)),
-          partialKey,
-          aggs.toIndexedSeq,
-          longDecimalKeys = true
-        )
+        .of(Schema(columns.toIndexedSeq.map(partialSchema.fields)), partialKey, aggs.toIndexedSeq)
         .isDefined
     of(Seq(0, 1, 2), agg("sum", 0), agg("min", 2)) shouldBe true
     of(Seq(0, 1), agg("max", 0)) shouldBe true

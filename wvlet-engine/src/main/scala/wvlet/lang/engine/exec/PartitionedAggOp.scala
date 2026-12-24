@@ -220,9 +220,21 @@ class PartitionedAggOp(
     mergeSpilledPartials = enabled
     this
 
+  private def withKernelOptions(op: HashAggOp): HashAggOp = op
+    .withFusedAccumulators(fuseAccumulators)
+    .withColumnMajorSums(columnMajorSums)
+    .withLongGroupTables(longGroupTables)
+    .withSortedGroupRuns(sortedGroupRuns)
+    .withStringKeyBytes(stringKeyBytes)
+
   private def spilledPartials: Option[SpilledPartials] =
     if mergeSpilledPartials then
-      SpilledPartials.of(child.schema, keys, aggs, longDecimalKeys)
+      SpilledPartials.of(
+        child.schema,
+        keys,
+        aggs,
+        op => withKernelOptions(op.withKeyOptions(pack = packKeys, longDecimals = longDecimalKeys))
+      )
     else
       None
 
@@ -382,11 +394,7 @@ class PartitionedAggOp(
           .withCurrent(ctx)(HashAggOp(BatchesOp(in, bs), ks, aggs, out, presize))
           // The keys are packed here from the partition's exact ranges, when they can be
           .withKeyOptions(pack = false, longDecimals = longDecimalKeys)
-          .withFusedAccumulators(fuseAccumulators)
-          .withColumnMajorSums(columnMajorSums)
-          .withLongGroupTables(longGroupTables)
-          .withSortedGroupRuns(sortedGroupRuns)
-          .withStringKeyBytes(stringKeyBytes)
+        withKernelOptions(op)
         // The partition's table returns its groups once drained; its output counts here
         try ctx.drain(op)
         finally op.close()

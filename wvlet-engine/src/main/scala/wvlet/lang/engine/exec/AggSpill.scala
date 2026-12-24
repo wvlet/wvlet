@@ -82,19 +82,9 @@ final class AggSpillRouter(
       if countCopies then
         // The copy and the blocks the task makes, on top of the rows reserved as they came
         chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
-      val bs  = chunk.toIndexedSeq
-      val mem = chunkMemory
-      val h   = runner.submit(() =>
-        AggSpillRouter.route(
-          schema,
-          keys,
-          longDecimalKeys,
-          bs,
-          seed,
-          space.latin1Strings,
-          partials,
-          mem
-        )
+      val bs = chunk.toIndexedSeq
+      val h  = runner.submit(() =>
+        AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings, partials)
       )
       inFlight.enqueue((h, chunkMemory, chunkSize))
       chunk = mutable.ArrayBuffer.empty[Batch]
@@ -175,15 +165,12 @@ object AggSpillRouter:
       batches: IndexedSeq[Batch],
       seed: Int,
       latin1Strings: Boolean,
-      partials: Option[SpilledPartials],
-      memory: MemoryContext
+      partials: Option[SpilledPartials]
   ): Array[Block] =
     val parts                          = AggSpill.Partitions
     val hasher                         = GroupTable(keys.map(_.ptype), 0, longDecimalKeys)
     val pieces                         = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
-    def hashesOf(c: Batch): Array[Int] = hasher
-      .keyHashes(keys.map(_.eval(c)).toArray, c.size)
-      .take(c.size)
+    def hashesOf(c: Batch): Array[Int] = hasher.keyHashes(keys.map(_.eval(c)).toArray, c.size)
     // The rows to route with their key hashes. Unless they may merge, each batch is gathered and
     // hashed only when its turn comes
     val inputs: Iterator[(Batch, Array[Int])] =
@@ -193,7 +180,7 @@ object AggSpillRouter:
           val hashes = rows.map(hashesOf)
           val groups = SpilledPartials.distinctHashes(hashes)
           if groups <= SpilledPartials.MaxRatio * rows.map(_.size.toLong).sum then
-            p.merge(rows, groups.toInt, memory).iterator.map(b => b -> hashesOf(b))
+            p.merge(rows, groups.toInt).iterator.map(b => b -> hashesOf(b))
           else
             rows.iterator.zip(hashes)
         case _ =>
