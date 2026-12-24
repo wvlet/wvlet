@@ -31,15 +31,15 @@ object CatalogTruncation:
 
   /**
     * Truncates the log of every branch of the database of `c` at time `now`; returns the batches
-    * deleted. `record` holds the floors the expiry pass just wrote, and `sets` the partition sets
-    * it read
+    * deleted. `record` holds the floors the expiry pass just wrote, and `checks` the root partition
+    * sets that needn't be read again
     */
   def truncate(
       c: LogCatalog,
       record: RetentionRecord,
       now: Long,
       graceMillis: Long = CatalogOrphans.DefaultGraceMillis,
-      sets: Option[PassPartitionSets] = None
+      checks: Option[SetChecks] = None
   ): Int =
     val branches = LogBranches.list(c.database, LogCatalog.parallelCalls)
     val catalogs = CatalogExpiry.branchesOf(c, branches)
@@ -49,7 +49,7 @@ object CatalogTruncation:
         val readers = descendants(b.branch, branches).flatMap((d, cap) =>
           byName.get(d.name).map(_ -> cap)
         )
-        truncateBranch(b, readers, record, now - graceMillis, p => sets.exists(_.hasRoot(p)))
+        truncateBranch(b, readers, record, now - graceMillis, checks)
       }
       .sum
 
@@ -96,7 +96,7 @@ object CatalogTruncation:
       readers: Seq[(LogCatalog, Long)],
       record: RetentionRecord,
       cutoff: Long,
-      intact: String => Boolean
+      checks: Option[SetChecks]
   ): Int =
     val head   = b.head
     val h      = horizonFor(b, readers, record, head)
@@ -122,8 +122,8 @@ object CatalogTruncation:
     val gone    = deletable(horizon)
     // The roots that stand in for the batches, None when one is missing
     lazy val roots =
-      rootFrom(b, horizon, intact).toSeq ++
-        readers.flatMap((r, _) => rootFrom(r, horizon - 1, intact))
+      rootFrom(b, horizon, checks).toSeq ++
+        readers.flatMap((r, _) => rootFrom(r, horizon - 1, checks))
     if gone.isEmpty || roots.size <= readers.size then
       0
     else
@@ -137,14 +137,17 @@ object CatalogTruncation:
   end truncateBranch
 
   // The latest valid root of branch `b`, when at or above `seq`, writing one at its head if not
-  private def rootFrom(b: LogCatalog, seq: Long, intact: String => Boolean): Option[CatalogRoot] =
+  private def rootFrom(b: LogCatalog, seq: Long, checks: Option[SetChecks]): Option[CatalogRoot] =
+    checks.foreach(k => b.relations.root.foreach(k.load))
     def found = CatalogRoots
-      .load(b.storage, b.database, Long.MaxValue, intact = intact)
+      .load(b.storage, b.database, Long.MaxValue, intact = p => checks.exists(_.isIntact(p)))
       .map(_._1)
       .filter(_.seq >= seq)
-    found.orElse {
+    val root = found.orElse {
       b.compact()
       found
     }
+    root.foreach(r => checks.foreach(_.rootPassed(r)))
+    root
 
 end CatalogTruncation

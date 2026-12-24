@@ -766,10 +766,23 @@ object CatalogExpiry:
       policy: Option[RetentionPolicy] = None,
       now: Long = System.currentTimeMillis()
   ): Expiry =
-    val sets        = PassPartitionSets(c.relations.setSource)
-    val (e, record) = expireFiles(c, policy, now, sets)
-    val batches     = CatalogTruncation.truncate(c, record, now, sets = Some(sets))
-    e.copy(logBatches = batches, orphans = CatalogOrphans.remove(c, now, sets = Some(sets)))
+    val sets            = PassPartitionSets(c.relations.setSource)
+    val (e, record)     = expireFiles(c, policy, now, sets)
+    val last            = PassRecord.read(c.database, now)
+    val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
+    val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
+    val (orphans, done) = CatalogOrphans.removeSince(
+      c,
+      now,
+      CatalogOrphans.DefaultGraceMillis,
+      sets,
+      last
+    )
+    PassRecord.write(
+      c.database,
+      done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result)
+    )
+    e.copy(logBatches = batches, orphans = orphans)
 
   private def expireFiles(
       c: LogCatalog,

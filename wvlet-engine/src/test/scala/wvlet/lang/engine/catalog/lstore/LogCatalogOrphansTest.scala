@@ -144,7 +144,7 @@ class LogCatalogOrphansTest extends UniTest:
     for _ <- 1 to 3 do
       c.expire(Some(RetentionPolicy(30, 1)))
     // Record 1, put at creation, and one per expiry
-    def listed  = storage.list(RetentionRecord.folder).filter(_ != RetentionRecord.hintPath)
+    def listed  = storage.list(RetentionRecord.folder).filter(RetentionRecord.numberOf(_).isDefined)
     val records = listed
     records.size shouldBe 4
     c.removeOrphans().files shouldBe 0

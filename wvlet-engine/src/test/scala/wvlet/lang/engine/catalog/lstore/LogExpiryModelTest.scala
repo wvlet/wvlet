@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -36,6 +37,18 @@ class LogExpiryModelTest extends UniTest:
   private class PassStorage extends MemoryLogStorage:
     var onRecord: Option[() => Unit]    = None
     val reads: mutable.Map[String, Int] = mutable.Map.empty
+    // How far this storage's clock is ahead, and was when each file was written
+    var ahead: Long   = 0L
+    var rootsPut: Int = 0
+    private var times = Map.empty[String, Long]
+
+    override def info(path: String): Option[LogFileInfo] = super
+      .info(path)
+      .map(i => i.copy(modifiedMillis = i.modifiedMillis + times.getOrElse(path, 0L)))
+
+    override def put(path: String, bytes: Array[Byte]): Unit =
+      synchronized(times += path -> ahead)
+      super.put(path, bytes)
 
     override def read(path: String): Option[Array[Byte]] =
       if path.startsWith("partition_sets/") then
@@ -44,6 +57,10 @@ class LogExpiryModelTest extends UniTest:
 
     override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
       val put = super.putIfAbsent(path, bytes)
+      if put then
+        synchronized(times += path -> ahead)
+      if put && path.contains("roots/") then
+        synchronized(rootsPut += 1)
       if put && path.startsWith(RetentionRecord.folder) then
         val f = onRecord
         onRecord = None
@@ -53,6 +70,8 @@ class LogExpiryModelTest extends UniTest:
     def copy(): PassStorage =
       val s = PassStorage()
       list("", limit = Int.MaxValue).foreach(p => s.put(p, super.read(p).get))
+      s.ahead = ahead
+      s.times = times
       s
 
   end PassStorage
@@ -191,7 +210,7 @@ class LogExpiryModelTest extends UniTest:
   // Changes of the database that aren't commits
   private def administer(main: LogCatalog, h: History, step: Int): Unit =
     val branches = main.branches
-    h.rnd.nextInt(6) match
+    h.rnd.nextInt(7) match
       case 0 if branches.size < 3 =>
         onEach(main, h).createBranch(s"b${step}")
       case 1 =>
@@ -213,8 +232,13 @@ class LogExpiryModelTest extends UniTest:
       case 4 =>
         val e = main.database.list(IcebergExport.Folder).headOption
         e.foreach(main.database.delete)
+      case 5 =>
+        // A write that failed before its commit
+        main.database.put(s"data/failed/${step}.parquet", Array[Byte](1))
       case _ =>
         onEach(main, h).compact()
+
+  end administer
 
   test("should delete the files that expiry by its definition deletes") {
     var expired     = 0
@@ -240,13 +264,9 @@ class LogExpiryModelTest extends UniTest:
           )
           // Past the grace period of every file and batch, or of none
           val aged = h.rnd.nextBoolean()
-          val now  =
-            System.currentTimeMillis() + (
-              if aged then
-                2 * LogStorage.GraceMillis
-              else
-                1000L
-            )
+          if aged then
+            storage.ahead += 2 * LogStorage.GraceMillis
+          val now    = System.currentTimeMillis() + storage.ahead + 1000L
           val oracle = storage.copy()
           val during =
             Option.when(h.rnd.nextInt(3) == 0) {
@@ -258,7 +278,8 @@ class LogExpiryModelTest extends UniTest:
           oracle.onRecord = during.map(f => () => f(oracle))
           val expected = FullExpiry.expire(LogCatalog.open(oracle), policy, now)
           storage.reads.clear()
-          val pass = main.expire(Some(policy), now)
+          val roots = storage.rootsPut
+          val pass  = main.expire(Some(policy), now)
           expired += pass.files
           expiredSets += pass.partitionSets
           val at = s"seed ${seed}, step ${step}"
@@ -266,7 +287,7 @@ class LogExpiryModelTest extends UniTest:
           (at, FullExpiry.files(storage).diff(FullExpiry.files(oracle))) shouldBe (at, Nil)
           (at, FullExpiry.files(oracle).diff(FullExpiry.files(storage))) shouldBe (at, Nil)
           // Truncating the log may write a root, which reads the partition sets it merges
-          if !aged then
+          if storage.rootsPut == roots then
             (at, storage.reads.filter(_._2 > 1).toSeq) shouldBe (at, Nil)
         end if
       }

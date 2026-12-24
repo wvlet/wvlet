@@ -598,16 +598,17 @@ object IcebergExport:
 
   /**
     * For garbage collection, from one listing of each scope's export folders: the data files some
-    * export names, and the files of export folders no export names, with their listed info. An
-    * export folder names its `export.json` and `version-hint.text`, the metadata, manifest list,
-    * and manifest of the version `export.json` records, and those of the metadata version the hint
-    * names. Other files are claims and metadata of replaced exports, tries that lost or crashed,
-    * exports still running (which the grace period protects), and a dropped export's leftovers
+    * export names, the files of export folders no export names, with their listed info, and the
+    * folders that hold an export. An export folder names its `export.json` and `version-hint.text`,
+    * the metadata, manifest list, and manifest of the version `export.json` records, and those of
+    * the metadata version the hint names. Other files are claims and metadata of replaced exports,
+    * tries that lost or crashed, exports still running (which the grace period protects), and a
+    * dropped export's leftovers
     */
   def unnamed(
       storage: LogStorage,
       scopes: Seq[String]
-  ): (Set[String], Seq[(String, Seq[(String, Option[LogFileInfo])])]) =
+  ): (Set[String], Seq[(String, Seq[(String, Option[LogFileInfo])])], Set[String]) =
     val perFolder = scopes
       .distinct
       .flatMap { scope =>
@@ -620,10 +621,14 @@ object IcebergExport:
           .map { (name, files) =>
             val folder       = s"${scope}${Folder}${name}/"
             val (e, isNamed) = namedIn(storage, folder)
-            (e.toSeq.flatMap(_.files), folder -> files.filterNot((p, _) => isNamed(p)))
+            (e.map(_.files), folder -> files.filterNot((p, _) => isNamed(p)))
           }
       }
-    (perFolder.flatMap(_._1).toSet, perFolder.map(_._2).filter(_._2.nonEmpty))
+    (
+      perFolder.flatMap(_._1).flatten.toSet,
+      perFolder.map(_._2).filter(_._2.nonEmpty),
+      perFolder.filter(_._1.isDefined).map(_._2._1).toSet
+    )
 
   /**
     * Deletes the files [[unnamed]] found in each export folder that are older than `cutoff`, and
