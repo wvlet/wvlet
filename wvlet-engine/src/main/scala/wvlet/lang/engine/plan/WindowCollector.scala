@@ -120,6 +120,10 @@ class WindowCollector(
     val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
     if ignoreNulls && !WindowCall.ignoreNullsFunctions.contains(name) then
       unsupported("IGNORE NULLS")
+    if nullTreatment.contains(NullTreatment.RespectNulls) && Aggregates.isAggregate(name) &&
+      !Set("first", "last").contains(name)
+    then
+      unsupported("RESPECT NULLS")
     val bound = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
     WindowCall.checkArgCount(name, bound.size)
     val args  = ArgumentRules.check(name, bound)

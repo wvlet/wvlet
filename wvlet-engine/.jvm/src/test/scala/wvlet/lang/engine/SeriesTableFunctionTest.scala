@@ -66,7 +66,11 @@ class SeriesTableFunctionTest extends UniTest:
       "select * from generate_series(date '2024-01-01', '2024-01-03', interval 12 hour)",
       "select * from range(timestamp '2024-01-31', timestamp '2024-01-01', interval 1 day)",
       // Stops early
-      "select i from range(2000000000) t(i) limit 3"
+      "select i from range(2000000000) t(i) limit 3",
+      // Aggregates over a series: a median of decimals is cut to their scale
+      "select median(i::decimal(4,1)) as a, median((-i)::decimal(9,2)) as b, median(i::decimal(38,1)) as c, median(i::hugeint) as d from range(10) t(i)",
+      "select quantile_cont((-i)::decimal(4,1), 0.33) as a, quantile_cont(i::decimal(18,2), 0.3) as b, quantile_cont(i::decimal(38,2), 0.3) as c from range(10) t(i)",
+      "select first_value(i respect nulls) over (order by i) as f from range(3) t(i)"
     )((d, e) => d == e && !isError(d))
   }
 
@@ -78,6 +82,8 @@ class SeriesTableFunctionTest extends UniTest:
       "select * from range()",
       "select * from range(1, 2, 3, 4)",
       "select * from range(3, stop := 4)",
+      "select * from (select '5'::varchar as s) t, range(s) r(i)",
+      "select sum(i respect nulls) over () from range(3) t(i)",
       "select * from range(date '2024-01-01', date '2024-01-04')",
       "select * from range(timestamp '2024-01-01', timestamp '2024-01-04', interval 0 day)"
     )((d, e) => isError(d) && isError(e))

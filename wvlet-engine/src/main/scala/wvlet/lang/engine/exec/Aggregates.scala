@@ -288,6 +288,10 @@ object Aggregates:
             throw noMatch(name, t)
           case Some(PType.Str) if !Set("quantile_cont", "median").contains(name.toLowerCase) =>
             throw noMatch(name, PType.Str)
+          // Scale 0 is also how the engine types UBIGINT and HUGEINT, whose median is a double
+          case Some(d: PType.Decimal)
+              if d.scale > 0 && Set("quantile_cont", "median").contains(name.toLowerCase) =>
+            d
           case _ =>
             PType.Float64
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |
@@ -665,7 +669,12 @@ object Aggregates:
             val x = sums(g)
             val y = u(i)
             val z = x + y
-            if ((x ^ z) & (y ^ z)) < 0 then
+            if (
+                (
+                  x ^ z
+                ) & (y ^ z)
+              ) < 0
+            then
               spill(g, y)
             else
               sums(g) = z
@@ -677,6 +686,8 @@ object Aggregates:
               else
                 big(g).add(add)
         i += 1
+
+    end update
 
     private def atScale(t: PType): Boolean =
       t match
@@ -700,7 +711,12 @@ object Aggregates:
               val x = sums(g)
               val y = u(k)
               val z = x + y
-              if ((x ^ z) & (y ^ z)) < 0 then
+              if (
+                  (
+                    x ^ z
+                  ) & (y ^ z)
+                ) < 0
+              then
                 spill(g, y)
               else
                 sums(g) = z
@@ -946,7 +962,10 @@ object Aggregates:
                 seen(g) = true
               else
                 val c = ValueOps.compare(x, objs(g))
-                if (isMax && c > 0) || (!isMax && c < 0) then
+                if (
+                    isMax && c > 0
+                  ) || (!isMax && c < 0)
+                then
                   objs(g) = x
             i += 1
       end match
@@ -1492,9 +1511,19 @@ object Aggregates:
         if m2 <= 0 then
           null
         else
-          (c - 1) *
-            ((c + 1) * m4 / (m2 * m2) - 3 * (c - 1)) /
-            ((c - 2) * (c - 3))
+          (
+            c - 1
+          ) *
+            (
+              (
+                c + 1
+              ) * m4 / (m2 * m2) - 3 * (c - 1)
+            ) /
+            (
+              (
+                c - 2
+              ) * (c - 3)
+            )
 
     private def skewness(g: Int): Any =
       val c = n(g).toDouble
@@ -1639,7 +1668,10 @@ object Aggregates:
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
             val sorted =
-              if (signed < 0) != descending then
+              if (
+                  signed < 0
+                ) != descending
+              then
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
@@ -1653,9 +1685,11 @@ object Aggregates:
               else
                 val hv = sorted(lo + 1).asInstanceOf[Long]
                 b.add(
-                  (BigDecimal(lv) + (BigDecimal(hv) - BigDecimal(lv)) * (pos - lo))
-                    .setScale(0, BigDecimal.RoundingMode.HALF_UP)
-                    .toLong
+                  (
+                    BigDecimal(lv) + (
+                      BigDecimal(hv) - BigDecimal(lv)
+                    ) * (pos - lo)
+                  ).setScale(0, BigDecimal.RoundingMode.HALF_UP).toLong
                 )
             else if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
@@ -1663,10 +1697,17 @@ object Aggregates:
               val hi  = math.ceil(pos).toInt
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
-              b.add(lv + (hv - lv) * (pos - lo))
+              b.add(
+                lv + (
+                  hv - lv
+                ) * (pos - lo)
+              )
+            else if continuous && ptype.isInstanceOf[PType.Decimal] then
+              b.add(interpolated(sorted, q * (sorted.size - 1), ptype.asInstanceOf[PType.Decimal]))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))
+            end if
           case _ =>
             b.addNull()
         end match
@@ -1675,6 +1716,23 @@ object Aggregates:
       b.result()
 
     end result
+
+    // DuckDB interpolates the unscaled values in doubles, and cuts the fraction
+    private def interpolated(sorted: collection.IndexedSeq[Any], pos: Double, t: PType.Decimal) =
+      def unscaled(i: Int) = BigDecimal(
+        ValueOps.rescale(ValueOps.toBigDecimal(sorted(i)), t.scale).unscaledValue
+      )
+      val lo    = unscaled(math.floor(pos).toInt)
+      val delta =
+        (
+          unscaled(math.ceil(pos).toInt) - lo
+        ).toDouble * (pos - math.floor(pos))
+      val x =
+        if t.precision <= 18 then
+          BigDecimal(lo.toDouble + delta)
+        else
+          lo + BigDecimal(delta).setScale(0, BigDecimal.RoundingMode.DOWN)
+      JBigDecimal(x.setScale(0, BigDecimal.RoundingMode.DOWN).bigDecimal.toBigIntegerExact, t.scale)
 
   end Quantile
 

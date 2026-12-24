@@ -44,7 +44,9 @@ class SeriesFunction(name: String, inclusive: Boolean) extends (Seq[VExpr] => VE
           ,
           args
         )
-      case types if types.forall(isLongLike) =>
+      // Text counts as a number only when written as a literal, as in DuckDB
+      case types
+          if types.forall(isLongLike) && !args.exists(a => a.ptype == PType.Str && !a.isConstant) =>
         RowFn(name, args.map(ScalarFunctions.toLong), PType.ListT(PType.Int64), longs)
       case types =>
         noFunction(types)
