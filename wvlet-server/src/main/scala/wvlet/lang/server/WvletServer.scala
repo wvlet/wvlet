@@ -44,6 +44,8 @@ import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
+import wvlet.lang.api.v1.monitor.MonitorApi
+import wvlet.lang.server.monitor.MonitorApiImpl
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.StageCluster
@@ -894,6 +896,11 @@ object WvletServer extends LogSupport:
     .bindImpl[FlowApi, FlowApiImpl]
     .bindImpl[TaskApi, TaskApiImpl]
 
+  private def monitorDesign: Design = Design
+    .newSilentDesign
+    .bindProvider(MonitorApiImpl.of)
+    .onShutdown(_.close())
+
   // Before schedules and requests bring new runs, the ones that waited take their places
   private def recoverFlowRuns(session: Session): Unit =
     session.build[QueueLimitStore].load()
@@ -910,7 +917,8 @@ object WvletServer extends LogSupport:
 
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
-    RPCRouter.of[QueueApi](session.build[QueueApi])
+    RPCRouter.of[QueueApi](session.build[QueueApi]),
+    RPCRouter.of[MonitorApi](session.build[MonitorApiImpl])
   )
 
   def design(config: WvletServerConfig): Design =
@@ -957,6 +965,7 @@ object WvletServer extends LogSupport:
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .add(apiDesign)
       .add(jobDesign)
+      .add(monitorDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>

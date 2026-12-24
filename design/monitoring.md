@@ -1,6 +1,6 @@
 # Monitoring machines and CI
 
-[`scripts/monitor`](../scripts/monitor) records what the test machines and GitHub Actions run, and what waits, in tables that Wvlet queries. Locks, machines, and CI are known only to these scripts and their configuration. Storage and queries are Wvlet's own, so nothing here is part of the product.
+[`scripts/monitor`](../scripts/monitor) records what the test machines and GitHub Actions run, and what waits, in tables that Wvlet queries. Locks, machines, and CI are known only to these scripts and their configuration. Storage and queries are Wvlet's own. The product knows only the tables, which the server reads for its [web UI](#read-it-from-the-server).
 
 - [`sampler.py`](../scripts/monitor/sampler.py) runs on a machine for as long as its output is read. It prints one JSON line per sample, or keeps them in files.
 - [`collect.py`](../scripts/monitor/collect.py) starts a sampler on each configured machine over ssh and writes the samples to a Wvlet server, each as one transaction.
@@ -64,6 +64,17 @@ Rules for readers:
 
 - **Not reachable is not idle.** A machine's rows describe now only if `sources.reachable` is true and `last_seen_at` is recent. The tasks of an unreachable machine keep their last state. An old `checked_at` means that the collector itself is off.
 - Filter `host_samples` by `sampled_at` and `tasks` by `state = '…'`: these read a key range and an index, and other filters read the whole table.
+
+## Read it from the server
+
+[`MonitorApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/monitor/MonitorApi.scala) gives the web UI the machines, CI, and one log at a time. [`MonitorApiImpl`](../wvlet-server/src/main/scala/wvlet/lang/server/monitor/MonitorApiImpl.scala) reads the tables of the profile's `oltp` connector named `monitor` with Wvlet queries.
+
+- **It only reads.** A client that wants a log fetched submits the statement that inserts the `requested` row, as its user, so the grants on the log tables decide.
+- **Each call compiles as its caller**, so the grants on each table hold (`read` on `monitor.main.<table>`, and `run_job` as for any statement). Under a policy only server admins can read an `oltp` connector's rows so far, since the check also covers the engine's staged copy of them. A table that is absent or hidden is in the answer's `missing` list: show it as unknown, never as empty.
+- Its queries run in script-runner sessions of their own, not through `QueryService`: a page that polls must not fill the query list, the job history, or a queue. `PeriodicAudit` reports each decision to the audit log once an hour per caller.
+- A call covers at most 7 days, 720 points of load per machine, 2,000 ended tasks, 2,000 runs, and 10,000 jobs (newest first, `truncated` tells), and a log at most 1 MB. Text from the tables comes unescaped, so clients must insert it as text.
+
+Gate: `./sbt "server/testOnly *MonitorApiTest *PeriodicAuditTest"`, over HTTP on the tables of `schema.sql`.
 
 ## Rules for changes
 
