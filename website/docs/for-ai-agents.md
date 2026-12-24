@@ -78,7 +78,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `exclude` | Drop columns | `exclude status, amount` |
 | `rename` | Rename a column. A name that two columns share after a join is an error, also in `shift`: qualify it | `rename amount as price`, `rename b.id as item_id` |
 | `shift` | Move columns to the left; separate columns with commas, also in `exclude` and `group by` | `shift amount, status` |
-| `group by` | Group rows by keys. Without `agg`, returns the keys and the rows of each group as the list `_` (DuckDB, the Wvlet engine, Trino 479+; a compile error elsewhere) | `group by customer_id`, `group by k select k, _ as items` |
+| `group by` | Group rows by keys. Without `agg`, returns the keys and the rows of each group as the list `_` (DuckDB, the Wvlet engine, Trino 479+; a compile error elsewhere) | `group by customer_id`, `group by k select k, _ as items`, `group by k add _.count as n` |
 | `agg` | Add aggregations to the group keys | `agg _.count as n, amount.sum as total` |
 | `where` after `agg` | Filter groups | `where total > 100` |
 | `order by` | Sort rows | `order by total desc` |

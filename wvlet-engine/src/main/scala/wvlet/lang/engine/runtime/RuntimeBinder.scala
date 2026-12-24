@@ -201,6 +201,8 @@ class RuntimeBinder(planner: Planner):
         bind(sql)
       case f: Filter =>
         filter(f)
+      case SelectOverGroupsAt(rewritten) =>
+        bind(rewritten)
       case s: Sort =>
         sort(s, None)
       case l: Limit =>
@@ -245,8 +247,6 @@ class RuntimeBinder(planner: Planner):
         countGroups(c)
       case c: Count =>
         aggregation(c.child, Some(c.selectItems), defaultItems = false)
-      case p @ SelectOverGroupsAt(rewritten) =>
-        bind(rewritten)
       case p: Project if isPlainProjection(p) =>
         project(p)
       case p: Project if planner.isAggregation(p.child, p.selectItems) =>
@@ -768,7 +768,7 @@ class RuntimeBinder(planner: Planner):
       case Some(u) =>
         lateralUnnest(j, u, filters)
       case None =>
-        nonLateralJoin(j, filters)
+        nonLateralJoin(JoinInput.withHiddenNames(j), filters)
 
   /**
     * A lateral unnest over the left input and the conditions over it (its ON conjuncts, then the
@@ -1405,7 +1405,7 @@ class RuntimeBinder(planner: Planner):
   end plans
 
   private object SelectOverGroupsAt:
-    def unapply(p: Project): Option[Relation] = SelectOverGroups.rewrite(
+    def unapply(p: Relation): Option[Relation] = SelectOverGroups.rewrite(
       p,
       planner.exprName,
       returnsRows = true
@@ -1635,7 +1635,7 @@ class RuntimeBinder(planner: Planner):
         SingleColumn(NameExpr.fromString(name), key(k), NoSpan)
       )
       val extended: Option[Relation] =
-        s.child match
+        SelectOverGroupsAt.unapply(s.child).getOrElse(s.child) match
           case p: Project =>
             // A flow `order by` reads the columns the projection computes
             def key(k: SortItem): Expression =
@@ -1650,6 +1650,9 @@ class RuntimeBinder(planner: Planner):
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>
             Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems(_.sortKey)))
+          case g if planner.isAggregationInput(g) =>
+            val star = AllColumns(Wildcard(NoSpan), None, NoSpan)
+            Some(Project(g, star :: hiddenItems(_.sortKey), s.span))
           case _ =>
             None
       extended match

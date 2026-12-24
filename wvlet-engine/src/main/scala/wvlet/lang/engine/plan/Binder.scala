@@ -973,7 +973,8 @@ class Binder(
                 try
                   Some(inputBinder.bindExpr(e))
                 catch
-                  case _: ColumnNotFound =>
+                  // `array_length(price)` takes the list of the group's prices, not a price
+                  case _: ColumnNotFound | _: WvletLangException =>
                     None
             asInput.flatMap(x => matchKey(a, x)) match
               case Some(k) =>
@@ -1540,6 +1541,13 @@ class Binder(
         bind(g.child)
       case f: FunctionArg =>
         bind(f.value)
+      // DuckDB's struct_pack(k => a, n => b)
+      case f: FunctionApply
+          if functionName(f) == "struct_pack" && f.args.nonEmpty &&
+            f.args.forall(_.name.isDefined) =>
+        bindStruct(
+          StructValue(f.args.map(a => StructField(a.name.get.name, a.value, a.span)), f.span)
+        )
       case e: FunctionApply =>
         bindFunctionApply(e)
       case w: WindowApply =>

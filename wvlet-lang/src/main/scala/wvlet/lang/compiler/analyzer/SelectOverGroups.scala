@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
@@ -35,26 +36,57 @@ object SelectOverGroups:
     *   whether a grouping without a selection can return its rows. If not, a selection that reads
     *   only the keys needs them computed too
     */
-  def rewrite(s: Selection, textOf: Expression => String, returnsRows: Boolean): Option[Relation] =
+  def rewrite(s: Relation, textOf: Expression => String, returnsRows: Boolean): Option[Relation] =
     def rewriter = Rewriter(textOf, returnsRows)
     s match
       case c: Count if !returnsRows =>
         rewriter.over(c.child, Nil).map((r, _) => c.copy(child = r))
-      case _ if isGrouping(s.child) =>
+      case a: AddColumnsToRelation =>
+        addToGroups(a.child, a.newColumns, prepend = false, a.span, textOf)
+      case a: PrependColumnsToRelation =>
+        addToGroups(a.child, a.newColumns, prepend = true, a.span, textOf)
+      case s: Selection if isGrouping(s.child) =>
         None
-      case a: Agg if !returnsRows =>
-        rewriter
-          .over(a.child, a.selectItems)
-          .collect {
-            case (r, items) if items == a.selectItems =>
-              a.copy(child = r)
-          }
+      case a: Agg if !a.child.isPivot =>
+        rewriter.over(a.child, a.selectItems).map((r, items) => Project(r, items, a.span))
       case p: Project =>
         rewriter
           .over(p.child, p.selectItems)
           .map((r, items) => p.copy(child = r, selectItems = items))
       case _ =>
         None
+
+  /**
+    * New columns that read values of a group, as in `group by k | add _.count as n`, in the
+    * selection of the groups
+    */
+  private def addToGroups(
+      child: Relation,
+      columns: List[Attribute],
+      prepend: Boolean,
+      span: Span,
+      textOf: Expression => String
+  ): Option[Project] = groupingBelow(child)
+    .filter { g =>
+      !g.isSql && {
+        val keys = GroupedRows.GroupKeys(g, textOf)
+        columns.exists {
+          case c: SingleColumn =>
+            readsRows(c.expr, keys)
+          case _ =>
+            false
+        }
+      }
+    }
+    .map { _ =>
+      val star  = AllColumns(Wildcard(NoSpan), None, NoSpan)
+      val items =
+        if prepend then
+          columns :+ star
+        else
+          star :: columns
+      Project(child, items, span)
+    }
 
   /** Whether a selection over `r` shares the SELECT of a grouping */
   private def isGrouping(r: Relation): Boolean =

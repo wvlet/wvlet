@@ -62,11 +62,20 @@ trait PlannerAggregations:
           (Some(g), Some(cond))
         case _ =>
           (None, None)
-    val items = groupBy.fold(selected)(g => selected.map(GroupedRows.expandStars(_, g, exprName)))
+    // A star over groups that are only shown is their keys and samples, not their rows
+    val isPreview =
+      groupBy.exists(_.isPreview) && selected.forall(_.exists(_.isInstanceOf[AllColumns]))
+    val items =
+      if isPreview then
+        selected
+      else
+        groupBy.fold(selected)(g => selected.map(GroupedRows.expandStars(_, g, exprName)))
     // A `group by` without a selection, or one with `_`, returns the rows of each group. Their
     // order also matters to the lists of columns and to aggregates such as string_agg
     val rowsOf =
-      if (defaultItems && items.isEmpty) || items.exists(_.exists(GroupedRows.isRows)) then
+      if (defaultItems && items.isEmpty) || isPreview ||
+        (items.getOrElse(Nil) ++ having).exists(GroupedRows.readsRowList)
+      then
         groupBy.map(g => GroupedRows.sourceOf(g.child))
       else if groupBy.exists(g => (items.getOrElse(Nil) ++ having).exists(readsOrder(_, g))) then
         groupBy.map(g => GroupedRows.sourceOf(g.child)).filter(_.order.nonEmpty)
@@ -305,7 +314,7 @@ trait PlannerAggregations:
       finally
         windowCollector = saved
     val extraItems = mutable.ArrayBuffer.empty[(VExpr, Field)]
-    if groupBy.exists(_.isPreview) && rowsOf.isDefined then
+    if isPreview && rowsOf.isDefined then
       val shown                   = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isHidden(f))
       val inputs                  = rowsOf.toList.flatMap(_.joinRow).flatMap(_.inputs.map(_.name))
       def label(f: Field): String =

@@ -431,10 +431,12 @@ object AggregationResolver extends ContextLogSupport:
     else
       findAggregate(p.child) match
         case Some(agg) =>
-          val resolved = p.transformChildExpressions {
+          // Those of a rollup, a cube, or grouping sets are the expressions in it
+          val groupingKeys = GroupedRows.keysOf(agg.groupingKeys)
+          val resolved     = p.transformChildExpressions {
             case attr: SingleColumn if attr.nameExpr.isGroupingKeyIndex =>
               val index = attr.nameExpr.fullName.stripPrefix("_").toInt - 1
-              if index >= agg.groupingKeys.length then
+              if index >= groupingKeys.length then
                 throw StatusCode
                   .SYNTAX_ERROR
                   .newException(
@@ -442,7 +444,7 @@ object AggregationResolver extends ContextLogSupport:
                     SourceLocator.locationOf(attr)
                   )
 
-              val referencedGroupingKey = agg.groupingKeys(index)
+              val referencedGroupingKey = groupingKeys(index)
               // A qualified key (group by l.node) is named by its column, as in SQL, unless
               // another key has the same column name (group by l.id, r.id)
               def leafName(k: GroupingKey): NameExpr =
@@ -453,8 +455,7 @@ object AggregationResolver extends ContextLogSupport:
                     n
               val name   = leafName(referencedGroupingKey)
               val shared =
-                agg.groupingKeys.count(k => leafName(k).leafName.equalsIgnoreCase(name.leafName)) >
-                  1
+                groupingKeys.count(k => leafName(k).leafName.equalsIgnoreCase(name.leafName)) > 1
               SingleColumn(
                 if shared then
                   referencedGroupingKey.name
