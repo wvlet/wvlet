@@ -21,7 +21,9 @@ import scala.jdk.CollectionConverters.*
 /** Where a [[Transaction]] reads its snapshot and sends its commit: the store or a replica */
 private[oltp] trait TransactionSource:
   def get(key: Bytes, v: Long): Option[Bytes]
-  def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)]
+
+  /** The entries in `range` at version `v`; close the scan unless it is drained */
+  def scan(range: KeyRange, v: Long): SnapshotScan
   private[oltp] def commit(req: CommitRequest): Long
   private[oltp] def closeSnapshot(v: Long): Unit
 
@@ -83,35 +85,40 @@ class Transaction private[oltp] (
       sub.entrySet().iterator().asScala.map(e => e.getKey -> e.getValue).buffered
     // The snapshot iterator reads lazily, so it must be drained inside the read scope
     store.reading {
-      val snap                = store.scan(range, readVersion).buffered
-      val out                 = IndexedSeq.newBuilder[(Bytes, Bytes)]
-      var n                   = 0
-      var last: Option[Bytes] = None
-      while n < limit && (own.hasNext || snap.hasNext) do
-        val fromOwn = own.hasNext && (!snap.hasNext || own.head._1 <= snap.head._1)
-        if fromOwn then
-          val (k, v) = own.next()
-          if snap.hasNext && snap.head._1 == k then
-            snap.next()
-          v.foreach { value =>
-            out += k -> value
+      val opened = store.scan(range, readVersion)
+      try
+        val snap                = opened.buffered
+        val out                 = IndexedSeq.newBuilder[(Bytes, Bytes)]
+        var n                   = 0
+        var last: Option[Bytes] = None
+        while n < limit && (own.hasNext || snap.hasNext) do
+          val fromOwn = own.hasNext && (!snap.hasNext || own.head._1 <= snap.head._1)
+          if fromOwn then
+            val (k, v) = own.next()
+            if snap.hasNext && snap.head._1 == k then
+              snap.next()
+            v.foreach { value =>
+              out += k -> value
+              n += 1
+              last = Some(k)
+            }
+          else
+            val e = snap.next()
+            out += e
             n += 1
-            last = Some(k)
-          }
-        else
-          val e = snap.next()
-          out += e
-          n += 1
-          last = Some(e._1)
-      val cut = n >= limit && (own.hasNext || snap.hasNext)
-      rangeReads += (
-        if cut then
-          // The successor of the last key: the scan read nothing after it
-          KeyRange(from, last.map(_ ++ Bytes.wrap(Array[Byte](0))))
-        else
-          range
-      )
-      out.result()
+            last = Some(e._1)
+        val cut = n >= limit && (own.hasNext || snap.hasNext)
+        rangeReads += (
+          if cut then
+            // The successor of the last key: the scan read nothing after it
+            KeyRange(from, last.map(_ ++ Bytes.wrap(Array[Byte](0))))
+          else
+            range
+        )
+        out.result()
+      finally
+        opened.close()
+      end try
     }
 
   end scan

@@ -55,11 +55,16 @@ The connector takes these keys under `properties`:
 | `ddl` | The same statements inline, instead of `schema` |
 | `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
 | `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
+| `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
 :::warning One process per folder
 Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
+:::
+
+:::warning Upgrading a store
+The first time this version opens a folder that an older Wvlet wrote, it converts the files, which takes longer for a larger store. Older versions can't open the folder afterwards. Copy the folder first if you may need to go back.
 :::
 
 If a write to the folder fails, for example because the disk is full, the commit fails. The next transaction opens the store again, so you don't need to reconnect after you fix the cause.

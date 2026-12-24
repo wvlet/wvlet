@@ -33,6 +33,9 @@ package wvlet.lang.oltp
   *   the number of recent committed records kept in memory for client replicas following the tail
   * @param checkpointRetention
   *   which published checkpoints and runs the store keeps for client replicas
+  * @param bufferBytes
+  *   the memory for blocks of run files that reads fetched, shared by all tables and indexes of a
+  *   store in a folder; a quarter of the maximum heap (at least 64 MB) when not set
   */
 case class OltpConfig(
     memtableBytes: Long = 64L << 20,
@@ -42,7 +45,8 @@ case class OltpConfig(
     resolvers: Int = 1,
     resolverWindow: Long = 1000000L,
     tailRecords: Int = 100000,
-    checkpointRetention: CheckpointRetention = CheckpointRetention()
+    checkpointRetention: CheckpointRetention = CheckpointRetention(),
+    bufferBytes: Option[Long] = None
 ):
   def withIsolation(iso: Isolation): OltpConfig                   = copy(isolation = iso)
   def withResolvers(n: Int): OltpConfig                           = copy(resolvers = n)
@@ -52,3 +56,5 @@ case class OltpConfig(
   def withMaxGroupSize(n: Int): OltpConfig                        = copy(maxGroupSize = n)
   def withTailRecords(n: Int): OltpConfig                         = copy(tailRecords = n)
   def withCheckpointRetention(r: CheckpointRetention): OltpConfig = copy(checkpointRetention = r)
+  def withBufferBytes(n: Long): OltpConfig                        = copy(bufferBytes = Some(n))
+  def noBufferBytes(): OltpConfig                                 = copy(bufferBytes = None)

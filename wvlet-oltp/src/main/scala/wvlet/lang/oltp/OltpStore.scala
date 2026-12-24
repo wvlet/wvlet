@@ -230,7 +230,7 @@ class OltpStore(
     lsm.get(key, v)
 
   /** The live entries in `range` at version `v`, in key order */
-  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
     lsm.scan(range.from, range.until, v)
 
@@ -311,9 +311,22 @@ class OltpStore(
       }
 
   /** Counters for benchmarks */
-  def stats: Stats = Stats(commitCount.get(), groupCount.get(), abortCount.get(), lsm.current)
+  def stats: Stats = Stats(
+    commitCount.get(),
+    groupCount.get(),
+    abortCount.get(),
+    lsm.current,
+    lsm.cache.stats
+  )
 
-  override private[oltp] def closeSnapshot(v: Long): Unit = snapshots.close(v)
+  override private[oltp] def closeSnapshot(v: Long): Unit =
+    snapshots.close(v)
+    closeRunsIfUnused()
+
+  // Transactions begun before close() still read, so the last of them closes the run files
+  private def closeRunsIfUnused(): Unit =
+    if hasStopped && snapshots.isEmpty then
+      lsm.close()
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
   override private[oltp] def commit(req: CommitRequest): Long =
@@ -463,14 +476,21 @@ class OltpStore(
       background.shutdown()
       uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
       log.close()
+      closeRunsIfUnused()
 
 end OltpStore
 
 object OltpStore:
   private case class Pending(req: CommitRequest, result: CompletableFuture[Long])
 
-  /** Store counters, for benchmarks */
-  case class Stats(commits: Long, groups: Long, aborts: Long, lsm: LsmState):
+  /** Store counters. `buffer` counts the reads of run files; a store in memory has none */
+  case class Stats(
+      commits: Long,
+      groups: Long,
+      aborts: Long,
+      lsm: LsmState,
+      buffer: BlockCache.Stats
+  ):
     def runs: Int = lsm.runs.size
 
   /** A store whose log and runs stay in memory. `leaseClock` times the replicas' leases */
@@ -508,7 +528,10 @@ object OltpStore:
       OltpStore(
         config,
         log,
-        LsmStore.open(dir.resolve("runs")),
+        LsmStore.open(
+          dir.resolve("runs"),
+          BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes))
+        ),
         check,
         LogPins.open(dir.resolve("pins")),
         checkpoints
@@ -541,6 +564,8 @@ private[oltp] class SnapshotTracker:
     else
       counts.put(v, n - 1)
   }
+
+  def isEmpty: Boolean = synchronized(counts.isEmpty)
 
   def oldest(current: => Long): Long = synchronized {
     if counts.isEmpty then

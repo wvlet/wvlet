@@ -67,4 +67,13 @@ class OltpConnectorFactoryTest extends UniTest:
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should take the buffer's size, and reject one it can't read") {
+    connector("buffer" -> "512MB").close()
+    connector("buffer" -> "2 gb").close()
+    for v <- Seq("512", "0MB", "1.5GB", "-1GB", "lots") do
+      val e = intercept[WvletLangException](connector("buffer" -> v))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "512MB"
+  }
+
 end OltpConnectorFactoryTest

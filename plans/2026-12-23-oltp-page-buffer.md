@@ -5,7 +5,7 @@
 - One store process serves a database several times larger than its memory, with one buffer of fixed size for all tables and indexes.
 - Opening a store takes the same time whatever its size, apart from the log to replay and a one-time conversion of older stores.
 - A database that fits in memory stays within 5% of today's speed.
-- This note asks for one choice: keep the LSM and read its runs block by block (A), or replace it with a B-tree updated in place (B).
+- The choice was to keep the LSM and read its runs block by block (A), or replace it with a B-tree updated in place (B). The user chose A, and the conversion of older stores on their first open.
 
 ## Background
 
@@ -82,8 +82,8 @@ Decisions for A:
 
 Order of the PRs, each leaving `develop` working:
 
-1. The model step, then runs in the block layout, read through the buffer.
-2. Compaction of neighbouring runs.
+1. Runs in the block layout, read through the buffer, with the conversion of older stores. Compaction still merges all runs, but streams them, so the model doesn't change.
+2. The model of merging only some runs, then compaction of neighbouring runs.
 3. Bounded replay, publishing, and waiting commits, with the design page, the simulator, and the crash tests.
 4. The comparison with PostgreSQL under the same memory limit: YCSB-A, B, and C and the TPC-C variant, on uniform and skewed keys, in memory and beyond it, plus range scans. Losses are reported.
 
