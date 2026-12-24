@@ -425,7 +425,8 @@ object KeyedDelta:
     * matches NULL when a key has NULL there (`nullKeys`), and the table's values when a key has a
     * value there (`valueKeys`). Each column is matched separately, and columns named by a qualified
     * reference aren't, so the filter can match more rows than the keys: its result is filtered by
-    * key again
+    * key again. The keys repeat a column's values (one per key, however few distinct ones there
+    * are), so each `in` reads them once each: a join walks every copy for every row
     */
   def keyFilter(
       keyNames: List[String],
@@ -444,14 +445,17 @@ object KeyedDelta:
           Option.when(valueKeys.contains(i)) {
             InRelation(
               col,
-              Project(
-                TableRef(DoubleQuotedIdentifier(keys, span), span),
-                List(
-                  SingleColumn(
-                    NameExpr.fromString(keyColumn(i), span),
-                    UnquotedIdentifier(keyColumn(i), span),
-                    span
-                  )
+              Dedup(
+                Project(
+                  TableRef(DoubleQuotedIdentifier(keys, span), span),
+                  List(
+                    SingleColumn(
+                      NameExpr.fromString(keyColumn(i), span),
+                      UnquotedIdentifier(keyColumn(i), span),
+                      span
+                    )
+                  ),
+                  span
                 ),
                 span
               ),
