@@ -25,7 +25,7 @@ flowchart LR
 
 | Module | Platforms | Responsibility |
 | --- | --- | --- |
-| `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode` |
+| `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode`; the core of full-text search ([design](design/full-text-search.md)) |
 | `wvlet-lstore` | JVM, JS, Native | L-Store, the log-oriented store under the log-structured catalog: log storage (memory, local folder) and the batch codec; depends only on `wvlet-api` and uni ([plan](plans/2026-12-01-log-structured-catalog.md)) |
 | `wvlet-oltp` | JVM, Native | OLTP engine: a log-as-database key-value store with replicas, and its batch mirror into L-Store (`wvlet.lang.oltp.mirror`); depends on `wvlet-api` and `wvlet-engine`, never the reverse ([design](design/oltp.md)) |
 | `wvlet-lang` | JVM, JS, Native | Compiler: parsers, typer, rewrites, SQL generation, LSP; native DuckDB loader |
