@@ -217,7 +217,8 @@ private[distributed] class FragmentReader(
             int(),
             bool(),
             bool(),
-            opt(database())
+            opt(database()),
+            bool()
           )
         )
       case 7 =>

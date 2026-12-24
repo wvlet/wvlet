@@ -306,7 +306,7 @@ class SampledSource(val scan: ScanOp, limit: Long, seed: Long) extends TableSour
       source
         .scanSplits(spec)
         .foreach { s =>
-          if s.rows.size == s.parts.size then
+          if s.exactRows && s.rows.size == s.parts.size then
             splits = s
           else
             s.close()
