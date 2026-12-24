@@ -1539,7 +1539,9 @@ class Planner(
         unnestArg(t.child)
       case f: FunctionApply if f.window.isEmpty && Binder.functionName(f) == "unnest" =>
         f.args match
-          case List(a) =>
+          case List(a)
+              if !a.isDistinct && a.orderBy.isEmpty && f.filter.isEmpty &&
+                f.columnAliases.isEmpty =>
             Some(a.value)
           case _ =>
             throw StatusCode.NOT_IMPLEMENTED.newException("unnest expects a single list argument")

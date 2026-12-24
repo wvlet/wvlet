@@ -394,12 +394,19 @@ enum NullTreatment(val expr: String):
   case IgnoreNulls  extends NullTreatment("ignore nulls")
   case RespectNulls extends NullTreatment("respect nulls")
 
-// Window functions
+/**
+  * The window of a window function.
+  * @param base
+  *   A window of SQL's WINDOW clause that this one extends, or with `isReference` stands for.
+  *   SqlParser replaces it with its definition, so a parsed plan has none
+  */
 case class Window(
     partitionBy: List[Expression],
     orderBy: List[SortItem],
     frame: Option[WindowFrame],
-    span: Span
+    span: Span,
+    base: Option[NameExpr] = None,
+    isReference: Boolean = false
 ) extends Expression:
   override def children: Seq[Expression] = partitionBy ++ orderBy ++ frame.toSeq
 
