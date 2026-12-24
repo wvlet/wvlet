@@ -169,7 +169,7 @@ private[catalog] object JsonLayout:
           if c == types.size then
             types += PType.Null
             row += PType.Null
-          row(c) = TypeInference.typeOfJson(v)
+          row(c) = TypeInference.typeOf(v)
         }
         var c = 0
         while c < row.size do

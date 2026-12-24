@@ -14,11 +14,13 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.JSONAnalyzer
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
@@ -166,6 +168,32 @@ class JsonSourceTest extends UniTest:
     inParts > 100 shouldBe true
   }
 
+  private def uniqueNames(v: JSONValue): JSONValue =
+    v match
+      case o: JSONObject =>
+        JSONObject(JsonRows.fieldsOf(o).map((k, x) => k -> uniqueNames(x)).toSeq)
+      case a: JSONArray =>
+        JSONArray(a.v.map(uniqueNames))
+      case other =>
+        other
+
+  test("read whole numbers with a fraction in arrays as doubles, on Scala.js too") {
+    val text  = """{"d": [1.0, 2.0], "o": {"x": [3.0]}, "s": 4.0}"""
+    val types = List("d" -> "double[]", "o" -> "struct(x double[])", "s" -> "double")
+    val bytes = (text + "\n" + text).getBytes("UTF-8")
+    withFile(bytes) { path =>
+      Seq(JsonSource("x", "x.json", Some(bytes)), JsonSource("x", path, partBytes = 10)).foreach {
+        s =>
+          s.schema.fields.map(f => f.name -> f.ptype.name).toList shouldBe types
+      }
+      JSONAnalyzer
+        .analyzeJSONFile(path, DataFilePath(DataFilePath.Format.JSONL, None))
+        .fields
+        .map(f => f.name.name -> PType.fromDataType(f.dataType).name)
+        .toList shouldBe types
+    }
+  }
+
   test("give arrays the type that all their elements have in common") {
     val text =
       """{"s": ["a", null], "n": [1, 2], "d": [1, 2.5], "o": [{"x": 1}, {"y": [true]}], "ll": [[1], []]}
@@ -199,7 +227,7 @@ class JsonSourceTest extends UniTest:
   test("merge types in any grouping to the same type") {
     val r               = Random(7)
     def typeOf(): PType =
-      TypeInference.typeOfJson(JSON.parse(s"[${randomValue(r, 3)}]")) match
+      TypeInference.typeOf(JSON.parse(s"[${randomValue(r, 3)}]")) match
         case PType.ListT(t) =>
           t
         case other =>
@@ -217,8 +245,8 @@ class JsonSourceTest extends UniTest:
       val r = Random(seed)
       // Each name once: the compiler sees every value of a repeated name, and a row the last one
       val rows = Seq
-        .fill(1 + r.nextInt(6))(JsonRows.toRow(JSON.parse(randomObject(r, 3, r.nextInt(5)))))
-        .map(TypeInference.jsonText)
+        .fill(1 + r.nextInt(6))(JSON.parse(randomObject(r, 3, r.nextInt(5))))
+        .map(uniqueNames(_).toJSON)
       withFile(rows.mkString("[", ",\n", "]").getBytes("UTF-8")) { path =>
         val compiled                    = JSONAnalyzer.analyzeJSONFile(path).fields
         val read                        = JsonSource("x", path).schema.fields

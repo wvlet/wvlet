@@ -29,28 +29,16 @@ import scala.collection.mutable
   * lists and structs of them). `JSONAnalyzer` finds the same types at compile time
   */
 private[catalog] object TypeInference:
-  def typeOf(v: Any): PType =
+  /**
+    * The type of the value that `v` is read as. A read value doesn't tell it: on Scala.js, 1.0 is
+    * an integer too
+    */
+  def typeOf(v: JSONValue): PType =
     v match
-      case null =>
+      case _: JSONNull =>
         PType.Null
-      case _: Boolean =>
+      case _: JSONBoolean =>
         PType.Bool
-      case _: Long | _: Int =>
-        PType.Int64
-      case _: Double =>
-        PType.Float64
-      case _: String =>
-        PType.Str
-      case m: Map[?, ?] =>
-        structOf(m.iterator.map((k, x) => k.toString -> typeOf(x)).toList)
-      case xs: Seq[?] =>
-        listOf(xs.iterator.map(typeOf))
-      case _ =>
-        PType.AnyT
-
-  /** The type of the value that `v` is read as */
-  def typeOfJson(v: JSONValue): PType =
-    v match
       case _: JSONLong =>
         PType.Int64
       case _: JSONString =>
@@ -58,9 +46,9 @@ private[catalog] object TypeInference:
       case _: JSONDouble =>
         PType.Float64
       case a: JSONArray =>
-        listOf(a.v.iterator.map(typeOfJson))
-      case other =>
-        typeOf(JsonRows.toValue(other))
+        listOf(a.v.iterator.map(typeOf))
+      case o: JSONObject =>
+        structOf(JsonRows.fieldsOf(o).iterator.map((k, x) => k -> typeOf(x)).toList)
 
   private def listOf(elements: Iterator[PType]): PType = PType.ListT(
     elements.foldLeft(PType.Null: PType)(merge)
@@ -143,14 +131,14 @@ private[catalog] object TypeInference:
   /** A table of `rows`. Without `structs`, a column of objects has type any */
   def build(
       name: String,
-      rows: Seq[Map[String, Any]],
+      rows: Seq[Map[String, JSONValue]],
       columns: Seq[String],
       structs: Boolean
   ): (Schema, Batch) =
     val types = columns.map { c =>
       QueryToken.check()
       val t = columnType(
-        rows.iterator.map(r => typeOf(r.getOrElse(c, null))).foldLeft(PType.Null: PType)(merge)
+        rows.iterator.flatMap(_.get(c)).map(typeOf).foldLeft(PType.Null: PType)(merge)
       )
       if structs || !t.isNested then
         t
@@ -169,7 +157,7 @@ private[catalog] object TypeInference:
           if (n & 4095) == 0 then
             QueryToken.check()
           n += 1
-          valueAs(r.getOrElse(columns(i), null), types(i)) match
+          valueAs(r.get(columns(i)).map(JsonRows.toValue).orNull, types(i)) match
             case null =>
               b.addNull()
             case v =>
@@ -223,7 +211,7 @@ object JsonRows:
         val cols   = fields.map { f =>
           val b = VecBuilder(f.ptype, rows.size)
           rows.foreach { r =>
-            r.getOrElse(f.name, null) match
+            r.get(f.name).map(toValue).orNull match
               case null =>
                 b.addNull()
               case v: String if f.ptype != PType.Str && !f.ptype.isNested =>
@@ -245,12 +233,15 @@ object JsonRows:
 
   end toMemTable
 
-  private[catalog] def toRow(v: JSONValue): Map[String, Any] =
+  private[catalog] def toRow(v: JSONValue): Map[String, JSONValue] =
     v match
       case o: JSONObject =>
-        ListMap.from(o.v.map((k, x) => k -> toValue(x)))
+        fieldsOf(o)
       case other =>
-        ListMap(ValueColumn -> toValue(other))
+        ListMap(ValueColumn -> other)
+
+  /** The fields of `o`, the last value of each name */
+  private[catalog] def fieldsOf(o: JSONObject): ListMap[String, JSONValue] = ListMap.from(o.v)
 
   private[catalog] def toValue(v: JSONValue): Any =
     v match
