@@ -498,20 +498,24 @@ class MachineTasks(
       )
     }
 
-  // Takes back the tasks that wait for the lock of `machine` and could start on another one
+  // Gives the tasks that wait for the lock of `machine` to others where they can start now
   private def moveFrom(machine: String, candidates: Seq[Live]): Set[String] =
     if !isLocked(machine) then
       Set.empty
     else
       val usable = usableMachines()
-      val moved  = candidates.filter { t =>
-        val others = usable(t.job.jobId)
-        t.waitsForMachine && !others.contains(machine) &&
-        others.exists(placement.hasRoom(needsOf(t.task), _))
+      val moved  = candidates.filter(t =>
+        t.waitsForMachine && !usable(t.job.jobId).contains(machine) &&
+          placement.move(t.job.jobId, usable).isDefined
+      )
+      moved.foreach { t =>
+        newAttempt(t)
+        t.leaseUntil = clock() + leaseMillis
       }
-      moved.foreach(giveBack)
       if moved.nonEmpty then
+        // It may have made room for an older one
         dispatch()
+        lock.notifyAll()
       moved.map(_.job.jobId).toSet
 
   /** Adds output of a running task to its log */

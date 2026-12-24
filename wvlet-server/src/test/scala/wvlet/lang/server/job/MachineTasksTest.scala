@@ -200,12 +200,25 @@ class MachineTasksTest extends UniTest:
     }
     withEnv { e =>
       e.lease("big")
-      e.submit(TaskSpec("test"))
-      val l = e.lease("big").get
       e.lease("small")
-      // It may just be taking the lock
-      e.beatWaiting("big", l) shouldBe Nil
-      e.beatWaiting("big", l) shouldBe Seq(l.attempt)
+      e.submit(TaskSpec("s").withMachine("small"))
+      val s = e.run("small")
+      e.submit(TaskSpec("x").withMachine("small").withExclusive(true))
+      val ls = Seq(1, 2, 2).map { n =>
+        e.submit(TaskSpec("test").withCpus(n))
+        e.lease("big").get
+      }
+      // At first the runner may just be taking the lock. Then the older task holds the other
+      // machine, though there is room
+      e.beatWaiting("big", ls*) shouldBe Nil
+      e.beatWaiting("big", ls*) shouldBe Nil
+      e.finish(s, "small", TaskOutcome.EXITED, Some(0))
+      e.finish(e.run("small"), "small", TaskOutcome.EXITED, Some(0))
+      // Only as many as start there
+      e.beatWaiting("big", ls*) shouldBe ls.take(2).map(_.attempt)
+      Seq.fill(2)(e.run("small").attempt.jobId) shouldBe ls.take(2).map(_.attempt.jobId)
+      e.start(ls.head, "big") shouldBe false
+      e.start(ls.last, "big") shouldBe true
     }
   }
 

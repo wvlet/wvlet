@@ -99,9 +99,6 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
       }
       .toSeq
 
-  /** Whether `machine` can take a task beside those it has */
-  def hasRoom(needs: TaskNeeds, machine: String): Boolean = blocker(needs, machine).isEmpty
-
   // What keeps a task from starting on a machine that no older task holds
   private def blocker(needs: TaskNeeds, machine: String): Option[TaskWait] =
     val capacity   = machines(machine)
@@ -198,6 +195,24 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
     .foreach { (e, _) =>
       waiting += e.seq -> e
       seqs += e.taskId -> e.seq
+    }
+
+  /**
+    * Gives a task that didn't start to another machine, if it can start there now by the rules of
+    * [[startNext]]; else it stays where it is
+    */
+  def move(taskId: String, allowed: String => Seq[String]): Option[String] = placed
+    .get(taskId)
+    .flatMap { (e, from) =>
+      giveBack(taskId)
+      val to = walk(allowed)((_, _) => ()).collect {
+        case (next, machine) if next.taskId == taskId && machine != from =>
+          machine
+      }
+      waiting -= e.seq
+      seqs -= taskId
+      placed += taskId -> (e, to.getOrElse(from))
+      to
     }
 
 end TaskPlacement

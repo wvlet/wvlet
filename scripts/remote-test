@@ -28,7 +28,7 @@ EOF
 [ $# -gt 0 ] || usage
 case "$1" in -h | --help) usage ;; esac
 machines="${WVLET_TEST_MACHINES:-}"
-host="${WVLET_TEST_HOST:-$(set -- $machines; echo "${1#*=}")}"
+host="${WVLET_TEST_HOST:-$(set -- $machines; h="${1:-}"; echo "${h#*=}")}"
 [ -n "$host" ] || { echo "Set WVLET_TEST_HOST to the ssh host that runs the tests" >&2; exit 2; }
 dir="${WVLET_TEST_DIR:-wvlet-test}"
 cd "$(git rev-parse --show-toplevel)"
@@ -68,32 +68,38 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
   cli=("${WVLET_CLI:-wvlet}" job)
   server=(--server "$WVLET_TEST_QUEUE")
   if [ -n "${WVLET_TEST_MACHINE:-}" ]; then
-    pinned="$WVLET_TEST_MACHINE=$host"
+    pinned="${WVLET_TEST_HOST:+$WVLET_TEST_MACHINE=$WVLET_TEST_HOST}"
     for m in $machines; do [ "${m%%=*}" != "$WVLET_TEST_MACHINE" ] || pinned="$m"; done
+    [ -n "$pinned" ] || { echo "WVLET_TEST_MACHINES has no $WVLET_TEST_MACHINE" >&2; exit 2; }
     machines="$pinned" host="${pinned#*=}"
   fi
   [ -n "$machines" ] || { echo "Set WVLET_TEST_MACHINES or WVLET_TEST_MACHINE" >&2; exit 2; }
   "${cli[@]}" machines "${server[@]}" > "$tmp/machines" || true
+  answers=""
   for m in $machines; do
-    if grep -q "^${m%%=*}"$'\tconnected' "$tmp/machines"; then
+    if awk -F '\t' -v m="${m%%=*}" '$1 == m && $2 == "connected" { n = 1 } END { exit !n }' "$tmp/machines"; then
+      answers=1
       (send "${m#*=}" && echo "${m%%=*}" >> "$tmp/sent") &
     fi
   done
   wait
-  if [ -s "$tmp/sent" ]; then
+  if [ -n "$answers" ]; then
+    [ -s "$tmp/sent" ] || exit 1
+    # What host.py gives its containers, and a little more than its time limits
+    cpus=6 memory=16GB
+    [ "$1" != --full ] || cpus=18 memory=48GB
+    on=()
     # Any machine may get a task that names none, so each one must have the sources
-    if [ -z "${WVLET_TEST_MACHINE:-}" ] &&
-      [ -z "$(cut -f1 "$tmp/machines" | grep -vxFf "$tmp/sent" || true)" ]; then
-      on=()
-      echo "Sources sent to:" $(sort "$tmp/sent") >&2
-    else
-      # The one of them with the fewest tasks
-      machine=$(grep -Ff <(sed $'s/$/\tconnected/' "$tmp/sent") "$tmp/machines" | sort -t $'\t' -k3,3n | sed -n 1p | cut -f1)
+    if [ -n "${WVLET_TEST_MACHINE:-}" ] ||
+      ! awk -F '\t' 'NR == FNR { sent[$1]; next } !($1 in sent) { exit 1 }' "$tmp/sent" "$tmp/machines"; then
+      # The one of them with the fewest tasks. Fields: name, runner, "2 tasks", "12 of 20 CPUs"
+      machine=$(awk -F '\t' -v cpus="$cpus" 'NR == FNR { sent[$1]; next }
+        $1 in sent && $2 == "connected" { split($3, tasks, " "); split($4, c, " ")
+          if (c[3] >= cpus && (best == "" || tasks[1] + 0 < low)) { best = $1; low = tasks[1] + 0 } }
+        END { print best }' "$tmp/sent" "$tmp/machines")
+      [ -n "$machine" ] || { echo "None of these machines has $cpus CPUs:" $(cat "$tmp/sent") >&2; exit 1; }
       on=(-m "$machine")
     fi
-    # What host.py gives its containers, and a little more than its time limits
-    needs=(--cpus 6 --memory 16GB)
-    [ "$1" != --full ] || needs=(--cpus 18 --memory 48GB)
     job="" follower=""
     cancel() {
       trap - INT TERM HUP
@@ -102,7 +108,7 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
       exit 130
     }
     trap cancel INT TERM HUP
-    job=$("${cli[@]}" submit "${server[@]}" ${on[@]+"${on[@]}"} "${needs[@]}" --time-limit 45m -C '~' "$command" | cut -f1)
+    job=$("${cli[@]}" submit "${server[@]}" ${on[@]+"${on[@]}"} --cpus "$cpus" --memory "$memory" --time-limit 45m -C '~' "$command" | cut -f1)
     [ -n "$job" ] || exit 1
     echo "Job $job on ${machine:-any machine}" >&2
     for _ in $(seq 60); do

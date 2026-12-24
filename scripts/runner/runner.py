@@ -108,6 +108,7 @@ def supervise():
     if task["lock"]:
         # Open until this process ends. The command doesn't get it: what it leaves running can't
         # keep the machine
+        print("locking", flush=True)
         path = os.path.expanduser(task["lock"])
         lock = open(path, "a")
         if task["exclusive"]:
@@ -362,8 +363,11 @@ class Task:
         self.is_fed = True
         reader = threading.Thread(target=self.read_output, daemon=True)
         reader.start()
-        self.waits = True
-        locked = self.supervisor.stdout.readline().strip() == "locked"
+        answer = self.supervisor.stdout.readline().strip()
+        if answer == "locking":
+            self.waits = True
+            answer = self.supervisor.stdout.readline().strip()
+        locked = answer == "locked"
         self.waits = False
         if not locked:
             # Stopped while it waited for the lock, or the lock can't be opened, which the server
