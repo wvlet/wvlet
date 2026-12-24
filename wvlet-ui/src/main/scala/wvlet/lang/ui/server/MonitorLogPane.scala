@@ -14,6 +14,8 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import wvlet.lang.api.AnsiColor
+import wvlet.lang.api.AnsiSpan
 import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.monitor.MonitorLog
@@ -216,8 +218,42 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
     .flatMap(t => Try(Fmt.clock(Instant.parse(t))).toOption)
     .getOrElse("")
 
+  // Colors come from numbers only, as the output of a command isn't trusted
+  private def styled(s: AnsiSpan): RxElement =
+    def color(kind: String, c: Option[AnsiColor]): (Option[String], Option[String]) =
+      c match
+        case Some(AnsiColor.Named(i)) =>
+          (Some(s"wv-ansi--${kind}"), Some(s"--wv-ansi-${kind}: var(--wv-ansi-${i})"))
+        case Some(AnsiColor.Rgb(r, g, b)) =>
+          (
+            Some(s"wv-ansi--${kind} wv-ansi--${kind}-rgb"),
+            Some(s"--wv-ansi-${kind}: rgb(${r} ${g} ${b})")
+          )
+        case None =>
+          (None, None)
+    val (fgClass, fg) = color("fg", s.style.color)
+    val (bgClass, bg) = color("bg", s.style.background)
+    val classes       =
+      Seq(
+        fgClass,
+        bgClass,
+        Option.when(s.style.bold)("wv-ansi--bold"),
+        Option.when(s.style.dim)("wv-ansi--dim"),
+        Option.when(s.style.italic)("wv-ansi--italic"),
+        Option.when(s.style.underline)("wv-ansi--underline")
+      ).flatten
+    val colors = Seq(fg, bg).flatten
+    if classes.isEmpty then
+      span(s.text)
+    else if colors.isEmpty then
+      span(cls -> classes.mkString(" "), s.text)
+    else
+      span(cls -> classes.mkString(" "), styleAttr -> colors.mkString("; "), s.text)
+
+  end styled
+
   private def text(l: MonitorLog): RxElement =
-    val all    = LogLine.parse(l.text)
+    val all    = LogLine.parse(l.text, isCut = l.truncated)
     val lines  = all.takeRight(MaxLines)
     val errors = lines.count(_.isError)
     val timed  = lines.exists(_.at.isDefined)
@@ -256,7 +292,7 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
             else
               span()
             ,
-            span(cls -> "wv-mlog__text", line.text)
+            span(cls -> "wv-mlog__text", line.spans.map(styled))
           )
         )
       )

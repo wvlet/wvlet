@@ -13,6 +13,9 @@
  */
 package wvlet.lang.ui.server
 
+import wvlet.lang.api.AnsiColor
+import wvlet.lang.api.AnsiSpan
+import wvlet.lang.api.AnsiStyle
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobSpec
@@ -153,6 +156,12 @@ class MonitorModelTest extends UniTest:
       )
   }
 
+  private def line(at: Option[String], text: String, isError: Boolean) = LogLine(
+    at,
+    List(AnsiSpan(text)),
+    isError
+  )
+
   test("should split a log into lines with their times and errors") {
     val lines = LogLine.parse(
       "\uFEFF2026-12-24T05:29:40.7239482Z Current runner\r\n" +
@@ -161,13 +170,42 @@ class MonitorModelTest extends UniTest:
     )
     lines shouldBe
       Seq(
-        LogLine(Some("2026-12-24T05:29:40Z"), "Current runner", false),
-        LogLine(Some("2026-12-24T05:29:41Z"), "Run it", false),
-        LogLine(Some("2026-12-24T05:29:41Z"), "Error: Exit code 1.", true),
-        LogLine(None, "[error] bad <b>", true),
-        LogLine(None, "[info] 0 errors", false),
-        LogLine(None, "x.y.FooException: no", true)
+        line(Some("2026-12-24T05:29:40Z"), "Current runner", false),
+        line(Some("2026-12-24T05:29:41Z"), "Run it", false),
+        LogLine(
+          Some("2026-12-24T05:29:41Z"),
+          List(AnsiSpan("Error: "), AnsiSpan("Exit code 1.")),
+          true
+        ),
+        line(None, "[error] bad <b>", true),
+        line(None, "[info] 0 errors", false),
+        line(None, "x.y.FooException: no", true)
       )
+  }
+
+  test("should find errors in the text of a log without its colors") {
+    val e     = "\u001b"
+    val red   = AnsiStyle.plain.withColor(AnsiColor.Named(1))
+    val lines = LogLine.parse(
+      s"[${e}[31merror${e}[0m] bad\n2026-12-24T05:29:41Z ${e}[31m##[error]Exit\n" +
+        s"code 1${e}[0m\n2026-12-24T05:29:42Z 10%\r100%\r\n${e}[31m${e}[0m\nend"
+    )
+    lines shouldBe
+      Seq(
+        LogLine(None, List(AnsiSpan("["), AnsiSpan("error", red), AnsiSpan("] bad")), true),
+        LogLine(
+          Some("2026-12-24T05:29:41Z"),
+          List(AnsiSpan("Error: "), AnsiSpan("Exit", red)),
+          true
+        ),
+        LogLine(None, List(AnsiSpan("code 1", red)), false),
+        line(Some("2026-12-24T05:29:42Z"), "100%", false),
+        line(None, "end", false)
+      )
+    lines.head.text shouldBe "[error] bad"
+    // Cut within a color
+    LogLine.parse("1mhalf\nb", isCut = true) shouldBe Seq(line(None, "b", false))
+    LogLine.parse("one line", isCut = true) shouldBe Seq(line(None, "one line", false))
   }
 
   test("should leave gaps where no load was recorded") {
