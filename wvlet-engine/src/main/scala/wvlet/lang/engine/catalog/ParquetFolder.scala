@@ -324,6 +324,9 @@ private[catalog] final class ParquetFolder(
 
   end sampleColumn
 
+  // The files of one listing are all remote or all local
+  private def isRemote: Boolean = files.headOption.exists(_.isRemote)
+
   /**
     * One part per row group of every file that `spec` doesn't skip. Each file opens when its first
     * part runs and closes after its last, so that a folder of many files doesn't hold them all open
@@ -487,7 +490,8 @@ private[catalog] final class ParquetFolder(
           () => holders.foreach(_.close()),
           selected.flatMap(_._3.map(_._2)),
           bytes.result(),
-          buckets = buckets.result()
+          buckets = buckets.result(),
+          remote = isRemote
         )
       )
     end if
@@ -546,7 +550,8 @@ private[catalog] final class ParquetFolder(
               .foldLeft(Option(IndexedSeq.empty[Option[ColumnPartRange]]))((a, b) =>
                 a.zip(b).map(_ ++ _)
               ),
-          bucketOf.fold(IndexedSeq.empty)(b => kept.flatMap((i, groups) => groups.map(_ => b(i))))
+          bucketOf.fold(IndexedSeq.empty)(b => kept.flatMap((i, groups) => groups.map(_ => b(i)))),
+          remote = isRemote
         )
       )
 

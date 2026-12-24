@@ -291,7 +291,8 @@ private[catalog] final class DatasetFiles(
     ScanSplits(
       parts.map(_._1),
       () => opened.foreach(_.close()),
-      buckets = bucketColumn.fold(IndexedSeq.empty)(_ => parts.map(_._2))
+      buckets = bucketColumn.fold(IndexedSeq.empty)(_ => parts.map(_._2)),
+      remote = rowGroups.isDefined
     )
 
   end splitsOf

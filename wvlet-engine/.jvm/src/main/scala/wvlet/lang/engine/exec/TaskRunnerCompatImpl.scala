@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -36,6 +37,13 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
       TaskRunner.Sequential
     else
       ThreadPoolRunner(n)
+
+  def awaitingRemote[A](body: => A): A =
+    val pool = FairPool.current
+    if pool == null || !TaskGroup.lendsRemoteWaits then
+      body
+    else
+      pool.lend(body)
 
   def awaitNotify(lock: AnyRef): Unit = QueryToken.awaiting(() => lock.wait())
 
@@ -93,7 +101,11 @@ class ThreadPoolRunner(val parallelism: Int) extends TaskRunner:
 
   private lazy val fair: FairPool =
     fairStarted = true
-    FairPool(parallelism, daemons("wvlet-engine-fair"), FairTaskQueue())
+    FairPool(parallelism, daemons("wvlet-engine-fair"), FairTaskQueue(), maxSpares)
+
+  private val maxSpares = TaskRunner.maxSpareThreads(parallelism)
+
+  override def remoteWindow: Int = 2 * parallelism + maxSpares
 
   private def coordinatorThreads: Int = math.max(1, parallelism / 2)
 
@@ -192,22 +204,76 @@ end ThreadPoolRunner
   *
   * Queueing a task allocates, which fails when a query has filled the heap. Then the task fails
   * with that error and the worker goes on: a task that never ended would hang its query
+  *
+  * A worker whose task waits for a remote read lends its slot ([[lend]]): up to `maxSpares` more
+  * threads, started as needed, run the queued tasks meanwhile, so at most `n` tasks are started
+  * while they don't wait. A task whose wait ends goes on at once, without waiting for a slot, since
+  * the tasks that hold them may wait for a lock of its own. Until fewer than `n` run again, no
+  * worker takes another task
   */
 private[exec] final class FairPool(
     n: Int,
     threads: ThreadFactory,
-    queue: FairTaskQueue[PoolTask[?]] // Guarded by itself
+    queue: FairTaskQueue[PoolTask[?]], // Guarded by itself
+    maxSpares: Int = 0
 ):
   private val inbox   = ConcurrentLinkedQueue[(TaskGroup, PoolTask[?])]()
   private val permits = Semaphore(0) // One per submitted task not taken yet
   @volatile
   private var shutDown = false
 
-  // Workers blocked waiting for a task; counted only on that slow path, so busy workers pay nothing
-  private val idle = AtomicInteger(0)
+  // One per task that may run now; negative while tasks that waited for a remote read exceed them
+  private val slots = FairPool.Slots(n)
+  // Tasks waiting for a remote read
+  private val lent = AtomicInteger(0)
+  // The live threads beyond `n`
+  private val spares = ConcurrentHashMap.newKeySet[Thread]()
 
-  private val workers = Seq.fill(n)(threads.newThread(() => work()))
+  private val workers = Seq.fill(n)(threads.newThread(() => work(() => awaitTask())))
   workers.foreach(_.start())
+
+  /** The live threads beyond `n` */
+  def spareThreads: Int = spares.size
+
+  /** Run `body`, which waits for a remote read, while another thread may run a queued task */
+  def lend[A](body: => A): A =
+    lent.incrementAndGet()
+    slots.release()
+    try
+      addSpare()
+      body
+    finally
+      slots.take()
+      lent.decrementAndGet()
+
+  /** Start a thread when a task is queued, may run now, and no thread waits for one */
+  private def addSpare(): Unit =
+    if maxSpares > 0 && lent.get() > 0 && permits.availablePermits() > 0 &&
+      !permits.hasQueuedThreads && slots.availablePermits() > 0 && !shutDown
+    then
+      val t = spares.synchronized {
+        if spares.size >= maxSpares then
+          null
+        else
+          val t = threads.newThread(() => spare())
+          spares.add(t)
+          t
+      }
+      if t != null then
+        try
+          t.start()
+        catch
+          case _: Throwable =>
+            // Out of threads or memory: the task waits for a worker
+            spares.remove(t)
+
+  private def spare(): Unit =
+    try
+      work(() => permits.tryAcquire(FairPool.SpareIdleMillis, TimeUnit.MILLISECONDS))
+    finally
+      spares.remove(Thread.currentThread())
+      // A task submitted meanwhile may have counted on this thread
+      addSpare()
 
   def submit[A](g: TaskGroup, task: () => A): FutureTask[A] =
     if shutDown then
@@ -215,6 +281,8 @@ private[exec] final class FairPool(
     val f = PoolTask[A](task)
     inbox.add((g, f))
     permits.release()
+    if lent.get() > 0 then
+      addSpare()
     f
 
   /**
@@ -258,21 +326,25 @@ private[exec] final class FairPool(
   /** Busy workers and tasks no worker has taken yet */
   def load: TaskRunner.Load = TaskRunner.Load(
     threads = n,
-    busy = math.max(0, n - idle.get()),
-    waitingTasks = permits.availablePermits()
+    busy = math.min(n, n - slots.availablePermits()),
+    waitingTasks = permits.availablePermits() + slots.getQueueLength
   )
 
-  private def awaitTask(): Unit =
-    idle.incrementAndGet()
-    try permits.acquire()
-    finally idle.decrementAndGet()
+  private def awaitTask(): Boolean =
+    permits.acquire()
+    true
 
-  private def work(): Unit =
+  /** Run tasks, each time `await` has taken a permit, until it takes none */
+  private def work(await: () => Boolean): Unit =
+    FairPool.enter(this)
     var running = true
     while running do
       try
-        awaitTask()
-        runTasks()
+        running = await()
+        if running then
+          slots.acquire()
+          try runTasks()
+          finally slots.release()
       catch
         case _: InterruptedException =>
           running = false
@@ -283,13 +355,17 @@ private[exec] final class FairPool(
           LockSupport.parkNanos(FairPool.RetryNanos)
 
   /**
-    * Run tasks until none is queued. The caller holds a permit. Not a part of [[work]], whose frame
-    * would keep the last task's result, e.g. a large partial aggregation, while the worker is idle
+    * Run tasks until none is queued, or more than `n` run. The caller holds a permit and a slot.
+    * Not a part of [[work]], whose frame would keep the last task's result, e.g. a large partial
+    * aggregation, while the worker is idle
     */
   @noinline
   private def runTasks(): Unit =
     var p = take(null, 0L)
     while p != null do
+      // More tasks may have been queued than there were waiting threads
+      if lent.get() > 0 then
+        addSpare()
       // FutureTask keeps the task's exception for Handle.get
       try
         TaskGroup.withGroup(p.group)(p.task.run())
@@ -301,7 +377,7 @@ private[exec] final class FairPool(
       if !shutDown then
         Thread.interrupted()
       // One lock round per task while tasks are queued
-      if permits.tryAcquire() then
+      if slots.availablePermits() >= 0 && permits.tryAcquire() then
         p = take(p, nanos)
       else
         queue.synchronized(queue.finished(p, nanos))
@@ -310,11 +386,26 @@ private[exec] final class FairPool(
   def shutdown(): Unit =
     shutDown = true
     workers.foreach(_.interrupt())
+    spares.forEach(_.interrupt())
 
 end FairPool
 
 private[exec] object FairPool:
   private final val RetryNanos = 1000000L
+
+  // How long a spare thread waits for a task before it ends, with the Parquet buffers it keeps
+  private final val SpareIdleMillis = 5000L
+
+  private val currentPool = ThreadLocal[FairPool]()
+
+  /** The pool whose worker the current thread is, or null */
+  def current: FairPool = currentPool.get()
+
+  private def enter(p: FairPool): Unit = currentPool.set(p)
+
+  private final class Slots(n: Int) extends Semaphore(n):
+    /** Take a slot without waiting, also when none is left */
+    def take(): Unit = reducePermits(1)
 
 /** A task of a [[FairPool]], which the pool can fail when it can't run it */
 private[exec] final class PoolTask[A](task: () => A) extends FutureTask[A](() => task()):

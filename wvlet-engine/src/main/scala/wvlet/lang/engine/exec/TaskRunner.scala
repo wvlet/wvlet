@@ -25,6 +25,12 @@ trait TaskRunner:
   def submit[A](task: () => A): TaskRunner.Handle[A]
 
   /**
+    * How many tasks that wait for remote reads to submit ahead: twice `parallelism`, as for others,
+    * and one for each thread that may run while they wait
+    */
+  def remoteWindow: Int = 2 * parallelism
+
+  /**
     * Run a task that may itself wait for tasks of this runner (e.g. drain a plan with parallel
     * operators), on a coordinator thread outside the pool, so that pool threads never wait for pool
     * tasks. Runs the task when it is submitted, on the calling thread, where there are no threads
@@ -197,6 +203,17 @@ object TaskRunner extends TaskRunnerCompatImpl:
     .getOrElse(processors)
     .max(1)
 
+  /** The most Parquet buffers that a thread keeps between tasks, by the limits of uni's pools */
+  private final val ThreadBufferBytes = 56L * 1024 * 1024
+
+  /**
+    * How many threads a pool of `parallelism` threads may add while tasks wait for remote reads
+    * (`lend_remote_waits`): three times as many, whose buffers fit in an eighth of the max heap
+    */
+  def maxSpareThreads(parallelism: Int): Int =
+    val byHeap = Runtime.getRuntime.maxMemory() / 8 / ThreadBufferBytes
+    math.min(parallelism * 3L, byHeap).toInt
+
 end TaskRunner
 
 /** The platform's default task runner */
@@ -208,6 +225,12 @@ trait TaskRunnerCompat:
     * single thread, so there is never another thread to wait for
     */
   def awaitNotify(lock: AnyRef): Unit
+
+  /**
+    * Run `body`, which waits for a remote read. On a pool thread of a query with
+    * `lend_remote_waits`, another thread runs a queued task meanwhile
+    */
+  def awaitingRemote[A](body: => A): A
 
   /** Whether the current thread was interrupted, clearing its interrupt flag. Never on Scala.js */
   def takeInterrupt(): Boolean

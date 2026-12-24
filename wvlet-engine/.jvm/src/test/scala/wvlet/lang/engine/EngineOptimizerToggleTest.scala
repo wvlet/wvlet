@@ -538,6 +538,8 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.FairTaskScheduling -> "Changes which query's pool task runs next, not the plan",
     Optimization.FairCoordinators   ->
       "Changes which query's coordinator task runs next, not the plan",
+    // RemoteWaitTest checks the threads, and RemoteDatasetScanTest that the flag reaches them
+    Optimization.LendRemoteWaits -> "Changes how many remote reads are in flight, not the plan",
     // AggSpillTest checks that the flag keeps a spilling aggregation's input in memory
     Optimization.SpillAggregation ->
       "Changes whether aggregations past the spill threshold spill their input, not the plan",

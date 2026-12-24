@@ -274,7 +274,7 @@ end TableSource
   * row count of each part when the source knows it (e.g. from Parquet row-group metadata), and is
   * empty otherwise. `bytes` holds the estimated bytes reading each part holds at once (a Parquet
   * row group's decode, [[ScanDecodeBudget.rowGroupBytes]]) when the source knows them, and is empty
-  * otherwise
+  * otherwise. `remote` tells that reading a part waits for requests to another host
   */
 case class ScanSplits(
     parts: IndexedSeq[() => Iterator[Batch]],
@@ -282,7 +282,8 @@ case class ScanSplits(
     rows: IndexedSeq[Long] = IndexedSeq.empty,
     bytes: IndexedSeq[Long] = IndexedSeq.empty,
     ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None,
-    buckets: IndexedSeq[Int] = IndexedSeq.empty
+    buckets: IndexedSeq[Int] = IndexedSeq.empty,
+    remote: Boolean = false
 )
 
 object ScanSplits:
@@ -1670,7 +1671,8 @@ class ParquetSource(
             () => f.close(),
             groups.map(g => meta(g).numRows),
             groups.map(g => ParquetSource.decodeBytes(meta(g), read)),
-            column => groupRanges(column).map(rs => groups.map(rs))
+            column => groupRanges(column).map(rs => groups.map(rs)),
+            remote = isRemote
           )
         )
 

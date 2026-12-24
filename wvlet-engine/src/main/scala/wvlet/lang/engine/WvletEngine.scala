@@ -643,7 +643,10 @@ class WvletEngine(
     */
   def asQuery[A](body: => A): A =
     if optimizer.isEnabled(Optimization.FairTaskScheduling) then
-      TaskGroup.asQuery(fairCoordinators = optimizer.isEnabled(Optimization.FairCoordinators))(body)
+      TaskGroup.asQuery(
+        fairCoordinators = optimizer.isEnabled(Optimization.FairCoordinators),
+        lendsRemoteWaits = optimizer.isEnabled(Optimization.LendRemoteWaits)
+      )(body)
     else
       body
 

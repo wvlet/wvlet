@@ -115,8 +115,9 @@ class MorselOp(
   private val opened                   = mutable.ArrayBuffer.empty[ScanSplits]
   private var current: Iterator[Batch] = Iterator.empty
   private var streaming: Operator      = null
-  private val window                   = math.max(2, runner.parallelism * 2)
-  private var tailDone                 = false
+  // How many parts are in flight: more of them once some wait for remote reads
+  private var window   = math.max(2, runner.parallelism * 2)
+  private var tailDone = false
   // With a row goal, the parts of the current round and how many of them aren't submitted yet
   private var round     = 0
   private var roundLeft = Int.MaxValue
@@ -421,6 +422,8 @@ class MorselOp(
 
   /** Starts submitting the parts of seg */
   private def openParts(seg: Segment, s: ScanSplits): Unit =
+    if s.remote && TaskGroup.lendsRemoteWaits then
+      window = math.max(window, runner.remoteWindow)
     if rowGoal >= 0 && round == 0 then
       startRound(goalParts(s))
     opened += s

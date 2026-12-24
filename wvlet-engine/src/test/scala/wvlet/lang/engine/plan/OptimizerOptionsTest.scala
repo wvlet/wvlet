@@ -261,6 +261,7 @@ class OptimizerOptionsTest extends UniTest:
         "memory_accounting",
         "fair_task_scheduling",
         "fair_coordinators",
+        "lend_remote_waits",
         "spill_aggregation",
         "count_agg_routing",
         "compact_buffered_agg_input",
