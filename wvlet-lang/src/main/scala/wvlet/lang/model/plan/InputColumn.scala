@@ -17,6 +17,7 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.RelationType
@@ -225,6 +226,32 @@ private[lang] object JoinInput:
 
     subqueryInput(x).flatMap(source)
   end hiddenName
+
+  /** The [[hiddenName]] of a join input, unless it is one of the other inputs' `names` */
+  def addedName(x: Relation, names: Set[String]): Option[NameExpr] = hiddenName(x).filterNot(n =>
+    names.contains(n.leafName.toLowerCase)
+  )
+
+  /**
+    * `j` with the [[addedName]] of each input as its alias
+    *
+    * @param outerNames
+    *   the names, in lower case, of the inputs that `j` itself is joined to
+    */
+  def withHiddenNames(j: Join, outerNames: Set[String] = Set.empty): Join =
+    def input(side: Relation, other: Relation): Relation =
+      val names = outerNames ++ SqlGenerator.namesIn(other)
+      side match
+        case nested: Join =>
+          withHiddenNames(nested, names)
+        case _ =>
+          addedName(side, names).fold(side)(n => AliasedRelation(side, n, None, side.span))
+    val left  = input(j.left, j.right)
+    val right = input(j.right, j.left)
+    if (left eq j.left) && (right eq j.right) then
+      j
+    else
+      j.copy(left = left, right = right)
 
   /** The name that the columns of a join input `x` can be qualified with in SQL */
   def visibleName(x: Relation): Option[String] =

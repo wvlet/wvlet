@@ -88,6 +88,96 @@ class GroupedRowsTest extends UniTest:
           "(select k, s, list({k: k, s: s, n: n}) as r from t group by k, s) group by k"
       ),
       (
+        "read the rows of a group inside an expression",
+        "from t\ngroup by k\nselect k, _.count + array_length(_) as c",
+        "select k, count(*) + count(*) from t group by k"
+      ),
+      (
+        "read a column list inside an expression",
+        "from t\ngroup by k\nselect k, array_length(s) as c, n.sum + array_length(array_distinct(s)) as d",
+        "select k, count(*), sum(n) + count(distinct s) from t group by k"
+      ),
+      (
+        "read a column list under a lambda",
+        "from t\ngroup by k\nselect k, array_transform(n, x -> x + 1) as p",
+        "select k, list(n + 1) from t group by k"
+      ),
+      (
+        "read a column list in a condition",
+        "from t\ngroup by k\nselect k, (if _.count > 1 then s else null) as p",
+        "select k, case when count(*) > 1 then list(s) end from t group by k"
+      ),
+      (
+        "filter groups by an expression over their rows",
+        "from t\ngroup by k\nwhere array_length(_) > 1\nselect k, array_length(n) as c",
+        "select 'a', 2"
+      ),
+      (
+        "add the size of each group",
+        "from t\ngroup by k\nadd _.count as c, n.sum + 1 as total",
+        "select k, list({k: k, s: s, n: n}), count(*), sum(n) + 1 from t group by k"
+      ),
+      (
+        "add a column list",
+        "from t\ngroup by k\nadd s as names",
+        "select k, list({k: k, s: s, n: n}), list(s) from t group by k"
+      ),
+      (
+        "add a value of each group to the left",
+        "from t\ngroup by k\nadd to left _.count as c",
+        "select count(*), k, list({k: k, s: s, n: n}) from t group by k"
+      ),
+      (
+        "add a value of each group above a limit",
+        "from t\ngroup by k\nlimit 9\nadd _.count as c",
+        "select k, list({k: k, s: s, n: n}), count(*) from t group by k"
+      ),
+      (
+        "aggregate the grouping sets of a rollup",
+        "from t\ngroup by rollup(k, s)\nagg n.sum as total",
+        "select k, s, sum(n) from t group by rollup(k, s)"
+      ),
+      (
+        "aggregate the grouping sets of a cube",
+        "from t\ngroup by cube(k, s)\nagg _.count as c",
+        "select k, s, count(*) from t group by cube(k, s)"
+      ),
+      (
+        "aggregate groups above a limit",
+        "from t\ngroup by k\nlimit 9\nagg _.count as c, n.sum as total",
+        "select k, count(*), sum(n) from t group by k"
+      ),
+      (
+        "join groups by the name of the grouped table",
+        "from t\ngroup by k\njoin u on t.k = u.k",
+        "select g.k, r, u.k, w from (select k, list({k: k, s: s, n: n}) as r from t group by k) g join u on g.k = u.k"
+      ),
+      (
+        "join aggregated groups by the name of the grouped table",
+        "from t\ngroup by k\nagg n.sum as x\njoin u on t.k = u.k",
+        "select g.k, x, u.k, w from (select k, sum(n) as x from t group by k) g join u on g.k = u.k"
+      ),
+      (
+        "read a column list through an inlined cast",
+        "from t\ngroup by k\nselect k, array_length(s).to_string as c",
+        "select k, count(*)::varchar from t group by k"
+      ),
+      (
+        "replace a key by an added column of its name",
+        "from t\ngroup by k\nadd concat(k, '-', _.count) as k",
+        "select concat(k, '-', count(*)), list({k: k, s: s, n: n}) from t group by k"
+      ),
+      (
+        "replace a key by an added column of its name above a limit",
+        "from t\ngroup by k\nlimit 9\nadd concat(k, '-', _.count) as k",
+        "select concat(k, '-', count(*)), list({k: k, s: s, n: n}) from t group by k"
+      ),
+      (
+        "tell apart a grouped table and the same table in a later join",
+        "from t\ngroup by k\nleft join u on u.k = 'a'\nleft join t on t.k = u.k",
+        "select g.k, r, u.k, w, t.k, t.s, t.n from (select k, list({k: k, s: s, n: n}) as r from t group by k) g left join u on u.k = 'a' left join t on t.k = u.k"
+      ),
+      (
         "count groups",
         "from t\ngroup by k\ncount",
         "select count(*) from (select distinct k from t)"
@@ -569,6 +659,52 @@ class GroupedRowsTest extends UniTest:
     FlowRows.sqlFromSql(sql) shouldNotContain "list("
     intercept[WvletLangException](FlowRows.engineSql(sql)).getMessage shouldContain
       "must appear in the GROUP BY clause"
+  }
+
+  for (key, sqlKey) <- List(
+      "_.count desc"         -> "count(*) desc",
+      "n.max"                -> "max(n)",
+      "t.k"                  -> "t.k",
+      "array_length(n) desc" -> "count(*) desc",
+      "array_length(_) desc" -> "count(*) desc",
+      "n desc"               -> "list(n) desc"
+    )
+  do
+    test(s"sort groups by a value of the group: ${key}") {
+      // One row per group, so that the order of the rows doesn't matter
+      val flow     = s"${defs}from t\nwhere s is not null\ngroup by k\norder by ${key}, k\nselect k"
+      val expected = FlowRows.duckdb(
+        s"${cte}select k from t where s is not null group by k order by ${sqlKey}, k"
+      )
+      FlowRows.engine(flow) shouldBe expected
+      FlowRows.generated(flow) shouldBe expected
+      val bare = FlowRows.engine(flow.stripSuffix("\nselect k"))
+      bare.size shouldBe expected.size
+      bare.zip(expected).forall((r, k) => r.startsWith(k)) shouldBe true
+    }
+
+  test("sort groups with an added column by a value of the group") {
+    val flow =
+      s"${defs}from t\ngroup by k\nwhere n.sum != 4\nadd array_length(s) as c\norder by n.min desc"
+    val expected = FlowRows.duckdb(
+      s"${cte}select k, list({k: k, s: s, n: n}), count(*) from t group by k having sum(n) <> 4 order by min(n) desc"
+    )
+    FlowRows.engine(flow).map(_.sorted) shouldBe expected.map(_.sorted)
+    FlowRows.generated(flow).map(_.sorted) shouldBe expected.map(_.sorted)
+  }
+
+  test("leave the column of a function that may be an aggregate of the target") {
+    val sql = FlowRows.sql(
+      s"${defs}from t\ngroup by k\nagg st_union_agg(n) as x, coalesce(st_union_agg(n), 0) as y"
+    )
+    sql shouldContain "st_union_agg(n) as x"
+    sql shouldContain "coalesce(st_union_agg(n), 0) as y"
+    sql shouldNotContain "list("
+  }
+
+  test("run the SQL of grouped rows on the engine") {
+    val flow = s"${defs}from t\ngroup by k"
+    unordered(FlowRows.engineSql(FlowRows.sql(flow))) shouldBe unordered(FlowRows.engine(flow))
   }
 
 end GroupedRowsTest

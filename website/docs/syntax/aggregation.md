@@ -104,6 +104,16 @@ group by category
 select category, _ as items, value, value.sum as total
 ```
 
+These values also work inside a larger expression, and in `where`, `order by`, and `add`:
+
+```wvlet
+from sales
+group by category
+where _.count > 1
+add array_length(array_distinct(value)) as distinct_values
+order by value.sum desc
+```
+
 After a join, a row has one struct per joined table, under the name of the table, and the columns that you add after the join come next to them:
 
 ```wvlet

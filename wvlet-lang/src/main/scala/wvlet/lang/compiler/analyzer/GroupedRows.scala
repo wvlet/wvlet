@@ -530,6 +530,84 @@ object GroupedRows:
           List(k)
   }
 
+  /** Whether `e` over a grouping reads the rows of the group (`_`), outside of its aggregates */
+  def readsRowList(e: Expression): Boolean =
+    e match
+      case _: ContextInputRef =>
+        true
+      case _: WindowApply | _: SubQueryExpression =>
+        false
+      case _ if SqlGenerator.isAggregateCall(e) =>
+        false
+      case _ =>
+        e.children.exists(readsRowList)
+
+  /**
+    * `e` over a grouping, with `rowsOf` in place of `_`, `listOf` of each column that isn't a key,
+    * and `aggregateOf` of each aggregate. A function that the engine doesn't have may be an
+    * aggregate of the target, so the columns that it takes stay as they are
+    */
+  def readGroup(
+      e: Expression,
+      isKey: Expression => Boolean,
+      isColumn: NameExpr => Boolean,
+      rowsOf: () => Expression,
+      listOf: Expression => Expression,
+      aggregateOf: Expression => Expression
+  ): Expression =
+    def read(x: Expression, variables: Set[String]): Expression =
+      def go(y: Expression): Expression = read(y, variables)
+      x match
+        case _: ContextInputRef =>
+          rowsOf()
+        case _: SubQueryExpression | _: GroupingKey =>
+          x
+        case _: WindowApply =>
+          aggregateOf(x)
+        case f: FunctionApply if f.window.isDefined =>
+          aggregateOf(f)
+        case _ if SqlGenerator.isAggregateCall(x) =>
+          aggregateOf(x)
+        case _ if SqlGenerator.callsUnknownFunction(x) && !readsRowList(x) =>
+          aggregateOf(x)
+        case i: Identifier if variables.contains(i.leafName) =>
+          i
+        case _ if isKey(x) =>
+          x
+        case i: Identifier =>
+          if isColumn(i) then
+            listOf(i)
+          else
+            i
+        case d @ DotRef(q, name, _, _) =>
+          q match
+            case i: Identifier
+                if !variables.contains(i.leafName) && !isColumn(i) && isColumn(name) =>
+              listOf(d)
+            case _ =>
+              d.copy(qualifier = go(q))
+        case l: LambdaExpr =>
+          l.copy(body = read(l.body, variables ++ l.args.map(_.leafName)))
+        case f: FunctionApply =>
+          val base =
+            f.base match
+              case d: DotRef =>
+                d.copy(qualifier = go(d.qualifier))
+              case other =>
+                other
+          val args = f.args.map(a => a.copy(value = go(a.value)))
+          if (base eq f.base) && args.zip(f.args).forall((a, b) => a.value eq b.value) then
+            f
+          else
+            f.copy(base = base, args = args)
+        case _ =>
+          x.mapChildExpressions(go)
+      end match
+    end read
+    read(e, Set.empty)
+
+  end readGroup
+
   /** The keys of `g` as columns, where `nameOf` names those that the query doesn't */
   def keyItems(g: GroupBy, nameOf: Expression => String): List[Attribute] = distinctKeys(g, nameOf)
     .map(k => SingleColumn(keyName(k, nameOf), k.child, NoSpan))

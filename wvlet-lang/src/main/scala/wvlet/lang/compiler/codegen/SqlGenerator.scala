@@ -14,6 +14,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SQLDialect
+import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.SyntaxTreeNode
@@ -516,6 +517,49 @@ object SqlGenerator:
         AggregationFunctions.operandsOf(other).isDefined
 
   /**
+    * The words of SQL that a parenthesis may follow in an inlined function, which name no function
+    */
+  private val sqlForms: Set[String] = Set(
+    "and",
+    "between",
+    "case",
+    "cast",
+    "else",
+    "extract",
+    "in",
+    "is",
+    "like",
+    "not",
+    "or",
+    "then",
+    "try_cast",
+    "when"
+  )
+
+  /** Whether `e` calls a function that is neither an aggregate nor one that the engine has */
+  private[lang] def callsUnknownFunction(e: Expression): Boolean =
+    def isUnknown(name: String): Boolean =
+      !WvletEngineFunctionNames.names.contains(name.toLowerCase) &&
+        !sqlForms.contains(name.toLowerCase) && !AggregationFunctions.isAggregateCall(name)
+    e match
+      case f: FunctionApply =>
+        f.base match
+          case n: NameExpr =>
+            isUnknown(n.leafName)
+          case _ =>
+            false
+      case i: InterpolatedString =>
+        i.parts
+          .exists {
+            case s: StringPart =>
+              calledName.findAllMatchIn(s.stringValue).exists(m => isUnknown(m.group(1)))
+            case _ =>
+              false
+          }
+      case _ =>
+        false
+
+  /**
     * The sort key `e` of a flow `order by` with the columns that the select list `items` computes
     * or renames written out, so that it reads them where SQL would read the input columns: SQL
     * resolves the names inside an ORDER BY expression, such as a window, against the input of the
@@ -797,7 +841,7 @@ object SqlGenerator:
       }
 
   /** The names of the inputs of a join, in lower case */
-  private def namesIn(x: Relation): Set[String] =
+  private[lang] def namesIn(x: Relation): Set[String] =
     x match
       case a: AliasedRelation =>
         Set(a.alias.leafName.toLowerCase)
@@ -2499,13 +2543,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       accepted: Boolean
   )(using sc: SyntaxContext): Doc =
     if accepted then
-      val (items, input) = aggregationItems(s)
+      val (items, input) = aggregationItems(s, merged.orderBy)
       s.child match
         case g: GroupBy =>
           relation(
             input,
             merged.copy(
               selectItems = items,
+              orderBy = groupSortKeys(merged.orderBy, g, items),
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct
             )
@@ -2516,6 +2561,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             input,
             merged.copy(
               selectItems = items,
+              orderBy = groupSortKeys(merged.orderBy, g, items),
               groupingKeys = g.groupingKeys,
               groupByDistinct = g.distinct,
               having = h :: merged.having
@@ -2542,14 +2588,35 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     isOwned = isAggregateCall
   )
 
+  /** `keys` over the groups of `g`, except for the names of the select list `items` */
+  private def groupSortKeys(keys: List[SortItem], g: GroupBy, items: List[Attribute])(using
+      SyntaxContext
+  ): List[SortItem] =
+    if g.isSql || keys.isEmpty then
+      keys
+    else
+      val names = items.flatMap(SqlGenerator.outputName(_)).map(_.toLowerCase).toSet
+      keys.map { k =>
+        k.sortKey match
+          case i: Identifier if names.contains(i.leafName.toLowerCase) =>
+            k
+          case key =>
+            k.copy(sortKey = sortedHaving(Filter(g, key, NoSpan), g).filterExpr)
+      }
+
   /** `having` with the order of a sorted input in its aggregates that depend on it */
   private def sortedHaving(having: Filter, g: GroupBy)(using SyntaxContext): Filter =
-    if OrderedAggregates.isIn(having.filterExpr) && !g.isSql then
-      having.copy(filterExpr =
-        OrderedAggregates.sorted(having.filterExpr, rowsBelow(g.child).order, dbType)
-      )
-    else
+    if g.isSql then
       having
+    else
+      val cond = having.filterExpr
+      if readsGroup(cond, g) then
+        val (rows, input) = groupedRows(g.child)
+        having.copy(filterExpr = groupValue(cond, g, rows, input.order))
+      else if OrderedAggregates.isIn(cond) then
+        having.copy(filterExpr = OrderedAggregates.sorted(cond, rowsBelow(g.child).order, dbType))
+      else
+        having
 
   /**
     * `selected` over the groups of `g`, and the input that they and the conditions `having` read:
@@ -2560,36 +2627,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       sc: SyntaxContext
   ): (List[Attribute], Relation) =
     val items     = GroupedRows.expandStars(selected, g, e => formatter.render(0, expr(e)))
-    val readsRows = !g.isSql && items.exists(isGroupedItem(_, g))
+    val values    = items ++ having
+    val readsRows = !g.isSql && values.exists(readsGroup(_, g))
     if readsRows && !returnsGroupedRows then
       groupedRowsNotSupported(g)
-    if !readsRows && !(
-        items ++ having
-      ).exists(OrderedAggregates.isIn)
-    then
+    if g.isSql || (!readsRows && !values.exists(OrderedAggregates.isIn)) then
       (items, g.child)
     else
-      val rows  = Option.when(readsRows && items.exists(GroupedRows.isRows))(groupedRows(g.child))
-      val input = rows.map(_._2).getOrElse(rowsBelow(g.child))
+      val (rows, input) =
+        if values.exists(GroupedRows.readsRowList) then
+          groupedRows(g.child)
+        else
+          (NullLiteral(NoSpan), rowsBelow(g.child))
       if !readsRows && input.order.isEmpty then
         (items, g.child)
       else
         val lists = items.map {
-          case c @ SingleColumn(name, _: ContextInputRef, _) if rows.isDefined =>
-            val alias =
-              if name.isEmpty then
-                NameExpr.fromString(GroupedRows.ColumnName)
-              else
-                name
-            c.copy(nameExpr = alias, expr = aggregateCall(listFunction, rows.get._1, input.order))
+          case c: SingleColumn if readsGroup(c, g) =>
+            val value = groupValue(c.expr, g, rows, input.order)
+            if c.nameExpr.nonEmpty then
+              c.copy(expr = value)
+            else
+              val name =
+                c.expr match
+                  case _: ContextInputRef =>
+                    GroupedRows.ColumnName
+                  case column: (Identifier | DotRef) =>
+                    column.leafName
+                  case e =>
+                    formatter.render(0, expr(e))
+              c.copy(nameExpr = NameExpr.fromString(name), expr = value)
           case item =>
-            columnList(item, g, input.order) match
-              case same if same eq item =>
-                OrderedAggregates.sorted(item, input.order, dbType)
-              case list =>
-                list
+            OrderedAggregates.sorted(item, input.order, dbType)
         }
         (lists, input.child)
+    end if
 
   end groupedItems
 
@@ -2604,33 +2676,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           structOfInput(in, columns)
     )
 
-  private def isGroupedItem(item: Attribute, g: GroupBy)(using SyntaxContext): Boolean =
-    GroupedRows.isRows(item) || !(
-      columnList(item, g, Nil) eq item
-    )
-
-  /** `price` over a `group by` whose key it isn't: the list of its values in each group */
-  private def columnList(item: Attribute, g: GroupBy, order: List[SortItem])(using
-      SyntaxContext
-  ): Attribute =
-    lazy val keys = GroupedRows.GroupKeys(g, e => formatter.render(0, expr(e)))
-    item match
-      case c @ SingleColumn(_, column: (Identifier | DotRef), _)
-          if !g.isSql && keys.nameOf(column).isEmpty &&
-            !SqlGenerator.outputName(c).exists(keys.isSelectAlias) && g
-              .child
-              .relationType
-              .fields
-              .exists(_.name.name.equalsIgnoreCase(column.leafName)) =>
-        val name =
-          if c.nameExpr.isEmpty then
-            NameExpr.fromString(column.leafName)
-          else
-            c.nameExpr
-        c.copy(nameExpr = name, expr = aggregateCall(listFunction, column, order))
-      case other =>
-        other
-
   private def aggregateCall(
       name: String,
       arg: Expression,
@@ -2643,6 +2688,70 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     None,
     NoSpan
   )
+
+  /** Whether `e` over the groups of `g` reads more than keys and aggregates */
+  private def readsGroup(e: Expression, g: GroupBy)(using SyntaxContext): Boolean =
+    var reads = false
+    val value =
+      e match
+        case c: SingleColumn =>
+          c.expr
+        case other =>
+          other
+    val found = NullLiteral(NoSpan)
+    readGroup(
+      value,
+      g,
+      () =>
+        reads = true
+        found
+      ,
+      _ =>
+        reads = true
+        found
+      ,
+      identity
+    )
+    // `group by x select x = n` names a column that the key reads
+    val isKeyColumn =
+      e match
+        case c: SingleColumn if reads =>
+          val keys = GroupedRows.GroupKeys(g, k => formatter.render(0, expr(k)))
+          SqlGenerator.outputName(c).exists(keys.isSelectAlias)
+        case _ =>
+          false
+    reads && !isKeyColumn
+
+  end readsGroup
+
+  /** The value of `e` in each group of `g`, whose rows are `rows` in the order of `order` */
+  private def groupValue(e: Expression, g: GroupBy, rows: Expression, order: List[SortItem])(using
+      SyntaxContext
+  ): Expression = readGroup(
+    e,
+    g,
+    () => aggregateCall(listFunction, rows, order),
+    c => aggregateCall(listFunction, c, order),
+    a => OrderedAggregates.sorted(a, order, dbType)
+  )
+
+  private def readGroup(
+      e: Expression,
+      g: GroupBy,
+      rowsOf: () => Expression,
+      listOf: Expression => Expression,
+      aggregateOf: Expression => Expression
+  )(using SyntaxContext): Expression =
+    lazy val keys    = GroupedRows.GroupKeys(g, k => formatter.render(0, expr(k)))
+    lazy val columns = g.child.relationType.fields.map(_.name.name.toLowerCase).toSet
+    GroupedRows.readGroup(
+      e,
+      keys.nameOf(_).isDefined,
+      c => columns.contains(c.leafName.toLowerCase),
+      rowsOf,
+      listOf,
+      aggregateOf
+    )
 
   /** The keys whose names are not those of the columns they read */
   private def namedKeys(groupingKeys: List[GroupingKey]): List[SingleColumn] = groupingKeys
@@ -3056,10 +3165,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * The select list of the aggregation `s`, with the named keys of its GroupBy written out, and
     * the input that it reads
     */
-  private def aggregationItems(s: Selection)(using SyntaxContext): (List[Attribute], Relation) =
+  private def aggregationItems(s: Selection, order: List[SortItem] = Nil)(using
+      SyntaxContext
+  ): (List[Attribute], Relation) =
     def itemsOver(g: GroupBy, having: List[Expression]): (List[Attribute], Relation) =
       def over(keys: List[Attribute], items: List[Attribute]): (List[Attribute], Relation) =
-        val (lists, input) = groupedItems(items, g, having)
+        val (lists, input) = groupedItems(items, g, having ++ order.map(_.sortKey))
         (keys ++ lists.map(readGroupingKeys(_, g)), input)
       s match
         case p: Project =>
@@ -3329,10 +3440,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
         case _ =>
           val d = relation(side, SQLBlock())(using InFromClause)
-          JoinInput
-            .hiddenName(side)
-            .filterNot(n => names.contains(n.leafName.toLowerCase))
-            .fold(d)(n => group(wl(d, "as", expr(n))))
+          JoinInput.addedName(side, names).fold(d)(n => group(wl(d, "as", expr(n))))
     val l          = input(j.left, j.right)
     val rightInput = input(j.right, j.left)
     // Without a condition that follows, only parentheses keep the inputs of a nested join together
@@ -3504,7 +3612,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       "any_value"
 
   private object SelectOverGroupsAt:
-    def unapply(s: Selection)(using SyntaxContext): Option[Relation] = SelectOverGroups.rewrite(
+    def unapply(s: Relation)(using SyntaxContext): Option[Relation] = SelectOverGroups.rewrite(
       s,
       e => formatter.render(0, expr(e)),
       returnsGroupedRows
@@ -3721,7 +3829,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     if block.selectItems.isEmpty then
       defaultGroupItems(g)
     else
-      groupedItems(block.selectItems, g, block.having.map(_.filterExpr))
+      groupedItems(
+        block.selectItems,
+        g,
+        block.having.map(_.filterExpr) ++ block.orderBy.map(_.sortKey)
+      )
 
   private def groupBy(g: GroupBy, block: SQLBlock)(using sc: SyntaxContext): Doc =
     // Translate GroupBy node without any projection (select) to Agg node
@@ -3729,6 +3841,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items))) then
       val newBlock = block.copy(
         selectItems = items,
+        orderBy = groupSortKeys(block.orderBy, g, items),
         groupingKeys = g.groupingKeys,
         groupByDistinct = g.distinct,
         having = block.having.map(sortedHaving(_, g))

@@ -283,6 +283,7 @@ object WvletEngineFunctionNames:
     "strlen",
     "strpos",
     "strptime",
+    "struct_pack",
     "substr",
     "substring",
     "suffix",

@@ -20,6 +20,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.parser.WvletToken.isQueryDelimiter
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Name
@@ -3760,7 +3761,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     def findGroupingKeys(r: Relation): List[GroupingKey] =
       r match
         case g: GroupBy =>
-          g.groupingKeys
+          GroupedRows.keysOf(g.groupingKeys)
         case f: FilteringRelation =>
           findGroupingKeys(f.child)
         case _ =>
