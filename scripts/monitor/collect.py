@@ -10,6 +10,7 @@ import collections
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -21,6 +22,9 @@ from pathlib import Path
 SAMPLER = Path(__file__).resolve().parent / "sampler.py"
 MAX_STATEMENT = 60_000  # bytes. The server refuses a request over 64 KB
 MAX_PENDING = 1000  # transactions kept per source while the server doesn't answer
+MAX_ATTEMPTS = 10  # for a transaction that the server fails on, rather than one it can't take now
+
+stopping = threading.Event()
 
 
 def say(*words):
@@ -92,26 +96,39 @@ def unreachable_statements(host, error, checked_at):
         {"name": host, "kind": "machine", "reachable": False, "checked_at": checked_at, "error": error[-300:]}])
 
 
+class ServerFailure(OSError):
+    """The server failed on a statement, which may or may not work the next time"""
+
+
 class Server:
     def __init__(self, url):
         self.url = url.rstrip("/") + "/v1/statement"
 
     def run(self, query):
         """Runs a statement without a result. Raises OSError when the server can't run it now, else ValueError"""
-        body = json.dumps({"query": query, "language": "wvlet", "waitMillis": 30000, "source": "wvlet-monitor"}).encode()
+        body = json.dumps({"query": query, "language": "wvlet", "waitMillis": 30000, "source": "wvlet-monitor"},
+                          ensure_ascii=False).encode()
         if len(body) > MAX_STATEMENT:
             raise ValueError(f"statement of {len(body)} bytes")
         headers = {"Content-Type": "application/json"}
         if os.environ.get("WVLET_TOKEN"):
             headers["Authorization"] = "Bearer " + os.environ["WVLET_TOKEN"]
         try:
-            with urllib.request.urlopen(urllib.request.Request(self.url, body, headers), timeout=60) as answer:
-                if answer.status == 202:
-                    raise OSError("the server is busy")
+            url = self.url
+            for _ in range(20):
+                with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=60) as answer:
+                    if answer.status != 202:
+                        return
+                    # Still running. Wait for this one, as a second copy could overtake a later sample
+                    query, slug = answer.headers["X-Wvlet-Query-Id"], answer.headers["X-Wvlet-Slug"]
+                    url, body = f"{self.url}/{query}/{slug}/batch/0?wait=30000", b""
+            raise ValueError("a statement ran for more than 10 minutes")
         except urllib.error.HTTPError as e:
             message = e.read().decode(errors="replace")[:500]
             if e.code == 429 or "COMMIT_CONFLICT" in message:
                 raise OSError(message)
+            if e.code >= 500:
+                raise ServerFailure(f"{e.code} {message}")
             raise ValueError(f"{e.code} {message}")
 
 
@@ -121,7 +138,7 @@ class Writer:
     def __init__(self, server, name):
         self.server, self.name = server, name
         self.pending, self.changed = collections.deque(maxlen=MAX_PENDING), threading.Condition()
-        self.sending, self.failing = False, False
+        self.sending, self.failures = False, 0
         threading.Thread(target=self.send, daemon=True).start()
 
     def add(self, statements):
@@ -136,17 +153,21 @@ class Writer:
                 query, self.sending = self.pending.popleft(), True
             try:
                 self.server.run(query)
-                if self.failing:
+                if self.failures:
                     say(self.name, "is recorded again")
-                self.failing = False
+                self.failures = 0
             except OSError as e:  # writes are keyed, so running one twice changes nothing
-                if not self.failing:
+                if not self.failures:
                     say(self.name, "can't be recorded now, will retry:", e)
-                self.failing = True
-                with self.changed:
-                    if len(self.pending) < MAX_PENDING:
-                        self.pending.appendleft(query)
-                time.sleep(5)
+                self.failures += 1
+                if isinstance(e, ServerFailure) and self.failures >= MAX_ATTEMPTS:
+                    say(self.name, "lost a sample:", e)
+                    self.failures = 0
+                else:
+                    with self.changed:
+                        if len(self.pending) < MAX_PENDING:
+                            self.pending.appendleft(query)
+                    time.sleep(5)
             except ValueError as e:
                 say(self.name, "lost a sample:", e)
             with self.changed:
@@ -174,6 +195,8 @@ class Host(threading.Thread):
     def run(self):
         while True:
             error = self.follow()
+            if stopping.wait(0.5):
+                return  # Ctrl-C also ends ssh. The machine is fine
             self.writer.add(unreachable_statements(self.config["name"], error, now()))
             if self.reachable is not False:
                 say(self.config["name"], "is unreachable:", error)
@@ -222,24 +245,23 @@ def main():
     parser.add_argument("config")
     parser.add_argument("--for", dest="seconds", type=float, help="stop after this time")
     args = parser.parse_args()
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: stopping.set())
     config = json.loads(Path(args.config).read_text())
     server = Server(config.get("server", "http://localhost:9090"))
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
     begin, cleaned = time.time(), 0
-    try:
-        while not args.seconds or time.time() - begin < args.seconds:
-            if time.time() - cleaned > 86400:
-                try:
-                    delete_old(server, config.get("keep_days", 90))
-                    cleaned = time.time()
-                except (OSError, ValueError) as e:
-                    say("can't delete old rows:", e)
-                    cleaned = time.time() - 86400 + 600
-            time.sleep(1)
-    except KeyboardInterrupt:
-        pass
+    while not stopping.wait(1) and (not args.seconds or time.time() - begin < args.seconds):
+        if time.time() - cleaned > 86400:
+            try:
+                delete_old(server, config.get("keep_days", 90))
+                cleaned = time.time()
+            except (OSError, ValueError) as e:
+                say("can't delete old rows:", e)
+                cleaned = time.time() - 86400 + 600
+    stopping.set()
     for host in hosts:
         host.writer.drain(10)
         if host.process:

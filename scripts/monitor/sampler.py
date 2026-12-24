@@ -12,20 +12,25 @@ import time
 from pathlib import Path
 
 MAX_COMMAND = 500  # characters
-MAX_TASKS = 30  # per sample: a statement must stay under the server's limit of 64 KB
+MAX_FOLDER = 200
+MAX_TASKS = 25  # per sample: a statement must stay under the server's limit of 64 KB
 MAX_FINISHED = 10  # per sample; the next ones report the rest
 FINISHED_DAYS = 14
 
-SECRET_NAME = r"[\w.-]*(?:token|secret|passw|pwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|auth)[\w.-]*"
+SECRET_NAME = (r"(?<![\w.-])[\w.-]*(?:token|secret|passw|pwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|auth)"
+               r"[\w.-]*")
 VALUE = r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"&;|]+)"
 SECRETS = [
-    (re.compile(rf"(?i)({SECRET_NAME}\s*[=:]\s*)(?:(?:bearer|basic)\s+)?{VALUE}"), r"\1***"),
-    (re.compile(rf"(?i)(--?{SECRET_NAME}\s+){VALUE}"), r"\1***"),
+    (re.compile(r"(?i)(authorization['\"]?\s*[=:]\s*['\"]?)[^'\"]+"), r"\1***"),
+    (re.compile(rf"(?i)({SECRET_NAME}['\"]?\s*[=:]\s*)(?:(?:bearer|basic)\s+)?{VALUE}"), r"\1***"),
+    (re.compile(rf"(?i)({SECRET_NAME}\s+){VALUE}"), lambda m: m[1] + "***" if m[1].startswith("-") else m[0]),
+    (re.compile(rf"(?i)(\b(?:sshpass|mysql\w*|mariadb\w*|login)\b[^|;&]*?\s-p\s*){VALUE}"), r"\1***"),
+    (re.compile(r"(?<!\S)((?:-u|--user|--proxy-user)[\s=]*['\"]?[^\s:'\"/]+:)[^\s'\"]+"), r"\1***"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]{8,}"), r"\1 ***"),
-    (re.compile(r"(\w+://)[^/\s@]+@"), r"\1***@"),
+    (re.compile(r"(://)[^/\s@]+@"), r"\1***@"),
     (re.compile(r"\b(?:gh[a-z]_|github_pat_|sk-|xox[a-z]-|glpat-|AKIA|AIza|eyJ)[\w.-]{8,}"), "***"),
     # A long word that mixes cases and digits, unlike a path, a branch, or a commit
-    (re.compile(r"(?<![\w/.-])(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[\w+=-]{32,}(?![\w/.])"), "***"),
+    (re.compile(r"(?<![\w/.+=-])(?=[\w+=-]*\d)(?=[\w+=-]*[a-z])(?=[\w+=-]*[A-Z])[\w+=-]{32,}(?![\w/.])"), "***"),
 ]
 
 
@@ -37,11 +42,20 @@ def redact(text):
 
 def command_text(argv):
     """The command line without secrets, on one line"""
-    words = []
+    words, size = [], 0
     for word in argv:
-        if words and re.fullmatch(rf"(?i)--?{SECRET_NAME}", words[-1]):
+        if len(word) > 4 * MAX_COMMAND:
+            # Cut before the patterns run, and not within a word, which could leave half a secret
+            word = re.sub(r"\S*$", "", word[:4 * MAX_COMMAND]) + "…"
+        name = re.match(r"([\w.-]+)=", word)
+        if words and words[-1].startswith("-") and re.fullmatch(rf"(?i){SECRET_NAME}", words[-1]):
             word = "***"
-        words.append(word if word == "***" else redact(word))
+        elif name and re.fullmatch(rf"(?i){SECRET_NAME}", name[1]):
+            word = name[0] + "***"
+        words.append(word if word.endswith("***") else redact(word))
+        size += len(word)
+        if size > 4 * MAX_COMMAND:
+            break
     # Redacted as one text too, for a secret that spans words
     text = redact(" ".join(w if re.fullmatch(r"[\w@%+=:,./*$~-]+", w) else shlex.quote(w) for w in words))
     text = re.sub(r"[\s\x00-\x1f\x7f]+", " ", text).strip()
@@ -86,7 +100,7 @@ class Machine:
 
     def folder(self, pid):
         try:
-            return os.readlink(self.root / f"proc/{pid}/cwd")
+            return os.readlink(self.root / f"proc/{pid}/cwd")[:MAX_FOLDER]
         except OSError:
             return None
 
@@ -135,30 +149,34 @@ class Machine:
 class Tasks:
     def __init__(self, machine, host, locks, test_dir):
         self.machine, self.host, self.locks, self.test_dir = machine, host, locks, test_dir
-        self.owners = {}  # the pid of a lock whose flock process is gone -> the process that holds it
+        self.owners = {}  # the pid of a lock record -> (the process that locks, the task's id)
         self.reported = {}  # a finished test run -> the time of its status file
 
     def sample(self):
         runs = self.test_runs()
         tasks, seen = list(runs.values()), set()
         for path in self.locks:
-            for pid, exclusive, waiting in self.machine.lock_records(path):
+            records = self.machine.lock_records(path)
+            waiters = {pid for pid, _, waiting in records if waiting}
+            waiters |= {stat[0] for stat in map(self.machine.stat, waiters) if stat}
+            for pid, exclusive, waiting in records:
                 seen.add(pid)
                 if pid in runs:
                     runs[pid]["mode"] = "exclusive" if exclusive else "shared"
                 else:
-                    tasks.append(self.lock_user(path, pid, exclusive, waiting))
+                    tasks.append(self.lock_user(path, pid, exclusive, waiting, waiters))
         self.owners = {pid: owner for pid, owner in self.owners.items() if pid in seen}
         # Unfinished ones first, should there be too many
         return sorted(tasks, key=lambda t: t["state"] == "ended")[:MAX_TASKS]
 
-    def lock_user(self, path, pid, exclusive, waiting):
+    def lock_user(self, path, pid, exclusive, waiting, waiters):
         m = self.machine
         task = {"kind": "lock", "state": "waiting" if waiting else "running", "pid": pid,
                 "mode": "exclusive" if exclusive else "shared", "waits_for": "the machine" if waiting else ""}
         argv, stat = m.argv(pid), m.stat(pid)
         is_flock = bool(argv) and os.path.basename(argv[0]) == "flock"
         command, owner = argv, pid
+        last_owner, task_id = self.owners.get(pid, (None, None))
         if is_flock:
             task["queued_at"] = m.started(pid)
             command = flock_command(argv)
@@ -168,13 +186,15 @@ class Tasks:
             elif not waiting:
                 task["started_at"] = m.first_child_start(pid)
         elif stat is None:
-            # That flock ended after it took the lock for its script
-            owner = self.owners.get(pid) or next(iter(m.openers(path)), pid)
+            # That flock ended, and its script or its command still has the lock
+            owner = last_owner
+            if owner is None or m.stat(owner) is None:
+                owner = next((p for p in m.openers(path) if p not in waiters), pid)
             command = m.argv(owner)
-        self.owners[pid] = owner
         owner_stat = m.stat(owner)
         # The pid of the lock's record, as a script may take the lock several times
-        task["id"] = f"{self.host}/{pid}-{owner_stat[1] if owner_stat else 0}"
+        task["id"] = task_id or f"{self.host}/{pid}-{owner_stat[1] if owner_stat else 0}"
+        self.owners[pid] = (owner, task["id"])
         task["command"] = command_text(command) or "(unknown process)"
         task["folder"] = m.folder(owner)
         return task

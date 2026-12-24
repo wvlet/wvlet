@@ -29,7 +29,7 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 
 | Table | Key | Rows |
 | --- | --- | --- |
-| `sources` | `name` | What is watched. `kind` is `machine`. `last_seen_at` is the last sample, `checked_at` the last attempt, `error` why it failed. |
+| `sources` | `name` | What is watched. `kind` is `machine`. `last_seen_at` is the last sample, `checked_at` the last attempt, `error` why it failed. `synced_at` is for CI. |
 | `host_samples` | `sampled_at`, `host` | The load of a machine every 10 s |
 | `tasks` | `id` | Holders and waiters of a machine's lock, and runs of `scripts/remote-test` |
 | `containers` | `host`, `container_id` | Docker containers, with the CPU (100 is one core) and memory of the last sample. `ended_at` is null while one runs. |

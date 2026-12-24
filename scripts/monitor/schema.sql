@@ -4,7 +4,7 @@
 
 -- What is watched, and whether it answers
 create table sources (
-  name text, kind text, reachable boolean, checked_at bigint, last_seen_at bigint, error text,
+  name text, kind text, reachable boolean, checked_at bigint, last_seen_at bigint, error text, synced_at bigint,
   cpus int, memory_bytes bigint,
   primary key (name)
 );

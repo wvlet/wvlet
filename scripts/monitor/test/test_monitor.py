@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -95,6 +96,21 @@ class SamplerTest(unittest.TestCase):
         self.assertEqual(running["command"], "bash bench.sh")
         self.assertNotIn("queued_at", running)
 
+    def test_command_that_outlives_its_flock_is_the_same_task(self):
+        p = self.proc
+        p.process(10, ["flock", "/home/bench.lock", "bench"], 100, children=[11])
+        p.process(11, ["bench"], 400, opens=["/home/bench.lock"])
+        # Older, and it has the file open too, but it waits
+        p.process(5, ["flock", "/home/bench.lock", "other"], 50, opens=["/home/bench.lock"])
+        p.lock(10)
+        p.lock(5, waiting=True)
+        tasks = p.tasks()
+        before = tasks.sample()[0]
+        for part in ("stat", "cmdline"):
+            (p.root / "proc/10" / part).unlink()
+        after = tasks.sample()[0]
+        self.assertEqual((after["id"], after["command"]), (before["id"], "bench"))
+
     def test_holder_that_cannot_be_found_is_still_a_holder(self):
         self.proc.lock(99)
         task = self.proc.tasks().sample()[0]
@@ -144,15 +160,24 @@ class SamplerTest(unittest.TestCase):
         for argv in (["env", "GH_TOKEN=s3cret", "make"], ["x", "--password", "s3cret"], ["x", "--api-key=s3cret"],
                      ["bash", "-c", "export MY_SECRET='s3cret s3cret'; run"], ["git", "clone", "https://me:s3cret@host/x"],
                      ["curl", "-H", "Authorization: Bearer s3cret-s3cret"], ["bash", "-c", "x --token s3cret"],
+                     ["sshpass", "-p", "s3cret", "ssh", "h"], ["mysql", "-ps3cret"], ["curl", "-u", "me:s3cret", "https://h"],
+                     ["curl", "-d", '{"password": "s3cret"}'], ["curl", "-H", "Authorization: TD1 1234/abc s3cret"],
+                     ["env", "DB_PASSWORD=correct& it's s3cret"], ["bash", "-c", "docker login -u me -p s3cret"],
                      ["x", "ghp_s3cret0123456789"], ["x", "s3cretABCDEFGHIJKLMNOPQRSTUVWXYZ0123456"]):
             text = sampler.command_text(argv)
             self.assertNotIn("s3cret", text)
             self.assertIn("***", text)
         for argv in (["bench", "tpch", "--sf", "10", "--out", "/home/leo/wvlet-perf/a1/B2"],
+                     ["docker", "run", "-p", "8080:80", "-u", "1000", "image"],
                      ["git", "checkout", "0123456789abcdef0123456789abcdef01234567"],
                      ["remote-test", "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"]):
             self.assertNotIn("***", sampler.command_text(argv))
         self.assertLessEqual(len(sampler.command_text(["x" * 5000])), sampler.MAX_COMMAND)
+        # Fast for long words too: it runs for each task of each sample
+        begin = time.process_time()
+        for word in ("x" * 100_000, "a1B" * 30_000, "token " * 20_000):
+            sampler.command_text(["run", word])
+        self.assertLess(time.process_time() - begin, 0.5)
         self.assertNotIn("\n", sampler.command_text(["bash", "-c", "a\nb"]))
 
     def test_cpu_between_samples(self):
@@ -197,10 +222,11 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(file.read_text(), text, "run it with UPDATE=1")
 
     def test_a_full_sample_fits_in_a_request(self):
-        task = {"id": "m1/1234567-123456789", "kind": "lock", "state": "waiting", "command": "'" * sampler.MAX_COMMAND,
-                "folder": "/" * 200, "log_path": "/" * 200, "queued_at": 1, "waits_for": "the machine"}
-        query = collect.transaction(collect.host_statements("m1", sample(1, [task] * sampler.MAX_TASKS), 1))
-        self.assertLess(len(json.dumps(query)), collect.MAX_STATEMENT)
+        for text in ("'", '"', "語"):
+            task = {"id": "m1/1234567-123456789", "kind": "lock", "state": "waiting", "waits_for": "the machine",
+                    "command": text * sampler.MAX_COMMAND, "folder": "語" * sampler.MAX_FOLDER, "queued_at": 1}
+            query = collect.transaction(collect.host_statements("m1", sample(1, [task] * sampler.MAX_TASKS), 1))
+            self.assertLess(len(json.dumps(query, ensure_ascii=False).encode()), collect.MAX_STATEMENT)
 
     def test_writes_wait_for_the_server_in_order(self):
         sent, up = [], threading.Event()

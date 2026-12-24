@@ -320,7 +320,7 @@ try:
 except subprocess.CalledProcessError as e:
     say("ERROR", " ".join(map(str, e.cmd)), e.stderr[-1500:])
 except BrokenPipeError:
-    pass  # the ssh client is gone
+    code = 130  # the ssh client is gone
 except Exception:
     say("ERROR", traceback.format_exc())
 finally:
