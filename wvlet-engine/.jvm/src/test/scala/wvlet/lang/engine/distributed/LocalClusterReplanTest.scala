@@ -156,6 +156,38 @@ class LocalClusterReplanTest extends UniTest:
     )
   }
 
+  test("should join rows again by the same key without exchanging them again") {
+    // As TPC-DS q95: both subqueries join by the order key
+    val sql =
+      """select o_orderpriority, count(*) as c
+        |from orders
+        |where o_orderkey in (
+        |    select l_orderkey from lineitem group by l_orderkey having sum(l_quantity) > 50
+        |  )
+        |  and o_orderkey in (
+        |    select l_orderkey from lineitem where l_shipmode = 'AIR'
+        |    group by l_orderkey having count(*) > 1
+        |  )
+        |group by o_orderpriority""".stripMargin
+    // No build is a broadcast candidate
+    val partitioned = base.withAdaptiveEstimateRows(0)
+    val on          = onCluster(sql, partitioned, OptimizerOptions())
+    on.copartitionedJoins.get() shouldBe 1L
+    val off = onCluster(
+      sql,
+      partitioned,
+      OptimizerOptions().withDisabled(Optimization.DistributedCopartitionedJoins)
+    )
+    off.copartitionedJoins.get() shouldBe 0L
+    on.pageRows.get() < off.pageRows.get() shouldBe true
+    // Builds that may be broadcast: merged once they turn out too large
+    val verified = partitioned.withBroadcastBytes(64L << 20)
+    val declined = onCluster(sql, verified.withBroadcastWorkerBytes(1), OptimizerOptions())
+    declined.broadcastSwitches.get() shouldBe 0L
+    declined.copartitionedJoins.get() shouldBe 1L
+    onCluster(sql, verified, OptimizerOptions()).copartitionedJoins.get() shouldBe 0L
+  }
+
   test("should coalesce small buckets of an aggregation's input") {
     val sql =
       """select l_returnflag, l_linestatus, count(*) as c, sum(l_quantity) as q
@@ -190,6 +222,26 @@ class LocalClusterReplanTest extends UniTest:
       noBroadcast.withDisabled(Optimization.DistributedAdaptiveBuckets)
     )
     off.bucketSplits.get() shouldBe 0L
+  }
+
+  test("should not split the groups of a final aggregation over a join on its key") {
+    // 9 in 10 rows have key 1, and count(distinct) has no partial step
+    val sql =
+      """select l.k, count(distinct l_partkey) as c
+        |from (
+        |  select l_partkey,
+        |    case when l_orderkey % 10 < 9 then 1 else l_linenumber end as k
+        |  from lineitem
+        |) l join (
+        |  select l_linenumber as k from lineitem group by l_linenumber
+        |) n on l.k = n.k
+        |group by l.k""".stripMargin
+    val stats = onCluster(
+      sql,
+      base.withAdaptiveEstimateRows(0).withWaitForJoinInputs(true).withMinTaskBytes(1),
+      OptimizerOptions()
+    )
+    stats.copartitionedJoins.get() shouldBe 0L
   }
 
   test("should split a hot bucket on the right side of an inner join with distributed_skew_join") {

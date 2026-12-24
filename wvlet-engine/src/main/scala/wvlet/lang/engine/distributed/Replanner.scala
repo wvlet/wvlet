@@ -14,6 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.runtime.ColumnId
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
 
@@ -48,6 +50,8 @@ final case class StageOutputStats(
   *   - [[reads]]: a consumer stage's hashed buckets map to consumer tasks from measured bytes:
   *     small buckets coalesce, and a hot bucket of a join's probe side is split by producer task,
   *     its build side read by each consumer of the split ([[splitInput]]).
+  *   - [[copartitioned]]: a join that reads another join's rows by the key they are partitioned by
+  *     runs in that join's stage, which saves exchanging them again.
   */
 object Replanner:
 
@@ -324,6 +328,112 @@ object Replanner:
             .toSet
         )
 
+  /**
+    * The first stage that can merge into the stage that reads it, of those `mayMerge(stage,
+    * consumer)` allows, and that consumer: a chain of partitioned joins on one key, where the first
+    * join writes its probe rows by the key it read them by, into as many buckets
+    */
+  def copartitioned(plan: StagePlan, mayMerge: (Int, Int) => Boolean): Option[(Int, Int)] = plan
+    .stages
+    .iterator
+    .filter(keepsPartitioning(plan, _))
+    .flatMap(p =>
+      plan
+        .consumerOf(p.id)
+        .collect {
+          case (c, ExchangeMode.Hash)
+              if joinsUnsorted(c.plan, p.id) &&
+                p.inputs.forall(in => !c.inputs.exists(_.stage == in.stage)) =>
+            p.id -> c.id
+        }
+    )
+    .find(mayMerge.tupled)
+
+  /**
+    * The plan with stage `p` merged into its consumer `c` ([[copartitioned]]), which runs the
+    * fragment of `p` where it read its output: a row's bucket is the one `p` would write it to, so
+    * it still meets every row of its key
+    */
+  def mergeCopartitioned(plan: StagePlan, p: Int, c: Int): StagePlan =
+    val producer = plan.stages(p)
+    val consumer = plan.stages(c)
+    val merged   = mergeInto(consumer.plan, producer)
+    StagePlan(
+      plan
+        .stages
+        .updated(p, producer.copy(tasks = 0, inputs = IndexedSeq.empty))
+        .updated(
+          c,
+          consumer.copy(
+            plan = merged,
+            inputs = producer.inputs ++ consumer.inputs.filterNot(_.stage == p),
+            replayable = StageCutter.replayable(merged)
+          )
+        )
+    )
+
+  // Whether `stage` only joins exchanged rows, and writes each probe row into the bucket it read
+  // it from
+  private def keepsPartitioning(plan: StagePlan, stage: QueryStage): Boolean =
+    stage.output match
+      case ExchangePartitioning.Hash(keys, buckets)
+          if stage.tasks > 0 && onlyExchanges(stage.plan) =>
+        probeKeys(stage.plan, keys.map(stage.plan.output(_).id)).exists { (input, columns) =>
+          plan.stages(input).output == ExchangePartitioning.Hash(columns, buckets)
+        }
+      case _ =>
+        false
+
+  // The hashed input whose rows `p` passes through, dropping or repeating them, and its columns
+  // that `keys` of `p` are
+  private def probeKeys(
+      p: RuntimePlan,
+      keys: IndexedSeq[ColumnId]
+  ): Option[(Int, IndexedSeq[Int])] =
+    p match
+      case Scan(e: ExchangeInput, columns, _, _) if e.mode == ExchangeMode.Hash =>
+        val positions = keys.map(k => columns.indexWhere(_.id == k))
+        Option.when(positions.forall(_ >= 0))(e.stage -> positions)
+      case f: Filter =>
+        probeKeys(f.child, keys)
+      case x: Project =>
+        // A key of a join's build side is no column here
+        val columns = keys
+          .map(k => x.columns.indexWhere(_.id == k))
+          .filter(_ >= 0)
+          .map(x.exprs(_).expr)
+          .collect { case c: ColRef =>
+            ColumnId(c.index)
+          }
+        if columns.size == keys.size then
+          probeKeys(x.child, columns)
+        else
+          None
+      case j: Join if j.leftKeys.nonEmpty && perLeftRow(j.kind) =>
+        probeKeys(j.left, keys)
+      case _ =>
+        None
+
+  // Whether a join of `p` reads `stage`, unsorted. A final aggregation or DISTINCT that reads it
+  // must keep doing so directly, as over a join it would look like a partial one, whose input's hot
+  // bucket [[splitInputs]] may split
+  private def joinsUnsorted(p: RuntimePlan, stage: Int): Boolean =
+    def input(x: RuntimePlan): Boolean =
+      x match
+        case Scan(e: ExchangeInput, _, _, _) =>
+          e.stage == stage && e.mergeKey < 0
+        case f: Filter =>
+          input(f.child)
+        case y: Project =>
+          input(y.child)
+        case _ =>
+          false
+    p match
+      case j: Join if input(j.left) || input(j.right) =>
+        true
+      case other =>
+        other.children.exists(joinsUnsorted(_, stage))
+
   // The probe stage of the join in stage `c` that reads `build` by hash, if the join can broadcast
   // it, and the probe stage can merge into `c`: `c` is its only reader, and reads none of its
   // inputs
@@ -377,8 +487,9 @@ object Replanner:
 
   private def reads(p: RuntimePlan, stage: Int): Boolean = hashedInput(p).contains(stage)
 
-  // `p` with the scan of probe stage `l` replaced by its fragment, and the build read as broadcast
-  private def mergeInto(p: RuntimePlan, l: QueryStage, build: Int): RuntimePlan =
+  // `p` with the scan of probe stage `l` replaced by its fragment, and the build (if any) read as
+  // broadcast
+  private def mergeInto(p: RuntimePlan, l: QueryStage, build: Int = -1): RuntimePlan =
     p match
       case Scan(e: ExchangeInput, _, _, _) if e.stage == l.id =>
         // The scan's columns are the fragment's (StageCutter.exchange)

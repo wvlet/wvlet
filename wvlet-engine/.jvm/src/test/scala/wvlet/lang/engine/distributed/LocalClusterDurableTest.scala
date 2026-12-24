@@ -38,8 +38,8 @@ class LocalClusterDurableTest extends UniTest:
 
   private val root = ObjectUri("bucket", "exchange")
 
-  private def engine(): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
+  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
+    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
     EngineTPCHBench
       .tables
       .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
@@ -137,18 +137,68 @@ class LocalClusterDurableTest extends UniTest:
   }
 
   test("should resume a query on a new coordinator, running only tasks that didn't commit") {
+    // q3's small build switched to broadcast
+    resumes("broadcast-", options, crashAt = 6)(rows(_, "q3"))
+  }
+
+  test("should resume a query whose joins on one key run in one stage") {
+    val sql =
+      """select o_orderpriority, count(*) as c
+        |from orders
+        |where o_orderkey in (
+        |    select l_orderkey from lineitem group by l_orderkey having sum(l_quantity) > 50
+        |  )
+        |  and o_orderkey in (
+        |    select l_orderkey from lineitem where l_shipmode = 'AIR'
+        |    group by l_orderkey having count(*) > 1
+        |  )
+        |group by o_orderpriority""".stripMargin
+    def resume(decision: String, first: OptimizerOptions, second: OptimizerOptions) =
+      resumes(decision, options(_).withAdaptiveEstimateRows(0), crashAt = 10, first, second) { e =>
+        val unit   = CompilationUnit(SourceFile.fromString("q.sql", sql))
+        val result = Compiler(
+          CompilerOptions(
+            sourceFolders = Nil,
+            workEnv = WorkEnv("spec/tpch"),
+            dbType = DBType.Wvlet
+          )
+        ).compileSingleUnit(unit)
+        result.reportAllErrors
+        given Context = result.context
+        e.execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]))
+          .toExternalRows()
+      }
+    val on  = OptimizerOptions()
+    val off = on.withDisabled(Optimization.DistributedCopartitionedJoins)
+    resume("merge-", on, on)
+    // The second coordinator runs the stages as the first did, whatever its own setting
+    resume("merge-", on, off)
+    resume("", off, on)
+  }
+
+  // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
+  // `decision` the first one recorded
+  private def resumes(
+      decision: String,
+      options: MemoryObjectStore => ClusterOptions,
+      crashAt: Int,
+      firstOptimizer: OptimizerOptions = OptimizerOptions(),
+      secondOptimizer: OptimizerOptions = OptimizerOptions()
+  )(run: WvletEngine => Any): Unit =
     val store = MemoryObjectStore()
-    val e     = engine()
+    val e     = engine(firstOptimizer)
     val first = LocalCluster(e, options(store))
     val query = AtomicReference[String]()
     val seen  = java.util.concurrent.atomic.AtomicInteger()
     first.setOnAttemptStart { (a, _) =>
-      if seen.incrementAndGet() == 6 && query.compareAndSet(null, a.query) then
+      if seen.incrementAndGet() == crashAt && query.compareAndSet(null, a.query) then
         first.crash()
     }
-    intercept[Exception] {
-      rows(e.withAccelerator(ClusterAccelerator(first)), "q3")
+    val failed = intercept[Exception] {
+      run(e.withAccelerator(ClusterAccelerator(first)))
     }
+    if query.get == null then
+      throw failed
     // Tasks past their last check when the workers stopped may still commit
     var listed = objects(store).size
     var stable = false
@@ -164,11 +214,10 @@ class LocalClusterDurableTest extends UniTest:
         .map(_.split('/').takeRight(3).init.mkString("/"))
         .toSet
     (committed.size > 0) shouldBe true
-    // q3's small build switched to broadcast, a decision the resumed run reads back
-    objects(store).exists(_.key.contains("/_journal/decision/broadcast-")) shouldBe true
+    objects(store).exists(_.key.contains(s"/_journal/decision/${decision}")) shouldBe true
     val plan = QueryJournal(store, root, query.get).recorded(ClusterCoordinator.PlanRecord).get
 
-    val second = LocalCluster(engine(), options(store))
+    val second = LocalCluster(engine(secondOptimizer), options(store))
     try
       val ran      = ConcurrentHashMap.newKeySet[String]()
       val attempts = ConcurrentHashMap.newKeySet[Integer]()
@@ -193,7 +242,8 @@ class LocalClusterDurableTest extends UniTest:
       objects(store) shouldBe Nil
     finally
       second.close()
-  }
+
+  end resumes
 
   // Tasks that started before every task of a stage they read committed, with re-planning and
   // join filters (which hold a probe stage for its build) off

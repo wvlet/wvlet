@@ -261,6 +261,9 @@ final class ClusterStats:
   val bucketReplans     = AtomicLong()
   val bucketSplits      = AtomicLong()
   val skewJoinSplits    = AtomicLong()
+  // Stages run in the stage that read them, partitioned by the same key
+  // (distributed_copartitioned_joins)
+  val copartitionedJoins = AtomicLong()
   // Probe stages that read only the keys of a committed build (distributed_join_filters)
   val joinFilters = AtomicLong()
   // Coordinator recovery: queries resumed, tasks found committed, abandoned objects swept
@@ -292,6 +295,7 @@ final class ClusterStats:
     "bucket_replans"        -> bucketReplans.get,
     "bucket_splits"         -> bucketSplits.get,
     "skew_join_splits"      -> skewJoinSplits.get,
+    "copartitioned_joins"   -> copartitionedJoins.get,
     "join_filters"          -> joinFilters.get,
     "resumed_queries"       -> resumedQueries.get,
     "restored_tasks"        -> restoredTasks.get,
@@ -504,6 +508,10 @@ class ClusterCoordinator(
   private val stageOrderLeases = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
+
+  private val copartitionedJoins = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedCopartitionedJoins)
 
   private val fairLeases = engine
     .optimizer
@@ -1429,9 +1437,11 @@ class ClusterCoordinator(
     // waiting to map their buckets from statistics, the bucket assignments made, and the stages
     // whose tasks are queued
     private val pendingBroadcast = mutable.LinkedHashSet.empty[Int]
-    private val unmapped         = mutable.LinkedHashSet.empty[Int]
-    private val assignments      = mutable.Map.empty[Int, BucketAssignment]
-    private val queued           = mutable.Set.empty[Int]
+    // Whether each stage that could merge into its consumer does (distributed_copartitioned_joins)
+    private val mergeDecisions = mutable.Map.empty[Int, Boolean]
+    private val unmapped       = mutable.LinkedHashSet.empty[Int]
+    private val assignments    = mutable.Map.empty[Int, BucketAssignment]
+    private val queued         = mutable.Set.empty[Int]
     // Probe stages waiting for their build's keys, and the builds' key columns
     private val pendingFilters = mutable.LinkedHashMap.empty[Int, IndexedSeq[StageJoinFilter]]
 
@@ -1592,6 +1602,8 @@ class ClusterCoordinator(
         JoinFilters
           .candidates(stages, maxBuildRows)
           .filter(fs => !inBroadcast(fs.head.build))
+          // A build an earlier coordinator merged into its reader has no keys to wait for
+          .filter(fs => !(resumed && mayMerge(fs.head.build) && decidesMerge(fs.head.build, false)))
           .filter(fs => !inBroadcast(fs.head.probe) || candidateFilters && waitsForSwitch(fs.head))
           .foreach { fs =>
             val f    = fs.head
@@ -1784,6 +1796,15 @@ class ClusterCoordinator(
                 decided(probe)
               case _ =>
           }
+        if mergesStages then
+          Replanner
+            .copartitioned(stages, (p, c) => mergesUnexchanged(p, c) && decidesMerge(p, true))
+            .foreach { (p, c) =>
+              changed = true
+              replaceProbe(Replanner.mergeCopartitioned(stages, p, c), p, c)
+              stats.copartitionedJoins.incrementAndGet()
+              decided(c)
+            }
         provisional
           .toSeq
           .foreach { probe =>
@@ -1822,7 +1843,8 @@ class ClusterCoordinator(
           .foreach { s =>
             if !queued(s.id) && !held(s.id) && !deferred(s.id) &&
               s.inputs.forall(i => queued(i.stage)) &&
-              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage)))
+              (!(options.stageByStage && durable) || s.inputs.forall(i => committed(i.stage))) &&
+              !(mergesStages && mayMerge(s.id) && decidesMerge(s.id, false))
             then
               queued += s.id
               changed = true
@@ -1856,20 +1878,53 @@ class ClusterCoordinator(
     private def switchToBroadcast(build: Int, probe: Int, c: Int): Unit = Replanner
       .broadcastSwitch(stages, build)
       .foreach { next =>
-        val bound = mutable.Map.from(plan.processBound) -= c -= probe
-        val bytes = plan
-          .fragments
-          .updated(c, encode(next.stages(c), plan.locals, bound, shareBloom))
-        plan = ClusterPlan(next, bytes, plan.locals, bound.toMap)
-        tasks(c) = Array.fill(next.stages(c).tasks)(TaskState())
-        tasks(probe) = Array.empty
-        unmapped -= probe
-        unmapped -= c
-        pendingFilters.remove(probe).foreach(releaseKeys)
-        if adaptiveBuckets && waitsForStatistics(next.stages(c)) then
-          unmapped += c
+        replaceProbe(next, probe, c)
         stats.broadcastSwitches.incrementAndGet()
       }
+
+    // Whether stage `p` may still merge into its consumer `c` instead of exchanging its rows:
+    // neither started, no broadcast switch may take either's partitioning away, and no probe waits
+    // for the keys of `p`
+    private def mergesUnexchanged(p: Int, c: Int): Boolean =
+      !queued(p) && !queued(c) && !keyColumns.contains(p) && !pendingBroadcast(p) &&
+        !pendingFilters.contains(p) && !pendingFilters.contains(c) && !inBroadcast(p) &&
+        !broadcastStages.exists(_._3 == c)
+
+    // A resumed run follows the merges its first run recorded, whatever the toggle says now
+    private def mergesStages: Boolean = copartitionedJoins || resumed
+
+    private def mayMerge(stage: Int): Boolean =
+      Replanner.copartitioned(stages, (p, _) => p == stage).nonEmpty
+
+    // Whether stage `p` merges into its consumer: `merge`, or as an earlier coordinator recorded.
+    // Without a record, the earlier one may have run both stages, before it could merge them
+    private def decidesMerge(p: Int, merge: Boolean): Boolean = mergeDecisions.getOrElseUpdate(
+      p, {
+        val made =
+          decide(s"merge-${p}")(
+            Array(
+              if merge && !resumed then
+                1.toByte
+              else
+                0.toByte
+            )
+          )
+        made(0) != 0
+      }
+    )
+
+    // Run `next`, the plan with stage `probe` merged into its consumer `c`
+    private def replaceProbe(next: StagePlan, probe: Int, c: Int): Unit =
+      val bound = mutable.Map.from(plan.processBound) -= c -= probe
+      val bytes = plan.fragments.updated(c, encode(next.stages(c), plan.locals, bound, shareBloom))
+      plan = ClusterPlan(next, bytes, plan.locals, bound.toMap)
+      tasks(c) = Array.fill(next.stages(c).tasks)(TaskState())
+      tasks(probe) = Array.empty
+      unmapped -= probe
+      unmapped -= c
+      pendingFilters.remove(probe).foreach(releaseKeys)
+      if adaptiveBuckets && waitsForStatistics(next.stages(c)) then
+        unmapped += c
 
     private def resolveFilter(probe: Int, fs: IndexedSeq[StageJoinFilter], release: Boolean): Unit =
       pendingFilters -= probe
