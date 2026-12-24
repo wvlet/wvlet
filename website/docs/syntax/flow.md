@@ -520,7 +520,8 @@ flow test_commit(commit: string) = {
 ```
 
 - `${...}` is a value of the flow: a parameter, or a column of the input after `for each`. `$HOME`, `$x`, and `$(date)` are the shell's own. Write `\${x}` for the shell's `${x}`, and use `sh"""..."""` for several lines.
-- A value is always one word of data, never code: `${...}` stands alone, inside a word, or inside `"..."`. It is an error inside `'...'`, `$(...)`, `$((...))`, `[[...]]`, backquotes, comments, and heredocs, and where it would choose the program. Set a shell variable first to use a value there: `x=${commit}; echo "$(git show "$x")"`.
+- A value is always one word of data, never code. `${...}` can stand alone, inside a word, or inside `"..."`. It is an error inside `'...'`, `$(...)`, `$((...))`, `[[...]]`, and comments, and where it would choose the program or a variable's name. It is also an error after syntax that Wvlet doesn't follow, such as heredocs, arrays, backquotes, `$'...'`, and `$(...)` with nested brackets.
+- To use a value there, set a shell variable first: `x=${commit}; echo "$(git show "$x")"`.
 - A value with a `$` or a backquote is refused, as some shell features run code inside a value. Programs that run their arguments as code, such as `ssh host ${x}` or `bash -c ${x}`, still do so: don't pass them values you don't trust.
 - The command stops at the first line or part of a pipe that fails (`set -eo pipefail`).
 - Settings in `with { }` are `machine`, `cpus`, `memory`, `exclusive`, `folder`, `timeout`, `concurrency`, `retry_uncertain`, and the retry settings of every stage. An unknown setting is an error.

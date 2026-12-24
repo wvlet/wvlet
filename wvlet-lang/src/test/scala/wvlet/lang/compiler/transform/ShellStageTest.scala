@@ -143,6 +143,14 @@ class ShellStageTest extends UniTest:
     error(flow("stage a = sh\"run ${_.suite}\"")) shouldContain "for each"
   }
 
+  test("report names that the input of for each doesn't have") {
+    def missing(command: String): List[String] =
+      val (_, ctx) = compile(flow(s"stage a = from suites | for each ${command}"))
+      ctx.typerState.errorsInOrder.map(_.message)
+    missing("_.suite sh\"run ${commit} ${_.suite} ${suite}\"") shouldBe Nil
+    missing("_.suite sh\"run ${comit}\"").mkString shouldContain "comit"
+  }
+
   test("format commands so that they parse to the same") {
     List(
       "stage a = sh\"run ${commit} \\${HOME} \\$x \\\"q\\\" $(date)\"",

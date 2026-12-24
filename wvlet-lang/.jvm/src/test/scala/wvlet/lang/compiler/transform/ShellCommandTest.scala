@@ -111,11 +111,10 @@ class ShellCommandTest extends UniTest:
 
   test("refuse holes where a value isn't one word of data") {
     refusal("show 'a @'") shouldContain "single quotes"
-    refusal("show $'a @'") shouldContain "$' '"
     refusal("show $@") shouldContain "follows a $"
     refusal("show \"$@\"") shouldContain "follows a $"
     refusal("show \\@") shouldContain "backslash"
-    refusal("show `show @`") shouldContain "backticks"
+    refusal("show `show @`") shouldContain "backquotes"
     refusal("show $(show @)") shouldContain "$( )"
     refusal("show \"$(show \"@\")\"") shouldContain "$( )"
     refusal("show $((1 + @))") shouldContain "$(( ))"
@@ -127,7 +126,6 @@ class ShellCommandTest extends UniTest:
     refusal("show x # @") shouldContain "comment"
     refusal("cat <<EOF\n@\nEOF") shouldContain "heredoc"
     refusal("cat <(show @)") shouldContain "process substitution"
-    refusal("show $(case a in a) echo ;; esac) @") shouldContain "case"
   }
 
   test("refuse a hole that chooses what runs") {
@@ -142,45 +140,74 @@ class ShellCommandTest extends UniTest:
       "a && @",
       "a\n@",
       "(@)",
-      "if @; then a; fi"
+      "if @; then a; fi",
+      "! @",
+      "time -p @",
+      "> f @",
+      "2> f @",
+      ">| f @",
+      "&> f @",
+      "< f A=1 @",
+      // A command begins without a separator
+      "function f { @; }; f",
+      "set -- a; for i do @; done",
+      "for ((i=0;i<1;i++)) do @; done",
+      "coproc P { @; }",
+      "if [[ a ]] then @; fi",
+      "while [[ a ]] do @; break; done"
     ).foreach(c => refusal(c) shouldContain "program")
-    List("> f @", "2> f @", ">| f @", "&> f @", "< f A=1 @", "time -p @").foreach(c =>
-      refusal(c) shouldContain "program"
-    )
-    List("export @", "declare -x @", "A=1 export \"@\"").foreach(c =>
-      refusal(c) shouldContain "variable"
-    )
+  }
+
+  test("refuse a hole that a program of the shell could run") {
     List(
+      "eval @",
+      "eval \"@\"",
       "\"eval\" @",
       "'eval' @",
       "\\eval @",
       "ev\"al\" @",
       "> f eval @",
-      "let @",
-      "eval @",
-      "eval \"@\"",
       "A=1 eval x @",
       "exec @",
       ". @",
-      "trap @ EXIT"
-    ).foreach(c => refusal(c) shouldContain "would run it")
-  }
-
-  test("refuse unclosed quotes and reserved names") {
-    refusal("show @ 'a") shouldContain "unclosed"
-    refusal("show @ \"a") shouldContain "unclosed"
-    refusal("show @ $(a") shouldContain "unclosed"
-    refusal("show @ $(a \\") shouldContain "unclosed"
-    refusal("show @ \\") shouldContain "unclosed"
-    refusal("show $__wv_1 @") shouldContain "reserved"
+      "trap @ EXIT",
+      "let @",
+      "mapfile -c 1 -C @ a <<< x",
+      "compgen -C @",
+      "hash -p @ ls",
+      "enable -f @ foo",
+      "read -r @ <<< /evil",
+      "unset @",
+      "getopts o @"
+    ).foreach(c => refusal(c) shouldContain "could run it")
+    List("export @", "declare -x @", "A=1 export \"@\"").foreach(c =>
+      refusal(c) shouldContain "variable"
+    )
   }
 
   test("refuse holes after what the lexer doesn't follow") {
-    refusal("show \"${x:-it's}\" @") shouldContain "inside \"${ }\""
-    refusal("show \"${x:-it's}\" '}\" @ '") shouldContain "single quotes"
-    refusal("show \"$\\\n(show @)\"") shouldContain "split over lines"
-    refusal("((show \"))\"); show 'a') ; show @") shouldContain "other commands"
-    refusal("show $((show 1 # ))\n)); show @") shouldContain "comment"
+    List(
+      "show $(show $'\\''); show \"') \"; eval : @ '\"' #'",
+      "show \"${x:-{}\"; eval \":}\" @",
+      "show \"${x:-it's}\" '}\" @ '",
+      "{fd}>/dev/null @",
+      "$'eval' @",
+      "$'\\145val' @",
+      "$\"eval\" @",
+      "{eval,x} @",
+      "ev?l @",
+      "a[ @ ]=1",
+      "a=([ @ ]=1)",
+      "a=(x @)",
+      "show \"$\\\n(show @)\"",
+      "show $\\\n(show @)",
+      "ev\\\nal @",
+      "((show \"))\"); show 'a') ; show @",
+      "show $((show 1 # ))\n)); show @",
+      "show $(case a in a) echo ;; esac) @",
+      "show `show` @",
+      "show >\\\n(cat) @"
+    ).foreach(c => refusal(c) shouldContain "it comes after")
   }
 
   test("accept values next to constructs that the lexer follows") {
@@ -188,6 +215,19 @@ class ShellCommandTest extends UniTest:
     run("export A=@; show \"$A\"", "a  b") shouldBe (0, "<a  b>")
     run("show @ 2> /dev/null > /dev/stdout", "a") shouldBe (0, "<a>")
     run("((1 < 2)) && show \"${#x}\" @", "a") shouldBe (0, "<0><a>")
+    run("x=@; show \"$(show \"$x\" 'b c' | cat)\" @", "a  b", "d") shouldBe (0, "<<a  b><b c>><d>")
+    run("if [ ! -f @ ]; then show no; fi", "x y") shouldBe (0, "<no>")
+    run("if [[ a == a ]]; then show @; fi", "x y") shouldBe (0, "<x y>")
+    run("for i in @; do show \"$i\"; done", "x y") shouldBe (0, "<x y>")
+    run("case @ in a*) show \"@\" ;; esac", "a b", "c d") shouldBe (0, "<c d>")
+  }
+
+  test("refuse unclosed quotes and reserved names") {
+    refusal("show @ 'a") shouldContain "unclosed"
+    refusal("show @ \"a") shouldContain "unclosed"
+    refusal("show @ $(a") shouldContain "unclosed"
+    refusal("show @ \\") shouldContain "unclosed"
+    refusal("show $__wv_1 @") shouldContain "reserved"
   }
 
   test("tell which hole is refused") {
@@ -262,7 +302,20 @@ class ShellCommandTest extends UniTest:
       "((1)) && ",
       "\"${x:-it's}\"",
       "$$",
-      "export "
+      "export ",
+      "do ",
+      "for i in a; do ",
+      "; done",
+      "function f { ",
+      "; }; f",
+      "[[ a ]] ",
+      "then ",
+      "$'\\''",
+      "${x:-{}",
+      "{fd}>/dev/null ",
+      "x[",
+      "x=(",
+      "eval "
     )
     val plain   = "Zq7Zq"
     val values  = hostile.filterNot(v => v.isEmpty || v == "日本語")
