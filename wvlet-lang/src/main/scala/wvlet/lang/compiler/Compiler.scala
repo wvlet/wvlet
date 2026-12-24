@@ -36,7 +36,9 @@ import wvlet.lang.compiler.transform.PreprocessLocalExpr
 import wvlet.lang.compiler.transform.FoldReachableSeeds
 import wvlet.lang.compiler.transform.RewriteExpr
 import wvlet.lang.compiler.transform.TrinoRewritePivot
+import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.ModelDef
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -376,6 +378,41 @@ case class CompileResult(
   def reportAllErrors: Unit =
     if hasFailures then
       throw failureException
+
+  /**
+    * Compile `unit` again, from the text it was compiled from, with the types that the remote files
+    * it can reach have now, for a host that compiled without them and is about to run `definition`
+    * of the unit, or one stage of that flow. None when what it runs reaches no remote file, or the
+    * unit doesn't compile with the types
+    */
+  def withRemoteTypes(
+      unit: CompilationUnit,
+      definition: ModelDef | FlowDef,
+      stage: Option[String] = None
+  ): Option[(CompileResult, CompilationUnit)] =
+    // Also the units without definitions, which `from 'query.wv'` reads
+    val others = context.global.getAllCompilationUnits.filterNot(u => u.isPreset || (u eq unit))
+    if !UnitNames.reachesRemoteFile(unit, definition, stage, others) then
+      None
+    else
+      // A compiler and units of its own: other parts of the units may be running
+      val fresh = Compiler(
+        compiler.compilerOptions.copy(sourceFolders = Nil).withTypeRemoteFiles(true)
+      )
+      fresh.setDefaultCatalog(compiler.getDefaultCatalog)
+      fresh.setAccessControl(context.global.principal, context.global.accessControl)
+      def copyOf(u: CompilationUnit): CompilationUnit =
+        val text = u.sourceFile.getContentAsString
+        CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
+      val typed = copyOf(unit)
+      try
+        Some(fresh.compileMultipleUnits(others.map(copyOf), typed) -> typed)
+      catch
+        case e: WvletLangException if e.statusCode != StatusCode.QUERY_CANCELLED =>
+          debug(s"Can't type the remote files of ${unit.sourceFile.fileName}: ${e.getMessage}")
+          None
+
+  end withRemoteTypes
 
   /**
     * Extract compilation results for a specific file name

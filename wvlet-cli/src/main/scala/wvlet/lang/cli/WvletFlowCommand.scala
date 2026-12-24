@@ -22,7 +22,6 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
@@ -38,6 +37,7 @@ import wvlet.lang.model.plan.RunFlow
 import wvlet.lang.runner.CronSchedule
 import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunLauncher
+import wvlet.lang.runner.FlowRunLauncher.LoadedFlows
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunRetention
 import wvlet.lang.runner.FlowRunStore
@@ -192,8 +192,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       to: Option[String] = None
   ): Unit =
     val (flowName, args) = FlowRunLauncher.parseFlowCall(name)
-    withFlows(flowOption) { (flows, compileResult, workEnv) =>
-      val (unit, flow) = findFlow(flows, flowName)
+    withFlows(flowOption, toRun = true) { (loaded, workEnv) =>
+      val (unit, flow) = findFlow(loaded.flows, flowName)
       val schedule     = FlowScheduleConfig.fromFlow(flow)
       val cron         = CronSchedule.parse(
         schedule
@@ -243,7 +243,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
         Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
           val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
 
-          given ctx: Context = compileResult
+          given ctx: Context = loaded
+            .compileResult
             .context
             .withCompilationUnit(unit)
             .newContext(Symbol.NoSymbol)
@@ -272,7 +273,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                     .map(c =>
                       ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))
                     ),
-              itemStore = Some(itemStore)
+              itemStore = Some(itemStore),
+              typeStage = loaded.typeStage
             )
             val it = runTimes.iterator
             while !failed && it.hasNext do
@@ -320,7 +322,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
 
   @command(description = "List flows defined in the working folder")
   def list(flowOption: WvletFlowOption): Unit =
-    withFlows(flowOption) { (flows, _, _) =>
+    withFlows(flowOption) { (loaded, _) =>
+      val flows = loaded.flows
       flows.foreach { (unit, f) =>
         val params =
           if f.params.isEmpty then
@@ -549,9 +552,10 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       retention: Option[String] = None
   ): Unit =
     // Validate the retention argument up front, before any flow is loaded or triggered
-    val ttlMillis                       = retention.map(parseRetentionMillis)
-    val (flows, compileResult, workEnv) = loadFlows(flowOption, toRun = true)
-    val scheduled                       = scheduledFlowsOf(flows)
+    val ttlMillis         = retention.map(parseRetentionMillis)
+    val (loaded, workEnv) = loadFlows(flowOption, toRun = true)
+    val flows             = loaded.flows
+    val scheduled         = scheduledFlowsOf(flows)
     if scheduled.isEmpty then
       println("No flows with a schedule: config were found")
     else
@@ -564,7 +568,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
             .util
             .concurrent
             .atomic
-            .AtomicReference((compileResult, scheduled.map((unit, sf) => sf.name -> unit).toMap))
+            .AtomicReference((loaded, scheduled.map((unit, sf) => sf.name -> unit).toMap))
           // Each triggered flow runs on its own thread so that a long flow does not delay
           // other schedules; the executor enforces dependencies and concurrency limits
           val pool = java
@@ -583,9 +587,10 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                 pool.submit(
                   new Runnable:
                     override def run(): Unit =
-                      val (result, unitOf) = compiled.get()
+                      val (current, unitOf) = compiled.get()
 
-                      given ctx: Context = result
+                      given ctx: Context = current
+                        .compileResult
                         .context
                         .withCompilationUnit(unitOf(flow.name.name))
                         .newContext(Symbol.NoSymbol)
@@ -618,7 +623,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                                   () => dbConnectorProvider.getConnector(c)
                                 )
                               ),
-                        itemStore = Some(itemStore)
+                        itemStore = Some(itemStore),
+                        typeStage = current.typeStage
                       ).execute(flow, runTime = Some(fireTime))
                       println(runResult.toPrettyBox())
                     end run
@@ -730,7 +736,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       flowOption: WvletFlowOption,
       flowScheduler: FlowScheduler,
       compiled: java.util.concurrent.atomic.AtomicReference[
-        (CompileResult, Map[String, CompilationUnit])
+        (LoadedFlows, Map[String, CompilationUnit])
       ],
       reloadIntervalSeconds: Int
   ): Unit =
@@ -743,9 +749,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
           if latest != snapshot then
             snapshot = latest
             try
-              val (newFlows, newResult, _) = loadFlows(flowOption, toRun = true)
-              val newScheduled             = scheduledFlowsOf(newFlows)
-              compiled.set((newResult, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
+              val (reloaded, _) = loadFlows(flowOption, toRun = true)
+              val newScheduled  = scheduledFlowsOf(reloaded.flows)
+              compiled.set((reloaded, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
               flowScheduler.reload(newScheduled.map(_._2))
             catch
               case scala.util.control.NonFatal(e) =>
@@ -762,10 +768,10 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       @argument(description = "Name of the flow to show")
       name: String
   ): Unit =
-    withFlows(flowOption) { (flows, compileResult, _) =>
-      val (unit, flow) = findFlow(flows, name)
+    withFlows(flowOption) { (loaded, _) =>
+      val (unit, flow) = findFlow(loaded.flows, name)
 
-      given Context = compileResult.context.withCompilationUnit(unit)
+      given Context = loaded.compileResult.context.withCompilationUnit(unit)
 
       println(flow.pp)
     }
@@ -774,17 +780,17 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
     * Compile all .wv files in the working folder and collect flow definitions with their defining
     * units
     */
-  private def withFlows[A](flowOption: WvletFlowOption)(
-      body: (List[(CompilationUnit, FlowDef)], CompileResult, WorkEnv) => A
+  private def withFlows[A](flowOption: WvletFlowOption, toRun: Boolean = false)(
+      body: (LoadedFlows, WorkEnv) => A
   ): A =
-    val (flows, compileResult, workEnv) = loadFlows(flowOption)
-    body(flows, compileResult, workEnv)
+    val (loaded, workEnv) = loadFlows(flowOption, toRun)
+    body(loaded, workEnv)
 
   /** Compile all .wv files in the working folder and collect flow definitions */
   private def loadFlows(
       flowOption: WvletFlowOption,
       toRun: Boolean = false
-  ): (List[(CompilationUnit, FlowDef)], CompileResult, WorkEnv) =
+  ): (LoadedFlows, WorkEnv) =
     val workEnv = WorkEnv(flowOption.root, opts.logLevel)
     val loaded  = FlowRunLauncher.loadFlows(
       flowOption.root,
@@ -792,7 +798,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       // Listing and showing flows needs no valid profile
       Option.when(toRun)(flowOption.resolveProfile)
     )
-    (loaded.flows, loaded.compileResult, workEnv)
+    (loaded, workEnv)
 
   /** Extract the flows that have a cron schedule, paired with their defining units */
   private def scheduledFlowsOf(

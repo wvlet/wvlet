@@ -127,6 +127,16 @@ case class MemoryFile(path: String, contentString: String) extends VirtualFile:
   override def isDirectory: Boolean = false
   override def listFiles            = List.empty
 
+/** `file` with the text it had when it was loaded */
+private[compiler] case class LoadedFile(file: VirtualFile, contentString: String)
+    extends VirtualFile:
+  override def name: String                 = file.name
+  override def path: String                 = file.path
+  override def exists: Boolean              = true
+  override def isDirectory: Boolean         = false
+  override def listFiles: List[VirtualFile] = Nil
+  override def lastUpdatedAt: Long          = 0
+
 case object EmptyFile extends VirtualFile:
   override def name: String                 = "N/A"
   override def path: String                 = ""

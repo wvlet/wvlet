@@ -4355,6 +4355,8 @@ object WvletEngineSession:
         override def findFileSchema(path: String): Option[DataType.SchemaType] = engine.fileSchema(
           path
         )
+        override def findRemoteFileSchema(path: String): Option[DataType.SchemaType] = engine
+          .remoteFileSchema(path)
     )
 
   /**
