@@ -24,6 +24,7 @@ import wvlet.uni.util.ULID
 
 import java.nio.channels.ClosedChannelException
 import java.util.concurrent.atomic.AtomicInteger
+import scala.util.control.NonFatal
 
 /**
   * One local file of a run, in the layout of [[BlockRun]]. It stays open until [[close]], so its
@@ -110,7 +111,7 @@ object RunFile:
   /**
     * Writes `entries`, in (key, newest version first) order, to new files of about `maxBytes` in
     * `dir`, and syncs them. Each is written under a temporary name first, so a file with a run's
-    * name is complete. All versions of a key are in one file.
+    * name is complete. All versions of a key are in one file. Leaves no file when it fails.
     */
   def write(
       entries: Iterator[Versioned],
@@ -119,28 +120,48 @@ object RunFile:
       cache: BlockCache,
       maxBytes: Long = defaultMaxBytes
   ): Vector[RunFile] =
-    val in  = entries.buffered
-    val out = Vector.newBuilder[RunFile]
-    while in.hasNext do
-      val name = s"run-${ULID.newULIDString}${suffix}"
-      val tmp  = dir / s"${name}.tmp"
-      val h    = FileSystem.openFile(tmp, OpenOptions.default.withMode(OpenMode.Truncate))
-      try
-        val buffer = Appender(h)
-        val w      = BlockRun.Writer(buffer.append, maxVersion)
-        while in.hasNext && (w.size < maxBytes || in.head.key == w.lastKey) do
-          w.add(in.next())
-        w.finish()
-        buffer.flush()
-        h.datasync()
-      finally
-        h.close()
-      // Run names are unique, so an existing one means a bug, not a retry
-      if !FileSystem.moveIfAbsent(tmp, dir / name) then
-        throw StatusCode.UNEXPECTED_STATE.newException(s"Sorted run ${dir / name} already exists")
-      out += RunFile(dir / name, cache)
-    FileSystem.syncDirectory(dir)
-    out.result()
+    val in     = entries.buffered
+    var out    = Vector.empty[RunFile]
+    var unused = Option.empty[IOPath]
+    try
+      while in.hasNext do
+        val name = s"run-${ULID.newULIDString}${suffix}"
+        val tmp  = dir / s"${name}.tmp"
+        unused = Some(tmp)
+        val h = FileSystem.openFile(tmp, OpenOptions.default.withMode(OpenMode.Truncate))
+        try
+          val buffer = Appender(h)
+          val w      = BlockRun.Writer(buffer.append, maxVersion)
+          while in.hasNext && (w.size < maxBytes || in.head.key == w.lastKey) do
+            w.add(in.next())
+          w.finish()
+          buffer.flush()
+          h.datasync()
+        finally
+          h.close()
+        // Run names are unique, so an existing one means a bug, not a retry
+        if !FileSystem.moveIfAbsent(tmp, dir / name) then
+          throw StatusCode.UNEXPECTED_STATE.newException(s"Sorted run ${dir / name} already exists")
+        unused = Some(dir / name)
+        out :+= RunFile(dir / name, cache)
+        unused = None
+      FileSystem.syncDirectory(dir)
+      out
+    catch
+      case e: Throwable =>
+        // No manifest names these files, and a retry writes new ones
+        out.foreach(_.close())
+        (unused ++ out.map(_.path)).foreach { p =>
+          try
+            FileSystem.deleteIfExists(p)
+          catch
+            case NonFatal(x) =>
+              e.addSuppressed(x)
+        }
+        throw e
+    end try
+
+  end write
 
   /** Collects small appends into larger ones */
   private class Appender(h: FileHandle):

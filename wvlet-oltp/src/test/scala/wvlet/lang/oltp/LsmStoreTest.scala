@@ -171,6 +171,19 @@ class LsmStoreTest extends UniTest:
     intercept[WvletLangException](lsm.get(Bytes("a"), 4)).getMessage shouldContain "closed"
   }
 
+  test("should change nothing when a compaction is stopped") {
+    val dir = OltpTestDirs.newDir("stopped")
+    val lsm = LsmStore.open(dir, maxFileBytes = 1)
+    flushEach(lsm, history)
+    val before = runFiles(dir)
+    lsm.stopCompaction()
+    lsm.compact(minVersion = 4)
+    lsm.current.runs.size shouldBe 4
+    runFiles(dir) shouldBe before
+    checkReads(lsm)
+    lsm.close()
+  }
+
   test("should read right while runs are flushed and compacted") {
     val dir     = OltpTestDirs.newDir("concurrent")
     val lsm     = LsmStore.open(dir, BlockCache(20000), maxFileBytes = 5000)

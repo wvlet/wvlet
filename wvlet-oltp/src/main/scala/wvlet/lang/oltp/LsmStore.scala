@@ -87,6 +87,8 @@ class LsmStore private (
 
   private val state  = AtomicReference(Held(initial))
   private val closed = AtomicBoolean(false)
+  @volatile
+  private var stopping = false
 
   def current: LsmState = state.get().state
 
@@ -166,14 +168,28 @@ class LsmStore private (
   def compact(minVersion: Long): Unit =
     val runs = current.runs
     if runs.size > 1 then
-      val merged = compactEntries(mergeAll(runs.map(_.entries)), minVersion)
-      val run    = newRun(merged, runs.head.maxVersion)
-      val next   = update { s =>
-        // Runs flushed meanwhile stay in front of the compacted one
-        s.copy(runs = s.runs.take(s.runs.size - runs.size) :+ run)
+      val merged = compactEntries(mergeAll(runs.map(_.entries)), minVersion).map { e =>
+        if stopping then
+          throw CompactionStopped()
+        e
       }
-      saveManifest(next)
-      retire(runs)
+      try
+        val run  = newRun(merged, runs.head.maxVersion)
+        val next = update { s =>
+          // Runs flushed meanwhile stay in front of the compacted one
+          s.copy(runs = s.runs.take(s.runs.size - runs.size) :+ run)
+        }
+        saveManifest(next)
+        retire(runs)
+      catch
+        case _: CompactionStopped =>
+          debug("Stopped a compaction, since the store is closing")
+
+  /**
+    * Makes a running compaction give up, and later ones too. A store that closes must not write to
+    * its folder afterwards, since another one may open it, and a compaction can take long.
+    */
+  def stopCompaction(): Unit = stopping = true
 
   // Called once the manifest that doesn't name these runs is on disk. The store's own hold kept
   // their files until now; a read in flight may keep them longer
@@ -233,6 +249,8 @@ object LsmStore:
   // The first line of a manifest. Older builds wrote the flushed version there, so they fail to
   // read this one instead of deleting files they don't know
   private val manifestHeader = "wvlet-oltp-runs 2"
+
+  private class CompactionStopped extends RuntimeException
 
   /** The flushed version and the file names of each run, newest run first */
   private case class Manifest(flushedVersion: Long, runs: Vector[Vector[String]])

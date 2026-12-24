@@ -473,6 +473,7 @@ class OltpStore(
         _.result
           .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
       )
+      lsm.stopCompaction()
       background.shutdown()
       uninterruptibly(background.awaitTermination(1, TimeUnit.MINUTES))
       log.close()
@@ -524,20 +525,17 @@ object OltpStore:
       cutAfter: Option[Long] = None
   ): OltpStore =
     val log = SegmentCommitLog(dir.resolve("log"), cutAfter = cutAfter)
+    var lsm = Option.empty[LsmStore]
     try
-      OltpStore(
-        config,
-        log,
-        LsmStore.open(
-          dir.resolve("runs"),
-          BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes))
-        ),
-        check,
-        LogPins.open(dir.resolve("pins")),
-        checkpoints
+      val runs = LsmStore.open(
+        dir.resolve("runs"),
+        BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes))
       )
+      lsm = Some(runs)
+      OltpStore(config, log, runs, check, LogPins.open(dir.resolve("pins")), checkpoints)
     catch
       case e: Throwable =>
+        lsm.foreach(_.close())
         log.close()
         throw e
 

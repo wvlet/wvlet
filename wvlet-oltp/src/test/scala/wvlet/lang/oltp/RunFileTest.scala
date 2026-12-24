@@ -100,6 +100,19 @@ class RunFileTest extends UniTest:
       }
   }
 
+  test("should leave no file when writing a run fails") {
+    val dir = OltpTestDirs.newDir("failed-write")
+    val es  = (0 until 100)
+      .iterator
+      .map { i =>
+        if i == 50 then
+          throw IllegalStateException("disk full")
+        Versioned(k(i), 1, Some(Bytes("x" * 100)))
+      }
+    intercept[IllegalStateException](RunFile.write(es, 1, dir, BlockCache(), maxBytes = 1000))
+    FileSystem.list(dir).toSeq shouldBe Nil
+  }
+
   test("should keep reading after an interrupted reader closed the file's channel") {
     val es  = (0 until 2000).map(i => Versioned(k(i), 1, Some(Bytes(s"v${i}"))))
     val run = write(OltpTestDirs.newDir("interrupt"), es, BlockCache(0), 1 << 30)
