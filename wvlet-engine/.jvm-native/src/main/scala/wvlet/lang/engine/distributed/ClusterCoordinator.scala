@@ -1398,7 +1398,7 @@ class ClusterCoordinator(
     private def shareBloom(b: KeyBloom): Option[Long] =
       Option.when(workerSharedBlooms && b.words.length >= ClusterCoordinator.SharedBloomWords) {
         val id = bloomIds.incrementAndGet()
-        sharedBlooms.put(id, ClusterWire.write(b.write))
+        sharedBlooms.put(id, ClusterWire.write(b.write(_)))
         id
       }
 

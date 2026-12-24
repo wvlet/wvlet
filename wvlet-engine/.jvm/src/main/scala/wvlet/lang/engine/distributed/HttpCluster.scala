@@ -149,7 +149,8 @@ class HttpClusterWorker(
         coordinatorUri,
         token,
         tls = tls,
-        writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites)
+        writesLarge = engine.optimizer.isEnabled(Optimization.DistributedLargeRequestWrites),
+        packsBlooms = engine.optimizer.isEnabled(Optimization.DistributedPackedBlooms)
       ),
       localPages(HttpPageTransport(token, pollMillis, tls)),
       options,

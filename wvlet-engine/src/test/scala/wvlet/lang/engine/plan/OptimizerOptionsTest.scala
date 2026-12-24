@@ -337,7 +337,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_remote_files",
         "distributed_local_versions",
         "distributed_writes",
-        "distributed_large_request_writes"
+        "distributed_large_request_writes",
+        "distributed_packed_blooms"
       )
   }
 

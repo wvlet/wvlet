@@ -411,13 +411,17 @@ final class CoordinatorServer(
 
 end CoordinatorServer
 
-/** A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`, or https with `tls`) */
+/**
+  * A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`, or https with `tls`).
+  * With `packsBlooms`, it reports a task's Bloom filters packed ([[KeyBloom.write]])
+  */
 final class HttpCoordinatorClient(
     uri: String,
     token: ClusterToken,
     timeoutMillis: Long = 30_000,
     tls: Option[ClusterTls] = None,
-    writesLarge: Boolean = true
+    writesLarge: Boolean = true,
+    packsBlooms: Boolean = true
 ) extends CoordinatorApi:
   import ClusterWire.*
 
@@ -481,7 +485,7 @@ final class HttpCoordinatorClient(
       out.writeUTF(worker)
       writeAttempt(out, attempt)
       writeStats(out, stats)
-      writeKeyColumns(out, keys)
+      writeKeyColumns(out, keys, packsBlooms)
       writeFiles(out, files)
     }(_ => ())
 

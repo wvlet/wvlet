@@ -249,4 +249,42 @@ class JoinFiltersTest extends UniTest:
     KeyBloom.wordsFor(b.keys, b.words.length) shouldBe (1 << 10)
   }
 
+  test("should read back a packed Bloom filter of any density, never larger than an unpacked one") {
+    def written(b: KeyBloom, packed: Boolean): Array[Byte] =
+      val bytes = java.io.ByteArrayOutputStream()
+      b.write(java.io.DataOutputStream(bytes), packed)
+      bytes.toByteArray
+    def read(a: Array[Byte]): KeyBloom = KeyBloom.read(
+      java.io.DataInputStream(java.io.ByteArrayInputStream(a))
+    )
+    val r                                       = scala.util.Random(7)
+    def ofKeys(words: Int, keys: Int): KeyBloom =
+      val b = KeyBloom.empty(words)
+      (0 until keys).foreach(_ => b.add(r.nextLong()))
+      b
+    // Gaps around the lengths a gap's bytes change at
+    val gaps =
+      val b = KeyBloom.empty(1 << 16)
+      var i = 0
+      Seq(0, 61, 62, 63, 64, 189, 190, 191, 192, 16446, 16447, 16448).foreach { g =>
+        i += g
+        b.words(i) = r.nextLong() | 1L
+        i += 1
+      }
+      b
+    // Words of every number of bits, the last bit included
+    val bits    = KeyBloom(Array.tabulate(1024)(i => -1L << (i % 65).min(63)))
+    val samples =
+      Seq(gaps, bits, KeyBloom.empty(1024), KeyBloom(Array.fill(1024)(-1L))) ++
+        Seq(0, 1, 100, 5000, 20000, 60000, 200000, 2000000).map(ofKeys(1 << 16, _))
+    samples.foreach { b =>
+      val packed = written(b, packed = true)
+      read(packed) shouldBe b
+      (packed.length <= written(b, packed = false).length) shouldBe true
+    }
+    // One task's keys of a filter sized for ten tasks' (4 words per 10 keys)
+    val b = ofKeys(1 << 16, 26000)
+    (written(b, packed = true).length * 2 < written(b, packed = false).length) shouldBe true
+  }
+
 end JoinFiltersTest
