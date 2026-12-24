@@ -93,6 +93,28 @@ class EngineViewsAndUpdatesTest extends UniTest:
     }
   }
 
+  test("name the tables of sql text and of a table's version once, when the view is made") {
+    withSession(items, "import ':memory:' as mem", "save to mem.items { from [[5]] as t(a) }") {
+      db =>
+        db.query("from sql\"select id from items\" save as view v")
+        db.query("use mem")
+        db.rows("from wvlet.main.v order by id") shouldBe List(List("1"), List("2"))
+        db.query("use wvlet")
+        db.failure("from sql\"select * from v\" save as view v") shouldContain "reads itself"
+    }
+    val path = s"target/engine-views/${System.nanoTime()}"
+    withSession(
+      s"create database '${path}' as stored",
+      "import ':memory:' as mem",
+      "use stored",
+      items,
+      "from items at version 1 select id save as view mem.v",
+      "use mem"
+    ) { db =>
+      db.rows("from v order by id") shouldBe List(List("1"), List("2"))
+    }
+  }
+
   test("list views as views and drop them") {
     withSession(items, "from items save as view v") { db =>
       db.rows("show tables") shouldBe List(List("items"), List("v"))
@@ -153,6 +175,11 @@ class EngineViewsAndUpdatesTest extends UniTest:
         "from items where price = 1 update name = null, price = (from items select price.max)"
       )
       db.rows("from items select name, price") shouldBe List(List(null, "2"), List("BOOK", "2"))
+      // One decision for a row, however many columns it assigns
+      val values = (1 to 200).map(i => s"[${i}, 0, 0]").mkString("[", ", ", "]")
+      db.query(s"save to many { from ${values} as t(i, a, b) }")
+      db.query("from many where random() < 0.5 update a = 1, b = many.i - many.i + 1")
+      db.rows("from many where a is null or a != b") shouldBe Nil
       db.failure("from items update nothing = 1") shouldContain "nothing"
       db.failure("from items update id = 1, ID = 2") shouldContain "twice"
     }
@@ -172,6 +199,14 @@ class EngineViewsAndUpdatesTest extends UniTest:
     }
   }
 
+  test("refuse an update of an in-memory table in a transaction block") {
+    val path = s"target/engine-views/${System.nanoTime()}"
+    withSession(s"create database '${path}' as stored", items) { db =>
+      db.failure("transaction {\n  from items update price = 0\n}") shouldContain "transaction block"
+      db.rows("from items select price order by price") shouldBe List(List("10"), List("20"))
+    }
+  }
+
   test("import in-memory databases") {
     withSession(items, "import ':memory:' as mem", "import ':memory:' as other") { db =>
       db.query("save to mem.items { from [[5]] as t(a) }")
@@ -185,6 +220,8 @@ class EngineViewsAndUpdatesTest extends UniTest:
       db.query("from mem.items save as view mem.v")
       db.query("use mem")
       db.rows("from v") shouldBe List(List("8"))
+      db.rows("show tables in main") shouldBe List(List("items"), List("v"))
+      db.failure("save to mem.typo.t { from [[1]] as t(a) }") shouldContain "has only main"
       db.query("save to made_here { from [[1]] as t(a) }")
       db.query("use wvlet")
       db.rows("from mem.made_here") shouldBe List(List("1"))

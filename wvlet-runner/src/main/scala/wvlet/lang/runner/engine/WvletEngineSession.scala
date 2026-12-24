@@ -1117,7 +1117,11 @@ class WvletEngineSession private (
   private def targetWarehouse(key: String): Option[Warehouse] =
     checkNotHosted(key)
     key.split("\\.").toList match
-      case a :: _ :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
+      case a :: s :: _ :: Nil if synchronized(memoryDatabases(a.toLowerCase)) =>
+        if !s.equalsIgnoreCase("main") then
+          throw StatusCode
+            .SCHEMA_NOT_FOUND
+            .newException(s"Schema ${s} not found: the in-memory database ${a} has only main")
         None
       case a :: _ :: _ :: Nil =>
         Some(
@@ -1232,7 +1236,10 @@ class WvletEngineSession private (
         // A nested namespace has dots
         case c :: sc if sc.nonEmpty && hosted.contains(c.toLowerCase) =>
           Some((c, sc.mkString(".")))
-        case sc :: Nil if currentDb.exists(db => attached.get(db).exists(_.hasSchema(sc))) =>
+        case sc :: Nil
+            if currentDb.exists(db =>
+              sc.equalsIgnoreCase("main") || attached.get(db).exists(_.hasSchema(sc))
+            ) =>
           Some((currentDb.get, sc))
         case sc :: Nil if sc.equalsIgnoreCase(SystemSchema) =>
           Some(("", SystemSchema))
@@ -2328,7 +2335,7 @@ class WvletEngineSession private (
   private def fullTableName(name: String): String =
     val key = tableKey(name)
     key.split("\\.").toList match
-      case _ if key.contains('@') || key.startsWith("$") =>
+      case _ if key.startsWith(ShowKeyPrefix) =>
         key
       case t :: Nil =>
         s"${catalogName}.${schemaName}.${t}"
@@ -2910,6 +2917,8 @@ class WvletEngineSession private (
         case d: Delete if d.isForTable =>
           registerSchema(writer.delete(tableName(d), d.child))
         case u: UpdateColumns if u.isForTable =>
+          // Fails for an in-memory table in a transaction block, which couldn't roll it back
+          writerWarehouse(tableName(u))
           registerSchema(writer.update(tableName(u), u.child, u.assignments))
         case v: CreateView =>
           createView(v)

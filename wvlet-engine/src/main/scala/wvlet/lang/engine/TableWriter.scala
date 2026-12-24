@@ -679,14 +679,17 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
     val (scan, conds) = deleteInput(input)
     val matched = matching(conds.reduceOption(And(_, _, NoSpan)).getOrElse(TrueLiteral(NoSpan)))
-    // Values are computed only for the matching rows, so that others can't fail the update
-    val values = assignments.map(a =>
-      CaseExpr(None, List(WhenClause(matched, a.expr, NoSpan)), None, NoSpan)
-    )
-    val computed = (matched +: values)
+    val flagged = UnquotedIdentifier("__wv_matched", NoSpan)
+    // The filter runs once per row, and values are computed only for the matching rows, so that
+    // others can't fail the update
+    val withFlag = AddColumnsToRelation(scan, List(SingleColumn(flagged, matched, NoSpan)), NoSpan)
+    val values   = assignments
       .zipWithIndex
-      .map((e, i) => SingleColumn(UnquotedIdentifier(s"__wv_set_${i}", NoSpan), e, NoSpan))
-    val result  = engine.execute(AddColumnsToRelation(scan, computed.toList, NoSpan))
+      .map { (a, i) =>
+        val v = CaseExpr(None, List(WhenClause(flagged, a.expr, NoSpan)), None, NoSpan)
+        SingleColumn(UnquotedIdentifier(s"__wv_set_${i}", NoSpan), v, NoSpan)
+      }
+    val result  = engine.execute(AddColumnsToRelation(withFlag, values.toList, NoSpan))
     val flag    = schema.size
     val sources = targets.map(indexOfColumn(schema.names, _))
     val rows    =

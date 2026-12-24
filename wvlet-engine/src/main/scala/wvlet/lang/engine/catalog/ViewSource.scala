@@ -75,15 +75,20 @@ object ViewSource:
         }
     }
 
-  /** `r`, naming each table by what `fullNameOf` returns for its name */
-  def qualifyTables(r: Relation)(fullNameOf: String => String): Relation =
-    replaceTables(r) { (name, fullName, span) =>
+  /**
+    * The query `r` of a new view: each table is named by what `fullNameOf` returns for its name,
+    * and `sql"..."` is parsed, so that its tables are named so too
+    */
+  def viewBody(r: Relation, fullNameOf: String => String, parseSql: RawSQL => Relation): Relation =
+    replaceTables(r, Some(parseSql)) { (name, fullName, span) =>
       val table = TableRef(DoubleQuotedIdentifier(fullNameOf(fullName), span), span)
       Some(AliasedRelation(table, NameExpr.fromString(name, span), None, span))
     }
 
   // Replaces the tables that `r` reads, subqueries included, but not the CTEs in scope
-  private def replaceTables(r: Relation)(f: (String, String, Span) => Option[Relation]): Relation =
+  private def replaceTables(r: Relation, parseSql: Option[RawSQL => Relation] = None)(
+      f: (String, String, Span) => Option[Relation]
+  ): Relation =
     def visit(p: LogicalPlan, ctes: Set[String]): LogicalPlan =
       def table(name: String, fullName: String): LogicalPlan =
         if ctes.contains(name.toLowerCase) then
@@ -109,10 +114,14 @@ object ViewSource:
           )
         case t: TableRef if t.pin.isEmpty =>
           table(t.name.leafName, t.name.fullName)
-        case t: TableScan if t.pin.isEmpty =>
-          table(t.name.name, t.name.fullName)
+        // A table at a version is named `t@120`, and its columns are still those of `t`
+        case t: TableScan if t.pin.isEmpty || t.name.name.contains('@') =>
+          table(t.name.name.takeWhile(_ != '@'), t.name.fullName)
+        case s: RawSQL if parseSql.isDefined && s.connector.isEmpty =>
+          visit(parseSql.get(s), ctes)
         case other =>
           other.mapChildrenOutermost(visit(_, ctes))
+    end visit
     visit(r, Set.empty).asInstanceOf[Relation]
 
   end replaceTables

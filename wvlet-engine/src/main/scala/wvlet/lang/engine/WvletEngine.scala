@@ -117,17 +117,19 @@ class WvletEngine(
 
     def fileSource(path: String): Option[TableSource] = engineFileSource(path)
 
-    def parseSql(r: RawSQL): Relation =
-      val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
-      val text =
-        r.sql match
-          case s: wvlet.lang.model.expr.StringLiteral =>
-            s.unquotedValue
-          case other =>
-            sql
-      ViewSource.expand(parseSqlText(text), catalog)
+    def parseSql(r: RawSQL): Relation = ViewSource.expand(parseRawSql(r), catalog)
 
   end DefaultResolver
+
+  private def parseRawSql(r: RawSQL)(using Context): Relation =
+    val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
+    val text =
+      r.sql match
+        case s: wvlet.lang.model.expr.StringLiteral =>
+          s.unquotedValue
+        case other =>
+          sql
+    parseSqlText(text)
 
   /** The source that reads the file, folder, or glob `path` of a query */
   private def engineFileSource(path: String): Option[TableSource] =
@@ -288,7 +290,7 @@ class WvletEngine(
   def viewOf(name: String, query: Relation)(
       fullNameOf: String => String
   )(using ctx: Context): ViewSource = asQuery {
-    val body   = ViewSource.qualifyTables(GenSQL.expand(query, ctx))(fullNameOf)
+    val body   = ViewSource.viewBody(GenSQL.expand(query, ctx), fullNameOf, parseRawSql(_))
     val schema = withPlanningMemory(
       physicalPlan(ViewSource.expand(body, catalog, List(name.toLowerCase))).schema
     )
