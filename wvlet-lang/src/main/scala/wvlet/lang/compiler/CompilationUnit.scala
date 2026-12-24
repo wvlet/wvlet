@@ -19,13 +19,21 @@ import wvlet.lang.api.Span
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
+import wvlet.lang.model.plan.Command
+import wvlet.lang.model.plan.DCL
+import wvlet.lang.model.plan.DDL
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.NamedRelation
+import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.SelectAsAlias
+import wvlet.lang.model.plan.TransactionBlock
 import wvlet.lang.model.plan.TypeDef
+import wvlet.lang.model.plan.Update
 import wvlet.lang.stdlib.StdLib
 import wvlet.uni.log.LogSupport
 
@@ -107,6 +115,29 @@ case class CompilationUnit(
         }
         cachedDefinitions = Some((plan, found))
         found
+
+  /**
+    * Whether later statements of a session may refer to something in this unit: a definition, an
+    * import, or a result named with `select as`. Only statements known to leave no name count as
+    * such, so a new kind of statement is kept until it is added here
+    */
+  def leavesNames: Boolean =
+    def leaves(plan: LogicalPlan): Boolean =
+      plan match
+        case p: PackageDef =>
+          p.name.nonEmpty || p.statements.exists(leaves)
+        case t: TransactionBlock =>
+          t.body.exists(leaves)
+        case _: Query | _: Update | _: Command | _: DDL | _: DCL =>
+          var named = false
+          plan.traverse { case _: SelectAsAlias =>
+            named = true
+          }
+          named
+        case _ =>
+          true
+    // A unit that failed to parse has no plan
+    unresolvedPlan.nonEmpty && leaves(unresolvedPlan)
 
   // The last names of this unit, with the plan they are of
   private var cachedNames: Option[(LogicalPlan, UnitNames)] = None
