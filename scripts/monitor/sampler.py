@@ -43,6 +43,56 @@ PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[^-]*(?:-----END [A
                          r"\A[\w+/=\s]*-----END [A-Z ]*PRIVATE KEY-----")
 
 
+RESET = "\x1b[0m"
+COLOR = re.compile(r"\x1b\[[0-9;:]{0,60}m")
+# A color, or something else that a terminal would act on: other sequences, strings such as links, control characters
+TERMINAL = re.compile(rf"({COLOR.pattern})|\x1b\[[0-?]*[ -/]*[@-~]?|\x1b[\]PX^_][^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?|"
+                      r"\x1b[ -/]*[0-~]?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def only_colors(text):
+    """The output of a command, with no other escape sequences or control characters than colors. Leaves out the
+    codes that another one undoes before any text, as CI logs are full of them"""
+    # The codes since the last text, and whether that text had a style
+    parts, end, codes, styled = [], 0, "", False
+    for m in TERMINAL.finditer(text):
+        if m.start() > end:
+            styled = codes != RESET if codes else styled
+            parts += [codes, text[end:m.start()]]
+            codes = ""
+        end = m.end()
+        if m[1] in ("\x1b[m", RESET):
+            codes = RESET if styled else ""
+        elif m[1]:
+            codes += m[1]
+    return "".join([*parts, codes, text[end:]])
+
+
+def redact_colored(line):
+    """The line without secrets. What a terminal acts on can be within a secret, and it can be all that separates one
+    from the word before it, so this looks at the text in several ways. A line with a secret has its colors at its end"""
+    joined = TERMINAL.sub("", line)
+    if joined == line:
+        return redact(line)
+    views = [joined, TERMINAL.sub(" ", line), re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)]
+    found = [clean for clean, view in ((redact(v), v) for v in views) if clean != view]
+    if not found:
+        return line
+    same = len({re.sub(r"\s", "", TERMINAL.sub("", clean)) for clean in found}) == 1
+    return (found[0] if same else "***") + "".join(COLOR.findall(line))
+
+
+def redact_log(text):
+    """The output of a command with its colors, and without secrets"""
+    lines, plain = text.split("\n"), TERMINAL.sub("", text)
+    keys = {}
+    for m in PRIVATE_KEY.finditer(plain):
+        first = plain.count("\n", 0, m.start())
+        keys.update(dict.fromkeys(range(first, first + m[0].count("\n") + 1), ""))
+        keys[first] = "***\n"
+    return only_colors("".join(keys[i] if i in keys else redact_colored(line) + "\n" for i, line in enumerate(lines))[:-1])
+
+
 def redact(text):
     for pattern, replacement in SECRETS:
         text = pattern.sub(replacement, text)
@@ -355,11 +405,10 @@ def read_log(root, test_dir, log_path):
                 part = f.read(share).decode(errors="replace")
             if length > share:
                 truncated, part = True, part.partition("\n")[2]  # not half a line, which could hold half a secret
-            text += f"==> {file.stem} <==\n{PRIVATE_KEY.sub('***', part)}\n"
+            text += f"==> {file.stem} <==\n{redact_log(part)}\n"
     except OSError as e:
         return {"error": str(e)}
-    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
-    return {"text": "\n".join(map(redact, text.split("\n"))), "truncated": truncated, "error": ""}
+    return {"text": text, "truncated": truncated, "error": ""}
 
 
 class Spool:

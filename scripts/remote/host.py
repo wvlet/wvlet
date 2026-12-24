@@ -195,10 +195,12 @@ def reports(source, since):
 
 
 def show_errors(step):
-    text = re.sub(r"\x1b\[[0-9;]*m", "", (logs / f"{step}.log").read_text(errors="replace"))
-    errors = [line for line in text.splitlines() if line.startswith("[error]")] or text.splitlines()
-    for line in errors[-25:]:
-        print("   ", line[:300])
+    lines = [(re.sub(r"\x1b\[[0-9;]*m", "", line), line)
+             for line in (logs / f"{step}.log").read_text(errors="replace").splitlines()]
+    # The job queue shows colors, or removes them where they aren't wanted
+    colored = "WVLET_TASK_LOCK" in os.environ
+    for plain, line in ([x for x in lines if x[0].startswith("[error]")] or lines)[-25:]:
+        print("   ", f"{line}\x1b[0m" if colored and len(plain) <= 300 else plain[:300])
 
 
 def clean_up():
