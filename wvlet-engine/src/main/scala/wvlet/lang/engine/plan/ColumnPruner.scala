@@ -398,7 +398,11 @@ object ColumnPruner:
       else
         lKept ++ rKept.map(_ + lw)
     val schema = Schema(kept.map(j.schema(_)).toIndexedSeq)
-    (NestedLoopJoinOp(left, right, j.cond.map(VExprs.remap(_, joined)), j.kind, schema), kept)
+    (
+      NestedLoopJoinOp(left, right, j.cond.map(VExprs.remap(_, joined)), j.kind, schema)
+        .withFlagsOf(j),
+      kept
+    )
 
   end pruneNestedLoopJoin
 

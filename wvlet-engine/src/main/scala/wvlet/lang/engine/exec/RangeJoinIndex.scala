@@ -19,6 +19,7 @@ import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * An inequality between the inputs of a nested-loop join: `build <= probe` with `buildBelow`,
@@ -46,6 +47,7 @@ private[engine] case class RangeBound(
   * looked at), in the order of the build rows: the join tests the whole condition on each pair
   */
 private[engine] final class RangeJoinIndex private (
+    bounds: Seq[RangeBound],
     // The first bound's codes in ascending order, and the build row of each
     codes: Array[Long],
     rows: Array[Int],
@@ -56,6 +58,7 @@ private[engine] final class RangeJoinIndex private (
 ):
   /** A search of this index by one thread; the index itself is shared by the parts of a pipeline */
   private[exec] def newSearch(memory: MemoryContext): RangeJoinSearch = RangeJoinSearch(
+    bounds,
     codes,
     rows,
     tree,
@@ -106,6 +109,8 @@ end LazyRangeIndex
 
 /** Finds the candidates of one probe row at a time in a [[RangeJoinIndex]] */
 private[exec] final class RangeJoinSearch(
+    // The one or two bounds the index was made of
+    val bounds: Seq[RangeBound],
     codes: Array[Long],
     rows: Array[Int],
     tree: Array[Long],
@@ -205,26 +210,51 @@ private[engine] object RangeJoinIndex:
   /** The most bytes per build row an index takes: codes, rows, and the tree at half fill */
   inline val BytesPerRow = 8L + 4L + 32L
 
-  /** The bytes per build row that making an index takes besides: codes of both bounds, positions */
-  inline val BuildBytesPerRow = 16L + 8L + 4L + 4L
+  /**
+    * The bytes per build row that making an index takes besides: values and codes of both bounds,
+    * positions
+    */
+  inline val BuildBytesPerRow = 16L + 16L + 8L + 4L + 4L
 
   /**
     * The bounds an index over `cond` uses, none when it has no inequality between the inputs, whose
     * columns are those below `leftWidth` and the others. Only conjuncts before the first one that
     * can throw count, so a pair skipped for a value out of its bounds would not have failed the
     * query (one skipped for a NULL bound might have). The second bound is one of the other
-    * direction if there is one: `x >= lo and x < hi`
+    * direction if there is one: `x >= lo and x < hi`.
+    *
+    * With `computed`, a bound may be an expression that can throw, such as `lo + 10`: the join
+    * computes it for every row of its input first, and doesn't search by it when that throws
     */
-  private[exec] def boundsOf(cond: VExpr, leftWidth: Int): Seq[RangeBound] = chosen(
-    ScanFilters.conjuncts(cond),
-    leftWidth
-  ).map(_._2)
+  private[exec] def boundsOf(
+      cond: VExpr,
+      leftWidth: Int,
+      computed: Boolean = false
+  ): Seq[RangeBound] = chosen(ScanFilters.conjuncts(cond), leftWidth, computed).map(_._2)
 
-  /** The positions in `conjuncts` of those whose bounds an index over them uses ([[boundsOf]]) */
-  private[engine] def searchedBy(conjuncts: List[VExpr], leftWidth: Int): Set[Int] =
-    chosen(conjuncts, leftWidth).map(_._1).toSet
+  /**
+    * The conjuncts whose bounds an index over them uses ([[boundsOf]]); with a bound that can
+    * throw, also the ones before it, for which the index was chosen
+    */
+  private[engine] def searchedBy(
+      conjuncts: List[VExpr],
+      leftWidth: Int,
+      computed: Boolean = false
+  ): Searched =
+    val used = chosen(conjuncts, leftWidth, computed)
+    if used.forall((_, b) => Selection.isSafe(b.compare)) then
+      Searched(used.map(_._1).toSet, canThrow = false)
+    else
+      Searched((0 to used.map(_._1).max).toSet, canThrow = true)
 
-  private def chosen(conjuncts: List[VExpr], leftWidth: Int): List[(Int, RangeBound)] =
+  /** Positions of the conjuncts an index searches by, and whether computing a bound can throw */
+  private[engine] case class Searched(positions: Set[Int], canThrow: Boolean)
+
+  private def chosen(
+      conjuncts: List[VExpr],
+      leftWidth: Int,
+      computed: Boolean
+  ): List[(Int, RangeBound)] =
     def comparisons(e: VExpr): List[Compare] =
       e match
         case c: Compare =>
@@ -270,15 +300,27 @@ private[engine] object RangeJoinIndex:
           Selection.isSafe(e)
         case cs =>
           cs.forall(Selection.isSafe)
+    // Whether the inputs' sides of e's comparisons can be computed before any pair is tested
+    def isComputed(e: VExpr): Boolean =
+      val cs = comparisons(e)
+      computed && cs.nonEmpty &&
+      cs.forall(c => boundOf(c.op, c.left, c.right, c).isDefined && !RowFn.callsVolatile(c))
     val bounds =
       for
-        (e, i) <- conjuncts.zipWithIndex.takeWhile((e, _) => isSafe(e))
+        (e, i) <- conjuncts.zipWithIndex.takeWhile((e, _) => isSafe(e) || isComputed(e))
         c      <- comparisons(e)
         b      <- boundOf(c.op, c.left, c.right, c)
       yield i -> b
+    // No comparison that can throw may precede a used bound without being computed as one itself
+    def isComplete(used: List[(Int, RangeBound)]): Boolean =
+      val last = used.map(_._1).max
+      bounds.forall((i, b) =>
+        i > last || Selection.isSafe(b.compare) || used.exists(_._2.compare eq b.compare)
+      )
     bounds match
       case first :: rest =>
-        first :: rest.find(_._2.buildBelow != first._2.buildBelow).orElse(rest.headOption).toList
+        val second = rest.find(_._2.buildBelow != first._2.buildBelow).orElse(rest.headOption)
+        List(first :: second.toList, List(first)).find(isComplete).getOrElse(Nil)
       case Nil =>
         Nil
 
@@ -295,11 +337,15 @@ private[engine] object RangeJoinIndex:
 
   /**
     * An index over the rows of `build` for one or two `bounds`, whose build expressions read its
-    * columns; None when a value's vector has no codes ([[codesOf]])
+    * columns; None when a value's vector has no codes ([[codesOf]]) or computing the first bound
+    * throws. When the second one throws, the index has the first alone
     */
-  private[exec] def of(build: Batch, bounds: Seq[RangeBound]): Option[RangeJoinIndex] =
-    val vecs = bounds.map(_.build.eval(build))
-    val keys = bounds.zip(vecs).map((b, v) => codesOf(v, negate = !b.buildBelow))
+  private[exec] def of(build: Batch, candidates: Seq[RangeBound]): Option[RangeJoinIndex] =
+    val vecs = valuesOf(candidates.map(_.build), build)
+    if vecs.isEmpty then
+      return None
+    val bounds = candidates.take(vecs.size)
+    val keys   = bounds.zip(vecs).map((b, v) => codesOf(v, negate = !b.buildBelow))
     if keys.contains(null) then
       return None
     // A NULL bound matches nothing
@@ -321,7 +367,7 @@ private[engine] object RangeJoinIndex:
       used(p) += 1
       i += 1
     if bounds.size < 2 then
-      return Some(RangeJoinIndex(codes, rows, null, 0, build.size))
+      return Some(RangeJoinIndex(bounds, codes, rows, null, 0, build.size))
     QueryToken.check()
     // Complements, so that a code of at most the probe's is one of at least its complement
     val second = keys(1)
@@ -335,9 +381,26 @@ private[engine] object RangeJoinIndex:
     while i > 0 do
       tree(i) = math.max(tree(2 * i), tree(2 * i + 1))
       i -= 1
-    Some(RangeJoinIndex(codes, rows, tree, leaves, build.size))
+    Some(RangeJoinIndex(bounds, codes, rows, tree, leaves, build.size))
 
   end of
+
+  /**
+    * The values of a join input's bounds, up to the first one that throws: testing the pairs may
+    * not compute it for the row it throws for
+    */
+  private[exec] def valuesOf(bounds: Seq[VExpr], rows: Batch): Seq[Vec] =
+    bounds
+      .iterator
+      .map { b =>
+        try
+          b.eval(rows)
+        catch
+          case NonFatal(_) =>
+            null
+      }
+      .takeWhile(_ != null)
+      .toList
 
   /**
     * The values of `v` as longs in the order of their comparison, or in the reverse one with

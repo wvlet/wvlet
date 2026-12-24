@@ -68,8 +68,24 @@ class EngineRangeJoinTest extends UniTest:
       "between"               -> "select id, sid from events join spans on ts between lo and hi",
       "more conditions"       ->
         "select id, sid from events join spans on ts >= lo and (id + sid) % 3 = 0 and ts < hi",
-      "a left join"    -> "select id, sid from events left join spans on ts >= lo and ts < hi",
-      "a full join"    -> "select id, sid from events full join spans on ts >= lo and ts < hi",
+      "a left join"      -> "select id, sid from events left join spans on ts >= lo and ts < hi",
+      "a full join"      -> "select id, sid from events full join spans on ts >= lo and ts < hi",
+      "a computed bound" -> "select id, sid from events join spans on ts >= lo and ts < lo + 25",
+      "computed bounds of a left join" ->
+        "select id, sid from events left join spans on ts + 3 between lo - 5 and hi * 1",
+      "computed bounds of exists" ->
+        "select id from events where exists (select 1 from spans where ts >= lo - 2 and ts < lo + 9)",
+      "a computed bound after another condition" ->
+        "select id, sid from events join spans on id <> sid and ts >= lo and ts < lo + 25",
+      "a guarded bound" ->
+        """select id, sid from events join spans on
+          |case when ts > 2000 then 9223372036854775807 else ts end + 1 >= lo and ts < hi"""
+          .stripMargin,
+      "timestamps in windows" ->
+        """select id, sid from
+          |(select id, timestamp '2026-01-01 00:00:00' + ts * interval '1' second as t from events)
+          |join (select sid, timestamp '2026-01-01 00:00:00' + lo * interval '1' second as s from spans)
+          |on t >= s and t < s + interval '20' second""".stripMargin,
       "one inequality" -> "select id, sid from events join spans on ts < lo - 950",
       "exists"         ->
         "select id from events where exists (select 1 from spans where ts > lo and ts <= hi)",
@@ -82,6 +98,8 @@ class EngineRangeJoinTest extends UniTest:
       every.assertSqlMatches(sql)
     }
 
+  end for
+
   private def explain(sql: String): String = on
     .explain(CompilationUnit.fromSqlString(sql))
     .mkString("\n")
@@ -90,10 +108,39 @@ class EngineRangeJoinTest extends UniTest:
     val plan = explain("select id, sid from many_events join many_spans on ts >= lo and ts < hi")
     plan shouldContain "range_index=["
     plan.contains("Filter") shouldBe false
+    explain(
+      "select id, sid from many_events join many_spans on ts >= lo and ts < lo + 60"
+    ) shouldContain "range_index=[(#1>=#3), (#1<(#3+"
     // The filter keeps what the join doesn't search by
     explain(
       "select id, sid from events join spans on ts >= lo and ts < hi and (id + sid) % 3 = 0"
     ) shouldContain "Filter"
+  }
+
+  test("should fail on an overflowing bound only for the pairs that a filter computes it for") {
+    val noExpressions = conformance(
+      OptimizerOptions().withDisabled(Optimization.RangeJoinExpressions),
+      "no-expressions"
+    )
+    try
+      // Only the span with an overflowing bound has no g, and an unknown g <> h drops its pairs
+      val spans =
+        "(select sid, lo, case when sid = 7 then null else -1 end as g, " +
+          "case when sid = 7 then 9223372036854775807 else 20 end as n from spans)"
+      val guarded = Seq("ts < lo + n", "ts < abs(lo + n) + 0 * length(cast(lo as varchar))").map(
+        b => s"select id, sid from events join ${spans} s on id <> g and ts >= lo and ${b}"
+      )
+      def outcome(c: EngineConformance, sql: String): Either[String, Seq[String]] =
+        try
+          Right(c.engineSqlRows(sql).map(_.mkString("|")).sorted)
+        catch
+          case e: Exception =>
+            Left(e.getClass.getName)
+      val expected = guarded.map(outcome(noExpressions, _))
+      expected.exists(_.isRight) shouldBe true
+      guarded.map(outcome(on, _)) shouldBe expected
+    finally
+      noExpressions.close()
   }
 
   test("should join 100K points with 100K intervals without testing every pair") {

@@ -1984,6 +1984,14 @@ enum Optimization(val name: String):
   case RangeJoinIndex extends Optimization("range_join_index")
 
   /**
+    * The bounds of `range_join_index` may be expressions that can throw (`ts < start + 300`, `ts <
+    * start + interval '5' minute`): each input's side is computed for all of its rows before a pair
+    * is tested, and the join doesn't search by one that throws. An inner join then emits the pairs
+    * found to a filter with the whole condition. No effect without `range_join_index`
+    */
+  case RangeJoinExpressions extends Optimization("range_join_expressions")
+
+  /**
     * A spilled hash join build (`spill_join`) with more than
     * [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows gives its probe scans the bitmap filter
     * that `large_build_row_filter` gives an in-memory one, filled while the build routes its rows,

@@ -152,7 +152,8 @@ object Lowering:
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
-      rangeJoins: Boolean = false
+      rangeJoins: Boolean = false,
+      rangeJoinExpressions: Boolean = false
   ): Operator =
     val l = Lower(
       joinFilters,
@@ -206,7 +207,8 @@ object Lowering:
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows,
-      rangeJoins
+      rangeJoins,
+      rangeJoinExpressions
     )
     if inSet then
       l.markInSet(p)
@@ -279,7 +281,8 @@ object Lowering:
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double,
-      rangeJoins: Boolean
+      rangeJoins: Boolean,
+      rangeJoinExpressions: Boolean
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -616,19 +619,28 @@ object Lowering:
           // join takes the conjuncts its index searches by, and the filter keeps the others
           val pos      = positions(j)
           val conds    = ScanFilters.conjuncts(cond.expr)
-          val searched = RangeJoinIndex.searchedBy(conds.map(BExpr(_).lower(pos)), left.schema.size)
+          val searched = RangeJoinIndex.searchedBy(
+            conds.map(BExpr(_).lower(pos)),
+            left.schema.size,
+            rangeJoinExpressions
+          )
           def allOf(es: List[VExpr]): Option[BExpr] = es.reduceOption(AndExpr(_, _)).map(BExpr(_))
           lower(j) match
-            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.nonEmpty =>
-              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched(i))
+            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.positions.nonEmpty =>
+              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched.positions(i))
               val join       = NestedLoopJoinOp(
                 x.left,
                 x.right,
                 allOf(in.map(_._1)).map(_.lower(pos)),
                 JoinKind.Inner,
                 x.schema
-              )
-              allOf(rest.map(_._1)).fold(join)(c => filterOver(join, expr(c, pos, compiled = true)))
+              ).withSearchOnly(searched.canThrow)
+              if searched.canThrow then
+                filterOver(join, expr(cond, pos, compiled = true))
+              else
+                allOf(rest.map(_._1)).fold(join)(c =>
+                  filterOver(join, expr(c, pos, compiled = true))
+                )
             case other =>
               filterOver(other, expr(cond, pos, compiled = true))
         case Filter(child, cond, _) =>
