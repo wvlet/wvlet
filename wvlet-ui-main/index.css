@@ -4707,6 +4707,76 @@ button.wv-segment__item--on {
     overflow-wrap: anywhere;
 }
 
+/* The colors of a terminal. Text of any other color gets a lightness that is readable here */
+.wv-mlog__lines {
+    --wv-ansi-0: #10242a;
+    --wv-ansi-1: #b42318;
+    --wv-ansi-2: #116932;
+    --wv-ansi-3: #8a4b00;
+    --wv-ansi-4: #1d56b8;
+    --wv-ansi-5: #93278f;
+    --wv-ansi-6: #0b6472;
+    --wv-ansi-7: #52666b;
+    --wv-ansi-15: #10242a;
+    --wv-ansi-l-min: 0;
+    --wv-ansi-l-max: 0.48;
+    --wv-ansi-8: var(--uni-muted);
+    --wv-ansi-9: var(--wv-ansi-1);
+    --wv-ansi-10: var(--wv-ansi-2);
+    --wv-ansi-11: var(--wv-ansi-3);
+    --wv-ansi-12: var(--wv-ansi-4);
+    --wv-ansi-13: var(--wv-ansi-5);
+    --wv-ansi-14: var(--wv-ansi-6);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .wv-mlog__lines {
+        --wv-ansi-0: #8aa4a9;
+        --wv-ansi-1: #fb8b81;
+        --wv-ansi-2: #4ade80;
+        --wv-ansi-3: #fbbf24;
+        --wv-ansi-4: #7cb4ff;
+        --wv-ansi-5: #e29bf5;
+        --wv-ansi-6: #3fd0e0;
+        --wv-ansi-7: #c3d2d5;
+        --wv-ansi-15: #ffffff;
+        --wv-ansi-l-min: 0.75;
+        --wv-ansi-l-max: 1;
+    }
+}
+
+:root[data-theme='dark'] .wv-mlog__lines {
+    --wv-ansi-0: #8aa4a9;
+    --wv-ansi-1: #fb8b81;
+    --wv-ansi-2: #4ade80;
+    --wv-ansi-3: #fbbf24;
+    --wv-ansi-4: #7cb4ff;
+    --wv-ansi-5: #e29bf5;
+    --wv-ansi-6: #3fd0e0;
+    --wv-ansi-7: #c3d2d5;
+    --wv-ansi-15: #ffffff;
+    --wv-ansi-l-min: 0.75;
+    --wv-ansi-l-max: 1;
+}
+
+.wv-ansi--fg {
+    color: var(--wv-ansi-fg);
+}
+
+.wv-ansi--fg-rgb {
+    color: oklch(from var(--wv-ansi-fg) clamp(var(--wv-ansi-l-min), l, var(--wv-ansi-l-max)) c h);
+}
+
+/* Only a tint, so that text of any color stays readable on it */
+.wv-ansi--bg {
+    background: color-mix(in srgb, var(--wv-ansi-bg) 18%, transparent);
+}
+
+.wv-ansi--bold { font-weight: 700; }
+.wv-ansi--dim { opacity: 0.75; }
+.wv-ansi--italic { font-style: italic; }
+.wv-ansi--underline { text-decoration: underline; }
+
 @media (max-width: 1000px) {
     .wv-track { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
     .wv-track__now { height: auto; }

@@ -6,6 +6,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: at-commit <commit or branch> '<sbt command>'...
        at-commit <commit or branch> --full [--force]
+       at-commit --resolve <commit or branch>   only fetch it, and print its full id
 
 Like scripts/remote-test, but on this machine, and for what is pushed. Each run has a checkout of its
 own. Only commits on a branch of the repository run, so none that is only in a fork.
@@ -17,6 +18,8 @@ EOF
 }
 
 [ $# -ge 2 ] || usage
+resolve=""
+[ "$1" != --resolve ] || { resolve=1; shift; }
 name="$1"
 shift
 # Neither an option of git, nor an expression such as `a..b` or `a^`
@@ -55,6 +58,7 @@ elif [[ "$name" =~ ^[0-9a-f]{7,40}$ ]] && commit=$(git rev-parse --verify -q "$n
 else
   fail "No branch of the repository has $name"
 fi
+[ -z "$resolve" ] || { echo "$commit"; exit 0; }
 # Those that killed runs left
 git for-each-ref --format='%(refname)' refs/at-commit | while IFS= read -r old; do
   started="${old##*/}"

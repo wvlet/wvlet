@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.runner.FlowRunStore.SlotClaim
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogCatalog
@@ -310,9 +311,9 @@ class LogFlowRunStore(
       record: FlowRunRecord,
       concurrencyLimit: Int,
       seen: Option[FlowRunRecord]
-  ): Boolean = request {
+  ): SlotClaim = request {
     @tailrec
-    def claim(): Boolean =
+    def claim(): SlotClaim =
       val now     = System.currentTimeMillis()
       val current = latest()
       val stored  = current.get(keyOf(record.runId))
@@ -323,10 +324,12 @@ class LogFlowRunStore(
           case (run, r) if r.isStaleAt(now) =>
             run
         }
-      if held.size - expired.size >= concurrencyLimit || !mayStart(stored, seen, record) then
-        false
+      if !mayStart(stored, seen, record) then
+        SlotClaim.RunLost
+      else if held.size - expired.size >= concurrencyLimit then
+        SlotClaim.NoFreeSlot
       else if commitRun(record, slotCondition(concurrencyLimit, expired))(isSavedAs(stored)) then
-        true
+        SlotClaim.Claimed
       else
         // The slots or the run changed since they were read
         claim()

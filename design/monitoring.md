@@ -77,9 +77,9 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 | `ci_jobs` | `job_id` | The jobs of a run, one row per attempt. `started_at - queued_at` is the wait for a runner. |
 | `ci_steps` | `job_id`, `number` | The steps of a job |
 | `ci_logs` | `job_id` | Which logs are stored: `requested`, `stored`, or `missing` (GitHub has none) |
-| `ci_log_parts` | `job_id`, `part` | The text of a stored log. Join the parts in order. |
+| `ci_log_parts` | `job_id`, `part` | The text of a stored log. Join the parts in order. It keeps the color codes of the output (`ESC[31m`), so match words, not whole lines. |
 | `task_logs` | `task_id` | Which outputs of tasks are stored, with the states of `ci_logs` |
-| `task_log_parts` | `task_id`, `part` | The text of a stored output. Read the parts below `parts` of `task_logs`, since a log that was fetched again can have fewer. While it is fetched again, the `fetched_at` of some parts differs from that of `task_logs`: read again. |
+| `task_log_parts` | `task_id`, `part` | The text of a stored output. It keeps color codes too, but not in a line that had a secret. Read the parts below `parts` of `task_logs`, since a log that was fetched again can have fewer. While it is fetched again, the `fetched_at` of some parts differs from that of `task_logs`: read again. |
 
 - `tasks.kind` is `lock` or `remote-test`. A test run that holds the lock is one row, of kind `remote-test`.
 - `tasks.state` goes from `waiting` to `running` to `ended`. `mode` is `exclusive` (needs the machine alone) or `shared`. `waits_for` is `the machine` or `a test slot`.

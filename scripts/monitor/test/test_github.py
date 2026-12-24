@@ -364,6 +364,11 @@ class GitHubTest(unittest.TestCase):
         for part in parts:
             self.assertTrue(fits(collect.upsert("ci_log_parts", ["job_id", "part"], [{"job_id": 1, "part": 1, "text": part}])[0]))
         self.assertEqual(collect.log_parts(""), ([], False))
+        # Colors stay, but not half of one
+        self.assertEqual(collect.log_parts("\x1b[31mred\x1b[0m\x1b[2J\x08\r\n"), (["\x1b[31mred\x1b[0m\n"], False))
+        for size, kept in ((4, "red\n"), (6, "red\n"), (8, "red\n"), (9, "\x1b[31mred\n"), (10, "a\x1b[31mred\n")):
+            with mock.patch.object(collect, "MAX_LOG", size):
+                self.assertEqual("".join(collect.log_parts("aa\x1b[31mred\n")[0]), kept)
 
 
 if __name__ == "__main__":
