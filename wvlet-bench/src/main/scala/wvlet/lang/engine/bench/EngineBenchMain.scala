@@ -345,6 +345,11 @@ case class EngineBenchOption(
     )
     rowGroupRows: Int = 0,
     @option(
+      prefix = "--s3-endpoint",
+      description = "The endpoint of the S3 server of an s3:// --lstore-dir"
+    )
+    s3Endpoint: Option[String] = None,
+    @option(
       prefix = "--timeout",
       description = "Seconds for all engine runs of one query, warm-up included (default 300)"
     )
@@ -482,6 +487,7 @@ case class EngineBenchOption(
       lstore = LStoreBaseline.parse(lstore),
       lstoreDir = lstoreDir,
       rowGroupRows = rowGroupRows,
+      s3Endpoint = s3Endpoint,
       outDir = outDir,
       environment = environment
     )

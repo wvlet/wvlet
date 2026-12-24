@@ -319,7 +319,7 @@ object DataFileWriter extends LogSupport:
     (written + openPages).max(MinRowGroupBytes).min(options.rowGroupSize)
 
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
-  val RowGroupRows: Int = 1 << 20
+  val RowGroupRows: Int = 1 << 19
 
   private val SampleRows = 16 * 1024
   // The first rows of a file may take far fewer bytes than later ones

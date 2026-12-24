@@ -56,6 +56,10 @@ private[bench] object LStoreBench extends LogSupport:
   /** A data file ends at this size, as on an object store */
   val DataFileBytes: Long = 128L * 1024 * 1024
 
+  /** The settings of the S3 server at `endpoint`, or the default ones */
+  def s3Settings(endpoint: Option[String]): S3Settings =
+    endpoint.fold(S3Settings.default)(S3Settings.default.withPathStyle(true).withEndpoint(_))
+
   def open(
       root: String,
       s3: S3Settings = S3Settings.default,
@@ -137,9 +141,22 @@ private[bench] object LStoreBench extends LogSupport:
 
   end load
 
-  /** The folder of `table`'s data files, which must hold no other Parquet file */
+  /**
+    * The folder of `table`'s data files, which must hold no other Parquet file. On S3 it is a glob
+    * of the folder's files, which aren't checked: the results of both sides are compared
+    */
   def dataFolder(w: LogWarehouse, table: String): String =
-    val files   = dataFiles(w, table)
+    val files = dataFiles(w, table)
+    if w.root.startsWith("s3://") then
+      files.map(f => f.take(f.lastIndexOf('/'))).distinct match
+        case Seq(folder) =>
+          s"${folder}/*.parquet"
+        case folders =>
+          throw BenchFailed(s"The files of ${table} are in ${folders.size} folders")
+    else
+      localFolder(w, table, files)
+
+  private def localFolder(w: LogWarehouse, table: String, files: Seq[String]): String =
     val folders = files.map(f => File(f).getParentFile).distinct
     val listed  = folders.flatMap(d => Option(d.listFiles()).toSeq.flatten).map(_.getName).toSet
     if folders.size != 1 || listed != files.map(f => File(f).getName).toSet then
@@ -233,8 +250,7 @@ case class UpsertBenchOption(
     )
     OptimizerOptions.parse(ab)
 
-  private[bench] def s3Settings: S3Settings =
-    s3Endpoint.fold(S3Settings.default)(S3Settings.default.withPathStyle(true).withEndpoint(_))
+  private[bench] def s3Settings: S3Settings = LStoreBench.s3Settings(s3Endpoint)
 
 end UpsertBenchOption
 

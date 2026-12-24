@@ -84,6 +84,8 @@ object EngineBench extends LogSupport:
       lstoreDir: String = "",
       // The rows of a row group of the L-Store tables' files, 0 for the engine's default
       rowGroupRows: Int = 0,
+      // The endpoint of the S3 server of `lstoreDir`
+      s3Endpoint: Option[String] = None,
       outDir: String = "target/engine-bench",
       // Lines for the env file: the command line, the options, and the JVM's flags
       environment: Seq[String] = Nil
@@ -224,6 +226,7 @@ object EngineBench extends LogSupport:
           Option(opts.lstoreDir)
             .filter(_.nonEmpty)
             .getOrElse(s"target/lstore-${label}-sf${sfLabel(opts.sf)}"),
+          LStoreBench.s3Settings(opts.s3Endpoint),
           rowGroupRows = Option(opts.rowGroupRows).filter(_ > 0)
         )
         tables.foreach { t =>
@@ -248,7 +251,7 @@ object EngineBench extends LogSupport:
                 LStoreBench.dataFolder(warehouse, t)
               case LStoreBaseline.Source =>
                 folder(t).getOrElse(s"${dataDir}/${t}.parquet")
-          c.register(UnkeyedParquetSource(t, path))
+          c.register(UnkeyedParquetSource(t, path, LStoreBench.s3Settings(opts.s3Endpoint)))
         }
         c
       val engine = newEngine()
@@ -1167,8 +1170,11 @@ object EngineBench extends LogSupport:
     * A Parquet table with no unique keys, not even a sidecar file's. Only for single files: the
     * copies a folder's source makes for other scan paths read its sidecar keys again
     */
-  private class UnkeyedParquetSource(name: String, path: String)
-      extends catalog.ParquetSource(name, path):
+  private class UnkeyedParquetSource(
+      name: String,
+      path: String,
+      s3: catalog.S3Settings = catalog.S3Settings.default
+  ) extends catalog.ParquetSource(name, path, s3 = s3):
     override def uniqueKeys: Seq[Seq[String]] = Nil
 
   /**
