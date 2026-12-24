@@ -57,7 +57,7 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 | `collector` | read and write the monitor's tables | the same folder, and `keys/` on the host |
 | `runner` | take the machines' tasks, and nothing else | `keys/` on the host only, where it is made |
 
-- The server has only the SHA-256 of each key. To replace one, delete its file and install with `--scripts`.
+- The server has only the SHA-256 of each key. To replace one, delete its file and install with `--scripts`. Replace the runner's only while no command runs: a runner that still has the old one can't report the end of its command, which is then `LOST`.
 - Commands run as the host's user, so a command on the host itself can read the runner's and the collector's key there. They open only this server, and neither can run a command.
 - `access.json` on the host is written again by each update: change it here, not with `grant`.
 - The web UI asks for a key once per browser tab: `pbcopy < keys/admin`.

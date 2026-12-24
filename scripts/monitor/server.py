@@ -51,7 +51,7 @@ cd "$(dirname "$0")" && echo $$ > collector.pid
 exec nice -n 10 python3 -u scripts/collect.py collect.json
 """
 RUNNER_SCRIPT = """#!/bin/bash
-cd "$(dirname "$0")" && echo $$ > {name}.pid
+cd "$(dirname "$0")" && echo $$ > {name}.pid && rm -f {name}.draining
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:$PATH  # cron's has only /usr/bin and /bin
 exec python3 -u scripts/runner.py --server http://127.0.0.1:{port} --token-file keys/runner {options}
 """
@@ -64,8 +64,11 @@ KEYS = ("admin", "submit", "collector")  # made on this Mac
 STOP = """stop() { flock -n $1.lock true || kill $(cat $1.pid) || true; for i in $(seq 120); do flock -n $1.lock true && return; sleep 0.5; done
   echo "$1 doesn't stop" >&2; exit 1; }
 """
-# A runner first waits for the commands it runs. cron starts the new one after that
-DRAIN = """for f in runner-*.lock; do n=${f%.lock}; [ ! -e $f ] || flock -n $f true || kill $(cat $n.pid) || true; done
+# A runner first waits for the commands it runs. cron starts the new one after that. A second signal would stop
+# the commands, so each process gets one
+DRAIN = """for f in runner-*.lock; do n=${f%.lock}
+  [ ! -e $f ] || flock -n $f true || cmp -s $n.pid $n.draining || { cp $n.pid $n.draining; kill $(cat $n.pid) || true; }
+done
 """
 
 
@@ -77,6 +80,7 @@ def queued(config):
 def make_keys(folder):
     """The keys of this Mac by their names. Makes the missing ones"""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / ".gitignore").write_text("*\n")  # the configuration can be in a checkout
     for name in KEYS:
         if not (folder / name).exists():
             with open(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
@@ -186,7 +190,8 @@ trap 'rm -f "$old" "$new"' EXIT
 
 def remove_script(folder):
     return edit_crontab(MARK) + STOP + f"""crontab "$new"; cd {shlex.quote(folder)}
-{DRAIN}stop collector; stop server
+{DRAIN}for f in runner-*.lock; do [ ! -e $f ] || flock -n $f true || {{ echo "waiting for the commands of ${{f%.lock}}"; flock $f true; }}; done
+stop collector; stop server
 """
 
 
