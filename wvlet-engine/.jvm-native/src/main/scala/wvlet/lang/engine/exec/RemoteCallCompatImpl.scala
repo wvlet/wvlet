@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Gunzip
 import wvlet.uni.http.HttpAsyncChannel
 import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpContent
@@ -247,6 +248,7 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
           throw RemoteTooLargeException()
         onBytes(n)
         out.write(buffer, 0, n)
+        QueryToken.check()
     )
     out.toByteArray
 

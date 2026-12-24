@@ -25,6 +25,10 @@ trait SourceIOCompat:
 
   def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
 
+  def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = readGzipAsBytes(filePath).take(
+    bytes
+  )
+
   def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
 
   def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))

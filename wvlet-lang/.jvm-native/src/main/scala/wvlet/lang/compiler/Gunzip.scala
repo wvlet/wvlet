@@ -11,19 +11,21 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.engine.exec
+package wvlet.lang.compiler
 
+import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.io.IOException
 import java.util.zip.CRC32
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
 /** Inflates gzip data of any size, a buffer at a time */
-private[engine] object Gunzip:
+private[lang] object Gunzip:
   /**
     * Pass the inflated bytes of every member that `read` returns to `write`. `read` fills the start
-    * of a buffer, and returns the number of bytes, or -1 at the end of the data. Data that isn't
-    * whole and valid throws an IOException
+    * of a buffer, and returns the number of bytes, or -1 at the end of the data. `write` is called
+    * for every buffer, and may throw to stop. Data that isn't whole and valid throws an IOException
     */
   def run(read: Array[Byte] => Int, write: (Array[Byte], Int) => Unit): Unit =
     val in     = Input(read)
@@ -37,6 +39,26 @@ private[engine] object Gunzip:
             corrupt()
       else
         member(in, buffer, write)
+
+  private object Enough extends RuntimeException(null, null, false, false)
+
+  /** The first `bytes` bytes of the inflated text of the file at `path`, or all if it has fewer */
+  def prefixOf(path: String, bytes: Int): Array[Byte] =
+    val out = ByteArrayOutputStream()
+    val in  = FileInputStream(path)
+    try
+      run(
+        in.read(_),
+        (buffer, n) =>
+          out.write(buffer, 0, math.min(n, bytes - out.size))
+          if out.size == bytes then
+            throw Enough
+      )
+    catch
+      case Enough =>
+    finally
+      in.close()
+    out.toByteArray
 
   private def corrupt(): Nothing = throw IOException("Corrupt gzip data")
 
@@ -111,7 +133,6 @@ private[engine] object Gunzip:
           write(buffer, n)
         else if !inflater.finished() && !inflater.needsInput() then
           corrupt()
-        QueryToken.check()
       in.pos = in.limit - inflater.getRemaining
     finally
       inflater.end()

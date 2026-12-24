@@ -376,20 +376,28 @@ class JsonSource(
 
     def read(k: Int, spec: ScanSpec): Batch = layout.read(input, k, positions(schema, spec))
 
+  // Known without inflating the whole file, which is then read whole
+  private def isGzippedArray: Boolean =
+    TextInput.isGzip(path) &&
+      SourceIO.readGzipPrefix(path, 4096).find(b => b < 0 || b > ' ').contains('['.toByte)
+
   private lazy val parts: Option[Parts] =
     val fileVersion =
       if isLocalFile then
         TextInput.versionInParts(path, version, partBytes)
       else
         None
-    fileVersion.flatMap { v =>
-      val layout =
-        if partBytes == CsvLayout.PartBytes then
-          JsonLayoutCache.getOrElseUpdate(path, v, parallel)
-        else
-          JsonLayout.of(TextInput.ofFile(path, v), parallel, partBytes)
-      layout.map(Parts(_, TextInput.ofFile(path, v)))
-    }
+    fileVersion
+      .filterNot(_ => isGzippedArray)
+      .flatMap { v =>
+        val input  = TextInput.ofFile(path, v)
+        val layout =
+          if partBytes == CsvLayout.PartBytes then
+            JsonLayoutCache.getOrElseUpdate(path, v, parallel)(input)
+          else
+            JsonLayout.of(input, parallel, partBytes)
+        layout.map(Parts(_, input))
+      }
 
   private def positions(s: Schema, spec: ScanSpec): IndexedSeq[Int] =
     spec.columns match
@@ -514,17 +522,13 @@ class CsvSource(
         None
     fileVersion match
       case Some(v) =>
+        val input  = TextInput.ofFile(path, v)
         val layout =
           if partBytes == CsvLayout.PartBytes then
-            CsvLayoutCache.getOrElseUpdate(path, v, parallel)
+            CsvLayoutCache.getOrElseUpdate(path, v, parallel)(input)
           else
-            CsvLayout.of(
-              TextInput.ofFile(path, v),
-              CsvLayout.delimiterOf(path),
-              parallel,
-              partBytes
-            )
-        Loaded(layout, Some(TextInput.ofFile(path, v)), IndexedSeq.empty)
+            CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)
+        Loaded(layout, Some(input), IndexedSeq.empty)
       case _ =>
         val input  = TextInput.ofBytes(held.getOrElse(reading(TextSource.readFile(path))))
         val layout = CsvLayout.of(input, CsvLayout.delimiterOf(path), parallel, partBytes)

@@ -4,6 +4,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.Gzip
 import wvlet.uni.test.UniTest
 
 /**
@@ -159,6 +160,8 @@ class JSONAnalyzerTest extends UniTest:
         .foreach { case ((text, isJsonLines), i) =>
           val file = dir / s"t${i}.json"
           FileSystem.writeBytes(file, text.getBytes("UTF-8"))
+          val gzipped = dir / s"t${i}.json.gz"
+          FileSystem.writeBytes(gzipped, Gzip.compress(text.getBytes("UTF-8")))
           for
             sample <- Seq(1, 10, 41, 60, 100)
             first  <- Seq(1, 7, 100, 1000, 100000)
@@ -168,6 +171,10 @@ class JSONAnalyzerTest extends UniTest:
               JSONAnalyzer.analyzePrefix(file.path, isJsonLines, sample, first)
             )
             (i, sample, first, typed) shouldBe (i, sample, first, whole)
+            val gunzipped = columnTypes(
+              JSONAnalyzer.analyzePrefix(gzipped.path, isJsonLines, sample, first, isGzip = true)
+            )
+            (i, sample, first, gunzipped) shouldBe (i, sample, first, whole)
         }
     finally FileSystem.deleteRecursively(dir)
   }

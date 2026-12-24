@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.Gunzip
 
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -101,6 +102,7 @@ private[engine] final class SpilledInflatedFiles(directory: => String, idleMilli
       try Gunzip.run(
           in.read(_),
           (buffer, n) =>
+            QueryToken.check()
             try
               out.write(buffer, 0, n)
             catch

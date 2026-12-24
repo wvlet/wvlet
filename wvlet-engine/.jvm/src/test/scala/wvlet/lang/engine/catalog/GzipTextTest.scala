@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.SpilledInflatedFiles
 import wvlet.lang.engine.vector.Batch
 import wvlet.uni.io.Gzip
@@ -72,6 +73,20 @@ class GzipTextTest extends UniTest:
     val lines = JsonSource("x", write("a.jsonl.gz", Gzip.compress(json)), partBytes = 4096)
     lines.scanSplits(ScanSpec()).exists(_.parts.size > 50) shouldBe true
     rowsOf(lines) shouldBe rowsOf(JsonSource("x", write("a.jsonl", json), partBytes = 4096))
+  }
+
+  test("should read a gzipped array whole, without a copy on disk") {
+    val lines = String(json, "UTF-8")
+    val array = lines.trim.replace("\n", ",\n").mkString("\n [", "", "]")
+    val s     = JsonSource(
+      "x",
+      write("array.json.gz", Gzip.compress(array.getBytes("UTF-8"))),
+      partBytes = 4096
+    )
+    val before = SpillCompat.inflatedFiles.asInstanceOf[SpilledInflatedFiles].size
+    s.scanSplits(ScanSpec()) shouldBe None
+    rowsOf(s) shouldBe rowsOf(JsonSource("x", write("array.jsonl", json)))
+    SpillCompat.inflatedFiles.asInstanceOf[SpilledInflatedFiles].size <= before shouldBe true
   }
 
   test("should read a file written again") {
