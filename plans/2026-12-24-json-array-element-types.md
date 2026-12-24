@@ -19,4 +19,4 @@ Lane: Express, pre-approved by the goal (posted as an FYI).
 - DuckDB reads mixed values as its JSON type, and finds dates in text. The engine has neither rule for JSON columns, so it has none for elements.
 - A mix without text (`[1, true]`) stays `any`, which can't be saved to Parquet, as for a column.
 - The compiler looks at the first 20,480 records only.
-- A table saved from a JSON file whose arrays are all empty has a `null[]` column, which refuses elements appended later, as one saved from `[]` in SQL does. Cast it to give it a type: `tags::string[]`.
+- A table saved from a JSON file whose arrays are all empty has a `null[]` column, which refuses elements appended later, as one saved from `[]` in SQL does. Cast it to give it a type: `tags::array[string]`.

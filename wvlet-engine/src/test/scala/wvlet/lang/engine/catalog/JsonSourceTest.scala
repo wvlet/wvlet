@@ -212,16 +212,29 @@ class JsonSourceTest extends UniTest:
         "m any[]",
         "f struct(a null, b null[])"
       )
+    // Doubles as tenths, since Scala.js prints 1.0 as 1
+    def cell(v: Any): String =
+      v match
+        case null =>
+          "null"
+        case m: Map[?, ?] =>
+          m.map((k, x) => s"${k}=${cell(x)}").mkString("{", ",", "}")
+        case xs: Seq[?] =>
+          xs.map(cell).mkString("[", ",", "]")
+        case l: Long =>
+          s"${l}L"
+        case d: Double =>
+          s"${(d * 10).round}/10"
+        case _ =>
+          v.toString
     val rows =
       s.scan(ScanSpec())
-        .flatMap(b => (0 until b.size).map(i => b.row(i).map(shown).mkString(" ")))
+        .flatMap(b => (0 until b.size).map(i => b.row(i).map(cell).mkString(" ")))
         .toList
     rows(0) shouldBe
-      "[a:String,null] [1:Long,2:Long] [1.0:Double,2.5:Double] " +
-      "[{x=1.0:Double,y=null,z=null},{x=null,y=[true:Boolean],z=null}] " +
-      "[[1.0:Double],[]] null null null null"
-    rows(2) shouldBe
-      "null null null null null [] [1:String,a:String] [1:Long,true:Boolean] {a=null,b=[]}"
+      "[a,null] [1L,2L] [10/10,25/10] [{x=10/10,y=null,z=null},{x=null,y=[true],z=null}] " +
+      "[[10/10],[]] null null null null"
+    rows(2) shouldBe "null null null null null [] [1,a] [1L,true] {a=null,b=[]}"
   }
 
   test("merge types in any grouping to the same type") {

@@ -151,7 +151,7 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
     intercept[WvletLangException](
       run(w, "append to json_rows {\n  select 4 as id, ['a'] as tags, [7] as n\n}")
     ).getMessage shouldContain "can't hold the value"
-    run(w, s"from '${file}'\nselect id, tags::string[] as tags\nsave to typed_rows")
+    run(w, s"from '${file}'\nselect id, tags::array[string] as tags\nsave to typed_rows")
     run(w, "append to typed_rows {\n  select 4 as id, ['a'] as tags\n}")
     run(w, "from typed_rows\nwhere tags[1] = 'a'\nselect id\ntest _.rows should be [[4]]")
   }
