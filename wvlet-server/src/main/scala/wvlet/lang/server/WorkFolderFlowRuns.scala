@@ -54,7 +54,8 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
   /** The body of a waiting run that a previous server process submitted */
   def bodyOf(spec: JobSpec): FlowJobs.Body = body(spec, CompiledOnce(() => load()))
 
-  private def load(): LoadedFlows = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
+  /** Compile the flows of the work folder as their runs do */
+  def load(): LoadedFlows = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
 
   private def submit(
       spec: JobSpec,

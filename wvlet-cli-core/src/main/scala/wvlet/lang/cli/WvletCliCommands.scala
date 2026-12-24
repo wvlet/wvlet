@@ -137,7 +137,8 @@ trait WvletCliCommands extends LogSupport:
       opt.selectors,
       profile.defaultEngine.dbType,
       inProcess = WvletEngineSession.isInProcess(profile.defaultEngine),
-      binaryAsString = WvletEngineSession.readsBinaryAsString(profile.defaultEngine)
+      binaryAsString = WvletEngineSession.readsBinaryAsString(profile.defaultEngine),
+      schemaFiles = profile.schemaFiles
     )
     if plan.graph.inlinedViews.nonEmpty then
       println(

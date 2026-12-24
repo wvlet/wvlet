@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
@@ -39,7 +40,6 @@ import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.io.IO
 
 import scala.collection.mutable
 
@@ -227,11 +227,13 @@ object ModelBuildPlan:
       selectors: List[String],
       dbType: DBType,
       inProcess: Boolean = true,
-      binaryAsString: Boolean = false
+      binaryAsString: Boolean = false,
+      schemaFiles: Seq[String] = Nil
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
+        .withSchemaFiles(schemaFiles)
     )
     if inProcess && dbType == DBType.Wvlet then
       WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
@@ -339,17 +341,7 @@ object ModelBuildPlan:
     * flow runs
     */
   def withBuildStorage(profile: Profile, workFolder: String): Profile = profile.withDefaultLStore(
-    absolutePath(WorkEnv(workFolder).lstoreFolder)
+    SourceIO.absolutePath(WorkEnv(workFolder).lstoreFolder)
   )
-
-  /** The absolute, normalized form of a path, resolved against the current directory */
-  private def absolutePath(path: String): String =
-    val p   = IO.path(path)
-    val abs =
-      if p.isAbsolute then
-        p
-      else
-        IO.currentDirectory.resolve(p)
-    abs.normalize.path
 
 end ModelBuildPlan

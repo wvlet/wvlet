@@ -157,7 +157,8 @@ object SchemaDriftChecker extends LogSupport:
           workEnv = workEnv,
           catalog = Some(defaultCatalog),
           schema = Some(defaultSchema),
-          dbType = dbType
+          dbType = dbType,
+          schemaFiles = profile.schemaFiles
         )
       )
       val connector = connectorProvider.getConnector(profile)

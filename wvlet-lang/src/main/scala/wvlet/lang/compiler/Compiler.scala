@@ -111,7 +111,9 @@ case class CompilerOptions(
     // Whether the host can run the query on another engine, so that errors can suggest one
     hasOtherEngines: Boolean = true,
     // Whether compiling may read the footers of the remote files that the context unit reaches
-    typeRemoteFiles: Boolean = false
+    typeRemoteFiles: Boolean = false,
+    // Files in the source folders that define a connector's tables, which aren't queries
+    schemaFiles: Seq[String] = Nil
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -124,6 +126,9 @@ case class CompilerOptions(
   def withTypeRemoteFiles(typeRemoteFiles: Boolean): CompilerOptions = copy(typeRemoteFiles =
     typeRemoteFiles
   )
+
+  /** Don't compile these files, from `Profile.schemaFiles` */
+  def withSchemaFiles(schemaFiles: Seq[String]): CompilerOptions = copy(schemaFiles = schemaFiles)
 
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
@@ -159,7 +164,12 @@ class Compiler(
     val catalogUnits = sourceFolders.flatMap { path =>
       CompilationUnit.fromCatalogPath(s"${path}/catalog", compilationUnitCache)
     }
-    (units ++ catalogUnits).distinctBy(_.sourceFile.file.path).sorted
+    val all = (units ++ catalogUnits).distinctBy(_.sourceFile.file.path).sorted
+    if compilerOptions.schemaFiles.isEmpty then
+      all
+    else
+      val schemaFiles = compilerOptions.schemaFiles.map(SourceIO.absolutePath).toSet
+      all.filterNot(u => schemaFiles(SourceIO.absolutePath(u.sourceFile.file.path)))
 
   def compilationUnitsInSourcePaths = presetLibraries ++ localCompilationUnits
 

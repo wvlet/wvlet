@@ -51,7 +51,7 @@ The connector takes these keys under `properties`:
 
 | Property | Meaning |
 | --- | --- |
-| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. |
+| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. The path is relative to the folder you start Wvlet in. The file can be next to your queries: Wvlet doesn't run it as one. |
 | `ddl` | The same statements inline, instead of `schema` |
 | `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
 | `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
