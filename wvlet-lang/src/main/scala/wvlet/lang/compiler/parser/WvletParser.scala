@@ -21,6 +21,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.analyzer.GroupedRows
+import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.parser.WvletToken.isQueryDelimiter
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Name
@@ -613,7 +614,23 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     consume(WvletToken.EQ)
 
     // Parse input references (from or merge)
+    val outerCommands = stageCommands
+    stageCommands = Some(Nil)
     val (inputRefs, body) = parseStageInput()
+    stageCommands
+      .toList
+      .flatten
+      .filterNot(c => body.exists(_ eq c))
+      .foreach { c =>
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            s"""A ${FlowShell
+                .Prefix}"..." command must be the last step of its stage. Read its result in another stage""",
+            unit.sourceLocationAt(c.command.span)
+          )
+      }
+    stageCommands = outerCommands
 
     // Parse optional depends on clause
     val dependsOn: List[NameExpr] =
@@ -674,6 +691,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.DEPENDS =>
         // depends on only, no data input
         (Nil, None)
+      case i if i.isInterpolatedStringPrefix && t.str == FlowShell.Prefix =>
+        (Nil, Some(shellCommand(EmptyRelation(t.span), None, t)))
       case _ =>
         // Direct relation/expression
         val body = relation()
@@ -1069,13 +1088,41 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * The key expression produces the fan-out value for each input row. One activity invocation runs
     * per distinct key value, with bounded concurrency and queued admission.
     */
-  def forEachFanOutExpr(input: Relation): ForEachFanOut = node {
+  def forEachFanOutExpr(input: Relation): UnaryFlowOp = node {
     val t = consume(WvletToken.FOR)
     consume(WvletToken.EACH)
     val keyExpr = expression()
-    val act     = flowActivityExpr(input)
-    ForEachFanOut(input, keyExpr, act, spanFrom(t))
+    val next    = scanner.lookAhead()
+    if next.token.isInterpolatedStringPrefix && next.str == FlowShell.Prefix then
+      shellCommand(input, Some(keyExpr), t)
+    else
+      val act = flowActivityExpr(input)
+      ForEachFanOut(input, keyExpr, act, spanFrom(t))
   }
+
+  // The commands of the stage being parsed. None outside of a stage, where nothing may run one
+  private var stageCommands: Option[List[FlowShell]] = None
+
+  private def shellCommand(
+      input: Relation,
+      key: Option[Expression],
+      start: TokenData[WvletToken]
+  ): FlowShell = node {
+    if stageCommands.isEmpty then
+      shellOutsideStage(scanner.lookAhead())
+    val c = FlowShell(input, key, interpolatedString(), spanFrom(start))
+    stageCommands = stageCommands.map(c :: _)
+    c
+  }
+
+  private def shellOutsideStage(t: TokenData[WvletToken]): Nothing =
+    throw StatusCode
+      .SYNTAX_ERROR
+      .newException(
+        s"""A ${FlowShell.Prefix}"..." command runs only as a stage of a flow: stage x = ${FlowShell
+            .Prefix}"..." or from ... | for each _.key ${FlowShell.Prefix}"..."""",
+        t.sourceLocation
+      )
 
   def statement(): LogicalPlan = node {
     val t = scanner.lookAhead()
@@ -4240,6 +4287,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case i if i.isInterpolatedStringPrefix && t.str == "sql" =>
         val rawSQL = interpolatedString()
         RawSQL(rawSQL, spanFrom(t))
+      case i if i.isInterpolatedStringPrefix && t.str == FlowShell.Prefix =>
+        shellOutsideStage(t)
       case i if i.isInterpolatedStringPrefix && t.str == "json" =>
         val rawJSON = interpolatedString()
         RawJSON(rawJSON, spanFrom(t))
@@ -4560,6 +4609,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           consume(WvletToken.ELSE)
           val elseExpr = expression()
           IfExpr(cond, thenExpr, elseExpr, spanFrom(t))
+        case i if i.isInterpolatedStringPrefix && t.str == FlowShell.Prefix =>
+          shellOutsideStage(t)
         case i if i.isInterpolatedStringPrefix =>
           interpolatedString()
         case WvletToken.FROM =>

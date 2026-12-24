@@ -113,6 +113,18 @@ class FlowActivityTest extends UniTest:
     stageRows(result, "done").size shouldBe 3
   }
 
+  test("fail a shell command without a server with machines, and never run it") {
+    val file   = Files.createTempDirectory("wvlet-sh").resolve("ran")
+    val result = runFlow(s"""flow Shell = {
+        |  stage a = sh"touch ${file}"
+        |  stage b = from a
+        |}""".stripMargin)
+    result.isSuccess shouldBe false
+    result.stageResult("a").flatMap(_.error).map(_.getMessage).getOrElse("") shouldContain
+      "needs a wvlet server with machines"
+    Files.exists(file) shouldBe false
+  }
+
   test("fail the stage when an item fails, keeping the per-item results") {
     val result = runFlow(
       """flow PartialFailure = {

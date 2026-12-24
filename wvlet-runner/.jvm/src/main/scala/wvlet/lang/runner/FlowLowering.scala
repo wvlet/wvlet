@@ -166,6 +166,8 @@ object FlowLowering:
     * @param activity
     *   The activity this stage invokes on its input. The body then computes the activity input
     *   rather than the stage output
+    * @param shell
+    *   The shell command of the stage. The body then is the input of its `for each`
     */
   case class LoweredStage(
       stage: StageDef,
@@ -174,7 +176,8 @@ object FlowLowering:
       waitUntil: List[SensorSpec] = Nil,
       activateTargets: List[ActivationSpec] = Nil,
       jumpTargets: List[String] = Nil,
-      activity: Option[ActivitySpec] = None
+      activity: Option[ActivitySpec] = None,
+      shell: Option[FlowShell] = None
   ):
     def name: String = stage.name.name
 
@@ -219,6 +222,7 @@ object FlowLowering:
       val activations                           = List.newBuilder[ActivationSpec]
       val jumps                                 = List.newBuilder[String]
       var activity: Option[ActivitySpec]        = None
+      var shell: Option[FlowShell]              = None
       def setActivity(spec: ActivitySpec): Unit =
         if activity.nonEmpty then
           throw StatusCode
@@ -240,6 +244,9 @@ object FlowLowering:
               case a: FlowActivity =>
                 setActivity(ActivitySpec(activityTypeOf(a), None))
                 a.child
+              case s: FlowShell =>
+                shell = Some(s)
+                s.child
             }
             .transformUp {
               case r: FlowRoute =>
@@ -274,7 +281,8 @@ object FlowLowering:
         sensors.result(),
         activations.result(),
         jumps.result(),
-        activity
+        activity,
+        shell
       )
     }
     LoweredFlow(flow, lowered, routeFilters.result())

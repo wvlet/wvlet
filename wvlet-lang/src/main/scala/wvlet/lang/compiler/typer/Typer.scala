@@ -44,6 +44,7 @@ import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
 import wvlet.lang.model.expr.ArithmeticUnaryExpr
 import wvlet.lang.model.expr.CaseExpr
@@ -972,6 +973,10 @@ object Typer extends Phase("typer") with LogSupport:
         result.tpe = typedChild.relationType
         typeRelationNode(result)
         result
+      case s: FlowShell =>
+        val result = s.copy(child = prepare(s.child, scope).asInstanceOf[Relation])
+        typeRelationNode(result)
+        result
       case other =>
         val withChildren = other.mapChildrenOutermost(c => prepare(c, scope))
         val resolved     = structuralResolutionRule.applyOrElse(withChildren, identity[LogicalPlan])
@@ -1060,6 +1065,10 @@ object Typer extends Phase("typer") with LogSupport:
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
         val newBody = s.body.map(b => resolveRelation(b, stageScope))
         newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
+        (s.body, newBody) match
+          case (Some(_: FlowShell), Some(command: FlowShell)) =>
+            ShellStage.check(s, command, f.params.map(_.name.name).toSet)
+          case _ =>
         // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =

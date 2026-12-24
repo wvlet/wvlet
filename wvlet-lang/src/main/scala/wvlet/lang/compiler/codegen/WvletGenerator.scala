@@ -1132,6 +1132,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           code(f) {
             group(wl("for each", expr(f.keyExpr), "activity", expr(f.activity.activityType)))
           }
+      case s: FlowShell =>
+        s.forEachKey match
+          case Some(key) =>
+            relation(s.child) /
+              code(s) {
+                group(wl("for each", expr(key), expr(s.command)))
+              }
+          case None =>
+            code(s) {
+              expr(s.command)
+            }
       case other =>
         unsupportedNode(s"relation ${other.nodeName}", other.span)
 
@@ -1735,6 +1746,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 text(
                   if i.isTripleQuote then
                     s.value.replace("${", "\\${")
+                  else if i.prefix.leafName == FlowShell.Prefix then
+                    s.value.replace("${", "\\${").replace("\"", "\\\"")
                   else
                     // The scanner drops the backslash of \$ too, so it needs one of its own
                     s.value.replaceAll("(?<=\\\\)\\$|\\$(?=\\{)|\"", "\\\\$0")
