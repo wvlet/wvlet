@@ -286,7 +286,7 @@ class MonitorModelTest extends UniTest:
     val m1    = MachineNow.of(queue.addTo(monitored), now)
     m1.map(_.name) shouldBe Seq("m1")
     m1.head.running.map(TaskText.name).toSet shouldBe Set("A task of the queue", "bench.sh", "make")
-    MachineQueue().addTo(monitored) shouldBe monitored
+    MachineQueue(knownAt = now).addTo(monitored) shouldBe monitored
   }
 
   test("should show machines and tasks that only the queue knows") {
@@ -298,13 +298,25 @@ class MonitorModelTest extends UniTest:
       job("d", JobState.LOST),
       job("e", JobState.FINISHED).copy(exitCode = Some(0))
     )
-    val queue = MachineQueue(Seq(MachineInfo("m1", 8, 1)), jobs)
-    val ms    = MachineNow.of(queue.addTo(MonitoredMachines(now, 0, 1)), now)
+    val m1    = MachineInfo("m1", 8, 1, isConnected = true)
+    val queue = MachineQueue(Seq(m1), jobs, knownAt = now)
+    // What the server answers without a monitor
+    val none = MonitoredMachines(now, 0, 1, missing = Seq("tasks", "sources"))
+    val ms   = MachineNow.of(queue.addTo(none), now)
+    ms.exists(_.tasksHidden) shouldBe false
     ms.map(m => (m.title, m.cpus, m.isFresh)) shouldBe
       Seq(("m1", 8, true), ("any machine", 0, true))
     MachineNow.headline(ms) shouldBe "1 task waits for any machine."
     TaskText.whyWaiting(ms.last.waiting.head, Nil) shouldBe "Waits because no machine has room."
     ms.head.ended.flatMap(_.result) shouldBe Seq("failed with exit code 3", "lost", "finished")
+
+    // A machine without a runner, or a server that is gone, isn't idle
+    val stopped = queue.copy(machines = Seq(m1.copy(isConnected = false)))
+    MachineNow.of(stopped.addTo(none), now).head.health shouldBe
+      SourceHealth.Unreachable("no runner is connected")
+    val later = now + 600_000
+    MachineNow.of(queue.addTo(none), later).head.isFresh shouldBe false
+    (queue.knownUntil(now), queue.knownUntil(later)) shouldBe (now, now)
 
     // Without the monitor's collector, only the tasks of the queue are known
     val silent = MonitorSource("m1", "machine", reachable = true, Some(0), Some(0))

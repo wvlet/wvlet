@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import wvlet.lang.api.v1.job.TaskLogPage
 import wvlet.lang.api.v1.job.TaskLogRequest
 import wvlet.lang.api.v1.monitor.MonitorLog
 import wvlet.lang.api.v1.monitor.MonitorLogRequest
@@ -56,15 +57,16 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
   private val asking = Rx.variable(false)
 
   private var isReading = false
-  // Whether a task of the queue had ended when its log was read
-  private var isComplete = false
+  // What was read of the log of a queue's task, and whether there will be no more
+  private var logged     = Option.empty[TaskLogPage]
+  private val isComplete = Rx.variable(false)
 
   private def isPartial(l: MonitorLog): Boolean =
     target match
       case LogTarget.Monitor(_, _, endedAt) =>
         LogRequest.isPartial(l, endedAt)
       case LogTarget.Queue(_) =>
-        !isComplete
+        !isComplete.get
 
   private def read: Rx[MonitorLog] =
     target match
@@ -74,10 +76,25 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
         conn
           .rpc
           .JobApi
-          .getTaskLog(TaskLogRequest(id))
+          .getTaskLog(TaskLogRequest(id, offset = logged.map(_.nextOffset)))
           .map { p =>
-            isComplete = p.state.exists(_.isFinished)
-            MonitorLog("stored", truncated = p.offset > 0, text = p.text)
+            val before = logged.filter(_.nextOffset == p.offset)
+            val all    = before.map(_.text).getOrElse("") + p.text
+            val text   = all.takeRight(MaxLogChars)
+            val isCut  = before.map(_.offset).getOrElse(p.offset) > 0 || text.length < all.length
+            // The offset tells from here on only whether the beginning is missing
+            logged = Some(
+              p.copy(
+                text = text,
+                offset =
+                  if isCut then
+                    1
+                  else
+                    0
+              )
+            )
+            isComplete := p.state.exists(_.isFinished) && p.nextOffset >= p.size
+            MonitorLog("stored", truncated = isCut, text = text)
           }
 
   /** Reads the log again, unless it is complete. Called every few seconds */
@@ -149,10 +166,13 @@ class MonitorLogPane(conn: ServerConnection, target: LogTarget):
         monitorStatus(l, request, isRunning)
       case LogTarget.Queue(_) if l.text.nonEmpty =>
         span()
-      case LogTarget.Queue(_) if isComplete =>
-        p(cls -> "wv-note", "The task printed nothing.")
       case LogTarget.Queue(_) =>
-        p(cls -> "wv-note", role -> "status", "The task has printed nothing yet.")
+        isComplete.map {
+          case true =>
+            p(cls -> "wv-note", "The task printed nothing.")
+          case false =>
+            p(cls -> "wv-note", role -> "status", "The task has printed nothing yet.")
+        }
 
   private def monitorStatus(
       l: MonitorLog,
@@ -275,3 +295,6 @@ end MonitorLogPane
 object MonitorLogPane:
   /** The lines drawn at once, the last ones of a longer log */
   private val MaxLines = 3000
+
+  /** The end that is kept of the log of a task that runs */
+  private val MaxLogChars = 256 * 1024

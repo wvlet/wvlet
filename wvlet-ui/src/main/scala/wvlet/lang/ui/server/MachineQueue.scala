@@ -26,11 +26,27 @@ import wvlet.lang.api.v1.monitor.MonitoredMachines
   *
   * @param jobs
   *   the tasks that the caller may see
+  * @param knownAt
+  *   when the server told this
+  * @param truncated
+  *   whether older tasks were left out
   */
-case class MachineQueue(machines: Seq[MachineInfo] = Nil, jobs: Seq[JobInfo] = Nil):
+case class MachineQueue(
+    machines: Seq[MachineInfo] = Nil,
+    jobs: Seq[JobInfo] = Nil,
+    knownAt: Long = 0,
+    truncated: Boolean = false
+):
   import MachineQueue.*
 
   def job(taskId: String): Option[JobInfo] = jobs.find(_.jobId == taskId)
+
+  /** Until when the tasks here are known */
+  def knownUntil(now: Long): Long =
+    if SourceHealth.of(sourceOf(AnyMachine), now) == SourceHealth.Fresh then
+      now
+    else
+      knownAt
 
   /**
     * `m` with the machines and tasks of the queue. Its runner holds the machine's lock for a task,
@@ -42,13 +58,35 @@ case class MachineQueue(machines: Seq[MachineInfo] = Nil, jobs: Seq[JobInfo] = N
     val watched = m.sources.map(_.name).toSet
     val own     = machines
       .filterNot(x => watched.contains(x.name))
-      .map(x => sourceOf(x.name, m.nowMillis, Some(x.cpus), Some(x.memoryBytes)))
-    val anywhere =
-      Option.when(tasks.exists(_.host == AnyMachine))(sourceOf(AnyMachine, m.nowMillis, None, None))
+      .map(x =>
+        sourceOf(x.name).copy(
+          reachable = x.isConnected,
+          lastSeenAt = x.lastSeenAt.map(_.toEpochMilli),
+          error = Option.when(!x.isConnected)("no runner is connected"),
+          cpus = Some(x.cpus),
+          memoryBytes = Some(x.memoryBytes)
+        )
+      )
+    val anywhere = Option.when(tasks.exists(_.host == AnyMachine))(sourceOf(AnyMachine))
     m.copy(
       sources = m.sources ++ own ++ anywhere,
-      tasks = m.tasks.filterNot(t => supervised(t).exists(ids.contains)) ++ tasks
+      tasks = m.tasks.filterNot(t => supervised(t).exists(ids.contains)) ++ tasks,
+      truncated = m.truncated || truncated,
+      // Without a monitor there is nothing that the caller may not see
+      missing =
+        if m.sources.isEmpty then
+          Nil
+        else
+          m.missing
     )
+
+  private def sourceOf(name: String): MonitorSource = MonitorSource(
+    name,
+    "machine",
+    reachable = true,
+    checkedAt = Some(knownAt),
+    lastSeenAt = Some(knownAt)
+  )
 
 end MachineQueue
 
@@ -69,17 +107,6 @@ object MachineQueue:
         Some(id)
       case _ =>
         None
-
-  private def sourceOf(name: String, now: Long, cpus: Option[Int], memory: Option[Long]) =
-    MonitorSource(
-      name,
-      "machine",
-      reachable = true,
-      checkedAt = Some(now),
-      lastSeenAt = Some(now),
-      cpus = cpus,
-      memoryBytes = memory
-    )
 
   def taskOf(j: JobInfo): MachineTask =
     val spec = j.spec.task

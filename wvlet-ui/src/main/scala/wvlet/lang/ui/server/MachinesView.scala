@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import org.scalajs.dom
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
@@ -36,6 +37,7 @@ import wvlet.uni.ui.ButtonSize
 import wvlet.uni.ui.ButtonVariant
 
 import java.time.Instant
+import scala.collection.mutable
 
 /**
   * The machines and the CI that the monitor watches, each as a track over time. The height of a
@@ -53,7 +55,10 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   private var machines = Option.empty[Received[MonitoredMachines]]
   private var ci       = Option.empty[Received[MonitoredCi]]
-  private var queue    = MachineQueue()
+  // Its `knownAt` is by the browser's clock
+  private var queue        = MachineQueue()
+  private var queueHistory = JobList(Nil)
+  private var queueLoads   = 0L
   // Apart from `drawing`, so that a redraw leaves what the reader has open as it is
   private val opened = Rx.variable(Option.empty[Opened])
   private val pane   = Rx.variable(Option.empty[LogView])
@@ -72,7 +77,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   override protected def refresh(): Unit =
     if ticks % MachinesEveryTicks == 0 then
       loadMachines()
-      loadQueue()
+      loadQueue(withHistory = ticks % CiEveryTicks == 0)
       // Also when no answer comes: what was fresh then no longer is
       draw()
     if ticks % CiEveryTicks == 0 then
@@ -90,7 +95,16 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     val now = machines.map(_.now).orElse(ci.map(_.now)).getOrElse(System.currentTimeMillis())
     MonitorRequest(now - range.get.millis)
 
-  private def failed(e: Throwable): Unit = error := Some(conn.errorMessage(e))
+  // The error of each source, as one that works must not hide that another one doesn't
+  private val errors = mutable.LinkedHashMap.empty[String, String]
+
+  private def report(source: String, e: Option[Throwable]): Unit =
+    e match
+      case Some(x) =>
+        errors(source) = conn.errorMessage(x)
+      case None =>
+        errors -= source
+    error := errors.values.headOption
 
   private def loadMachines(): Unit =
     if isFree(machinesSince) then
@@ -103,21 +117,26 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         .map { m =>
           if r == range.get then
             machinesSince = None
-            error := None
+            report("machines", None)
             machines = Some(Received(m, m.nowMillis))
             draw()
         }
         .recover { case e: Throwable =>
           machinesSince = None
-          failed(e)
+          report("machines", Some(e))
+          draw()
         }
         .run()
 
-  /** The tasks of the server's own queue: the unfinished ones, and those of the time range */
-  private def loadQueue(): Unit =
+  /**
+    * The tasks of the server's own queue: the unfinished ones each time, and less often those of
+    * the time range, for which the server reads through all its jobs
+    */
+  private def loadQueue(withHistory: Boolean): Unit =
     if isFree(queueSince) then
       queueSince = Some(System.currentTimeMillis())
-      val r     = range.get
+      queueLoads += 1
+      val load  = queueLoads
       val jobs  = conn.rpc.JobApi
       val tasks = JobListRequest(kinds = Seq(JobKind.TASK), limit = JobListRequest.MaxLimit)
       // One that waited or ran for long was submitted before the range
@@ -128,25 +147,43 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         .listMachines()
         .flatMap { m =>
           if m.machines.isEmpty then
-            Rx.single(MachineQueue())
+            Rx.single((m, JobList(Nil), Option.empty[JobList]))
           else
-            jobs
-              .listJobs(tasks.copy(states = Seq(JobState.QUEUED, JobState.RUNNING)))
-              .flatMap { live =>
-                jobs
-                  .listJobs(tasks.copy(createdAfter = Some(from)))
-                  .map(all => MachineQueue(m.machines, (all.jobs ++ live.jobs).distinctBy(_.jobId)))
-              }
+            // Before the unfinished ones, so that a task that ends meanwhile is in one of them
+            val history =
+              if withHistory then
+                jobs.listJobs(tasks.copy(createdAfter = Some(from))).map(Option(_))
+              else
+                Rx.single(Option.empty[JobList])
+            history.flatMap(h =>
+              jobs
+                .listJobs(tasks.copy(states = Seq(JobState.QUEUED, JobState.RUNNING)))
+                .map(live => (m, live, h))
+            )
         }
-        .map { q =>
-          if r == range.get then
+        .map { (m, live, history) =>
+          // An older answer must not replace what an action has changed
+          if load == queueLoads then
             queueSince = None
-            queue = q
+            history.foreach(h => queueHistory = h)
+            val liveIds = live.jobs.map(_.jobId).toSet
+            val ended   = queueHistory.jobs.filterNot(j => liveIds.contains(j.jobId))
+            queue = MachineQueue(
+              m.machines,
+              live.jobs ++ ended,
+              System.currentTimeMillis(),
+              queueHistory.nextPageToken.isDefined
+            )
+            report("queue", None)
             draw()
+            // One that was live has ended since the history was read
+            if !withHistory && ended.exists(!_.state.isFinished) then
+              loadQueue(withHistory = true)
         }
         .recover { case e: Throwable =>
-          queueSince = None
-          failed(e)
+          if load == queueLoads then
+            queueSince = None
+            report("queue", Some(e))
         }
         .run()
 
@@ -161,18 +198,30 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         .map { c =>
           if r == range.get then
             ciSince = None
+            report("ci", None)
             ci = Some(Received(c, c.nowMillis))
             draw()
         }
         .recover { case e: Throwable =>
           ciSince = None
-          failed(e)
+          report("ci", Some(e))
         }
         .run()
 
-  private def draw(): Unit = machines.foreach { m =>
-    val now  = m.now
-    val data = queue.addTo(m.data.copy(nowMillis = now))
+  private def draw(): Unit =
+    // Without the monitor, the page still has what the queue knows
+    val monitored = machines.orElse {
+      val at = System.currentTimeMillis()
+      Option.when(queue.machines.nonEmpty)(
+        Received(MonitoredMachines(at, at - range.get.millis, LoadPointMillis), at)
+      )
+    }
+    monitored.foreach(drawNow)
+
+  private def drawNow(m: Received[MonitoredMachines]): Unit =
+    val now   = m.now
+    val known = queue.copy(knownAt = now - (System.currentTimeMillis() - queue.knownAt))
+    val data  = known.addTo(m.data.copy(nowMillis = now))
     Widgets.keepFocus {
       drawing :=
         Some(
@@ -181,14 +230,13 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
             TimeWindow(now - range.get.millis, now),
             MachineNow.of(data, now),
             data,
-            queue,
+            known,
             ci.map(_.data),
             ci.map(c => CiChange.of(c.data)).getOrElse(Nil)
           )
         )
     }
     updateSheet()
-  }
 
   private def show(r: HistoryRange): Unit =
     range := r
@@ -197,7 +245,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     queueSince = None
     draw()
     loadMachines()
-    loadQueue()
+    loadQueue(withHistory = true)
     loadCi()
 
   /** Runs an action of the open task. Its outcome shows only there, not on one opened since */
@@ -212,7 +260,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
           if selection.get == from then
             done(r)
           queueSince = None
-          loadQueue()
+          loadQueue(withHistory = true)
         }
         .recover { case e: Throwable =>
           busy := false
@@ -283,7 +331,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   )
 
   private def waited(t: MachineTask, now: Long): Long =
-    t.startedAt.getOrElse(now) - t.queuedAt.orElse(t.startedAt).getOrElse(now)
+    t.startedAt.orElse(t.endedAt).getOrElse(now) - t.queuedAt.orElse(t.startedAt).getOrElse(now)
 
   private def ran(t: MachineTask, now: Long): Long =
     t.endedAt.getOrElse(now) - t.startedAt.getOrElse(now)
@@ -330,7 +378,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   end curve
 
   private def hold(d: Drawing, m: MachineNow, t: MachineTask): RxElement =
-    val end  = t.endedAt.getOrElse(m.knownUntil(d.now))
+    val end  = t.endedAt.getOrElse(d.knownUntil(m, t))
     val from = t.startedAt.getOrElse(end)
     val name = TaskText.name(t)
     val time = Fmt.duration(end - from)
@@ -384,7 +432,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
                 cls -> "wv-muted",
                 Seq(
                   Some(where(d, t)),
-                  Some(s"for ${Fmt.duration(ran(t, d.now))}"),
+                  Some(s"for ${Fmt.duration(ran(t, d.knownUntil(m, t)))}"),
                   Option.when(TaskText.isExclusive(t))("alone")
                 ).flatten.mkString(", ")
               )
@@ -411,13 +459,14 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         s"No word for ${Fmt.duration(now - t)}: the collector is off"
 
   private def machine(d: Drawing, m: MachineNow): RxElement =
-    val until = m.knownUntil(d.now)
     // A task that started later is on top, so that a longer one doesn't hide it
     val started = (m.ended ++ m.running)
-      .filter(t => t.startedAt.exists(_ < until) && t.endedAt.forall(_ > d.window.from))
+      .filter(t =>
+        t.startedAt.exists(_ < d.knownUntil(m, t)) && t.endedAt.forall(_ > d.window.from)
+      )
       .sortBy(_.startedAt)
     val past = started.filter(t =>
-      waited(t, until) > MinWaitMillis && t.startedAt.exists(_ > d.window.from)
+      waited(t, d.now) > MinWaitMillis && t.startedAt.exists(_ > d.window.from)
     )
     val waiting = m.waitingNow
     val shown   = waiting.take(MaxWaiting)
@@ -673,7 +722,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     s match
       case MonitorSelection.Task(id) =>
         val found = d.task(id)
-        val live  = found.exists((m, t) => t.state != "ended" && m.isFresh)
+        val live  = found.exists((m, t) => t.state != "ended" && d.knownUntil(m, t) == d.now)
         Opened(s, found.map((m, t) => (m.isFresh, t, d.queue.job(id))), Option.when(live)(d.now))
       case MonitorSelection.Job(id) =>
         val found = d.job(id)
@@ -751,7 +800,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   private def taskSheet(d: Drawing, m: MachineNow, t: MachineTask): RxElement =
     val job   = d.queue.job(t.id)
-    val until = m.knownUntil(d.now)
+    val until = d.knownUntil(m, t)
     val facts = Seq(
       heading(m),
       where(d, t),
@@ -760,7 +809,9 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       else
         ""
       ,
-      if t.startedAt.isEmpty then
+      if t.startedAt.isEmpty && t.endedAt.isDefined then
+        s"waited ${Fmt.duration(waited(t, until))}"
+      else if t.startedAt.isEmpty then
         s"waits for ${Fmt.duration(waited(t, until))}"
       else
         s"waited ${Fmt.duration(waited(t, until))}, ran ${Fmt.duration(ran(t, until))}"
@@ -930,7 +981,11 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         h1(MachineNow.headline(d.hosts)),
         p(cls -> "wv-muted", lede(d)),
         d.hosts.filter(m => !m.isAny || m.waitingNow.nonEmpty).map(machine(d, _)),
-        ciTrack(d)
+        // Without a monitor there is no CI to show
+        if ci.exists(_.data.sources.isEmpty) && machines.forall(_.data.sources.isEmpty) then
+          span()
+        else
+          ciTrack(d)
       )
 
   override def render: RxElement = div(
@@ -975,6 +1030,7 @@ object MachinesView:
   private val MaxWaiting        = 12
   private val MaxChanges        = 16
   private val MaxTaskMillis     = 86_400_000L
+  private val LoadPointMillis   = 60_000L
 
   /** An answer, with how far the server's clock is ahead of the browser's */
   private case class Received[A](data: A, serverMillis: Long):
@@ -993,6 +1049,13 @@ object MachinesView:
     private def ciSource               = ci.flatMap(_.sources.headOption)
     def ciHealth: Option[SourceHealth] = ciSource.map(SourceHealth.of(_, now))
     def isCiFresh: Boolean             = ciHealth.contains(SourceHealth.Fresh)
+
+    /** Until when a task of `m` is known. The server itself knows those of its queue */
+    def knownUntil(m: MachineNow, t: MachineTask): Long =
+      if t.kind == MachineQueue.Kind then
+        queue.knownUntil(now)
+      else
+        m.knownUntil(now)
 
     /** Until when the CI jobs here are known */
     def ciUntil: Long =

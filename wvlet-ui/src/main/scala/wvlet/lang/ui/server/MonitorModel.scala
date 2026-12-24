@@ -178,7 +178,7 @@ object MachineNow:
 
   /** The state of all machines in a sentence */
   def headline(ms: Seq[MachineNow]): String =
-    val unknown = ms.filterNot(_.isFresh)
+    val unknown = ms.filterNot(m => m.isFresh || m.isAny)
     val waiting = ms.filter(_.waiting.nonEmpty)
     if unknown.nonEmpty then
       s"${unknown.map(_.name).mkString(" and ")} can’t be seen now."

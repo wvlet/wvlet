@@ -136,6 +136,10 @@ class LiveData(val conn: ServerConnection):
     .rpc
     .MonitorApi
     .listSources
+    // The queue works without the monitor's database
+    .recover { case _: Throwable =>
+      Nil
+    }
     .flatMap { s =>
       if s.nonEmpty then
         Rx.single(true)
