@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.search.PostingsCursor
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
@@ -20,6 +22,8 @@ import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.TextSegment
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogBranches
@@ -50,7 +54,8 @@ object LogGoldenDatabases:
     "1.0-columnar-truncated",
     "1.0-metadata",
     "1.0-nested",
-    "1.0-nested-truncated"
+    "1.0-nested-truncated",
+    "1.0-text-index"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -112,7 +117,8 @@ object LogGoldenDatabases:
     * with files retired after each root, a clone, a drop of every file, and a write after the last
     * root. Then an append under a request id with metadata, which adds a reader feature, and one
     * more append. Then a table with list, struct, and map columns, which adds a reader feature: a
-    * save, a rename, an added list of structs, and an append
+    * save, a rename, an added list of structs, and an append. Then a table with a text index
+    * (`indexes/<table>/`), whose last file has no segment
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -838,6 +844,38 @@ object LogGoldenDatabases:
     )
     m.refresh()
 
+    val texts = Schema(
+      IndexedSeq(Field("id", PType.Int64), Field("title", PType.Str), Field("body", PType.Str))
+    )
+    m.replace(
+      "texts",
+      texts,
+      batch(texts, Seq(Seq(1L, "Full-text search", "Café 東京都"), Seq(2L, null, "running runs")))
+    )
+    m.refresh()
+    m.createTextIndex("texts", Seq("title", "body"), TextAnalyzer.of("words+porter"))
+    m.refresh()
+    m.upsertByKey(
+      "texts",
+      texts,
+      Seq("id"),
+      batch(Schema(IndexedSeq(texts(0))), Seq(Seq(2L))),
+      batch(texts, Seq(Seq(2L, "again", ""), Seq(3L, "many", "w " * 200)))
+    )
+    m.refresh()
+    m.buildNewTextIndex("texts")
+    m.alter(
+      "texts",
+      Seq(TableAlteration.RenameColumn("title", "name")),
+      () => Nil,
+      rewriteFiles = false
+    )
+    m.refresh()
+    // A file without a segment
+    val renamed = Schema(IndexedSeq(texts(0), Field("name", PType.Str), texts(2)))
+    m.append("texts", renamed, batch(renamed, Seq(Seq(4L, "late", null))))
+    m.refresh()
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -1074,6 +1112,33 @@ object LogGoldenDatabases:
             case e: Record.End =>
               s"end committed ${e.committed}"
         out ++= s"merge ${p.stripPrefix(StagedMerges.folder)} ${text}\n"
+      }
+    storage
+      .list(IndexFiles.Folder, limit = Int.MaxValue)
+      .foreach { p =>
+        val segment = TextSegment.read(storage, p).get
+        out ++=
+          s"index ${p} ${segment.settings.analyzer.name} columns ${segment
+              .settings
+              .columnIds
+              .mkString(",")} rows ${segment.rowCount}\n"
+        val words = Seq("search", "caf", "東京", "run", "again", "w")
+        segment
+          .chunks
+          .foreach { c =>
+            for
+              field <- segment.settings.columnIds.indices
+              word  <- words
+            do
+              val cursor = c.source(IndexedSeq(field)).postings(0, word, true)
+              val rows   = Iterator
+                .iterate(cursor.advance(0))(r => cursor.advance(r + 1))
+                .takeWhile(_ != PostingsCursor.End)
+                .map(r => s"${r}x${cursor.frequency}")
+                .mkString(" ")
+              if rows.nonEmpty then
+                out ++= s"  ${field} ${word}* ${rows}\n"
+          }
       }
     val check = w.checkNow()
     out ++=

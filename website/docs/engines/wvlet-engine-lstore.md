@@ -675,6 +675,23 @@ A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` 
 
 After a write leaves a table with more than 32 small files, the database rewrites that table by itself (after a `transaction` block or a `wvlet build`, once it commits). These automatic rewrites merge the newest small files and leave much larger older files alone until enough new data has built up, so a frequently appended table doesn't copy its whole history on every rewrite. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
 
+### Index text columns {#text-index}
+
+A text index holds the words of a table's string columns, one file per data file, for [full-text search](../syntax/full-text-search.md):
+
+```wvlet
+call create_text_index('articles', columns: 'title, body')   -- declare it, and build it for all files
+call build_text_index('articles')                            -- build it for the files that lack it
+call drop_text_index('articles')                             -- the table has no index any more
+```
+
+- This version builds and keeps the index, but `search` still reads the text of all rows.
+- `tokenizer:` takes the [tokenizers of `search`](../syntax/full-text-search.md#choose-a-tokenizer). A table has one index; another `create_text_index` replaces it.
+- Each write builds the index for the files it adds, after its commit. Files that another version of Wvlet or an interrupted write left out are picked up by `build_text_index` or a later write.
+- The index follows the table through column renames, restores, clones, and branches. [Expiry](#retention-and-expiry) deletes its files with the data files, and those of a dropped index after three days.
+- `call check()` reports a damaged index file; `call build_text_index('articles', rebuild: true)` writes all of them again.
+- These calls can't run inside a `transaction` block.
+
 ### Retention and expiry
 
 Every `save to` keeps the table's previous files so older versions stay readable. Without cleanup, a table that a pipeline replaces every hour would keep one copy per run. Expiry deletes the files that no retained version reads:

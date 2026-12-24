@@ -13,10 +13,13 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogBatchCodec
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.compiler.udf.UdfPolicy
@@ -2506,6 +2509,149 @@ class LogWarehouse(
         )
     catalog.removeOrphans()
 
+  // ---- Text indexes ----
+
+  private def outsideBlock(what: String): Unit =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${what} can't run inside a transaction block: call it after the block")
+
+  /**
+    * Declares a text index on string columns of table `key`, in place of the one it has, and builds
+    * it for the table's files (`call create_text_index(...)`)
+    */
+  def createTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): TextIndexBuild =
+    outsideBlock("create_text_index")
+    commit(key) { (tx, view) =>
+      val (id, row) = require(view, key)
+      val ids       = columns.map { name =>
+        val (columnId, c) = view
+          .schema(id)
+          .find(_._2.name.equalsIgnoreCase(name))
+          .getOrElse(
+            throw StatusCode
+              .COLUMN_NOT_FOUND
+              .newException(s"Table ${row.name} has no column ${name}")
+          )
+        if LogWarehouse.ptypeOf(c.dataType) != PType.Str then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"A text index needs string columns, but ${c.name} of ${row.name} is ${c.dataType}"
+            )
+        columnId
+      }
+      if ids.isEmpty then
+        throw StatusCode.INVALID_ARGUMENT.newException("A text index needs a column")
+      val settings = TextIndexSettings.of(ids, analyzer)
+      if !TextIndexes.declared(row.properties).contains(settings) then
+        tx.stage(
+          Seq(SetProperties(tx.ref(id), Map(TextIndexes.Property -> TextIndexes.encode(settings))))
+        )
+    }
+    touch(key)
+    buildTextIndex(key)
+
+  end createTextIndex
+
+  /**
+    * Takes back the declaration of table `key`'s text index (`call drop_text_index(...)`); false
+    * when it has none. Garbage collection deletes its files
+    */
+  def dropTextIndex(key: String): Boolean =
+    outsideBlock("drop_text_index")
+    val has = require(catalog.latest, key)
+      ._2
+      .properties
+      .get(TextIndexes.Property)
+      .exists(_.nonEmpty)
+    if has then
+      commit(key) { (tx, view) =>
+        tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), Map(TextIndexes.Property -> ""))))
+      }
+      touch(key)
+    has
+
+  /**
+    * Builds the text index of table `key` for the files of its latest version that lack it, or with
+    * `rebuild` for all of them (`call build_text_index(...)`)
+    */
+  def buildTextIndex(key: String, rebuild: Boolean = false): TextIndexBuild =
+    outsideBlock("build_text_index")
+    val view      = catalog.latest
+    val (id, row) = require(view, key)
+    val settings  = TextIndexes
+      .of(row.properties, view.schema(id))
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Table ${row.name} has no text index: declare one with create_text_index")
+      )
+    val files = view.files(id).map(_._2.file)
+    val todo  =
+      if rebuild then
+        files.filter(f => IndexFiles.pathOf(f.path, settings).isDefined)
+      else
+        lacking(files, settings)
+    val bytes = todo.map(f => TextIndexes.build(catalog.database, f, absolute(f.path), settings))
+    TextIndexBuild(
+      row.name,
+      view
+        .schema(id)
+        .collect {
+          case (c, column) if settings.columnIds.contains(c) =>
+            column.name
+        },
+      settings.analyzer.name,
+      files.size,
+      todo.size,
+      bytes.sum
+    )
+
+  end buildTextIndex
+
+  // The files that can have a segment of `settings`, and don't
+  private def lacking(files: Seq[DataFile], settings: TextIndexSettings): Seq[DataFile] =
+    val named = files.flatMap(f => IndexFiles.pathOf(f.path, settings).map(f -> _)).toIndexedSeq
+    LogCatalog
+      .parallelCalls(named.size)(i => catalog.database.info(named(i)._2).isEmpty)
+      .zip(named)
+      .collect { case (true, (f, _)) =>
+        f
+      }
+
+  /**
+    * Builds the text index of table `key`, if it has one, for the files that a write just added,
+    * outside a transaction block (the `log_text_index_build` toggle). It looks from the newest file
+    * back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a segment, so a
+    * write to a table of many files asks for few of them. Returns the number of files built
+    */
+  def buildNewTextIndex(key: String): Int =
+    if inTransaction then
+      0
+    else
+      val view = catalog.latest
+      val todo =
+        for
+          (id, row) <- lookup(view, key).toSeq
+          settings  <- TextIndexes.of(row.properties, view.schema(id)).toSeq
+          found =
+            view
+              .files(id)
+              .sortBy(_._1)
+              .reverseIterator
+              .map(_._2.file)
+              .grouped(LogWarehouse.IndexLookback)
+              .map(lacking(_, settings))
+              .takeWhile(_.nonEmpty)
+              .toSeq
+              .flatten
+          f <- found
+        yield (f, settings)
+      todo.foreach((f, s) => TextIndexes.build(catalog.database, f, absolute(f.path), s))
+      todo.size
+
   // ---- Iceberg export ----
 
   /**
@@ -3370,6 +3516,9 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  /** How many of a table's newest files a write asks at a time whether they have a segment */
+  val IndexLookback: Int = 32
+
   /** A compaction on an object store starts another file once one has this many bytes */
   private val MaxRewrittenFileBytes: Long = 1L << 30
 

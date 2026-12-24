@@ -484,6 +484,8 @@ create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.changesets (one row per transaction), system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
+call create_text_index('articles', columns: 'title, body')  -- keep a text index (tokenizer: 'words+porter' to choose one); writes keep it up to date. search doesn't read it yet
+call build_text_index('articles')          -- build it for files that lack it (rebuild: true for all); call drop_text_index('articles') removes it
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
