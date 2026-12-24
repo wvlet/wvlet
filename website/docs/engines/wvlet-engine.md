@@ -1,11 +1,23 @@
 ---
-sidebar_label: Overview
+sidebar_label: Wvlet Engine
 description: "Wvlet's own in-process columnar engine runs Wvlet plans directly on Parquet, Iceberg, JSON, and CSV data, on the JVM, the native CLI, Node.js, and in the browser, with no database or DuckDB required."
 ---
 
 # Wvlet Engine
 
-The Wvlet engine is an in-process columnar query engine that executes compiled Wvlet plans directly, with no SQL generation and no external database. It is the default engine of `wvlet run`, the REPL, `wvlet build`, and `wvlet flow run`. This page describes how the engine runs. To query your files and keep tables, start with [Tables and Files](wvlet-engine-tables.md).
+The Wvlet engine is the query engine built into Wvlet, and the default of `wvlet run`, the shell, `wvlet build`, and `wvlet flow run`. It reads your files directly and runs inside the `wvlet` process, so there is no database to install and no SQL in between:
+
+```bash
+wvlet run "from 'data/orders.parquet' group by status agg _.count"
+```
+
+With no data at hand, query the [built-in sample tables](wvlet-engine-sample-data.md):
+
+```bash
+wvlet run "from tpch.tiny.orders group by o_orderstatus agg _.count"
+```
+
+To query your files and keep tables, continue with [Tables and Files](wvlet-engine-tables.md). The rest of this page describes where the engine runs, what it supports, and its settings.
 
 - **Complete on the standard benchmarks**: it runs all 22 TPC-H and 99 TPC-DS queries.
 - **On par with DuckDB at scale factor 10**: vectorized, multi-threaded operators planned by a cost-based optimizer run TPC-DS in 0.85x of DuckDB's time and TPC-H in 1.00x (geometric means). These are numbers for warm processes, with neither engine told any keys. See [Performance](wvlet-engine-performance.md) for the setup.

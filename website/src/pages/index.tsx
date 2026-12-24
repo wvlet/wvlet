@@ -33,7 +33,13 @@ const heroRows: [string, string, string][] = [
   ['5-LOW', '693', '93,976,264.81'],
 ];
 
-const engines = ['DuckDB', 'Trino', 'Snowflake', 'Hive'];
+// Hive has no connector, so it links to the page on generating SQL
+const engines = [
+  {name: 'DuckDB', to: '/docs/engines/duckdb'},
+  {name: 'Trino', to: '/docs/engines/trino'},
+  {name: 'Snowflake', to: '/docs/engines/snowflake'},
+  {name: 'Hive', to: '/docs/usage/cli'},
+];
 
 /** Soft, slowly drifting color blobs behind a section. */
 function Aurora(): React.ReactNode {
@@ -255,7 +261,7 @@ function EngineStrip(): React.ReactNode {
         <span className={styles.kicker}>Built-in engine</span>
         <ul>
           <li className={styles.ownEngine}>
-            Wvlet engine
+            <Link to="/docs/engines/wvlet-engine">Wvlet engine</Link>
             <small>JVM · Node.js · Browser · Native</small>
           </li>
         </ul>
@@ -264,7 +270,9 @@ function EngineStrip(): React.ReactNode {
         <span className={styles.kicker}>Compiles to SQL for</span>
         <ul>
           {engines.map((e) => (
-            <li key={e}>{e}</li>
+            <li key={e.name}>
+              <Link to={e.to}>{e.name}</Link>
+            </li>
           ))}
         </ul>
       </div>
@@ -436,6 +444,9 @@ function EnginesSection(): React.ReactNode {
             and apps, a GPU suits heavy joins and aggregations, and a warehouse suits data that
             already lives there. Wvlet gives you all of these choices in one language, so each
             workload can run where it runs best.
+          </p>
+          <p className={styles.readMore}>
+            <Link to="/docs/engines/">Run Wvlet anywhere →</Link>
           </p>
         </div>
         <figure className={styles.quote}>

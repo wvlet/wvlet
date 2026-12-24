@@ -126,4 +126,4 @@ See [Building Wvlet](../development/build.md) for instructions on building it fr
 
 ## Next steps
 
-After installing Wvlet, follow the [Quick Start](../syntax/quick-start.md) to run your first queries.
+After installing Wvlet, follow the [Quick Start](../syntax/quick-start.md) to run your first queries. To use Wvlet with DuckDB, Trino, Snowflake, or your own application, see [Run Wvlet Anywhere](../engines/index.md).
