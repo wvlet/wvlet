@@ -49,7 +49,8 @@ class MachineTasksTest extends UniTest:
     val clock  = AtomicLong(1000000L)
     val access = InMemoryAccessControl(AccessPolicy(orgAdmins = Map("a" -> Set("carol"))))
     val config = MachineConfig(
-      Map("big" -> MachineCapacity(20, 100 * GB), "small" -> MachineCapacity(4, 16 * GB))
+      Map("big" -> MachineCapacity(20, 100 * GB, 10), "small" -> MachineCapacity(4, 16 * GB)),
+      benchCores = Map("big" -> "5-9,15-19")
     )
 
     for m <- config.names do
@@ -165,6 +166,49 @@ class MachineTasksTest extends UniTest:
       e.state(wide) shouldBe JobState.CANCELED
       val heavy = e.submit(TaskSpec("heavy").withMachine("big").withMemoryBytes(100 * GB))
       e.reason(heavy) shouldBe "it needs 100 GB of memory, and big has 99 GB free"
+    }
+  }
+
+  test("should run one benchmark on its own cores beside others") {
+    withEnv { e =>
+      e.lease("big")
+      e.lease("small")
+      val tests = Seq.fill(3)(e.submit(TaskSpec("test").withMachine("big").withCpus(6)))
+      val runs  = tests.map(_ => e.run("big"))
+      runs.map(r => (r.benchCores, r.onBenchCores)).distinct shouldBe
+        Seq((Some("5-9,15-19"), false))
+      // It takes ten CPUs, though it asks for one
+      val rough = e.submit(TaskSpec("rough").withMachine("big-bench"))
+      e.reason(rough) shouldBe "it needs 10 CPUs, and big has 2 free"
+      val later = e.submit(TaskSpec("later").withMachine("big"))
+      e.reason(later) shouldBe "an older task waits for big"
+      e.finish(runs(0), "big", TaskOutcome.EXITED, Some(0))
+      e.finish(runs(1), "big", TaskOutcome.EXITED, Some(0))
+      val r = e.run("big")
+      (r.attempt.jobId, r.onBenchCores) shouldBe (rough, true)
+      e.job(rough).target shouldBe "big"
+      e.run("big").attempt.jobId shouldBe later
+      e.tasks.machines(alice).map(_.usedCpus) shouldBe Seq(17, 0)
+      // It keeps its cores after a restart
+      e.restart()
+      e.lease("big")
+      val second = e.submit(TaskSpec("rough").withMachine("big-bench"))
+      e.reason(second) shouldBe "another task has the benchmark cores of big"
+      e.tasks.cancel(e.job(second), alice)
+      val alone = e.submit(TaskSpec("bench").withMachine("big").withExclusive(true))
+      e.reason(alone) shouldBe "it needs big alone, and 3 other tasks run there"
+      // The part has no grants of its own
+      e.access.revoke(grant(Privilege.run_task, "big", alice))
+      codeOf(e.submit(TaskSpec("rough").withMachine("big-bench"))) shouldBe
+        StatusCode.PERMISSION_DENIED
+    }
+    withEnv { e =>
+      def refused(t: TaskSpec) = codeOf(e.submit(t))
+      refused(TaskSpec("x").withMachine("small-bench")) shouldBe StatusCode.PERMISSION_DENIED
+      refused(TaskSpec("x").withMachine("big-bench").withCpus(11)) shouldBe
+        StatusCode.INVALID_ARGUMENT
+      refused(TaskSpec("x").withMachine("big-bench").withExclusive(true)) shouldBe
+        StatusCode.INVALID_ARGUMENT
     }
   }
 
@@ -502,6 +546,12 @@ class MachineTasksTest extends UniTest:
         "spark" -> MachineCapacity(20, QueryManagerBytes("110GB")),
         "box-2" -> MachineCapacity(4, QueryManagerBytes("16GB"))
       )
+    val c = MachineConfig.parse(
+      """{"machines": {"a": {"cpus": 20, "memory": "1GB", "benchCores": "5-9,15-19"}, "b": {"cpus": 1, "memory": "1GB"}}}"""
+    )
+    (c.machines("a").benchCores, c.machines("b").benchCores) shouldBe (10, 0)
+    Seq("a", "a-bench", "b-bench", "c").map(c.resolve) shouldBe
+      Seq(Some(("a", false)), Some(("a", true)), None, None)
     for text <- Seq(
         "",
         "{}",
@@ -513,7 +563,12 @@ class MachineTasksTest extends UniTest:
         """{"machines": {"A b": {"cpus": 1, "memory": "1GB"}}}""",
         """{"machine": {}}""",
         """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "logs": {"perTask": "1KB"}}""",
-        """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "leaseSeconds": 1}"""
+        """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "leaseSeconds": 1}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": 2}}}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": ""}}}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": "3-2"}}}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": "0-3"}}}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": "3"}, "a-bench": {"cpus": 1, "memory": "1GB"}}}"""
       )
     do
       (text, codeOf(MachineConfig.parse(text))) shouldBe (text, StatusCode.INVALID_ARGUMENT)

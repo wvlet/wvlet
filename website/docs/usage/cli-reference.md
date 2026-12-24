@@ -427,13 +427,13 @@ List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet se
 | `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
 | `wvlet job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
 | `wvlet job logs <id>` | Print the output of a command. With `-f`, print new output until it ends |
-| `wvlet job machines` | The machines you may use, whether their runner is connected, and the CPUs and memory in use |
+| `wvlet job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, and their benchmark cores |
 
 Options of `wvlet job submit`:
 
 | Option | Description |
 |--------|-------------|
-| `-m`, `--machine <name>` | The machine to run on (default: any that has room) |
+| `-m`, `--machine <name>` | The machine to run on (default: any that has room). `<name>-bench` is its [benchmark cores](./remote-server.md#benchmark-cores), beside other commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more |
 | `--cpus <n>`, `--memory <size>` | What the command needs (default: 1 CPU and `1GB`). It waits until the machine has this much free |
 | `--exclusive` | Run with nothing else on the machine, for a benchmark |
 | `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |

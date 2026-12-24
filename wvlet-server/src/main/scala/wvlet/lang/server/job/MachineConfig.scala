@@ -36,22 +36,58 @@ import scala.util.control.NonFatal
   *   how much of their output to keep
   * @param leaseSeconds
   *   how long a runner may be silent before its tasks are given up
+  * @param benchCores
+  *   the benchmark cores of the machines that have some, as a list for `taskset` such as
+  *   `5-9,15-19`
   */
 case class MachineConfig(
     machines: Map[String, MachineCapacity] = Map.empty,
     logs: TaskLogLimits = TaskLogLimits(),
-    leaseSeconds: Long = MachineConfig.DefaultLeaseSeconds
+    leaseSeconds: Long = MachineConfig.DefaultLeaseSeconds,
+    benchCores: Map[String, String] = Map.empty
 ):
   def isEnabled: Boolean = machines.nonEmpty
 
   /** The machine names in a fixed order */
   val names: Seq[String] = machines.keys.toSeq.sorted
 
+  /**
+    * The machine that a task names as `target`, and whether it names its benchmark cores; None if
+    * there is no such machine
+    */
+  def resolve(target: String): Option[(String, Boolean)] =
+    if machines.contains(target) then
+      Some((target, false))
+    else
+      Some(target.stripSuffix(MachineConfig.BenchSuffix))
+        .filter(m => m != target && benchCores.contains(m))
+        .map((_, true))
+
 object MachineConfig:
   /** No machines: the server takes no tasks */
   val none: MachineConfig = MachineConfig()
 
   val DefaultLeaseSeconds: Long = 60
+
+  /** `<machine>-bench` names the benchmark cores of a machine */
+  val BenchSuffix: String = "-bench"
+
+  /** The cores in a list such as `5-9,15-19`; None if it isn't one */
+  def parseCores(text: String): Option[Set[Int]] =
+    val parts = text
+      .split(",", -1)
+      .toSeq
+      .map {
+        case s"${from}-${to}" =>
+          from.toIntOption.zip(to.toIntOption)
+        case one =>
+          one.toIntOption.map(n => (n, n))
+      }
+    Option.when(parts.forall(_.exists((a, b) => a >= 0 && a <= b && b < MaxCores)))(
+      parts.flatten.flatMap((a, b) => a to b).toSet
+    )
+
+  private val MaxCores = 4096
 
   // Names of other targets of jobs
   private val reserved = Set(JobRecorder.LocalTarget, "cluster", MachineTasks.AnyMachine)
@@ -112,15 +148,42 @@ object MachineConfig:
           s"invalid machine name '${name}'. Use lowercase letters, digits, '-', and '_', and " +
             s"none of ${reserved.toSeq.sorted.mkString(", ")}"
         )
-      val m    = fields(body, what, Set("cpus", "memory"))
+      val m    = fields(body, what, Set("cpus", "memory", "benchCores"))
       val cpus =
         m.get("cpus") match
           case Some(JSONLong(n)) if n >= 1 && n <= Int.MaxValue =>
             n.toInt
           case _ =>
             fail(s"cpus of ${what} must be an integer of at least 1")
-      name -> MachineCapacity(cpus, bytes(m.get("memory"), s"memory of ${what}"))
+      val cores = m
+        .get("benchCores")
+        .map {
+          case JSONString(s) =>
+            val n = parseCores(s).fold(0)(_.size)
+            if n < 1 || n >= cpus then
+              fail(
+                s"benchCores of ${what} must name some of its cores, such as \"4-7\", and leave " +
+                  "CPUs for other tasks"
+              )
+            (s, n)
+          case _ =>
+            fail(s"benchCores of ${what} must be a list of cores such as \"4-7\"")
+        }
+      name -> (
+        MachineCapacity(cpus, bytes(m.get("memory"), s"memory of ${what}"), cores.fold(0)(_._2)),
+        cores.map(_._1)
+      )
     }
+    val benchCores = machines.collect { case (name, (_, Some(cores))) =>
+      name -> cores
+    }
+    benchCores
+      .keys
+      .map(_ + BenchSuffix)
+      .find(machines.contains)
+      .foreach { name =>
+        fail(s"'${name}' is the name of another machine's benchmark cores")
+      }
     if machines.isEmpty then
       fail("it has no machines")
     val default                        = TaskLogLimits()
@@ -131,7 +194,7 @@ object MachineConfig:
     if limit("perTask", default.perTask) < TaskLogLimits.MinPerTask then
       fail("perTask of logs must be at least 1MB")
     MachineConfig(
-      machines,
+      machines.map((name, m) => name -> m._1),
       TaskLogLimits(limit("perTask", default.perTask), limit("total", default.total)),
       top.get("leaseSeconds") match
         case None =>
@@ -140,6 +203,8 @@ object MachineConfig:
           n
         case _ =>
           fail("leaseSeconds must be an integer within 6 and 3600")
+      ,
+      benchCores
     )
 
   end parse

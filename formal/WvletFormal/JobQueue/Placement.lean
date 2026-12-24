@@ -3,6 +3,8 @@ Licensed under the Apache License, Version 2.0.
 
 Model of where and when the server starts tasks on machines (`wvlet.lang.server.job.TaskPlacement`).
 A task asks for CPUs and memory, may need its machine alone, and names the machines it may run on.
+A machine can set some of its CPUs apart for benchmarks (its benchmark cores). A task that asks for
+them gets all of them, at most one has them at a time, and the others share the remaining CPUs.
 
 Tasks wait in one line. One that can't start yet holds a machine: no younger task starts there, so
 the machine drains until the older one fits. Without this, a stream of small tasks would keep a
@@ -14,6 +16,8 @@ namespace Wvlet.JobQueue.Placement
 structure Machine where
   cpus : Nat
   memory : Nat
+  /-- Of the CPUs, those that a benchmark can have for itself. 0 for none -/
+  benchCores : Nat := 0
   deriving Repr
 
 /-- The machines by number, and those whose runner answers now. -/
@@ -26,6 +30,8 @@ structure Task where
   cpus : Nat
   memory : Nat
   alone : Bool
+  /-- Whether it asks for the benchmark cores -/
+  bench : Bool := false
   machines : List Nat
   deriving DecidableEq, Repr
 
@@ -40,25 +46,34 @@ structure State where
 def on (m : Nat) (running : List Placed) : List Task :=
   (running.filter (·.2 == m)).map (·.1)
 
-def cpusOf (ts : List Task) : Nat := (ts.map (·.cpus)).sum
+/-- The CPUs that task `t` takes on machine `c`: a benchmark all benchmark cores, however few it needs. -/
+def cpusOn (c : Machine) (t : Task) : Nat := if t.bench then c.benchCores else t.cpus
+
+def cpusOf (c : Machine) (ts : List Task) : Nat := (ts.map (cpusOn c)).sum
 def memoryOf (ts : List Task) : Nat := (ts.map (·.memory)).sum
 
 /-- Whether tasks `ts` may share machine `c`. -/
 def Fits (c : Machine) (ts : List Task) : Prop :=
-  cpusOf ts ≤ c.cpus ∧ memoryOf ts ≤ c.memory ∧ ((∃ t ∈ ts, t.alone = true) → ts.length ≤ 1)
+  cpusOf c ts ≤ c.cpus ∧ memoryOf ts ≤ c.memory ∧ ((∃ t ∈ ts, t.alone = true) → ts.length ≤ 1) ∧
+    (ts.filter (·.bench)).length ≤ 1
 
 /-- Whether machine `m` takes task `t` beside what it runs. -/
 def hasRoom (f : Fleet) (running : List Placed) (t : Task) (m : Nat) : Bool :=
   let here := on m running
   (here.isEmpty || (!t.alone && here.all (!·.alone))) &&
-    decide (cpusOf here + t.cpus ≤ (f.machine m).cpus) &&
-    decide (memoryOf here + t.memory ≤ (f.machine m).memory)
+    decide (cpusOf (f.machine m) here + cpusOn (f.machine m) t ≤ (f.machine m).cpus) &&
+    decide (memoryOf here + t.memory ≤ (f.machine m).memory) &&
+    (!t.bench || here.all (!·.bench))
+
+/-- Whether task `t` fits on machine `c` when nothing else runs there. -/
+def suits (c : Machine) (t : Task) : Bool :=
+  decide (cpusOn c t ≤ c.cpus) && decide (t.memory ≤ c.memory) &&
+    (!t.bench || decide (0 < c.benchCores ∧ t.cpus ≤ c.benchCores))
 
 /-- The machines task `t` can run on once they are free, except those that older tasks hold. -/
 def candidates (f : Fleet) (t : Task) (held : List Nat) : List Nat :=
   t.machines.filter fun m =>
-    f.live m && decide (t.cpus ≤ (f.machine m).cpus) && decide (t.memory ≤ (f.machine m).memory) &&
-      !held.contains m
+    f.live m && suits (f.machine m) t && !held.contains m
 
 def load (running : List Placed) (m : Nat) : Nat := (on m running).length
 
@@ -162,7 +177,7 @@ theorem pickFrom_spec {f : Fleet} {running : List Placed} : ∀ {ts : List Task}
       have := (least_spec _ _ _ hm).1
       simp only [candidates, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true',
         List.contains_eq_mem, decide_eq_false_iff_not] at this
-      exact ⟨by simp, this.1.1, this.1.2.1.1.1, this.2, this.1.2.2⟩
+      exact ⟨by simp, this.1.1, this.1.2.1.1, this.2, this.1.2.2⟩
     next =>
       split at h
       next =>
@@ -200,8 +215,8 @@ theorem no_overtaking {f : Fleet} {running : List Placed} {ts us : List Task} {t
 theorem hasRoom_idle {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
     (hc : m ∈ candidates f t []) (hi : load running m = 0) : hasRoom f running t m = true := by
   have he : on m running = [] := List.eq_nil_of_length_eq_zero hi
-  simp only [candidates, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp [hasRoom, he, cpusOf, memoryOf, hc.2.1.1.2, hc.2.1.2]
+  simp only [candidates, suits, List.mem_filter, Bool.and_eq_true, decide_eq_true_eq] at hc
+  simp [hasRoom, he, cpusOf, memoryOf, hc.2.1.2.1.1, hc.2.1.2.1.2]
 
 /-- The oldest task starts as soon as the machine it holds runs nothing. -/
 theorem oldest_starts {f : Fleet} {running : List Placed} {t : Task} {ts : List Task} {h : Nat}
@@ -278,15 +293,26 @@ private theorem sum_sublist {as bs : List Nat} (h : as.Sublist bs) : as.sum ≤ 
 theorem Fits.sublist {c : Machine} {as bs : List Task} (h : as.Sublist bs) (hf : Fits c bs) :
     Fits c as := by
   refine ⟨Nat.le_trans (sum_sublist (h.map _)) hf.1,
-    Nat.le_trans (sum_sublist (h.map _)) hf.2.1, fun ⟨t, ht, ha⟩ => ?_⟩
-  exact Nat.le_trans h.length_le (hf.2.2 ⟨t, h.subset ht, ha⟩)
+    Nat.le_trans (sum_sublist (h.map _)) hf.2.1, fun ⟨t, ht, ha⟩ => ?_,
+    Nat.le_trans (h.filter _).length_le hf.2.2.2⟩
+  exact Nat.le_trans h.length_le (hf.2.2.1 ⟨t, h.subset ht, ha⟩)
 
 theorem Fits.add {f : Fleet} {running : List Placed} {t : Task} {m : Nat}
-    (h : hasRoom f running t m = true) : Fits (f.machine m) (t :: on m running) := by
+    (hf : Fits (f.machine m) (on m running)) (h : hasRoom f running t m = true) : Fits (f.machine m) (t :: on m running) := by
   simp only [hasRoom, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
-  obtain ⟨⟨h1, h2⟩, h3⟩ := h
+  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
   refine ⟨by simp only [cpusOf, List.map_cons, List.sum_cons] at *; omega,
-    by simp only [memoryOf, List.map_cons, List.sum_cons] at *; omega, fun ⟨x, hx, ha⟩ => ?_⟩
+    by simp only [memoryOf, List.map_cons, List.sum_cons] at *; omega, fun ⟨x, hx, ha⟩ => ?_, ?_⟩
+  rotate_left
+  · cases hb : t.bench with
+    | false => simpa [hb] using hf.2.2.2
+    | true =>
+      have : (on m running).filter (·.bench) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro x hx
+        have := List.all_eq_true.mp (h4.resolve_left (by simp [hb])) x hx
+        simpa using this
+      simp [hb, this]
   rcases h1 with h1 | h1
   · rw [List.isEmpty_iff] at h1; simp [h1]
   · obtain ⟨hn, hall⟩ := h1
@@ -300,7 +326,7 @@ theorem fits_filter {c : Machine} {running : List Placed} {m : Nat} (q : Placed 
 
 /--
 Under any interleaving, the tasks of a machine stay within its CPUs and memory, and a task that
-needs the machine alone never shares it.
+needs the machine alone never shares it. At most one has the benchmark cores.
 -/
 theorem always_fits {machine : Nat → Machine} {s : State} (h : Reachable machine s) (m : Nat) :
     Fits (machine m) (on m s.running) := by
@@ -325,7 +351,36 @@ theorem always_fits {machine : Nat → Machine} {s : State} (h : Reachable machi
         have hr := (pickFrom_spec hp).2.2.2.1
         by_cases hk : k = m
         · subst hk
-          simpa [on, List.filter_cons] using Fits.add hr
+          simpa [on, List.filter_cons] using Fits.add ih hr
         · simpa [on, List.filter_cons, hk] using ih
+
+private theorem sum_split (g : Task → Nat) : ∀ ts : List Task,
+    (ts.map g).sum = ((ts.filter (·.bench)).map g).sum + ((ts.filter (!·.bench)).map g).sum := by
+  intro ts
+  induction ts with
+  | nil => rfl
+  | cons a as ih => cases h : a.bench <;> simp [h, ih] <;> omega
+
+/-- What runs beside a task on the benchmark cores fits on the other ones. -/
+theorem beside_bench {machine : Nat → Machine} {s : State} (h : Reachable machine s) {m : Nat}
+    {t : Task} (ht : t ∈ on m s.running) (hb : t.bench = true) :
+    (((on m s.running).filter (!·.bench)).map (·.cpus)).sum + (machine m).benchCores ≤
+      (machine m).cpus := by
+  have hc := (always_fits h m).1
+  rw [cpusOf, sum_split] at hc
+  have h1 : (machine m).benchCores ≤
+      (((on m s.running).filter (·.bench)).map (cpusOn (machine m))).sum := by
+    have hm := List.mem_filter.mpr ⟨ht, hb⟩
+    have := sum_sublist ((List.singleton_sublist.mpr hm).map (cpusOn (machine m)))
+    simpa [cpusOn, hb] using this
+  have h2 : ((on m s.running).filter (!·.bench)).map (cpusOn (machine m)) =
+      ((on m s.running).filter (!·.bench)).map (·.cpus) := by
+    apply List.map_congr_left
+    intro x hx
+    have := (List.mem_filter.mp hx).2
+    simp at this
+    simp [cpusOn, this]
+  rw [h2] at hc
+  omega
 
 end Wvlet.JobQueue.Placement

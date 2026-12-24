@@ -63,7 +63,8 @@ object JobState:
   * @param folder
   *   the folder it runs in; the runner's own if None
   * @param machine
-  *   the machine it runs on; None for any machine the caller may use
+  *   the machine it runs on, or `<machine>-bench` for its benchmark cores; None for any machine the
+  *   caller may use
   * @param cpus
   *   the CPUs set aside for it
   * @param memoryBytes

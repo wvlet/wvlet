@@ -36,6 +36,9 @@ import java.time.Instant
   *   the memory set aside for them
   * @param tasks
   *   how many tasks it has now
+  * @param benchCores
+  *   the cores for a task that names `<name>-bench`, such as `5-9,15-19`; None if it has no such
+  *   part
   */
 case class MachineInfo(
     name: String,
@@ -45,7 +48,8 @@ case class MachineInfo(
     lastSeenAt: Option[Instant] = None,
     usedCpus: Int = 0,
     usedMemoryBytes: Long = 0,
-    tasks: Int = 0
+    tasks: Int = 0,
+    benchCores: Option[String] = None
 )
 
 case class MachineList(machines: Seq[MachineInfo] = Nil)
@@ -61,8 +65,21 @@ case class TaskAttempt(jobId: String, attemptId: String)
   */
 case class TaskLeaseRequest(machine: String, runnerId: String, waitMillis: Long = 0)
 
-/** A task for the runner. It must report the start, and be told to go on, before it runs it */
-case class LeasedTask(attempt: TaskAttempt, task: TaskSpec)
+/**
+  * A task for the runner. It must report the start, and be told to go on, before it runs it
+  *
+  * @param benchCores
+  *   the machine's benchmark cores, if it has some. While a task runs on them, the runner keeps the
+  *   machine's other tasks off them
+  * @param onBenchCores
+  *   whether this task runs on them
+  */
+case class LeasedTask(
+    attempt: TaskAttempt,
+    task: TaskSpec,
+    benchCores: Option[String] = None,
+    onBenchCores: Boolean = false
+)
 
 /**
   * @param task
