@@ -1,6 +1,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.Span
+import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.Context
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.model.plan.TableRef
@@ -272,6 +273,75 @@ class RemoteFileTypesTest extends UniTest:
 
     val waited = runFlow(loaded, "waiting_flow", workEnv)
     waited.stageResults.flatMap(_.error).foreach(e => throw e)
+  }
+
+  test("run a stage as loaded, or with the types of what it reaches only") {
+    val url   = put("reached.parquet", numbers, "r1")
+    val other = put("unreached.parquet", numbers, "u1")
+    val dir   = newFolder()
+    // Read by its file name, with no definition
+    Files.writeString(dir.resolve("q.wv"), s"from '${url}'\nselect n")
+    Files.writeString(
+      dir.resolve("a.wv"),
+      s"""flow twice = {
+         |  stage load = from [[0]] as t(n) | select n as r
+         |    save to twice_out
+         |}""".stripMargin
+    )
+    Files.writeString(
+      dir.resolve("f.wv"),
+      s"""model roots = {
+         |  from '${url}'
+         |  select n.sqrt as r
+         |}
+         |flow twice = {
+         |  stage load = from roots | select r
+         |    save to twice_out
+         |}
+         |flow by_query = {
+         |  stage a = from 'q.wv' | select n.sqrt as r
+         |  stage b = from a save to by_query_out
+         |}
+         |flow local = {
+         |  stage a = from [[1]] as t(n) | select n
+         |    save to local_out
+         |}""".stripMargin
+    )
+    Files.writeString(
+      dir.resolve("broken.wv"),
+      s"""flow broken = {
+         |  stage a = from '${other}' | select n.nothing as x
+         |  stage b = from '${url}' | select n
+         |    save to beside_out
+         |}""".stripMargin
+    )
+    RemoteFiles.clear()
+    val workEnv   = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val loaded    = FlowRunLauncher.loadFlows(dir.toString, workEnv, Some(storedIn(workEnv)))
+    given Context = loaded.compileResult.context
+    val before    = requestsOf("reached")
+    runFlow(loaded, "local", workEnv).hasError shouldBe false
+    requestsOf("reached") shouldBe before
+    requestsOf("unreached") shouldBe 0
+
+    def run(name: String, table: String): Seq[Seq[Any]] =
+      runFlow(loaded, name, workEnv).stageResults.flatMap(_.error).foreach(e => throw e)
+      rowsOf(table, workEnv)
+    run("by_query", "by_query_out") shouldBe Seq(Seq(4.0))
+
+    // The flow of the second file that defines the name
+    def only(file: String) = loaded.copy(flows =
+      loaded.flows.filter(_._1.sourceFile.fileName == file)
+    )
+    val shadowed = only("f.wv")
+    val typed    = loaded.typeStage(shadowed.find("twice")._2, "load")
+    typed.map(_._1.span) shouldBe Some(shadowed.find("twice")._2.span)
+    loaded.typeStage(only("a.wv").find("twice")._2, "load") shouldBe None
+
+    // The unit doesn't compile with the types: stage b runs without them
+    runFlow(loaded, "broken", workEnv).stageResults.map(_.state) shouldBe
+      List(StageState.Failed, StageState.Success)
+    rowsOf("beside_out", workEnv) shouldBe Seq(Seq(16))
   }
 
   test("type the files of a model when it is built") {

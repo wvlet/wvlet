@@ -79,7 +79,8 @@ case class ModelBuildPlan(
     for
       unit <- unitOf.get(name)
       if typesFiles
-      (result, _) <- compileResult.withRemoteTypes(unit)
+      m           <- graph.get(name)
+      (result, _) <- compileResult.withRemoteTypes(unit, m.model)
       if !result.hasFailures
     yield ModelBuildPlan.of(result, List(name), typesFiles)
 

@@ -1,5 +1,9 @@
 package wvlet.lang.compiler
 
+import wvlet.lang.api.Span
+import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.ModelDef
+
 /**
   * The names that a unit's text holds, in lower case, to tell which units a query may use without
   * typing them. They come from the text, not the plan, and may hold too many names (words of
@@ -56,13 +60,42 @@ private[compiler] object UnitNames:
   def readingRemoteFiles(units: List[CompilationUnit]): Set[CompilationUnit] =
     closure(units.filter(_.names.readsRemoteFile), units)((known, u) => u.names.mayUse(known.names))
 
+  /**
+    * Whether `definition` of `unit`, or one stage of that flow, may read a remote file, itself or
+    * through the stages and definitions it may use, of the unit and of `others`
+    */
+  def reachesRemoteFile(
+      unit: CompilationUnit,
+      definition: ModelDef | FlowDef,
+      stage: Option[String],
+      others: List[CompilationUnit]
+  ): Boolean =
+    val text                    = unit.sourceFile.getContentAsString
+    def textOf(s: Span): String = text.slice(s.start, s.end)
+    val span                    = definition.span
+    val stages                  =
+      definition match
+        case f: FlowDef =>
+          f.stages
+            .map { s =>
+              s.name.name -> of("", textOf(s.span)).copy(defined = Set(wordsOf(s.name.name)))
+            }
+        case _ =>
+          Nil
+    val start = stage
+      .flatMap(name => stages.find(_._1 == name))
+      .map(_._2)
+      .getOrElse(of("", textOf(span)))
+    val rest = of(unit.sourceFile.fileName, text.take(span.start) + "\n" + text.drop(span.end))
+    closure(List(start), stages.map(_._2) ++ (rest :: others.map(_.names)))(_.mayUse(_)).exists(
+      _.readsRemoteFile
+    )
+
   /** Of `units`, those whose definitions `from` may use, itself or through others */
   def reachedFrom(from: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =
     closure(List(from), units)((known, u) => known.names.mayUse(u.names))
 
-  private def closure(start: List[CompilationUnit], units: List[CompilationUnit])(
-      isNext: (CompilationUnit, CompilationUnit) => Boolean
-  ): Set[CompilationUnit] =
+  private def closure[A](start: List[A], units: List[A])(isNext: (A, A) => Boolean): Set[A] =
     val found = scala.collection.mutable.LinkedHashSet.from(start)
     var queue = start
     while queue.nonEmpty do

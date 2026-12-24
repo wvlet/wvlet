@@ -13,7 +13,7 @@
 
 Lane: Standard, pre-approved in the lane prompt (2026-12-24).
 
-- `CompileResult.withRemoteTypes(unit)` compiles a unit again with `typeRemoteFiles`, in a compiler of its own, from the text it was loaded with, so an edit during a run changes nothing. It gives None when the unit reaches no remote file, so other flows cost nothing.
+- `CompileResult.withRemoteTypes` compiles a unit again with `typeRemoteFiles`, in a compiler of its own, from the text it was loaded with, so an edit during a run changes nothing. It gives None when the stage or model to run reaches no remote file, itself or through the stages and definitions it may use (by name, `UnitNames`), so the others cost nothing.
 - `FlowExecutor` asks for it (`StageTyping`) before each attempt of a stage and each sensor poll, and takes the stage of the same name. A retry sees the file as it is then.
 - `ModelBuildPlan.withRemoteTypes(name)` does the same for one model, for the JVM build and `ModelBuilder`.
 - When the unit doesn't compile with the types, the stage runs as before, without them.

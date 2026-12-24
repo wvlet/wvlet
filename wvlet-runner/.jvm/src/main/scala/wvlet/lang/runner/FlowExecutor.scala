@@ -92,8 +92,8 @@ case class FlowExecutorConfig(
   def withLeaseTimeoutMillis(millis: Long): FlowExecutorConfig = copy(leaseTimeoutMillis = millis)
 
 /**
-  * Compiles a flow again for one of its stages, with the types that the remote files it reads have
-  * now, and gives the context to run it in. None when there are none to read
+  * Compiles a flow, as loaded, again for one of its stages, with the types that the remote files it
+  * reads have now, and gives the context to run it in. None when there are none to read
   */
 type StageTyping = (FlowDef, String) => Option[(FlowDef, Context)]
 
@@ -384,6 +384,7 @@ class FlowExecutor(
     val bindings      = FlowExecutor.runTimeBindings(resolvedRunTime) ++ paramBindings
     executeInternal(
       FlowParams.substitute(flow, bindings),
+      flow,
       bindings,
       resumeFrom,
       jumpDepth = 0,
@@ -407,8 +408,10 @@ class FlowExecutor(
 
   // The caller's audit (a `run flow` statement's query) wins; otherwise each run, jumps included,
   // is tagged with its own run id
+  // `definition` is the flow before its parameters were bound to `bindings`
   private def executeInternal(
       flow: FlowDef,
+      definition: FlowDef,
       bindings: Map[String, Expression],
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
@@ -419,11 +422,22 @@ class FlowExecutor(
   )(using ctx: Context): FlowExecutionResult =
     val runId = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
     QueryAudit.withCurrent(callerAudit.orElse(auditUser.map(QueryAudit(_, runId)))) {
-      runInternal(flow, bindings, resumeFrom, jumpDepth, runArgs, runTimeMillis, runId, callerAudit)
+      runInternal(
+        flow,
+        definition,
+        bindings,
+        resumeFrom,
+        jumpDepth,
+        runArgs,
+        runTimeMillis,
+        runId,
+        callerAudit
+      )
     }
 
   private def runInternal(
       flow: FlowDef,
+      definition: FlowDef,
       bindings: Map[String, Expression],
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
@@ -609,7 +623,7 @@ class FlowExecutor(
                 beat(attemptKey)
 
             // The stage with the types its remote files have now, and the context to run it in
-            def typed(): (FlowLowering.LoweredStage, Context) = typeStage(flow, ls.name)
+            def typed(): (FlowLowering.LoweredStage, Context) = typeStage(definition, ls.name)
               .flatMap { (f, typedContext) =>
                 FlowLowering
                   .lower(FlowParams.substitute(f, bindings))
@@ -1471,6 +1485,7 @@ class FlowExecutor(
             try
               executeInternal(
                 FlowParams.substitute(targetFlow, bindings),
+                targetFlow,
                 bindings,
                 resumeFrom = None,
                 jumpDepth = jumpDepth + 1,

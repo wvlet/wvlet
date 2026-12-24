@@ -63,13 +63,26 @@ object FlowRunLauncher extends LogSupport:
       * right before it runs, as they are then
       */
     def typeStage: StageTyping =
-      (flow, _) =>
+      (flow, stage) =>
         for
-          (unit, _) <- flows.find(_._2.name.name == flow.name.name)
+          unit <- unitOf(flow)
           if typesFiles
-          (result, typed) <- compileResult.withRemoteTypes(unit)
-          f               <- FlowRunLauncher.flowsOf(typed).find(_.name.name == flow.name.name)
+          (result, typed) <- compileResult.withRemoteTypes(unit, flow, Some(stage))
+          // The same text, so the same place
+          f <- FlowRunLauncher.flowsOf(typed).find(f => f.name == flow.name && f.span == flow.span)
         yield f -> result.context.withCompilationUnit(typed).newContext(Symbol.NoSymbol)
+
+    // The unit of `flow`, by its place when a jump found it by its symbol: names may repeat
+    private def unitOf(flow: FlowDef): Option[CompilationUnit] = flows
+      .find(_._2 eq flow)
+      .orElse(
+        flows.filter((_, f) => f.name == flow.name && f.span == flow.span) match
+          case List(one) =>
+            Some(one)
+          case _ =>
+            None
+      )
+      .map(_._1)
 
     /** The flow with the given name, or a FLOW_NOT_FOUND error listing the available flows */
     def find(name: String): (CompilationUnit, FlowDef) = flows
