@@ -4557,6 +4557,15 @@ button.wv-segment__item--on {
     overflow-wrap: anywhere;
 }
 
+.wv-sheet__actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    font-size: var(--uni-font-size-sm);
+}
+
 .wv-sheet__jobs {
     display: flex;
     flex-direction: column;

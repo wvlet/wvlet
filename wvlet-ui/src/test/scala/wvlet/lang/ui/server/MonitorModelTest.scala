@@ -13,6 +13,12 @@
  */
 package wvlet.lang.ui.server
 
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobSpec
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.MachineInfo
+import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.monitor.CiJob
 import wvlet.lang.api.v1.monitor.CiRun
 import wvlet.lang.api.v1.monitor.LoadPoint
@@ -24,6 +30,8 @@ import wvlet.lang.api.v1.monitor.MonitorSource
 import wvlet.lang.api.v1.monitor.MonitoredCi
 import wvlet.lang.api.v1.monitor.MonitoredMachines
 import wvlet.uni.test.UniTest
+
+import java.time.Instant
 
 class MonitorModelTest extends UniTest:
   private def task(
@@ -234,6 +242,87 @@ class MonitorModelTest extends UniTest:
     LogRequest.isPartial(log, Some(50)) shouldBe false
     LogRequest.isPartial(log, None) shouldBe false
     LogRequest.isPartial(log.copy(state = "requested"), Some(200)) shouldBe false
+  }
+
+  private def job(
+      id: String,
+      state: JobState,
+      command: String = "make",
+      target: String = "m1"
+  ): JobInfo = JobInfo(
+    id,
+    JobKind.TASK,
+    state,
+    "all",
+    target,
+    s"${id}-1",
+    "alice",
+    spec = JobSpec(task = Some(TaskSpec(command, folder = Some("work")))),
+    createdAt = Instant.ofEpochMilli(500),
+    startedAt = Option.when(state != JobState.QUEUED)(Instant.ofEpochMilli(600))
+  )
+
+  test("should show a task of the queue once beside those of the monitor") {
+    val now        = 1000L
+    val id         = "01makhg5gvv62tbek39dhb2cds"
+    val other      = "01makhja3hfvx0pkah84z543g6"
+    val supervisor = "python3 scripts/runner/runner.py --supervise"
+    val overSsh    = "python3 -c import sys; m['supervise']()"
+    val machine    = MonitorSource("m1", "machine", reachable = true, Some(now), Some(now))
+    val monitored  = MonitoredMachines(
+      now,
+      0,
+      1,
+      sources = Seq(machine),
+      tasks = Seq(
+        task(s"${supervisor} ${id}"),
+        task(s"${overSsh} ${id}"),
+        // One of another user, whose job isn't in the list
+        task(s"${overSsh} ${other}"),
+        task("bench.sh")
+      )
+    )
+    val queue = MachineQueue(Seq(MachineInfo("m1", 8, 1)), Seq(job(id, JobState.RUNNING)))
+    val m1    = MachineNow.of(queue.addTo(monitored), now)
+    m1.map(_.name) shouldBe Seq("m1")
+    m1.head.running.map(TaskText.name).toSet shouldBe Set("A task of the queue", "bench.sh", "make")
+    MachineQueue().addTo(monitored) shouldBe monitored
+  }
+
+  test("should show machines and tasks that only the queue knows") {
+    val now  = 100_000L
+    val jobs = Seq(
+      job("a", JobState.RUNNING),
+      job("b", JobState.QUEUED, target = "any").copy(waitingReason = Some("no machine has room")),
+      job("c", JobState.FAILED).copy(exitCode = Some(3)),
+      job("d", JobState.LOST),
+      job("e", JobState.FINISHED).copy(exitCode = Some(0))
+    )
+    val queue = MachineQueue(Seq(MachineInfo("m1", 8, 1)), jobs)
+    val ms    = MachineNow.of(queue.addTo(MonitoredMachines(now, 0, 1)), now)
+    ms.map(m => (m.title, m.cpus, m.isFresh)) shouldBe
+      Seq(("m1", 8, true), ("any machine", 0, true))
+    MachineNow.headline(ms) shouldBe "1 task waits for any machine."
+    TaskText.whyWaiting(ms.last.waiting.head, Nil) shouldBe "Waits because no machine has room."
+    ms.head.ended.flatMap(_.result) shouldBe Seq("failed with exit code 3", "lost", "finished")
+
+    // Without the monitor's collector, only the tasks of the queue are known
+    val silent = MonitorSource("m1", "machine", reachable = true, Some(0), Some(0))
+    val seen   = MonitoredMachines(now, 0, 1, sources = Seq(silent), tasks = Seq(task("bench.sh")))
+    MachineNow.of(queue.addTo(seen), now).head.runningNow.map(_.id) shouldBe Seq("a")
+  }
+
+  test("should name a task of the queue by what it runs") {
+    val host = s"python3 'wvlet-test/bin/1e3d/host.py' ${"0a" * 20} refs/runs/17-28"
+    Seq(
+      s"${host} --full"                                           -> "All tests",
+      s"${host} runnerJVM/testOnly\\ \\*FlowTest"                 -> "Tests FlowTest",
+      "export A=1 PATH=$HOME/bin:$PATH; cd x && ./sbt bench/pack" -> "sbt bench/pack",
+      "cd wvlet"                                                  -> "cd wvlet",
+      "make --jobs 4"                                             -> "make 4"
+    ).foreach((command, name) =>
+      TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, command))) shouldBe name
+    )
   }
 
 end MonitorModelTest
