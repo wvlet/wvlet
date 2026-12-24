@@ -257,6 +257,7 @@ class OptimizerOptionsTest extends UniTest:
         "gpu_offload",
         "union_all_pipelines",
         "size_partitions_by_rows",
+        "parallel_above_windows",
         "memory_accounting",
         "fair_task_scheduling",
         "fair_coordinators",

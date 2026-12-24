@@ -1737,6 +1737,14 @@ enum Optimization(val name: String):
     */
   case SizePartitionsByRows extends Optimization("size_partitions_by_rows")
 
+  /**
+    * With `parallelize`, read the output of a window in row ranges, so that the filters,
+    * projections, join probes, and partial aggregations above it run as morsels, as
+    * `parallel_above_breakers` does over grouped aggregations. A window that spilled still streams
+    * its output on the calling thread. TPC-DS q51 joins two windows and filters a third
+    */
+  case ParallelAboveWindows extends Optimization("parallel_above_windows")
+
   // --- Execution: resource accounting ---------------------------------------------------------
 
   /**

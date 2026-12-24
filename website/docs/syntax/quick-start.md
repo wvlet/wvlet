@@ -1,6 +1,8 @@
 ---
 description: "A hands-on Wvlet tutorial: start the wvlet shell, query the built-in TPC-H tables on the Wvlet engine with no setup, and build flow-style queries step by step."
+sidebar_label: Quick Start
 sidebar_position: 1
+title: Quick Start
 ---
 
 import MovedAnchors from '@site/src/components/MovedAnchors';
@@ -243,4 +245,4 @@ You can also define reusable data models and functions that accept parameters. W
 - [How a Wvlet query works](./how-queries-work.md) starts the Language section, which explains each operator in turn, and [Syntax](./index.md) lists them all.
 - [Save Tables in a Database](../usage/databases.md) keeps results as versioned tables in a folder, with the `wvlet` CLI.
 - [Tables and Files](../engines/wvlet-engine-tables.md) shows how to query your own Parquet, CSV, JSON, and Iceberg files, save results, and keep tables across sessions.
-- [DuckDB](../engines/duckdb.md), [Trino](../engines/trino.md), and [Snowflake](../engines/snowflake.md) show how to run the same queries on a SQL engine.
+- [Run Wvlet Anywhere](../engines/index.md) shows how to run the same queries on DuckDB, Trino, or Snowflake, in your application, or on a server.

@@ -498,12 +498,19 @@ object RowFns:
       else
         Interval.average(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])
     },
-    "rendezvous_sample" ->
-      (p => DuckDBHash.sampleFn(p(0).asInstanceOf[Double], p(1).asInstanceOf[Long])),
-    "rendezvous_row_hash" -> (p => DuckDBHash.rowHashFn(p(0).asInstanceOf[Long])),
-    "list_lambda"         -> LambdaFns.overList,
-    "list_reduce_lambda"  -> LambdaFns.reduce,
-    "zip_with_lambda"     -> LambdaFns.zipWith
+    "rendezvous_sample" -> (
+      p =>
+        DuckDBHash.sampleFn(
+          p(0).asInstanceOf[Double],
+          p(1).asInstanceOf[Long],
+          seq[PType](p(2)).toIndexedSeq
+        )
+    ),
+    "rendezvous_row_hash" ->
+      (p => DuckDBHash.rowHashFn(p(0).asInstanceOf[Long], seq[PType](p(1)).toIndexedSeq)),
+    "list_lambda"        -> LambdaFns.overList,
+    "list_reduce_lambda" -> LambdaFns.reduce,
+    "zip_with_lambda"    -> LambdaFns.zipWith
   )
 
 end RowFns

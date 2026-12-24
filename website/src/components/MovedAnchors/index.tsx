@@ -29,6 +29,8 @@ export default function MovedAnchors({
       base.replace(/\/$/, '') + path.replace(/\/$/, '') === location.pathname.replace(/\/$/, '');
     if (samePage && (!targetId || targetId === id)) return;
     history.replace(base.replace(/\/$/, '') + target);
-  }, [location.hash, location.pathname, to, anchors, base]);
+    // `anchors` is left out: pages pass a new object on every render, and rerunning the redirect
+    // while the target page loads restarts the navigation forever
+  }, [location.hash, location.pathname, to, base]);
   return null;
 }

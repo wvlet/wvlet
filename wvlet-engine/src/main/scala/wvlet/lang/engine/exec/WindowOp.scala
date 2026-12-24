@@ -17,102 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
-/** A frame bound: None means unbounded; Some(0) is the current row */
-case class FrameSpec(rows: Boolean, start: Option[Long], end: Option[Long]) extends Identified:
-  def id: ExprId = ExprId.of("frame", PType.Null, this)
-
-  /** A RANGE frame with a bound of `n PRECEDING` or `n FOLLOWING`: rows within n of the key */
-  def valueOffsets: Boolean = !rows && (start ++ end).exists(_ != 0)
-
-/**
-  * One window function call: the function, its arguments, and the window definition. `frame` is
-  * None for the SQL default frame (whole partition without ORDER BY, otherwise from the partition
-  * start to the last peer of the current row)
-  */
-case class WindowCall(
-    name: String,
-    args: Seq[VExpr],
-    partitionBy: Seq[VExpr],
-    orderBy: Seq[SortKey],
-    frame: Option[FrameSpec],
-    ignoreNulls: Boolean,
-    ptype: PType
-) extends Identified:
-  def id: ExprId = ExprId.of(
-    "window",
-    ptype,
-    (name, args.size, partitionBy.size, frame, ignoreNulls),
-    args ++ partitionBy ++ orderBy
-  )
-
-  def display: String =
-    s"win:${name}(${args.map(_.display).mkString(",")}) over(${partitionBy
-        .map(_.display)
-        .mkString(",")};${orderBy
-        .map(k =>
-          s"${k.expr.display}${
-              if k.ascending then
-                ""
-              else
-                " desc"
-            }${
-              if k.nullsFirst then
-                " nulls first"
-              else
-                ""
-            }"
-        )
-        .mkString(",")};${frame})${
-        if ignoreNulls then
-          " ignore nulls"
-        else
-          ""
-      }"
-
-end WindowCall
-
-object WindowCall:
-  /** The numbers of arguments of each ranking function */
-  private val argCounts: Map[String, ArgCount] = Map(
-    "row_number"   -> ArgCount.exactly(0),
-    "rank"         -> ArgCount.exactly(0),
-    "dense_rank"   -> ArgCount.exactly(0),
-    "percent_rank" -> ArgCount.exactly(0),
-    "cume_dist"    -> ArgCount.exactly(0),
-    "ntile"        -> ArgCount.exactly(1),
-    "lag"          -> ArgCount.exactly(1, 2, 3),
-    "lead"         -> ArgCount.exactly(1, 2, 3),
-    "first_value"  -> ArgCount.exactly(1),
-    "last_value"   -> ArgCount.exactly(1),
-    "nth_value"    -> ArgCount.exactly(2)
-  )
-
-  val rankingFunctions: Set[String] = argCounts.keySet
-
-  /** The functions that read IGNORE NULLS */
-  val ignoreNullsFunctions: Set[String] = Set("first_value", "last_value", "nth_value")
-
-  /** Fail unless the ranking or aggregate function takes n arguments */
-  def checkArgCount(name: String, n: Int): Unit =
-    argCounts.get(name) match
-      case Some(c) =>
-        c.check(name, n)
-      case None =>
-        Aggregates.checkArgCount(name, n)
-
-  def resultType(name: String, argTypes: Seq[PType]): PType =
-    name match
-      case "row_number" | "rank" | "dense_rank" | "ntile" =>
-        PType.Int64
-      case "percent_rank" | "cume_dist" =>
-        PType.Float64
-      case "lag" | "lead" | "first_value" | "last_value" | "nth_value" =>
-        argTypes.headOption.getOrElse(PType.Null)
-      case other =>
-        Aggregates.resultType(other, argTypes)
-
-end WindowCall
-
 /**
   * Appends one column per window call to the input rows (input order is not preserved). For calls
   * with PARTITION BY over inputs of at least `minParallelRows` rows, the rows are split by the hash
@@ -172,7 +76,14 @@ class WindowOp(
 
   protected def nextBatch(): Batch =
     if result == null then
-      result = compute()
+      result =
+        compute() match
+          case Left(spilled) =>
+            spilled
+          case Right(out) =>
+            Iterator
+              .range(0, out.size, Batch.DefaultSize)
+              .map(from => out.slice(from, from + Batch.DefaultSize))
     if result.hasNext then
       result.next()
     else
@@ -180,6 +91,32 @@ class WindowOp(
       result = Iterator.empty
       memory.release()
       null
+
+  /**
+    * The whole output as one batch instead of through [[next]], for tasks that read ranges of it
+    * ([[WindowSource]]); null when it is empty or comes from spill files, which [[next]] streams.
+    * Its memory counts until [[releaseOutput]] or [[close]]
+    */
+  private[exec] def wholeOutput(): Batch =
+    def whole(): Batch =
+      compute() match
+        case Left(spilled) =>
+          result = spilled
+          null
+        case Right(out) =>
+          result = Iterator.empty
+          out
+    if stats == null then
+      whole()
+    else
+      stats.pull(() => whole())
+
+  /** Return the memory of the output, which nothing reads any more */
+  private[exec] def releaseOutput(): Unit = memory.release()
+
+  override def close(): Unit =
+    releaseOutput()
+    super.close()
 
   // The query's memory budget, captured where the window is planned
   private val memory = MemoryContext.current.child()
@@ -222,7 +159,8 @@ class WindowOp(
     w.spillDepth = spillDepth + 1
     w
 
-  private def compute(): Iterator[Batch] =
+  // The output in memory, or the batches of an empty or spilled one
+  private def compute(): Either[Iterator[Batch], Batch] =
     val keys = spillKeys
     val all  =
       topN match
@@ -231,14 +169,14 @@ class WindowOp(
         case _ if keys.nonEmpty =>
           WindowSpill.readInput(child, keys, calls.size, memory, runner, spillDepth) match
             case Left(files) =>
-              return WindowSpill.evaluate(files, memory, overFile)
+              return Left(WindowSpill.evaluate(files, memory, overFile))
             case Right(in) =>
               in
         case _ =>
           memory.materialize(child)
     val n = all.size
     if n == 0 then
-      return Iterator.empty
+      return Left(Iterator.empty)
     // With topN, the rows the first call ranks within the limit: the only rows output
     val kept =
       if topN.isDefined then
@@ -292,10 +230,10 @@ class WindowOp(
               j += 1
             i += 1
           full.gather(rows, count)
-    val size = out.size
-    Iterator
-      .range(0, size, Batch.DefaultSize)
-      .map(from => out.slice(from, from + Batch.DefaultSize))
+    if out.size == 0 then
+      Left(Iterator.empty)
+    else
+      Right(out)
 
   end compute
 

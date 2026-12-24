@@ -11,6 +11,42 @@ This document is a single‑page, high‑level walkthrough of Wvlet’s compiler
 
 **What this is not:** a user tutorial or syntax reference (see the main docs for those).
 
+## Architecture
+
+The Wvlet compiler parses `.wv` and `.sql` files, resolves names and types against the catalog and the [standard library](../syntax/stdlib.md), and produces a logical plan. The plan then either runs on the Wvlet engine or becomes SQL for a SQL engine. You can specify the directory to scan for .wv files with the `-w (workdir)` option.
+
+```mermaid
+flowchart LR
+  subgraph wvlet[" "]
+    query("Flow-style query<br/><small>.wv · .sql files</small>")
+    compiler("Compiler<br/><small>parse · type check</small>")
+    stdlib("Standard library")
+    engine("Wvlet engine<br/><small>JVM · Node.js · browser · native</small>")
+    sqlgen("SQL generator")
+  end
+  sql("DuckDB<br/>Trino<br/>Snowflake<br/>Hive")
+
+  query ==>|Query| compiler
+  stdlib -.- compiler
+  compiler ==>|Logical plan| engine
+  compiler ==>|Logical plan| sqlgen
+  sqlgen ==>|SQL| sql
+
+  classDef stage font-weight:600
+  classDef lib font-weight:600
+  classDef target font-weight:600
+  class query,compiler,engine,sqlgen stage
+  class stdlib lib
+  class sql target
+  linkStyle default stroke:#e6ad1f,stroke-width:4px
+  linkStyle 1 stroke:#7f9aa0,stroke-width:2px,stroke-dasharray:4 4
+```
+
+- __Logical Plan__: Represents relational operators (e.g., scan, filter, projection) in a tree structure.
+- __Wvlet Engine__: Optimizes the logical plan and executes it on columnar data in the same process.
+- __SQL Generator__: Turns the logical plan into SQL statements in the target engine's dialect.
+- [__Standard Library__](../syntax/stdlib.md): Provides common data type definitions with convenient operators while handling differences between SQL dialects.
+
 ## Quick Map
 
 At a glance, a compilation unit flows through these stages:
