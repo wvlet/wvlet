@@ -68,6 +68,7 @@ JSON is kept as text	json/issues/internal_issue391.test	10	same values, other cl
 JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
 JSON is kept as text	json/issues/issue16968.test	7	same values, other class	b7d99c203885	1
+JSON is kept as text	json/scalar/json_nested_casts.test	16	rows differ	b38b1b360032	1
 JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
 JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other class	cb45c1c6483d	1
@@ -202,7 +203,6 @@ VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, othe
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	26fb909ffd46	1
 a cast to a narrow DECIMAL is not checked	function/list/lambdas/reduce_initial.test	499	the engine accepts what must fail	588ec28f6f20	1
-a cast to a narrow DECIMAL is not checked	function/list/list_position.test	169	the engine accepts what must fail	9d8f15d6a2a9	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	54	the engine accepts what must fail	0ccc00d91c5f	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	59	the engine accepts what must fail	9fdda9fb8939	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow_table.test	39	the engine accepts what must fail	d01479528c1d	1
@@ -235,28 +235,8 @@ casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_
 collations are ignored	collate/collate_struct_minmax.test	26	rows differ	4ec8676fc54a	1
 collations are ignored	collate/collate_struct_minmax.test	31	rows differ	58d40914f9dc	1
 collations are ignored	collate/collate_struct_minmax.test	36	rows differ	5e5aee7dc0e8	1
-column types of nested elements	function/list/lambdas/arrow/reduce_deprecated.test	105	same values, other class	33102a6934f4	1
-column types of nested elements	function/list/lambdas/arrow/reduce_initial_deprecated.test	112	same values, other class	6b9875978227	1
-column types of nested elements	function/list/lambdas/arrow/reduce_initial_deprecated.test	140	same values, other class	6b9875978227	1
 column types of nested elements	function/list/lambdas/arrow/reduce_initial_deprecated.test	58	same values, other class	a845ca8abca5	1
-column types of nested elements	function/list/lambdas/reduce.test	105	same values, other class	568fb72da4df	1
-column types of nested elements	function/list/lambdas/reduce_initial.test	137	same values, other class	6f1f4392514c	1
-column types of nested elements	function/list/lambdas/reduce_initial.test	165	same values, other class	6f1f4392514c	1
-column types of nested elements	function/list/lambdas/reduce_initial.test	565	same values, other class	1a141a55f1b1	1
-column types of nested elements	function/list/lambdas/reduce_initial.test	572	same values, other class	d9fe90720fef	1
 column types of nested elements	function/list/lambdas/reduce_initial.test	73	same values, other class	cc5e60e585e4	1
-column types of nested elements	table_function/postgres_setof_compatibility.test	121	same values, other class	71a29bc630e0	1
-column types of nested elements	types/list/list_indexing.test	19	same values, other class	6f32ea6ba2c4	1
-column types of nested elements	types/list/list_stats.test	112	same values, other class	2991e5845a74	1
-column types of nested elements	types/list/list_stats.test	129	same values, other class	2991e5845a74	1
-column types of nested elements	types/list/list_stats.test	83	same values, other class	2991e5845a74	1
-column types of nested elements	types/list/list_stats.test	97	same values, other class	2991e5845a74	1
-column types of nested elements	types/list/nested_list_extract.test	107	same values, other class	dc98ce9bf77a	1
-column types of nested elements	types/list/nested_list_extract.test	27	same values, other class	3a357a0563bf	1
-column types of nested elements	types/list/nested_list_extract.test	55	same values, other class	2ac1577b4052	1
-column types of nested elements	types/list/unnest_null_empty.test	104	same values, other class	e67bf369a944	1
-column types of nested elements	types/nested/map/test_map_vector_types.test	66	same values, other class	fdca9a13bab2	1
-column types of nested elements	types/nested/map/test_map_vector_types.test	73	same values, other class	5a46f333401d	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	19	same values, other class	6beab0d21491	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	25	same values, other class	9ad3b542fc62	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	31	same values, other class	4312ab97bd28	1
@@ -323,7 +303,6 @@ intervals: months, days and fractions	optimizer/monotone_preimage.test	94	rows d
 intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	24	rows differ	d3a2ec53b13d	1
 intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	rows differ	e9f32518dd08	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
-lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
@@ -353,7 +332,6 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	51	rows differ	4afad68d7df9	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	56	rows differ	a6b1c2441361	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	92a1cd2f990d	1
-text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
 typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1
@@ -362,10 +340,7 @@ typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	row
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	80061f731dc8	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	97ce31cdfa09	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	e94246087795	1
-typeof prints other names	create/create_table_with_arraybounds.test	52	rows differ	ffa0fa1066a5	1
-typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	d1627516e303	1
 typeof prints other names	function/generic/test_resolve_types.test	22	rows differ	7aa87f562951	1
-typeof prints other names	function/list/list_sort_typed_null.test	30	rows differ	e7386c80ebe9	1
 typeof prints other names	function/numeric/test_round_even.test	114	rows differ	4122d80a08f4	1
 typeof prints other names	function/struct/struct_extract_null_struct.test	15	rows differ	6b6a22e9cc7d	1
 typeof prints other names	function/timestamp/test_try_strptime_special.test	36	rows differ	bb2d7370e91d	1

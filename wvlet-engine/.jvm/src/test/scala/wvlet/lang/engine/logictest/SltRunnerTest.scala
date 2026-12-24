@@ -401,6 +401,11 @@ class SltRunnerTest extends UniTest:
     query("IT", b, "1\nx\n2\n(empty)\n3\nNULL") shouldBe "compared"
     query("IT", b, "1\tx\n2\t(empty)\n3\ty") shouldBe "only the file differs"
     query("IT", b, "1\tx\n2\t(empty)") shouldBe "only the file differs"
+    // Two tabs between values are one, but only in a line of too many values
+    query("IT", b, "1\t\tx\n2\t(empty)\n3\tNULL") shouldBe "compared"
+    query("IT", b, "1\t\ty\n2\t(empty)\n3\tNULL") shouldBe "only the file differs"
+    query("IT", b, "1\tx\tx\n2\t(empty)\n3\tNULL") shouldBe "only the file differs"
+    query("IT", b, "1\tx\n2\t\n3\tNULL") shouldBe "only the file differs"
     query("I", "SELECT d FROM t2 WHERE a = 4", "100000000000000000000.0") shouldBe "compared"
     query("I", "SELECT d FROM t2 WHERE a = 4", "200000000000000000000.0") shouldBe
       "only the file differs"

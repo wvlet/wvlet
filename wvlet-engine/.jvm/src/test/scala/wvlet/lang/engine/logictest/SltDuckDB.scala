@@ -224,13 +224,13 @@ object DuckDBDialect extends SltDialect:
         Some(s"${q.types.length} columns expected, but DuckDB has ${width}")
       case Expected.Lines(lines) =>
         val rowwise  = (width > 1 && lines.size == rows.size) || lines.forall(_.contains('\t'))
+        val split    = lines.map(valuesOf(_, width))
         val expected =
           if rowwise then
-            // An empty value at the end doesn't count
-            lines.flatMap(_.stripSuffix("\t").split("\t", -1))
+            split.flatten
           else
             lines
-        if rowwise && lines.exists(_.stripSuffix("\t").split("\t", -1).size != width) then
+        if rowwise && split.exists(_.size != width) then
           Some(s"a line that isn't of ${width} values")
         else if expected.size != values.size then
           Some(s"${expected.size} values expected, but DuckDB has ${values.size}")
@@ -242,6 +242,17 @@ object DuckDBDialect extends SltDialect:
     end match
 
   end compare
+
+  /**
+    * The values of a line. An empty one at the end doesn't count, nor does any in a line of too
+    * many values: the files write an empty text as (empty), and some have two tabs between values
+    */
+  private def valuesOf(line: String, width: Int): Seq[String] =
+    val values = line.stripSuffix("\t").split("\t", -1).toSeq
+    if values.size > width then
+      values.filter(_.nonEmpty)
+    else
+      values
 
   private def shown(v: String, t: String): String =
     (v, t) match
