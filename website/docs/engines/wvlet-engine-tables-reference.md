@@ -61,7 +61,7 @@ Options of `save to '<path>' with`:
 
 ### Lists, structs, and maps
 
-Parquet files and folders of them keep columns of type `array`, struct, and `map`, nested to any depth, with the types of their values:
+Parquet files, folders of them, and Iceberg tables keep columns of type `array`, struct, and `map`, nested to any depth, with the types of their values:
 
 ```wvlet
 from 'orders.parquet'
@@ -69,8 +69,8 @@ select id, [id, null] as ids, {city: 'Tokyo', since: '2024-01-02'::date} as addr
 save to 'nested.parquet'
 ```
 
-- A column of type `any`, such as an array read from a JSON file, has no Parquet type, so saving it to Parquet is an error. Save such data as JSON instead.
-- L-Store and Iceberg tables don't store nested columns yet.
+- A column of type `any`, such as an array read from a JSON file, has no Parquet type, so saving it to Parquet or an Iceberg table is an error. Save such data as JSON instead.
+- L-Store tables don't store nested columns yet.
 
 ## Folders of Parquet files
 

@@ -96,8 +96,7 @@ class IcebergTableTarget(
       case e: ParquetException =>
         throw IcebergWriter.failed(path, e)
 
-  private def fieldIds(c: IcebergFileCommit): IndexedSeq[Int] =
-    c.schema.fields.map(_.fieldId.get).toIndexedSeq
+  private def fieldIds(c: IcebergFileCommit): IndexedSeq[Int] = DataFileWriter.fieldIdsOf(c.schema)
 
   // uni compares versions when it commits
   def version(): Long = 0L

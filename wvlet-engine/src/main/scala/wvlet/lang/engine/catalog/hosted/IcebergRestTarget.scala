@@ -168,7 +168,7 @@ private[hosted] class IcebergRestTarget(
         IcebergSink(
           p.database.root,
           marker,
-          p.commit.schema.fields.map(_.fieldId.get).toIndexedSeq,
+          DataFileWriter.fieldIdsOf(p.commit.schema),
           DatabaseSink.DefaultFileBytes,
           Some(p.database)
         )

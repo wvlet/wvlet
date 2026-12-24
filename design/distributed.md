@@ -218,7 +218,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 
 `IcebergTableTarget` is a table of an `IcebergWarehouse`, in a folder that every host shares. The commit is uni's `IcebergFileCommit`: one snapshot of files that other processes wrote.
 
-- Files carry the table's field ids, so the coordinator opens a commit before the query runs, which plans the ids, and writes nothing. A second run of the query keeps that plan.
+- Files carry the table's field ids, those of the fields inside lists, structs, and maps included, so the coordinator opens a commit before the query runs, which plans the ids, and writes nothing. A second run of the query keeps that plan.
 - To publish, it opens a second commit on the table as it is then. An append lands after other appends. When the table was dropped, or its columns or their ids changed, the write fails with `COMMIT_CONFLICT`. A new table is committed with the first plan, which fails if another writer created the table meanwhile. As in the coordinator's own write, a lost race inside uni's commit is `NOT_IMPLEMENTED` with uni's message.
 - After a lost answer, uni looks for the snapshot in the table before it sends the commit again.
 - A task sends each file's column metrics and split offsets with its name, so the coordinator writes the manifest without reading the files. It starts another file at 512 MiB (`IcebergSink.fileBytes`).
