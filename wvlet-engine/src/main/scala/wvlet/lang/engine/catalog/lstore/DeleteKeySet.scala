@@ -230,18 +230,31 @@ object PackedKeys:
     Option.when(any)((lo, hi))
 
   private inline def eachLong(v: Vec, n: Int)(inline f: (Int, Long) => Unit): Unit =
+    eachRow(v, n)(f, _ => ())
+
+  // `f` for each value of `v`, and `ifNull` for each null
+  private inline def eachRow(v: Vec, n: Int)(
+      inline f: (Int, Long) => Unit,
+      inline ifNull: Int => Unit
+  ): Unit =
     val nulls = v.nulls
     var i     = 0
     v match
       case l: LongVec =>
+        val values = l.values
         while i < n do
           if nulls == null || !nulls(i) then
-            f(i, l.values(i))
+            f(i, values(i))
+          else
+            ifNull(i)
           i += 1
       case t: IntVec =>
+        val values = t.values
         while i < n do
           if nulls == null || !nulls(i) then
-            f(i, t.values(i).toLong)
+            f(i, values(i).toLong)
+          else
+            ifNull(i)
           i += 1
       case other =>
         throw StatusCode
@@ -255,25 +268,27 @@ object PackedKeys:
       mins: Array[Long],
       widths: Array[Long]
   ): Array[Long] =
-    var codes = Array.fill(n)(Absent)
+    val codes = new Array[Long](n)
     if mins == null then
-      val out = codes
-      eachLong(vecs(0), n)((i, x) => out(i) = x)
+      eachRow(vecs(0), n)((i, x) => codes(i) = x, i => codes(i) = Absent)
     else
       var c = 0
       while c < vecs.length do
-        val (min, width, first) = (mins(c), widths(c), c == 0)
-        val (before, out)       = (codes, Array.fill(n)(Absent))
-        eachLong(vecs(c), n) { (i, x) =>
-          // Negative or past the width also when the difference overflows
-          val d = x - min
-          if d >= 0 && d < width then
-            if first then
-              out(i) = d
-            else if before(i) != Absent then
-              out(i) = before(i) * width + d
-        }
-        codes = out
+        val min   = mins(c)
+        val width = widths(c)
+        eachRow(vecs(c), n)(
+          (i, x) =>
+            // Negative or past the width also when the difference overflows
+            val d      = x - min
+            val before = codes(i)
+            codes(i) =
+              if before == Absent || d < 0 || d >= width then
+                Absent
+              else
+                before * width + d
+          ,
+          i => codes(i) = Absent
+        )
         c += 1
     codes
 
