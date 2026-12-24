@@ -52,6 +52,7 @@ This page owns the public API for running Wvlet queries in an application's proc
 
 ## Editor sessions
 
+- `WvletScriptRunner` is the session of the CLI and the server. After each statement it releases what the statement compiled (`Compiler.releaseUnit`), unless a later one may refer to it (`CompilationUnit.leavesNames`: definitions, `select as`). A server session can last for months, so nothing in it may grow with the statements that ran. Gate: `./sbt "runnerJVM/testOnly *LongSessionTest"`.
 - `EditorSession` (`wvlet.lang.runner.editor`) runs an editor's text for the VS Code extension (`vscode-wvlet/scalajs`). It keeps the engine session between runs, but compiles fresh units and releases them after each one, so edited definitions take effect; a unit left in the compiler would hide them.
 - The edited text replaces its saved copy, and a broken file elsewhere fails only the queries that use it.
 - It picks a statement strictly: a cursor on no statement runs nothing, unlike `QuerySelector.selectQuery`, which falls back to the whole file. `QuerySelector.runnableStatements` decides both the editor's Run links and the selection.
