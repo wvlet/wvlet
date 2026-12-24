@@ -114,6 +114,28 @@ class SourceIOTest extends UniTest:
     sqlOf(c, "from a").contains("5 as x") shouldBe false
   }
 
+  test("should forget the type class mappings of a deleted file") {
+    val dir = newFolder()
+    write(
+      dir.resolve("jobs.wv"),
+      """extend jobs as interval[long] = {
+        |  def interval_start = started_at
+        |  def interval_end = ended_at
+        |}
+        |""".stripMargin
+    )
+    write(dir.resolve("a.wv"), "model a = { select 1 as x }")
+    settle(dir)
+    val c        = compilerOf(dir)
+    def mappings =
+      val unit = CompilationUnit.fromWvletString("from a")
+      try c.compileSingleUnit(unit).context.global.typeClassMappings.keys.toList
+      finally c.releaseUnit(unit)
+    mappings shouldBe List(("jobs", "interval"))
+    Files.delete(dir.resolve("jobs.wv"))
+    mappings shouldBe Nil
+  }
+
   test("should find a file edited in a folder whose listing is kept") {
     val dir  = newFolder()
     val file = dir.resolve("a.wv")

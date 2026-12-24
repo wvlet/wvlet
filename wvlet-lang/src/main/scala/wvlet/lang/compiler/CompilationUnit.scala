@@ -29,8 +29,6 @@ import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.stdlib.StdLib
 import wvlet.uni.log.LogSupport
 
-import java.util.concurrent.ConcurrentHashMap
-
 /**
   * Represents a unit for compilation (= source file) and records intermediate data (e.g., plan
   * trees) for the source file

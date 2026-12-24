@@ -312,6 +312,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     */
   def releaseUnit(unit: CompilationUnit): Unit =
     symbolIndex.remove(unit)
+    typeClassMappings.filterInPlace((_, m) => m.unit ne unit)
     contextTable.remove(unit.sourceFile)
 
   def getAllContexts: List[Context]                 = contextTable.values.toList
