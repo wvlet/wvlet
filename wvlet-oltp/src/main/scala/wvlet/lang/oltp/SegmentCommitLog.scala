@@ -70,7 +70,7 @@ class SegmentCommitLog(
 
   private def open(): Unit =
     createDirectoryDurably(fs, dir)
-    val found = listSegments(fs, dir)
+    val found = cutAfter.fold(listSegments(fs, dir))(dropSegmentsAfter)
     segments = found
       .zipWithIndex
       .map { case ((first, path), i) =>
@@ -111,6 +111,25 @@ class SegmentCommitLog(
       }
 
   end open
+
+  /**
+    * The segments that may hold version `v` or the one after it. Later ones hold only records to
+    * cut, and are deleted before the cut, which would leave a gap in front of them
+    */
+  private def dropSegmentsAfter(v: Long): Vector[(Long, IOPath)] =
+    val (keep, drop) = listSegments(fs, dir).partition(_._1 <= v + 1)
+    if keep.isEmpty then
+      // The log doesn't reach back to `v`, which opening it reports
+      drop
+    else
+      // Newest first, each made durable before the next, so that a crash leaves no gap either
+      drop
+        .reverseIterator
+        .foreach { (_, path) =>
+          fs.deleteIfExists(path)
+          fs.syncDirectory(dir)
+        }
+      keep
 
   override def append(records: IndexedSeq[TxnRecord]): Unit = synchronized {
     if closed then

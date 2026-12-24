@@ -16,8 +16,9 @@ package wvlet.lang.oltp
 import scala.collection.mutable.ArrayBuffer
 
 /**
-  * The commit point: an append-only log of committed transactions in version order. Only the
-  * sequencer appends; a transaction is committed once [[append]] returns.
+  * The commit point: an append-only log of committed transactions in version order. One thread at a
+  * time, the store's [[LogWriter]] or its sequencer, appends, while others read and truncate; a
+  * transaction is durable once [[append]] returns.
   */
 trait CommitLog extends AutoCloseable:
   /** Appends `records`, whose versions continue the log's, and returns once they are durable */

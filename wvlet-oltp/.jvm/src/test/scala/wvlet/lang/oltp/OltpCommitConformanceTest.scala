@@ -25,6 +25,7 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.atomic.AtomicInteger
 import scala.io.Source
 import scala.util.Using
 
@@ -51,6 +52,64 @@ class OltpCommitConformanceTest extends UniTest:
       }
     }
 
+  // Commit.lean's checks, with Pipeline.lean's schedule of syncs and answers
+  test("should check, append, and answer commits that arrive during syncs as the model does") {
+    val pipelines = arr(fixture("pipelines"))
+    (pipelines.size > 30) shouldBe true
+    pipelines.foreach(c => replayPipeline(obj(c)))
+  }
+
+  private def replayPipeline(c: Map[String, JSONValue]): Unit =
+    val log   = HeldLog()
+    val store = OltpStore(OltpConfig(), log, LsmStore.inMemory(), Some(Resolver(splits(2), None)))
+    // Traces check commits during every append
+    store.appendsAlone = false
+    val answered = AtomicInteger(0)
+    var sent     = 0
+    try
+      arr(c("steps"))
+        .map(obj)
+        .zipWithIndex
+        .foreach { (step, i) =>
+          val before = log.written
+          step.get("submit").map(obj) match
+            case Some(t) =>
+              val (iso, rv, reads, writes) = txnOf(t)
+              val req                      = request(iso, rv, reads, writes)
+              sent += 1
+              val run: Runnable =
+                () =>
+                  try
+                    store.commit(req)
+                    answered.incrementAndGet()
+                  catch
+                    case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+                      answered.incrementAndGet()
+              val client = Thread(run)
+              client.setDaemon(true)
+              client.start()
+            case None =>
+              if before > store.currentVersion then
+                log.finishAppend()
+          def got = Seq(
+            store.checkedVersion,
+            log.written,
+            store.currentVersion,
+            store.checkedVersion + store.stats.aborts - sent,
+            answered.get().toLong
+          )
+          val want =
+            Seq("checked", "written", "applied").map(k => num(step(k))) :+ 0L :+
+              num(step("answered"))
+          HeldLog.eventually(s"${str(c("name"))}, step ${i}: got ${got}, want ${want}")(got == want)
+        }
+    finally // Appends that a failed check left waiting
+      (0 until sent).foreach(_ => log.finishAppend())
+      store.close()
+    end try
+
+  end replayPipeline
+
   private def replay(c: Map[String, JSONValue], resolvers: Int): Unit =
     val name   = str(c("name"))
     val window = c
@@ -67,23 +126,9 @@ class OltpCommitConformanceTest extends UniTest:
         .zip(expected)
         .zipWithIndex
         .foreach { case ((t, e), i) =>
-          val iso   = Isolation.valueOf(str(t("iso")).toUpperCase)
-          val rv    = num(t("readVersion"))
-          val reads = arr(t("reads")).map { r =>
-            val List(lo, hi) = arr(r).map(num)
-            (lo, hi)
-          }
-          val writes = arr(t("writes")).map { w =>
-            arr(w) match
-              case List(k, _: JSONNull) =>
-                Write(key(num(k)), None)
-              case List(k, v) =>
-                Write(key(num(k)), Some(key(num(v))))
-              case other =>
-                fail(s"${name}: bad write ${other}")
-          }
-          val got  = submit(store, iso, rv, reads, writes)
-          val want =
+          val (iso, rv, reads, writes) = txnOf(t)
+          val got                      = submit(store, iso, rv, reads, writes)
+          val want                     =
             if e("accepted") == JSONBoolean(true) then
               Some(num(e("version")))
             else
@@ -116,6 +161,39 @@ class OltpCommitConformanceTest extends UniTest:
 
   end replay
 
+  private def txnOf(t: Map[String, JSONValue]): (Isolation, Long, List[(Long, Long)], List[Write]) =
+    val iso   = Isolation.valueOf(str(t("iso")).toUpperCase)
+    val rv    = num(t("readVersion"))
+    val reads = arr(t("reads")).map { r =>
+      val List(lo, hi) = arr(r).map(num)
+      (lo, hi)
+    }
+    val writes = arr(t("writes")).map { w =>
+      arr(w) match
+        case List(k, _: JSONNull) =>
+          Write(key(num(k)), None)
+        case List(k, v) =>
+          Write(key(num(k)), Some(key(num(v))))
+        case other =>
+          fail(s"Bad write ${other}")
+    }
+    (iso, rv, reads, writes)
+
+  private def request(
+      iso: Isolation,
+      rv: Long,
+      reads: List[(Long, Long)],
+      writes: List[Write]
+  ): CommitRequest =
+    val lastWins = writes.reverse.distinctBy(_.key).reverse.toIndexedSeq
+    CommitRequest(
+      iso,
+      rv,
+      IndexedSeq.empty,
+      reads.map((lo, hi) => KeyRange(key(lo), Some(key(hi)))).toIndexedSeq,
+      lastWins
+    )
+
   /**
     * Runs one traced transaction through the transaction API when its read version is committed,
     * and as a raw request otherwise (a read version in the future can't open a snapshot). Returns
@@ -146,18 +224,7 @@ class OltpCommitConformanceTest extends UniTest:
         }
         Some(t.commit())
       else
-        val lastWins = writes.reverse.distinctBy(_.key).reverse.toIndexedSeq
-        Some(
-          store.commit(
-            CommitRequest(
-              iso,
-              rv,
-              IndexedSeq.empty,
-              reads.map((lo, hi) => KeyRange(key(lo), Some(key(hi)))).toIndexedSeq,
-              lastWins
-            )
-          )
-        )
+        Some(store.commit(request(iso, rv, reads, writes)))
     catch
       case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
         None

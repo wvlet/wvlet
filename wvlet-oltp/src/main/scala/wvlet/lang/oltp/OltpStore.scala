@@ -19,6 +19,7 @@ import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.IOPath
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -32,11 +33,12 @@ import scala.util.control.NonFatal
 /**
   * A single-process log-as-database key-value store. Transactions read a snapshot at a version
   * without locks. At commit, one sequencer thread checks them in order (by default with a
-  * [[Resolver]] built from the config), gives the accepted ones consecutive versions, appends them
-  * to the [[CommitLog]] as one group with one sync, applies them to the LSM, and then acknowledges
-  * them. A background thread flushes memtables into sorted runs and truncates the log behind them,
-  * and another one compacts the runs. Commits wait only when memtables are frozen faster than they
-  * are flushed, so that they don't fill the heap.
+  * [[Resolver]] built from the config) and gives the accepted ones consecutive versions. A
+  * [[LogWriter]] appends them to the [[CommitLog]] in groups with one sync each, while the
+  * sequencer checks the next ones. Once a group is durable, the sequencer applies it to the LSM and
+  * then acknowledges it. A background thread flushes memtables into sorted runs and truncates the
+  * log behind them, and another one compacts the runs. Commits wait only when memtables are frozen
+  * faster than they are flushed, so that they don't fill the heap.
   *
   * With `checkpoints`, a third thread publishes the runs and a [[Checkpoint]] after flushes, so
   * client replicas can start without the whole database, and then deletes the checkpoints and runs
@@ -74,7 +76,7 @@ class OltpStore(
   private val snapshots = SnapshotTracker()
   private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
   private val publishLock = Object()
-  // Put on the queue by close() so the sequencer sees the stop without waiting for its poll
+  // Put on the queue so the sequencer sees a finished append or a close without waiting for its poll
   private val wakeUp  = Pending(null, CompletableFuture[Long]())
   private val queue   = LinkedBlockingQueue[Pending]()
   private val running = AtomicBoolean(true)
@@ -107,9 +109,16 @@ class OltpStore(
 
   recover()
 
-  private val sequencer = Thread(() => runSequencer(), "oltp-sequencer")
-  sequencer.setDaemon(true)
-  sequencer.start()
+  // The newest version given to a commit; those after `applied` are not durable or not applied yet
+  @volatile
+  private var checked: Long = applied
+
+  // The commits of those versions, in order. This and `rejected` belong to the sequencer
+  private val unacknowledged = mutable.ArrayDeque.empty[Pending]
+  private val rejected       = mutable.ArrayDeque.empty[Rejected]
+  // Appends that finished and are not applied yet
+  private val appended  = ConcurrentLinkedQueue[LogWriter.Appended]()
+  private val logWriter = LogWriter(log, config.maxGroupSize, onAppend)
 
   private val background = daemonThread("oltp-flush")
   private val compactor  = daemonThread("oltp-compact")
@@ -117,8 +126,13 @@ class OltpStore(
   private val compacting = AtomicBoolean(false)
   // Whether a publish is queued, which will see the runs of every flush until it starts
   private val publishQueued = AtomicBoolean(false)
-  // Notified after each flush, for commits that wait for one
+  // Notified after each flush and append, for a sequencer that waits for a flush
   private val flushes = Object()
+
+  private val sequencer = Thread(() => runSequencer(), "oltp-sequencer")
+  sequencer.setDaemon(true)
+  logWriter.start()
+  sequencer.start()
 
   // The replay may have left runs to merge, and memtables it could not flush
   if lsm.current.frozen.nonEmpty then
@@ -175,10 +189,21 @@ class OltpStore(
 
   /** Whether the store is closed and no longer writes to its folder */
   private[oltp] def hasStopped: Boolean =
-    !running.get() && Seq(background, compactor, uploader).forall(_.isTerminated)
+    !running.get() && logWriter.hasStopped &&
+      Seq(background, compactor, uploader).forall(_.isTerminated)
 
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
+
+  /** The newest version given to a commit, which may not be durable yet */
+  private[oltp] def checkedVersion: Long = checked
+
+  /** What waits for the sequencer: commits, and wake-ups of finished appends */
+  private[oltp] def queuedCommits: Int = queue.size
+
+  /** Whether a commit that has the store to itself skips the log thread; tests turn it off */
+  @volatile
+  private[oltp] var appendsAlone: Boolean = true
 
   /**
     * The committed transactions with versions after `from` up to `to`, in order: the change feed a
@@ -410,99 +435,143 @@ class OltpStore(
         throw e.getCause
 
   private def runSequencer(): Unit =
-    val group = mutable.ArrayBuffer.empty[Pending]
-    while running.get() || !queue.isEmpty do
-      val first = queue.poll(50, TimeUnit.MILLISECONDS)
-      if first != null && !(first eq wakeUp) then
-        group += first
-        try
-          awaitFlushes()
-          drainInto(group)
-          commitGroup(group.toIndexedSeq)
-        catch
-          case e: Throwable =>
-            // A throwing check leaves the store's state unknown; stop as a failed append does
-            fail(e, group)
-        group.clear()
+    while running.get() || !queue.isEmpty || unacknowledged.nonEmpty do
+      var next: Pending = null
+      stopOnError {
+        if isBehind then
+          awaitFlush()
+        else
+          next = queue.poll(50, TimeUnit.MILLISECONDS)
+      }
+      stopOnError(publishAppended())
+      // Also after an error, which this commit then fails with
+      if next != null && !(next eq wakeUp) then
+        stopOnError {
+          try
+            check(next)
+          catch
+            case e: Throwable =>
+              // It may not be among the unacknowledged commits yet
+              next.result.completeExceptionally(e)
+              throw e
+        }
+      // An idle log starts once every waiting commit is checked, to sync them together
+      if queue.isEmpty || isBehind then
+        stopOnError(appendAlone())
+        logWriter.release()
+
+  /** Appends and publishes a commit that has the store to itself, without the log thread */
+  private def appendAlone(): Unit =
+    // With more than one, an earlier append may have finished but not be published
+    if appendsAlone && unacknowledged.size == 1 then
+      logWriter.appendHere(!queue.isEmpty).foreach(r => publish(IndexedSeq(r)))
+
+  // An error leaves the store's state unknown, so it stops as after a failed append
+  private def stopOnError(body: => Unit): Unit =
+    try
+      body
+    catch
+      case e: Throwable =>
+        fail(e)
+
+  private def isBehind: Boolean =
+    lsm.current.frozen.size > config.maxFrozenMemtables && running.get() && failure.isEmpty
 
   // A flush that failed, such as on a full disk, is tried again each second meanwhile
-  private def awaitFlushes(): Unit =
-    def behind: Boolean =
-      lsm.current.frozen.size > config.maxFrozenMemtables && running.get() && failure.isEmpty
-    if behind then
-      flushes.synchronized {
-        while behind do
-          flushes.wait(1000)
-          if behind then
-            submit(background)(flush())
-      }
+  private def awaitFlush(): Unit =
+    flushes.synchronized {
+      if isBehind && appended.isEmpty then
+        flushes.wait(1000)
+    }
+    if isBehind && appended.isEmpty then
+      submit(background)(flush())
 
-  private def drainInto(group: mutable.ArrayBuffer[Pending]): Unit =
-    var next = queue.poll()
-    while next != null && group.size < config.maxGroupSize do
-      if !(next eq wakeUp) then
-        group += next
-      if group.size < config.maxGroupSize then
-        next = queue.poll()
-      else
-        next = null
+  private def onAppend(a: LogWriter.Appended): Unit =
+    appended.add(a)
+    queue.put(wakeUp)
+    flushes.synchronized(flushes.notifyAll())
 
-  private def commitGroup(group: IndexedSeq[Pending]): Unit =
-    if failure.nonEmpty then
-      val e = StatusCode.INTERNAL_ERROR.newException("The store failed", failure.get)
-      group.foreach(_.result.completeExceptionally(e))
-    else
-      val accepted = mutable.ArrayBuffer.empty[(Pending, TxnRecord)]
-      var version  = applied
-      group.foreach { p =>
-        commitCheck.check(p.req, version + 1) match
+  private def check(p: Pending): Unit =
+    failure match
+      case Some(e) =>
+        p.result
+          .completeExceptionally(StatusCode.INTERNAL_ERROR.newException("The store failed", e))
+      case None =>
+        commitCheck.check(p.req, checked + 1) match
           case None =>
-            version += 1
-            accepted += p -> TxnRecord(version, p.req.writes)
+            unacknowledged += p
+            checked += 1
+            logWriter.add(TxnRecord(checked, p.req.writes))
           case Some(reason) =>
             abortCount.incrementAndGet()
-            p.result.completeExceptionally(StatusCode.COMMIT_CONFLICT.newException(reason))
-      }
-      if accepted.nonEmpty then
-        try
-          val records = accepted.map(_._2).toIndexedSeq
-          log.append(records)
-          lsm.apply(records)
-          if checkpoints.nonEmpty then
-            tail.synchronized {
-              records.foreach { r =>
-                tail += r
-                tailBytes += r.sizeBytes
-              }
-              while tail.size > config.tailRecords || tailBytes > maxTail do
-                tailBytes -= tail.removeHead().sizeBytes
-            }
-          publishLock.synchronized {
-            progress.synchronized {
-              applied = version
-              progress.notifyAll()
-            }
-            listeners.forEach(_(records))
-          }
-          groupCount.incrementAndGet()
-          commitCount.addAndGet(accepted.size)
-          accepted.foreach { case (p, r) =>
-            p.result.complete(r.version)
-          }
-          if lsm.freezeIfAbove(config.memtableBytes) then
-            submit(background)(flush())
-        catch
-          case e: Throwable =>
-            // The log may or may not hold the group; only a restart, which replays the log, knows
-            fail(e, accepted.map(_._1))
-      end if
+            // Answered once the versions it was checked against are readable: a retry before that
+            // would read the same snapshot and fail again
+            rejected += Rejected(p, checked, reason)
+            answerRejected(applied)
 
-  private def fail(e: Throwable, pending: Iterable[Pending]): Unit =
+  private def answerRejected(through: Long): Unit =
+    while rejected.nonEmpty && rejected.head.after <= through do
+      val r = rejected.head
+      r.pending.result.completeExceptionally(StatusCode.COMMIT_CONFLICT.newException(r.reason))
+      rejected.removeHead()
+
+  private def publishAppended(): Unit =
+    // Before the poll, which then sees every append of a thread that ended
+    val ended = logWriter.hasStopped
+    var a     = appended.poll()
+    while a != null do
+      // A failed store acknowledges nothing more; a restart replays or cuts what the log holds
+      if failure.isEmpty then
+        a.failure.foreach(e => throw e)
+        publish(a.records)
+      a = appended.poll()
+    if ended && failure.isEmpty then
+      throw StatusCode.INTERNAL_ERROR.newException("The log thread ended")
+
+  /** Applies durable records, makes them readable, and acknowledges them */
+  private def publish(records: IndexedSeq[TxnRecord]): Unit =
+    lsm.apply(records)
+    if checkpoints.nonEmpty then
+      tail.synchronized {
+        records.foreach { r =>
+          tail += r
+          tailBytes += r.sizeBytes
+        }
+        while tail.size > config.tailRecords || tailBytes > maxTail do
+          tailBytes -= tail.removeHead().sizeBytes
+      }
+    publishLock.synchronized {
+      progress.synchronized {
+        applied = records.last.version
+        progress.notifyAll()
+      }
+      listeners.forEach(_(records))
+    }
+    groupCount.incrementAndGet()
+    commitCount.addAndGet(records.size)
+    records.foreach { r =>
+      unacknowledged.head.result.complete(r.version)
+      unacknowledged.removeHead()
+    }
+    answerRejected(applied)
+    if lsm.freezeIfAbove(config.memtableBytes) then
+      submit(background)(flush())
+
+  /** Stops the store: the log may or may not hold the unacknowledged commits */
+  private def fail(e: Throwable): Unit =
     val first = failure.isEmpty
     if first then
       failure = Some(e)
+    logWriter.abandon()
     // Before logging, which may fail too when the heap is full
-    pending.foreach(_.result.completeExceptionally(e))
+    unacknowledged.foreach(_.result.completeExceptionally(e))
+    unacknowledged.clear()
+    try
+      answerRejected(Long.MaxValue)
+    catch
+      case _: Throwable =>
+        rejected.foreach(_.pending.result.completeExceptionally(e))
+        rejected.clear()
     if first then
       error("Commit failed; the store stops accepting commits", e)
 
@@ -579,6 +648,8 @@ class OltpStore(
       // Not put, which throws on an interrupted thread
       queue.offer(wakeUp)
       uninterruptibly(sequencer.join())
+      logWriter.stop()
+      uninterruptibly(logWriter.join())
       queue.forEach(
         _.result
           .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
@@ -606,6 +677,9 @@ object OltpStore:
   }
 
   private case class Pending(req: CommitRequest, result: CompletableFuture[Long])
+
+  /** A commit that conflicts with a version up to `after` */
+  private case class Rejected(pending: Pending, after: Long, reason: String)
 
   /** Store counters. `buffer` counts the reads of run files; a store in memory has none */
   case class Stats(
