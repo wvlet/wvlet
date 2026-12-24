@@ -1,0 +1,141 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.plan
+
+import wvlet.lang.engine.catalog.*
+import wvlet.lang.engine.exec.*
+import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.vector.*
+import wvlet.uni.test.UniTest
+
+/**
+  * A range join whose probe input has few parts reads it first and joins its row ranges
+  * (`slice_range_join_probes`), with the same rows as one run
+  */
+class SliceRangeJoinProbesTest extends UniTest:
+
+  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
+  private object FourAtATime extends TaskRunner:
+    def parallelism: Int                               = 4
+    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
+
+  private def col(i: Int): VExpr = ColRef(i, PType.Int64, s"c${i}")
+
+  /** A source of one part per batch, as a Parquet file has one per row group */
+  private class RowGroups(val schema: Schema, groups: Seq[Batch]) extends TableSource:
+    def name: String                          = "groups"
+    def scan(spec: ScanSpec): Iterator[Batch] = groups.iterator
+    override def estimatedRows: Option[Long]  = Some(groups.map(_.size.toLong).sum)
+    override def canSplit: Boolean            = true
+    override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+      Option.when(groups.size > 1)(
+        ScanSplits(
+          groups.map(b => () => Iterator.single(b)).toIndexedSeq,
+          () => (),
+          groups.map(_.size.toLong).toIndexedSeq
+        )
+      )
+
+  /** A table of one column, `f` of each row number, in batches of the given sizes */
+  private def table(name: String, sizes: Seq[Int])(f: Long => Long): ScanOp =
+    val schema = Schema(IndexedSeq(Field(name, PType.Int64)))
+    val starts = sizes.scanLeft(0L)(_ + _)
+    val data   = sizes
+      .zip(starts)
+      .map { (n, from) =>
+        Batch(Array[Vec](LongVec(PType.Int64, Array.tabulate(n)(i => f(from + i)), null)), n)
+      }
+    ScanOp(RowGroups(schema, data), schema, None, None)
+
+  /** The probe values joined with the build values up to 2 above them, except multiples of 5 */
+  private def plan(probe: Seq[Int], build: Int, kind: JoinKind): Operator =
+    val left  = table("a", probe)(i => (i * 7919) % 10007)
+    val right = table("b", Seq(build))(i => (i * 104729) % 10007)
+    val cond  = AndExpr(
+      Compare(CmpOp.Le, col(0), col(1)),
+      Compare(CmpOp.Lt, col(1), Arith(ArithOp.Add, col(0), Const(3L, PType.Int64), PType.Int64))
+    )
+    NestedLoopJoinOp(
+      FilterOp(
+        left,
+        Compare(
+          CmpOp.Ne,
+          Arith(ArithOp.Mod, col(0), Const(5L, PType.Int64), PType.Int64),
+          Const(0L, PType.Int64)
+        )
+      ),
+      right,
+      Some(cond),
+      kind,
+      if kind.outputsProbeOnly then
+        left.schema
+      else
+        Schema(left.schema.fields ++ right.schema.fields)
+    )
+
+  end plan
+
+  private def rows(op: Operator): Seq[String] =
+    try op.drain().flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString(",")))
+    finally op.close()
+
+  private def morsels(op: Operator): Seq[MorselOp] =
+    op match
+      case m: MorselOp =>
+        Seq(m)
+      case _ =>
+        op.children.flatMap(morsels)
+
+  /** The rows of the parallelized plan, and the row ranges it ran as */
+  private def run(p: Operator, slice: Boolean = true): (Seq[String], Int) =
+    val op  = Parallelizer(p, FourAtATime, sliceRangeProbes = slice)
+    val out = rows(op)
+    (out, morsels(op).map(_.slicedParts).sum)
+
+  for kind <- Seq(JoinKind.Inner, JoinKind.Left, JoinKind.Semi, JoinKind.Anti) do
+    // A LEFT join emits a batch's unmatched rows after its matches, so its order follows the ranges
+    def ordered(rows: Seq[String]) =
+      if kind == JoinKind.Left then
+        rows.sorted
+      else
+        rows
+    test(s"join row ranges of a probe input of one batch with the same rows: ${kind}") {
+      val p            = Seq(6000)
+      val (out, parts) = run(plan(p, 6000, kind))
+      parts shouldBe 16
+      out.size > 0 shouldBe true
+      val (whole, noParts) = run(plan(p, 6000, kind), slice = false)
+      noParts shouldBe 0
+      ordered(out) shouldBe ordered(whole)
+      ordered(out) shouldBe ordered(rows(plan(p, 6000, kind)))
+    }
+
+  test("join row ranges of an input of fewer parts than half the threads") {
+    val (out, parts) = run(plan(Seq(2000, 4000), 6000, JoinKind.Inner))
+    parts shouldBe 15
+    out shouldBe rows(plan(Seq(2000, 4000), 6000, JoinKind.Inner))
+    run(plan(Seq(2000, 2000, 2000), 6000, JoinKind.Inner))._2 shouldBe 0
+  }
+
+  test("not read a small input or one with few build rows first") {
+    run(plan(Seq(100), 6000, JoinKind.Inner))._2 shouldBe 0
+    run(plan(Seq(6000), 100, JoinKind.Inner))._2 shouldBe 0
+  }
+
+  test("keep the parts of an input that a percentage sample reads") {
+    val join = plan(Seq(6000), 6000, JoinKind.Inner)
+    run(PercentageSampleOp(join, 50.0, 1L))._2 shouldBe 0
+  }
+
+end SliceRangeJoinProbesTest

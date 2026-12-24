@@ -143,6 +143,25 @@ class EngineRangeJoinTest extends UniTest:
       noExpressions.close()
   }
 
+  test(
+    "should return DuckDB's rows when most pairs match, with and without row ranges of the probe"
+  ) {
+    val whole = conformance(
+      OptimizerOptions().withDisabled(Optimization.SliceRangeJoinProbes),
+      "whole-probe"
+    )
+    try
+      val sql =
+        """select count(*) as c, sum(id) as a, sum(sid) as b
+          |from (select * from many_events where id < 5000) e
+          |join (select * from many_spans where sid < 5000) s on ts >= lo - 900000 and ts < hi + 900000"""
+          .stripMargin
+      on.assertSqlMatches(sql)
+      whole.assertSqlMatches(sql)
+    finally
+      whole.close()
+  }
+
   test("should join 100K points with 100K intervals without testing every pair") {
     // 10 billion pairs would take minutes
     on.assertSqlMatches("""select count(*) as c, sum(id) as a, sum(sid) as b

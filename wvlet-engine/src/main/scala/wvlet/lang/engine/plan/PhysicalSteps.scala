@@ -258,6 +258,7 @@ trait PhysicalSteps:
           anyValuePartials = enabled(Optimization.DependentGroupKeys),
           parallelOuterTail = enabled(Optimization.ParallelOuterTail),
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),
+          sliceRangeProbes = enabled(Optimization.SliceRangeJoinProbes),
           sampleScanParts = enabled(Optimization.SampleScanParts),
           parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
           boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),

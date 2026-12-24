@@ -1992,6 +1992,14 @@ enum Optimization(val name: String):
   case RangeJoinExpressions extends Optimization("range_join_expressions")
 
   /**
+    * A range join (`range_join_index`) whose probe input has few parts, such as a Parquet file of
+    * one row group, reads that input first and joins it in row ranges on every thread, instead of
+    * on one thread per part. Up to about a million probe rows, and only when they form many pairs
+    * with the build rows
+    */
+  case SliceRangeJoinProbes extends Optimization("slice_range_join_probes")
+
+  /**
     * A spilled hash join build (`spill_join`) with more than
     * [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows gives its probe scans the bitmap filter
     * that `large_build_row_filter` gives an in-memory one, filled while the build routes its rows,
