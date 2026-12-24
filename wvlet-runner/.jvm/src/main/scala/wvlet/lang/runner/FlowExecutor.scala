@@ -92,6 +92,15 @@ case class FlowExecutorConfig(
   def withLeaseTimeoutMillis(millis: Long): FlowExecutorConfig = copy(leaseTimeoutMillis = millis)
 
 /**
+  * Compiles a flow again for one of its stages, with the types that the remote files it reads have
+  * now, and gives the context to run it in. None when there are none to read
+  */
+type StageTyping = (FlowDef, String) => Option[(FlowDef, Context)]
+
+object StageTyping:
+  val none: StageTyping = (_, _) => None
+
+/**
   * Runs the body of a single stage and materializes the result into the given target table.
   * Injectable for testing the scheduler without a database
   */
@@ -181,6 +190,8 @@ trait FlowStageRunner:
   * @param stageSlots
   *   Where stages get the slots their queries run in. Waiting for one counts neither toward a
   *   stage's `timeout:` nor as a missed heartbeat
+  * @param typeStage
+  *   Types the remote files a stage reads, right before each attempt and sensor poll
   */
 class FlowExecutor(
     connector: Connector,
@@ -204,7 +215,8 @@ class FlowExecutor(
     auditUser: Option[String] = None,
     waitForRunSlot: Boolean = false,
     isCancelRequested: () => Boolean = () => false,
-    stageSlots: StageSlots = StageSlots.unlimited
+    stageSlots: StageSlots = StageSlots.unlimited,
+    typeStage: StageTyping = StageTyping.none
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -372,6 +384,7 @@ class FlowExecutor(
     val bindings      = FlowExecutor.runTimeBindings(resolvedRunTime) ++ paramBindings
     executeInternal(
       FlowParams.substitute(flow, bindings),
+      bindings,
       resumeFrom,
       jumpDepth = 0,
       runArgs = FlowExecutor.renderBindings(paramBindings),
@@ -396,6 +409,7 @@ class FlowExecutor(
   // is tagged with its own run id
   private def executeInternal(
       flow: FlowDef,
+      bindings: Map[String, Expression],
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
       runArgs: Map[String, String],
@@ -405,11 +419,12 @@ class FlowExecutor(
   )(using ctx: Context): FlowExecutionResult =
     val runId = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
     QueryAudit.withCurrent(callerAudit.orElse(auditUser.map(QueryAudit(_, runId)))) {
-      runInternal(flow, resumeFrom, jumpDepth, runArgs, runTimeMillis, runId, callerAudit)
+      runInternal(flow, bindings, resumeFrom, jumpDepth, runArgs, runTimeMillis, runId, callerAudit)
     }
 
   private def runInternal(
       flow: FlowDef,
+      bindings: Map[String, Expression],
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
       runArgs: Map[String, String],
@@ -593,6 +608,17 @@ class FlowExecutor(
                 Thread.sleep((deadline - System.currentTimeMillis()).max(1L).min(maxSlice))
                 beat(attemptKey)
 
+            // The stage with the types its remote files have now, and the context to run it in
+            def typed(): (FlowLowering.LoweredStage, Context) = typeStage(flow, ls.name)
+              .flatMap { (f, typedContext) =>
+                FlowLowering
+                  .lower(FlowParams.substitute(f, bindings))
+                  .stages
+                  .find(_.name == ls.name)
+                  .map(_ -> typedContext.withRequiredPlacement(ctx.requiredPlacement))
+              }
+              .getOrElse(ls -> ctx)
+
             // Checked when the stage runs, so a revoked grant stops the next stage
             AccessCheck.checkStage(ls.stage, stageNames)
             ls.activateTargets
@@ -613,26 +639,33 @@ class FlowExecutor(
                 SensorWaiting(ls.name, waitingSinceMillis, System.currentTimeMillis())
               )
               ls.waitUntil
-                .foreach { sensor =>
-                  val poll = FlowExecutor.sensorPollRelation(
-                    sensor,
-                    stageNames,
-                    tableFor,
-                    routeFilters,
-                    ls.name
-                  )
+                .indices
+                .foreach { i =>
+                  def hasRows(engine: FlowStageEngine): Boolean =
+                    val (stage, typedContext) = typed()
+                    val poll                  = FlowExecutor.sensorPollRelation(
+                      stage.waitUntil(i),
+                      stageNames,
+                      tableFor,
+                      routeFilters,
+                      ls.name
+                    )
+                    engine.hasRows(poll)(using typedContext)
                   val interval = stageConfigs(ls.name).pollIntervalMillis.max(1L)
                   workEnv.info(s"Stage ${ls.name} waits until its sensor condition holds")
                   beat(attemptKey)
                   reportPoll()
                   val sensorEngine = engineFor(ls)
-                  while !withStageSlot(attemptKey, ls)(sensorEngine.hasRows(poll)) do
+                  while !withStageSlot(attemptKey, ls)(hasRows(sensorEngine)) do
                     sleepWithHeartbeat(interval)
                     beat(attemptKey)
                     reportPoll()
                 }
               // All sensors passed: the stage now does real work, no longer waiting
               eventQueue.put(SensorCleared(ls.name))
+            end if
+            val (typedStage, typedContext) = typed()
+
             def materialize(stage: FlowLowering.LoweredStage): Unit =
               withStageSlot(attemptKey, stage) {
                 materializeStage(
@@ -649,25 +682,26 @@ class FlowExecutor(
                     () =>
                       activeStatements.remove(attemptKey)
                       beat(attemptKey)
-                )
+                )(using typedContext)
               }
-            ls.activity match
+            typedStage.activity match
               case Some(spec) =>
-                val items = runActivityStage(
-                  ls,
-                  spec,
-                  runId,
-                  table,
-                  stageConfigs(ls.name),
-                  materialize,
-                  attemptKey,
-                  // Re-executed stages restart their attempt count on resume, so attempt 1 is
-                  // the resume itself and later attempts are stage retries within this run
-                  resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
-                )
+                val items =
+                  runActivityStage(
+                    typedStage,
+                    spec,
+                    runId,
+                    table,
+                    stageConfigs(ls.name),
+                    materialize,
+                    attemptKey,
+                    // Re-executed stages restart their attempt count on resume, so attempt 1 is
+                    // the resume itself and later attempts are stage retries within this run
+                    resumeStart = resumeFrom.isDefined && attemptKey._2 == 1
+                  )(using typedContext)
                 activityItems.put(ls.name, items)
               case None =>
-                materialize(ls)
+                materialize(typedStage)
             // Deliver the materialized output to activation sinks. A missing sink logs the
             // delivery instead of failing (local stub); a sink exception fails the attempt
             // and follows the stage's retry policy
@@ -1437,6 +1471,7 @@ class FlowExecutor(
             try
               executeInternal(
                 FlowParams.substitute(targetFlow, bindings),
+                bindings,
                 resumeFrom = None,
                 jumpDepth = jumpDepth + 1,
                 runArgs = FlowExecutor.renderBindings(paramBindings),

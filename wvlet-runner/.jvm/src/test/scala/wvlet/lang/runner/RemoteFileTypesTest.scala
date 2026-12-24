@@ -1,5 +1,9 @@
 package wvlet.lang.runner
 
+import wvlet.lang.api.Span
+import wvlet.lang.compiler.Context
+import wvlet.lang.model.expr.DoubleQuotedIdentifier
+import wvlet.lang.model.plan.TableRef
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -14,6 +18,7 @@ import wvlet.lang.engine.RangeServer
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.control.Control
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -206,6 +211,109 @@ class RemoteFileTypesTest extends UniTest:
       requestsOf("c.parquet") shouldBe 0
     finally
       session.close()
+  }
+
+  private def runFlow(loaded: FlowRunLauncher.LoadedFlows, name: String, workEnv: WorkEnv) =
+    Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { store =>
+      FlowRunLauncher.execute(loaded, name, storedIn(workEnv), workEnv, store)
+    }
+
+  private def storedIn(workEnv: WorkEnv): Profile = ModelBuildPlan.withBuildStorage(
+    profile,
+    workEnv.path
+  )
+
+  private def rowsOf(table: String, workEnv: WorkEnv)(using Context): Seq[Seq[Any]] =
+    val session = WvletEngineSession(storedIn(workEnv).defaultEngine, workEnv.path)
+    try
+      session
+        .execute(TableRef(DoubleQuotedIdentifier(table, Span.NoSpan), Span.NoSpan), Int.MaxValue)
+        .rows
+        .map(_.values.toSeq)
+        .toSeq
+    finally session.close()
+
+  test("type the files of a flow's stages as they are when each stage runs") {
+    val url  = put("f.parquet", numbers, "f1")
+    val poll = put("poll.parquet", numbers, "p1")
+    val dir  = newFolder()
+    Files.writeString(
+      dir.resolve("f.wv"),
+      s"""flow typed_flow(least: int = 3) = {
+         |  stage a = from '${url}'
+         |    | where n.sqrt > least
+         |    | select n.sqrt as r, s.upper as u
+         |  stage b = from a
+         |    | select r.floor as f, u.lower as l
+         |    save to flow_out
+         |}
+         |flow waiting_flow = {
+         |  stage c with { poll_interval: 10ms, timeout: 1m } =
+         |    from '${poll}' | select n, s.upper as u | wait until _.u = 'AB'
+         |}""".stripMargin
+    )
+    RemoteFiles.clear()
+    val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val before  = requestsOf("f.parquet") + requestsOf("poll.parquet")
+    val loaded  = FlowRunLauncher.loadFlows(dir.toString, workEnv, Some(storedIn(workEnv)))
+    requestsOf("f.parquet") + requestsOf("poll.parquet") shouldBe before
+    given Context = loaded.compileResult.context
+
+    val first = runFlow(loaded, "typed_flow", workEnv)
+    first.stageResults.flatMap(_.error).foreach(e => throw e)
+    rowsOf("flow_out", workEnv) shouldBe Seq(Seq(4.0, "ab"))
+
+    // Loaded before the file got other columns, as in a scheduler
+    put("f.parquet", parquet("from [['x', 25]] as t(s, n)"), "f2")
+    RemoteFiles.clear()
+    val second = runFlow(loaded, "typed_flow", workEnv)
+    second.stageResults.flatMap(_.error).foreach(e => throw e)
+    rowsOf("flow_out", workEnv) shouldBe Seq(Seq(5.0, "x"))
+
+    val waited = runFlow(loaded, "waiting_flow", workEnv)
+    waited.stageResults.flatMap(_.error).foreach(e => throw e)
+  }
+
+  test("type the files of a model when it is built") {
+    val url    = put("b.parquet", numbers, "b1")
+    val other  = put("other.parquet", numbers, "o1")
+    val dir    = newFolder()
+    val config = "with { materialized: 'table' }"
+    Files.writeString(
+      dir.resolve("m.wv"),
+      s"""model roots ${config} = {
+         |  from '${url}'
+         |  select n.sqrt as r
+         |}""".stripMargin
+    )
+    Files.writeString(
+      dir.resolve("k.wv"),
+      s"model floors ${config} = {\n  from roots\n  select r.floor as f\n}"
+    )
+    Files.writeString(
+      dir.resolve("o.wv"),
+      s"model unselected ${config} = {\n  from '${other}'\n  select n.sqrt as r\n}"
+    )
+    RemoteFiles.clear()
+    val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
+    val start   = requestsOf("b.parquet")
+    val plan    = ModelBuildPlan.plan(dir.toString, workEnv, List("+floors"), DBType.Wvlet)
+    plan.dryRunActions(storedIn(workEnv), workEnv, fullRefresh = false)
+    requestsOf("b.parquet") shouldBe start
+    given Context = plan.context
+
+    def check(result: FlowExecutionResult): Unit =
+      result.stageResults.flatMap(_.error).foreach(e => throw e)
+      result.stageResults.map(_.name) shouldBe List("roots", "floors")
+      rowsOf("floors", workEnv) shouldBe Seq(Seq(4.0))
+
+    check(
+      Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { store =>
+        ModelBuildLauncher.execute(plan, storedIn(workEnv), workEnv, store)
+      }
+    )
+    check(Control.withResource(ModelBuilder(storedIn(workEnv), workEnv))(_.build(plan)))
+    requestsOf("other.parquet") shouldBe 0
   }
 
   test("report a missing file when the query scans it") {

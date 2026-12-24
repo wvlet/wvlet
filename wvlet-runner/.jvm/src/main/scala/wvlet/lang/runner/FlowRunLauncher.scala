@@ -53,7 +53,24 @@ import scala.collection.mutable
 object FlowRunLauncher extends LogSupport:
 
   /** Flow definitions compiled from the .wv sources of a work folder, with their defining units */
-  case class LoadedFlows(flows: List[(CompilationUnit, FlowDef)], compileResult: CompileResult):
+  case class LoadedFlows(
+      flows: List[(CompilationUnit, FlowDef)],
+      compileResult: CompileResult,
+      typesFiles: Boolean
+  ):
+    /**
+      * Loading sends no request for the remote files that stages read: a stage gets their types
+      * right before it runs, as they are then
+      */
+    def typeStage: StageTyping =
+      (flow, _) =>
+        for
+          (unit, _) <- flows.find(_._2.name.name == flow.name.name)
+          if typesFiles
+          (result, typed) <- compileResult.withRemoteTypes(unit)
+          f               <- FlowRunLauncher.flowsOf(typed).find(_.name.name == flow.name.name)
+        yield f -> result.context.withCompilationUnit(typed).newContext(Symbol.NoSymbol)
+
     /** The flow with the given name, or a FLOW_NOT_FOUND error listing the available flows */
     def find(name: String): (CompilationUnit, FlowDef) = flows
       .find(_._2.name.name == name)
@@ -66,6 +83,8 @@ object FlowRunLauncher extends LogSupport:
                 .mkString(", ")}"
           )
       )
+
+  end LoadedFlows
 
   /**
     * Parse a flow reference (`F` or `F(segment = 'a')`) with the regular wvlet parser, so the CLI,
@@ -107,30 +126,28 @@ object FlowRunLauncher extends LogSupport:
       )
     )
     compiler.setAccessControl(principal, accessControl)
-    profile
-      .map(_.defaultEngine)
-      .filter(WvletEngineSession.isInProcess)
-      .foreach { e =>
-        WvletEngineSession.typeFilesWithEngine(
-          compiler,
-          workEnv.path,
-          WvletEngineSession.readsBinaryAsString(e)
-        )
-      }
+    val engine = profile.map(_.defaultEngine).filter(WvletEngineSession.isInProcess)
+    engine.foreach { e =>
+      WvletEngineSession.typeFilesWithEngine(
+        compiler,
+        workEnv.path,
+        WvletEngineSession.readsBinaryAsString(e)
+      )
+    }
     val compileResult = compiler.compile()
-    val flows         = List.newBuilder[(CompilationUnit, FlowDef)]
-    compileResult
-      .units
-      .foreach { unit =>
-        unit
-          .resolvedPlan
-          .traverse { case f: FlowDef =>
-            flows += unit -> f
-          }
-      }
-    LoadedFlows(flows.result(), compileResult)
+    val flows         = compileResult.units.flatMap(unit => flowsOf(unit).map(unit -> _))
+    LoadedFlows(flows, compileResult, typesFiles = engine.isDefined)
 
   end loadFlows
+
+  private def flowsOf(unit: CompilationUnit): List[FlowDef] =
+    val flows = List.newBuilder[FlowDef]
+    unit
+      .resolvedPlan
+      .traverse { case f: FlowDef =>
+        flows += f
+      }
+    flows.result()
 
   /**
     * Execute (or resume) a compiled flow. Connectors are resolved through the profile, and run
@@ -162,7 +179,8 @@ object FlowRunLauncher extends LogSupport:
       args,
       taskQueue,
       itemStore,
-      run = run
+      run = run,
+      typeStage = loaded.typeStage
     )._1
 
   end execute
@@ -217,7 +235,8 @@ object FlowRunLauncher extends LogSupport:
       itemStore: Option[ItemStore] = None,
       oneTransaction: Boolean = false,
       incremental: IncrementalBuild = IncrementalBuild.empty,
-      run: FlowRunOptions = FlowRunOptions()
+      run: FlowRunOptions = FlowRunOptions(),
+      typeStage: StageTyping = StageTyping.none
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
     Control.withResource(ConnectorProvider(workEnv, cluster = run.cluster)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
@@ -269,7 +288,8 @@ object FlowRunLauncher extends LogSupport:
         auditUser = run.auditUser,
         waitForRunSlot = run.waitForRunSlot,
         isCancelRequested = run.isCancelRequested,
-        stageSlots = run.stageSlots
+        stageSlots = run.stageSlots,
+        typeStage = typeStage
       )
       val result =
         try

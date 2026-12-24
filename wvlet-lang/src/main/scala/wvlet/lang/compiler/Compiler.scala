@@ -381,6 +381,28 @@ case class CompileResult(
       throw failureException
 
   /**
+    * Compile `unit` again, from the text it was compiled from, with the types that the remote files
+    * it can reach have now. For a host that compiled without them and is about to run a part of the
+    * unit. None when it reaches no remote file, or doesn't compile with them
+    */
+  def withRemoteTypes(unit: CompilationUnit): Option[(CompileResult, CompilationUnit)] =
+    val own = units.filterNot(_.isPreset)
+    if !UnitNames.readingRemoteFiles(own).contains(unit) then
+      None
+    else
+      // A compiler and units of its own: other parts of the units may be running
+      val options = compiler.compilerOptions.copy(sourceFolders = Nil).withTypeRemoteFiles(true)
+      val fresh   = Compiler(options)
+      fresh.setDefaultCatalog(compiler.getDefaultCatalog)
+      fresh.setAccessControl(context.global.principal, context.global.accessControl)
+      def copyOf(u: CompilationUnit): CompilationUnit =
+        val text = u.sourceFile.getContentAsString
+        CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
+      val typed  = copyOf(unit)
+      val result = fresh.compileMultipleUnits(own.filterNot(_ eq unit).map(copyOf), typed)
+      Option.when(!typed.isFailed)(result -> typed)
+
+  /**
     * Extract compilation results for a specific file name
     * @param fileName
     * @return
