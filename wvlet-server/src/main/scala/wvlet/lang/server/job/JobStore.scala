@@ -810,7 +810,7 @@ object JobStore extends LogSupport:
         val log = ObjectCommitLog.open(
           LogDatabases.operatorStorage(s"${uri.stripSuffix("/")}/${LogFolder}"),
           LogContent,
-          parallel = LogCatalog.parallelCalls
+          parallel = LogCatalog.parallelRequests
         )
         (log, OltpStore(OltpConfig(), log, LsmStore.inMemory()))
       }

@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -536,6 +537,17 @@ object LogCatalog:
     new ParallelCalls:
       override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] =
         TaskRunner.inParallel(TaskRunner.default, n)(call)
+
+  /**
+    * Runs the requests of a log outside a query, such as a server's job log: as many at a time on
+    * every host, since they wait for the network and not for a core
+    */
+  val parallelRequests: ParallelCalls =
+    new ParallelCalls:
+      override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] =
+        RemoteCall.inParallel(0 until n, MaxParallelRequests)(call)
+
+  private val MaxParallelRequests = 64
 
   /** Creates a catalog in empty `storage`; fails when one is there */
   def create(
