@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.monitor.CiRun
 import wvlet.lang.api.v1.monitor.LoadPoint
 import wvlet.lang.api.v1.monitor.MachineLoad
 import wvlet.lang.api.v1.monitor.MachineTask
+import wvlet.lang.api.v1.monitor.MonitorLog
 import wvlet.lang.api.v1.monitor.MonitorLogRequest
 import wvlet.lang.api.v1.monitor.MonitorSource
 import wvlet.lang.api.v1.monitor.MonitoredCi
@@ -55,6 +56,8 @@ class MonitorModelTest extends UniTest:
       "bash -c 'x'"                                                            -> "bash 'x'",
       "java -Xmx8g -cp lib/* -Da=b x.y.CdpBench sweep --sf 3"                  -> "CdpBench sweep",
       "/usr/bin/java -jar a/b.jar"                                             -> "b.jar",
+      "timeout -s KILL -k 5 60 bench.sh"                                       -> "bench.sh",
+      "env -u FOO nice -n 10 make"                                             -> "make",
       "timeout 5"                                                              -> "timeout 5",
       "<img src=x>"                                                            -> "<img src=x>",
       ""                                                                       -> "Unknown command"
@@ -223,6 +226,14 @@ class MonitorModelTest extends UniTest:
     LogRequest.statement(MonitorLogRequest(jobId = Some(7)), 5) shouldBe
       "append to monitor.ci_logs on job_id " +
       "{ from [[7, 'requested', 5]] as t(job_id, state, requested_at) }"
+  }
+
+  test("should take a log read before its task ended for a partial one") {
+    val log = MonitorLog("stored", fetchedAt = Some(100))
+    LogRequest.isPartial(log, Some(200)) shouldBe true
+    LogRequest.isPartial(log, Some(50)) shouldBe false
+    LogRequest.isPartial(log, None) shouldBe false
+    LogRequest.isPartial(log.copy(state = "requested"), Some(200)) shouldBe false
   }
 
 end MonitorModelTest

@@ -26,7 +26,6 @@ import wvlet.uni.ui.Button
 import wvlet.uni.ui.ButtonSize
 
 import java.time.Instant
-import scala.scalajs.js
 
 /**
   * The job history of the Queues view: a band over time for each queue, where a job is a dashed

@@ -25,7 +25,6 @@ import wvlet.uni.dom.HtmlTags
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.rx.Rx
-import wvlet.uni.ui.IconButton
 
 /**
   * The machines and the CI that the monitor watches, each as a track over time. The height of a
@@ -43,8 +42,9 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   private var machines = Option.empty[Received[MonitoredMachines]]
   private var ci       = Option.empty[Received[MonitoredCi]]
-  // Apart from `drawing`, so that a redraw leaves the log where the reader is
-  private val pane = Rx.variable(Option.empty[LogView])
+  // Apart from `drawing`, so that a redraw leaves what the reader has open as it is
+  private val opened = Rx.variable(Option.empty[Opened])
+  private val pane   = Rx.variable(Option.empty[LogView])
 
   private var ticks = 0L
 
@@ -67,9 +67,10 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     System.currentTimeMillis() - _ > PollTimeoutMillis
   )
 
-  private def request: MonitorRequest = MonitorRequest(
-    System.currentTimeMillis() - range.get.millis
-  )
+  // By the server's clock, once it is known
+  private def request: MonitorRequest =
+    val now = machines.map(_.now).orElse(ci.map(_.now)).getOrElse(System.currentTimeMillis())
+    MonitorRequest(now - range.get.millis)
 
   private def failed(e: Throwable): Unit = error := Some(conn.errorMessage(e))
 
@@ -129,7 +130,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
           )
         )
     }
-    updatePane()
+    updateSheet()
   }
 
   private def show(r: HistoryRange): Unit =
@@ -143,7 +144,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private def select(s: Option[MonitorSelection]): Unit =
     live.monitored := s
     selection      := s
-    updatePane()
+    updateSheet()
     Page.go(Page.Machines(s))
 
   // ---- shared pieces ----
@@ -160,6 +161,16 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       text: String,
       style: String,
       content: RxElement*
+  ): RxElement = openerIn("track", s, name, text, style, content*)
+
+  // Something can be open from the track and from the sheet, and the focus returns to where it was
+  private def openerIn(
+      area: String,
+      s: MonitorSelection,
+      name: String,
+      text: String,
+      style: String,
+      content: RxElement*
   ): RxElement = button(
     tpe -> "button",
     cls ->
@@ -169,7 +180,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         else
           name
       ),
-    data("key") -> s.path,
+    data("key") -> s"${area}:${s.path}",
     titleAttr   -> text,
     ariaLabel   -> text,
     styleAttr   -> style,
@@ -307,10 +318,11 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         s"No word for ${Fmt.duration(now - t)}: the collector is off"
 
   private def machine(d: Drawing, m: MachineNow): RxElement =
-    val until   = m.knownUntil(d.now)
-    val started = (m.ended ++ m.running).filter(t =>
-      t.startedAt.exists(_ < until) && t.endedAt.forall(_ > d.window.from)
-    )
+    val until = m.knownUntil(d.now)
+    // A task that started later is on top, so that a longer one doesn't hide it
+    val started = (m.ended ++ m.running)
+      .filter(t => t.startedAt.exists(_ < until) && t.endedAt.forall(_ > d.window.from))
+      .sortBy(_.startedAt)
     val past = started.filter(t =>
       waited(t, until) > MinWaitMillis && t.startedAt.exists(_ > d.window.from)
     )
@@ -520,32 +532,67 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       h2(title),
       facts.filter(_.nonEmpty).map(f => span(cls -> "wv-muted", f)),
       div(cls -> "wv-grow"),
-      IconButton("Close details", span("✕")).onClick(() => select(None))
+      button(
+        tpe         -> "button",
+        cls         -> "wv-sheet__close",
+        data("key") -> "sheet:close",
+        ariaLabel   -> "Close details",
+        onclick     -> { (_: dom.MouseEvent) =>
+          select(None)
+        },
+        "✕"
+      )
     ),
     div(cls -> "wv-sheet__body", content)
   )
 
   /** The log that the open task or job has, and whether it can still grow */
-  private def logOf(s: MonitorSelection, d: Drawing): Option[(MonitorLogRequest, Boolean)] =
+  private def logOf(s: MonitorSelection, d: Drawing): Option[LogTarget] =
     s match
       case MonitorSelection.Task(id) =>
         d.task(id)
           .map(_._2)
           .filter(hasLog)
-          .map(t => (MonitorLogRequest(taskId = Some(id)), t.state == "running"))
+          .map(t =>
+            LogTarget(MonitorLogRequest(taskId = Some(id)), t.state == "running", t.endedAt)
+          )
       case MonitorSelection.Job(id) =>
         d.job(id)
           .filter(_._2.state == "ended")
-          .map(_ => (MonitorLogRequest(jobId = Some(id)), false))
+          .map(_ => LogTarget(MonitorLogRequest(jobId = Some(id)), isRunning = false, None))
       case MonitorSelection.Change(_) =>
         None
 
-  /** Opens the log of the selection, unless it is open */
-  private def updatePane(): Unit =
-    val log = selection.get.flatMap(s => drawing.get.flatMap(logOf(s, _)))
-    if pane.get.map(p => (p.request, p.isRunning)) != log then
-      pane := log.map((r, running) => LogView(r, running, MonitorLogPane(conn, r, running)))
-      pane.get.foreach(_.log.refresh())
+  private def openedOf(s: MonitorSelection, d: Drawing): Opened =
+    s match
+      case MonitorSelection.Task(id) =>
+        val found = d.task(id)
+        val live  = found.exists((m, t) => t.state != "ended" && m.isFresh)
+        Opened(s, found.map((m, t) => (m.isFresh, t)), Option.when(live)(d.now))
+      case MonitorSelection.Job(id) =>
+        val found = d.job(id)
+        Opened(s, found, Option.when(found.exists(_._2.state != "ended"))(d.ciUntil), d.ci.isEmpty)
+      case MonitorSelection.Change(key) =>
+        val found = d.changes.find(_.key == key)
+        Opened(s, found, Option.when(found.exists(_.isLive))(d.ciUntil), d.ci.isEmpty)
+
+  /** Draws the sheet if what it shows has changed, and opens the log of the selection */
+  private def updateSheet(): Unit = drawing
+    .get
+    .foreach { d =>
+      val next = selection.get.map(openedOf(_, d))
+      if next != opened.get then
+        def body   = Option(dom.document.querySelector(".wv-sheet__body"))
+        val scroll = body
+          .filter(_ => next.map(_.selection) == opened.get.map(_.selection))
+          .map(_.scrollTop)
+        Widgets.keepFocus(opened := next)
+        scroll.foreach(top => dom.window.setTimeout(() => body.foreach(_.scrollTop = top), 0))
+      val log = selection.get.flatMap(logOf(_, d))
+      if pane.get.map(_.target) != log then
+        pane := log.map(l => LogView(l, MonitorLogPane(conn, l.request, l.isRunning, l.endedAt)))
+        pane.get.foreach(_.log.refresh())
+    }
 
   private def taskSheet(d: Drawing, m: MachineNow, t: MachineTask): RxElement =
     val until = m.knownUntil(d.now)
@@ -583,9 +630,10 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private def gitHub(r: CiRun, path: String, label: String): RxElement =
     if r.repository.matches("""[\w.-]+/[\w.-]+""") then
       a(
-        href   -> s"https://github.com/${r.repository}/${path}",
-        target -> "_blank",
-        rel    -> "noopener noreferrer",
+        href        -> s"https://github.com/${r.repository}/${path}",
+        target      -> "_blank",
+        data("key") -> "sheet:github",
+        rel         -> "noopener noreferrer",
         label
       )
     else
@@ -624,7 +672,8 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         c.jobs
           .reverse
           .map { j =>
-            opener(
+            openerIn(
+              "sheet",
               MonitorSelection.Job(j.jobId),
               if CiChange.isFailed(j) then
                 "wv-sheet__job wv-sheet__job--bad"
@@ -701,7 +750,9 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     s"${longest}Height is CPU in use: an empty frame is a machine that is held but idle.${cut}"
 
   private def content(d: Drawing): RxElement =
-    if d.hosts.isEmpty && !d.ci.exists(_.sources.nonEmpty) then
+    if d.hosts.isEmpty && d.ci.isEmpty then
+      p(cls -> "wv-note", role -> "status", "Loading…")
+    else if d.hosts.isEmpty && !d.ci.exists(_.sources.nonEmpty) then
       div(
         h1("No machine is watched"),
         p(cls -> "wv-muted", "This server has no monitor, or you may not see what it records.")
@@ -729,7 +780,9 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         aside(
           cls       -> "wv-sheet",
           ariaLabel -> "Details",
-          drawing.map(_.map(details(s, _)).getOrElse(span())),
+          opened.map(o =>
+            drawing.get.filter(_ => o.isDefined).map(details(s, _)).getOrElse(span())
+          ),
           pane.map(_.map(p => div(cls -> "wv-sheet__log", p.log.render)).getOrElse(span()))
         )
       case None =>
@@ -792,7 +845,21 @@ object MachinesView:
 
   end Drawing
 
-  private case class LogView(request: MonitorLogRequest, isRunning: Boolean, log: MonitorLogPane)
+  /** What the sheet shows, with the time only if it changes with it */
+  private case class Opened(
+      selection: MonitorSelection,
+      content: Option[Any],
+      now: Option[Long],
+      isLoading: Boolean = false
+  )
+
+  private case class LogTarget(
+      request: MonitorLogRequest,
+      isRunning: Boolean,
+      endedAt: Option[Long]
+  )
+
+  private case class LogView(target: LogTarget, log: MonitorLogPane)
 
   /** Only the test runner keeps what a task prints */
   private def hasLog(t: MachineTask): Boolean = t.kind == "remote-test" && t.startedAt.isDefined

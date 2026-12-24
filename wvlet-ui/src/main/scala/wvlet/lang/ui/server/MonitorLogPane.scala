@@ -31,8 +31,15 @@ import scala.util.Try
   *
   * @param isRunning
   *   whether the log can still grow
+  * @param taskEndedAt
+  *   when the machine task ended. A log read earlier lacks its last lines
   */
-class MonitorLogPane(conn: ServerConnection, request: MonitorLogRequest, isRunning: Boolean):
+class MonitorLogPane(
+    conn: ServerConnection,
+    request: MonitorLogRequest,
+    isRunning: Boolean,
+    taskEndedAt: Option[Long]
+):
   import MonitorLogPane.*
 
   private val runner = StatementRunner(conn, "wvlet-ui-machines")
@@ -44,7 +51,11 @@ class MonitorLogPane(conn: ServerConnection, request: MonitorLogRequest, isRunni
 
   /** Reads the log again, unless it is complete. Called every few seconds */
   def refresh(): Unit =
-    val isSettled = log.get.exists(l => l.state == "stored" || l.state == "missing")
+    val isSettled = log
+      .get
+      .exists(l =>
+        l.state == "missing" || l.state == "stored" && !LogRequest.isPartial(l, taskEndedAt)
+      )
     if !isReading && !isSettled then
       isReading = true
       conn
@@ -103,7 +114,7 @@ class MonitorLogPane(conn: ServerConnection, request: MonitorLogRequest, isRunni
       case Right(_) =>
         asking := false
         error  := None
-        log    := Some(log.get.getOrElse(MonitorLog("requested")).copy(state = "requested"))
+        show(log.get.getOrElse(MonitorLog("requested")).copy(state = "requested"))
     }
 
   private def askButton(label: String): RxElement = asking.map(a =>
@@ -123,6 +134,12 @@ class MonitorLogPane(conn: ServerConnection, request: MonitorLogRequest, isRunni
           p(cls -> "wv-note", role -> "status", s"The log is being fetched…${why}")
         case "missing" =>
           p(cls -> "wv-note", s"There is no log.${why}")
+        case _ if LogRequest.isPartial(l, taskEndedAt) =>
+          p(
+            cls -> "wv-note",
+            "This log was read before the task ended. ",
+            askButton("Get the rest")
+          )
         case _ if isRunning =>
           p(
             cls -> "wv-note",

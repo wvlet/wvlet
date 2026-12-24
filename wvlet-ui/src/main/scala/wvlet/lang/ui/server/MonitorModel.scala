@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.monitor.LoadPoint
 import wvlet.lang.api.v1.monitor.MachineLoad
 import wvlet.lang.api.v1.monitor.MachineTask
 import wvlet.lang.api.v1.monitor.MonitorApi
+import wvlet.lang.api.v1.monitor.MonitorLog
 import wvlet.lang.api.v1.monitor.MonitorLogRequest
 import wvlet.lang.api.v1.monitor.MonitorSource
 import wvlet.lang.api.v1.monitor.MonitoredCi
@@ -180,9 +181,17 @@ end MachineNow
 object TaskText:
   private val TestOnly = """^(\w+)/testOnly\s+""".r
 
-  // Commands that only run another one, with whether an option takes the next word
-  private val Wrappers = Set("timeout", "nice", "env", "time", "stdbuf", "nohup")
-  private val Shells   = Set("bash", "sh", "zsh", "python3", "python")
+  // Commands that only run another one, with their options that take the next word
+  private val Wrappers = Map(
+    "timeout" -> Set("-s", "-k"),
+    "nice"    -> Set("-n"),
+    "env"     -> Set("-u", "-C"),
+    "time"    -> Set("-f", "-o"),
+    "stdbuf"  -> Set("-i", "-o", "-e"),
+    "nohup"   -> Set.empty
+  )
+
+  private val Shells = Set("bash", "sh", "zsh", "python3", "python")
 
   private def program(word: String): String = word.split('/').lastOption.getOrElse(word)
 
@@ -224,12 +233,21 @@ object TaskText:
       case Nil =>
         None
 
+  @tailrec
+  private def dropOptions(args: List[String], withValue: Set[String]): List[String] =
+    args match
+      case option :: _ :: rest if withValue.contains(option) =>
+        dropOptions(rest, withValue)
+      case a :: rest
+          if a.startsWith("-") || a.matches("""\d+(\.\d+)?[smhd]?""") || a.matches("""\w+=.*""") =>
+        dropOptions(rest, withValue)
+      case _ =>
+        args
+
   private def unwrap(words: List[String]): List[String] =
     words match
       case w :: rest if Wrappers.contains(program(w)) =>
-        val inner = rest.dropWhile(a =>
-          a.startsWith("-") || a.matches("""\d+(\.\d+)?[smhd]?""") || a.matches("""\w+=.*""")
-        )
+        val inner = dropOptions(rest, Wrappers(program(w)))
         if inner.isEmpty then
           words
         else
@@ -325,6 +343,10 @@ object CiChange:
 end CiChange
 
 object LogRequest:
+  /** Whether a stored log was read before its task ended, so that the last lines are missing */
+  def isPartial(log: MonitorLog, taskEndedAt: Option[Long]): Boolean =
+    log.state == "stored" && taskEndedAt.exists(end => log.fetchedAt.forall(_ < end))
+
   /**
     * The statement that asks the collector for a log. It changes only the request, so that what is
     * stored stays readable meanwhile

@@ -4509,6 +4509,15 @@ button.wv-segment__item--on {
     font-size: var(--uni-font-size-sm);
 }
 
+.wv-machines button.wv-sheet__close {
+    padding: 2px 8px;
+    border-radius: var(--uni-radius);
+}
+
+.wv-machines button.wv-sheet__close:hover {
+    background: var(--uni-accent-soft);
+}
+
 .wv-machines .wv-sheet__head h2 {
     font-size: 16px;
     overflow-wrap: anywhere;
