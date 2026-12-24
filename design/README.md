@@ -12,7 +12,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [SQL semantics](sql-semantics.md) | What a SQL query means when engines disagree: the order of rules, who decides, settled cases |
 | [Stdlib](stdlib.md) | Standard functions, per-engine catalogs, freshness gates |
 | [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, DuckDB in CI, test-run pitfalls |
-| [Monitoring](monitoring.md) | `scripts/monitor`: the tables of machine load, lock queues, and test runs, and who writes them |
+| [Monitoring](monitoring.md) | `scripts/monitor`: the tables of machine load, lock queues, test runs, and GitHub Actions, and who writes them |
 | [Platforms](platforms.md) | JVM / Scala.js / Scala Native code split, native builds, libduckdb loading |
 | [Embedding](embedding.md) | The in-process `WvletEmbed` API and the result contract of the language bindings |
 | [User-defined functions](udf.md) | Host-registered functions: declaration, opacity in the optimizer, `UdfPolicy`, `UDF_ERROR` |

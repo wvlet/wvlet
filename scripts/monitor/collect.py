@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Records what machines do in the monitor's tables, through a Wvlet server. See design/monitoring.md
+"""Records what machines and CI do in the monitor's tables, through a Wvlet server. See design/monitoring.md
 
 Usage: scripts/monitor/collect.py <config.json> [--for <seconds>]
 
@@ -9,6 +9,7 @@ import argparse
 import collections
 import json
 import os
+import random
 import shlex
 import signal
 import subprocess
@@ -21,6 +22,7 @@ from pathlib import Path
 
 SAMPLER = Path(__file__).resolve().parent / "sampler.py"
 MAX_STATEMENT = 60_000  # bytes. The server refuses a request over 64 KB
+MAX_ROWS = 5000  # of a result
 MAX_PENDING = 1000  # transactions kept per source while the server doesn't answer
 MAX_ATTEMPTS = 10  # for a transaction that the server fails on, rather than one it can't take now
 
@@ -102,27 +104,53 @@ class ServerFailure(OSError):
 
 class Server:
     def __init__(self, url):
-        self.url = url.rstrip("/") + "/v1/statement"
+        self.url = url.rstrip("/")
 
     def run(self, query):
         """Runs a statement without a result. Raises OSError when the server can't run it now, else ValueError"""
-        body = json.dumps({"query": query, "language": "wvlet", "waitMillis": 30000, "source": "wvlet-monitor"},
-                          ensure_ascii=False).encode()
+        status, headers, _ = self.post("/v1/statement", {"query": query, "language": "wvlet", "waitMillis": 30000,
+                                                         "source": "wvlet-monitor"})
+        # While it still runs, wait for this one, as a second copy could overtake a later sample
+        waits = 0
+        while status == 202:
+            if waits == 20:
+                raise ValueError("a statement ran for more than 10 minutes")
+            waits += 1
+            query, slug = headers["X-Wvlet-Query-Id"], headers["X-Wvlet-Slug"]
+            status, headers, _ = self.post(f"/v1/statement/{query}/{slug}/batch/0?wait=30000")
+
+    def read(self, query):
+        """The rows of a small result, each as a dict"""
+        def call(method, request):
+            path = f"/wvlet.lang.api.v1.frontend.FrontendApi/{method}"
+            return json.loads(self.post(path, {"request": {"request": request}})[2])
+
+        # Without a request id of its own, the query would get the answer of an earlier one
+        request_id = "0" + "".join(random.choices("0123456789abcdefghjkmnpqrstvwxyz", k=25))
+        submitted = call("submitQuery", {
+            "query": query, "querySelection": "All", "linePosition": {"line": 1, "column": 1}, "isDebugRun": False,
+            "maxRows": MAX_ROWS, "requestId": request_id, "source": "wvlet-monitor"})
+        for _ in range(600):
+            info = call("getQueryInfo", {"queryId": submitted["queryId"], "pageToken": "0"})
+            if info["errors"]:
+                raise ValueError(info["errors"][0]["message"][:500])
+            if info["status"] == "FINISHED":
+                names = [c["name"] for c in info["result"]["schema"]]
+                return [dict(zip(names, row)) for row in info["result"]["rows"]]
+            time.sleep(0.1)
+        raise OSError("the server is busy")
+
+    def post(self, path, content=None):
+        """(status, headers, body) of a successful answer"""
+        body = b"" if content is None else json.dumps(content, ensure_ascii=False).encode()
         if len(body) > MAX_STATEMENT:
             raise ValueError(f"statement of {len(body)} bytes")
         headers = {"Content-Type": "application/json"}
         if os.environ.get("WVLET_TOKEN"):
             headers["Authorization"] = "Bearer " + os.environ["WVLET_TOKEN"]
         try:
-            url = self.url
-            for _ in range(20):
-                with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=60) as answer:
-                    if answer.status != 202:
-                        return
-                    # Still running. Wait for this one, as a second copy could overtake a later sample
-                    query, slug = answer.headers["X-Wvlet-Query-Id"], answer.headers["X-Wvlet-Slug"]
-                    url, body = f"{self.url}/{query}/{slug}/batch/0?wait=30000", b""
-            raise ValueError("a statement ran for more than 10 minutes")
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, body, headers), timeout=60) as answer:
+                return answer.status, answer.headers, answer.read()
         except urllib.error.HTTPError as e:
             message = e.read().decode(errors="replace")[:500]
             if e.code == 429 or "COMMIT_CONFLICT" in message:
@@ -236,7 +264,9 @@ class Host(threading.Thread):
 
 def delete_old(server, days):
     limit = now() - days * 86_400_000
-    for table, column in (("host_samples", "sampled_at"), ("tasks", "ended_at"), ("containers", "ended_at")):
+    for table, column in (("host_samples", "sampled_at"), ("tasks", "ended_at"), ("containers", "ended_at"),
+                          ("ci_runs", "created_at"), ("ci_jobs", "ended_at"), ("ci_steps", "ended_at"),
+                          ("ci_logs", "fetched_at"), ("ci_log_parts", "fetched_at")):
         server.run(f"from monitor.{table} where {column} < {limit} delete")
 
 
@@ -252,6 +282,9 @@ def main():
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
+    if "github" in config:
+        import github  # it uses this module
+        github.GitHub(config["github"], server).start()
     begin, cleaned = time.time(), 0
     while not stopping.wait(1) and (not args.seconds or time.time() - begin < args.seconds):
         if time.time() - cleaned > 86400:

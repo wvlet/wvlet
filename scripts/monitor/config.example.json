@@ -6,9 +6,17 @@
     {
       "name": "bench1",
       "ssh": "user@bench1.example.com",
-      "locks": ["/home/user/bench.lock"],
+      "locks": [
+        "/home/user/bench.lock"
+      ],
       "test_dir": "/home/user/wvlet-test",
       "disk": "/home"
     }
-  ]
+  ],
+  "github": {
+    "repository": "owner/name",
+    "interval": 60,
+    "days": 14,
+    "reserve": 2500
+  }
 }

@@ -1,9 +1,10 @@
 # Monitoring machines and CI
 
-[`scripts/monitor`](../scripts/monitor) records what the test machines run and who waits for them in tables that Wvlet queries. Locks, machines, and CI are known only to these scripts and their configuration. Storage and queries are Wvlet's own, so nothing here is part of the product.
+[`scripts/monitor`](../scripts/monitor) records what the test machines and GitHub Actions run, and what waits, in tables that Wvlet queries. Locks, machines, and CI are known only to these scripts and their configuration. Storage and queries are Wvlet's own, so nothing here is part of the product.
 
 - [`sampler.py`](../scripts/monitor/sampler.py) runs on a machine for as long as its output is read. It prints one JSON line per sample.
 - [`collect.py`](../scripts/monitor/collect.py) starts a sampler on each configured machine over ssh and writes the samples to a Wvlet server, each as one transaction.
+- [`github.py`](../scripts/monitor/github.py) is the part of the collector that records GitHub Actions, with the login of the `gh` command. It only reads.
 - [`schema.sql`](../scripts/monitor/schema.sql) declares the tables of an [`oltp` connector](https://wvlet.org/wvlet/docs/connectors/oltp/) named `monitor`. [`queries.wv`](../scripts/monitor/queries.wv) has models over them.
 
 ## Run it
@@ -17,7 +18,7 @@ Only one process can open the store, so the server owns it and everything else g
 ]
 ```
 
-Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers.
+Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers. Machines and CI can have a collector each, on different hosts: leave out `machines` or `github`. CI needs a host where `gh` is logged in, so that no token goes to a test machine.
 
 - Keep `schema.sql` out of the server's `-w` folder: the server compiles the `.sql` files there as queries.
 - A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN` when that is set.
@@ -29,15 +30,23 @@ Times are epoch milliseconds: `(queued_at / 1000.0).from_unixtime` makes a times
 
 | Table | Key | Rows |
 | --- | --- | --- |
-| `sources` | `name` | What is watched. `kind` is `machine`. `last_seen_at` is the last sample, `checked_at` the last attempt, `error` why it failed. `synced_at` is for CI. |
+| `sources` | `name` | What is watched. `kind` is `machine` or `ci`. `last_seen_at` is the last sample, `checked_at` the last attempt, `error` why it failed. `synced_at` is the time up to which the list of CI runs is complete. |
 | `host_samples` | `sampled_at`, `host` | The load of a machine every 10 s |
 | `tasks` | `id` | Holders and waiters of a machine's lock, and runs of `scripts/remote-test` |
 | `containers` | `host`, `container_id` | Docker containers, with the CPU (100 is one core) and memory of the last sample. `ended_at` is null while one runs. |
+| `ci_runs` | `run_id` | Workflow runs. `state` is as in `tasks`; `conclusion` is GitHub's (`success`, `failure`, …), empty before the end. |
+| `ci_jobs` | `job_id` | The jobs of a run, one row per attempt. `started_at - queued_at` is the wait for a runner. |
+| `ci_steps` | `job_id`, `number` | The steps of a job |
+| `ci_logs` | `job_id` | Which logs are stored: `requested`, `stored`, or `missing` (GitHub has none) |
+| `ci_log_parts` | `job_id`, `part` | The text of a stored log. Join the parts in order. |
 
 - `tasks.kind` is `lock` or `remote-test`. A test run that holds the lock is one row, of kind `remote-test`.
 - `tasks.state` goes from `waiting` to `running` to `ended`. `mode` is `exclusive` (needs the machine alone) or `shared`. `waits_for` is `the machine` or `a test slot`.
 - `tasks.result` is `passed`, `failed`, `canceled`, or `lost` (killed) for a test run. It stays null for other tasks, whose exit code nobody records.
 - `tasks.step` and `log_path` are a test run's current step and its log folder on the machine.
+
+- A run's jobs are complete when `jobs_recorded_at` equals `updated_at`. Skipped runs have no jobs, and the backfill records the newest runs first.
+- Insert a `ci_logs` row with the state `requested` to have a log fetched, within about a minute. The collector asks for the logs of failed jobs itself. It keeps the last 512 KB of a log, and `truncated` says that the start is missing. The log of a running job is `missing` until the job ends.
 
 Rules for readers:
 
@@ -52,6 +61,8 @@ Rules for readers:
 - The sampler must cost less than 1% of a core, or it disturbs the benchmarks it watches. The collector prints the CPU time it used at the end.
 - The server refuses a request over 64 KB, which limits the tasks per sample (`MAX_TASKS`) and the length of a command.
 - `scripts/remote/host.py` writes `status.json` beside each run's logs, and the sampler reads it. Keep the two in step.
-- The collector deletes samples and ended tasks older than `keep_days` (default 90).
+- What the CI collector has done is read from the tables, never kept elsewhere, so that a restart fills the gap since the last run (up to `days`) without duplicates. Mark a run complete (`jobs_recorded_at`) only after its jobs are written.
+- GitHub allows 5,000 calls an hour for a login, shared with everything else that uses it. Following live runs always goes on, and the backfill stops while fewer than `reserve` calls are left. A run costs a call, since only the REST API tells when a job was queued.
+- The collector deletes samples and ended tasks older than `keep_days` (default 90), and CI rows too.
 
-Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv` with `UPDATE=1`.
+Gate: `python3 -m unittest discover scripts/monitor/test` (CI runs it for changes in `scripts/`), and `./sbt "runnerJVM/testOnly *MonitorScriptsTest"`, which runs the collector's statements and `queries.wv` on a real store. After changing the statements, rewrite `samples.wv` and `ci.wv` with `UPDATE=1`.

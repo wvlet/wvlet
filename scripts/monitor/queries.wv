@@ -24,3 +24,18 @@ model machine_use = {
     h.gpu_percent.avg as gpu_percent,
     _.count as samples
 }
+
+-- How long CI jobs wait for a runner, and how long they run
+model ci_job_times = {
+  from monitor.ci_jobs
+  where state = 'ended' and conclusion not in ('skipped', '') and started_at >= queued_at and ended_at >= started_at
+  group by workflow, name
+  agg
+    _.count as jobs,
+    _.count_if(conclusion = 'failure') as failed,
+    ((started_at - queued_at) / 1000.0).approx_quantile(0.5) as wait_p50,
+    ((started_at - queued_at) / 1000.0).approx_quantile(0.95) as wait_p95,
+    ((ended_at - started_at) / 1000.0).approx_quantile(0.5) as run_p50,
+    ((ended_at - started_at) / 1000.0).approx_quantile(0.95) as run_p95,
+    ((ended_at - started_at) / 3600000.0).sum as run_hours
+}

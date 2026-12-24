@@ -98,4 +98,39 @@ class MonitorScriptsTest extends UniTest:
       IndexedSeq(IndexedSeq(50.0, 2L))
   }
 
+  test("should record CI runs, their jobs, and the logs of failed jobs") {
+    val statements = script("test/ci.wv").split("\n---\n")
+    statements.foreach(engine.query(_))
+    rows(
+      "from monitor.ci_runs order by run_id select run_id, state, conclusion, pr, jobs_recorded_at"
+    ) shouldBe
+      IndexedSeq(
+        IndexedSeq(1L, "ended", "success", null, 8640030000L),
+        IndexedSeq(2L, "waiting", "", 7, null),
+        IndexedSeq(3L, "ended", "failure", null, 8640000000L),
+        IndexedSeq(4L, "ended", "skipped", null, null)
+      )
+    rows("from monitor.ci_logs order by job_id select job_id, state") shouldBe
+      IndexedSeq(IndexedSeq(30L, "stored"))
+    // Only failed jobs without a log are asked for
+    val request = statements.find(_.contains("not in (from monitor.ci_logs")).get
+    engine.query(request)
+    rows("from monitor.ci_logs select state") shouldBe IndexedSeq(IndexedSeq("stored"))
+    engine.query("from monitor.ci_logs where job_id = 30 delete")
+    engine.query(request)
+    rows("from monitor.ci_logs select job_id, state, requested_at") shouldBe
+      IndexedSeq(IndexedSeq(30L, "requested", 8640000000L))
+    rows("from monitor.ci_log_parts select job_id, part, text") shouldBe
+      IndexedSeq(IndexedSeq(30L, 0, "error: it's broken\n"))
+    engine.query(script("queries.wv"))
+    rows(
+      "from ci_job_times order by name select workflow, name, jobs, failed, wait_p50, run_p50"
+    ) shouldBe
+      IndexedSeq(
+        IndexedSeq("CI", "late", 1L, 0L, 60.0, 400.0),
+        IndexedSeq("CI", "lint", 1L, 0L, 60.0, 400.0),
+        IndexedSeq("CI", "test", 2L, 1L, 60.0, 400.0)
+      )
+  }
+
 end MonitorScriptsTest
