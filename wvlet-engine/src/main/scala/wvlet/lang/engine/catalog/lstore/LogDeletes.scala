@@ -354,6 +354,8 @@ class DeletedLogTable(
     LogTable.SizeCheck(name, parts.map(_.file._1))
   )
 
+  private[lstore] def checkFiles(): Unit = sizeCheck.run()
+
   // The data files with the rows that delete files hide
   private lazy val files: LogTable = LogTable(
     name,

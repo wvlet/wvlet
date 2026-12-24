@@ -50,6 +50,9 @@ class IndexedTextFile(
     segment: TextSegment,
     fields: IndexedSeq[Int]
 ):
+  /** Has later searches open the segment again */
+  def forgetSegment(): Unit = TextIndexLookup.forget(segment)
+
   /** The number of parts that can be searched on their own */
   def partCount: Int = segment.chunks.size
 
@@ -61,9 +64,9 @@ class IndexedTextFile(
 
   /**
     * What reads the columns `spec` names of the rows `rows` (in ascending order), as calls that may
-    * run in parallel, each giving the next rows
+    * run in parallel, each with the position in `rows` of its first one
     */
-  def readers(rows: Array[Int], spec: ScanSpec): IndexedSeq[() => Batch] =
+  def readers(rows: Array[Int], spec: ScanSpec): IndexedSeq[(Int, () => Batch)] =
     base match
       case p: ParquetSource if !p.mustReadAsFiles =>
         val f      = p.openForScan(spec)
@@ -74,19 +77,19 @@ class IndexedTextFile(
         groups
           .indices
           .flatMap { g =>
-            val from  = IndexedTextFile.firstAtLeast(rows, starts(g))
-            val until = IndexedTextFile.firstAtLeast(rows, starts(g + 1))
-            Option.when(until > from) { () =>
+            val from          = IndexedTextFile.firstAtLeast(rows, starts(g))
+            val until         = IndexedTextFile.firstAtLeast(rows, starts(g + 1))
+            def read(): Batch =
               val f = p.openForScan(spec)
               try
                 val at = Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
                 select(p.readRowGroup(f, g, spec), at)
               finally
                 f.close()
-            }
+            Option.when(until > from)((from, () => read()))
           }
       case _ =>
-        IndexedSeq { () =>
+        def read(): Batch =
           val out  = mutable.ArrayBuffer.empty[Batch]
           val in   = base.scan(spec)
           var from = 0
@@ -99,13 +102,12 @@ class IndexedTextFile(
               out += select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
               i = until
             from += b.size
+          val names = base.schema.names
           Batch.concat(
-            Schema(
-              spec.columns.get.map(c => base.schema(base.schema.names.indexOf(c))).toIndexedSeq
-            ),
+            Schema(spec.columns.get.map(c => base.schema(names.indexOf(c))).toIndexedSeq),
             out.toSeq
           )
-        }
+        IndexedSeq((0, () => read()))
 
   private def select(b: Batch, rows: Array[Int]): Batch = Batch(
     Array.tabulate(b.numColumns)(b.column(_).gather(rows, rows.length)),
@@ -221,8 +223,8 @@ object TextIndexLookup extends LogSupport:
       case None =>
         LocalLogStorage(rootOf(path))
 
-  // Opened segments by their absolute paths, the least recently used first. A segment's bytes
-  // never change, so one stays right for as long as it is kept
+  // Opened segments by their absolute paths, the least recently used first. One stays right for as
+  // long as it is kept, unless a rebuild writes its file again: reading it then fails a checksum
   private val opened      = mutable.LinkedHashMap.empty[String, TextSegment]
   private var openedBytes = 0L
 
@@ -264,7 +266,26 @@ object TextIndexLookup extends LogSupport:
       openedBytes -= segment.retainedBytes
   }
 
-  /** Forgets the opened segments, for tests that change their files */
+  /** Has later searches open `s` again */
+  def forget(s: TextSegment): Unit = synchronized {
+    opened
+      .find(_._2 eq s)
+      .foreach { (key, _) =>
+        opened.remove(key)
+        openedBytes -= s.retainedBytes
+      }
+  }
+
+  /** Runs the check of the files' sizes that a scan of the table starts with */
+  def checkFiles(source: TableSource): Unit =
+    source match
+      case t: LogTable =>
+        t.checkFiles()
+      case t: DeletedLogTable =>
+        t.checkFiles()
+      case _ =>
+
+  /** Forgets the opened segments, whose files may be written again */
   private[engine] def clear(): Unit = synchronized {
     opened.clear()
     openedBytes = 0

@@ -2596,6 +2596,7 @@ class LogWarehouse(
     val files = view.files(id).map(_._2.file)
     val todo  =
       if rebuild then
+        TextIndexLookup.clear()
         files.filter(f => IndexFiles.pathOf(f.path, settings).isDefined)
       else
         lacking(files, settings)

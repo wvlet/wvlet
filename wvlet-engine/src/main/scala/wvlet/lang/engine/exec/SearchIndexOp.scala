@@ -122,23 +122,24 @@ class SearchIndexOp private (
             scanned(input, sum)
         }
         .toArray
+    TextIndexLookup.checkFiles(scan.source)
     var found: Option[Seq[Batch]] = None
-    // Every failure turns one more file into scanned rows
+    // Every failure turns files into scanned rows
     while found.isEmpty do
       try
         found = Some(searchAll(parts.toIndexedSeq))
       catch
-        case e: DamagedIndex =>
-          warn(s"Scanning ${e.file.source.name}, as a text index file is damaged: ${e.getMessage}")
-          val i = parts.indexWhere {
-            case Indexed(f) =>
-              f eq e.file
-            case _ =>
-              false
-          }
-          val sum = SearchStatisticsSum(spec)
-          val op  = matches(scan.withSource(e.file.source), spec, texts, columns, false, sum)
-          parts(i) = scanned(op, sum)
+        case e: DamagedIndexes =>
+          e.files
+            .foreach { (part, file) =>
+              warn(
+                s"Scanning ${file.source.name}, as a text index file is damaged: ${e.getMessage}"
+              )
+              file.forgetSegment()
+              val sum = SearchStatisticsSum(spec)
+              val op  = matches(scan.withSource(file.source), spec, texts, columns, false, sum)
+              parts(part) = scanned(op, sum)
+            }
     found.get
 
   end search
@@ -157,13 +158,11 @@ class SearchIndexOp private (
           Nil
       }
     val sources =
-      TaskRunner.inParallel(runner, chunks.size) { i =>
-        chunks(i).reading {
-          val postings = chunks(i).file.postings(chunks(i).chunk)
-          // Made first, as it reads what the search needs
-          val matcher = SearchMatcher(spec.parsed, postings)
-          (matcher, matcher.statistics)
-        }
+      readingAll(chunks) { i =>
+        val postings = chunks(i).file.postings(chunks(i).chunk)
+        // Made first, as it reads what the search needs
+        val matcher = SearchMatcher(spec.parsed, postings)
+        (matcher, matcher.statistics)
       }
     val scannedStatistics = parts.collect { case Scanned(_, s) =>
       s
@@ -182,41 +181,39 @@ class SearchIndexOp private (
       case _ =>
         Array.emptyDoubleArray
     }
-    val hits =
-      TaskRunner.inParallel(runner, chunks.size) { i =>
-        chunks(i).reading(best.search(sources(i)._1, bm25))
-      }
+    val hits    = readingAll(chunks)(i => best.search(sources(i)._1, bm25))
     val least   = best.least
-    val readers = parts
-      .indices
-      .flatMap { p =>
-        parts(p) match
-          case Scanned(rows, _) =>
-            val scores = scannedScores(p)
-            val at     = scores.indices.filter(scores(_) >= least).toArray
-            IndexedSeq(() =>
-              Batch(
-                Array.tabulate(columns.length)(rows.column(_).gather(at, at.length)) :+
-                  DoubleVec(at.map(scores(_)), null),
-                at.length
+    val readers =
+      TaskRunner
+        .inParallel(runner, parts.size) { p =>
+          parts(p) match
+            case Scanned(rows, _) =>
+              val scores = scannedScores(p)
+              val at     = scores.indices.filter(scores(_) >= least).toArray
+              IndexedSeq(() =>
+                Batch(
+                  Array.tabulate(columns.length)(rows.column(_).gather(at, at.length)) :+
+                    DoubleVec(at.map(scores(_)), null),
+                  at.length
+                )
               )
-            )
-          case Indexed(f) =>
-            val of     = chunks.indices.filter(chunks(_).part == p)
-            val rows   = Array.newBuilder[Int]
-            val scores = Array.newBuilder[Double]
-            of.foreach { c =>
-              val first = f.firstRow(chunks(c).chunk)
-              val h     = hits(c)
-              var i     = 0
-              while i < h.size do
-                if h.scores(i) >= least then
-                  rows += first + h.rows(i)
-                  scores += h.scores(i)
-                i += 1
-            }
-            readersOf(f, rows.result(), scores.result())
-      }
+            case Indexed(f) =>
+              val of     = chunks.indices.filter(chunks(_).part == p)
+              val rows   = Array.newBuilder[Int]
+              val scores = Array.newBuilder[Double]
+              of.foreach { c =>
+                val first = f.firstRow(chunks(c).chunk)
+                val h     = hits(c)
+                var i     = 0
+                while i < h.size do
+                  if h.scores(i) >= least then
+                    rows += first + h.rows(i)
+                    scores += h.scores(i)
+                  i += 1
+              }
+              readersOf(f, rows.result(), scores.result())
+        }
+        .flatten
     TaskRunner
       .inParallel(runner, readers.size) { i =>
         val b = readers(i)()
@@ -248,21 +245,40 @@ class SearchIndexOp private (
     else
       val names = columns.map(scan.sourceColumnName(_)).toSeq
       // A source reads a column once
-      val once    = names.distinct
-      val at      = names.map(once.indexOf(_)).toArray
-      val readers = f.readers(rows, ScanSpec(columns = Some(once), footerCache = scan.footerCache))
-      // Each gives the next rows, as many as its batch has
-      val batches = TaskRunner.inParallel(runner, readers.size)(readers(_)())
-      val starts  = batches.scanLeft(0)(_ + _.size)
-      batches
-        .indices
-        .map { i => () =>
+      val once = names.distinct
+      val at   = names.map(once.indexOf(_)).toArray
+      f.readers(rows, ScanSpec(columns = Some(once), footerCache = scan.footerCache))
+        .map { (from, read) => () =>
+          val b = read()
           Batch(
-            at.map(batches(i).column(_)) :+
-              DoubleVec(Arrays.copyOfRange(scores, starts(i), starts(i + 1)), null),
-            batches(i).size
+            at.map(b.column(_)) :+ DoubleVec(Arrays.copyOfRange(scores, from, from + b.size), null),
+            b.size
           )
         }
+
+  // Runs `read` for all chunks, and fails with all files whose index is damaged
+  private def readingAll[A](chunks: IndexedSeq[Chunk])(read: Int => A): IndexedSeq[A] =
+    val results =
+      TaskRunner.inParallel(runner, chunks.size) { i =>
+        try
+          Right(read(i))
+        catch
+          case e: WvletLangException if TextIndexLookup.isDamaged(e) =>
+            Left(e)
+      }
+    val damaged = chunks
+      .zip(results)
+      .collect { case (c, Left(_)) =>
+        c.part -> c.file
+      }
+    results
+      .collectFirst { case Left(e) =>
+        e
+      }
+      .foreach(e => throw DamagedIndexes(damaged.distinctBy(_._1), e))
+    results.collect { case Right(a) =>
+      a
+    }
 
 end SearchIndexOp
 
@@ -274,17 +290,12 @@ object SearchIndexOp:
   private case class Scanned(rows: Batch, statistics: SearchStatistics) extends Searchable
   private case class Indexed(file: IndexedTextFile)                     extends Searchable
 
-  private class DamagedIndex(val file: IndexedTextFile, cause: Throwable)
+  /** The files, each with its position among the searched ones, whose index can't be read */
+  private class DamagedIndexes(val files: Seq[(Int, IndexedTextFile)], cause: Throwable)
       extends RuntimeException(cause.getMessage, cause)
 
   /** Part `chunk` of `file`, which is the `part`-th of the searched ones */
-  private case class Chunk(part: Int, file: IndexedTextFile, chunk: Int):
-    def reading[A](body: => A): A =
-      try
-        body
-      catch
-        case e: WvletLangException if TextIndexLookup.isDamaged(e) =>
-          throw DamagedIndex(file, e)
+  private case class Chunk(part: Int, file: IndexedTextFile, chunk: Int)
 
   /** Matching rows of a chunk in order, with their scores */
   private class Hits:

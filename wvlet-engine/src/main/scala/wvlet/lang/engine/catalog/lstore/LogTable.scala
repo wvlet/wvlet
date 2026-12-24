@@ -95,7 +95,7 @@ class LogTable(
   // the planner makes per query: a file of a committed version never changes
   private val sizeCheck = sizes.getOrElse(LogTable.SizeCheck(name, all.getOrElse(logFiles)))
 
-  override protected def checkFiles(): Unit = sizeCheck.run()
+  override protected[lstore] def checkFiles(): Unit = sizeCheck.run()
 
   /** The table's files at its version, before [[pruned]] left some out */
   def allFiles: IndexedSeq[DataFile] = all.getOrElse(logFiles)
