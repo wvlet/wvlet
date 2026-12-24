@@ -66,6 +66,18 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
     )
   }
 
+  // DuckDB gives a column per field
+  test("report an error for unnest of a struct") {
+    List(
+      "SELECT unnest(s) FROM (SELECT struct_pack(a := 1, b := 'x') AS s) t",
+      "SELECT unnest(struct_pack(a := 1, b := 'x'))",
+      "SELECT unnest(s), s.a FROM (SELECT struct_pack(a := 1, b := 'x') AS s UNION ALL SELECT struct_pack(a := 2, b := 'y')) t"
+    ).foreach { sql =>
+      val e = intercept[Exception](onEngine(CompilationUnit.fromSqlString(sql)))
+      e.getMessage shouldContain "unnest of a struct"
+    }
+  }
+
   test("a WINDOW clause") {
     checkAll(
       rows,

@@ -1564,7 +1564,7 @@ class Planner(
     val fields = lists
       .indices
       .map { i =>
-        Field(names.lift(i).getOrElse("unnest"), Binder.listElementType(lists(i)), q)
+        Field(names.lift(i).getOrElse("unnest"), unnestedType(lists(i)), q)
       }
     (lists, fields)
 
@@ -1600,7 +1600,15 @@ class Planner(
       exprs: IndexedSeq[VExpr],
       fields: IndexedSeq[Field],
       i: Int
-  ): Field = fields(i).copy(ptype = Binder.listElementType(exprs(i)))
+  ): Field = fields(i).copy(ptype = unnestedType(exprs(i)))
+
+  private def unnestedType(list: VExpr): PType =
+    list.ptype match
+      // A struct would unnest to a column per field, not to rows
+      case _: PType.StructT =>
+        throw StatusCode.NOT_IMPLEMENTED.newException("unnest of a struct is not supported")
+      case _ =>
+        Binder.listElementType(list)
 
   /**
     * Bind expressions over an input of schema `schema`. When they contain window functions, the
