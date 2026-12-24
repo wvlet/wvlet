@@ -214,6 +214,8 @@ object RebindAccelerator:
         x.copy(lists = x.lists.map(b))
       case x: TableFunction =>
         x.copy(args = x.args.map(b))
+      case x: SearchText =>
+        x.copy(texts = x.texts.map(b))
       case other @ (
             _: Scan | _: Values | _: Limit | _: Union | _: SetOp | _: Distinct | _: Sample |
             _: CTERef

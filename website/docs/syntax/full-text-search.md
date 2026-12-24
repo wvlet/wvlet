@@ -1,0 +1,91 @@
+---
+description: Find rows by the words in their text columns and rank them by relevance, using search.
+---
+
+# Full-Text Search
+
+`search('words', column, ...)` returns the rows whose text columns contain the words, each with a relevance `score`. It works on any rows: tables, Parquet, CSV, and JSON files, and the result of a query. There is no index to build.
+
+```wvlet run
+val articles(id, title, body) = [
+  [1, 'Columnar engines', 'A columnar engine reads only the columns that a query needs'],
+  [2, 'Row stores', 'An engine for many small writes'],
+  [3, 'Data lakes', 'Files on object storage, read by any engine'],
+  [4, '東京タワー', '東京都港区にある'],
+]
+
+from articles
+apply search('engine', title, body)
+order by score desc
+```
+
+`search` runs only on the Wvlet engine, which is the default of `wvlet run`, `wv`, and the playground. Compiling it for DuckDB, Trino, Snowflake, or Hive fails.
+
+## Write a query
+
+A row matches when it contains every word of the query, in any of the columns and in any order. Upper and lower case are the same, and so are letters with and without accents: `cafe` finds `Café`.
+
+| Query | Finds rows with |
+|-------|-----------------|
+| `columnar engine` | both words (`columnar AND engine` is the same) |
+| `columnar OR row` | either word |
+| `engine NOT columnar` | the first word but not the second |
+| `"columnar engine"` | the words next to each other, in this order |
+| `colum*` | a word that begins with `colum` |
+| `title: engine` | the word in the column `title` |
+| `title: (columnar OR row) engine` | parentheses group parts of a query |
+
+- `AND`, `OR`, and `NOT` are operators only in upper case. `NOT` binds most tightly, then `AND`, then `OR`.
+- Punctuation outside quotes separates words, so `wi-fi` finds rows with `wi` and `fi` next to each other.
+- `''` in a query is one quote character, as in every Wvlet string.
+- The query must be a constant: a string, a `val`, or a model argument. A malformed query is an error, and one without any word finds nothing.
+
+## Rank the results
+
+`score` is a `double`, higher for better matches ([BM25](https://en.wikipedia.org/wiki/Okapi_BM25)): it grows with the number of times that the words occur, counts rare words more than common ones, and favors short texts. To get the best matches, sort by it and add a limit:
+
+```wvlet
+from articles
+apply search('columnar engine', title, body)
+order by score desc
+limit 10
+```
+
+Scores compare the rows of one search only. They depend on all rows that `search` reads, so a `where` before it changes them, and one after it doesn't:
+
+```wvlet
+from articles
+where published_at >= '2026-01-01':date   -- search only these rows
+apply search('engine', title, body)
+where score > 1.0                         -- drop weak matches
+```
+
+## Chinese, Japanese, and Korean text
+
+Text in these languages has no spaces between words, so any part of it can be found: `港区` and `京都` both find `東京都港区`. No setting is needed, and one text can mix languages.
+
+## Choose a tokenizer
+
+`tokenizer = '...'` changes what counts as a word, in the query and in the text:
+
+| Tokenizer | Finds | Use it for |
+|-----------|-------|------------|
+| `words` (default) | whole words | most text, names, logs |
+| `words+porter` | English words by their stem: `reading` finds `reads` | English prose |
+| `trigrams` | any part of a word: `lumn` finds `column` | codes, identifiers, parts of words |
+
+```wvlet
+from articles
+apply search('reading queries', body, tokenizer = 'words+porter')
+```
+
+## What it returns
+
+- Every column of the input, then `score`. If the input has a column named `score`, rename it first.
+- Each matching row once. The order is not defined without `order by`.
+- NULL text matches nothing.
+- The columns must be strings. Cast others, for example `search('2026', id::string)`.
+
+Every search reads the text of all rows, so narrow a large table with `where` on other columns first when you can.
+
+A partial query of your own named `search` takes precedence over this operator.

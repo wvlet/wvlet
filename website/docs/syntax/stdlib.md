@@ -148,7 +148,7 @@ BigQuery).
 | [Aggregate](#aggregate) | 25 |
 | [Statistical Aggregate](#statistical-aggregate) | 15 |
 | [Window](#window) | 15 |
-| [Array](#array) | 24 |
+| [Array](#array) | 28 |
 | [Map](#map) | 5 |
 | [JSON](#json) | 3 |
 | [Hashing, Encoding, and IDs](#encoding) | 30 |
@@ -2700,7 +2700,7 @@ Bucket number when the window is divided into n groups
 
 Functions of array values.
 
-<StdlibIndex items={[["array-length", "length"], ["array-size", "size"], ["array-get", "get(index)"], ["array-exclude", "exclude(arr)"], ["array-exists", "exists"], ["array-not_exists", "not_exists"], ["array-contains", "contains(elem)"], ["array-mk_string", "mk_string"], ["array-mk_string-2", "mk_string(separator)"], ["array-distinct", "distinct"], ["array-flatten", "flatten"], ["array-sort", "sort"], ["array-reverse", "reverse"], ["array-index_of", "index_of(elem)"], ["array-concat", "concat(other)"], ["array-transform", "transform(f)"], ["array-filter", "filter(f)"], ["array-reduce", "reduce(f)"], ["array-reduce-2", "reduce(init, f)"], ["array-exists-2", "exists(f)"], ["array-forall", "forall(f)"], ["array-zip_with", "zip_with(other, f)"], ["array-range", "range(start, stop)"], ["array-range-2", "range(start, stop, step)"]]} />
+<StdlibIndex items={[["array-length", "length"], ["array-size", "size"], ["array-get", "get(index)"], ["array-exclude", "exclude(arr)"], ["array-exists", "exists"], ["array-not_exists", "not_exists"], ["array-contains", "contains(elem)"], ["array-mk_string", "mk_string"], ["array-mk_string-2", "mk_string(separator)"], ["array-distinct", "distinct"], ["array-flatten", "flatten"], ["array-sort", "sort"], ["array-reverse", "reverse"], ["array-index_of", "index_of(elem)"], ["array-concat", "concat(other)"], ["array-transform", "transform(f)"], ["array-filter", "filter(f)"], ["array-reduce", "reduce(f)"], ["array-reduce-2", "reduce(init, f)"], ["array-exists-2", "exists(f)"], ["array-forall", "forall(f)"], ["array-zip_with", "zip_with(other, f)"], ["array-euclidean_distance", "euclidean_distance(other)"], ["array-inner_product", "inner_product(other)"], ["array-cosine_similarity", "cosine_similarity(other)"], ["array-cosine_distance", "cosine_distance(other)"], ["array-range", "range(start, stop)"], ["array-range-2", "range(start, stop, step)"]]} />
 
 <StdlibFn id={"array-length"}>
 
@@ -2953,6 +2953,54 @@ Combine the elements at the same position with a two-argument lambda, e.g. [1, 2
 <StdlibMeta on={"array"} engines={"duckdb, trino, wvlet"} />
 
 - `[1, 2].zip_with([10, 20], (a, b) -> a + b)` → `[11, 22]`
+
+</StdlibFn>
+
+<StdlibFn id={"array-euclidean_distance"}>
+
+`euclidean_distance(other: any): double`
+
+Euclidean (L2) distance to the other vector
+
+<StdlibMeta on={"array"} engines={"duckdb, wvlet, trino"} />
+
+- `[1.0, 2.0].euclidean_distance([4.0, 6.0])` → `5.0`
+
+</StdlibFn>
+
+<StdlibFn id={"array-inner_product"}>
+
+`inner_product(other: any): double`
+
+Inner (dot) product with the other vector. A larger one means nearer
+
+<StdlibMeta on={"array"} engines={"duckdb, wvlet, trino"} />
+
+- `[1.0, 2.0].inner_product([3.0, 4.0])` → `11.0`
+
+</StdlibFn>
+
+<StdlibFn id={"array-cosine_similarity"}>
+
+`cosine_similarity(other: any): double`
+
+Cosine similarity to the other vector: 1 for the same direction, 0 for orthogonal vectors, and -1 for opposite ones. NaN when a vector is all zeros (an error on Trino)
+
+<StdlibMeta on={"array"} engines={"duckdb, wvlet, trino"} />
+
+- `[1.0, 0.0].cosine_similarity([1.0, 1.0]).round(4)` → `0.7071`
+
+</StdlibFn>
+
+<StdlibFn id={"array-cosine_distance"}>
+
+`cosine_distance(other: any): double`
+
+Cosine distance to the other vector, 1 - cosine_similarity: 0 for the same direction, up to 2. NaN when a vector is all zeros (an error on Trino)
+
+<StdlibMeta on={"array"} engines={"duckdb, wvlet, trino"} />
+
+- `[1.0, 0.0].cosine_distance([0.0, 1.0])` → `1.0`
 
 </StdlibFn>
 

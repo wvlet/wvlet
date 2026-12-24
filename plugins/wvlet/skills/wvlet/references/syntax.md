@@ -193,6 +193,26 @@ test _.rows should be [['ann', 'bob', 1], ['ann', 'cat', 2], ['ann', 'ann', 3]]
 - Rows with a NULL endpoint are dropped. Both columns must have one type.
 - Runs on the wvlet engine, DuckDB, and Trino and Snowflake with `max_depth` (whose recursion limits are 10 and 100 rounds by default). Hive fails at compile time.
 
+## Full-text search
+
+`search('query', column, ...)` returns the rows whose text columns match the query, with all their columns plus `score`, a `double` that is higher for better matches (BM25). Prefer it to `like` when the user wants words or relevance.
+
+```wvlet
+val docs(id, body) = [[1, 'a columnar engine'], [2, 'an engine for small writes'], [3, null]]
+
+from docs
+apply search('engine NOT columnar', body)
+select id
+test _.rows should be [[2]]
+```
+
+- `a b` needs both words; also `a OR b`, `a NOT b`, `"a phrase"`, `prefix*`, `column: word`, and parentheses. Operators are upper case.
+- Rows aren't sorted: add `order by score desc` and a `limit`.
+- The query is a constant string, `val`, or model argument. Cast columns that aren't strings, and rename an input column named `score`.
+- A `where` before `search` changes the scores, which count all rows read; one after it doesn't.
+- `tokenizer = 'words+porter'` matches English stems, and `'trigrams'` parts of words. Chinese, Japanese, and Korean text needs no setting.
+- Runs on the wvlet engine only; DuckDB, Trino, Snowflake, and Hive fail at compile time.
+
 ## Intervals
 
 `interval_depth(start, end)` returns how many `[start, end)` intervals are open from each distinct start or end (`at`) until the next one; `interval_merge(start, end)` returns the ranges they cover.
@@ -327,6 +347,7 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `xs.transform(x -> x + 1)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(0, (acc, x) -> acc + x)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, `xs.zip_with(ys, (x, y) -> x * y)` | Lambda over array elements; the parameter has the element type |
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
+| `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]

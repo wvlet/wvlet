@@ -5,6 +5,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
@@ -496,8 +497,17 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             }
       case _ =>
         val sqlGen = SqlGenerator(formatter.config)
-        val doc    = sqlGen.render(d)
-        group(wl("execute", "sql\"\"\"" + linebreak + doc + linebreak + "\"\"\""))
+        executeSQL(sqlGen.render(d))
+
+  /** Runs generated SQL as it is, so what looks like an interpolation in it stays text */
+  private def executeSQL(sql: Doc): Doc =
+    val rendered = formatter.format(sql)
+    val body     =
+      if rendered.contains("${") then
+        lines(rendered.replace("${", "\\${").split("\n", -1).toList.map(text(_)))
+      else
+        sql
+    group(wl("execute", "sql\"\"\"" + linebreak + body + linebreak + "\"\"\""))
 
   private def update(u: Update)(using sc: SyntaxContext): Doc =
     u match
@@ -544,8 +554,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           }
       case _ =>
         val sqlGen = SqlGenerator(formatter.config)
-        val d      = sqlGen.render(u)
-        group(wl("execute", "sql\"\"\"" + linebreak + d + linebreak + "\"\"\""))
+        executeSQL(sqlGen.render(u))
 
   private def relation(r: Relation)(using sc: SyntaxContext): Doc =
     r match
@@ -933,6 +942,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         relation(u.child) /
           code(u) {
             applyHead(u.child) + ws + text(u.name) + paren(cl(u.args.map(expr)))
+          }
+      case s: TextSearch =>
+        val tokenizer =
+          Option.when(s.analyzer != TextAnalyzer.default)(
+            text(s"${TextSearch.tokenizerArg} = '${s.analyzer.name}'")
+          )
+        relation(s.child) /
+          code(s) {
+            applyHead(s.child) + ws + text(TextSearch.name) +
+              paren(cl(expr(s.query) :: s.columns.map(expr) ++ tokenizer))
           }
       case c: ConnectedComponents =>
         relation(c.child) /
@@ -1703,7 +1722,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           def doc(e: Expression): Doc =
             e match
               case s: StringPart =>
-                text(s.value)
+                text(
+                  if i.isTripleQuote then
+                    s.value.replace("${", "\\${")
+                  else
+                    // The scanner drops the backslash of \$ too, so it needs one of its own
+                    s.value.replaceAll("(?<=\\\\)\\$|\\$(?=\\{)|\"", "\\\\$0")
+                )
               case other =>
                 text("$") + brace(expr(e))
 

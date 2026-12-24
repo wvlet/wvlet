@@ -76,6 +76,7 @@ trait PhysicalSteps:
     dictionaryEntries = enabled(Optimization.DictionaryEntryScans),
     lazyStrings = enabled(Optimization.LazyDictionaryStrings),
     plainStringBytes = enabled(Optimization.PlainStringBytes),
+    flatFloatLists = enabled(Optimization.FlatFloatLists),
     selectiveRowFilters = enabled(Optimization.SelectiveScanRowFilters),
     maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
     windowSharePartitions = enabled(Optimization.WindowSharePartitions),

@@ -1,0 +1,53 @@
+-- Rows with every word of the query; NULL text matches nothing
+val sr_articles(id, title, body) = [
+  [1, 'Columnar engines', 'A columnar engine reads only the columns of a query'],
+  [2, 'Row stores', 'An engine for many small writes'],
+  [3, null, null],
+  [4, '東京タワー', '東京都港区にある']
+]
+
+from sr_articles
+apply search('columnar engine', title, body)
+select id, score > 0 as found
+test _.rows should be [[1, true]]
+;
+
+-- One word is enough with OR, and the best match comes first
+from sr_articles
+apply search('columnar OR engine', title, body)
+order by score desc
+select id
+test _.rows should be [[1], [2]]
+;
+
+-- A phrase in one column, words by their beginning, and a word to leave out
+from sr_articles
+apply search('title: "row stores" OR read* NOT small', title, body)
+select id
+order by id
+test _.rows should be [[1], [2]]
+;
+
+-- Text without spaces between words
+from sr_articles
+apply search('港区', title, body)
+select id
+test _.rows should be [[4]]
+;
+
+-- Inflected forms with the porter tokenizer, and a query from a val
+val sr_query = 'reading engines'
+
+from sr_articles
+apply search(sr_query, body, tokenizer = 'words+porter')
+select id
+test _.rows should be [[1]]
+;
+
+-- Scores count the rows of the input, so a filter before the search changes them
+from sr_articles
+where id > 1
+apply search('engine', body)
+agg _.count as n
+test _.rows should be [[1]]
+;

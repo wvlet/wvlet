@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.RemoteListing
@@ -37,6 +38,7 @@ import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.exec.AsOfOp
 import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SpillBlocks
 import wvlet.lang.engine.exec.SpillValues
@@ -464,6 +466,10 @@ private[distributed] class FragmentReader(
         P.Unnest(plan(), bexprs(), bool(), bool(), columns())
       case T.CTERef =>
         P.CTERef(local(), columns())
+      case T.Search =>
+        val child = plan()
+        val spec  = SearchSpec(opt(str()).orNull, seq(str()).toIndexedSeq, TextAnalyzer.of(str()))
+        P.SearchText(child, spec, bexprs(), columns().head, bool(), bool())
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown plan node tag ${tag}")
     end match

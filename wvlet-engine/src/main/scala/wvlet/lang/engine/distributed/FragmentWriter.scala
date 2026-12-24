@@ -607,6 +607,16 @@ private[distributed] class FragmentWriter(
         int(T.CTERef)
         local("shared CTE", cte)
         columns(cols)
+      case P.SearchText(child, spec, texts, score, parallel, topK) =>
+        int(T.Search)
+        plan(child)
+        opt(Option(spec.query))(str)
+        seq(spec.fields)(str)
+        str(spec.analyzer.name)
+        bexprs(texts)
+        columns(IndexedSeq(score))
+        bool(parallel)
+        bool(topK)
       case P.TableFunction(_, fn, _, _) =>
         throw StatusCode
           .NOT_IMPLEMENTED
