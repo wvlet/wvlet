@@ -34,7 +34,7 @@ TPC-H at scale factor 10 on one NVIDIA DGX Spark (GB10, 128 GB of memory shared 
 | Wvlet engine + GPU, `arrow` scans | 0.63–0.66 | 6.45–7.07 | 5.8–6.0x |
 | DuckDB + [Sirius](https://github.com/sirius-db/sirius), tables pinned in GPU memory | 0.92 | — | 3.8x |
 
-- Each Wvlet row shares a JVM with its own DuckDB run, and its speedup is over that run; the DuckDB row spans those runs. Wvlet uses the DuckDB settings and declared keys of the [performance page](wvlet-engine-performance.md#how-it-is-measured), and every run includes reading every result row.
+- Each Wvlet row shares a JVM with its own DuckDB run, and its speedup is over that run; the DuckDB row spans those runs. DuckDB has the settings of the [performance page](wvlet-engine-performance.md#how-it-is-measured), Wvlet is told the TPC primary keys, and every run includes reading every result row.
 - The Wvlet engine runs all 22 queries. With the GPU, it is faster than DuckDB on every query once the columns are in GPU memory.
 - All 22 queries offload joins and aggregations to the GPU; the window parts of q2 and q17, and a cross join in q2, stay on the CPU.
 - The scan format (`WVLET_GPU_SCAN_FORMAT`) only changes how columns reach the GPU, so hot runs are the same within noise. With `arrow`, the CPU decodes Parquet and hands the columns to cudf, which fills GPU memory faster for most tables but not for the largest one, lineitem: q1's first run is slower (3.4–3.7 s against 3.1–3.4 s). It also takes CPU time that cudf's reader leaves free, which is why the default stays `parquet`.

@@ -1,3 +1,7 @@
+---
+sidebar_label: Python
+---
+
 # Python SDK
 
 The Wvlet Python SDK runs Wvlet queries in your Python process on Wvlet's own [engine](../engines/wvlet-engine.md), and compiles Wvlet queries to SQL for other engines. Both use a native library bundled in the wheel.

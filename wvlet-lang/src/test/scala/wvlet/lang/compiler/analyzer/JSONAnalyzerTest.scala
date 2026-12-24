@@ -3,6 +3,7 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
+import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
 /**
@@ -119,6 +120,39 @@ class JSONAnalyzerTest extends UniTest:
         "d" -> "any",
         "e" -> "long"
       )
+  }
+
+  test("type a file by its start as by the whole file") {
+    val records = (0 until 60).map(i =>
+      if i < 40 then
+        s"""{"id": ${i}, "né": "é${i}", "s": {"a": [${i}]}}"""
+      else
+        s"""{"id": "x${i}", "late": true}"""
+    )
+    val texts = Seq(
+      records.mkString("\n")                              -> true,
+      records.mkString("\n\n", "\r\n", "\n")              -> true,
+      records.mkString("[", ",\n", "]")                   -> false,
+      records.mkString("\n")                              -> false,
+      s"""{"rows": ${records.mkString("[", ",", "]")}}""" -> false
+    )
+    val dir = FileSystem.createTempDirectory("wvlet-json")
+    try texts
+        .zipWithIndex
+        .foreach { case ((text, isJsonLines), i) =>
+          val file = dir / s"t${i}.json"
+          FileSystem.writeBytes(file, text.getBytes("UTF-8"))
+          for
+            sample <- Seq(1, 10, 41, 60, 100)
+            first  <- Seq(1, 7, 100, 1000, 100000)
+          do
+            val whole = columnTypes(JSONAnalyzer.analyzeJSONContent(text, isJsonLines, sample))
+            val typed = columnTypes(
+              JSONAnalyzer.analyzePrefix(file.path, isJsonLines, sample, first)
+            )
+            (i, sample, first, typed) shouldBe (i, sample, first, whole)
+        }
+    finally FileSystem.deleteRecursively(dir)
   }
 
 end JSONAnalyzerTest

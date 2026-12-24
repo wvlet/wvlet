@@ -1,3 +1,7 @@
+---
+sidebar_label: Wvlet Grammar
+---
+
 # Language grammar
 
 This page describes the grammar of the Wvlet query language in an ANTLR-style notation, for contributors working on the parser.

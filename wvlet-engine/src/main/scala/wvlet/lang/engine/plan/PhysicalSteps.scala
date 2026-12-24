@@ -256,6 +256,7 @@ trait PhysicalSteps:
           sampleScanParts = enabled(Optimization.SampleScanParts),
           parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
           boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
+          aboveWindows = enabled(Optimization.ParallelAboveWindows),
           configureJoin = configureJoin
         )
       else
