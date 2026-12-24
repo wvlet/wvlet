@@ -259,7 +259,6 @@ dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
-decimal types, rounding and precision	aggregate/aggregates/test_median.test	62	rows differ	d18ea51c590d	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	20	rows differ	0bbe4c8f9214	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	32	rows differ	d4927012c8fe	1
