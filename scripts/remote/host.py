@@ -252,8 +252,9 @@ def main(args):
        f"CI_GID={os.getgid()}", BIN)
     held = []
     wait_for(lambda: take_slot(held), "a free test slot")
-    record(waits_for="the machine")
-    wait_for(lambda: share_machine(held), "the machine")
+    if not os.environ.get("WVLET_TASK_LOCK"):  # else the runner of the job queue has the lock
+        record(waits_for="the machine")
+        wait_for(lambda: share_machine(held), "the machine")
     record(state="running", waits_for="", started_at=now())
 
     source, home = work / "source", work / "home"

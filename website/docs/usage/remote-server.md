@@ -239,6 +239,8 @@ See [`wvlet job`](./cli-reference.md#wvlet-job) for all options.
 - Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user. They could also read the runner's token, so give its account `serve` on that machine and nothing else.
 - The runner connects to the server, never the other way around, and only over `https` or to `localhost`, for example through an ssh tunnel.
 - `--lock <file>` makes the runner share the machine with programs outside the queue that use `flock` on the same file. An `--exclusive` task holds the lock alone, others share it, and none starts while another program waits to hold it alone (on Linux).
+- `--ssh <host>` runs the commands on another host over ssh, so that the runner and its token stay where they are, out of the commands' reach. The host needs Python 3.9 and nothing else. A command is stopped when the connection breaks.
+- A command finds `exclusive` or `shared` in `WVLET_TASK_LOCK` when the runner holds the `--lock` file for it. It must not lock that file again, or it waits for itself.
 - `--folder` is where commands run that name no folder of their own.
 - When a command ends, times out, or is canceled, the processes it left in its process group are stopped too. If a command must leave something running, start that outside the queue.
 - Ctrl-C lets the runner finish what it runs and take nothing new. A second Ctrl-C stops the commands. A runner started for the same machine takes over from the one before.

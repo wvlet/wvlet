@@ -21,7 +21,7 @@ PG_BIN="${PG_HOME}/usr/lib/postgresql/16/bin"
 export LD_LIBRARY_PATH="$(dirname "$(find "${PG_HOME}/usr/lib" -name 'libpq.so.5' | head -1)")${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="${JAVA_HOME}/bin:${PATH}"; fi
 JAVA=java
-lock="${HOME}/wvlet-bench.lock"
+lock="$(scripts/runner/bench-lock "${HOME}/wvlet-bench.lock")"
 out="${PWD}/target/oltp-host-bench"
 work="${out}/work"
 mkdir -p "${out}" "${work}"

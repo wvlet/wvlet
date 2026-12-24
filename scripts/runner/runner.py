@@ -13,6 +13,7 @@ import fcntl
 import http.client
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -112,8 +113,10 @@ def supervise():
             os._exit(0)
         try:
             env = {k: v for k, v in os.environ.items() if k != "WVLET_SERVER_TOKEN"}
+            # For commands that would take the same lock, and wait for their own task
+            env["WVLET_TASK_LOCK"] = "" if not task["lock"] else "exclusive" if task["exclusive"] else "shared"
             state["process"] = subprocess.Popen(
-                ["bash", "-c", task["command"]], cwd=task["folder"], env=env, start_new_session=True,
+                ["bash", "-c", task["command"]], cwd=os.path.expanduser(task["folder"]), env=env, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=2, stderr=2)
         except OSError as e:
             print("error", e, flush=True)
@@ -331,16 +334,16 @@ class Task:
             self.runner.forget(self)
 
     def run_command(self):
-        folder = self.spec.get("folder")
-        folder = os.path.expanduser(folder) if folder else str(self.runner.folder)
         with self.mutex:
             self.supervisor = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), "--supervise"], text=True, start_new_session=True,
+                self.runner.supervisor, text=True, start_new_session=True,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if self.stop_reason:
                 self.supervisor.stdin.close()
+        if self.runner.ssh:
+            self.tell(json.dumps(Path(__file__).read_text()))
         self.tell(json.dumps({"lock": self.runner.lock, "exclusive": self.spec["exclusive"],
-                              "command": self.spec["command"], "folder": folder}))
+                              "command": self.spec["command"], "folder": self.spec.get("folder") or self.runner.folder}))
         reader = threading.Thread(target=self.read_output, daemon=True)
         reader.start()
         self.waits = True
@@ -376,12 +379,14 @@ class Task:
         timer.cancel()
         self.supervisor.wait()
         if pid and not result:
-            # Something killed the supervisor: the command has lost the machine's lock
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            say(f"{self.id}: the process that watches the command was killed")
+            # Something killed the supervisor, and the command has lost the machine's lock. Or the ssh
+            # connection broke, which the supervisor sees
+            if not self.runner.ssh:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            say(f"{self.id}: lost the process that watches the command")
             self.stop("UNKNOWN")
         # Something the command started may have left its group and still hold the output
         reader.join(2)
@@ -402,8 +407,14 @@ class Task:
 
 
 class Runner:
-    def __init__(self, server, machine, lock, folder):
-        self.server, self.machine, self.lock, self.folder = server, machine, lock, folder
+    def __init__(self, server, machine, lock, folder, ssh):
+        self.server, self.machine, self.lock, self.folder, self.ssh = server, machine, lock, folder, ssh
+        self.supervisor = [sys.executable, os.path.abspath(__file__), "--supervise"]
+        if ssh:
+            # The first line of its input is this file, so nothing is installed there
+            start = "import json, sys; m = {'__name__': 'runner'}; exec(json.loads(sys.stdin.readline()), m); m['supervise']()"
+            self.supervisor = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                               "-o", "ServerAliveInterval=15", ssh, "exec python3 -c " + shlex.quote(start)]
         self.mutex = threading.Lock()
         self.tasks = {}
         self.heartbeat_seconds = None  # the server says
@@ -496,16 +507,21 @@ def main():
     parser.add_argument("--lock", help="a file that others lock with flock to use this machine. Tasks share it, or "
                                        "have it alone if they are exclusive")
     parser.add_argument("--folder", default=".", help="where commands run that name no folder (default: here)")
+    parser.add_argument("--ssh", metavar="HOST", help="run the commands there over ssh. The token stays here, out of "
+                                                      "their reach. --lock and --folder are paths there")
     parser.add_argument("--token-file", help="a file with the token, instead of WVLET_SERVER_TOKEN")
     args = parser.parse_args()
     url = urllib.parse.urlsplit(args.server)
     if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")):
         sys.exit("Use https, or a tunnel to localhost: whoever can change the traffic could run commands here")
     token = Path(args.token_file).read_text().strip() if args.token_file else os.environ.get("WVLET_SERVER_TOKEN")
-    if args.lock:
-        open(args.lock, "a").close()  # fail now if it can't be used
-    lock = os.path.abspath(args.lock) if args.lock else None
-    Runner(Server(args.server, token), args.machine, lock, Path(args.folder).resolve()).run()
+    lock, folder = args.lock, args.folder
+    if not args.ssh:
+        if lock:
+            open(lock, "a").close()  # fail now if it can't be used
+            lock = os.path.abspath(lock)
+        folder = os.path.abspath(folder)
+    Runner(Server(args.server, token), args.machine, lock, folder, args.ssh).run()
 
 
 if __name__ == "__main__":
