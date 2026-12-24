@@ -22,7 +22,6 @@ Only one process can open the store, so the server owns it and everything else g
 
 Then run `scripts/monitor/collect.py config.json`, with a configuration like [`config.example.json`](../scripts/monitor/config.example.json). Ctrl-C stops it and its samplers. Machines and CI can have a collector each, on different hosts: leave out `machines` or `github`. CI needs a host where `gh` is logged in, so that no token goes to a test machine.
 
-- Keep `schema.sql` out of the server's `-w` folder: the server compiles the `.sql` files there as queries.
 - A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN`, or the key in the file that `token_file` of its configuration names.
 - Each sample is a statement in the server's query list and job history, with the source `wvlet-monitor`. Views of people's queries should leave that source out, and `--job-retention` can be short on such a server.
 
