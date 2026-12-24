@@ -632,7 +632,7 @@ trait PlannerSubqueries:
     val ob         = Binder(this, BindScope(outerSchema))
     val keyNames   = pairs.indices.map(_ => hiddenName("k"))
     val innerKeys  = pairs.map(p => ib.bind(p._1)).toIndexedSeq
-    val aggCtx     = AggContext(innerScope, keyNames, innerKeys)
+    val aggCtx     = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
     items.foreach(its => requireOneColumn(its.size))
     val item = items
       .flatMap(_.headOption)

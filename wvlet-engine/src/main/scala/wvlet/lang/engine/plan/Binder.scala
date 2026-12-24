@@ -149,7 +149,9 @@ class AggContext(
     val keySources: IndexedSeq[String] = IndexedSeq.empty,
     // The rows of a group (`_`), and the sort keys that its lists are in the order of
     groupedRow: => Option[VExpr] = None,
-    listOrder: => Seq[SortKey] = Nil
+    listOrder: => Seq[SortKey] = Nil,
+    // Read a column that isn't a key as its value in the only row of each group, not as a list
+    val singleRow: Boolean = false
 ):
   val calls = mutable.ArrayBuffer.empty[AggCall]
 
@@ -157,17 +159,20 @@ class AggContext(
 
   /**
     * Whether an expression bound here calls an aggregate function. `calls` can't tell: it also has
-    * the implicit lists of columns that aren't grouping keys
+    * the implicit lists and values of columns that aren't grouping keys
     */
   def callsAggregate: Boolean = aggregated
 
   private val columnLists = mutable.Set.empty[VExpr]
 
-  /** The list of the values of `c`, a column that isn't a grouping key, in each group */
-  def columnList(c: ColRef): VExpr =
-    val list = listOf(c)
-    columnLists += list
-    list
+  /** What `c`, a column that isn't a grouping key, reads in each group: the list of its values */
+  def groupColumn(c: ColRef): VExpr =
+    if singleRow then
+      addCall(AggCall("arbitrary", Seq(c), distinct = false, filter = None, c.ptype))
+    else
+      val list = listOf(c)
+      columnLists += list
+      list
 
   /** The rows of each group, over the input of a grouping */
   def rows: Option[VExpr] = groupedRow.map(listOf)
@@ -222,7 +227,8 @@ class AggContext(
     strict,
     keySources,
     groupedRow,
-    listOrder
+    listOrder,
+    singleRow
   )
 
   def outputSchema: Schema = Schema(
@@ -973,7 +979,7 @@ class Binder(
                       e
                     )
                   case Some(c: ColRef) =>
-                    a.columnList(c)
+                    a.groupColumn(c)
                   case _ =>
                     rejectColumnLists(e, a)
                     bindExpr(e)
