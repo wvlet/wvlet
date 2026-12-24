@@ -57,7 +57,8 @@ class LogExpiryModelTest extends UniTest:
 
   end PassStorage
 
-  // Random commits, which `run` applies to a catalog. A commit that fails changes nothing
+  // Random commits. A clone or restore checks the floor when it commits, so none reads a version
+  // that the pass it lands in expires
   private class History(seed: Int):
     val rnd           = Random(seed)
     private var paths = 0
@@ -143,13 +144,18 @@ class LogExpiryModelTest extends UniTest:
                 Nil
               else
                 Seq((_: LogStorage) => RetireAll(id), adding(id, 1, files))
-            commit((_ => RestoreTable(id, name, seq, None)) +: again)
+            val restore = commit((_ => RestoreTable(id, name, seq, None)) +: again)
+            x =>
+              if seq >= x.floor.of(id) then
+                restore(x)
           }
         case 9 if tables.nonEmpty =>
           val (t, _) = pick(tables).get
           val name   = nextName()
           val at     = v.seq - rnd.nextInt(3)
-          commit(Seq(_ => CloneTable(name, t, at)))
+          x =>
+            if at >= x.floor.of(t) then
+              x.commit(Seq(CloneTable(name, t, at)))
         case 10 if rnd.nextInt(4) == 0 =>
           val name = nextName()
           val of   = pick(tables).filter(_ => rnd.nextBoolean()).map(_._1)
