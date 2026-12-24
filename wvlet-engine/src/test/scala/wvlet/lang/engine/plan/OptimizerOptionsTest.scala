@@ -106,6 +106,7 @@ class OptimizerOptionsTest extends UniTest:
         "implied_join_equalities",
         "prune_aggregates",
         "row_count_scans",
+        "footer_min_max",
         "prefix_like_selectivity",
         "eager_join_order",
         "constant_list_selectivity",

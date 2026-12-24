@@ -242,6 +242,9 @@ class LogTable(
     else
       super.partRanges(column)
 
+  // Its files may hold deleted rows
+  override def exactRange(column: String): Option[(Long, Long)] = None
+
   override def noNulls(column: String): Boolean =
     if catalogStats then
       this
