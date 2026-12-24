@@ -17,6 +17,10 @@ MAX_ATTEMPTS = 3  # for one run or log, so that a broken one doesn't hold back t
 SETTLE = 10 * 60_000  # GitHub may complete the jobs and the log of a run a little after its end
 MAX_FOUND = 1000  # GitHub returns no more runs than this for one search
 PARALLEL = 6
+MAX_KEPT = 100  # answers, to ask only whether they changed
+MAX_AGE = 120_000  # of CI data that is shown as current
+CALM = 10 * 60_000  # without a limit, until waits start short again
+CLOCKS = 5000  # GitHub's clock and this one may differ by so much
 
 
 class Unavailable(Exception):
@@ -25,6 +29,18 @@ class Unavailable(Exception):
 
 class NotFound(Unavailable):
     pass
+
+
+class Paused(Unavailable):
+    """No call may be made before `until`"""
+
+    def __init__(self, reason, until):
+        super().__init__(goes_on(reason, until))
+        self.until = until
+
+
+def goes_on(reason, until):
+    return f"{reason}. Goes on at {time.strftime('%H:%M %Z', time.localtime(until / 1000))}"
 
 
 def millis(text):
@@ -61,26 +77,101 @@ def job_rows(job, workflow):
 
 
 class GitHubApi:
-    def __init__(self, repository):
-        self.repository, self.remaining = repository, None
+    """Calls the REST API. Pauses all calls when GitHub limits them, or when only `floor` calls are left"""
+
+    def __init__(self, repository, floor=1000):
+        self.repository, self.floor = repository, floor
+        self.remaining, self.reset = None, 0  # of the login, which others use too
+        self.spent = 0  # calls that counted against the limit
+        self.pause = ("", 0)  # why, and until when
+        self.limits = 0  # answers in a row that said to wait, where calls at the same time count once
+        self.kept = collections.OrderedDict()  # path -> (etag, body)
+        self.lock = threading.Lock()
 
     def get(self, path, *options):
         """The body of an answer of the REST API"""
+        return self.request(path, *options)[2]
+
+    def json(self, path, again=False):
+        """`again` keeps the answer of a path that is asked for repeatedly, as GitHub doesn't count a call
+        that finds it unchanged"""
+        with self.lock:
+            etag, body = self.kept.get(path, (None, None))
+        status, headers, answer = self.request(path, *(["-H", f"If-None-Match: {etag}"] if etag else []))
+        if status == 304:
+            headers, answer = {"etag": etag}, body
+        if again and "etag" in headers:
+            with self.lock:
+                self.kept[path] = (headers["etag"], answer)
+                self.kept.move_to_end(path)
+                if len(self.kept) > MAX_KEPT:
+                    self.kept.popitem(last=False)
+        return json.loads(answer)
+
+    def request(self, path, *options):
+        """(status, headers, body) of a successful answer"""
+        with self.lock:
+            if now() < self.pause[1]:
+                raise Paused(*self.pause)
+            limits = self.limits
         try:
             done = subprocess.run(["gh", "api", "-i", *options, f"repos/{self.repository}/{path}"], capture_output=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise Unavailable(str(e))
         head, _, body = done.stdout.replace(b"\r\n", b"\n").partition(b"\n\n")
-        left = re.search(rb"(?im)^x-ratelimit-remaining: (\d+)", head)
-        if left:
-            self.remaining = int(left[1])
-        if done.returncode != 0:
-            error = done.stderr.decode(errors="replace").strip()[-300:] or f"exit code {done.returncode}"
-            raise (NotFound if re.search("HTTP 4(04|10)", error) else Unavailable)(error)
-        return body.decode(errors="replace")
+        first, *lines = head.decode(errors="replace").split("\n")
+        found = re.match(r"HTTP/\S+ (\d+)", first)
+        status = int(found[1]) if found else 0
+        headers = {k.lower(): v.strip() for k, _, v in (line.partition(":") for line in lines)}
+        body = body.decode(errors="replace")
+        error = done.stderr.decode(errors="replace").strip()[-300:] or f"exit code {done.returncode}"
+        with self.lock:
+            self.spent += status != 304
+            self.note_limits(status, headers, body + error, limits)
+        if status == 304 or done.returncode == 0:
+            return status, headers, body
+        raise (NotFound if re.search("HTTP 4(04|10)", error) else Unavailable)(error)
 
-    def json(self, path):
-        return json.loads(self.get(path))
+    def note_limits(self, status, headers, text, limits):
+        def number(name):
+            return int(headers[name]) if headers.get(name, "").isdigit() else None
+        remaining, reset, wait = number("x-ratelimit-remaining"), number("x-ratelimit-reset"), number("retry-after")
+        if remaining is not None:
+            self.remaining = remaining
+        if reset is not None:
+            self.reset = reset * 1000 + CLOCKS
+        if status == 429 or status == 403 and (wait is not None or remaining == 0 or "rate limit" in text.lower()):
+            if self.limits == limits:
+                self.limits += 1
+            if wait is not None:
+                until = now() + wait * 1000
+            elif remaining == 0 and self.reset > now():
+                until = self.reset
+            else:
+                until = now() + min(60 * 2 ** (max(self.limits, 1) - 1), 3600) * 1000
+            if until > self.pause[1]:
+                self.pause = ("GitHub limits the calls of this login", until)
+            raise Paused(*self.pause)
+        # Not at the first answer: one call at a time may pass where the next burst is limited again
+        if self.limits == limits and now() - self.pause[1] > CALM:
+            self.limits = 0
+        if remaining is not None and remaining <= self.floor and self.reset > max(now(), self.pause[1]):
+            self.pause = (f"Only {remaining} GitHub calls are left to this login, and its other users need them", self.reset)
+
+    def next_cycle(self, begin, interval, cost):
+        """(when, why so late) to start a cycle of `cost` calls again, so that the cycles until the limit's
+        reset take at most half of the calls above the floor"""
+        soonest = begin + interval * 1000
+        reason, until = self.pause
+        if until > now():
+            return max(soonest, until), reason
+        left = self.reset - now()
+        if self.remaining is None or left <= 0:
+            return soonest, None
+        spaced = begin + int(cost * left / max(1, (self.remaining - self.floor) / 2))
+        if spaced <= soonest:
+            return soonest, None
+        return max(soonest, min(spaced, self.reset)), f"Only {self.remaining} GitHub calls are left to this login"
 
 
 class GitHub(threading.Thread):
@@ -93,15 +184,17 @@ class GitHub(threading.Thread):
         self.interval, self.days = config.get("interval", 60), config.get("days", 14)
         # Calls per hour left to the other users of the login
         self.reserve = config.get("reserve", 2500)
-        self.server, self.api = server, api or GitHubApi(self.repository)
+        self.server, self.api = server, api or GitHubApi(self.repository, config.get("floor", 1000))
         self.stopping = stopping
         self.known, self.reachable = {}, None  # run id -> what was recorded last
         self.failures = collections.Counter()  # by run id and job id
+        self.cost = 0  # calls that following the live runs took the last time
+        self.followed_at = 0  # when that last succeeded
         self.workers = concurrent.futures.ThreadPoolExecutor(PARALLEL)
 
     def run(self):
         while not self.stopping.is_set():
-            begin = time.time()
+            begin = now()
             try:
                 self.cycle()
                 if self.reachable is not True:
@@ -113,9 +206,20 @@ class GitHub(threading.Thread):
                 if self.reachable is not False:
                     say(self.name_, "can't be recorded now, will retry:", repr(e))
                 self.reachable = False
-                if isinstance(e, Unavailable):  # else the Wvlet server failed, which says nothing about GitHub
+                # rest() reports a pause once the data is old
+                if isinstance(e, Unavailable) and not isinstance(e, Paused):  # else the Wvlet server failed, which says nothing about GitHub
                     self.source(reachable=False, checked_at=now(), error=str(e)[-300:])
-            self.stopping.wait(max(1, self.interval - (time.time() - begin)))
+            self.rest(*self.api.next_cycle(begin, self.interval, self.cost))
+
+    def rest(self, until, reason):
+        """Waits, and says why once the data is no longer current. Without a word for some minutes, readers
+        would take the collector for dead"""
+        until = max(until, now() + 1000)
+        while (left := until - now()) > 0:
+            if reason and now() - self.followed_at >= MAX_AGE:
+                self.source(reachable=False, checked_at=now(), error=goes_on(reason, until))
+            if self.stopping.wait(min(left, 60_000) / 1000):
+                return
 
     def source(self, **values):
         try:
@@ -132,7 +236,12 @@ class GitHub(threading.Thread):
         if not self.known:
             for r in self.server.read("from monitor.ci_runs where state != 'ended' select run_id, updated_at, state"):
                 self.known[r["run_id"]] = (r["updated_at"], r["state"])
-        self.follow_live_runs()
+        spent = self.api.spent
+        try:
+            self.follow_live_runs()
+        finally:
+            self.cost = self.api.spent - spent
+        self.followed_at = begin
         self.source(reachable=True, checked_at=now(), last_seen_at=begin, error="")
         self.list_missed_runs(begin)
         self.fetch_logs()
@@ -142,11 +251,11 @@ class GitHub(threading.Thread):
         found = {}
         # The last two find old runs that someone started again
         for query in ("", "&status=in_progress", "&status=queued"):
-            for run in self.api.json(f"actions/runs?per_page=100{query}")["workflow_runs"]:
+            for run in self.api.json(f"actions/runs?per_page=100{query}", again=True)["workflow_runs"]:
                 found.setdefault(run["id"], run)
         for run_id in [i for i, (_, state) in self.known.items() if state != "ended" and i not in found]:
             try:
-                found[run_id] = self.api.json(f"actions/runs/{run_id}")
+                found[run_id] = self.api.json(f"actions/runs/{run_id}", again=True)
             except NotFound:
                 self.record_deleted(run_id)
         rows = [run_row(r, self.repository) for r in found.values()]
@@ -161,6 +270,9 @@ class GitHub(threading.Thread):
     def record_jobs(self, runs):
         """Records the jobs of runs, and which ended runs are complete"""
         errors = [e for e in self.workers.map(self.try_record_jobs_of, runs) if e]
+        for e in errors:
+            if isinstance(e, Paused):
+                raise e
         if errors and len(errors) == len(runs):
             raise errors[0]  # not the fault of one run
 
@@ -173,6 +285,8 @@ class GitHub(threading.Thread):
                 self.record_jobs_of(run)
         except NotFound:
             self.record_deleted(run["run_id"])
+        except Paused as e:
+            return e  # not the fault of the run
         except Unavailable as e:
             self.failures[run["run_id"]] += 1
             return e
@@ -182,7 +296,8 @@ class GitHub(threading.Thread):
         if run["conclusion"] not in NO_JOBS:
             jobs, page = [], 1
             while True:
-                answer = self.api.json(f"actions/runs/{run['run_id']}/jobs?filter=all&per_page=100&page={page}")
+                answer = self.api.json(f"actions/runs/{run['run_id']}/jobs?filter=all&per_page=100&page={page}",
+                                       again=run["state"] != "ended")
                 jobs += answer["jobs"]
                 if len(jobs) >= answer["total_count"] or not answer["jobs"]:
                     break
@@ -248,6 +363,8 @@ class GitHub(threading.Thread):
     def fetch_log(self, job_id):
         try:
             parts, cut = log_parts(self.api.get(f"actions/jobs/{job_id}/logs", "--allow-escape-sequences"))
+        except Paused:
+            raise  # not the fault of the log, which stays requested
         except Unavailable as e:
             if self.stopping.is_set():
                 return

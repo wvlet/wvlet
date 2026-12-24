@@ -30,6 +30,7 @@
     "repository": "owner/name",
     "interval": 60,
     "days": 14,
-    "reserve": 2500
+    "reserve": 2500,
+    "floor": 1000
   }
 }
