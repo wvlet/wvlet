@@ -1,6 +1,6 @@
 # What `group by` returns
 
-Status: draft for review, with a local prototype for DuckDB and the Wvlet engine. Decided: a grouping returns key → rows, a plain column is the group's list, and the CLI may show `arbitrary(…)` for convenience.
+Status: implemented for DuckDB, the Wvlet engine, and Trino. A grouping returns key → rows, a plain column is the group's list, and the CLI may show `arbitrary(…)` for convenience. The behavior is described in [`website/docs/syntax/aggregation.md`](../website/docs/syntax/aggregation.md) and [`design/sql-semantics.md`](../design/sql-semantics.md); this note keeps the reasons and the measurements.
 
 ## Goals
 
@@ -108,7 +108,7 @@ All rows whose key is NULL form one group, as in GROUP BY and in Scala's `groupB
 
 ### Order of rows inside a group
 
-Scala's `groupBy` keeps the input order in each group. SQL doesn't, and DuckDB documents that `list` without an ORDER BY can be non-deterministic. The rows are unordered, like any relation, unless the input of the `group by` is sorted: `order by ts | group by user` keeps the order in each group, written out as `list(… order by ts)`. The same holds for a column list (`price`). A `where` or `limit` between the two keeps the order. Aggregates written in the query, such as `price.first`, don't get the sort keys.
+Scala's `groupBy` keeps the input order in each group. SQL doesn't, and DuckDB documents that `list` without an ORDER BY can be non-deterministic. The rows are unordered, like any relation, unless the input of the `group by` is sorted: `order by ts | group by user` keeps the order in each group, written out as `list(… order by ts)`. The same holds for a column list (`price`). A `where` or `limit` between the two keeps the order. Aggregates written in the query that depend on the order, such as `price.first`, get the sort keys too.
 
 ### Memory
 
@@ -250,20 +250,19 @@ Results:
 - **The rows are right where checked.** For 21 of the 24 prefixes that used to fail, the rows in the groups add up to the input rows (under a rollup, those of the total). One has a HAVING, which drops groups; the two others hit the limits described under Memory.
 - `SqlFoldConformanceTest` passes with the fixture unchanged.
 
-One rule in this note is not met: on the engine, `group by k | order by k | limit 3 | select k` still collects the rows and then drops them, since no pass removes an unread aggregate below a sort. DuckDB does remove it, and the engine does for `count`, `agg`, and `select` directly after the grouping. That pass is needed before shipping; under [`design/engine.md`](../design/engine.md) it is a new `Optimization` toggle.
+The rows that nothing reads are not built on the engine either: `prune_aggregates` drops the call through a sort, a limit, and a filter (`EnginePruneColumnsTest`).
+
+## After the prototype
+
+- The order of a sorted input and the structs of a join hold through `select`, `add`, `exclude`, `rename`, `shift`, and `limit`. A sort key that an operator drops is carried to the `group by` as a hidden column, and so are the structs, since a subquery hides the names of the inputs. After a `select` over a join the rows are flat: it makes a new relation.
+- Values read above a `limit` or a sort of the groups are computed where the groups are (`SelectOverGroups`).
+- Trino returns the rows. A run on Trino 484 kept names, types, NULLs, and order with `row(x as "x")`, which needs Trino 479. A cast to a named row type also works on older versions, but turned `timestamp(6)` into `timestamp(3)` where Wvlet doesn't know the precision.
+- The other targets fail at compile time where a query reads the rows or a list.
 
 Left out:
 
-- Trino, Snowflake, Hive, and the others still return `arbitrary` per column, with today's failures. There is no compile-time error yet.
-- `_` inside a larger expression (`array_length(_)`): only `_` and `_ as items` as a whole item are read as the rows. `add _.count` fails as before.
-- A plain column inside a larger expression (`array_distinct(price)`): the engine reads the list, but the generated SQL still passes the column as it is.
+- `_` and plain columns inside a larger expression (`array_length(_)`, `array_distinct(price)`), and `add _.count`.
+- `agg` directly after a rollup, and on the engine a join after a grouping that names the left table.
 - Operators within a group.
-- The order of a sorted input across other operators than `where` and `limit` (`order by ts | select user, ts | group by user`).
-- A struct per input when a `limit` or another operator stands between a join and its `group by`: the rows are flat there.
-- The web UI and the server's clients get the rows, with no sample view.
-- `agg` directly after a rollup still fails on both targets, as today.
-- On the engine, a join after a grouping that names the left table (`join u on t.k = u.k`) still fails with "Column not found: t.k", as today.
-- The type of a join's row, which is still flat in `AggregationType`, and a clash of `_` with a key.
-- Display: DuckDB's nested type is shown garbled in the result header (`struct($k?,string,…)?`), and two keys with the same name (`group by a.k, b.k`) show wrong values in the REPL's box, though the rows are right.
-- SQL printed for the Wvlet engine itself (`compile -t wvlet`) uses DuckDB's `struct_pack`, which the engine's SQL route rejects ("The engine's functions have no argument named k"), so that text no longer runs there for a bare grouping, while the `arbitrary` text did. Wvlet queries on the engine don't go through SQL text.
-- Docs, the bundled skill, and `design/sql-semantics.md`, until the design is settled.
+- How the web UI shows grouped rows, and the header of nested types in the REPL.
+- SQL printed for the Wvlet engine itself (`compile -t wvlet`) uses DuckDB's `struct_pack`, which the engine's SQL route rejects.
