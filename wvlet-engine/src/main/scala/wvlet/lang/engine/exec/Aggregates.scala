@@ -71,7 +71,8 @@ case class AggCall(
     routedFilter: Boolean = false,
     byteMinMax: Boolean = false
 ) extends Identified:
-  def id: ExprId = ExprId.of(
+  // Kept: binding compares each aggregate of a query with all the ones before it
+  lazy val id: ExprId = ExprId.of(
     "agg",
     ptype,
     (name, distinct, order.map(d => (d.ascending, d.nullsFirst)), filter.isDefined),
