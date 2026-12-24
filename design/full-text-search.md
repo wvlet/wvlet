@@ -26,6 +26,14 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - A row whose text is NULL has length 0 and still counts in `liveRowCount`.
 - `SearchMatcherTest` compares sources split and deleted at random with one scan. A new source gets the same test.
 
+## Segments of L-Store files
+
+`TextSegment` (`wvlet.lang.lstore.index`) is the index of one data file. [lstore-format.md](lstore-format.md#index-files) owns its bytes, names, declaration, and garbage collection.
+
+- `TextIndexes` builds segments, and `LogWarehouse.createTextIndex`, `buildTextIndex`, and `dropTextIndex` are the procedures. A write builds the segments of its files after its commit (`log_text_index_build`), looking from the newest file back. A failure there only logs a warning, as the file is scanned.
+- A build encodes groups of up to 2^20 rows on several threads, as many as half the heap allows at 512 MB each. The bytes may depend on how the scan cuts its batches, but the postings don't.
+- `TextSegmentTest` compares a segment with `ScannedPostings` over random rows, and changes every byte. `TextIndexesTest` runs random histories of writes, column changes, branches, restores, and expiry, and compares every segment with its data file after each step; after a change to garbage collection or builds, run more with `LSTORE_INDEX_SEEDS=0-199`.
+
 ## Scores
 
 - Scoring takes two passes: the `SearchStatistics` of all sources are added, and only then is a row scored. They are integers over the live rows, so scores are the same bits however the rows are split. A phrase's row count includes rows that don't match the query.

@@ -402,7 +402,7 @@ Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
 | `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
-| `stage x = sh"cmd ${p}"` | A shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Checked, but nothing runs it yet |
+| `stage x = sh"cmd ${p}"` | A shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server --machines`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]
@@ -484,6 +484,8 @@ create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.changesets (one row per transaction), system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
+call create_text_index('articles', columns: 'title, body')  -- keep a text index (tokenizer: 'words+porter' to choose one); writes keep it up to date. search doesn't read it yet
+call build_text_index('articles')          -- build it for files that lack it (rebuild: true for all); call drop_text_index('articles') removes it
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)

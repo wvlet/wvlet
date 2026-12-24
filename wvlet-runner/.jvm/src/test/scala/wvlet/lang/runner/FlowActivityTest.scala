@@ -109,6 +109,14 @@ class FlowActivityTest extends UniTest:
     output("echo") shouldBe "a"
     output("stage") shouldBe "investigate"
 
+    val inline = runFlow(
+      """flow Inline = {
+        |  stage work = from [['x'], ['y']] as t(k) | for each _.k activity 'test.echo'
+        |}""".stripMargin,
+      activityExecutors = List(executor)
+    )
+    stageRows(inline, "work").map(_("item_key")) shouldBe List("x", "y")
+
     // Downstream stages read the item results like any stage output
     stageRows(result, "done").size shouldBe 3
   }

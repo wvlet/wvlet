@@ -20,6 +20,7 @@ import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.*
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.server.monitor.PeriodicAudit
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ThreadUtil
@@ -88,6 +89,12 @@ class MachineTasks(
 
   private val logs = TaskLogs(s"${store.config.dir}/${LogFolder}", config.logs)
 
+  // What tasks wrote to $WVLET_OUTPUT. Flows read it once the task has ended
+  private val outputs = TaskLogs(
+    s"${store.config.dir}/${OutputFolder}",
+    config.logs.copy(perTask = MaxOutputBytes)
+  )
+
   // Runners, and readers that follow a log, call every few seconds
   private val pollAudit = PeriodicAudit(audit, TimeUnit.HOURS.toMillis(1), clock)
   private val timer     = Executors.newSingleThreadScheduledExecutor(
@@ -138,7 +145,8 @@ class MachineTasks(
 
   private[job] def sweepLogs(): Unit =
     try
-      logs.sweep(id => store.get(id).map(!_.state.isFinished))
+      for files <- Seq(logs, outputs) do
+        files.sweep(id => store.get(id).map(!_.state.isFinished))
     catch
       case NonFatal(e) =>
         warn(s"Could not delete old logs of tasks: ${e.getMessage}")
@@ -146,9 +154,31 @@ class MachineTasks(
   private def isAllowed(p: Principal, machine: String, privilege: Privilege): Boolean =
     access.isAllowAll || access.check(p, SecurableObject.machine(machine), privilege)
 
+  /** The commands of `sh"..."` stages, for runs of `owner`; None if the server has no machines */
+  def commandsOf(owner: Principal, outlivesRun: Boolean): Option[CommandRunner] =
+    Option.when(config.isEnabled)(MachineCommands(this, owner, outlivesRun))
+
   // The machines a task names. Its benchmark cores are part of a machine, with the same grants
-  private def askedFor(task: TaskSpec): Seq[String] =
-    task.machine.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+  private def askedFor(task: TaskSpec): Seq[String] = machinesOf(task.machine)
+
+  private def machinesOf(name: Option[String]): Seq[String] =
+    name.fold(config.names)(t => Seq(config.resolve(t).fold(t)(_._1)))
+
+  /** Whether `p` may run tasks on the machine, or on one of them all */
+  def mayRun(p: Principal, machine: Option[String]): Boolean =
+    access.refresh()
+    machinesOf(machine).exists(m =>
+      config.machines.contains(m) && isAllowed(p, m, Privilege.run_task)
+    )
+
+  /**
+    * Fails unless `p` may run tasks on each of `machines`, and on all there are for None. Who
+    * deploys a project chooses the commands that its runs start as another user
+    */
+  def requireDeploy(p: Principal, machines: Set[Option[String]]): Unit =
+    if machines.nonEmpty && !access.isAllowAll && !access.isAdmin(p) then
+      requireEnabled()
+      machines.toSeq.flatMap(machinesOf).distinct.sorted.foreach(m => requireRunTask(p, Seq(m)))
 
   private def mayRunOn(p: Principal, task: TaskSpec): Seq[String] = askedFor(task)
     .filter(config.machines.contains)
@@ -276,10 +306,7 @@ class MachineTasks(
       refuse("A command can't hold a NUL character")
     // Without quoting it
     if texts.exists(CommandSecrets.isIn) then
-      refuse(
-        "The command seems to hold a secret, which the job history would keep. Have the command " +
-          "read it from a file on the machine, or from a variable set there"
-      )
+      refuse(SecretInCommand)
     if task.cpus < 1 || task.memoryBytes < 1 then
       refuse("A task needs at least 1 CPU and some memory")
     if task.exclusive && needsOf(task).bench then
@@ -319,17 +346,46 @@ class MachineTasks(
         requireRunTask(caller, asked)
       else
         report(caller, asked, allowed = true)
-      tasks
-        .get(job.jobId)
-        .foreach { t =>
-          if t.isRunning then
-            store.write(Seq(JobWrite.RequestCancel(job.jobId, t.job.attemptId, now)))
-            reload(t)
-          else
-            end(t, JobState.CANCELED, None, Some(s"Canceled by ${caller}"))
-            dispatch()
-        }
+      stop(job.jobId, s"Canceled by ${caller}")
     }
+
+  private def stop(jobId: String, reason: String): Unit = tasks
+    .get(jobId)
+    .foreach { t =>
+      if t.isRunning then
+        store.write(Seq(JobWrite.RequestCancel(jobId, t.job.attemptId, now)))
+        reload(t)
+      else
+        end(t, JobState.CANCELED, None, Some(reason))
+        dispatch()
+    }
+
+  /**
+    * Cancels a task with the run that submitted it, also when `owner` may not run tasks any more.
+    * Returns the job as it is now
+    */
+  def withdraw(jobId: String, owner: Principal): Option[JobInfo] = lock.synchronized {
+    stop(jobId, s"Canceled with the flow run of ${owner}")
+    store.get(jobId)
+  }
+
+  /** The job of a task, if the store still has it */
+  def find(jobId: String): Option[JobInfo] = store.get(jobId).filter(_.kind == JobKind.TASK)
+
+  /**
+    * Waits until a task has ended, and returns its job if the store still has it
+    *
+    * @throws InterruptedException
+    *   if the server stops before
+    */
+  def awaitEnd(jobId: String): Option[JobInfo] =
+    lock.synchronized {
+      while tasks.contains(jobId) && !closed do
+        lock.wait(TickMillis)
+      if tasks.contains(jobId) then
+        throw InterruptedException("The server stops")
+    }
+    find(jobId)
 
   /** Why each waiting task doesn't run yet */
   def waitingReasons: Map[String, String] = lock.synchronized {
@@ -548,15 +604,27 @@ class MachineTasks(
       moved.map(_.job.jobId).toSet
 
   /** Adds output of a running task to its log */
-  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended =
+  def appendLog(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(logs, runner, r)
+
+  /** Adds to what a running task wrote to `$WVLET_OUTPUT` */
+  def appendOutput(runner: Principal, r: TaskLogAppend): TaskLogAppended = append(
+    outputs,
+    runner,
+    r
+  )
+
+  /** What a task wrote to `$WVLET_OUTPUT` */
+  def outputOf(jobId: String): Option[String] = Some(outputs.readAll(jobId)).filter(_.nonEmpty)
+
+  private def append(files: TaskLogs, runner: Principal, r: TaskLogAppend): TaskLogAppended =
     requireServe(runner, r.machine)
     if lock.synchronized(held(r.machine, r.attempt).exists(_.isRunning)) then
       try
-        TaskLogAppended(true, logs.append(r.attempt.jobId, r.offset, r.text))
+        TaskLogAppended(true, files.append(r.attempt.jobId, r.offset, r.text))
       catch
         // The runner would send it again and again, and never report the end of the task
         case NonFatal(e) =>
-          warn(s"Could not keep the log of ${r.attempt.jobId}: ${e.getMessage}")
+          warn(s"Could not keep the output of ${r.attempt.jobId}: ${e.getMessage}")
           TaskLogAppended(false)
     else
       TaskLogAppended(false)
@@ -597,7 +665,11 @@ class MachineTasks(
           val (state, code, error) =
             r.outcome match
               case TaskOutcome.EXITED if r.exitCode.contains(0) =>
-                (JobState.FINISHED, None, None)
+                if outputs.sizeOf(r.attempt.jobId) == r.outputBytes then
+                  (JobState.FINISHED, None, None)
+                else
+                  val text = "The server could not keep what the command wrote to $WVLET_OUTPUT"
+                  (JobState.FAILED, Some(StatusCode.TASK_FAILED), Some(text))
               case TaskOutcome.EXITED =>
                 val text = s"The command ended with exit code ${r.exitCode.getOrElse("unknown")}"
                 (JobState.FAILED, Some(StatusCode.TASK_FAILED), said.orElse(Some(text)))
@@ -614,6 +686,8 @@ class MachineTasks(
           applied
         }
     }
+
+  end finished
 
   // A runner's message may quote the command's output
   private def cleaned(error: String): String =
@@ -648,6 +722,7 @@ class MachineTasks(
         .head
     tasks -= id
     placement.remove(id)
+    lock.notifyAll()
     logs.wakeUp()
     applied
 
@@ -751,6 +826,10 @@ object MachineTasks:
   // How long a machine counts as locked after a task last waited for its lock
   private val LockMemoryMillis = TimeUnit.MINUTES.toMillis(5)
 
+  private[job] val SecretInCommand: String =
+    "The command seems to hold a secret, which the job history would keep. Have the command read " +
+      "it from a file on the machine, or from a variable set there"
+
   /** The longest time a call waits */
   val MaxPollMillis: Long = 5000L
 
@@ -759,7 +838,11 @@ object MachineTasks:
 
   private val MaxReplaced = 100
 
-  private val LogFolder           = "task-logs"
+  private val LogFolder    = "task-logs"
+  private val OutputFolder = "task-outputs"
+
+  // As in scripts/runner/runner.py. An item of a flow holds it, and a row of the stage's table
+  private val MaxOutputBytes      = 1L << 20
   private val LogSweepMinutes     = 10L
   private val TickMillis          = 1000L
   private val MaxWaiting          = 1000

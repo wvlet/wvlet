@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.access.AccessControl
@@ -302,7 +303,8 @@ object FlowRunLauncher extends LogSupport:
         waitForRunSlot = run.waitForRunSlot,
         isCancelRequested = run.isCancelRequested,
         stageSlots = run.stageSlots,
-        typeStage = typeStage
+        typeStage = typeStage,
+        commandRunner = run.commandRunner
       )
       val result =
         try
@@ -343,6 +345,8 @@ end FlowRunLauncher
   *   Where the run's stages get the slots their queries run in
   * @param cluster
   *   The cluster that stages on the in-process wvlet engine must run on; None to run them here
+  * @param commandRunner
+  *   Runs the commands of `sh"..."` stages, which fail without one
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -353,8 +357,11 @@ case class FlowRunOptions(
     waitForRunSlot: Boolean = false,
     isCancelRequested: () => Boolean = () => false,
     stageSlots: StageSlots = StageSlots.unlimited,
-    cluster: Option[PlanAccelerator] = None
+    cluster: Option[PlanAccelerator] = None,
+    commandRunner: Option[CommandRunner] = None
 ):
+  def withCommandRunner(r: CommandRunner): FlowRunOptions     = copy(commandRunner = Some(r))
+  def noCommandRunner(): FlowRunOptions                       = copy(commandRunner = None)
   def withRunTime(t: ZonedDateTime): FlowRunOptions           = copy(runTime = Some(t))
   def noRunTime(): FlowRunOptions                             = copy(runTime = None)
   def withRunId(id: String): FlowRunOptions                   = copy(runId = Some(id))

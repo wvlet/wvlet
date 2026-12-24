@@ -167,7 +167,8 @@ object FlowLowering:
     *   The activity this stage invokes on its input. The body then computes the activity input
     *   rather than the stage output
     * @param shell
-    *   The shell command of the stage. The body then is the input of its `for each`
+    *   The shell command of the stage (with `_.column` references resolved). The body then is the
+    *   input of its `for each`
     */
   case class LoweredStage(
       stage: StageDef,
@@ -245,7 +246,12 @@ object FlowLowering:
                 setActivity(ActivitySpec(activityTypeOf(a), None))
                 a.child
               case s: FlowShell =>
-                shell = Some(s)
+                shell = Some(
+                  s.copy(
+                    forEachKey = s.forEachKey.map(resolveContextRefs),
+                    command = s.command.copy(parts = s.command.parts.map(resolveContextRefs))
+                  )
+                )
                 s.child
             }
             .transformUp {

@@ -48,6 +48,11 @@ class MachineApiImpl(tasks: MachineTasks) extends MachineApi:
   override def appendLog(request: TaskLogAppend, attributes: RequestAttributes): TaskLogAppended =
     answer(tasks.appendLog(principalOf(attributes), request))
 
+  override def appendOutput(
+      request: TaskLogAppend,
+      attributes: RequestAttributes
+  ): TaskLogAppended = answer(tasks.appendOutput(principalOf(attributes), request))
+
   override def finishTask(
       request: TaskFinishRequest,
       attributes: RequestAttributes

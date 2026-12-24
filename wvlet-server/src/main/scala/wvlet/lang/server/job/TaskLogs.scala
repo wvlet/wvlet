@@ -124,6 +124,9 @@ class TaskLogs(dir: String, val limits: TaskLogLimits = TaskLogLimits()) extends
       )
   }
 
+  /** All of a log, which must fit in memory */
+  def readAll(jobId: String): String = read(jobId, Some(0L), limits.perTask.toInt).text
+
   /** Waits until a log has more than `offset` bytes, `isDone`, or `millis` passed */
   def await(jobId: String, offset: Long, millis: Long)(isDone: => Boolean): Unit =
     val until = System.nanoTime() + millis * 1000000L

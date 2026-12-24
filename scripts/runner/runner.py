@@ -15,9 +15,12 @@ import json
 import os
 import select
 import shlex
+import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -35,6 +38,7 @@ SILENCE = 60  # seconds without one after which it stops its command
 LOG_REQUEST = 40 * 1024  # bytes of JSON. The server reads requests of up to 64 KB
 LOG_TAIL = 256 * 1024  # bytes kept of the end of an output that is too long
 LOG_DELAY = 1.0  # seconds, so that lines are sent together
+MAX_OUTPUT = 1 << 20  # bytes of $WVLET_OUTPUT, as in MachineTasks.scala
 # Whatever the ssh configuration says, commands get no agent and no port of this host
 SSH = ["ssh", "-T", "-a", "-x", "-S", "none", "-o", "ClearAllForwardings=yes", "-o", "BatchMode=yes",
        "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
@@ -291,6 +295,26 @@ class BenchCores:
                 + ", ".join(f"{seconds:.0f} CPU seconds ({name})" for name, seconds in most))
 
 
+def read_file_output(path):
+    """What the command wrote to $WVLET_OUTPUT, for the runner. It may have put anything there"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {"text": ""}
+    except OSError as e:
+        return {"error": f"Can't read $WVLET_OUTPUT: {e.strerror}"}
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {"error": "$WVLET_OUTPUT is no file any more"}
+        data = f.read(MAX_OUTPUT + 1)
+    if len(data) > MAX_OUTPUT:
+        return {"error": "The command wrote more than 1 MB to $WVLET_OUTPUT"}
+    try:
+        return {"text": data.decode()}
+    except UnicodeDecodeError:
+        return {"error": "What the command wrote to $WVLET_OUTPUT isn't UTF-8 text"}
+
+
 def supervise():
     """Holds the machine's lock around one command. The runner closes stdin to stop it, and so does
     the end of the runner itself, however it comes. A network can also drop without a word, so it
@@ -362,6 +386,7 @@ def supervise():
                 shared = SharedCores(path + ".cores", task["benchCores"])
     print("locked", flush=True)
     go.wait()
+    folder = ""
     with mutex:
         if state["stopped"]:
             os._exit(0)
@@ -370,6 +395,10 @@ def supervise():
             # For commands that would take the same lock, and wait for their own task
             env["WVLET_TASK_LOCK"] = ("" if not task["lock"] else "exclusive" if task["exclusive"]
                                       else "bench" if bench else "shared")
+            # Of the account that runs the command, and for nobody else
+            folder = tempfile.mkdtemp(prefix="wvlet-task-")
+            env["WVLET_OUTPUT"] = os.path.join(folder, "output")
+            open(env["WVLET_OUTPUT"], "w").close()
             if task.get("onBenchCores") and not bench:
                 raise OSError("Benchmark cores need Linux, and a runner with --lock")
             if bench:
@@ -379,6 +408,7 @@ def supervise():
                 stdin=subprocess.DEVNULL, stdout=2, stderr=2)
         except OSError as e:
             print("error", e, flush=True)
+            shutil.rmtree(folder, ignore_errors=True)
             os._exit(0)
     session = state["process"].pid
     if shared:
@@ -401,6 +431,11 @@ def supervise():
         watcher.join()
         bench.look(session)
         print(bench.summary(), file=sys.stderr, flush=True)
+    output = read_file_output(env["WVLET_OUTPUT"])
+    shutil.rmtree(folder, ignore_errors=True)
+    # A runner that started before this file was replaced doesn't know this answer
+    if code == 0 and task.get("output"):
+        print("output", json.dumps(output), flush=True)
     # As the shell reports a signal
     print("exit", code if code >= 0 else 128 - code, flush=True)
     os._exit(0)
@@ -599,6 +634,18 @@ class Task:
             if not self.output.has_more():
                 time.sleep(LOG_DELAY)
 
+    def send_file_output(self, text):
+        """Sends what the command wrote to $WVLET_OUTPUT. False if the server doesn't take it"""
+        rest = Output(MAX_OUTPUT + 2 * LOG_TAIL)  # so that nothing is left out
+        rest.add(text)
+        rest.close()
+        while self.is_wanted() and (part := rest.next()):
+            answer = self.runner.server.insist(
+                "appendOutput", self.request(offset=part[0], text=part[1]), self.is_wanted)
+            if not answer or not answer["accepted"] or not rest.acknowledge(answer["size"]):
+                return False
+        return True
+
     def run(self):
         try:
             self.run_command()
@@ -617,7 +664,7 @@ class Task:
                 self.supervisor.stdin.close()
         if self.runner.ssh:
             self.tell(json.dumps(Path(__file__).read_text()))
-        self.tell(json.dumps({"lock": self.runner.lock, "exclusive": self.spec["exclusive"], **self.cores,
+        self.tell(json.dumps({"lock": self.runner.lock, "exclusive": self.spec["exclusive"], **self.cores, "output": True,
                               "command": self.spec["command"], "folder": self.spec.get("folder") or self.runner.folder}))
         self.is_fed = True
         reader = threading.Thread(target=self.read_output, daemon=True)
@@ -648,11 +695,13 @@ class Task:
         timer.daemon = True
         timer.start()
         self.tell("go")
-        pid, result = None, ""
+        pid, result, output = None, "", {"text": ""}
         for line in self.supervisor.stdout:
             kind, _, rest = line.strip().partition(" ")
             if kind == "pid":
                 pid = int(rest)
+            elif kind == "output":
+                output = json.loads(rest)
             else:
                 result = line.strip()
                 break
@@ -682,13 +731,22 @@ class Task:
         if self.stop_reason:
             outcome, error = self.stop_reason, None
         elif kind == "exit":
-            outcome, error = "EXITED", None
+            outcome, error = "EXITED", output.get("error")
         else:
             outcome, error = "NOT_STARTED", rest or "The process that watches the command ended"
         say(f"{self.id}: {outcome.lower().replace('_', ' ')}", "" if code is None else f"with exit code {code}")
+        size = 0
+        if outcome == "EXITED" and code == 0:
+            if not error and not self.send_file_output(output["text"]):
+                error = "The server didn't take what the command wrote to $WVLET_OUTPUT"
+            if error:
+                code = None  # with 0, it would count as succeeded
+            else:
+                size = len(output["text"].encode())
         if self.is_wanted():
             self.runner.server.insist(
-                "finishTask", self.request(outcome=outcome, exitCode=code, error=error), self.is_wanted)
+                "finishTask", self.request(outcome=outcome, exitCode=code, error=error, outputBytes=size),
+                self.is_wanted)
 
 
 class Runner:

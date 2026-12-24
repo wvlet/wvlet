@@ -18,6 +18,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.index.IndexFiles
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.log.LogSupport
@@ -53,9 +54,9 @@ case class Orphans(
 
 /**
   * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
-  * `segments/`, `staging/`, `merges/`, `roots/`, `retention/`, `subscriptions/`, and Iceberg export
-  * folders that nothing names, and the logs and roots of dropped branches, once they are older than
-  * the grace period by their storage modification time.
+  * `indexes/`, `segments/`, `staging/`, `merges/`, `roots/`, `retention/`, `subscriptions/`, and
+  * Iceberg export folders that nothing names, and the logs and roots of dropped branches, once they
+  * are older than the grace period by their storage modification time.
   *
   * Named: every file and partition set the log of a live branch references at any version (expiry
   * deletes those), the data files an Iceberg export names, the files of a staged changeset still
@@ -106,11 +107,24 @@ object CatalogOrphans extends LogSupport:
           i.size
       }
 
+    // Before the data files: a file with an index was there, so if it isn't listed below, it was
+    // deleted, and no file gets its name again (`IndexSegments.lean`, `collect_gone`)
+    val indexFiles = storage
+      .listInfo(IndexFiles.Folder)
+      .toList
+      .flatMap((p, info) =>
+        IndexFiles.parse(p).map((data, suffix) => IndexFile(p, info, data, suffix))
+      )
+    val indexed      = indexFiles.map(_.dataPath).toSet
+    val stillIndexed = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
+
     // The data files to look at after the pass of record `r`. A database has far more data files than
     // other files, so the listing keeps only these: not those within the grace period, which stay
     // anyway
     def dataFiles(r: Option[PassRecord]): Seq[(String, Option[LogFileInfo])] =
       storage.listInfoWhere("data/") { (p, info) =>
+        if indexed.contains(p) then
+          stillIndexed.add(p)
         info.exists { i =>
           i.modifiedMillis < cutoff &&
           r.forall(r => i.modifiedMillis >= r.cutoffMillis - marginMillis || r.held.contains(p))
@@ -218,6 +232,22 @@ object CatalogOrphans extends LogSupport:
       .sortBy((p, _) => (isRootFile(p), p))
     val (setFiles, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
+    // Indexes after their data files, and those that no table declares any more
+    files.foreach((p, _) => stillIndexed.remove(p))
+    // None while a table declares an index that this build doesn't know: any segment may be of it
+    lazy val declared: Option[Set[String]] =
+      val properties = live.flatMap(tableProperties)
+      Option.when(!properties.exists(TextIndexes.isUnknown))(
+        properties.flatMap(TextIndexes.declared).map(_.suffix).toSet
+      )
+    val indexOrphans = indexFiles
+      .filter(f =>
+        !stillIndexed.contains(f.dataPath) ||
+          f.info.exists(_.modifiedMillis < cutoff) &&
+          IndexFiles.isKnownText(f.suffix) && declared.exists(!_.contains(f.suffix))
+      )
+      .map(f => f.path -> f.info.fold(0L)(_.size))
+    storage.deleteAll(indexOrphans.map(_._1))
     val exportOrphans = IcebergExport.sweep(storage, exportFiles, cutoff)
     val rootFiles_    = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
     storage.deleteAll(rootFiles_.map(_._1))
@@ -265,7 +295,8 @@ object CatalogOrphans extends LogSupport:
     val merges  = StagedMerges.collect(storage, workspaceCutoff)
     val checked = PassRecord(cutoff, now, branchIds, exports)
     val deleted =
-      files ++ exportOrphans ++ rootFiles_ ++ setFiles ++ staleRecords_ ++ subscriptions ++ merges
+      files ++ indexOrphans ++ exportOrphans ++ rootFiles_ ++ setFiles ++ staleRecords_ ++
+        subscriptions ++ merges
     val orphans_ = Orphans(
       deleted.size + dropped._2,
       deleted.map(_._2).sum + droppedBytes,
@@ -276,6 +307,22 @@ object CatalogOrphans extends LogSupport:
     (orphans_, checked)
 
   end removeSince
+
+  private case class IndexFile(
+      path: String,
+      info: Option[LogFileInfo],
+      dataPath: String,
+      suffix: String
+  )
+
+  // The properties of a branch's tables, also of dropped ones, which may be restored
+  private def tableProperties(b: LogCatalog): Iterator[Map[String, String]] = b
+    .relations
+    .tables
+    .entries
+    .iterator
+    .flatMap(_._2.lastOption)
+    .map(_.row.properties)
 
   // Which of the data files `files` the log of a branch in `live` references. With their times
   // (`timeOf`), first looks in the partition sets with files committed since the oldest of them,

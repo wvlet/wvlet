@@ -117,6 +117,20 @@ class BatchExecutor(
   def cancel(): Unit = cancelRequested = true
 
   /**
+    * Records the results of attempts that ended after their batch was interrupted, so that the next
+    * batch applies its rerun policies to them
+    */
+  def recordEnded(runId: String, stageName: String)(
+      resultOf: String => Option[ActivityResult]
+  ): Unit =
+    for
+      r <- store.listItems(runId, stageName)
+      if !r.isTerminal
+      result <- resultOf(r.attemptId)
+    do
+      reportLate(terminalRecord(r, result))
+
+  /**
     * Reconcile the batch's items with the store when the batch starts (the restart path): reuse
     * terminal items, keep queued items, await in-flight attempts the executor still tracks, mark
     * other in-flight attempts uncertain, and create records for unseen keys. Items whose rerun
@@ -249,10 +263,15 @@ class BatchExecutor(
     // In-flight attempts the executor still tracks; they are awaited instead of re-executed
     val resumable = mutable.Set.from(recoveredResumable)
 
-    // Split into already-terminal (skip) and pending (queue for execution)
+    // Split into already-terminal (skip) and pending (queue for execution). The attempts to resume
+    // come first, and at once: their work is running already, so that a cancellation must reach it
     val pending = mutable
       .Queue
-      .from(allItems.filterNot(r => ItemState.fromString(r.state).exists(_.isTerminal)))
+      .from(
+        allItems
+          .filterNot(r => ItemState.fromString(r.state).exists(_.isTerminal))
+          .sortBy(r => !resumable.contains(r.itemId))
+      )
 
     if pending.isEmpty then
       return BatchResult(stageName, allItems)
@@ -269,6 +288,8 @@ class BatchExecutor(
     // still cancelling after the grace period), straight to the store, so a late result lands
     val completionLock = Object()
     var batchReturned  = false
+    // Interrupted while its work goes on: a result that comes now belongs to the next batch
+    var detached = false
 
     // Track running items
     val runningItems  = ConcurrentHashMap[String, ItemRecord]()
@@ -282,8 +303,11 @@ class BatchExecutor(
           t.setDaemon(true)
           t
 
-    val workerPool = Executors.newFixedThreadPool(config.concurrency.max(1), threadFactory)
-    val timer      = Executors.newSingleThreadScheduledExecutor(threadFactory)
+    val workerPool = Executors.newFixedThreadPool(
+      config.concurrency.max(resumable.size).max(1),
+      threadFactory
+    )
+    val timer = Executors.newSingleThreadScheduledExecutor(threadFactory)
 
     // The mutable state of each item, keyed by itemId
     val itemStates = mutable.Map.from(allItems.map(r => r.itemId -> r))
@@ -371,7 +395,8 @@ class BatchExecutor(
                   ActivityResult.Failed(e.getMessage, retryable = false)
             completionLock.synchronized {
               if batchReturned then
-                reportLate(terminalRecord(running, result))
+                if !detached then
+                  reportLate(terminalRecord(running, result))
               else
                 eventQueue.put(ItemCompleted(record.itemId, attemptId, result))
             }
@@ -416,7 +441,9 @@ class BatchExecutor(
       Option(heartbeatJobs.remove(itemId)).foreach(_.cancel(false))
 
     def admitNext(): Unit =
-      while runningItems.size() < config.concurrency && pending.nonEmpty && !cancelRequested do
+      def hasRoom =
+        runningItems.size() < config.concurrency || resumable.contains(pending.head.itemId)
+      while pending.nonEmpty && hasRoom && !cancelRequested do
         val next = pending.dequeue()
         // Skip items that reached a terminal state during recovery
         if !ItemState.fromString(next.state).exists(_.isTerminal) then
@@ -427,6 +454,8 @@ class BatchExecutor(
 
     def handleCancellation(): Unit =
       cancelDeadline = Some(System.currentTimeMillis() + config.cancelGraceMillis)
+      // The work of these runs already, so it must be stopped as well
+      pending.dequeueAll(r => resumable.contains(r.itemId)).foreach(submitItem)
       // Cancel queued items
       while pending.nonEmpty do
         val item = pending.dequeue()
@@ -481,7 +510,8 @@ class BatchExecutor(
     def handleCancelRequest(): Unit =
       if cancelRequested && !cancellationHandled then
         cancellationHandled = true
-        handleCancellation()
+        // A second interruption would leave the other items running
+        Uninterruptible(handleCancellation())
 
     // Running items keep the event loop alive until the cancel grace period ends
     def awaitingItems: Boolean =
@@ -513,6 +543,8 @@ class BatchExecutor(
 
     var interrupted = false
     try
+      // Before the loop, which waits for the attempts to resume to confirm
+      handleCancelRequest()
       admitNext()
 
       while awaitingItems || (pending.nonEmpty && !cancelRequested) do
@@ -548,11 +580,15 @@ class BatchExecutor(
       handleCancelRequest()
     catch
       case e: InterruptedException =>
-        // The caller stopped waiting (e.g. flow cancellation): stop admission and request
-        // cancellation so no item keeps running unnoticed, then propagate the interruption
+        // The caller stopped waiting: request cancellation so no item keeps running unnoticed,
+        // unless a later batch can await the items. See `batchInterrupt` in
+        // formal/WvletFormal/Activity/Protocol.lean
         interrupted = true
-        cancelRequested = true
-        handleCancellation()
+        if executor.outlivesBatch && !cancelRequested then
+          detached = true
+        else
+          cancelRequested = true
+          handleCancelRequest()
         throw e
     finally
       completionLock.synchronized {

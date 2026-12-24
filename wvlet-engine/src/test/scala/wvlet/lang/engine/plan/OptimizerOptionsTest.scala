@@ -151,6 +151,7 @@ class OptimizerOptionsTest extends UniTest:
         "log_catalog_expiry",
         "log_file_rewrite",
         "log_iceberg_export_refresh",
+        "log_text_index_build",
         "log_metadata_schema_changes",
         "lstore_delete_pruning",
         "warehouse_row_group_rows",

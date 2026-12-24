@@ -42,8 +42,8 @@ trait RowFilter:
   /** The key columns the filter reads */
   def columns: Seq[String]
 
-  /** The rows of `b` (with the columns `names`) it keeps; `b` when it keeps all */
-  def filter(b: Batch, names: Seq[String]): Batch
+  /** Whether it keeps each row of `b`, with the columns `names` */
+  def kept(b: Batch, names: Seq[String]): Array[Boolean]
 
   /** The same filter reading key column `c` as `to(c)` */
   def renamed(to: String => String): RowFilter
@@ -63,22 +63,20 @@ case class AppliedDeletes(groups: Seq[(Seq[String], Seq[DeleteKeys])]) extends R
 
   /** Whether each row of `b` (with the columns `names`) is hidden */
   def hidden(b: Batch, names: Seq[String]): Array[Boolean] =
-    val out = Array.fill(b.size)(false)
+    val out = new Array[Boolean](b.size)
     groups.foreach { (cols, sets) =>
       val vecs = cols.map(c => b.column(names.indexOf(c))).toArray
       sets.foreach(_.mark(vecs, out))
     }
     out
 
-  def filter(b: Batch, names: Seq[String]): Batch =
-    if b.size == 0 || groups.isEmpty then
-      b
-    else
-      val hide = hidden(b, names)
-      if !hide.contains(true) then
-        b
-      else
-        b.filter(hide.map(!_))
+  def kept(b: Batch, names: Seq[String]): Array[Boolean] =
+    val mask = hidden(b, names)
+    var i    = 0
+    while i < mask.length do
+      mask(i) = !mask(i)
+      i += 1
+    mask
 
 end AppliedDeletes
 
@@ -97,19 +95,14 @@ case class ToggledRows(before: AppliedDeletes, after: AppliedDeletes, hiddenNow:
     hiddenNow
   )
 
-  def filter(b: Batch, names: Seq[String]): Batch =
-    if b.size == 0 then
-      b
-    else
-      val (hb, ha) = (before.hidden(b, names), after.hidden(b, names))
-      b.filter(
-        Array.tabulate(b.size)(i =>
-          if hiddenNow then
-            !hb(i) && ha(i)
-          else
-            hb(i) && !ha(i)
-        )
-      )
+  def kept(b: Batch, names: Seq[String]): Array[Boolean] =
+    val (hb, ha) = (before.hidden(b, names), after.hidden(b, names))
+    Array.tabulate(b.size)(i =>
+      if hiddenNow then
+        !hb(i) && ha(i)
+      else
+        hb(i) && !ha(i)
+    )
 
 object AppliedDeletes:
   val none: AppliedDeletes = AppliedDeletes(Nil)
@@ -231,20 +224,26 @@ object LogDeletes:
       all: Seq[String],
       keys: Seq[String]
   ): (ScanSpec, RowFilter => Batch => Batch) =
-    val wanted = spec.columns.getOrElse(all)
-    val extra  = keys.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
-    val names  = wanted ++ extra
+    val wanted   = spec.columns.getOrElse(all)
+    val extra    = keys.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
+    val names    = wanted ++ extra
+    val wantedAt = Array.range(0, wanted.size)
     (
       spec.copy(columns = Some(names)),
       filter =>
         val keyAt   = filter.columns.map(c => c -> names.find(_.equalsIgnoreCase(c)).get).toMap
         val renamed = filter.renamed(keyAt)
         b =>
-          val kept = renamed.filter(b, names)
-          if extra.isEmpty then
-            kept
+          // Without the key columns first, so that their values aren't copied
+          val read =
+            if extra.isEmpty then
+              b
+            else
+              b.select(wantedAt)
+          if b.size == 0 || renamed.isEmpty then
+            read
           else
-            kept.select(Array.range(0, wanted.size))
+            read.takeWhere(renamed.kept(b, names))
     )
 
   /** Scans `source` with the key columns `applied` reads, and keeps the rows it keeps */
@@ -253,7 +252,8 @@ object LogDeletes:
       source.scan(spec)
     else
       val (read, keep) = withKeys(spec, source.schema.names, applied.columns)
-      source.scan(read).map(keep(applied))
+      // Compacted, since callers that collect a whole scan would hold the hidden rows too
+      source.scan(read).map(keep(applied)(_).compact())
 
 end LogDeletes
 

@@ -1528,10 +1528,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /**
     * The after-write maintenance of L-Store database `l` once a write to `tables` committed:
-    * rewrites their small files, refreshes their Iceberg exports, then compacts the catalog and
-    * expires old versions when due, each behind its toggle. A write calls it per statement; a
-    * transaction block or a build calls it once after its commit. A failure only logs a warning,
-    * since the write is committed
+    * rewrites their small files, builds their text indexes, refreshes their Iceberg exports, then
+    * compacts the catalog and expires old versions when due, each behind its toggle. A write calls
+    * it per statement; a transaction block or a build calls it once after its commit. A failure
+    * only logs a warning, since the write is committed
     */
   def maintain(l: LogWarehouse, tables: Seq[String]): Unit =
     def attempt(what: String)(body: => Unit): Unit =
@@ -1548,6 +1548,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if l.rewriteIfDue(name).exists(_.version.isDefined) then
             catalog.register(l.table(name))
         }
+      if enabled(Optimization.LogTextIndexBuild) then
+        // A file without a segment is scanned
+        attempt(s"Building the text index of ${name}")(l.buildNewTextIndex(name))
       if enabled(Optimization.LogIcebergExportRefresh) then
         // A failed refresh leaves the export at its older version
         attempt(s"Refreshing the Iceberg export of ${name}")(l.refreshIcebergExport(name))

@@ -39,6 +39,7 @@ import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
 import wvlet.lang.runner.StageSlots
 import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.log.LogSupport
@@ -72,13 +73,16 @@ object StageCluster:
   *
   * @param cluster
   *   the server's cluster, for the stages of queues that target it
+  * @param commands
+  *   runs the commands of `sh"..."` stages for the user of a run, if the server has machines
   */
 class FlowJobs(
     store: JobStore,
     admission: JobAdmission,
     access: AccessControl,
     threadManager: ThreadManager,
-    cluster: StageCluster = StageCluster.none
+    cluster: StageCluster = StageCluster.none,
+    val commands: Principal => Option[CommandRunner] = _ => None
 ) extends AutoCloseable
     with LogSupport:
   import FlowJobs.*
@@ -205,8 +209,11 @@ class FlowJobs(
         runs.remove(runId, r)
     }
 
-  /** Asks a run of this process that has started to stop */
-  def requestCancel(runId: String): Unit = Option(runs.get(runId)).foreach(_.cancelRequested = true)
+  /** Asks a run of this process that has started to stop. Returns false if there is none */
+  def requestCancel(runId: String): Boolean =
+    val run = Option(runs.get(runId))
+    run.foreach(_.cancelRequested = true)
+    run.isDefined
 
   // `record` writes the waiting job to the store once the run has its place in the queue
   private def admit(job: JobInfo, body: Body)(record: => Unit): Unit =
@@ -457,19 +464,20 @@ object FlowJobs extends LogSupport:
 
   /**
     * Runs `spec` and returns the record of the run. `compile` returns its flows, the profile, and
-    * the user its stages run as, which may have changed while the run waited. A run that fails
+    * the principal its stages run as, which may have changed while the run waited. A run that fails
     * before it has a record, such as one that no longer compiles, gets one here
     */
   def execute(
       spec: JobSpec,
-      compile: () => (LoadedFlows, Profile, String),
+      compile: () => (LoadedFlows, Profile, Principal),
       workEnv: WorkEnv,
       runStore: FlowRunStore,
       taskQueue: TaskQueue,
-      options: FlowRunOptions
+      options: FlowRunOptions,
+      commands: Principal => Option[CommandRunner]
   ): Option[FlowRunRecord] =
     try
-      val (loaded, profile, user) = compile()
+      val (loaded, profile, runAs) = compile()
       executeCompiled(
         spec,
         loaded,
@@ -477,7 +485,7 @@ object FlowJobs extends LogSupport:
         workEnv,
         runStore,
         taskQueue,
-        options.withAuditUser(user)
+        options.withAuditUser(runAs.user).copy(commandRunner = commands(runAs))
       )
     catch
       case NonFatal(e) =>

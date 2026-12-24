@@ -157,6 +157,31 @@ scripts/remote-test --full                           # format, compile, and CI's
   - The script first reads `~/.config/wvlet/remote-test.env` when there is one, so that every checkout on a computer uses the same queue. Write its lines as `: "${WVLET_TEST_QUEUE:=http://localhost:9191}"`, so that a variable set by the caller wins, and read the key from a file: `export WVLET_SERVER_TOKEN="${WVLET_SERVER_TOKEN:-$(cat <key file>)}"`. `WVLET_TEST_SETTINGS=/dev/null` ignores it.
   - The sources go to every connected machine of the list before the run is submitted. A host that can't be reached after three tries is left out. Unless all machines of the server have the sources, the run is pinned to the least busy one that does.
   - When the server is down or no runner is connected, it takes the lock of `WVLET_TEST_HOST` (default: the first host of the list) as before.
+- **From a flow.** [`at-commit`](../scripts/runner/at-commit) runs the same tests on the machine it is started on, for a pushed commit instead of the working tree. It is for tasks and for [`sh"..."` stages](jobs.md#flow-runs), which name a commit and have no checkout:
+
+  ```wvlet
+  flow test_commit(commit: string) with { concurrency: 2 } = {
+    stage full with { cpus: 6, memory: '21GB', timeout: 45m } = sh"at-commit ${commit} --full"
+  }
+
+  -- One command per suite; only those that failed run a second time
+  flow test_suites(commit: string) = {
+    stage suites = from [['langJVM/test'], ['runnerJVM/testOnly *Flow*']] as t(suite)
+    stage shard with { cpus: 6, memory: '16GB', timeout: 45m, retries: 1 } =
+      from suites | for each _.suite sh"at-commit ${commit} ${_.suite}"
+    stage failures if shard.failed = from shard | where state != 'succeeded'
+  }
+
+  -- Finds what fails only now and then
+  flow nightly with { schedule: cron('0 3 * * *'), timezone: 'UTC' } = {
+    stage full with { cpus: 6, memory: '21GB', timeout: 45m } = sh"at-commit develop --full --force"
+  }
+  ```
+
+  - Copy the script to a folder in the `PATH` of the runner's account. It takes `host.py` from the commit, so it rarely changes. It fetches the branches into the same `repo.git` that `remote-test` uses, and both skip a `--full` run of sources that passed.
+  - It refuses a commit that is on no branch of the repository. GitHub also serves the commits of forks by id, and those must not run on the machines.
+  - Give a commit id, not a branch, when several stages must test the same sources.
+  - Gate: `./sbt "server/testOnly *AtCommitTest"` (Linux only).
 - **Take the machine alone only for a timing that is published or decides something**, such as an A/B or a threshold. Builds, data generation, correctness sweeps, smoke tests, and a first look at whether a scale fits share it: `scripts/runner/share-machine <lock file> <command>`, or `wvlet job submit` without `--exclusive`. Say with `--cpus` and `--memory` what the command uses. Split a script that does both, so that it holds the machine alone only while it measures.
 - **Benchmarks through the queue** need the machine alone: `wvlet job submit --exclusive --time-limit 30m -C <checkout> '<command>'`. A script that locks the machine itself must lock `"$(scripts/runner/bench-lock <lock file>)"`, as `pg-host-bench.sh` and `cdp-bench-chunks` do. Otherwise it waits for the lock that its own task holds. `bench/run.py` measures on two hosts at once and takes their locks for each JVM, beside the queue. Name the machine (`-m m1`): times of two machines don't compare. Run both sides of an A/B on the same one, in one task or in tasks that name it.
 - **An A/B can run beside tests**, on the machine's [benchmark cores](jobs.md#benchmark-cores): `-m <machine>-bench` instead of `--exclusive`. Only one that alternates both sides (A B A B …) for at least 5 rounds within one task and looks for a difference of 5% or more. A first look at a single number, a published number, and a closer comparison need the machine alone.

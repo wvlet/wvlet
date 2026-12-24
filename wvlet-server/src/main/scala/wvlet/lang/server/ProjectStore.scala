@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.compiler.ProjectManifest
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.server.job.MachineCommands
 import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.io.FileSystem
@@ -91,12 +92,17 @@ case class ProjectStoreLimits(
   * its files under `<dir>/.staging/<deployId>/` and becomes a revision by one folder move, so a
   * crash never leaves a partial revision. Revisions are never changed or deleted. Every call asks
   * the [[ProjectAuthorizer]] first
+  *
+  * @param authorizeCommands
+  *   fails unless the principal may deploy commands (`sh"..."` stages) for these machines, where
+  *   None stands for all of them
   */
 class ProjectStore(
     val dir: String,
     authorizer: ProjectAuthorizer = ProjectAuthorizer.allowAll,
     limits: ProjectStoreLimits = ProjectStoreLimits(),
-    nowMillis: () => Long = () => System.currentTimeMillis()
+    nowMillis: () => Long = () => System.currentTimeMillis(),
+    authorizeCommands: (Principal, Set[Option[String]]) => Unit = (_, _) => ()
 ) extends LogSupport:
   import ProjectStore.*
 
@@ -233,6 +239,14 @@ class ProjectStore(
           }
         // Asked again: grants may have changed since the deploy started
         authorizeDeploy(deploy.project, deploy.runAs, principal, deploy.deployer, request.activate)
+        authorizeCommands(
+          principal,
+          deploy
+            .files
+            .keySet
+            .filter(_.endsWith(".wv"))
+            .flatMap(f => MachineCommands.machinesOf(FileSystem.readString(stagedFile(deploy, f))))
+        )
         val revision = latestRevision(deploy.project).getOrElse(0) + 1
         val stored   = StoredRevision(
           project = deploy.project,
