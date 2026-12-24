@@ -58,12 +58,14 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
     // The sets left unread. A root before format 3 holds only statistics: read all then
     var unread =
       if branches.forall(_.catalog.relations.root.forall(_.columnar)) then
-        branches.indices.flatMap(keptSets)
+        val (kept, others) = branches.indices.flatMap(listedSets).partition(_._2)
+        // Branches share the sets they inherit, and a set one keeps may be expired in another
+        val needed = others.map(_._1.path).toSet
+        kept.map(_._1).filterNot(s => needed.contains(s.path))
       else
-        IndexedSeq.empty[KeptSet]
+        IndexedSeq.empty[ListedSet]
     var result = Option.empty[Map[String, Ref]]
     while result.isEmpty do
-      // A set is read when any branch needs it
       val skipped = unread.map(_.path).toSet
       val source  = pass.without(skipped)
       val refs    = branches
@@ -85,49 +87,50 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
 
   end round
 
-  // The sets of branch `i` whose every file a retained version of the set's own table reads
-  private def keptSets(i: Int): Seq[KeptSet] =
+  // The sets branch `i` lists, and whether a retained version of the set's own table surely reads
+  // every file in it
+  private def listedSets(i: Int): Seq[(ListedSet, Boolean)] =
     val b         = branches(i)
     val relations = b.catalog.relations
     val pins      = b.catalog.at(b.head).snapshots.map(_._2).toSeq
-    val sets      =
-      relations
-        .partitionSets
-        .entries
-        .flatMap { case ((t, p), vs) =>
-          vs.filter(_.addedSeq <= b.head)
-            .map(v => (t, fileOf(p, 0), fileOf(p, Int.MaxValue), v.removedSeq, v.row.set.path))
-        }
-        .toSeq ++
-        relations
-          .root
-          .toSeq
-          .flatMap(_.tables)
-          .flatMap { case (t, tr) =>
-            tr.sets
-              .flatMap { s =>
-                val removedFrom =
-                  if s.live then
-                    Some(Long.MaxValue)
-                  else
-                    s.index.flatMap(_.removedFrom)
-                s.index.zip(removedFrom).map((x, from) => (t, x.first, x.last, from, s.set.path))
-              }
-          }
-    val views   = mutable.Map.empty[LogId, Seq[Long]]
-    val byTable = sets.filter { (t, first, last, removedFrom, _) =>
-      val floor = b.floor.of(t).min(b.head)
+    val views     = mutable.Map.empty[LogId, Seq[Long]]
+    // Whether a read at a retained version sees every file of `s`, none removed before `removedFrom`
+    def isKept(s: ListedSet, removedFrom: Long): Boolean =
+      val floor = b.floor.of(s.table).min(b.head)
       views
-        .getOrElseUpdate(t, viewsOf(relations, t, floor, b.head, pins))
+        .getOrElseUpdate(s.table, viewsOf(relations, s.table, floor, b.head, pins))
         .exists { at =>
           // Files added after the floor are kept anyway
           removedFrom > at &&
-          (at >= floor || last.seq <= at) && !removedBy(relations, t, first, last, at)
+          (at >= floor || s.last.seq <= at) && !removedBy(relations, s.table, s.first, s.last, at)
         }
-    }
-    byTable.map((t, first, last, _, path) => KeptSet(i, t, first, last, path))
+    val root = relations.root
+    // A root under a horizon left out files removed below it, and their removals with them
+    val pruned = b.catalog.latest.horizon > 0
+    val own    =
+      for
+        ((t, p), vs) <- relations.partitionSets.entries.toSeq
+        v            <- vs
+        if v.addedSeq <= b.head
+      yield
+        val s = ListedSet(i, t, fileOf(p, 0), fileOf(p, Int.MaxValue), v.row.set.path)
+        s -> (!(pruned && root.exists(_.absorbs(t, p))) && isKept(s, v.removedSeq))
+    val inRoot =
+      for
+        (t, tr) <- root.toSeq.flatMap(_.tables)
+        s       <- tr.sets
+        x       <- s.index
+      yield
+        val removedFrom =
+          if s.live then
+            Some(Long.MaxValue)
+          else
+            x.removedFrom
+        val set = ListedSet(i, t, x.first, x.last, s.set.path)
+        set -> removedFrom.exists(isKept(set, _))
+    own ++ inRoot
 
-  end keptSets
+  end listedSets
 
   // Retained versions that read table `t`: the floor or the first one after it that has the table,
   // and those of snapshots
@@ -199,7 +202,7 @@ private[lstore] class ExpiryScope(branches: IndexedSeq[ExpiryBranch], pass: Pass
       }
 
   // The paths of the sets in `unread` that may name the path of one of `files`
-  private def mayName(unread: Seq[KeptSet], files: Seq[GoneFile]): Set[String] =
+  private def mayName(unread: Seq[ListedSet], files: Seq[GoneFile]): Set[String] =
     val relations = branches.map(_.catalog.relations)
     val family    = families(relations)
     // The operations that retired all files of each table, on any branch
@@ -275,7 +278,7 @@ end ExpiryScope
 
 private[lstore] object ExpiryScope:
   /** A set of table `table` with files from `first` to `last` that branch `branch` lists */
-  private case class KeptSet(branch: Int, table: LogId, first: FileId, last: FileId, path: String)
+  private case class ListedSet(branch: Int, table: LogId, first: FileId, last: FileId, path: String)
 
   /** A file to delete. `listed`: read from a row or a root's set, not from the table's own set */
   private case class GoneFile(branch: Int, table: LogId, file: FileId, listed: Boolean)
