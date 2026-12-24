@@ -2,8 +2,9 @@
 
 [`scripts/monitor`](../scripts/monitor) records what the test machines and GitHub Actions run, and what waits, in tables that Wvlet queries. Locks, machines, and CI are known only to these scripts and their configuration. Storage and queries are Wvlet's own, so nothing here is part of the product.
 
-- [`sampler.py`](../scripts/monitor/sampler.py) runs on a machine for as long as its output is read. It prints one JSON line per sample.
+- [`sampler.py`](../scripts/monitor/sampler.py) runs on a machine for as long as its output is read. It prints one JSON line per sample, or keeps them in files.
 - [`collect.py`](../scripts/monitor/collect.py) starts a sampler on each configured machine over ssh and writes the samples to a Wvlet server, each as one transaction.
+- [`install.py`](../scripts/monitor/install.py) keeps the sampler running on a machine when no collector reads it.
 - [`github.py`](../scripts/monitor/github.py) is the part of the collector that records GitHub Actions, with the login of the `gh` command. It only reads.
 - [`schema.sql`](../scripts/monitor/schema.sql) declares the tables of an [`oltp` connector](https://wvlet.org/wvlet/docs/connectors/oltp/) named `monitor`. [`queries.wv`](../scripts/monitor/queries.wv) has models over them.
 
@@ -23,6 +24,14 @@ Then run `scripts/monitor/collect.py config.json`, with a configuration like [`c
 - Keep `schema.sql` out of the server's `-w` folder: the server compiles the `.sql` files there as queries.
 - A collector on another host reaches a server that listens on loopback through an ssh tunnel (`ssh -L 9090:localhost:9090 <server>`). It sends `WVLET_TOKEN` when that is set.
 - Each sample is a statement in the server's query list and job history, with the source `wvlet-monitor`. Views of people's queries should leave that source out, and `--job-retention` can be short on such a server.
+
+### Without a server
+
+`scripts/monitor/install.py config.json` keeps a sampler running on each machine, so that samples aren't lost while no collector runs. It needs no root: it writes to `folder` (default `wvlet-monitor`) in the home folder and adds one line to the user's crontab, which starts the sampler within a minute after a boot or a crash. `--remove` undoes it and keeps the samples.
+
+- The samples are in `<folder>/samples`, a file per day (UTC, about 15 MB) for 60 days. `error.log` tells why the sampler last ended.
+- `collect.py config.json --import` records the samples that the tables don't have. Import before a collector samples the same machine: older samples than the last recorded one are skipped.
+- Run `install.py` again to update it. The running sampler ends when its file changes, and cron starts the new one.
 
 ## Tables
 

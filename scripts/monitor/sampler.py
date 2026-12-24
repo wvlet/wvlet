@@ -1,5 +1,6 @@
 """Prints what this machine does, one JSON line per sample. Runs on Linux with Python 3 alone.
-collect.py sends it over ssh. It only reads, and ends when its output closes. See design/monitoring.md"""
+collect.py sends it over ssh, and then it ends when its output closes. install.py keeps it running, and then
+it writes to files. It only reads the machine. See design/monitoring.md"""
 import http.client
 import json
 import os
@@ -16,6 +17,7 @@ MAX_FOLDER = 200
 MAX_TASKS = 25  # per sample: a statement must stay under the server's limit of 64 KB
 MAX_FINISHED = 10  # per sample; the next ones report the rest
 FINISHED_DAYS = 14
+SPOOL_DAYS = 60
 
 SECRET_NAME = (r"(?<![\w.-])[\w.-]*(?:token|secret|passw|pwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|auth)"
                r"[\w.-]*")
@@ -327,9 +329,31 @@ class Load:
         return rows
 
 
+class Spool:
+    """A file of samples per day (UTC), for a sampler that no collector reads now"""
+
+    def __init__(self, folder):
+        self.folder, self.day = Path(folder), None
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def write(self, line, at):
+        day = time.strftime("%Y-%m-%d", time.gmtime(at))
+        if day != self.day:
+            self.day = day
+            oldest = time.strftime("%Y-%m-%d", time.gmtime(at - SPOOL_DAYS * 86400))
+            for file in self.folder.glob("samples-*.jsonl"):
+                if file.name < f"samples-{oldest}.jsonl":
+                    file.unlink()
+            line = "\n" + line  # the last one may have been cut by a crash
+        with open(self.folder / f"samples-{day}.jsonl", "a") as f:
+            f.write(line + "\n")
+
+
 def main():
     config = json.loads(sys.argv[1])
     os.nice(10)
+    spool = Spool(config["spool"]) if config.get("spool") else None
+    version = spool and os.stat(__file__).st_mtime_ns
     machine = Machine()
     tasks = Tasks(machine, config["name"], config.get("locks", []), config.get("test_dir"))
     load = Load(machine, config.get("disk", "/"))
@@ -338,9 +362,15 @@ def main():
         sample, memory = load.host()
         found = tasks.sample()
         used = os.times()
-        print(json.dumps({"sampled_at": int(begin * 1000), "cpus": os.cpu_count(), "memory_bytes": memory,
-                          "load": sample, "containers": load.containers(), "tasks": found,
-                          "sampler_cpu_seconds": round(sum(used[:4]), 3)}), flush=True)
+        line = json.dumps({"sampled_at": int(begin * 1000), "cpus": os.cpu_count(), "memory_bytes": memory,
+                           "load": sample, "containers": load.containers(), "tasks": found,
+                           "sampler_cpu_seconds": round(sum(used[:4]), 3)})
+        if spool:
+            spool.write(line, begin)
+            if not os.path.exists(__file__) or os.stat(__file__).st_mtime_ns != version:
+                return  # removed, or replaced by a version that cron starts
+        else:
+            print(line, flush=True)
         time.sleep(max(0.1, config["interval"] - (time.time() - begin)))
 
 

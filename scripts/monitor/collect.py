@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Records what machines and CI do in the monitor's tables, through a Wvlet server. See design/monitoring.md
 
-Usage: scripts/monitor/collect.py <config.json> [--for <seconds>]
+Usage: scripts/monitor/collect.py <config.json> [--for <seconds> | --import]
 
 WVLET_TOKEN  the API key, when the server asks for one
 """
@@ -217,11 +217,7 @@ class Host(threading.Thread):
         self.process, self.samples, self.cpu_seconds, self.reachable = None, 0, 0.0, None
 
     def command(self):
-        sampler = ["python3", "-u", "-", json.dumps({**self.config, "interval": self.interval})]
-        if not self.config.get("ssh"):
-            return sampler
-        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
-                "-o", "ServerAliveCountMax=3", self.config["ssh"], shlex.join(sampler)]
+        return ssh(self.config, "python3", "-u", "-", json.dumps({**self.config, "interval": self.interval}))
 
     def run(self):
         while True:
@@ -265,6 +261,53 @@ class Host(threading.Thread):
         return errors[-1] if errors else f"no samples (exit code {code})"
 
 
+def ssh(machine, *command):
+    """The arguments that run a command on a machine"""
+    if not machine.get("ssh"):
+        return list(command)
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
+            "-o", "ServerAliveCountMax=3", machine["ssh"], shlex.join(command)]
+
+
+def import_samples(server, machine):
+    """Records the samples that an installed sampler kept, newer than those the tables have. Tells whether it got all"""
+    name = machine["name"]
+    last = server.read(f"from monitor.host_samples where host = {literal(name)} agg sampled_at.max as at")
+    last = last[0]["at"] if last and last[0]["at"] else 0
+    spool = shlex.quote(machine.get("folder", "wvlet-monitor") + "/samples")
+    # A day more, as the sampler names its files by its own clock
+    first = time.strftime("%Y-%m-%d", time.gmtime(max(0, last / 1000 - 86400)))
+    script = (f'cd; cd {spool} && for f in samples-*.jsonl; do [ "$f" \\< samples-{first} ] || cat "$f" || exit 1; done')
+    process = subprocess.Popen(ssh(machine, "bash", "-c", script), stdout=subprocess.PIPE, text=True)
+    count = 0
+    with process.stdout as lines:
+        for line in lines:
+            try:
+                sample = json.loads(line)
+            except ValueError:
+                continue  # cut by a crash or a full disk
+            if stopping.is_set():
+                break
+            if sample["sampled_at"] > last:
+                try:
+                    run_with_retries(server, transaction(host_statements(name, sample, sample["sampled_at"])))
+                    count += 1
+                except ValueError as e:
+                    say(name, "lost a sample:", e)
+    complete = process.wait() == 0 and not stopping.is_set()
+    say(f"{name}: imported {count} samples" + ("" if complete else ", but not all: run it again before collecting"))
+    return complete
+
+
+def run_with_retries(server, query):
+    for attempt in range(MAX_ATTEMPTS):
+        try:
+            return server.run(query)
+        except OSError:
+            if attempt == MAX_ATTEMPTS - 1 or stopping.wait(2):
+                raise
+
+
 def delete_old(server, days):
     limit = now() - days * 86_400_000
     for table, column in (("host_samples", "sampled_at"), ("tasks", "ended_at"), ("containers", "ended_at"),
@@ -277,11 +320,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config")
     parser.add_argument("--for", dest="seconds", type=float, help="stop after this time")
+    parser.add_argument("--import", dest="import_only", action="store_true",
+                        help="record what installed samplers kept, and stop")
     args = parser.parse_args()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stopping.set())
     config = json.loads(Path(args.config).read_text())
     server = Server(config.get("server", "http://localhost:9090"))
+    if args.import_only:
+        complete = [import_samples(server, m) for m in config.get("machines", []) if not stopping.is_set()]
+        sys.exit(not all(complete) or stopping.is_set())
     hosts = [Host(h, config.get("interval", 10), Writer(server, h["name"])) for h in config.get("machines", [])]
     for host in hosts:
         host.start()
