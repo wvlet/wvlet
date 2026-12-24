@@ -734,6 +734,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.RangeJoinIndex -> "No TPC-H or TPC-DS join has only inequalities",
     // RangeJoinIndexTest and EngineRangeJoinTest check the rows with and without it
     Optimization.RangeJoinExpressions -> "No TPC-H or TPC-DS join has only inequalities",
+    // SliceRangeJoinProbesTest and EngineRangeJoinTest check the row ranges, with the same rows
+    Optimization.SliceRangeJoinProbes ->
+      "Changes how a range join's probe input is split into tasks, not the plan",
     // EnginePushScanFiltersTest checks the keyed scan's filter, and OltpSourceQueryTest (runner)
     // the rows read with and without it
     Optimization.KeyRangeScans -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",

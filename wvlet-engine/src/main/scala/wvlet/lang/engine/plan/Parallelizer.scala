@@ -61,6 +61,7 @@ object Parallelizer:
       anyValuePartials: Boolean = true,
       parallelOuterTail: Boolean = true,
       sliceSingleBatches: Boolean = true,
+      sliceRangeProbes: Boolean = true,
       sampleScanParts: Boolean = true,
       parallelMergeJoin: Boolean = true,
       boundedMergeOutput: Boolean = true,
@@ -92,6 +93,7 @@ object Parallelizer:
         anyValuePartials,
         parallelOuterTail,
         sliceSingleBatches,
+        sliceRangeProbes,
         sampleScanParts,
         parallelMergeJoin,
         boundedMergeOutput,
@@ -129,6 +131,8 @@ object Parallelizer:
       parallelOuterTail: Boolean,
       // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
       sliceSingleBatches: Boolean,
+      // A range join's probe input of few parts is read first and joined in row ranges
+      sliceRangeProbes: Boolean,
       sampleScanParts: Boolean,
       parallelMergeJoin: Boolean,
       boundedMergeOutput: Boolean,
@@ -238,6 +242,16 @@ object Parallelizer:
       hasWork = hasWork || work
     )
 
+    /** Its range joins test every row of the scans against `rows` build rows */
+    def withRangeRows(rows: () => Long): Pipeline = copy(segments =
+      segments.map(s =>
+        s.copy(rangeRows = Some(s.rangeRows.fold(rows)(r => () => math.max(r(), rows()))))
+      )
+    )
+
+    /** The parts are those of the scans */
+    def withoutRangeRows: Pipeline = copy(segments = segments.map(_.copy(rangeRows = None)))
+
     /** The parts of every segment in order, as one [[MorselOp]] */
     def morsels(schema: Schema, runner: TaskRunner, prepareSteps: List[() => Unit])(using
         AboveBreakers
@@ -303,7 +317,10 @@ object Parallelizer:
           p.map(f.copies(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f)))
         }
       case s: PercentageSampleOp =>
-        pipeline(s.child, runner).map(_.map(s.copies(s.withChild)).copy(sampled = true))
+        pipeline(s.child, runner).map(
+          // What a sample keeps depends on the parts
+          _.withoutRangeRows.map(s.copies(s.withChild)).copy(sampled = true)
+        )
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
@@ -467,7 +484,14 @@ object Parallelizer:
                 right.explain(indent)
               )
               override def sharedInputs: Seq[Operator] = Seq(right)
-          p.copy(
+          def buildRows: Long = Option(rows).fold(0L)(_.size.toLong)
+          val probed          =
+            if breakers.sliceRangeProbes && j.searchesRanges && !p.sampled then
+              p.withRangeRows(() => buildRows)
+            else
+              p
+          probed
+            .copy(
               prepare =
                 p.prepare :+
                   buildStep(
@@ -486,7 +510,7 @@ object Parallelizer:
                     index = null
                     memory.release()
                 },
-              buildRows = p.buildRows :+ (() => Option(rows).fold(0L)(_.size.toLong))
+              buildRows = p.buildRows :+ (() => buildRows)
             )
             // The right rows count once, above: a copy on the calling thread must not count them
             // again under the query's context
@@ -945,7 +969,9 @@ object Parallelizer:
             // are over it
             rebuildOver(op, b.op)
           case _ =>
-            p.morsels(op.schema, runner, prepareSteps(p, runner))
+            // Joined rows that no part aggregates stream as they are found, instead of a whole
+            // range at a time
+            p.withoutRangeRows.morsels(op.schema, runner, prepareSteps(p, runner))
       case None =>
         op match
           case a: HashAggOp =>

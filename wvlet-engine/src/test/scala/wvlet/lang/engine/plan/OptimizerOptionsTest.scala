@@ -287,6 +287,7 @@ class OptimizerOptionsTest extends UniTest:
         "bound_nested_loops",
         "range_join_index",
         "range_join_expressions",
+        "slice_range_join_probes",
         "spilled_build_row_filter",
         "unspill_unevicted_build",
         "release_input_before_spill",

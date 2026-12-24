@@ -43,6 +43,10 @@ import scala.collection.mutable
   * batch runs as tasks over row ranges of it instead when the pipeline's builds have at least
   * [[MorselOp.SliceBuildRows]] rows, as their probes may emit many rows per input row.
   *
+  * A segment whose range join tests its rows against [[Segment.rangeRows]] rows
+  * (`slice_range_join_probes`) and whose scan has few parts reads them first, and then runs as
+  * tasks over row ranges of what was read (see [[MorselOp.probeSlices]]).
+  *
   * Each part's pipeline gets an [[IteratorOp]] that carries the part's row count when the source
   * knows it, so that operators can size their state per part (see [[PartialGroupSizer]]).
   *
@@ -442,7 +446,7 @@ class MorselOp(
     else
       val seg = segments(nextSegment)
       nextSegment += 1
-      seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan)) match
+      partsOf(seg) match
         case Some(s) =>
           openParts(seg, s)
         case None =>
@@ -514,6 +518,114 @@ class MorselOp(
     s.foreach(x => slicedPartCount += x.parts.size)
     s
 
+  /** The parts of a segment that run as tasks; None to run it as one part on the calling thread */
+  private def partsOf(seg: Segment): Option[ScanSplits] =
+    val s = seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan))
+    seg.rangeRows match
+      case Some(rows) if rowGoal < 0 && slicesProbes(seg.scan, s, rows()) =>
+        probeSlices(seg.scan, s)
+      case _ =>
+        s
+
+  /** Whether `scan` has too few parts for the runner, few enough rows to hold, and many pairs */
+  private def slicesProbes(scan: ScanOp, s: Option[ScanSplits], rangeRows: Long): Boolean =
+    s.fold(1)(_.parts.size) * 2 <= runner.parallelism &&
+      scan
+        .source
+        .estimatedRows
+        .exists(n => n > 1 && n <= MaxProbeRows && n * rangeRows >= MinProbePairs)
+
+  /**
+    * The rows of `scan`, read now, as parts of row ranges that keep their order; `s` itself when
+    * the decode budget or the query has no room for reading every part at once. Batches after the
+    * one that fills the query's memory aren't read ahead: they stream through their part
+    */
+  private def probeSlices(scan: ScanOp, s: Option[ScanSplits]): Option[ScanSplits] =
+    val bytes = s.fold(0L)(sp => sp.parts.indices.map(partBytes(sp, _)).sum)
+    if !acquireAhead(bytes) then
+      s
+    else
+      val grant           = Grant(bytes, decodeBudget, queryMemory)
+      val memory          = queryMemory.child()
+      def release(): Unit =
+        memory.release()
+        s.foreach(_.close())
+      try
+        val read = scan.charge {
+          s match
+            case Some(sp) =>
+              TaskRunner.inParallel(runner, sp.parts.size)(k => readAhead(sp.parts(k)(), memory))
+            case None =>
+              scan.withDecodeRunner(runner)
+              IndexedSeq(readAhead(scan.source.scan(scan.spec), memory))
+        }
+        val total = read.iterator.flatMap(_._1).map(_.size.toLong).sum
+        val parts = read.flatMap { (batches, rest) =>
+          if rest.hasNext then
+            IndexedSeq(ScanSplits(IndexedSeq(() => batches.iterator ++ rest), () => ()))
+          else
+            batches.map { b =>
+              val n = math.max(1L, runner.parallelism * ProbeSlicesPerTask * b.size / total).toInt
+              ScanSplits
+                .slices(b, n)
+                .getOrElse(
+                  ScanSplits(
+                    IndexedSeq(() => Iterator.single(b)),
+                    () => (),
+                    IndexedSeq(b.size.toLong)
+                  )
+                )
+            }
+        }
+        slicedPartCount += parts.map(_.parts.size).sum
+        // Known unless a part streams the rest of its rows
+        val rows =
+          if parts.forall(_.rows.nonEmpty) then
+            parts.flatMap(_.rows)
+          else
+            IndexedSeq.empty
+        Some(ScanSplits(parts.flatMap(_.parts), () => release(), rows))
+      catch
+        case e: Throwable =>
+          release()
+          throw e
+      finally
+        grant.release()
+      end try
+    end if
+
+  end probeSlices
+
+  /**
+    * Acquire the bytes of every part of a segment at once, when the decode budget has them free and
+    * the query keeps [[ProbeHeadroom]] times as much for what the join emits
+    */
+  private def acquireAhead(bytes: Long): Boolean =
+    bytes == 0 || {
+      val free =
+        bytes <= decodeBudget.capacityBytes && bytes <= queryMemory.room / ProbeHeadroom &&
+          decodeBudget.tryAcquire(bytes, force = false)
+      if free then
+        queryMemory.addScanBytes(bytes)
+      free
+    }
+
+  /** The batches read, reserved in `memory`, while the query has room for them, and the rest */
+  private def readAhead(
+      batches: Iterator[Batch],
+      memory: MemoryContext
+  ): (Vector[Batch], Iterator[Batch]) =
+    val rows = batches.filter(_.size > 0)
+    val read = Vector.newBuilder[Batch]
+    var room = true
+    while room && rows.hasNext do
+      val b = rows.next()
+      room =
+        memory.reserveIfRoom(MemoryContext.estimatedBytes(b)) &&
+          memory.reservedBytes <= queryMemory.room / ProbeHeadroom
+      read += b
+    (read.result(), rows)
+
   protected def nextBatch(): Batch =
     if !started then
       started = true
@@ -523,7 +635,7 @@ class MorselOp(
       if segments.size == 1 then
         val s = segments.head
         nextSegment = 1
-        s.scan.charge(s.scan.source.scanSplits(s.scan.spec)).orElse(slices(s.scan)) match
+        partsOf(s) match
           case Some(sp) =>
             openParts(s, sp)
           case None =>
@@ -645,8 +757,33 @@ object MorselOp:
     */
   val SliceBuildRows: Long = 65536
 
-  /** A scan and the pipeline that each of its parts runs through */
-  case class Segment(scan: ScanOp, pipeline: Operator => Operator)
+  /**
+    * The most rows of a range join's probe input read before joining them
+    * (`slice_range_join_probes`)
+    */
+  val MaxProbeRows: Long = 1L << 20
+
+  /**
+    * The pairs of rows (probe times build) from which a range join's probe input is read first: a
+    * search finds between none and all of the build rows
+    */
+  val MinProbePairs: Long = 1L << 24
+
+  /** The memory left free while reading a probe input first, as a multiple of what it holds */
+  private val ProbeHeadroom = 3L
+
+  /** Row ranges per thread, as the rows a range join finds may be in few of them */
+  private val ProbeSlicesPerTask = 4L
+
+  /**
+    * A scan and the pipeline that each of its parts runs through. `rangeRows`: the build rows of
+    * its range joins, known once built, when its scan may be read before them
+    */
+  case class Segment(
+      scan: ScanOp,
+      pipeline: Operator => Operator,
+      rangeRows: Option[() => Long] = None
+  )
 
   /**
     * The run after every part that emits a right / full join's unmatched build rows. `run(from,
