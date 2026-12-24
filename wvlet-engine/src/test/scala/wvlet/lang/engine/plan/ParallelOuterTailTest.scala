@@ -132,6 +132,44 @@ class ParallelOuterTailTest extends UniTest:
     tailTasks(op) shouldBe Seq(4)
   }
 
+  test("should stop grouping a tail whose rows are nearly all groups, apart from the parts") {
+    // The build rows' groups by a column where every 20th row repeats the one before it
+    def plan(keyAt: Int) =
+      val keys = (0 until BuildRows).toArray
+      val v    = longs(
+        keys.map(i =>
+          (
+            if i % 20 == 1 then
+              i - 1
+            else
+              i
+          ).toLong
+        )
+      )
+      val t = MemTable(
+        "b",
+        schema("b_"),
+        Seq(Batch(Array(longs(keys.map(_.toLong)), v), BuildRows))
+      )
+      HashAggOp(
+        join(probe, ScanOp(t, t.schema, None, None), JoinKind.Right),
+        IndexedSeq(ColRef(keyAt, PType.Int64, "g")),
+        IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
+        Schema(IndexedSeq(Field("g", PType.Int64), Field("n", PType.Int64)))
+      )
+    def partialRows(keyAt: Int, adaptive: Boolean): Int =
+      val op = Parallelizer(plan(keyAt), FourAtATime, adaptivePartials = adaptive)
+      val m  = morsels(op).head
+      try m.drain().map(_.size).sum
+      finally op.close()
+    rows(Parallelizer(plan(3), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(3))
+    val grouped = partialRows(3, adaptive = false)
+    (partialRows(3, adaptive = true) > grouped) shouldBe true
+    // The probe's key is unique in the parts and NULL in the whole tail: one group per range
+    rows(Parallelizer(plan(0), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(0))
+    (partialRows(0, adaptive = true) < BuildRows / 5) shouldBe true
+  }
+
   test("should run the tail once without the toggle or for a small build") {
     val off = parallel(join(probe, build(), JoinKind.Right), split = false)
     rows(off).size shouldBe BuildRows

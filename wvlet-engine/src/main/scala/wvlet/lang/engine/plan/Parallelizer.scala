@@ -1255,11 +1255,25 @@ private[plan] object TwoPhaseAgg:
         null
     // What every copy of the partial aggregation counts for, in a profiled query
     val counted = OperatorStats.copies(OperatorStats.forNewOperator())
-    // The partial aggregation over a tail's rows
-    def tailPartial(x: Operator): Operator = HashAggOp(x, a.keys, partialAggs, partialSchema)
-      .withKeyOptions(streamPackAggKeys, longDecimalKeys)
+    // The tails decide apart from the parts: their rows are NULL in the join's other columns, so a key
+    // near-unique in the parts may be one group in the tails
+    val tailSkip =
+      if adaptivePartials then
+        PartialAggSkip()
+      else
+        null
+    // The partial aggregation over a tail's rows, which may be most rows (the sales without a return
+    // in a LEFT join that builds on them)
+    def tailPartial(x: Operator): Operator = HashAggOp(
+      x,
+      a.keys,
+      partialAggs,
+      partialSchema,
+      skip = tailSkip
+    ).withKeyOptions(streamPackAggKeys, longDecimalKeys)
       .withFusedAccumulators(fusedAccumulators)
       .withColumnMajorSums(a.columnMajorSums)
+      .withOneRowPartials(oneRowPartials)
       .withSelectedInputs(selectedInputs)
       .withDenseSelected(a.denseSelected)
       .withScratchBuffers(a.scratch != null)
