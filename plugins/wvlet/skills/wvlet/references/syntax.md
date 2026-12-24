@@ -212,6 +212,7 @@ test _.rows should be [[2]]
 - A `where` before `search` changes the scores, which count all rows read; one after it doesn't.
 - `tokenizer = 'words+porter'` matches English stems, and `'trigrams'` parts of words. Chinese, Japanese, and Korean text needs no setting.
 - Runs on the wvlet engine only; DuckDB, Trino, Snowflake, and Hive fail at compile time.
+
 ## Vector search
 
 `nearest(column, query_vector, k)` returns the `k` rows whose vector is nearest to the query vector, nearest first, with all their columns plus `distance`, a `double`.

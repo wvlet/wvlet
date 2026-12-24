@@ -127,7 +127,7 @@ class NearestOp(
           .iterator
           .map(distances(_))
           .reduce((a, b) =>
-            if NearestOp.less(a, b) then
+            if Doubles.above(b, a) then
               b
             else
               a
@@ -139,13 +139,13 @@ class NearestOp(
       val near      = Array.newBuilder[Int]
       var i         = 0
       while i < in.size do
-        if !distances.isNull(i) && (!full || NearestOp.less(distances.values(i), bound)) then
+        if !distances.isNull(i) && (!full || Doubles.below(distances.values(i), bound)) then
           near += i
         i += 1
       val best = NearestOp.smallest(distances.values, near.result(), k)
       if best.nonEmpty then
-        val columns = keep.map(in.column(_).gather(best, best.length))
-        val b       = Batch(columns :+ distances.gather(best, best.length), best.length)
+        val kept = in.select(keep).gather(best, best.length)
+        val b    = Batch(kept.columns :+ distances.gather(best, best.length), best.length)
         memory.reserve(b)
         found = found :+ b
         rows += b.size
@@ -161,17 +161,15 @@ class NearestOp(
 end NearestOp
 
 object NearestOp:
-  /** The order of distances: NaN, the distance to a zero vector, is after all others */
-  private def less(a: Double, b: Double): Boolean = a < b || (b.isNaN && !a.isNaN)
-
-  /** The k of `rows` (ascending) with the smallest values, the first of equal ones, ascending */
+  /** The k of `rows` (ascending) with the smallest values (NaN last), the first of equal ones */
   private[exec] def smallest(values: Array[Double], rows: Array[Int], k: Int): Array[Int] =
     if rows.length <= k then
       rows
     else
       // A max-heap of the k best rows, by value and then row
       def before(a: Int, b: Int): Boolean =
-        less(values(a), values(b)) || (!less(values(b), values(a)) && a < b)
+        val c = Doubles.compare(values(a), values(b))
+        c < 0 || (c == 0 && a < b)
       val heap                       = java.util.Arrays.copyOf(rows, k)
       def siftDown(start: Int): Unit =
         val x    = heap(start)

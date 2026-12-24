@@ -27,7 +27,6 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.DriverManager
-import scala.util.Random
 
 /**
   * `nearest` returns DuckDB's rows of a sort by distance over Parquet files of several row groups,
@@ -167,13 +166,16 @@ class EngineNearestTest extends UniTest:
     plan shouldContain "Nearest(k=3, cosine, 8 dimensions)"
   }
 
-  test("return the same rows on a cluster") {
+  test("return the nearest rows on a cluster, the same on every run") {
     val (q, ctx) = queryOf(s"""from '${dir}/*.parquet'
          |where tenant != 2
          |apply nearest(v, ${query.mkString("[", ", ", "]")}, 20, metric = 'euclidean')
-         |select distance""".stripMargin)
-    given Context = ctx
-    val local     = engine.execute(q).rows.map(_.mkString(",")).toSeq
+         |select distance, n""".stripMargin)
+    given Context            = ctx
+    def rows(e: WvletEngine) = e.execute(q).rows.map(_.toList).toSeq
+    // Which rows of the last distance are returned depends on the tasks: compare the others
+    def nearer(rows: Seq[Seq[Any]]) = rows.filter(_.head != rows.last.head).toSet
+    val local                       = rows(engine)
     for off <- Seq(Nil, Seq(Optimization.DistributedPartialLimits)) do
       val e = engine.withOptimizer(options.withDisabled(off*))
       val c = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(4))
@@ -181,8 +183,10 @@ class EngineNearestTest extends UniTest:
         val plan = c.prepare(e.runtimePlan(q)).explain
         debug(plan)
         plan shouldContain "Nearest("
-        e.withAccelerator(ClusterAccelerator(c)).execute(q).rows.map(_.mkString(",")).toSeq shouldBe
-          local
+        val found = rows(e.withAccelerator(ClusterAccelerator(c)))
+        found.map(_.head) shouldBe local.map(_.head)
+        nearer(found) shouldBe nearer(local)
+        rows(e.withAccelerator(ClusterAccelerator(c))) shouldBe found
       finally
         c.close()
   }

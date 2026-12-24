@@ -104,7 +104,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 
 - `nearest(column, query, k)` binds to `RuntimePlan.Nearest`, which holds the metric, the query vector, and k, evaluated when binding (`NearestSpec`). No filter or limit moves below it, as the result depends on every row of the input. An index over the scan below can replace the node, as it names all that a search needs.
 - It lowers to `NearestOp` under a `SortOp` by distance with a limit of k. `NearestOp` keeps the k nearest rows it has read, and once it has k, gathers only rows nearer than the k-th. With `parallel_nearest` (no TPC plan has one) it joins the morsel pipeline of its scan, so each part returns at most k rows. On a cluster, each task does the same (`partialLimits`).
-- Ties keep the order of the input: `NearestOp` returns its rows in input order, parts are read in order, and the sort is stable. The order of distances is the engine's order of doubles, NaN last.
+- Ties keep the order of the input: `NearestOp` returns its rows in input order, parts are read in order, and the sort is stable. The order of distances is the engine's order of doubles, NaN last. On a cluster, ties follow the order of the gathered input: the same on every run with one number of tasks, but not the order of the source, whose parts go to the tasks in turn (`SlicedSource`).
 
 ### Physical: expressions and deferred columns
 

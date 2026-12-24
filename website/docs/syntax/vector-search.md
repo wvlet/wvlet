@@ -51,7 +51,7 @@ apply nearest(embedding, [0.1, 0.2, 0.3], 10, metric = 'euclidean')
 ## What it returns
 
 - Every column of the input, then `distance`, a `double`. If the input has a column named `distance`, rename it first.
-- The nearest row first. Rows with the same distance keep the order of the input.
+- The nearest row first. Rows with the same distance keep the order of the input, so every run returns the same rows. On a [cluster](../engines/wvlet-engine-cluster.md), their order depends on how the input is split among the workers instead.
 - The exact `k` nearest rows, or all rows with a vector when there are fewer.
 - Never a row whose vector is NULL. With `cosine`, a vector of all zeros has no direction, so its distance is NaN and it comes last.
 
