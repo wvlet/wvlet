@@ -290,7 +290,11 @@ object Parallelizer:
         Some(Pipeline.of(ScanOp(source, a.schema, None, None), List(source.close)))
       case w: WindowOp if breakers.aboveWindows =>
         val source = WindowSource(window(w, runner))
-        Some(Pipeline.of(ScanOp(source, w.schema, None, None), List(source.close)))
+        Some(
+          Pipeline
+            .of(ScanOp(source, w.schema, None, None), List(source.close))
+            .copy(done = List(() => source.finish()))
+        )
       case u: UnionAllOp if breakers.unionPipelines =>
         unionPipeline(u, runner)
       case f: FilterOp =>
@@ -620,8 +624,28 @@ object Parallelizer:
       case j: NestedLoopJoinOp =>
         sharesRight(j) && startsPipeline(j.left)
       case u: UnionAllOp =>
-        breakers.unionPipelines && u.inputs.nonEmpty &&
+        // A union reads its inputs in order, so a window is computed when its turn comes; one
+        // pipeline would compute the windows of later inputs, and hold them, ahead of it
+        breakers.unionPipelines && u.inputs.nonEmpty && !u.inputs.exists(readsWindow) &&
         u.inputs.forall(i => startsPipeline(i) && (breakers.parallelOuterTail || !hasTail(i)))
+      case _ =>
+        false
+
+  /** Whether the pipeline of `op` starts at a window */
+  private def readsWindow(op: Operator): Boolean =
+    op match
+      case _: WindowOp =>
+        true
+      case f: FilterOp =>
+        readsWindow(f.child)
+      case s: PercentageSampleOp =>
+        readsWindow(s.child)
+      case p: ProjectOp =>
+        readsWindow(p.child)
+      case j: HashJoinOp =>
+        readsWindow(j.left)
+      case j: NestedLoopJoinOp =>
+        readsWindow(j.left)
       case _ =>
         false
 

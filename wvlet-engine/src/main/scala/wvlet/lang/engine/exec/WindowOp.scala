@@ -95,7 +95,7 @@ class WindowOp(
   /**
     * The whole output as one batch instead of through [[next]], for tasks that read ranges of it
     * ([[WindowSource]]); null when it is empty or comes from spill files, which [[next]] streams.
-    * Its memory counts until [[close]]
+    * Its memory counts until [[releaseOutput]] or [[close]]
     */
   private[exec] def wholeOutput(): Batch =
     def whole(): Batch =
@@ -111,8 +111,11 @@ class WindowOp(
     else
       stats.pull(() => whole())
 
+  /** Return the memory of the output, which nothing reads any more */
+  private[exec] def releaseOutput(): Unit = memory.release()
+
   override def close(): Unit =
-    memory.release()
+    releaseOutput()
     super.close()
 
   // The query's memory budget, captured where the window is planned

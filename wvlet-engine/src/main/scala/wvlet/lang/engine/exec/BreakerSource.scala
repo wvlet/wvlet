@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.vector.*
 
@@ -81,6 +82,7 @@ class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
   // Null when the window streams its output
   private var output: Batch = null
   private var computed      = false
+  private var streamed      = false
 
   private def whole: Batch =
     if !computed then
@@ -88,7 +90,7 @@ class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
       computed = true
     output
 
-  private def batches(b: Batch, from: Int, until: Int): Iterator[Batch] = Iterator
+  private def ranges(b: Batch, from: Int, until: Int): Iterator[Batch] = Iterator
     .range(from, until, Batch.DefaultSize)
     .map { start =>
       val n = math.min(Batch.DefaultSize, until - start)
@@ -98,9 +100,12 @@ class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
   override def scan(spec: ScanSpec): Iterator[Batch] =
     val in = whole
     if in == null then
+      if streamed then
+        throw StatusCode.UNEXPECTED_STATE.newException("The output of a window was read twice")
+      streamed = true
       Iterator.continually(window.next()).takeWhile(_ != null).map(selector(spec))
     else
-      batches(selector(spec)(in), 0, in.size)
+      ranges(selector(spec)(in), 0, in.size)
 
   override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
     val in = whole
@@ -109,7 +114,7 @@ class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
       val from  = (0 until b.size by partRows)
       val until = from.map(f => math.min(f.toLong + partRows, b.size.toLong).toInt)
       ScanSplits(
-        from.zip(until).map((f, u) => () => batches(b, f, u)),
+        from.zip(until).map((f, u) => () => ranges(b, f, u)),
         () => (),
         from.zip(until).map((f, u) => (u - f).toLong)
       )
@@ -118,6 +123,11 @@ class WindowSource(window: WindowOp, partRows: Int = WindowSource.PartRows)
   override def sliceSplits(spec: ScanSpec, parts: Int): Option[ScanSplits] = Option(whole).flatMap(
     b => ScanSplits.slices(selector(spec)(b), parts)
   )
+
+  /** Drop the output, once every task that reads it is done */
+  def finish(): Unit =
+    output = null
+    window.releaseOutput()
 
   override def close(): Unit =
     output = null

@@ -15,11 +15,11 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.exec.MemoryPool
-import wvlet.lang.engine.exec.TaskRunner
-import wvlet.lang.engine.exec.WindowSpill
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -132,6 +132,37 @@ class EngineParallelAboveWindowsTest extends UniTest:
     val r       = rows(limited, filtered)
     (WindowSpill.inputsSpilled.get() > inputs) shouldBe true
     r.sorted shouldBe rows(disabled, filtered).sorted
+  }
+
+  test("should keep the pipelines of a union's inputs apart when one reads a window") {
+    if TaskRunner.default.parallelism <= 1 then
+      ignore("Plans are not parallelized on one processor")
+    val union = s"${filtered} union all ${filtered}"
+    explain(engine, union) shouldContain "UnionAll"
+    rows(engine, s"${union} limit 3") shouldBe rows(disabled, s"${union} limit 3")
+  }
+
+  test("should return the window's memory once its parts are read") {
+    val query = MemoryPool().newQuery()
+    val op    =
+      MemoryContext.withCurrent(query) {
+        val schema = Schema(IndexedSeq(Field("x", PType.Int64)))
+        WindowOp(
+          BatchesOp(
+            schema,
+            Seq(Batch(Array[Vec](LongVec(PType.Int64, Array.tabulate(100)(_.toLong), null)), 100))
+          ),
+          IndexedSeq(WindowCall("row_number", Nil, Nil, Nil, None, false, PType.Int64)),
+          Schema(schema.fields :+ Field("n", PType.Int64))
+        )
+      }
+    val source = WindowSource(op, 7)
+    val splits = source.scanSplits(ScanSpec()).get
+    splits.parts.size shouldBe 15
+    splits.parts.flatMap(_()).map(_.size).sum shouldBe 100
+    (query.reservedBytes > 0) shouldBe true
+    source.finish()
+    query.reservedBytes shouldBe 0L
   }
 
   test("should return the window's memory after the query") {
