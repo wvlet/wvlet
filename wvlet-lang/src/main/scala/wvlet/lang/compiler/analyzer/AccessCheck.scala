@@ -175,6 +175,16 @@ object AccessCheck extends Phase("access-check"):
     if ctx.global.isAccessControlled then
       ctx.global.addCheckedTable(name)
 
+  /** Starts the name of a table that holds another connector's rows while a statement runs */
+  val StagedSourcePrefix = "__wv_src_"
+
+  /** Starts the name of a table that reads a statement's part from its SQL connector */
+  val RemotePartPrefix = "__wv_part_"
+
+  private def isStatementTable(name: String): Boolean =
+    val n = name.toLowerCase
+    n.startsWith(StagedSourcePrefix) || n.startsWith(RemotePartPrefix)
+
   private def denied(obj: SecurableObject, privilege: Privilege, span: Span)(using
       ctx: Context
   ): Throwable = StatusCode
@@ -356,21 +366,29 @@ object AccessCheck extends Phase("access-check"):
         case _ =>
           Some(activeConnection)
 
-    // Whether the connection serves the object's catalog; a catalog it doesn't serve is absent
+    // Whether the connection serves the object's catalog; a catalog it doesn't serve is absent. So
+    // is a table of another statement, whose rows a grant on the whole schema doesn't cover
     private def isServed(obj: SecurableObject, connection: Option[String]): Boolean =
+      def isOthers =
+        obj match
+          case SecurableObject.Table(_, _, t) =>
+            isStatementTable(t)
+          case _ =>
+            false
       g.isAdmin ||
-        connection.forall { conn =>
-          obj match
-            case SecurableObject.Catalog(c) =>
-              g.serves(conn, c)
-            case SecurableObject.Schema(c, _) =>
-              g.serves(conn, c)
-            case SecurableObject.Table(c, _, _) =>
-              g.serves(conn, c)
-            case _: SecurableObject.Connection | _: SecurableObject.Org |
-                _: SecurableObject.Project | _: SecurableObject.Machine =>
-              true
-        }
+      !isOthers &&
+      connection.forall { conn =>
+        obj match
+          case SecurableObject.Catalog(c) =>
+            g.serves(conn, c)
+          case SecurableObject.Schema(c, _) =>
+            g.serves(conn, c)
+          case SecurableObject.Table(c, _, _) =>
+            g.serves(conn, c)
+          case _: SecurableObject.Connection | _: SecurableObject.Org | _: SecurableObject.Project |
+              _: SecurableObject.Machine =>
+            true
+      }
 
     private def notFound(obj: SecurableObject, span: Span): Throwable =
       val code =
@@ -942,7 +960,11 @@ object AccessCheck extends Phase("access-check"):
           (catalogNamed(None), sc)
         case c :: sc :: _ =>
           (catalogNamed(Some(c)), sc)
-    catalog.toSeq.flatMap(_.listTableNames(schema)).sorted
+    catalog
+      .toSeq
+      .flatMap(_.listTableNames(schema))
+      .filter(t => ctx.global.isAdmin || !isStatementTable(t))
+      .sorted
 
   private def visibleSchemas(s: Show)(using ctx: Context): Seq[List[String]] =
     val catalog =
