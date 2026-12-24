@@ -14,10 +14,11 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.exec.RowBag
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -113,7 +114,7 @@ class EngineConcurrentQueriesTest extends UniTest:
       n > 0 shouldBe true
       Option(dir.toFile.list()).fold(0)(_.length) shouldBe 0
     finally
-      Files.deleteIfExists(dir)
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
   }
 
 end EngineConcurrentQueriesTest

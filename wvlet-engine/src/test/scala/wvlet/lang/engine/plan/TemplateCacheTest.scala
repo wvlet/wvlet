@@ -16,10 +16,16 @@ package wvlet.lang.engine.plan
 import wvlet.uni.test.UniTest
 
 class TemplateCacheTest extends UniTest:
-  test("should keep a bounded number of parsed templates") {
-    val first = Binder.parsedTemplate("x + 1")
-    Binder.parsedTemplate("x + 1") shouldBeTheSameInstanceAs first
-    (0 to Binder.MaxTemplates).foreach(i => Binder.parsedTemplate(s"x + ${i} + 1"))
+  test("should keep a bounded number of parsed templates, the last used ones") {
+    def fill(from: Int, until: Int): Unit = (from until until).foreach(i =>
+      Binder.parsedTemplate(s"x + ${i} + 1")
+    )
+    val used   = Binder.parsedTemplate("x + 1")
+    val unused = Binder.parsedTemplate("x + 2")
+    fill(0, Binder.MaxTemplates / 2)
+    Binder.parsedTemplate("x + 1") shouldBeTheSameInstanceAs used
+    fill(Binder.MaxTemplates / 2, Binder.MaxTemplates)
     Binder.cachedTemplates shouldBe Binder.MaxTemplates
-    Binder.parsedTemplate("x + 1").pp shouldBe first.pp
+    Binder.parsedTemplate("x + 1") shouldBeTheSameInstanceAs used
+    (Binder.parsedTemplate("x + 2") eq unused) shouldBe false
   }
