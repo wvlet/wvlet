@@ -30,8 +30,16 @@ case class MachineCapacity(cpus: Int, memoryBytes: Long, benchCores: Int = 0)
   *   whether it needs its machine alone
   * @param bench
   *   whether it runs on the benchmark cores. It gets all of them, however few CPUs it asks for
+  * @param asksForOne
+  *   whether it asks for one machine, and can't run on another
   */
-case class TaskNeeds(cpus: Int, memoryBytes: Long, alone: Boolean = false, bench: Boolean = false):
+case class TaskNeeds(
+    cpus: Int,
+    memoryBytes: Long,
+    alone: Boolean = false,
+    bench: Boolean = false,
+    asksForOne: Boolean = false
+):
   /** The CPUs it takes on a machine */
   def cpusOn(c: MachineCapacity): Int =
     if bench then
@@ -72,20 +80,30 @@ enum TaskWait:
   *   - One that can't start holds the least busy of its machines: no younger task starts there, so
   *     the machine drains until the task fits.
   *   - At most one task has a machine's benchmark cores, and the others share the rest of its CPUs.
+  *   - A task that needs its machine alone lets others pass for `passMillis`, from the first one
+  *     on: those that share, and ask for one machine. So they run together before it.
   *
   * The rules are modeled in `formal/WvletFormal/JobQueue/Placement.lean`: change the model first.
   * This class only decides, and isn't thread-safe.
   *
   * @param machines
   *   the capacity of each machine
+  * @param passMillis
+  *   how long a task that needs its machine alone lets others pass; 0 for never
   */
-class TaskPlacement(machines: Map[String, MachineCapacity]):
+class TaskPlacement(
+    machines: Map[String, MachineCapacity],
+    passMillis: Long = 0L,
+    clock: () => Long = () => System.currentTimeMillis()
+):
   private case class Entry(taskId: String, seq: Long, needs: TaskNeeds)
 
   private var nextSeq = 0L
   private val waiting = mutable.TreeMap.empty[Long, Entry]
   private val seqs    = mutable.HashMap.empty[String, Long]
   private val placed  = mutable.LinkedHashMap.empty[String, (Entry, String)]
+  // When another task first passed this one
+  private val passedAt = mutable.HashMap.empty[String, Long]
 
   /** Puts a task at the end of the line */
   def submit(taskId: String, needs: TaskNeeds): Unit =
@@ -144,6 +162,13 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   // The first one on a tie
   private def leastBusy(names: Seq[String]): Option[String] = names.minByOption(on(_).size)
 
+  // Whether others may pass a task that waits
+  private def yields(e: Entry, now: Long): Boolean =
+    e.needs.alone && passMillis > 0 && passedAt.get(e.taskId).forall(now < _ + passMillis)
+
+  /** A task to start, and those that it passes */
+  private case class Start(entry: Entry, machine: String, passed: Seq[String] = Nil)
+
   /**
     * Walks the line, oldest first, until a task can start or older ones hold all of `live`, and
     * tells `visit` why each task before that waits
@@ -154,26 +179,52 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
     */
   private def walk(allowed: String => Seq[String], live: Option[Set[String]] = None)(
       visit: (String, TaskWait) => Unit
-  ): Option[(Entry, String)] =
-    val held  = mutable.HashSet.empty[String]
-    var start = Option.empty[(Entry, String)]
+  ): Option[Start] =
+    val now  = clock()
+    val held = mutable.HashSet.empty[String]
+    // Those that let others pass, by the machine they wait for
+    val over  = mutable.HashMap.empty[String, Vector[String]]
+    var start = Option.empty[Start]
+    // The first that could start but lets others pass. It starts if no other one does
+    var later = Option.empty[Start]
     val line  = waiting.valuesIterator
     while start.isEmpty && line.hasNext && !live.exists(_.forall(held.contains)) do
       val e      = line.next()
       val usable = allowed(e.taskId).filter(m => machines.get(m).exists(e.needs.fitsIn))
       val open   = usable.filterNot(held.contains)
-      leastBusy(open.filter(blocker(e.needs, _).isEmpty)) match
-        case Some(m) =>
-          start = Some((e, m))
-        case None =>
-          val hold = leastBusy(open)
+      val free   =
+        if e.needs.asksForOne && !e.needs.alone then
+          open
+        else
+          open.filterNot(over.contains)
+      val best = leastBusy(free.filter(blocker(e.needs, _).isEmpty))
+      if best.isDefined && !yields(e, now) then
+        start = best.map(m => Start(e, m, over.getOrElse(m, Vector.empty)))
+      else
+        val hold = best.orElse(
+          leastBusy(
+            if e.needs.alone then
+              open
+            else
+              free
+          )
+        )
+        if yields(e, now) then
+          hold.foreach(m => over(m) = over.getOrElse(m, Vector.empty) :+ e.taskId)
+          later = later.orElse(best.map(Start(e, _)))
+        else
           held ++= hold
-          val why = hold
-            .flatMap(blocker(e.needs, _))
-            .orElse(usable.headOption.map(TaskWait.Behind(_)))
-            .getOrElse(TaskWait.NoRunner)
-          visit(e.taskId, why)
-    start
+        val why =
+          if best.isDefined then
+            TaskWait.Turn
+          else
+            hold
+              .flatMap(blocker(e.needs, _))
+              .orElse(usable.headOption.map(TaskWait.Behind(_)))
+              .getOrElse(TaskWait.NoRunner)
+        visit(e.taskId, why)
+    end while
+    start.orElse(later)
 
   end walk
 
@@ -186,11 +237,14 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
   def startNext(
       allowed: String => Seq[String],
       live: Set[String] = machines.keySet
-  ): Option[(String, String)] = walk(allowed, Some(live))((_, _) => ()).map { (e, machine) =>
+  ): Option[(String, String)] = walk(allowed, Some(live))((_, _) => ()).map { s =>
+    val e = s.entry
     waiting -= e.seq
     seqs -= e.taskId
-    placed += e.taskId -> (e, machine)
-    (e.taskId, machine)
+    placed += e.taskId -> (e, s.machine)
+    val now = clock()
+    s.passed.foreach(passedAt.getOrElseUpdate(_, now))
+    (e.taskId, s.machine)
   }
 
   /** Why each waiting task doesn't start, once no other one can */
@@ -207,6 +261,7 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
 
   /** Drops a waiting task, or frees the machine of one that ended; false for an unknown one */
   def remove(taskId: String): Boolean =
+    passedAt -= taskId
     seqs.remove(taskId) match
       case Some(seq) =>
         waiting -= seq
@@ -231,13 +286,31 @@ class TaskPlacement(machines: Map[String, MachineCapacity]):
     .flatMap { (e, from) =>
       giveBack(taskId)
       val to = walk(allowed)((_, _) => ()).collect {
-        case (next, machine) if next.taskId == taskId && machine != from =>
-          machine
+        case s if s.entry.taskId == taskId && s.machine != from =>
+          s.machine
       }
       waiting -= e.seq
       seqs -= taskId
       placed += taskId -> (e, to.getOrElse(from))
       to
+    }
+
+  /**
+    * Puts a task that didn't start back in the line if another one can then pass it on its machine;
+    * else it stays where it is, and the result is false
+    */
+  def letPass(taskId: String, allowed: String => Seq[String]): Boolean = placed
+    .get(taskId)
+    .exists { (e, from) =>
+      giveBack(taskId)
+      val passes = walk(allowed)((_, _) => ()).exists(s =>
+        s.machine == from && s.passed.contains(taskId)
+      )
+      if !passes then
+        waiting -= e.seq
+        seqs -= taskId
+        placed += taskId -> (e, from)
+      passes
     }
 
 end TaskPlacement

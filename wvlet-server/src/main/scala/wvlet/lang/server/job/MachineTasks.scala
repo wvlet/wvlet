@@ -79,7 +79,7 @@ class MachineTasks(
 
   // Guards all below
   private val lock      = Object()
-  private val placement = TaskPlacement(config.machines)
+  private val placement = TaskPlacement(config.machines, PassMillis, clock)
   private val tasks     = mutable.LinkedHashMap.empty[String, Live]
   private val lastSeen  = mutable.HashMap.empty[String, Long]
   private val lockedAt  = mutable.HashMap.empty[String, Long]
@@ -583,15 +583,18 @@ class MachineTasks(
       )
     }
 
-  // Gives the tasks that wait for the lock of `machine` to others where they can start now
+  // Gives the tasks that wait for the lock of `machine` to others where they can start now, or puts
+  // one that needs it alone back in the line while others can share the machine
   private def moveFrom(machine: String, candidates: Seq[Live]): Set[String] =
     if !isLocked(machine) then
       Set.empty
     else
       val usable = usableMachines()
       val moved  = candidates.filter(t =>
-        t.waitsForMachine && !usable(t.job.jobId).contains(machine) &&
-          placement.move(t.job.jobId, usable).isDefined
+        t.waitsForMachine && (
+          !usable(t.job.jobId).contains(machine) && placement.move(t.job.jobId, usable).isDefined ||
+            placement.letPass(t.job.jobId, usable)
+        )
       )
       moved.foreach { t =>
         newAttempt(t)
@@ -793,7 +796,8 @@ class MachineTasks(
     t.cpus,
     t.memoryBytes,
     t.exclusive,
-    bench = t.machine.flatMap(config.resolve).exists(_._2)
+    bench = t.machine.flatMap(config.resolve).exists(_._2),
+    asksForOne = t.machine.isDefined
   )
 
   private def dispatch(): Unit =
@@ -822,6 +826,10 @@ object MachineTasks:
 
   /** The target of a task that may run on any machine, until it starts */
   val AnyMachine: String = "any"
+
+  // From the first other task that passes one that needs its machine alone. A replay of a day's
+  // tasks showed no gain from more
+  private[job] val PassMillis = TimeUnit.MINUTES.toMillis(10)
 
   // How long a machine counts as locked after a task last waited for its lock
   private val LockMemoryMillis = TimeUnit.MINUTES.toMillis(5)
