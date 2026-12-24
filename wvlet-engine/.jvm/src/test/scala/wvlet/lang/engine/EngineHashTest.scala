@@ -46,4 +46,22 @@ class EngineHashTest extends UniTest:
       e shouldBe d
   }
 
+  test("should hash nested values wherever they are, as DuckDB does") {
+    val nested = Seq(
+      "[1, 2]",
+      "[-1, NULL]",
+      "[]::INTEGER[]",
+      "NULL::INTEGER[]",
+      "[[1], [], [2, 3]]",
+      "['a', 'b']",
+      "map([1, 2], ['a', 'b'])",
+      "map([7, 8], [[1, 2], []])"
+    )
+    for v <- nested do
+      for q <- Seq(s"SELECT hash(${v})", s"SELECT hash(7, ${v})", s"SELECT hash(${v}, ${v}, 'x')")
+      do
+        val (d, e) = values(q)
+        (q, e) shouldBe (q, d)
+  }
+
 end EngineHashTest
