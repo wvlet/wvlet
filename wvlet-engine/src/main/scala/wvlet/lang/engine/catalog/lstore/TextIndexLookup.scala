@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.PostingsSource
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ObjectDatabases
-import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.SpillCompat
@@ -28,8 +27,6 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.index.TextSegment
-import wvlet.uni.cloud.parquet.ParquetFile
-import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.log.LogSupport
 
 import java.util.BitSet
@@ -47,7 +44,7 @@ import scala.collection.mutable
   */
 class IndexedTextFile(
     val source: TableSource,
-    base: LogPart | MappedLogPart,
+    base: LogPart,
     hidden: => Option[BitSet],
     segment: TextSegment,
     fields: IndexedSeq[Int]
@@ -69,29 +66,20 @@ class IndexedTextFile(
     * run in parallel, each with the position in `rows` of its first one
     */
   def readers(rows: Array[Int], spec: ScanSpec): IndexedSeq[(Int, () => Batch)] =
-    base match
-      case p: ParquetSource if !p.mustReadAsFiles =>
-        val f      = p.openForScan(spec)
-        val groups =
-          try f.rowGroups.map(_.numRows)
-          finally f.close()
-        val starts = groups.scanLeft(0L)(_ + _)
-        groups
+    base.fileParts(spec) match
+      case Some(parts) =>
+        val starts = parts.map(_.rows).scanLeft(0L)(_ + _)
+        parts
           .indices
           .flatMap { g =>
             val from          = IndexedTextFile.firstAtLeast(rows, starts(g))
             val until         = IndexedTextFile.firstAtLeast(rows, starts(g + 1))
-            def read(): Batch =
-              val f = p.openForScan(spec)
-              try
-                val at  = Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
-                val few = IndexedTextFile.fewRows(p, f, g, groups(g).toInt, at, spec)
-                few.getOrElse(IndexedTextFile.select(p.readRowGroup(f, g, spec), at))
-              finally
-                f.close()
+            def read(): Batch = parts(g).read(
+              Array.tabulate(until - from)(i => (rows(from + i) - starts(g)).toInt)
+            )
             Option.when(until > from)((from, () => read()))
           }
-      case _ =>
+      case None =>
         def read(): Batch =
           val out  = mutable.ArrayBuffer.empty[Batch]
           val in   = base.scan(spec)
@@ -102,7 +90,7 @@ class IndexedTextFile(
             val until = IndexedTextFile.firstAtLeast(rows, from.toLong + b.size)
             if until > i then
               val first = from
-              out += IndexedTextFile.select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
+              out += LogPart.select(b, Array.tabulate(until - i)(k => rows(i + k) - first))
               i = until
             from += b.size
           val names = base.schema.names
@@ -115,93 +103,6 @@ class IndexedTextFile(
 end IndexedTextFile
 
 object IndexedTextFile:
-  /** How many integer columns [[fewRows]] tries */
-  private val MaxKeyColumns = 3
-
-  private def select(b: Batch, rows: Array[Int]): Batch = Batch(
-    Array.tabulate(b.numColumns)(b.column(_).gather(rows, rows.length)),
-    rows.length
-  )
-
-  /**
-    * The rows `at` of a row group with `size` rows, without decoding the pages and strings of the
-    * others: the Parquet reader takes no row numbers, but a filter on an integer column. This reads
-    * such a column first, filters by the values it has in the rows, and picks these rows from the
-    * others with one of the values. None when that wouldn't save much, or no column fits
-    */
-  private def fewRows(
-      p: ParquetSource,
-      f: ParquetFile,
-      g: Int,
-      size: Int,
-      at: Array[Int],
-      spec: ScanSpec
-  ): Option[Batch] =
-    val maxRows = size / 20
-    val read    = spec.columns.get
-    // What costs much to decode, and can be read for some rows only
-    val hasStrings = p
-      .schema
-      .fields
-      .exists(c => read.contains(c.name) && (c.ptype == PType.Str || c.ptype == PType.BinaryT))
-    if at.length > maxRows || !hasStrings then
-      None
-    else
-      // The wider its range, the fewer rows may share a value. With no more values than this, the
-      // average one is in too many
-      val minWidth = 20.0
-      p.schema
-        .fields
-        .filter(c => c.ptype == PType.Int64 || c.ptype == PType.Int32)
-        .flatMap(c => p.columnRange(c.name).map((min, max) => c -> (max.toDouble - min.toDouble)))
-        .filter(_._2 >= minWidth)
-        .sortBy(-_._2)
-        .map(_._1)
-        .iterator
-        .take(MaxKeyColumns)
-        .flatMap { c =>
-          val keys = p.readRowGroup(f, g, ScanSpec(columns = Some(Seq(c.name)))).column(0)
-          val values: Array[Long] =
-            keys match
-              case v: LongVec =>
-                v.values
-              case v: IntVec =>
-                v.values.map(_.toLong)
-              case v =>
-                Array.tabulate(size)(i =>
-                  if v.isNull(i) then
-                    0L
-                  else
-                    v.get(i).asInstanceOf[Number].longValue
-                )
-          if at.exists(keys.isNull) then
-            None
-          else
-            val wanted = ParquetFilter.IntegerSet.of(at.map(values(_)))
-            // Where each of `at` is among the rows with one of the values
-            val places = new Array[Int](at.length)
-            var found  = 0
-            var next   = 0
-            var i      = 0
-            while i < size && found <= maxRows do
-              if wanted.contains(values(i)) && !keys.isNull(i) then
-                if next < at.length && at(next) == i then
-                  places(next) = found
-                  next += 1
-                found += 1
-              i += 1
-            Option.when(found <= maxRows)(
-              select(
-                p.readRowGroup(f, g, spec.copy(rowFilter = Some(ParquetFilter.In(c.name, wanted)))),
-                places
-              )
-            )
-        }
-        .nextOption()
-    end if
-
-  end fewRows
-
   private def firstAtLeast(rows: Array[Int], row: Long): Int =
     if row > Int.MaxValue then
       rows.length
@@ -231,7 +132,7 @@ object TextIndexLookup extends LogSupport:
       analyzer: TextAnalyzer
   ): Option[IndexedSeq[TextFiles]] =
     source match
-      case t: LogTable if t.getClass == classOf[LogTable] =>
+      case t: LogTable if !t.isInstanceOf[LogPart] =>
         settingsOf(t.properties, t.columns, columns, analyzer).flatMap { (settings, ids) =>
           // A scan reads a list of files by their paths
           val files = t.logFiles.sortBy(_.path)
@@ -270,7 +171,7 @@ object TextIndexLookup extends LogSupport:
       files: IndexedSeq[DataFile],
       settings: TextIndexSettings,
       ids: IndexedSeq[Int]
-  )(part: Int => (TableSource, LogPart | MappedLogPart, () => Option[BitSet]))(
+  )(part: Int => (TableSource, LogPart, () => Option[BitSet]))(
       unindexed: IndexedSeq[Int] => TableSource
   ): Option[IndexedSeq[TextFiles]] =
     val storage  = files.headOption.map(f => storageOf(f.path))
@@ -367,9 +268,9 @@ object TextIndexLookup extends LogSupport:
   def checkFiles(source: TableSource): Unit =
     source match
       case t: LogTable =>
-        t.checkFiles()
+        t.checkSizes()
       case t: DeletedLogTable =>
-        t.checkFiles()
+        t.checkSizes()
       case _ =>
 
   /** Forgets the opened segments, whose files may be written again */

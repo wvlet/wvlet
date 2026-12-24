@@ -429,6 +429,7 @@ class IncrementalConformanceTest extends UniTest:
   arr(fixture("schemaChangesets")).foreach { c =>
     import wvlet.lang.engine.catalog.lstore.LogColumn
     import wvlet.lang.engine.catalog.lstore.LogTable
+    import wvlet.lang.engine.catalog.lstore.ParquetLogFiles
     import wvlet.uni.cloud.parquet.ParquetSchema
     import wvlet.uni.cloud.parquet.ParquetType
     val o    = obj(c)
@@ -451,7 +452,7 @@ class IncrementalConformanceTest extends UniTest:
           names.build(),
           cols.map(c => LogTable.fieldIdOf(c.id))
         )
-        val map = LogTable.columnMap(target, "data/a.parquet", file)
+        val map = ParquetLogFiles.columnMap(target, "data/a.parquet", file)
         rs.map(r =>
           target
             .map(t => map.get(t.name).map((f, _) => r(cols.indexWhere(_.name == f))).orNull)
