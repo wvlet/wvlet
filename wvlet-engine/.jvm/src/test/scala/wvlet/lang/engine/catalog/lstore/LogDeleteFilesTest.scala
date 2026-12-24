@@ -559,6 +559,18 @@ class LogDeleteFilesTest extends UniTest:
         found.toSeq shouldBe out.toSeq
       }
     }
+    // Decimals too wide for a Long in some batches stay boxed
+    def decimals(p: Int, xs: BigDecimal*): Batch = Batch(
+      Array(Vec.fromValues(PType.Decimal(p, 0), xs.map(_.bigDecimal))),
+      xs.size
+    )
+    PackedKeys.of(Seq(decimals(18, 5))).isDefined shouldBe true
+    PackedKeys.of(Seq(decimals(38, 5))) shouldBe None
+    val out = Array.fill(3)(false)
+    DeleteKeySet
+      .of(Seq(decimals(38, 5)))
+      .mark(decimals(38, 5, 6, BigDecimal(10).pow(25)).columns, out)
+    out.toSeq shouldBe Seq(true, false, false)
     // Long.MinValue marks empty slots, and a set of nulls has no key
     PackedKeys.of(keys(Long.MinValue, Long.MaxValue)) shouldBe None
     PackedKeys.of(Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(null))), 1))) shouldBe None

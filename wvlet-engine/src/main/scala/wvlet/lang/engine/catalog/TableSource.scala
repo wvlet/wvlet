@@ -1670,16 +1670,18 @@ class ParquetSource(
 
   /**
     * The parts of [[scanSplits]] of the files whose path `keep` accepts, even a single one or none,
-    * with each part's position in `paths` as its bucket. None when the files aren't read one by one
+    * with each part's position in `paths` as its bucket. None when the files aren't read one by
+    * one. `record` gets what counts the row groups as read
     */
   private[catalog] def fileScanSplits(
       spec: ScanSpec,
       paths: IndexedSeq[String],
-      keep: Int => Boolean
+      keep: Int => Boolean,
+      record: (() => Unit) => Unit
   ): Option[ScanSplits] =
     folder match
       case Some(f: ParquetFolder) =>
-        f.splitsOfFiles(spec, paths, keep)
+        f.splitsOfFiles(spec, paths, keep, record)
       case _ =>
         None
 

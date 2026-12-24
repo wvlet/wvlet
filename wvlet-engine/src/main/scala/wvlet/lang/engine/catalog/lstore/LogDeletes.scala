@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ColumnPartRange
+import wvlet.lang.engine.catalog.ParquetFolder
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
@@ -172,6 +173,14 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
       .map((cols, ds) => cols.map(_.name) -> ds.map(cache.keysOf(location, _)))
   )
 
+  /**
+    * Reads the delete files into the cache, from the `start`-th on, so that scans of one data
+    * file's parts read different ones at the same time
+    */
+  def prefetch(start: Int): Unit = files
+    .indices
+    .foreach(k => cache.keysOf(location, files((start + k) % files.size)))
+
 object LogDeletes:
   /**
     * The delete files that apply to data file `f` (with row `p`): those dated after its rows, and
@@ -273,6 +282,19 @@ class DeletedLogPart(val base: LogPart | MappedLogPart, val applied: () => RowFi
       case f =>
         f().columns
 
+  /**
+    * What turns the batches of the file's parts into the rows it keeps, by `keep`
+    * ([[LogDeletes.withKeys]]), read when part `k` of them first needs it
+    */
+  def hiding(keep: RowFilter => Batch => Batch): Int => Batch => Batch =
+    lazy val hide = keep(applied())
+    k =>
+      applied match
+        case d: FileDeletes if d.files.size > 1 =>
+          d.prefetch(k)
+        case _ =>
+      hide
+
 end DeletedLogPart
 
 /**
@@ -298,7 +320,8 @@ class DeletedLogTable(
     sizes: Option[LogTable.SizeCheck] = None,
     val fileScans: Boolean = true,
     val catalogStats: Boolean = true,
-    whole: Option[DeletedLogTable] = None
+    whole: Option[DeletedLogTable] = None,
+    parallelOpen: Boolean = false
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -323,8 +346,17 @@ class DeletedLogTable(
         .collect { case (f, true) =>
           f.path
         }
-        .toSet
+        .toSet,
+    parallelOpen = parallelOpen
   )
+
+  /** The tasks of a distributed query share this table ([[ParquetFolder.sharedPlanning]]) */
+  private[catalog] def sharePlanning(): Unit =
+    if fileScans then
+      files.folder match
+        case Some(f: ParquetFolder) =>
+          f.sharedPlanning = true
+        case _ =>
 
   private def like(
       parts: IndexedSeq[DeletedLogPart] = parts,
@@ -343,7 +375,8 @@ class DeletedLogTable(
     sizes,
     fileScans,
     catalogStats,
-    whole
+    whole,
+    parallelOpen
   )
 
   private lazy val withoutFileScans: DeletedLogTable    = like(fileScans = false)
@@ -423,8 +456,9 @@ class DeletedLogTable(
     * One part per row group that the filters don't skip; None when the files don't open one by one
     */
   private def rowGroupSplits(spec: ScanSpec): Option[ScanSplits] =
-    val paths = parts.map(_.filePath)
-    val keyed = parts.map(_.keyColumns)
+    val paths   = parts.map(_.filePath)
+    val keyed   = parts.map(_.keyColumns)
+    val records = mutable.ListBuffer.empty[() => Unit]
     // A scan per set of key columns, so that files without deletes don't read any
     val scans = keyed
       .distinct
@@ -434,7 +468,7 @@ class DeletedLogTable(
             (spec, null)
           else
             LogDeletes.withKeys(spec, schema.names, ks)
-        (files.fileScanSplits(read, paths, i => keyed(i) == ks), keep)
+        (files.fileScanSplits(read, paths, i => keyed(i) == ks, records += _), keep)
       }
     def close(): Unit = scans.foreach(_._1.foreach(_.close()))
     if scans.exists(_._1.isEmpty) then
@@ -444,12 +478,11 @@ class DeletedLogTable(
       try
         val read = scans.flatMap { (s, keep) =>
           val splits = s.get
-          // The delete files are read here, in parallel, rather than while the parts wait for them
-          val filters =
+          val hiding =
             if keep == null then
-              Map.empty[Int, Batch => Batch]
+              Map.empty[Int, Int => Batch => Batch]
             else
-              splits.buckets.distinct.map(i => i -> keep(parts(i).applied())).toMap
+              splits.buckets.distinct.map(i => i -> parts(i).hiding(keep)).toMap
           splits
             .parts
             .indices
@@ -458,15 +491,18 @@ class DeletedLogTable(
               val part = splits.parts(k)
               val rows = splits.rows(k)
               val size = splits.bytes(k)
-              filters.get(i) match
-                case Some(f) =>
-                  (i, () => part().map(f), rows, size)
+              hiding.get(i) match
+                case Some(h) =>
+                  (i, () => part().map(h(k)), rows, size)
                 case None =>
                   (i, part, rows, size)
             }
         }
         // Stable, so that each file's row groups stay in order
         val ordered = read.sortBy(_._1)
+        // Fewer parts are read by `scan`, which counts them itself
+        if ordered.size > 1 then
+          records.foreach(_())
         Some(
           ScanSplits(
             ordered.map(_._2),

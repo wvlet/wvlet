@@ -205,7 +205,14 @@ object PackedKeys:
 
   private def isLongs(v: Vec): Boolean =
     v match
-      case _: LongVec | _: IntVec =>
+      // Wider decimals are Long-backed only in batches where each value fits
+      case l: LongVec =>
+        l.ptype match
+          case PType.Decimal(p, _) =>
+            p <= 18
+          case _ =>
+            true
+      case _: IntVec =>
         true
       case _ =>
         false

@@ -78,7 +78,8 @@ case class LogTableFiles(
           )
         ),
         fileScans = fileScans,
-        catalogStats = catalogStats
+        catalogStats = catalogStats,
+        parallelOpen = parallelFooters
       )
     else
       LogTable(
