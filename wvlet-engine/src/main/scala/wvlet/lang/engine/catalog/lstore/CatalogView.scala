@@ -37,6 +37,15 @@ trait PartitionSetSource:
   /** Every file of a root partition set, for a pass over many sets: nothing is cached */
   def scanRoot(set: PartitionSet): IndexedSeq[RootFile]
 
+  /**
+    * Every row of a partition set without its statistics, for a pass over many sets, as
+    * [[scanRoot]]
+    */
+  def listRows(set: PartitionSetRow): IndexedSeq[(Int, PartitionRow)]
+
+  /** [[scanRoot]] without the files' statistics */
+  def listRoot(set: PartitionSet): IndexedSeq[RootFile]
+
   /** The file ids of a root partition set. Replay and commit validation may call it */
   def index(ref: SegmentRef): FileIndex
 
@@ -48,6 +57,8 @@ trait PartitionSetSource:
 
   /** The last commit of `txId` in a root's commit chunk at or before `seq` */
   def commitRow(chunk: CommitChunk, txId: String, seq: Long): Option[CommitRow]
+
+end PartitionSetSource
 
 object PartitionSetSource:
   /** For a catalog that has no partition sets to read */
@@ -63,6 +74,10 @@ object PartitionSetSource:
       )
 
       override def scanRoot(set: PartitionSet): IndexedSeq[RootFile] = noRoot(set.path)
+
+      override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] = rows(e, Nil)
+
+      override def listRoot(set: PartitionSet): IndexedSeq[RootFile] = noRoot(set.path)
 
       override def index(ref: SegmentRef): FileIndex = noRoot(ref.path)
 
@@ -334,12 +349,14 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   /**
     * Every data file version of table `only` (every table's when None): its row, the seq that added
     * it, and the seq that removed it. Files of the partition sets the root doesn't hold are left
-    * out, and those added at or before `after` may be. Reads each root partition set once, and may
-    * pass a file twice when a root is adopted meanwhile
+    * out, and those added at or before `after` may be. Reads each root partition set once from
+    * `source`, and may pass a file twice when a root is adopted meanwhile
     */
-  private[lstore] def foreachFile(only: Option[LogId] = None, after: Long = 0L)(
-      f: (LogId, FileId, RowVersion[PartitionRow]) => Unit
-  ): Unit = stable {
+  private[lstore] def foreachFile(
+      only: Option[LogId] = None,
+      after: Long = 0L,
+      source: PartitionSetSource = setSource
+  )(f: (LogId, FileId, RowVersion[PartitionRow]) => Unit): Unit = stable {
     val r = adopted.filter(_.columnar)
     partitions
       .entriesFrom((only.getOrElse(LogId.min), FileId.min))
@@ -353,7 +370,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
       (t, tr) <- only.fold(root.tables.toSeq)(t => root.tables.get(t).map(t -> _).toSeq)
       s       <- tr.sets
       if s.index.forall(_.last.seq > after)
-      file <- setSource.scanRoot(s.set)
+      file <- source.scanRoot(s.set)
     do
       f(t, file.id, RowVersion(file.id.seq, removalOf(t, file), file.row))
   }
@@ -839,7 +856,13 @@ end CatalogReader
   * The catalog as of `seq`. Reads take no lock and see nothing committed after `seq`; `seq` must
   * not be ahead of the catalog's applied seq.
   */
-class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogReader:
+class CatalogView(
+    relations: CatalogRelations,
+    val seq: Long,
+    override val setSource: PartitionSetSource
+) extends CatalogReader:
+  def this(relations: CatalogRelations, seq: Long) = this(relations, seq, relations.setSource)
+
   override def tableId(schema: Option[LogId], name: String): Option[LogId] = relations
     .names
     .at(seq)
@@ -963,8 +986,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
   override def setRetired(id: LogId, pointer: LogId): Boolean =
     relations.setTombstones.at(seq).lookup((id, pointer)).isDefined
 
-  override def setSource: PartitionSetSource = relations.setSource
-  override def root: Option[CatalogRoot]     = relations.root
+  override def root: Option[CatalogRoot] = relations.root
 
   override def snapshot(name: String): Option[SnapshotRow] = relations
     .snapshots
@@ -1025,7 +1047,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     .flatMap(_.state.commits)
     .filter(_.from < seq)
 
-  override def past(s: Long): CatalogView = CatalogView(relations, s)
+  override def past(s: Long): CatalogView = CatalogView(relations, s, setSource)
 
   /** `system.tables`: every visible table */
   def tables: Iterator[(LogId, TableRow)] = relations.tables.at(seq).scan()

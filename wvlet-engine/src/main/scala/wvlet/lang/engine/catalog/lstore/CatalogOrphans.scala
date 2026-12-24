@@ -71,11 +71,15 @@ object CatalogOrphans extends LogSupport:
   // Marks a dropped branch's folder; the folder goes once the mark is older than the grace period
   private val droppedMark = "dropped"
 
-  /** Removes the garbage of the database of `c` older than `graceMillis` at time `now` */
+  /**
+    * Removes the garbage of the database of `c` older than `graceMillis` at time `now`. `sets`
+    * holds the partition sets the expiry pass before it read, which aren't read again
+    */
   def remove(
       c: LogCatalog,
       now: Long = System.currentTimeMillis(),
-      graceMillis: Long = DefaultGraceMillis
+      graceMillis: Long = DefaultGraceMillis,
+      sets: Option[PassPartitionSets] = None
   ): Orphans =
     val storage = c.database
     val cutoff  = now - graceMillis
@@ -126,7 +130,8 @@ object CatalogOrphans extends LogSupport:
     )
     val live  = CatalogExpiry.branchesOf(c, branches)
     val named = collection.mutable.Set.empty[String]
-    live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue).keys)
+    val pass  = sets.getOrElse(PassPartitionSets(c.relations.setSource))
+    live.foreach(b => named ++= CatalogExpiry.referenced(b, Long.MaxValue, pass).keys)
     // Files of Iceberg exports, which a truncated log may no longer reference, and the files of
     // export folders that no export names
     val (exported, exportFiles) = IcebergExport.unnamed(storage, live.map(IcebergExport.scopeOf))
@@ -163,12 +168,12 @@ object CatalogOrphans extends LogSupport:
       .filterNot(isNamed)
       .flatMap(p => old(p).map(p -> _))
       .sortBy((p, _) => (isRootFile(p), p))
-    val (sets, files) = orphans.partition((p, _) => isRootFile(p))
+    val (setFiles, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
     val exportOrphans = IcebergExport.sweep(storage, exportFiles, cutoff)
     val rootFiles_    = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))
     storage.deleteAll(rootFiles_.map(_._1))
-    storage.deleteAll(sets.map(_._1))
+    storage.deleteAll(setFiles.map(_._1))
 
     val staleRecords_ = staleRecords(records, cutoff)
     // One at a time from the oldest, so every record left has all the later ones: a reader that
@@ -211,7 +216,7 @@ object CatalogOrphans extends LogSupport:
     // Records pin objects for a whole grace period, whatever shorter one this pass uses
     val merges  = StagedMerges.collect(storage, workspaceCutoff)
     val deleted =
-      files ++ exportOrphans ++ rootFiles_ ++ sets ++ staleRecords_ ++ subscriptions ++ merges
+      files ++ exportOrphans ++ rootFiles_ ++ setFiles ++ staleRecords_ ++ subscriptions ++ merges
     Orphans(
       deleted.size + dropped._2,
       deleted.map(_._2).sum + droppedBytes,
