@@ -14,9 +14,13 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.analyzer.DataFilePath
+import wvlet.lang.compiler.analyzer.JSONAnalyzer
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
@@ -162,6 +166,116 @@ class JsonSourceTest extends UniTest:
       }
     }
     inParts > 100 shouldBe true
+  }
+
+  private def uniqueNames(v: JSONValue): JSONValue =
+    v match
+      case o: JSONObject =>
+        JSONObject(JsonRows.fieldsOf(o).map((k, x) => k -> uniqueNames(x)).toSeq)
+      case a: JSONArray =>
+        JSONArray(a.v.map(uniqueNames))
+      case other =>
+        other
+
+  test("read whole numbers with a fraction in arrays as doubles, on Scala.js too") {
+    val text  = """{"d": [1.0, 2.0], "o": {"x": [3.0]}, "s": 4.0}"""
+    val types = List("d" -> "double[]", "o" -> "struct(x double[])", "s" -> "double")
+    val bytes = (text + "\n" + text).getBytes("UTF-8")
+    withFile(bytes) { path =>
+      Seq(JsonSource("x", "x.json", Some(bytes)), JsonSource("x", path, partBytes = 10)).foreach {
+        s =>
+          s.schema.fields.map(f => f.name -> f.ptype.name).toList shouldBe types
+      }
+      JSONAnalyzer
+        .analyzeJSONFile(path, DataFilePath(DataFilePath.Format.JSONL, None))
+        .fields
+        .map(f => f.name.name -> PType.fromDataType(f.dataType).name)
+        .toList shouldBe types
+    }
+  }
+
+  test("give arrays the type that all their elements have in common") {
+    val text =
+      """{"s": ["a", null], "n": [1, 2], "d": [1, 2.5], "o": [{"x": 1}, {"y": [true]}], "ll": [[1], []]}
+        |{"s": [], "n": null, "d": [3], "o": [{"x": 0.5, "z": null}], "ll": [[2.5], null]}
+        |{"e": [], "t": [1, "a"], "m": [1, true], "f": {"a": null, "b": []}}""".stripMargin
+    val s = JsonSource("x", "x.json", Some(text.getBytes("UTF-8")))
+    s.schema.fields.map(f => s"${f.name} ${f.ptype}") shouldBe
+      Vector(
+        "s string[]",
+        "n long[]",
+        "d double[]",
+        "o struct(x double, y boolean[], z null)[]",
+        "ll double[][]",
+        "e null[]",
+        "t string[]",
+        "m any[]",
+        "f struct(a null, b null[])"
+      )
+    // Doubles as tenths, since Scala.js prints 1.0 as 1
+    def cell(v: Any): String =
+      v match
+        case null =>
+          "null"
+        case m: Map[?, ?] =>
+          m.map((k, x) => s"${k}=${cell(x)}").mkString("{", ",", "}")
+        case xs: Seq[?] =>
+          xs.map(cell).mkString("[", ",", "]")
+        case l: Long =>
+          s"${l}L"
+        case d: Double =>
+          s"${(d * 10).round}/10"
+        case _ =>
+          v.toString
+    val rows =
+      s.scan(ScanSpec())
+        .flatMap(b => (0 until b.size).map(i => b.row(i).map(cell).mkString(" ")))
+        .toList
+    rows(0) shouldBe
+      "[a,null] [1L,2L] [10/10,25/10] [{x=10/10,y=null,z=null},{x=null,y=[true],z=null}] " +
+      "[[10/10],[]] null null null null"
+    rows(2) shouldBe "null null null null null [] [1,a] [1L,true] {a=null,b=[]}"
+  }
+
+  test("merge types in any grouping to the same type") {
+    val r               = Random(7)
+    def typeOf(): PType =
+      TypeInference.typeOf(JSON.parse(s"[${randomValue(r, 3)}]")) match
+        case PType.ListT(t) =>
+          t
+        case other =>
+          other
+    (0 until 5000).foreach { _ =>
+      val (a, b, c) = (typeOf(), typeOf(), typeOf())
+      val left      = TypeInference.merge(TypeInference.merge(a, b), c)
+      val right     = TypeInference.merge(a, TypeInference.merge(b, c))
+      (a, b, c, left) shouldBe (a, b, c, right)
+    }
+  }
+
+  test("find the types at compile time that the rows are read with") {
+    (0 until 200).foreach { seed =>
+      val r = Random(seed)
+      // Each name once: the compiler sees every value of a repeated name, and a row the last one
+      val rows = Seq
+        .fill(1 + r.nextInt(6))(JSON.parse(randomObject(r, 3, r.nextInt(5))))
+        .map(uniqueNames(_).toJSON)
+      withFile(rows.mkString("[", ",\n", "]").getBytes("UTF-8")) { path =>
+        val compiled                    = JSONAnalyzer.analyzeJSONFile(path).fields
+        val read                        = JsonSource("x", path).schema.fields
+        def shownType(t: PType): String =
+          t match
+            // A column of only nulls is read as text
+            case PType.Null =>
+              PType.Str.name
+            case other =>
+              other.name
+        (
+          seed,
+          compiled.map(f => (f.name.name, shownType(PType.fromDataType(f.dataType)))).toList
+        ) shouldBe (seed, read.map(f => (f.name, f.ptype.name)).toList)
+      }
+    }
   }
 
   test("read an array or a single object whole, whatever its size") {

@@ -16,6 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
@@ -216,6 +217,33 @@ class NestedParquetWriteTest extends UniTest:
             .mkString("select ", ", ", "")
         )
       checkCopy(s"random-${seed}", rows.mkString(" union all "))
+  }
+
+  test("copy a JSON file with arrays as DuckDB does") {
+    val json = dir.resolve("arrays.json")
+    Files.writeString(
+      json,
+      """{"id": 1, "tags": ["a", "é"], "n": [1, null], "d": [1, 2.5], "o": [{"x": 1}, {"y": ["q"]}], "ll": [[1], [2, 3]], "s": {"a": 1, "l": [true]}}
+        |{"id": 2, "tags": [], "n": null, "d": [], "o": [], "ll": [[], null], "s": {"a": 2.5, "l": []}}
+        |{"id": 3, "tags": [null], "d": [3], "o": null, "s": null}
+        |""".stripMargin
+    )
+    val expected = dir.resolve("arrays-duckdb.parquet")
+    val actual   = dir.resolve("arrays.parquet")
+    Using.resource(conn.createStatement())(_.execute(s"copy (from '${json}') to '${expected}'"))
+    val source = JsonSource("arrays", json.toString)
+    DataFileWriter.write(actual.toString, source.schema, source.scan(ScanSpec()))
+    checkSame("arrays.json", s"'${expected}'", s"'${actual}'")
+  }
+
+  test("save the empty arrays and nulls of a JSON file as text without values") {
+    val json   = dir.resolve("empty-arrays.json").toString
+    val actual = dir.resolve("empty-arrays.parquet").toString
+    Files.writeString(Paths.get(json), """{"e": [], "n": [null], "s": {"a": null}}""")
+    val source = JsonSource("empty", json)
+    DataFileWriter.write(actual, source.schema, source.scan(ScanSpec()))
+    query(s"select typeof(e), typeof(n), typeof(s), e, n, s from '${actual}'") shouldBe
+      Seq(Seq("VARCHAR[]", "VARCHAR[]", "STRUCT(a VARCHAR)", "[]", "[NULL]", "{'a': NULL}"))
   }
 
   test("name the column that a Parquet file can't hold") {

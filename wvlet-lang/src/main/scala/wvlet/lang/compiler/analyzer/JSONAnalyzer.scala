@@ -45,6 +45,9 @@ object JSONAnalyzer extends LogSupport:
     */
   val DefaultSampleSize: Int = 20480
 
+  /** An object with more keys than this holds data in its keys, and has type any */
+  val MaxStructFields: Int = 200
+
   /**
     * Infer the schema of a JSON (`.json`), or newline-delimited JSON (`.jsonl`, `.ndjson`) file.
     * Gzip-compressed files (`.gz` suffix) are decompressed on the fly.
@@ -238,25 +241,28 @@ object JSONAnalyzer extends LogSupport:
     // The root reads this context's result directly, so nothing to publish on close
     override def closeContext(s: JSONSource, end: Int): Unit = ()
 
-  /** The types of the values seen in a column, in a field of its structs, or in its lists */
+  /**
+    * The types of the values seen in a column, in a field of its structs, or in its lists. The
+    * Wvlet engine types the rows it reads by the same rules (`TypeInference` in wvlet-engine)
+    */
   private class ValueTypes:
-    private val scalars       = mutable.LinkedHashMap.empty[DataType, Int]
+    private val scalars       = mutable.LinkedHashSet.empty[DataType]
     private val fields        = mutable.LinkedHashMap.empty[String, ValueTypes]
-    private var objects       = 0
-    private var lists         = 0
+    private var hasObject     = false
+    private var hasList       = false
     private lazy val elements = ValueTypes()
 
     def observe(v: JSONValue): Unit =
       v match
         case _: JSONNull   =>
         case o: JSONObject =>
-          objects += 1
+          hasObject = true
           o.v.foreach(observeField)
         case a: JSONArray =>
-          lists += 1
+          hasList = true
           a.v.foreach(elements.observe)
         case _ =>
-          scalars.updateWith(scalarType(v))(n => Some(n.getOrElse(0) + 1))
+          scalars += scalarType(v)
 
     def observeField(name: String, v: JSONValue): Unit = fields
       .getOrElseUpdate(name, ValueTypes())
@@ -265,31 +271,30 @@ object JSONAnalyzer extends LogSupport:
     def columns: List[NamedType] =
       fields.map((k, t) => NamedType(Name.termName(k), t.dataType)).toList
 
-    /** The most frequent type, or that of nulls if there is no other value */
+    /** The type that holds all the values: text beside any other type, or any if there is none */
     def dataType: DataType =
-      val numbers = List(DataType.LongType, DataType.DoubleType)
-      if objects + lists + scalars.size == 0 then
+      if hasObject || hasList then
+        if scalars.contains(DataType.StringType) then
+          DataType.StringType
+        else if scalars.nonEmpty || hasObject && hasList then
+          DataType.AnyType
+        else if hasList then
+          DataType.ArrayType(elements.dataType)
+        else if fields.isEmpty || fields.size > MaxStructFields then
+          // DuckDB has no empty struct
+          DataType.AnyType
+        else
+          DataType.RecordType(columns)
+      else if scalars.isEmpty then
         DataType.NullType
-      else if objects + lists == 0 && scalars.size == 2 && numbers.forall(scalars.contains) then
-        DataType.DoubleType
+      else if scalars.size == 1 then
+        scalars.head
+      else if scalars.contains(DataType.StringType) then
+        DataType.StringType
+      else if scalars.contains(DataType.BooleanType) then
+        DataType.AnyType
       else
-        val candidates =
-          List(
-            // DuckDB has no empty struct
-            (
-              if fields.isEmpty then
-                DataType.AnyType
-              else
-                DataType.RecordType(columns)
-            ) -> objects,
-            DataType.ArrayType(
-              if lists == 0 then
-                DataType.AnyType
-              else
-                elements.dataType
-            ) -> lists
-          ) ++ scalars
-        candidates.maxBy(_._2)._1
+        DataType.DoubleType
 
   end ValueTypes
 
