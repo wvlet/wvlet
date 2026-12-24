@@ -47,10 +47,11 @@ class ServerUI(conn: ServerConnection) extends Polling:
   private val useTokenInstead           = Rx.variable(false)
   private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
   private var themeBinding              = Cancelable.empty
+  private var sessionWatch              = Cancelable.empty
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
-      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_, _) =>
+      case Page.Console(_) | Page.Runs | Page.Cluster(_) | Page.Queues(_, _) | Page.Machines(_) =>
         false
       case _ =>
         true
@@ -59,17 +60,20 @@ class ServerUI(conn: ServerConnection) extends Polling:
   override def onMount(node: Any): Unit =
     themeBinding = ColorScheme.bind(theme)
     conn.start()
+    sessionWatch = conn.session.subscribe(_ => live.findMonitor())
     super.onMount(node)
 
   override def beforeUnmount: Unit =
     themeBinding.cancel
+    sessionWatch.cancel
     super.beforeUnmount
 
   private def selected(target: Page, current: Page): Boolean =
     (target, current) match
       case (Page.Cluster(_), Page.Cluster(_)) | (Page.Console(_), Page.Console(_)) |
           (Page.Agents(_), Page.Agents(_)) | (Page.Access(_), Page.Access(_)) |
-          (Page.Access(_), Page.Audit) | (Page.Queues(_, _), Page.Queues(_, _)) =>
+          (Page.Access(_), Page.Audit) | (Page.Queues(_, _), Page.Queues(_, _)) |
+          (Page.Machines(_), Page.Machines(_)) =>
         true
       case _ =>
         target == current
@@ -108,6 +112,8 @@ class ServerUI(conn: ServerConnection) extends Polling:
               Page.Agents(live.client.get)
             case Page.Queues(_, _) =>
               Page.Queues(live.job.get, live.jobHistory.get)
+            case Page.Machines(_) =>
+              Page.Machines(live.monitored.get)
             case Page.Access(_) =>
               Page.Access(access.selected.get.map(_.key))
             case other =>
@@ -184,6 +190,14 @@ class ServerUI(conn: ServerConnection) extends Polling:
                 navItem(Page.Cluster(), r, "Cluster", "What is holding work back?", "cluster")
               case false =>
                 span()
+            },
+          live
+            .hasMonitor
+            .map {
+              case true =>
+                navItem(Page.Machines(), r, "Machines", "What runs, what waits?", "machines")
+              case false =>
+                span()
             }
         )
       },
@@ -250,6 +264,9 @@ class ServerUI(conn: ServerConnection) extends Polling:
         live.job        := sel
         live.jobHistory := history
         QueuesView(conn, live)
+      case Page.Machines(sel) =>
+        live.monitored := sel
+        MachinesView(conn, live)
       case Page.Cluster(sel) =>
         ClusterView(
           conn,

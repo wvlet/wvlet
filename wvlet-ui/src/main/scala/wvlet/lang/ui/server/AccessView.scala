@@ -34,11 +34,10 @@ import java.time.Instant
 import scala.scalajs.js
 
 /**
-  * Runs statements of the Access view (listings, `grant`, `revoke`) on the server like any typed
+  * Runs statements of a view, such as `grant` in the Access view, on the server like any typed
   * query, so they get the same checks and audit records
   */
-class StatementRunner(conn: ServerConnection):
-  private val sessionId = "wvlet-ui-access"
+class StatementRunner(conn: ServerConnection, sessionId: String):
 
   /** Run `statement`; `done` gets its final info or an error message */
   def run(statement: String)(done: Either[String, QueryInfo] => Unit): Unit = conn
@@ -82,7 +81,7 @@ end StatementRunner
   * far, and the "View as" grantee. Kept for the life of the page
   */
 class AccessState(conn: ServerConnection):
-  val runner                                    = StatementRunner(conn)
+  val runner                                    = StatementRunner(conn, "wvlet-ui-access")
   val overview: RxVar[Option[AccessOverview]]   = Rx.variable(None)
   val listed: RxVar[Seq[AccessObject]]          = Rx.variable(Nil)
   val expanded: RxVar[Set[AccessObject]]        = Rx.variable(Set.empty)

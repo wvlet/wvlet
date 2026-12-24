@@ -36,7 +36,10 @@ class LiveData(val conn: ServerConnection):
   val cluster: RxVar[Option[ClusterInfo]] = Rx.variable(None)
 
   /** Whether this server has a cluster of workers */
-  val hasCluster: RxVar[Boolean]          = Rx.variable(false)
+  val hasCluster: RxVar[Boolean] = Rx.variable(false)
+
+  /** Whether this server has a monitor of machines and CI that the caller may read */
+  val hasMonitor: RxVar[Boolean]          = Rx.variable(false)
   val history: RxVar[Vector[ClusterInfo]] = Rx.variable(Vector.empty)
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
@@ -59,6 +62,9 @@ class LiveData(val conn: ServerConnection):
 
   /** Whether the Queues view shows the job history */
   val jobHistory: RxVar[Boolean] = Rx.variable(false)
+
+  /** What is open in the Machines view */
+  val monitored: RxVar[Option[MonitorSelection]] = Rx.variable(None)
 
   /** Attention cards a person has handled (by card id), hidden until the page reloads */
   val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
@@ -101,6 +107,8 @@ class LiveData(val conn: ServerConnection):
         error := Some(conn.errorMessage(e))
       }
       .run()
+    if ticks % LiveData.MonitorEveryTicks == 0 then
+      findMonitor()
     if full then
       conn
         .rpc
@@ -122,6 +130,21 @@ class LiveData(val conn: ServerConnection):
     ticks += 1
 
   end refresh
+
+  /** Looks for a monitor again, e.g. for a caller who has just signed in */
+  def findMonitor(): Unit = conn
+    .rpc
+    .MonitorApi
+    .listSources
+    .map { s =>
+      if hasMonitor.get != s.nonEmpty then
+        hasMonitor := s.nonEmpty
+    }
+    .recover { case _: Throwable =>
+      // The poll of the server's health shows a lost connection
+      ()
+    }
+    .run()
 
   /** Reload the flow definitions now, e.g. after editing a flow file */
   def reloadGraph(): Unit = conn
@@ -207,5 +230,7 @@ object LiveData:
 
   val RunEveryTicks: Long   = 5
   val GraphEveryTicks: Long = 60
+
+  val MonitorEveryTicks: Long = 60
 
 end LiveData

@@ -1,0 +1,808 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.ui.server
+
+import org.scalajs.dom
+import wvlet.lang.api.v1.monitor.CiJob
+import wvlet.lang.api.v1.monitor.CiRun
+import wvlet.lang.api.v1.monitor.MachineTask
+import wvlet.lang.api.v1.monitor.MonitorLogRequest
+import wvlet.lang.api.v1.monitor.MonitorRequest
+import wvlet.lang.api.v1.monitor.MonitoredCi
+import wvlet.lang.api.v1.monitor.MonitoredMachines
+import wvlet.uni.dom.HtmlTags
+import wvlet.uni.dom.RxElement
+import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Rx
+import wvlet.uni.ui.IconButton
+
+/**
+  * The machines and the CI that the monitor watches, each as a track over time. The height of a
+  * machine's track is its CPU in use, a frame on it is a task that held it, and a dotted line under
+  * it a task that waits. Opens [[LiveData.monitored]] in a sheet at the bottom
+  */
+class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
+  import MachinesView.*
+
+  private val range     = Rx.variable(HistoryRange.Hour)
+  private val drawing   = Rx.variable(Option.empty[Drawing])
+  private val error     = Rx.variable(Option.empty[String])
+  private val selection = Rx.variable(live.monitored.get)
+  private val allCi     = Rx.variable(false)
+
+  private var machines = Option.empty[Received[MonitoredMachines]]
+  private var ci       = Option.empty[Received[MonitoredCi]]
+  // Apart from `drawing`, so that a redraw leaves the log where the reader is
+  private val pane = Rx.variable(Option.empty[LogView])
+
+  private var ticks = 0L
+
+  // Since when a call has run, so that slow answers don't pile up
+  private var machinesSince = Option.empty[Long]
+  private var ciSince       = Option.empty[Long]
+
+  override protected def refresh(): Unit =
+    if ticks % MachinesEveryTicks == 0 then
+      loadMachines()
+      // Also when no answer comes: what was fresh then no longer is
+      draw()
+    if ticks % CiEveryTicks == 0 then
+      loadCi()
+    if ticks % LogEveryTicks == 0 then
+      pane.get.foreach(_.log.refresh())
+    ticks += 1
+
+  private def isFree(since: Option[Long]): Boolean = since.forall(
+    System.currentTimeMillis() - _ > PollTimeoutMillis
+  )
+
+  private def request: MonitorRequest = MonitorRequest(
+    System.currentTimeMillis() - range.get.millis
+  )
+
+  private def failed(e: Throwable): Unit = error := Some(conn.errorMessage(e))
+
+  private def loadMachines(): Unit =
+    if isFree(machinesSince) then
+      machinesSince = Some(System.currentTimeMillis())
+      val r = range.get
+      conn
+        .rpc
+        .MonitorApi
+        .getMachines(request)
+        .map { m =>
+          if r == range.get then
+            machinesSince = None
+            error := None
+            machines = Some(Received(m, m.nowMillis))
+            draw()
+        }
+        .recover { case e: Throwable =>
+          machinesSince = None
+          failed(e)
+        }
+        .run()
+
+  private def loadCi(): Unit =
+    if isFree(ciSince) then
+      ciSince = Some(System.currentTimeMillis())
+      val r = range.get
+      conn
+        .rpc
+        .MonitorApi
+        .getCi(request)
+        .map { c =>
+          if r == range.get then
+            ciSince = None
+            ci = Some(Received(c, c.nowMillis))
+            draw()
+        }
+        .recover { case e: Throwable =>
+          ciSince = None
+          failed(e)
+        }
+        .run()
+
+  private def draw(): Unit = machines.foreach { m =>
+    val now = m.now
+    Widgets.keepFocus {
+      drawing :=
+        Some(
+          Drawing(
+            now,
+            TimeWindow(now - range.get.millis, now),
+            MachineNow.of(m.data, now),
+            m.data,
+            ci.map(_.data),
+            ci.map(c => CiChange.of(c.data)).getOrElse(Nil)
+          )
+        )
+    }
+    updatePane()
+  }
+
+  private def show(r: HistoryRange): Unit =
+    range := r
+    machinesSince = None
+    ciSince = None
+    draw()
+    loadMachines()
+    loadCi()
+
+  private def select(s: Option[MonitorSelection]): Unit =
+    live.monitored := s
+    selection      := s
+    updatePane()
+    Page.go(Page.Machines(s))
+
+  // ---- shared pieces ----
+
+  private def percent(x: Double): String = f"${x * 100}%.3f%%"
+
+  private def place(d: Drawing, from: Long, to: Long): String =
+    val left = d.window.at(from)
+    s"left: ${percent(left)}; width: ${percent((d.window.at(to) - left).max(0))}"
+
+  private def opener(
+      s: MonitorSelection,
+      name: String,
+      text: String,
+      style: String,
+      content: RxElement*
+  ): RxElement = button(
+    tpe -> "button",
+    cls ->
+      selection.map(c =>
+        if c.contains(s) then
+          s"${name} wv-track--open"
+        else
+          name
+      ),
+    data("key") -> s.path,
+    titleAttr   -> text,
+    ariaLabel   -> text,
+    styleAttr   -> style,
+    onclick     -> { (_: dom.MouseEvent) =>
+      select(Some(s))
+    },
+    content
+  )
+
+  private def waited(t: MachineTask, now: Long): Long =
+    t.startedAt.getOrElse(now) - t.queuedAt.orElse(t.startedAt).getOrElse(now)
+
+  private def ran(t: MachineTask, now: Long): Long =
+    t.endedAt.getOrElse(now) - t.startedAt.getOrElse(now)
+
+  private def axis(d: Drawing): RxElement = div(
+    cls        -> "wv-track__axis",
+    ariaHidden -> "true",
+    JobTimeline
+      .ticks(d.window, range.get.tick, Fmt.zoneOffset(d.now))
+      .filter(t => d.window.at(t) > 0.02 && d.window.at(t) < 0.94)
+      .map(t => span(styleAttr -> s"left: ${percent(d.window.at(t))}", Fmt.hhmm(t))),
+    span(styleAttr -> "left: 100%", "now")
+  )
+
+  // ---- machines ----
+
+  private def curve(d: Drawing, m: MachineNow): Seq[RxElement] =
+    val c                    = LoadCurve.of(m.points, d.window, d.machines.pointMillis)
+    def x(t: Long)           = f"${d.window.at(t) * 1000}%.2f"
+    def y(p: Option[Double]) = f"${100 - p.getOrElse(0.0)}%.2f"
+    val lines = c.runs.map(_.map(p => s"${x(p.at)},${y(p.cpuPercent)}").mkString("L"))
+    val areas = c.runs.zip(lines).map((r, l) => s"M${x(r.head.at)},100L${l}L${x(r.last.at)},100Z")
+    svg(
+      cls                                  -> "wv-track__curve",
+      viewBox                              -> "0 0 1000 100",
+      HtmlTags.attr("preserveAspectRatio") -> "none",
+      ariaHidden                           -> "true",
+      path(cls -> "wv-track__area", wvlet.uni.dom.all.d -> areas.mkString),
+      path(cls -> "wv-track__line", wvlet.uni.dom.all.d -> lines.map(l => s"M${l}").mkString)
+    ) +:
+      c.gaps
+        .map { (from, to) =>
+          div(
+            cls       -> "wv-track__gap",
+            styleAttr -> place(d, from, to),
+            titleAttr -> s"Load not recorded from ${Fmt.hhmm(from)} to ${Fmt.hhmm(to)}",
+            if d.window.at(to) - d.window.at(from) > 0.16 then
+              span("Load not recorded")
+            else
+              span()
+          )
+        }
+
+  end curve
+
+  private def hold(d: Drawing, m: MachineNow, t: MachineTask): RxElement =
+    val end  = t.endedAt.getOrElse(m.knownUntil(d.now))
+    val from = t.startedAt.getOrElse(end)
+    val name = TaskText.name(t)
+    val time = Fmt.duration(end - from)
+    val wide = d.window.at(end) - d.window.at(from) > 0.08
+    opener(
+      MonitorSelection.Task(t.id),
+      Seq(
+        Some("wv-track__hold"),
+        Option.when(t.state == "ended")("wv-track__hold--ended"),
+        Option.when(!TaskText.isExclusive(t))("wv-track__hold--shared")
+      ).flatten.mkString(" "),
+      s"${name}, ${TaskText.place(t)}, ran ${time}${
+          if TaskText.isExclusive(t) then
+            ", alone"
+          else
+            ""
+        }",
+      place(d, from, end),
+      if wide then
+        span(
+          cls -> "wv-track__label",
+          span(cls -> "wv-track__name", name),
+          span(cls -> "wv-muted", time)
+        )
+      else
+        span()
+    )
+
+  /** The wait of a task that has started since */
+  private def pastWait(d: Drawing, t: MachineTask): RxElement = div(
+    cls       -> "wv-track__wait wv-track__wait--past",
+    titleAttr -> s"${TaskText.name(t)} waited ${Fmt.duration(waited(t, d.now))}",
+    styleAttr -> place(d, t.queuedAt.getOrElse(d.now), t.startedAt.getOrElse(d.now))
+  )
+
+  private def nowRunning(d: Drawing, m: MachineNow): RxElement =
+    val content: Seq[RxElement] =
+      if !m.isFresh || m.tasksHidden then
+        Seq(span(cls -> "wv-track__unknown", "Unknown"))
+      else if m.running.isEmpty then
+        Seq(span(cls -> "wv-muted", "Free"))
+      else
+        val more = m.running.size - MaxRunning
+        m.running
+          .take(MaxRunning)
+          .map { t =>
+            div(
+              div(cls -> "wv-track__name", TaskText.name(t)),
+              div(
+                cls -> "wv-muted",
+                Seq(
+                  Some(TaskText.place(t)),
+                  Some(s"for ${Fmt.duration(ran(t, d.now))}"),
+                  Option.when(TaskText.isExclusive(t))("alone")
+                ).flatten.mkString(", ")
+              )
+            )
+          } ++ Option.when(more > 0)(div(cls -> "wv-muted", s"and ${more} more"))
+    div(cls -> "wv-track__now", content)
+
+  private def health(m: MachineNow, now: Long): RxElement =
+    m.health match
+      case SourceHealth.Fresh =>
+        span()
+      case h =>
+        p(cls -> "wv-track__unknown", healthText(h, now))
+
+  private def healthText(h: SourceHealth, now: Long): String =
+    h match
+      case SourceHealth.Fresh =>
+        ""
+      case SourceHealth.Unreachable(e) =>
+        s"Can’t be reached: ${e}"
+      case SourceHealth.Silent(None) =>
+        "Not recorded yet: the collector is off"
+      case SourceHealth.Silent(Some(t)) =>
+        s"No word for ${Fmt.duration(now - t)}: the collector is off"
+
+  private def machine(d: Drawing, m: MachineNow): RxElement =
+    val until   = m.knownUntil(d.now)
+    val started = (m.ended ++ m.running).filter(t =>
+      t.startedAt.exists(_ < until) && t.endedAt.forall(_ > d.window.from)
+    )
+    val past = started.filter(t =>
+      waited(t, until) > MinWaitMillis && t.startedAt.exists(_ > d.window.from)
+    )
+    // Who waits now is unknown once the machine isn't seen
+    val waiting =
+      if m.isFresh then
+        m.waiting
+      else
+        Nil
+    val shown = waiting.take(MaxWaiting)
+    val use   = Seq(
+      m.load
+        .flatMap(_.memoryUsedBytes)
+        .zip(m.source.memoryBytes)
+        .map((used, all) => s"${gb(used)} of ${gb(all)} GB"),
+      m.load.flatMap(_.gpuPercent).map(g => s"GPU ${math.round(g)}%")
+    ).flatten.mkString(", ")
+    section(
+      cls       -> "wv-track",
+      ariaLabel -> m.name,
+      div(
+        cls -> "wv-track__who",
+        h2(m.name),
+        if m.isFresh then
+          div(
+            p(m.cores.map(c => s"${Fmt.cores(c)} of ${m.cpus} cores").getOrElse("Load unknown")),
+            p(cls -> "wv-muted", use)
+          )
+        else
+          health(m, d.now)
+      ),
+      div(
+        cls -> "wv-track__field",
+        div(cls -> "wv-track__plot", curve(d, m), started.map(hold(d, m, _))),
+        if past.isEmpty then
+          span()
+        else
+          div(cls -> "wv-track__past", past.map(pastWait(d, _)))
+        ,
+        shown.map(t =>
+          div(
+            cls -> "wv-track__row",
+            div(
+              cls       -> "wv-track__wait",
+              styleAttr -> s"left: ${percent(d.window.at(t.queuedAt.getOrElse(d.now)))}"
+            )
+          )
+        ),
+        axis(d)
+      ),
+      div(
+        cls -> "wv-track__right",
+        nowRunning(d, m),
+        if past.isEmpty then
+          span()
+        else
+          div(cls -> "wv-track__past")
+        ,
+        shown.map { t =>
+          val time = Fmt.duration(waited(t, d.now))
+          opener(
+            MonitorSelection.Task(t.id),
+            "wv-track__row wv-track__waiter",
+            s"${TaskText.name(t)} waits for ${time}",
+            "",
+            span(cls -> "wv-track__name", TaskText.name(t)),
+            span(cls -> "wv-track__time", time)
+          )
+        },
+        if waiting.size > shown.size then
+          p(cls -> "wv-muted", s"and ${waiting.size - shown.size} more wait")
+        else
+          span()
+      )
+    )
+
+  end machine
+
+  // ---- CI ----
+
+  private def segments(d: Drawing, j: CiJob): Seq[RxElement] =
+    val name  = s"${j.workflow} / ${j.name}"
+    val began = j.startedAt.orElse(j.endedAt).getOrElse(d.ciUntil)
+    val sent  = j.queuedAt.getOrElse(began)
+    val wait  =
+      Option.when(began - sent > MinCiWaitMillis)(
+        div(
+          cls       -> "wv-ci__wait",
+          titleAttr -> s"${name} waited ${Fmt.duration(began - sent)} for a runner",
+          styleAttr -> place(d, sent, began)
+        )
+      )
+    val run = j
+      .startedAt
+      .map { from =>
+        val to   = j.endedAt.getOrElse(d.ciUntil)
+        val tone =
+          if CiChange.isFailed(j) then
+            " wv-ci__job--bad"
+          else if j.state == "running" then
+            " wv-ci__job--running"
+          else if j.conclusion == "cancelled" then
+            " wv-ci__job--canceled"
+          else
+            ""
+        opener(
+          MonitorSelection.Job(j.jobId),
+          s"wv-ci__job${tone}",
+          s"${name}: ${resultOf(j)}, ${Fmt.duration(to - from)}",
+          place(d, from, to)
+        )
+      }
+    wait.toSeq ++ run
+
+  end segments
+
+  private def change(d: Drawing, c: CiChange): Seq[RxElement] =
+    val failed = c.failed.size
+    val state  =
+      if failed > 0 then
+        s"${failed} failed: "
+      else if c.isLive && d.isCiFresh then
+        "Running: "
+      else if c.isLive then
+        "Last seen running: "
+      else
+        ""
+    Seq(
+      div(cls -> "wv-ci__name", titleAttr -> c.branch, c.pr.map(n => s"#${n}").getOrElse(c.branch)),
+      div(cls -> "wv-ci__lane", c.jobs.flatMap(segments(d, _))),
+      opener(
+        MonitorSelection.Change(c.key),
+        if failed > 0 then
+          "wv-ci__title wv-ci__title--bad"
+        else
+          "wv-ci__title"
+        ,
+        s"${state}${c.title}",
+        "",
+        span(s"${state}${c.title}")
+      )
+    )
+
+  private def ciTrack(d: Drawing): RxElement = d
+    .ci
+    .filter(c => c.sources.nonEmpty || c.missing.nonEmpty)
+    .map { c =>
+      val changes = d.changes.filter(x => x.isLive || x.lastMillis > d.window.from)
+      val running = c.jobs.count(_.state == "running")
+      val waiting = c.jobs.count(_.state == "waiting")
+      section(
+        cls       -> "wv-ci",
+        ariaLabel -> "GitHub Actions",
+        h2("GitHub Actions"),
+        if c.missing.exists(Set("ci_runs", "ci_jobs").contains) then
+          p(cls -> "wv-track__unknown", "The runs aren’t shown to you.")
+        else if !d.isCiFresh then
+          p(
+            cls -> "wv-track__unknown",
+            d.ciHealth.map(healthText(_, d.now)).getOrElse("Not recorded")
+          )
+        else
+          p(
+            cls -> "wv-muted",
+            s"${running} ${Attention.plural(
+                running,
+                "job runs",
+                "jobs run"
+              )}, ${waiting} ${Attention.plural(
+                waiting,
+                "waits",
+                "wait"
+              )} for a runner. One row per change; thin amber is the wait."
+          )
+        ,
+        allCi.map { all =>
+          val shown =
+            if all then
+              changes
+            else
+              changes.take(MaxChanges)
+          div(
+            div(cls -> "wv-ci__rows", shown.flatMap(change(d, _))),
+            if changes.size > shown.size then
+              button(
+                tpe         -> "button",
+                cls         -> "wv-ci__more",
+                data("key") -> "ci-more",
+                onclick     -> { (_: dom.MouseEvent) =>
+                  allCi := true
+                },
+                s"Show all ${changes.size} changes"
+              )
+            else
+              span()
+          )
+        }
+      )
+    }
+    .getOrElse(span())
+
+  // ---- sheet ----
+
+  private def sheet(title: String, facts: Seq[String], content: RxElement*): RxElement = div(
+    div(
+      cls -> "wv-sheet__head",
+      h2(title),
+      facts.filter(_.nonEmpty).map(f => span(cls -> "wv-muted", f)),
+      div(cls -> "wv-grow"),
+      IconButton("Close details", span("✕")).onClick(() => select(None))
+    ),
+    div(cls -> "wv-sheet__body", content)
+  )
+
+  /** The log that the open task or job has, and whether it can still grow */
+  private def logOf(s: MonitorSelection, d: Drawing): Option[(MonitorLogRequest, Boolean)] =
+    s match
+      case MonitorSelection.Task(id) =>
+        d.task(id)
+          .map(_._2)
+          .filter(hasLog)
+          .map(t => (MonitorLogRequest(taskId = Some(id)), t.state == "running"))
+      case MonitorSelection.Job(id) =>
+        d.job(id)
+          .filter(_._2.state == "ended")
+          .map(_ => (MonitorLogRequest(jobId = Some(id)), false))
+      case MonitorSelection.Change(_) =>
+        None
+
+  /** Opens the log of the selection, unless it is open */
+  private def updatePane(): Unit =
+    val log = selection.get.flatMap(s => drawing.get.flatMap(logOf(s, _)))
+    if pane.get.map(p => (p.request, p.isRunning)) != log then
+      pane := log.map((r, running) => LogView(r, running, MonitorLogPane(conn, r, running)))
+      pane.get.foreach(_.log.refresh())
+
+  private def taskSheet(d: Drawing, m: MachineNow, t: MachineTask): RxElement =
+    val until = m.knownUntil(d.now)
+    val facts = Seq(
+      t.host,
+      TaskText.place(t),
+      if t.startedAt.isEmpty then
+        s"waits for ${Fmt.duration(waited(t, until))}"
+      else
+        s"waited ${Fmt.duration(waited(t, until))}, ran ${Fmt.duration(ran(t, until))}"
+      ,
+      TaskText
+        .coresUsed(t, m.points, m.cpus)
+        .map(c => s"${Fmt.cores(c)} of ${m.cpus} cores in use meanwhile")
+        .getOrElse(""),
+      t.result.getOrElse("")
+    )
+    sheet(
+      TaskText.name(t),
+      facts,
+      if t.state == "waiting" && m.isFresh then
+        p(TaskText.whyWaiting(t, m.running))
+      else
+        span()
+      ,
+      p(cls -> "wv-mono wv-sheet__command", t.command),
+      if t.startedAt.isEmpty || hasLog(t) then
+        span()
+      else
+        p(cls -> "wv-note", "This task writes to its own terminal, so it has no log here.")
+    )
+
+  end taskSheet
+
+  private def gitHub(r: CiRun, path: String, label: String): RxElement =
+    if r.repository.matches("""[\w.-]+/[\w.-]+""") then
+      a(
+        href   -> s"https://github.com/${r.repository}/${path}",
+        target -> "_blank",
+        rel    -> "noopener noreferrer",
+        label
+      )
+    else
+      span()
+
+  private def jobTimes(j: CiJob, now: Long): String =
+    val end   = j.endedAt.getOrElse(now)
+    val began = j.startedAt.getOrElse(end)
+    val wait  = Fmt.duration(began - j.queuedAt.getOrElse(began))
+    if j.startedAt.isEmpty then
+      s"waited ${wait}"
+    else
+      s"waited ${wait}, ran ${Fmt.duration(end - began)}"
+
+  private def jobSheet(d: Drawing, r: CiRun, j: CiJob): RxElement = sheet(
+    j.name,
+    Seq(j.workflow, r.branch, jobTimes(j, d.ciUntil), resultOf(j)),
+    gitHub(r, s"actions/runs/${r.runId}/job/${j.jobId}", "Open on GitHub"),
+    if j.state == "ended" then
+      span()
+    else
+      p(cls -> "wv-note", "GitHub gives out the log once the job has ended.")
+  )
+
+  private def changeSheet(d: Drawing, c: CiChange): RxElement =
+    val run = d.ci.toSeq.flatMap(_.runs).find(r => c.jobs.exists(_.runId == r.runId))
+    sheet(
+      c.title,
+      Seq(c.branch),
+      run
+        .zip(c.pr)
+        .map((r, n) => gitHub(r, s"pull/${n}", s"Pull request #${n} on GitHub"))
+        .getOrElse(span()),
+      div(
+        cls -> "wv-sheet__jobs",
+        c.jobs
+          .reverse
+          .map { j =>
+            opener(
+              MonitorSelection.Job(j.jobId),
+              if CiChange.isFailed(j) then
+                "wv-sheet__job wv-sheet__job--bad"
+              else
+                "wv-sheet__job"
+              ,
+              s"${j.workflow} / ${j.name}",
+              "",
+              span(s"${j.workflow} / ${j.name}"),
+              span(resultOf(j)),
+              span(cls -> "wv-muted", jobTimes(j, d.ciUntil))
+            )
+          }
+      )
+    )
+
+  end changeSheet
+
+  private def details(s: MonitorSelection, d: Drawing): RxElement =
+    val found =
+      s match
+        case MonitorSelection.Task(id) =>
+          d.task(id).map(taskSheet(d, _, _))
+        case MonitorSelection.Job(id) =>
+          d.job(id).map(jobSheet(d, _, _))
+        case MonitorSelection.Change(key) =>
+          d.changes.find(_.key == key).map(changeSheet(d, _))
+    found.getOrElse(
+      if d.ci.isEmpty then
+        sheet("Loading…", Nil)
+      else
+        sheet("Not in this time range", Nil, p("Choose a longer range to find it."))
+    )
+
+  // ---- page ----
+
+  private def ranges: RxElement = div(
+    cls       -> "wv-segment",
+    role      -> "group",
+    ariaLabel -> "Time range",
+    Ranges.map { r =>
+      button(
+        tpe -> "button",
+        cls ->
+          range.map(c =>
+            if c == r then
+              "wv-segment__item wv-segment__item--on"
+            else
+              "wv-segment__item"
+          ),
+        aria("pressed") -> range.map(c => (c == r).toString),
+        onclick         -> { (_: dom.MouseEvent) =>
+          show(r)
+        },
+        r.label
+      )
+    }
+  )
+
+  private def lede(d: Drawing): String =
+    val longest = d
+      .hosts
+      .filter(_.isFresh)
+      .flatMap(_.waiting)
+      .map(waited(_, d.now))
+      .maxOption
+      .map(w => s"The longest has waited ${Fmt.duration(w)}. ")
+      .getOrElse("")
+    val cut =
+      if d.machines.truncated then
+        " Older tasks of this range aren’t shown."
+      else
+        ""
+    s"${longest}Height is CPU in use: an empty frame is a machine that is held but idle.${cut}"
+
+  private def content(d: Drawing): RxElement =
+    if d.hosts.isEmpty && !d.ci.exists(_.sources.nonEmpty) then
+      div(
+        h1("No machine is watched"),
+        p(cls -> "wv-muted", "This server has no monitor, or you may not see what it records.")
+      )
+    else
+      div(
+        h1(MachineNow.headline(d.hosts)),
+        p(cls -> "wv-muted", lede(d)),
+        d.hosts.map(machine(d, _)),
+        ciTrack(d)
+      )
+
+  override def render: RxElement = div(
+    cls -> "wv-machines",
+    div(cls -> "wv-machines__tools", ranges),
+    Widgets.errorLine(error),
+    drawing.map {
+      case None =>
+        p(cls -> "wv-note", role -> "status", "Loading…")
+      case Some(d) =>
+        content(d)
+    },
+    selection.map {
+      case Some(s) =>
+        aside(
+          cls       -> "wv-sheet",
+          ariaLabel -> "Details",
+          drawing.map(_.map(details(s, _)).getOrElse(span())),
+          pane.map(_.map(p => div(cls -> "wv-sheet__log", p.log.render)).getOrElse(span()))
+        )
+      case None =>
+        span()
+    }
+  )
+
+end MachinesView
+
+object MachinesView:
+  private val Ranges = Seq(HistoryRange.Hour, HistoryRange.SixHours, HistoryRange.Day)
+
+  // Machines are sampled every 10 s, and CI is recorded every minute
+  private val MachinesEveryTicks = 5L
+  private val CiEveryTicks       = 15L
+  private val LogEveryTicks      = 2L
+
+  private val PollTimeoutMillis = 15_000L
+  private val MinWaitMillis     = 30_000L
+  private val MinCiWaitMillis   = 15_000L
+  private val MaxRunning        = 3
+  private val MaxWaiting        = 12
+  private val MaxChanges        = 16
+
+  /** An answer, with how far the server's clock is ahead of the browser's */
+  private case class Received[A](data: A, serverMillis: Long):
+    private val ahead = serverMillis - System.currentTimeMillis()
+    def now: Long     = System.currentTimeMillis() + ahead
+
+  private case class Drawing(
+      now: Long,
+      window: TimeWindow,
+      hosts: Seq[MachineNow],
+      machines: MonitoredMachines,
+      ci: Option[MonitoredCi],
+      changes: Seq[CiChange]
+  ):
+    private def ciSource               = ci.flatMap(_.sources.headOption)
+    def ciHealth: Option[SourceHealth] = ciSource.map(SourceHealth.of(_, now))
+    def isCiFresh: Boolean             = ciHealth.contains(SourceHealth.Fresh)
+
+    /** Until when the CI jobs here are known */
+    def ciUntil: Long =
+      if isCiFresh then
+        now
+      else
+        ciSource.flatMap(_.lastSeenAt).getOrElse(0L)
+
+    def task(id: String): Option[(MachineNow, MachineTask)] = hosts
+      .iterator
+      .flatMap(m => (m.running ++ m.waiting ++ m.ended).find(_.id == id).map(m -> _))
+      .nextOption()
+
+    def job(id: Long): Option[(CiRun, CiJob)] =
+      for
+        c <- ci
+        j <- c.jobs.find(_.jobId == id)
+        r <- c.runs.find(_.runId == j.runId)
+      yield (r, j)
+
+  end Drawing
+
+  private case class LogView(request: MonitorLogRequest, isRunning: Boolean, log: MonitorLogPane)
+
+  /** Only the test runner keeps what a task prints */
+  private def hasLog(t: MachineTask): Boolean = t.kind == "remote-test" && t.startedAt.isDefined
+
+  private def gb(bytes: Long): Long = math.round(bytes / 1073741824.0)
+
+  private def resultOf(j: CiJob): String =
+    if j.conclusion.nonEmpty then
+      j.conclusion.replace('_', ' ')
+    else
+      j.state
+
+end MachinesView
