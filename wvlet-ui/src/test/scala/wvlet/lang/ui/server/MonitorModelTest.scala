@@ -420,11 +420,15 @@ class MonitorModelTest extends UniTest:
   test("should name a task of the queue by what it runs") {
     val host = s"python3 'wvlet-test/bin/1e3d/host.py' ${"0a" * 20} refs/runs/17-28"
     Seq(
-      s"${host} --full"                                           -> "All tests",
-      s"${host} runnerJVM/testOnly\\ \\*FlowTest"                 -> "Tests FlowTest",
-      "export A=1 PATH=$HOME/bin:$PATH; cd x && ./sbt bench/pack" -> "sbt bench/pack",
-      "cd wvlet"                                                  -> "cd wvlet",
-      "make --jobs 4"                                             -> "make 4"
+      s"${host} --full"                                             -> "All tests",
+      s"${host} runnerJVM/testOnly\\ \\*FlowTest"                   -> "Tests FlowTest",
+      "export A=1 PATH=$HOME/bin:$PATH; cd x && ./sbt bench/pack"   -> "sbt bench/pack",
+      "cd wvlet"                                                    -> "cd wvlet",
+      "PATH=\"$HOME/.local/bin:$PATH\" bench-commits A=0a0a B=1b1b" -> "bench-commits A=0a0a",
+      "N=trial REC='1 2' bash scan.sh"                              -> "scan.sh",
+      "grep -q ALLDONE a.log && N=4 bash scan.sh"                   -> "scan.sh",
+      "A=1 B=\"x y\""                                               -> "B=\"x y\"",
+      "make --jobs 4"                                               -> "make 4"
     ).foreach((command, name) =>
       TaskText.name(MachineQueue.taskOf(job("a", JobState.RUNNING, command))) shouldBe name
     )
