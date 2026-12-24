@@ -338,7 +338,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_local_versions",
         "distributed_writes",
         "distributed_large_request_writes",
-        "distributed_packed_blooms"
+        "distributed_packed_blooms",
+        "distributed_distinct_aggs"
       )
   }
 

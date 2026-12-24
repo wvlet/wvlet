@@ -624,6 +624,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedPartialAggregation ->
       "Only the stage cut of a distributed query reads it, not the local plan",
+    Optimization.DistributedDistinctAggs ->
+      "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedPartialLimits ->
       "Only the stage cut of a distributed query reads it, not the local plan",
     Optimization.DistributedExchangeColumnPruning ->

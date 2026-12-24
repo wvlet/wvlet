@@ -2385,6 +2385,12 @@ enum Optimization(val name: String):
     */
   case DistributedPackedBlooms extends Optimization("distributed_packed_blooms")
 
+  /**
+    * In a distributed query, an aggregation without keys whose DISTINCT calls share their arguments
+    * first aggregates by those arguments in every task, instead of reading all rows in one task
+    */
+  case DistributedDistinctAggs extends Optimization("distributed_distinct_aggs")
+
 end Optimization
 
 object Optimization:

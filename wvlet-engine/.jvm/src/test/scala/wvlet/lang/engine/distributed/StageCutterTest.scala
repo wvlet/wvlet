@@ -280,6 +280,27 @@ class StageCutterTest extends UniTest:
     given Context = ctx
     engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
 
+  test("should aggregate by the DISTINCT arguments in the tasks with distributed_distinct_aggs") {
+    val off = OptimizerOptions().withDisabled(Optimization.DistributedDistinctAggs)
+    def aggregates(sql: String, o: OptimizerOptions): Seq[Int] =
+      val p = StageCutter(CutOptions.of(o)).cut(sqlPlan(sql))
+      p.stages.foreach(s => FragmentCodec.decode(FragmentCodec.encode(s.plan)))
+      p.stages
+        .map { s =>
+          nodes(StagePlan(IndexedSeq(s))).count(_.isInstanceOf[RuntimePlan.Aggregate])
+        }
+    val shared =
+      "select avg(l_quantity), count(distinct l_partkey), sum(distinct l_partkey) from lineitem"
+    // Groups in the scan's tasks, merged and aggregated in the hashed ones, and one last merge
+    aggregates(shared, OptimizerOptions()) shouldBe Seq(1, 2, 1)
+    aggregates(shared, off) shouldBe Seq(0, 1)
+    // Different arguments, or a call that needs its rows together, read every row in one task
+    Seq(
+      "select count(distinct l_partkey), count(distinct l_suppkey) from lineitem",
+      "select count(distinct l_partkey), median(l_quantity) from lineitem"
+    ).foreach(sql => aggregates(sql, OptimizerOptions()) shouldBe Seq(0, 1))
+  }
+
   test("should drop the aggregates nobody reads with prune_aggregates") {
     val off = OptimizerOptions().withDisabled(Optimization.PruneAggregates)
     // The plan still computes the sum: only the cut may drop it

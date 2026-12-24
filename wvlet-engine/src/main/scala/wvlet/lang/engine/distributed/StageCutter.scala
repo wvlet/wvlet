@@ -57,6 +57,9 @@ import StageCutter.*
   * unchecked. With `partitionUnknownBuilds`, a build read from a large shared CTE is partitioned,
   * however few rows its filters are guessed to keep.
   *
+  * With `splitDistinct`, an aggregation without keys whose DISTINCT calls share their arguments
+  * first aggregates by those arguments in the tasks, instead of reading every row in one task.
+  *
   * With `readerFilters` (the optimizer options to plan with; `distributed_cte_reader_filters`), the
   * body of a shared stage is planned for its readers.
   *
@@ -95,7 +98,8 @@ final case class CutOptions(
     workerSizedBroadcast: Boolean = false,
     workerCopies: Option[Int] = None,
     smallSourceBroadcast: Boolean = false,
-    partitionUnknownBuilds: Boolean = false
+    partitionUnknownBuilds: Boolean = false,
+    splitDistinct: Boolean = false
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -139,6 +143,7 @@ final case class CutOptions(
   def withWorkerCopies(n: Int): CutOptions                   = copy(workerCopies = Some(n))
   def withSmallSourceBroadcast(b: Boolean): CutOptions       = copy(smallSourceBroadcast = b)
   def withPartitionUnknownBuilds(b: Boolean): CutOptions     = copy(partitionUnknownBuilds = b)
+  def withSplitDistinct(b: Boolean): CutOptions              = copy(splitDistinct = b)
 
 end CutOptions
 
@@ -159,6 +164,7 @@ object CutOptions:
     workerSizedBroadcast = o.isEnabled(Optimization.DistributedWorkerSizedBroadcast),
     smallSourceBroadcast = o.isEnabled(Optimization.DistributedSmallSourceBroadcast),
     partitionUnknownBuilds = o.isEnabled(Optimization.DistributedPartitionedCTEBuilds),
+    splitDistinct = o.isEnabled(Optimization.DistributedDistinctAggs),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -336,6 +342,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         val (c, d) = cutNode(a.child)
         if d == Dist.Spread then
           partialAggregate(a, c, d)
+            .orElse(splitDistinct(a, c, d))
             .map(_ -> Dist.Single)
             .getOrElse((a.copy(child = gather(c, d)), Dist.Single))
         else
@@ -838,6 +845,85 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     }
 
   end partialAggregate
+
+  /**
+    * An aggregation `a` without keys over `c` (its child cut) as one grouped by the arguments its
+    * DISTINCT calls share, and one over those groups, each with partial aggregation: the cut of
+    * [[wvlet.lang.engine.plan.DistinctAggSplit]]. A DISTINCT call's FILTER becomes a count of its
+    * rows per group. None when the DISTINCT calls differ in arguments or another call doesn't
+    * decompose
+    */
+  private def splitDistinct(a: Aggregate, c: RuntimePlan, d: Dist): Option[RuntimePlan] =
+    val args   = a.calls.find(_.distinct).map(_.args.toIndexedSeq).getOrElse(IndexedSeq.empty)
+    val pieces = a.calls.filterNot(_.distinct).map(x => x -> pieceOf(x)).toMap
+    val splits =
+      options.splitDistinct && options.partialAggregation && args.nonEmpty &&
+        a.calls.filter(_.distinct).forall(x => x.args == args && x.order.isEmpty) &&
+        pieces.values.forall(_.nonEmpty)
+    Option
+      .when(splits) {
+        def rowsOf(filter: BExpr) = AggregateCall("count_if", Seq(filter), false, None, PType.Int64)
+        // Each different partial call once: the count of an avg is often a call of its own
+        val partials = (
+          a.calls.filter(_.distinct).flatMap(_.filter).map(rowsOf) ++
+            a.calls.filterNot(_.distinct).flatMap(pieces(_).get.partial)
+        ).distinct.toIndexedSeq
+        val argCols  = args.zipWithIndex.map((x, i) => newColumn(s"d${i}", x.ptype))
+        val partCols = partials.zipWithIndex.map((x, i) => newColumn(s"p${i}", x.ptype))
+        def partCol(x: AggregateCall): BExpr = BExpr.ref(partCols(partials.indexOf(x)))
+        val groups                           = new Aggregate(c, args, partials, argCols ++ partCols)
+        partialAggregate(groups, c, d).map { grouped =>
+          val calls = a
+            .calls
+            .map { x =>
+              if x.distinct then
+                Seq(
+                  x.copy(
+                    args = refs(argCols),
+                    distinct = false,
+                    filter = x
+                      .filter
+                      .map(f =>
+                        BExpr(Compare(CmpOp.Gt, partCol(rowsOf(f)).expr, Const(0L, PType.Int64)))
+                      )
+                  )
+                )
+              else
+                val p = pieces(x).get
+                p.partial
+                  .zip(p.merge)
+                  .map { case (part, (fn, ptype)) =>
+                    AggregateCall(fn, Seq(partCol(part)), false, None, ptype)
+                  }
+            }
+          val outCols = calls.map(
+            _.zipWithIndex.map((x, i) => newColumn(s"o${i}", x.ptype)).toIndexedSeq
+          )
+          val over = new Aggregate(grouped, IndexedSeq.empty, calls.flatten, outCols.flatten)
+          val one  = partialAggregate(over, grouped, Dist.Spread).getOrElse(
+            over.copy(child = gather(grouped, Dist.Spread))
+          )
+          val exprs = a
+            .calls
+            .zip(outCols)
+            .map { (x, cols) =>
+              val vs = cols.map(BExpr.ref(_).expr)
+              val v  = pieces.get(x).flatMap(_.get.finish).map(_(vs)).getOrElse(vs.head)
+              // No groups have no counts to add: 0, not NULL
+              if !x.distinct && isCount(x) then
+                BExpr(Coalesce(Seq(v, Const(0L, x.ptype)), x.ptype))
+              else
+                BExpr(v)
+            }
+          Project(one, exprs.toIndexedSeq, a.columns)
+        }
+      }
+      .flatten
+
+  end splitDistinct
+
+  private def isCount(c: AggregateCall): Boolean = Set("count", "count_star", "count_if", "countif")
+    .contains(c.name.toLowerCase)
 
   /**
     * A call as partial calls in the producer tasks, the aggregates (with their types) that merge

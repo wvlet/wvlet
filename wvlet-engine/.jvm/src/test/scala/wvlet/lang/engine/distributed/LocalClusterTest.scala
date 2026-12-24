@@ -86,6 +86,36 @@ class LocalClusterTest extends UniTest:
     stages(OptimizerOptions().withDisabled(Optimization.DistributedSharedSubplans))._2 shouldBe 2
   }
 
+  test("should aggregate DISTINCT values on the cluster as the local engine does") {
+    val e       = engine()
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withChunkRows(500))
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      Seq(
+        "count(distinct l_suppkey), count(*), count(l_comment), avg(l_quantity), min(l_shipdate)",
+        "sum(distinct l_linenumber), avg(distinct l_linenumber), max(distinct l_linenumber)",
+        """count(distinct l_suppkey) filter (where l_tax > 0.05), sum(l_tax),
+          |count(distinct l_suppkey) filter (where l_quantity < 3), count(distinct l_suppkey),
+          |count(*) filter (where l_tax > 0.05)""".stripMargin,
+        "count(distinct nullif(l_linenumber, 1)), count(nullif(l_linenumber, 1)), sum(l_orderkey)",
+        "count(distinct upper(l_shipmode)), avg(l_orderkey), avg(l_discount)"
+      ).foreach { calls =>
+        // Some rows, and none: counts are 0 then, and other calls NULL
+        Seq("l_orderkey < 5000", "l_orderkey < 0").foreach { where =>
+          withSql(s"select ${calls} from lineitem where ${where}") { q =>
+            val sql                                 = GenSQL.expand(q, summon[Context])
+            def rowsOf(x: WvletEngine): Seq[String] = x
+              .execute(sql)
+              .toExternalRows()
+              .map(_.mkString("|"))
+            rowsOf(dist) shouldBe rowsOf(e)
+          }
+        }
+      }
+    finally
+      cluster.close()
+  }
+
   test("should reject a grouped scalar subquery on the cluster, as the local engine does") {
     val e       = engine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))
