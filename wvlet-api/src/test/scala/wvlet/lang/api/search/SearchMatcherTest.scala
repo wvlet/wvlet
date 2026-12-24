@@ -191,6 +191,21 @@ class SearchMatcherTest extends UniTest:
       rowsOf(s"(${left}) NOT (${right})") shouldBe (l -- r)
   }
 
+  test("should run long and deep queries") {
+    for op <- List(" OR ", " AND ", " NOT ", " ") do
+      val q = SearchQuery.parse(List.tabulate(20000)(i => s"w${i}").mkString(op), fields)
+      q.phrases.size shouldBe 20000
+      search(q, Seq((scan(q, List(("w0", null))), Seq(0)))).size shouldBe (
+        if op == " OR " || op == " NOT " then
+          1
+        else
+          0
+      )
+    val depth = SearchQuery.MaxDepth
+    matches("(b OR " * depth + "a" + ")" * depth, ("a", null), ("c", null)) shouldBe Seq(0)
+    matches("(a NOT " * depth + "b" + ")" * depth, ("a", null)).size shouldBe 0
+  }
+
   test("should be reusable after clear") {
     val q      = SearchQuery.parse("a", fields)
     val source = scan(q, List(("a", "a")))

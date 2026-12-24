@@ -73,7 +73,7 @@ case class SearchQuery(
           collect(node)
           collect(excluded)
     root.foreach(collect)
-    found.toIndexedSeq
+    found.sortBy(_.id).toIndexedSeq
 
   /** The phrases that add to a row's score: those that aren't excluded by a NOT. By phrase id */
   val isScored: IndexedSeq[Boolean] =
@@ -148,10 +148,35 @@ private class SearchQueryParser(query: String, fields: IndexedSeq[String], analy
       val node = parseOr(fields.indices.toList)
       token match
         case Token.End =>
-          node
+          node.map(numberPhrases)
         case _ =>
           // Only a parenthesis or a colon stops parseOr
           throw unexpected()
+
+  // Phrases are numbered as they are read. Those that were left out leave gaps
+  private def numberPhrases(root: SearchNode): SearchNode =
+    def idsOf(node: SearchNode): List[Int] =
+      node match
+        case p: Phrase =>
+          List(p.id)
+        case And(nodes) =>
+          nodes.flatMap(idsOf)
+        case Or(nodes) =>
+          nodes.flatMap(idsOf)
+        case Not(node, excluded) =>
+          idsOf(node) ++ idsOf(excluded)
+    val newIds                               = idsOf(root).sorted.zipWithIndex.toMap
+    def number(node: SearchNode): SearchNode =
+      node match
+        case Phrase(id, terms, fields) =>
+          Phrase(newIds(id), terms, fields)
+        case And(nodes) =>
+          And(nodes.map(number))
+        case Or(nodes) =>
+          Or(nodes.map(number))
+        case Not(node, excluded) =>
+          Not(number(node), number(excluded))
+    number(root)
 
   private def error(message: String, at: Int = tokenStart): WvletLangException = StatusCode
     .SYNTAX_ERROR
@@ -216,13 +241,20 @@ private class SearchQueryParser(query: String, fields: IndexedSeq[String], analy
           while i < n && !isSpace(query.charAt(i)) && !isSpecial(query.charAt(i)) do
             i += 1
           val text = query.substring(tokenStart, i)
-          if text.length > 1 && text.charAt(0) == '-' then
-            throw error(s"Use NOT to exclude a word, or quote \"${text}\"")
+          if isExclusion(text, i) then
+            throw error("Use NOT to exclude words. Quote a word that starts with '-'")
           i = readText(text, isQuoted = false, i)
     end if
     nextStart = i
 
   end advance
+
+  // `-word`, `-"some words"`, and `-(a OR b)`, but not the punctuation of `a - b` and `a -> b`
+  private def isExclusion(text: String, end: Int): Boolean =
+    text.charAt(0) == '-' && (
+      text.exists(c => UnicodeTable.classOf(c) != UnicodeTable.Separator) ||
+        (text.length == 1 && end < query.length && "\"(".contains(query.charAt(end)))
+    )
 
   private def readText(text: String, isQuoted: Boolean, end: Int): Int =
     val isPrefix = end < query.length && query.charAt(end) == '*'
@@ -262,31 +294,25 @@ private class SearchQueryParser(query: String, fields: IndexedSeq[String], analy
       nodes ++= parseAnd(in)
     join(nodes.result(), Or(_))
 
-  // `a AND b NOT c` is read from left to right: (a AND b) NOT c has the rows and scores of
-  // a AND (b NOT c)
+  // `a NOT b AND c` has the rows and scores of `(a AND c) NOT b`. So a chain of operators is one
+  // node, however long it is
   private def parseAnd(in: List[Int]): Option[SearchNode] =
-    var node = parseWords(in)
+    val required = List.newBuilder[SearchNode]
+    val excluded = List.newBuilder[SearchNode]
+    required ++= parseWords(in)
     while isOperator("AND") || isOperator("NOT") do
-      val hasAnd = isOperator("AND")
-      if hasAnd then
+      if isOperator("AND") then
         advance()
       // `a AND NOT b` is `a NOT b`
-      val excludes = isOperator("NOT")
-      if excludes then
+      if isOperator("NOT") then
         advance()
-      val right = parseWords(in)
-      node =
-        (node, right) match
-          case (Some(left), Some(excluded)) if excludes =>
-            Some(Not(left, excluded))
-          case (Some(left), Some(right)) =>
-            Some(And(List(left, right)))
-          case (None, _) if excludes =>
-            // Rows without the excluded words are not a match by themselves
-            None
-          case _ =>
-            node.orElse(right)
-    node
+        excluded ++= parseWords(in)
+      else
+        required ++= parseWords(in)
+    // Rows without the excluded words are not a match by themselves
+    join(required.result(), And(_)).map { node =>
+      join(excluded.result(), Or(_)).map(Not(node, _)).getOrElse(node)
+    }
 
   // Words and parentheses side by side
   private def parseWords(in: List[Int]): Option[SearchNode] =

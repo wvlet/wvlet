@@ -79,6 +79,8 @@ class SearchQueryTest extends UniTest:
     parse("a AND NOT b") shouldBe "(a@0 - b@0)"
     parse("(a OR b) c") shouldBe "((a@0 | b@0) & c@0)"
     parse("a OR b OR c") shouldBe "(a@0 | b@0 | c@0)"
+    parse("a AND b AND c") shouldBe "(a@0 & b@0 & c@0)"
+    parse("a NOT b AND c NOT d") shouldBe "((a@0 & c@0) - (b@0 | d@0))"
   }
 
   test("should restrict words to columns") {
@@ -107,6 +109,11 @@ class SearchQueryTest extends UniTest:
     parse("a NOT &") shouldBe "a@0"
     parse("& NOT a") shouldBe ""
     parse("a - b") shouldBe "(a@0 & b@0)"
+    parse("a -> b -- c") shouldBe "(a@0 & b@0 & c@0)"
+    // The phrases that stay are numbered without gaps
+    parse("& NOT a OR b") shouldBe "b@0"
+    parse("(& NOT a) b") shouldBe "b@0"
+    parse("& NOT a AND b") shouldBe "(b@0 - a@0)"
   }
 
   test("should number phrases and tell which are scored") {
@@ -128,12 +135,12 @@ class SearchQueryTest extends UniTest:
     failure("* a") shouldContain "'*' must follow"
     failure("a*b") shouldContain "'*' must be at the end"
     failure("a -b") shouldContain "Use NOT"
+    failure("a -\"b c\"") shouldContain "Use NOT"
+    failure("a -(b OR c)") shouldContain "Use NOT"
     failure("title: ") shouldContain "missing at the end"
     failure("title: body: a") shouldContain "':' must follow a column name"
     failure("https://wvlet.org", StatusCode.COLUMN_NOT_FOUND) shouldContain "title, body"
     failure("(" * 300 + "a" + ")" * 300) shouldContain "nested deeper"
-    // Long but flat
-    SearchQuery.parse(List.fill(20000)("a").mkString(" OR "), fields).phrases.size shouldBe 20000
   }
 
 end SearchQueryTest

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.api.search
 
+import wvlet.lang.api.StatusCode
+
 import java.util.Arrays
 
 /** The rows that have a term, in ascending order. It starts before the first row */
@@ -85,6 +87,8 @@ class ScannedPostings(query: SearchQuery) extends PostingsSource:
 
   private val keys: Array[Key] =
     query.phrases.flatMap(_.terms).map(t => Key(t.text, t.isPrefix)).distinct.toArray
+
+  private val keyIndex: Map[Key, Int] = keys.zipWithIndex.toMap
 
   // Open addressing over the exact terms, so that a term of the text is looked up from its chars.
   // -1 is an empty slot
@@ -174,10 +178,10 @@ class ScannedPostings(query: SearchQuery) extends PostingsSource:
   override def length(field: Int, row: Int): Int = lengths(field)(row)
   override def totalLength(field: Int): Long     = totals(field)
   override def postings(field: Int, term: String, isPrefix: Boolean): PostingsCursor =
-    keys.indexOf(Key(term, isPrefix)) match
-      case -1 =>
-        throw IllegalArgumentException(s"'${term}' is not a term of the query")
-      case key =>
+    keyIndex.get(Key(term, isPrefix)) match
+      case None =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"'${term}' is not a term of the query")
+      case Some(key) =>
         lists(field * keys.length + key).cursor
 
 end ScannedPostings

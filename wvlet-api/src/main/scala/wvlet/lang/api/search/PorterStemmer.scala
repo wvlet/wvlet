@@ -151,7 +151,12 @@ private[search] object PorterStemmer:
         i += 1
       from > 0 && i == suffix.length
 
-    private def endsWith(suffix: String): Boolean = endsWith(suffix.toCharArray)
+    private def endsWith(suffix: String): Boolean =
+      val from = length - suffix.length
+      var i    = 0
+      while from > 0 && i < suffix.length && b(from + i) == suffix.charAt(i) do
+        i += 1
+      from > 0 && i == suffix.length
 
     private def endsWithDoubleConsonant: Boolean =
       length >= 2 && b(length - 1) == b(length - 2) && isConsonant(length - 1)
