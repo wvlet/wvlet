@@ -482,6 +482,9 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WarehouseRowGroupRows -> "it changes the files a write makes, not a plan",
     Optimization.LStoreDeleteFileScans ->
       "only L-Store tables with delete files have it, not the plans' Parquet files",
+    // LogFollowRootsTest checks that a catalog adopts another process's root
+    Optimization.LStoreFollowRoots ->
+      "Changes which root an open L-Store catalog reads from, not plans",
     // CatalogRootStateTest and LogCatalogConformanceTest read the same with the flag on and off
     Optimization.LStoreLazyWorkspaceChunks ->
       "Changes when an L-Store catalog reads its workspace chunks, not plans",

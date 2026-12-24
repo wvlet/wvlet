@@ -289,6 +289,18 @@ object CatalogRoots extends LogSupport:
   )((_, _) => ()).map(_._1)
 
   /**
+    * The root at `seq` for a catalog that already holds the state at it, or None when it can't be
+    * read. Its files are read and checked on first use
+    */
+  private[lstore] def readOnly(
+      storage: LogStorage,
+      database: LogStorage,
+      seq: Long
+  ): Option[CatalogRoot] = readAt(storage, database, seq, segments = false, lazyFiles = true)(
+    (_, _) => ()
+  ).map(_._1)
+
+  /**
     * The first `size` batches after the root [[load]] adopts, read together with its files: `found`
     * holds the root's seq and the batches after it, as an opener's first replay window
     */

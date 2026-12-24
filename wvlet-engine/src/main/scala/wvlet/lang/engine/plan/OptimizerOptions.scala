@@ -915,6 +915,13 @@ enum Optimization(val name: String):
   case LStoreDeleteFileScans extends Optimization("lstore_delete_file_scans")
 
   /**
+    * An open L-Store catalog moves on to the latest root another process wrote, so that a process
+    * that only reads keeps bounded history in memory. Off, it keeps the root it opened from until
+    * it compacts the catalog itself. Reads give the same rows either way
+    */
+  case LStoreFollowRoots extends Optimization("lstore_follow_roots")
+
+  /**
     * Opening an L-Store catalog leaves the workspace chunks of its root unread, and reads each one
     * when a read or write first touches its paths. Off, opening reads every chunk, which gives the
     * same reads

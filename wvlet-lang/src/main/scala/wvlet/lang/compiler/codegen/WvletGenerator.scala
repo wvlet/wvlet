@@ -1749,8 +1749,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                   else if i.prefix.leafName == FlowShell.Prefix then
                     s.value.replace("${", "\\${").replace("\"", "\\\"")
                   else
-                    // The scanner drops the backslash of \$ too, so it needs one of its own
-                    s.value.replaceAll("(?<=\\\\)\\$|\\$(?=\\{)|\"", "\\\\$0")
+                    escapedPart(s.value)
                 )
               case other =>
                 text("$") + brace(expr(e))
@@ -2005,5 +2004,16 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         childDoc(left) + text(" and ") + childDoc(right)
       case TriggerOr(left, right, _) =>
         triggerExpr(left) + text(" or ") + triggerExpr(right)
+
+  // The text between the values of a "..." string with a prefix
+  private def escapedPart(s: String): String =
+    val b = StringBuilder()
+    for i <- s.indices do
+      val c = s(i)
+      // The scanner drops the backslash of \$ too, so it needs one of its own
+      if c == '"' || c == '$' && (s.startsWith("\\", i - 1) || s.startsWith("{", i + 1)) then
+        b += '\\'
+      b += c
+    b.result()
 
 end WvletGenerator
