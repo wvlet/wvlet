@@ -16,6 +16,8 @@ package wvlet.lang.engine.exec
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** [[ThreadPoolRunner]]'s tasks of [[TaskGroup]]s, on the fair pool */
@@ -51,6 +53,59 @@ class ThreadPoolRunnerFairTest extends UniTest:
       intercept[IllegalStateException](h.get()).getMessage shouldBe "boom"
     finally
       runner.shutdown()
+  }
+
+  // Runs out of memory in the given calls of add and poll, counted from 0
+  private class FailingQueue(adds: Set[Int], polls: Set[Int]) extends FairTaskQueue[PoolTask[?]]:
+    private var added  = 0
+    private var polled = 0
+
+    override def add(group: TaskGroup, task: PoolTask[?], now: Long): Unit =
+      added += 1
+      if adds(added - 1) then
+        throw OutOfMemoryError("test add")
+      super.add(group, task, now)
+
+    override def poll(now: Long): FairTaskQueue.Picked[PoolTask[?]] =
+      polled += 1
+      if polls(polled - 1) then
+        throw OutOfMemoryError("test poll")
+      super.poll(now)
+
+  private def withPool[A](queue: FairTaskQueue[PoolTask[?]])(f: FairPool => A): A =
+    val pool = FairPool(
+      1,
+      r =>
+        val t = Thread(r)
+        t.setDaemon(true)
+        t
+      ,
+      queue
+    )
+    try f(pool)
+    finally pool.shutdown()
+
+  test("should fail a task that can't be queued for lack of memory, and run the next ones") {
+    withPool(FailingQueue(adds = Set(0, 2), polls = Set.empty)) { pool =>
+      val g       = TaskGroup.newGroup()
+      val results = (0 until 5).map { i =>
+        val f = pool.submit(g, () => i)
+        try
+          f.get(10, TimeUnit.SECONDS)
+        catch
+          case e: ExecutionException =>
+            e.getCause.getMessage
+      }
+      results shouldBe Seq("test add", 1, "test add", 3, 4)
+    }
+  }
+
+  test("should run a task that couldn't be taken for lack of memory later") {
+    withPool(FailingQueue(adds = Set.empty, polls = Set(0, 1, 3))) { pool =>
+      val g     = TaskGroup.newGroup()
+      val tasks = (0 until 5).map(i => pool.submit(g, () => i))
+      tasks.map(_.get(10, TimeUnit.SECONDS)) shouldBe (0 until 5)
+    }
   }
 
   test("should run a short query's tasks before a long query's queued tasks") {
