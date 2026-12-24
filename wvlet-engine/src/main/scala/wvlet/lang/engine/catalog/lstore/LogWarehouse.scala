@@ -2636,13 +2636,17 @@ class LogWarehouse(
         for
           (id, row) <- lookup(view, key).toSeq
           settings  <- TextIndexes.of(row.properties, view.schema(id)).toSeq
+          recent = view.filesAfterRoot(id)
+          // Reading what the root covers costs more, so only when the recent files don't settle it
           found =
-            view
-              .files(id)
-              .sortBy(_._1)
-              .reverseIterator
-              .map(_._2.file)
-              .grouped(LogWarehouse.IndexLookback)
+            Iterator(
+              () => recent,
+              () =>
+                val ids = recent.map(_._1).toSet
+                view.files(id).filterNot(f => ids.contains(f._1))
+            ).flatMap(
+                _().sortBy(_._1).reverseIterator.map(_._2.file).grouped(LogWarehouse.IndexLookback)
+              )
               .map(lacking(_, settings))
               .takeWhile(_.nonEmpty)
               .toSeq

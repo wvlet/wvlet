@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
@@ -107,6 +108,10 @@ object TextIndexes extends LogSupport:
           None
     }
 
+  /** Whether the properties declare an index that this build doesn't know, such as a newer one's */
+  def isUnknown(properties: Map[String, String]): Boolean =
+    properties.get(Property).exists(_.nonEmpty) && declared(properties).isEmpty
+
   /** The declared index of a table, if one of its columns is still in the table */
   def of(
       properties: Map[String, String],
@@ -148,7 +153,7 @@ object TextIndexes extends LogSupport:
     val runner   = TaskRunner.default
     val parallel =
       math
-        .min(runner.parallelism.toLong, Runtime.getRuntime.maxMemory / 2 / GroupBytes)
+        .min(runner.parallelism.toLong, SpillCompat.defaultThresholdBytes / GroupBytes)
         .max(1L)
         .toInt
     var rows    = 0L

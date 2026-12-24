@@ -386,6 +386,33 @@ class TextIndexesTest extends UniTest:
     indexFiles(w) shouldBe Nil
   }
 
+  test("should keep segments while a table declares an index of a newer build") {
+    val w      = indexed()
+    val before = indexFiles(w)
+    w.alter(
+      "t",
+      Seq(
+        TableAlteration.SetProperty(TextIndexes.Property, """{"columns":[1],"tokenizer":"newer"}""")
+      ),
+      () => Nil,
+      rewriteFiles = false
+    )
+    w.refresh()
+    w.catalog.removeOrphans(now = System.currentTimeMillis() + 2 * LogStorage.GraceMillis)
+    indexFiles(w) shouldBe before
+  }
+
+  test("should build new files' segments whether or not a root covers them") {
+    val w = indexed()
+    for k <- 3 to 6 do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+      if k % 2 == 0 then
+        w.catalog.compact()
+      w.refresh()
+      w.buildNewTextIndex("t") shouldBe 1
+    w.buildTextIndex("t").built shouldBe 0
+  }
+
   test("should report a changed index file, and rebuild it") {
     val w       = indexed()
     val storage = w.catalog.database

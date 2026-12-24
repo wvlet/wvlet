@@ -234,12 +234,17 @@ object CatalogOrphans extends LogSupport:
     storage.deleteAll(files.map(_._1))
     // Indexes after their data files, and those that no table declares any more
     files.foreach((p, _) => stillIndexed.remove(p))
-    lazy val declared = live.flatMap(declaredIndexes).toSet
-    val indexOrphans  = indexFiles
+    // None while a table declares an index that this build doesn't know: any segment may be of it
+    lazy val declared: Option[Set[String]] =
+      val properties = live.flatMap(tableProperties)
+      Option.when(!properties.exists(TextIndexes.isUnknown))(
+        properties.flatMap(TextIndexes.declared).map(_.suffix).toSet
+      )
+    val indexOrphans = indexFiles
       .filter(f =>
         !stillIndexed.contains(f.dataPath) ||
           f.info.exists(_.modifiedMillis < cutoff) &&
-          IndexFiles.isKnownText(f.suffix) && !declared.contains(f.suffix)
+          IndexFiles.isKnownText(f.suffix) && declared.exists(!_.contains(f.suffix))
       )
       .map(f => f.path -> f.info.fold(0L)(_.size))
     storage.deleteAll(indexOrphans.map(_._1))
@@ -310,16 +315,14 @@ object CatalogOrphans extends LogSupport:
       suffix: String
   )
 
-  // The names that the text indexes of a branch's tables have, also of dropped tables, which may be
-  // restored
-  private def declaredIndexes(b: LogCatalog): Iterator[String] = b
+  // The properties of a branch's tables, also of dropped ones, which may be restored
+  private def tableProperties(b: LogCatalog): Iterator[Map[String, String]] = b
     .relations
     .tables
     .entries
     .iterator
     .flatMap(_._2.lastOption)
-    .flatMap(v => TextIndexes.declared(v.row.properties))
-    .map(_.suffix)
+    .map(_.row.properties)
 
   // Which of the data files `files` the log of a branch in `live` references. With their times
   // (`timeOf`), first looks in the partition sets with files committed since the oldest of them,
