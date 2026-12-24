@@ -12,7 +12,7 @@ shift
 [ -z "${WVLET_TASK_LOCK:-}" ] || exec "$@"
 exec 9>> "$lock"
 # Lines of /proc/locks: "3: FLOCK ADVISORY READ <pid> <device>:<inode> 0 EOF", with "->" for a waiting one
-inode=$(ls -i "$lock" | awk '{ print $1 }')
+inode=$(ls -iL "$lock" | awk '{ print $1 }')
 while awk -v end=":$inode" '
     { i = $2 == "->" ? 3 : 2; at = $(i + 4) }
     $i == "FLOCK" && substr(at, length(at) - length(end) + 1) == end {
