@@ -37,4 +37,20 @@ class GroupByDisplayTest extends UniTest:
       run(target, "from t\ngroup by k", "--format", "csv") shouldContain "k,_"
     }
 
+    test(s"show the type of the rows of each group on ${target}") {
+      run(target, "from t\ngroup by k\nselect k, _ as items, n as ns") shouldContain "array(record("
+    }
+
+    test(s"show each of two keys that share a name on ${target}") {
+      val shown = run(
+        target,
+        "from t as a\nleft join { from u | where w = 10 } as b on a.k = b.k\ngroup by a.k, b.k"
+      )
+      val rows = shown.linesIterator.map(_.replace(" ", "")).filter(_.startsWith("│")).toList
+      rows.exists(_.startsWith("│a│a│")) shouldBe true
+      rows.exists(_.startsWith("│b││")) shouldBe true
+    }
+
+  end for
+
 end GroupByDisplayTest

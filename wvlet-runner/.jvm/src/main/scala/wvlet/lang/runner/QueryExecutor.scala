@@ -25,6 +25,7 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.transform.ExpressionEvaluator
@@ -2513,9 +2514,10 @@ class QueryExecutor(
                       for i <- 1 to metadata.getColumnCount
                       yield NamedType(
                         Name.termName(metadata.getColumnName(i)),
-                        Try(DataType.parse(metadata.getColumnTypeName(i))).getOrElse {
-                          UnresolvedType(metadata.getColumnTypeName(i))
-                        }
+                        Try(DataTypeParser.parseResultType(metadata.getColumnTypeName(i)))
+                          .getOrElse {
+                            UnresolvedType(metadata.getColumnTypeName(i))
+                          }
                       )
                     val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
                     trace(outputType)
