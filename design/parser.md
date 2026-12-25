@@ -23,6 +23,7 @@
 ## Messages
 
 - A syntax error is written for the author of the query: what was expected, or what doesn't fit, with tokens as they write them. The names of `WvletToken` and `SqlToken` and the positions in the parser's source go to the debug log only.
+- `KnownMistakes` holds the operators of other languages and the words that may be misspelled. A hint names only a form that compiles (`KnownMistakesTest` compiles each one), and nothing when no keyword, or more than one, is close. A misspelled operator after a table parses as a partial query, so `FunctionInliner` gives its hint.
 - Fail through `expected("a value", t)`, `expectedToken`, or `syntaxError` of `SyntaxErrorReporter`, which add the token before, the construct being read, and the marked range. An unclosed bracket points at its opener.
 - Wrap a new construct in `node("...")` (Wvlet) or `reading("...")`, with a name that fits after "in". This is all the work the success path does for error messages. Everything else is found by scanning the text again after the error, so don't record more while parsing.
 - `SyntaxError.format` in `wvlet-api` is the look in the CLI and REPL. Editors mark the range themselves and show `SyntaxError.summary`.

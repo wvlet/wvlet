@@ -602,6 +602,160 @@ The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#sca
   - q6, 6.4 s warm against 7.4 s: the whole scan costs Spark 184 CPU seconds, under 5 s over its 40 cores, and it lists the files once per session.
   - q19, 13.5 s warm against 16.0 s: Spark derives the conjuncts every `or` branch shares (`l_shipinstruct`, `l_shipmode`, the `l_quantity` ranges) as scan filters, so 3.2 GB of lineitem reaches its sort-merge join with part.
 
+### Trino at SF1000 on S3
+
+Trino 484 on the same instance types, S3 files, and day (2026-12-24) as [SF1000 on S3 with cloud workers](#sf1000-on-s3-with-cloud-workers).
+
+- Setup: a coordinator that runs no tasks (r8g.2xlarge, 48 GB heap) and r8gd.8xlarge workers with 192 GB heaps, `query.max-memory-per-node=120GB`, and spilling on (almost nothing was written to disk). The Hive connector with Trino's native S3 file system and a file metastore, external tables over the Parquet folders, and otherwise default settings. `ANALYZE` on every table took 241 s on 2 workers and isn't in the times.
+- Runs: each TPC-H query twice in a row, cold and then warm, and each TPC-DS query once. Times are Trino's own elapsed times. One Trino cluster ran everything, so its code was compiled before TPC-DS began, while Wvlet's workers started anew for each suite. Wvlet's build is from before #3793, which keeps the footers of large S3 tables across queries.
+- Texts: ten TPC-DS queries needed Trino's dialect: `DATE` literals (q16, q32, q58, q83, q92, q94, q95), an interval for `d_date + 5` (q72), and `lochierarchy` instead of repeated `grouping(...)` in ORDER BY (q70, q86).
+- Rows: no query failed. All 22 TPC-H and 95 TPC-DS results match DuckDB's, some with decimals rounded to the type's scale. q06, q44, q49, and q58 differ, because Trino rounds decimal averages and ratios before it compares, ranks, or multiplies them. For q06 a separate check confirms that the rounded average lets three fewer items pass the filter; for the other three the cause is read from their differences.
+
+| Suite | Workers | Wvlet cold (s) | Trino cold (s) | Wvlet warm (s) | Trino warm (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TPC-H | 2 | 1,048.7 | 1,381.1 | 936.1 | 1,353.1 |
+| TPC-H | 4 | 680.9 | 715.6 | 589.9 | 723.4 |
+| TPC-DS | 2 | 2,409.7 | 4,968.7 | 2,177.1 | not run |
+| TPC-DS | 4 | 1,811.1 | 2,526.7 | 1,673.4 | not run |
+
+- Wvlet is faster in total in every case measured, but its lead shrinks with more workers. From 2 to 4 workers, Trino's TPC-H gets 1.93x (cold) and 1.87x (warm) as fast and its TPC-DS 1.97x, against Wvlet's 1.54x, 1.59x, and 1.33x. On 4 workers, the cold TPC-H totals differ by about 5%.
+- Trino is ahead on many queries. Cold, on 2 and 4 workers: 9 and 12 of the 22 TPC-H queries, and 22 and 46 of the 99 TPC-DS queries. Warm TPC-H: 5 and 8 queries. Part of it is that Wvlet's cold runs start with uncompiled code and Trino's don't: q01 and q21 take 37 s and 16 s cold but 7 s and 3 s warm on 2 workers. Others, such as q15 and q84, are as slow warm; there Wvlet's fixed waits, such as reading footers, likely count most.
+- Three queries make 35% of the TPC-DS difference on 2 workers and 57% on 4. On 2 and 4 workers, q09 takes 318 s and 157 s in Trino against 16 s and 11 s, q23 457 s and 207 s against 77 s and 57 s, and q88 237 s and 119 s against 12 s and 8 s. Without them, the totals are 2,305 s against 3,956 s on 2 workers, and 1,735 s against 2,044 s on 4.
+- By ratio, Trino's largest gaps on TPC-H are q6 (3.3x Wvlet's cold time on 2 workers), q15, q12, and q19, which mostly scan lineitem. In seconds, they are q9 and q21. With its default settings, Trino's workers received 0.63 to 0.96 GB/s on average, of the card's 1.9 GB/s, at 22 to 26% CPU, so it had room for more S3 reads at once. No setting was tried to change that.
+
+TPC-H, in seconds:
+
+| Query | Wvlet 2 workers, cold | Wvlet 2 workers, warm | Trino 2 workers, cold | Trino 2 workers, warm | Wvlet 4 workers, cold | Wvlet 4 workers, warm | Trino 4 workers, cold | Trino 4 workers, warm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| q1 | 42.8 | 21.7 | 35.2 | 32.5 | 33.1 | 12.0 | 18.7 | 15.0 |
+| q2 | 46.7 | 9.6 | 12.2 | 11.5 | 33.5 | 8.8 | 7.9 | 14.0 |
+| q3 | 80.7 | 56.8 | 78.9 | 77.4 | 58.8 | 33.8 | 44.5 | 42.0 |
+| q4 | 40.1 | 39.9 | 53.8 | 50.0 | 22.3 | 20.1 | 27.2 | 27.7 |
+| q5 | 65.1 | 63.1 | 66.8 | 65.9 | 37.9 | 41.1 | 37.3 | 34.5 |
+| q6 | 20.4 | 19.7 | 67.9 | 66.4 | 13.8 | 12.7 | 33.8 | 31.7 |
+| q7 | 61.7 | 61.7 | 59.9 | 60.4 | 38.0 | 36.3 | 31.8 | 30.2 |
+| q8 | 66.6 | 63.9 | 56.1 | 53.4 | 43.8 | 46.1 | 26.8 | 26.9 |
+| q9 | 81.8 | 80.0 | 147.2 | 148.6 | 55.7 | 55.9 | 65.5 | 66.9 |
+| q10 | 58.3 | 59.0 | 88.4 | 92.6 | 37.1 | 35.8 | 44.7 | 48.3 |
+| q11 | 13.6 | 11.7 | 11.4 | 10.9 | 12.5 | 9.2 | 8.0 | 6.7 |
+| q12 | 38.7 | 36.5 | 80.9 | 79.9 | 24.2 | 21.2 | 40.7 | 42.2 |
+| q13 | 28.7 | 24.8 | 29.8 | 30.5 | 16.8 | 17.7 | 15.5 | 15.3 |
+| q14 | 43.5 | 44.4 | 47.1 | 47.0 | 27.4 | 24.1 | 22.2 | 22.2 |
+| q15 | 30.9 | 32.0 | 70.8 | 70.0 | 19.4 | 18.4 | 37.5 | 38.3 |
+| q16 | 16.0 | 9.5 | 13.2 | 11.9 | 15.8 | 10.9 | 7.1 | 5.8 |
+| q17 | 36.5 | 37.6 | 57.2 | 57.5 | 24.6 | 24.0 | 31.5 | 30.4 |
+| q18 | 49.6 | 47.2 | 79.5 | 76.9 | 28.2 | 28.2 | 38.1 | 36.5 |
+| q19 | 50.5 | 49.8 | 99.4 | 94.7 | 33.3 | 31.0 | 51.9 | 52.1 |
+| q20 | 54.2 | 50.3 | 50.1 | 49.8 | 32.6 | 30.6 | 27.6 | 42.2 |
+| q21 | 104.6 | 105.0 | 160.7 | 153.7 | 61.6 | 62.2 | 89.7 | 88.6 |
+| q22 | 17.5 | 11.9 | 14.7 | 11.7 | 10.5 | 9.9 | 7.6 | 5.7 |
+| Total | 1,048.7 | 936.1 | 1,381.1 | 1,353.1 | 680.9 | 589.9 | 715.6 | 723.4 |
+
+TPC-DS, one run per query, in seconds (Wvlet: its cold runs):
+
+| Query | Wvlet 2 workers | Trino 2 workers | Wvlet 4 workers | Trino 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| q01 | 37.2 | 10.3 | 22.9 | 5.6 |
+| q02 | 53.3 | 29.4 | 24.7 | 14.7 |
+| q03 | 31.7 | 21.1 | 18.3 | 11.2 |
+| q04 | 47.4 | 102.2 | 38.0 | 52.7 |
+| q05 | 74.5 | 59.2 | 54.3 | 29.3 |
+| q06 | 22.5 | 23.3 | 15.8 | 12.1 |
+| q07 | 28.8 | 39.4 | 18.9 | 22.2 |
+| q08 | 20.3 | 28.7 | 15.1 | 13.6 |
+| q09 | 15.9 | 318.4 | 11.1 | 156.9 |
+| q10 | 25.8 | 31.4 | 22.1 | 17.1 |
+| q11 | 35.9 | 83.6 | 26.8 | 44.9 |
+| q12 | 5.0 | 8.8 | 5.0 | 4.9 |
+| q13 | 34.5 | 44.3 | 23.9 | 21.5 |
+| q14 | 86.1 | 192.1 | 61.3 | 100.0 |
+| q15 | 8.5 | 3.2 | 9.4 | 2.6 |
+| q16 | 17.9 | 9.4 | 15.9 | 6.3 |
+| q17 | 26.5 | 38.3 | 23.9 | 21.4 |
+| q18 | 28.0 | 6.9 | 21.5 | 5.4 |
+| q19 | 18.7 | 34.7 | 14.3 | 19.0 |
+| q20 | 4.6 | 3.5 | 4.9 | 3.0 |
+| q21 | 16.1 | 1.9 | 14.6 | 1.9 |
+| q22 | 3.5 | 6.0 | 3.9 | 2.4 |
+| q23 | 77.0 | 457.2 | 56.9 | 207.0 |
+| q24 | 47.1 | 71.9 | 35.1 | 36.1 |
+| q25 | 28.9 | 35.3 | 25.0 | 19.0 |
+| q26 | 9.6 | 7.2 | 8.4 | 4.1 |
+| q27 | 23.1 | 131.1 | 19.0 | 67.3 |
+| q28 | 40.4 | 149.7 | 23.2 | 74.5 |
+| q29 | 36.0 | 40.9 | 29.7 | 21.3 |
+| q30 | 11.7 | 3.7 | 12.2 | 2.4 |
+| q31 | 23.3 | 102.6 | 16.1 | 51.8 |
+| q32 | 4.7 | 4.3 | 4.8 | 3.2 |
+| q33 | 26.4 | 40.9 | 20.8 | 20.4 |
+| q34 | 15.9 | 41.4 | 11.8 | 18.7 |
+| q35 | 26.3 | 30.8 | 20.5 | 15.4 |
+| q36 | 18.6 | 119.6 | 12.8 | 60.8 |
+| q37 | 14.0 | 8.8 | 12.0 | 5.6 |
+| q38 | 23.5 | 37.4 | 18.8 | 17.0 |
+| q39 | 3.0 | 2.9 | 2.9 | 2.9 |
+| q40 | 10.6 | 10.9 | 9.9 | 10.5 |
+| q41 | 0.8 | 1.2 | 0.9 | 1.1 |
+| q42 | 12.6 | 25.1 | 8.6 | 12.6 |
+| q43 | 20.3 | 35.7 | 12.9 | 17.4 |
+| q44 | 27.0 | 104.0 | 19.4 | 46.9 |
+| q45 | 9.7 | 8.9 | 8.6 | 4.5 |
+| q46 | 27.6 | 42.8 | 20.6 | 22.6 |
+| q47 | 24.3 | 109.7 | 15.7 | 59.7 |
+| q48 | 27.7 | 35.3 | 19.3 | 18.8 |
+| q49 | 48.6 | 45.3 | 37.1 | 23.2 |
+| q50 | 19.3 | 68.0 | 14.5 | 27.4 |
+| q51 | 21.8 | 43.5 | 16.1 | 24.8 |
+| q52 | 12.3 | 25.2 | 9.0 | 12.9 |
+| q53 | 19.4 | 30.8 | 12.5 | 17.2 |
+| q54 | 27.6 | 34.9 | 22.4 | 20.4 |
+| q55 | 12.7 | 28.1 | 9.1 | 15.6 |
+| q56 | 24.6 | 40.2 | 20.2 | 20.6 |
+| q57 | 6.9 | 28.4 | 6.8 | 15.8 |
+| q58 | 27.7 | 35.0 | 18.6 | 18.5 |
+| q59 | 19.3 | 43.1 | 13.4 | 24.9 |
+| q60 | 27.0 | 41.1 | 21.8 | 21.0 |
+| q61 | 31.5 | 93.8 | 21.0 | 46.9 |
+| q62 | 5.0 | 19.5 | 3.6 | 9.5 |
+| q63 | 19.9 | 29.7 | 12.5 | 17.5 |
+| q64 | 59.5 | 132.9 | 41.5 | 60.2 |
+| q65 | 23.9 | 59.4 | 16.3 | 31.9 |
+| q66 | 13.0 | 28.1 | 10.0 | 16.1 |
+| q67 | 75.9 | 100.3 | 63.6 | 42.5 |
+| q68 | 30.1 | 49.0 | 21.5 | 27.0 |
+| q69 | 24.0 | 28.5 | 22.9 | 14.7 |
+| q70 | 15.1 | 55.2 | 10.4 | 27.5 |
+| q71 | 21.9 | 40.6 | 16.5 | 20.9 |
+| q72 | 23.6 | 20.7 | 22.6 | 12.1 |
+| q73 | 16.4 | 40.8 | 11.6 | 20.5 |
+| q74 | 25.1 | 73.4 | 18.7 | 33.9 |
+| q75 | 65.4 | 96.9 | 44.5 | 55.1 |
+| q76 | 31.9 | 43.2 | 22.9 | 20.9 |
+| q77 | 43.8 | 47.7 | 32.0 | 26.4 |
+| q78 | 66.5 | 78.3 | 53.0 | 36.9 |
+| q79 | 27.4 | 43.1 | 17.6 | 21.2 |
+| q80 | 44.5 | 58.1 | 30.9 | 29.8 |
+| q81 | 8.1 | 4.2 | 8.0 | 2.1 |
+| q82 | 16.3 | 8.4 | 12.7 | 4.6 |
+| q83 | 10.5 | 5.9 | 13.0 | 3.3 |
+| q84 | 8.5 | 1.7 | 9.1 | 1.2 |
+| q85 | 16.1 | 18.0 | 13.5 | 12.5 |
+| q86 | 5.1 | 7.8 | 4.1 | 4.1 |
+| q87 | 23.3 | 33.8 | 19.3 | 15.4 |
+| q88 | 11.6 | 236.9 | 8.2 | 119.0 |
+| q89 | 21.2 | 26.9 | 13.2 | 13.4 |
+| q90 | 4.4 | 22.8 | 3.8 | 11.7 |
+| q91 | 9.0 | 2.3 | 8.9 | 2.2 |
+| q92 | 4.8 | 12.8 | 4.0 | 7.9 |
+| q93 | 22.8 | 55.7 | 16.9 | 26.1 |
+| q94 | 14.0 | 19.1 | 11.6 | 17.3 |
+| q95 | 17.4 | 28.6 | 16.3 | 15.3 |
+| q96 | 11.4 | 42.0 | 8.1 | 20.0 |
+| q97 | 21.8 | 43.3 | 16.9 | 22.8 |
+| q98 | 12.7 | 27.2 | 9.8 | 15.5 |
+| q99 | 6.2 | 13.5 | 6.1 | 8.3 |
+| Total | 2,409.7 | 4,968.7 | 1,811.1 | 2,526.7 |
+
 ## Coordinator recovery
 
 Under `durable`, a query's coordinator state lives in the exchange's object store under `<root>/<query>/`, every record written once with `putIfAbsent` (`QueryJournal`), so a coordinator that restarts resumes the query from a listing. Workers keep running, writing, and committing the attempts they leased while no coordinator runs.
