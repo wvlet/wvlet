@@ -136,7 +136,8 @@ class LogCommandExpiryRaceTest extends UniTest:
     w.replace("u", schema, row(4))
     s
 
-  private val now = System.currentTimeMillis() + 60 * 1000L
+  // After every commit these tests make, also on a slow machine
+  private val now = System.currentTimeMillis() + 3600 * 1000L
 
   // A pass that keeps only the latest version, and no dropped table
   private def expire(w: LogWarehouse): Unit = w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now)
