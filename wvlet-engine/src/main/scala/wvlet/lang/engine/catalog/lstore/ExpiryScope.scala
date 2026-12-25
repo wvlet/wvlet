@@ -226,14 +226,13 @@ private[lstore] class ExpiryScope(
     def readded(t: LogId, f: FileId) = marks
       .getOrElse(t, Set.empty)
       .exists(m => m.seq == f.seq && m.tx == f.tx && m.ord < f.op)
-    val (known, forgotten) = files.partition(g =>
-      relations.exists(_.tables.versions(g.table).nonEmpty)
-    )
-    val byFamily = known.groupBy(g => family(g.table))
+    val byFamily = files.groupBy(g => family(g.table))
     val oldest   = byFamily.map((k, gs) => k -> gs.map(_.file).min)
     val restored = byFamily.flatMap((k, gs) =>
       gs.filter(g => readded(g.table, g.file)).map(_.file).maxOption.map(k -> _)
     )
+    // Another branch may have given the id of a forgotten table to a table of its own
+    val forgotten = files.filter(g => relations(g.branch).tables.versions(g.table).isEmpty)
     // Roots list them for good, also after a pass deleted them
     val stray         = stored(forgotten.filter(g => readded(g.table, g.file)))
     val oldestStray   = stray.map(_.file).minOption

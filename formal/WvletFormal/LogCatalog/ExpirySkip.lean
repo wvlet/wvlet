@@ -194,7 +194,8 @@ theorem same_family {marks : Nat → Prop} {anc : Nat → Nat → Prop} (refl : 
 
 /-- A file of a table the root forgot has the path of a known table's file only when a restore added
 it. A root that knows a table knows its ancestors, whose versions at the forks it keeps
-(`FullRoots.lean`). -/
+(`FullRoots.lean`). `known` is of one branch, and tables here are distinct over all branches: two
+branches may give one id to different tables, so an id that another branch knows tells nothing. -/
 theorem forgotten_restored {marks : Nat → Prop} {anc : Nat → Nat → Prop} (refl : ∀ t, anc t t)
     (trans : ∀ a b c, anc a b → anc b c → anc a c) {fs : List File}
     (h : Restores marks anc fs) (known : Nat → Prop) (hn : ∀ o t, anc o t → known t → known o)
