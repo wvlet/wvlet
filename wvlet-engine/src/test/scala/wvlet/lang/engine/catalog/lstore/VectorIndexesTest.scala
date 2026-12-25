@@ -1,0 +1,296 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.index.*
+import wvlet.uni.test.UniTest
+
+import java.math.BigDecimal as JBigDecimal
+
+/**
+  * The files of vector indexes over the life of a table: each one always holds the vectors of its
+  * data file, is there as long as the file is, and goes after it
+  */
+class VectorIndexesTest extends UniTest:
+  import TableIndexHistory.*
+
+  private val vectors = PType.ListT(PType.Float64)
+  private val schema  = Schema(
+    IndexedSeq(Field("id", PType.Int64), Field("v", vectors), Field("u", vectors))
+  )
+
+  private val dimension = 6
+
+  private class VectorHistory(seed: Int) extends TableIndexHistory(VectorIndexes, schema, seed):
+    protected def isIndexable(f: Field): Boolean   = f.ptype == vectors
+    protected def addedColumn(name: String): Field = Field(name, vectors)
+
+    protected def value(f: Field): Any =
+      random.nextInt(20) match
+        case 0 | 1 =>
+          null
+        case 2 =>
+          Seq.fill(dimension)(0.0)
+        case 3 =>
+          Seq.fill(random.nextInt(3))(1.0)
+        case 4 =>
+          Seq.fill(dimension - 1)(1.0) :+ null
+        case _ =>
+          Seq.fill(dimension)(random.nextGaussian())
+
+    protected def create(table: String, columns: Seq[String]): Unit = w.createVectorIndex(
+      table,
+      columns(random.nextInt(columns.size)),
+      VectorMetric.values(random.nextInt(VectorMetric.values.length))
+    )
+
+  end VectorHistory
+
+  // The vectors of each column of a data file by its column id, read without L-Store
+  private def vectorsOf(w: LogWarehouse, path: String): Map[Int, IndexedSeq[Option[Seq[Any]]]] =
+    val source  = ParquetSource("f", s"${w.root}/${path}")
+    val batches = source.scan(ScanSpec()).toIndexedSeq
+    source
+      .parquetSchema
+      .fields
+      .zipWithIndex
+      .filter((_, i) => source.schema(i).ptype.isInstanceOf[PType.ListT])
+      .map { (f, i) =>
+        (f.fieldId.get - 1) ->
+          batches.flatMap(b =>
+            (0 until b.size).map(r => Option(b.column(i).get(r)).map(_.asInstanceOf[Seq[Any]]))
+          )
+      }
+      .toMap
+
+  private def score(a: Seq[Double], b: Seq[Double], metric: VectorMetric): Double =
+    def dot(x: Seq[Double], y: Seq[Double]) = x.lazyZip(y).map(_ * _).sum
+    metric match
+      case VectorMetric.Cosine =>
+        dot(a, b) / math.sqrt(dot(a, a) * dot(b, b))
+      case VectorMetric.Euclidean =>
+        -a.lazyZip(b).map((x, y) => (x - y) * (x - y)).sum
+      case VectorMetric.InnerProduct =>
+        dot(a, b)
+
+  /** Checks every index file against its data file, and returns the data files that have one */
+  private def checkFiles(w: LogWarehouse, at: String): Set[String] =
+    val storage = w.catalog.database
+    indexFiles(w)
+      .flatMap { path =>
+        val (data, suffix) = IndexFiles.parse(path).get
+        // The data file of an index may have expired; the next garbage collection deletes both
+        Option.when(storage.info(data).isDefined) {
+          val segment = VectorSegment.read(storage, path).get
+          segment.settings.suffix shouldBe suffix
+          val expected = vectorsOf(w, data).getOrElse(
+            segment.settings.columnId,
+            IndexedSeq.fill(segment.rowCount.toInt)(None)
+          )
+          (at, segment.rowCount) shouldBe (at, expected.size.toLong)
+          segment.chunks.foreach(c => checkChunk(c, segment.settings.metric, expected, at))
+          data
+        }
+      }
+      .toSet
+
+  // Every row with a vector is there once, with the vector of the data file
+  private def checkChunk(
+      chunk: VectorChunk,
+      metric: VectorMetric,
+      all: IndexedSeq[Option[Seq[Any]]],
+      at: String
+  ): Unit =
+    val rows   = all.drop(chunk.firstRow.toInt).take(chunk.rowCount)
+    val target = Array.tabulate(chunk.dimension)(i => 0.3 * i - 0.5)
+    val query  = VectorQuery.of(target, metric)
+    val ranked = (0 until chunk.clusterCount).flatMap { c =>
+      val cluster = chunk.cluster(c)
+      cluster
+        .rows
+        .zipWithIndex
+        .map { (row, i) =>
+          val v     = rows(row).get.map(_.asInstanceOf[Double])
+          val exact = score(v, target.toSeq, metric)
+          // 8 bits per number, of numbers up to about 4
+          val isNear = math.abs(cluster.score(query.get, i) - exact) < 0.3
+          (at, row, isNear) shouldBe (at, row, true)
+          row
+        }
+    }
+    val (exact, others) = rows
+      .indices
+      .filter(rows(_).isDefined)
+      .partition { r =>
+        val v = rows(r).get
+        v.contains(null) || v.size != chunk.dimension || v.isEmpty
+      }
+    val (last, clustered) = others.partition(r =>
+      metric == VectorMetric.Cosine && rows(r).get.forall(_ == 0.0)
+    )
+    (at, chunk.exactRows.toSeq, chunk.lastRows.toSeq, ranked.sorted) shouldBe
+      (at, exact, last, clustered)
+
+  end checkChunk
+
+  test("should keep every index file right over random histories") {
+    val built = replay(seeds)(VectorHistory(_))((h, at) => checkFiles(h.w, at))
+    (built > 50 * seeds.size) shouldBe true
+  }
+
+  private def rowsOf(n: Int, from: Int = 0): Seq[Batch] = batch(
+    schema,
+    (from until from + n).map(i => Seq(i.toLong, Seq(1.0, i.toDouble, 0.5), null))
+  )
+
+  private def indexed(): LogWarehouse =
+    val w = newWarehouse()
+    w.replace("t", schema, rowsOf(20))
+    w.refresh()
+    w.createVectorIndex("t", "V", VectorMetric.Cosine)
+    w.refresh()
+    w
+
+  test("should declare an index by column id, and build it once per file") {
+    val w = indexed()
+    indexFiles(w).size shouldBe 1
+    w.alter("t", Seq(TableAlteration.RenameColumn("v", "embedding")), () => Nil, false)
+    w.refresh()
+    val again = w.buildIndex(VectorIndexes, "t")
+    (again.columns, again.files, again.built) shouldBe (Seq("embedding"), 1, 0)
+    w.append("t", w.table("t").schema, rowsOf(1, 20))
+    w.buildNewIndex(VectorIndexes, "t") shouldBe 1
+    w.buildNewIndex(VectorIndexes, "t") shouldBe 0
+    // Another metric needs other segments
+    w.createVectorIndex("t", "embedding", VectorMetric.Euclidean).built shouldBe 2
+    w.dropIndex(VectorIndexes, "t") shouldBe true
+    w.buildNewIndex(VectorIndexes, "t") shouldBe 0
+    val e = intercept[WvletLangException](w.buildIndex(VectorIndexes, "t"))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "create_vector_index"
+  }
+
+  test("should build after a write only with log_vector_index_build") {
+    val w                     = indexed()
+    def write(e: WvletEngine) =
+      w.append("t", schema, rowsOf(1, 20))
+      w.refresh()
+      e.catalog.register(w.table("t"))
+      TableWriter(e, Some(w)).alterTable("t", Seq(AlterOp.SetDefault("id", 0L, PType.Int64)))
+      indexFiles(w).size
+    write(
+      WvletEngine().withOptimizer(OptimizerOptions().withDisabled(Optimization.LogVectorIndexBuild))
+    ) shouldBe 1
+    write(WvletEngine()) shouldBe 3
+  }
+
+  test("should keep a text index and a vector index of one table apart") {
+    val w     = newWarehouse()
+    val mixed = Schema(IndexedSeq(Field("title", PType.Str), Field("v", vectors)))
+    w.replace("t", mixed, batch(mixed, Seq(Seq("a b", Seq(1.0, 2.0)))))
+    w.refresh()
+    w.createTextIndex("t", Seq("title"), wvlet.lang.api.search.TextAnalyzer.default)
+    w.createVectorIndex("t", "v", VectorMetric.InnerProduct)
+    w.refresh()
+    indexFiles(w).size shouldBe 2
+    w.append("t", mixed, batch(mixed, Seq(Seq("c", Seq(3.0, 4.0)))))
+    w.buildIndexesOfNewFiles("t", OptimizerOptions())
+    indexFiles(w).size shouldBe 4
+    w.dropIndex(TextIndexes, "t")
+    w.refresh()
+    w.buildIndex(VectorIndexes, "t").built shouldBe 0
+    w.checkNow().issues shouldBe Nil
+  }
+
+  test("should index lists of any numbers") {
+    Seq[(PType, Any => Any)](
+      PType.Int32         -> (x => x.asInstanceOf[Double].toInt),
+      PType.Int64         -> (x => x.asInstanceOf[Double].toLong),
+      PType.Decimal(9, 2) -> (x => JBigDecimal.valueOf(x.asInstanceOf[Double]).setScale(2))
+    ).foreach { (element, of) =>
+      val w = newWarehouse()
+      val s = Schema(IndexedSeq(Field("v", PType.ListT(element))))
+      val b = batch(s, Seq(Seq(3.0, -4.0), Seq(0.0, 2.0)).map(v => Seq(v.map(of))))
+      w.replace("t", s, b)
+      w.refresh()
+      w.createVectorIndex("t", "v", VectorMetric.InnerProduct).built shouldBe 1
+      val chunk = VectorSegment.read(w.catalog.database, indexFiles(w).head).get.chunks.head
+      val query = VectorQuery.of(Array(1.0, 1.0), VectorMetric.InnerProduct).get
+      (0 until chunk.clusterCount)
+        .flatMap { c =>
+          val cluster = chunk.cluster(c)
+          cluster.rows.indices.map(i => cluster.rows(i) -> math.round(cluster.score(query, i)))
+        }
+        .sorted shouldBe Seq(0 -> -1L, 1 -> 2L)
+    }
+  }
+
+  test("should refuse columns that don't hold vectors") {
+    val w = newWarehouse()
+    val s = Schema(IndexedSeq(Field("id", PType.Int64), Field("tags", PType.ListT(PType.Str))))
+    w.replace("t", s, batch(s, Seq(Seq(1L, Seq("a")))))
+    w.refresh()
+    Seq("id", "tags").foreach { c =>
+      val e = intercept[WvletLangException](w.createVectorIndex("t", c, VectorMetric.Cosine))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "lists of numbers"
+    }
+    intercept[WvletLangException](w.createVectorIndex("t", "nope", VectorMetric.Cosine))
+      .statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+  }
+
+  test("should report a changed index file, and rebuild it") {
+    val w       = indexed()
+    val storage = w.catalog.database
+    val path    = indexFiles(w).head
+    val right   = storage.read(path).get
+    val wrong   = right.clone()
+    wrong(right.length / 2) = (wrong(right.length / 2) ^ 1).toByte
+    storage.put(path, wrong)
+    val issues = w.checkNow().issues
+    issues.map(_.path) shouldBe Seq(path)
+    issues.head.detail shouldContain "build_vector_index(rebuild: true)"
+    w.buildIndex(VectorIndexes, "t", rebuild = true).built shouldBe 1
+    storage.read(path).get.toSeq shouldBe right.toSeq
+    w.checkNow().issues shouldBe Nil
+  }
+
+  test("should ignore a declaration it doesn't know") {
+    val known = VectorIndexes.encode(VectorIndexSettings(2, VectorMetric.Euclidean))
+    known shouldBe """{"columns":[2],"metric":"euclidean"}"""
+    def declared(v: String) = VectorIndexes.declared(Map("index.vector" -> v))
+    declared(known) shouldBe Some(VectorIndexSettings(2, VectorMetric.Euclidean))
+    Seq(
+      "",
+      "x",
+      """{"columns":[2],"metric":"hamming"}""",
+      """{"columns":[2,3],"metric":"cosine"}"""
+    ).foreach { v =>
+      declared(v) shouldBe None
+      VectorIndexes.isUnknown(Map("index.vector" -> v)) shouldBe v.nonEmpty
+    }
+  }
+
+end VectorIndexesTest

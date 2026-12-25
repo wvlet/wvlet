@@ -29,7 +29,7 @@ private[index] class ByteSink(initial: Int = 1024):
     if n > buf.length - used then
       val wanted = used.toLong + n
       if wanted > ByteSink.MaxSize then
-        throw IllegalStateException("A chunk of a text index is larger than 2 GB")
+        throw IllegalStateException("A part of an index file is larger than 2 GB")
       buf = Arrays.copyOf(buf, math.min(math.max(buf.length * 2L, wanted), ByteSink.MaxSize).toInt)
 
   def byte(b: Int): Unit =
@@ -56,6 +56,9 @@ private[index] class ByteSink(initial: Int = 1024):
       buf(used) = (n >>> (8 * i)).toByte
       used += 1
       i += 1
+
+  /** The four bytes of a float, from the lowest */
+  def float(x: Float): Unit = fixed(java.lang.Float.floatToIntBits(x), 4)
 
   def append(from: Array[Byte], offset: Int, length: Int): Unit =
     reserve(length)
@@ -122,6 +125,12 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
       i += 1
     at += width
     v
+
+  def ints(count: Int): Array[Int]   = Array.fill(count)(fixed(4))
+  def longs(count: Int): Array[Long] =
+    Array.fill(count)(fixed(4) & 0xffffffffL | fixed(4).toLong << 32)
+
+  def floats(count: Int): Array[Float] = Array.fill(count)(java.lang.Float.intBitsToFloat(fixed(4)))
 
   /** What [[ByteSink.packed]] wrote */
   def packed(out: Array[Int], count: Int): Unit =

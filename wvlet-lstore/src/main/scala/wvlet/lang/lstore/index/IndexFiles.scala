@@ -46,6 +46,32 @@ object TextIndexSettings:
     require(columnIds.nonEmpty, "a text index needs a column")
     TextIndexSettings(columnIds.distinct.sorted.toIndexedSeq, analyzer)
 
+/** What a vector index ranks by; a smaller distance is nearer */
+enum VectorMetric(val name: String):
+  /** 1 - the cosine of the angle between the vectors */
+  case Cosine extends VectorMetric("cosine")
+
+  /** The length of the difference */
+  case Euclidean extends VectorMetric("euclidean")
+
+  /** The inner product, negated */
+  case InnerProduct extends VectorMetric("inner_product")
+
+object VectorMetric:
+  def of(name: String): Option[VectorMetric] = values.find(_.name == name)
+
+/**
+  * What a vector index covers: a column of lists of numbers, and the distance that its searches
+  * rank by. A search by another distance can't use it
+  */
+case class VectorIndexSettings(columnId: Int, metric: VectorMetric) extends IndexSettings:
+  def columnIds: IndexedSeq[Int] = IndexedSeq(columnId)
+
+  lazy val suffix: String =
+    f"${IndexFiles.VectorKind}-${VectorSegment.FormatVersion}-${IndexFiles.hash(
+        s"${metric.name}|${columnId}"
+      )}%016x"
+
 /**
   * The names of index files: `indexes/<table>/<file>.<kind>-<settings>` for the data file
   * `data/<table>/<file>.parquet`. Readers compute them, so finding one never lists
@@ -54,6 +80,8 @@ object TextIndexSettings:
 object IndexFiles:
   val Folder: String   = "indexes/"
   val TextKind: String = "text"
+
+  val VectorKind: String = "vector"
 
   private val DataFolder    = "data/"
   private val DataExtension = ".parquet"
@@ -92,6 +120,19 @@ object IndexFiles:
     s"${TextKind}-${TextSegment.FormatVersion}-${TextAnalyzer.Version}-"
   )
 
+  /** Whether this build knows every setting that a vector segment with `suffix` can have */
+  def isKnownVector(suffix: String): Boolean =
+    suffix.split('-') match
+      case Array(VectorKind, format, _) =>
+        format.toIntOption.exists(_ <= VectorSegment.FormatVersion)
+      case _ =>
+        false
+
+  /** Whether a vector segment with `suffix` is one that this build writes and reads */
+  def isCurrentVector(suffix: String): Boolean = suffix.startsWith(
+    s"${VectorKind}-${VectorSegment.FormatVersion}-"
+  )
+
   /** 64-bit FNV-1a of the ASCII text */
   private[index] def hash(text: String): Long =
     var h = 0xcbf29ce484222325L
@@ -105,4 +146,4 @@ end IndexFiles
 
 private[index] def corrupted(message: String): WvletLangException = StatusCode
   .CORRUPTED_LOG_RECORD
-  .newException(s"Corrupted text index: ${message}")
+  .newException(s"Corrupted index file: ${message}")

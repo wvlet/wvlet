@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.IndexSettings
 import wvlet.lang.lstore.index.TextIndexSettings
+import wvlet.lang.lstore.index.VectorIndexSettings
+import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogBatchCodec
 
@@ -2535,6 +2537,25 @@ class LogWarehouse(
           )
     }(ids => TextIndexSettings.of(ids, analyzer))
 
+  /**
+    * Declares a vector index on a column of lists of numbers of table `key`, for searches by
+    * `metric`, in place of the one it has, and builds it for the table's files (`call
+    * create_vector_index(...)`)
+    */
+  def createVectorIndex(key: String, column: String, metric: VectorMetric): IndexBuild =
+    createIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
+      LogWarehouse.ptypeOf(column.dataType) match
+        case PType.ListT(e) if e.isNumeric =>
+          ()
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"A vector index needs a column of lists of numbers, but ${column.name} of " +
+                s"${table} is ${column.dataType}"
+            )
+    }(ids => VectorIndexSettings(ids.head, metric))
+
   // Declares the index with the settings of the columns' ids, and builds it
   private def createIndex(kind: TableIndex, key: String, columns: Seq[String])(
       checkColumn: (String, ColumnRow) => Unit
@@ -2633,13 +2654,13 @@ class LogWarehouse(
 
   /**
     * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
-    * added, outside a transaction block (the `log_text_index_build` toggle). It looks from the
-    * newest file back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a
-    * segment, so a write to a table of many files asks for few of them. It builds from the oldest
-    * of them on, and goes on after a file that fails, so that a build that stops leaves no gap
-    * behind newer files, where the next one wouldn't look. After
-    * [[LogWarehouse.MaxIndexBuildFailures]] failures in a row it stops, as the cause isn't one
-    * file. Fails at the end if a file did. Returns the number of files built
+    * added, outside a transaction block ([[TableIndex.buildToggle]]). It looks from the newest file
+    * back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a segment, so a
+    * write to a table of many files asks for few of them. It builds from the oldest of them on, and
+    * goes on after a file that fails, so that a build that stops leaves no gap behind newer files,
+    * where the next one wouldn't look. After [[LogWarehouse.MaxIndexBuildFailures]] failures in a
+    * row it stops, as the cause isn't one file. Fails at the end if a file did. Returns the number
+    * of files built
     */
   def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
@@ -2690,17 +2711,20 @@ class LogWarehouse(
       todo.size
 
   /**
-    * Builds the indexes of the files that a committed write or rewrite of table `key` added, with
-    * the `log_text_index_build` toggle of `optimizer`. A failure only logs a warning: a file
-    * without a segment is scanned
+    * Builds the indexes of the files that a committed write or rewrite of table `key` added, each
+    * kind with its toggle in `optimizer`. A failure only logs a warning: a file without a segment
+    * is scanned
     */
-  def buildIndexesOfNewFiles(key: String, optimizer: OptimizerOptions): Unit =
-    if optimizer.isEnabled(Optimization.LogTextIndexBuild) then
+  def buildIndexesOfNewFiles(key: String, optimizer: OptimizerOptions): Unit = TableIndex
+    .all
+    .filter(k => optimizer.isEnabled(k.buildToggle))
+    .foreach { kind =>
       try
-        buildNewIndex(TextIndexes, key)
+        buildNewIndex(kind, key)
       catch
         case NonFatal(e) =>
-          warn(s"Building the text index of ${key} failed: ${e.getMessage}")
+          warn(s"Building the ${kind.kind} index of ${key} failed: ${e.getMessage}")
+    }
 
   // ---- Iceberg export ----
 

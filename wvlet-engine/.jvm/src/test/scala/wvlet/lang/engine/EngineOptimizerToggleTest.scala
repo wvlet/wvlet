@@ -476,6 +476,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes when L-Store writes refresh Iceberg exports, not plans",
     // TextIndexesTest checks that writes build a text index only with the flag
     Optimization.LogTextIndexBuild -> "Changes when L-Store writes build text indexes, not plans",
+    // VectorIndexesTest checks that writes build a vector index only with the flag
+    Optimization.LogVectorIndexBuild ->
+      "Changes when L-Store writes build vector indexes, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off

@@ -24,6 +24,9 @@ import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.TextSegment
+import wvlet.lang.lstore.index.VectorMetric
+import wvlet.lang.lstore.index.VectorQuery
+import wvlet.lang.lstore.index.VectorSegment
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogBranches
@@ -55,7 +58,8 @@ object LogGoldenDatabases:
     "1.0-metadata",
     "1.0-nested",
     "1.0-nested-truncated",
-    "1.0-text-index"
+    "1.0-text-index",
+    "1.0-vector-index"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -118,7 +122,8 @@ object LogGoldenDatabases:
     * root. Then an append under a request id with metadata, which adds a reader feature, and one
     * more append. Then a table with list, struct, and map columns, which adds a reader feature: a
     * save, a rename, an added list of structs, and an append. Then a table with a text index
-    * (`indexes/<table>/`), whose last file has no segment
+    * (`indexes/<table>/`), whose last file has no segment. Then a table with a vector index, by two
+    * metrics one after the other
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -876,6 +881,46 @@ object LogGoldenDatabases:
     m.append("texts", renamed, batch(renamed, Seq(Seq(4L, "late", null))))
     m.refresh()
 
+    val vectors = Schema(
+      IndexedSeq(Field("id", PType.Int64), Field("v", PType.ListT(PType.Float64)))
+    )
+    // Around three centers, with rows that no cluster holds: NULL, another length, and zeros
+    def vector(i: Int): Seq[Any] =
+      i match
+        case 5 =>
+          null
+        case 6 =>
+          Seq(1.0)
+        case 7 =>
+          Seq.fill(5)(0.0)
+        case _ =>
+          Seq.tabulate(5)(j =>
+            (
+              if j == i % 3 then
+                4.0
+              else
+                0.5
+            ) + (i * (j + 3)) % 7 / 8.0
+          )
+    def vectorRows(from: Int, until: Int) = batch(
+      vectors,
+      (from until until).map(i => Seq(i.toLong, vector(i)))
+    )
+    m.replace("vectors", vectors, vectorRows(0, 20))
+    m.refresh()
+    m.createVectorIndex("vectors", "v", VectorMetric.Cosine)
+    m.refresh()
+    m.upsertByKey(
+      "vectors",
+      vectors,
+      Seq("id"),
+      batch(Schema(IndexedSeq(vectors(0))), Seq(Seq(2L))),
+      vectorRows(19, 24)
+    )
+    m.refresh()
+    m.createVectorIndex("vectors", "v", VectorMetric.Euclidean)
+    m.refresh()
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -1115,6 +1160,7 @@ object LogGoldenDatabases:
       }
     storage
       .list(IndexFiles.Folder, limit = Int.MaxValue)
+      .filter(p => IndexFiles.parse(p).exists((_, suffix) => IndexFiles.isCurrentText(suffix)))
       .foreach { p =>
         val segment = TextSegment.read(storage, p).get
         out ++=
@@ -1138,6 +1184,37 @@ object LogGoldenDatabases:
                 .mkString(" ")
               if rows.nonEmpty then
                 out ++= s"  ${field} ${word}* ${rows}\n"
+          }
+      }
+    storage
+      .list(IndexFiles.Folder, limit = Int.MaxValue)
+      .filter(p => IndexFiles.parse(p).exists((_, suffix) => IndexFiles.isCurrentVector(suffix)))
+      .foreach { p =>
+        val segment = VectorSegment.read(storage, p).get
+        val metric  = segment.settings.metric
+        out ++=
+          s"index ${p} ${metric.name} column ${segment.settings.columnId} rows ${segment
+              .rowCount}\n"
+        segment
+          .chunks
+          .foreach { c =>
+            out ++=
+              s"  dimension ${c.dimension} exact ${c.exactRows.mkString(",")} last ${c
+                  .lastRows
+                  .mkString(",")}\n"
+            val query = VectorQuery.of(Array.tabulate(c.dimension)(_ + 1.0), metric).get
+            (0 until c.clusterCount).foreach { i =>
+              val cluster          = c.cluster(i)
+              def round(x: Double) = math.round(x * 1000)
+              val estimates        = Seq.newBuilder[String]
+              cluster.estimate(query, _ => true)((r, s) =>
+                estimates += s"${cluster.rows(r)}:${round(s)}/${round(cluster.score(query, r))}"
+              )
+              out ++=
+                s"  cluster ${round(c.centroidScore(i, query))} ${estimates
+                    .result()
+                    .mkString(" ")}\n"
+            }
           }
       }
     val check = w.checkNow()
