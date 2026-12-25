@@ -3,6 +3,7 @@ package wvlet.lang.compiler
 import wvlet.lang.api.Span
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.Relation
 
 /**
   * The names that a unit's text holds, in lower case, to tell which units a query may use without
@@ -66,7 +67,7 @@ private[compiler] object UnitNames:
     */
   def reachesRemoteFile(
       unit: CompilationUnit,
-      definition: ModelDef | FlowDef,
+      definition: ModelDef | FlowDef | Relation,
       stage: Option[String],
       others: List[CompilationUnit]
   ): Boolean =

@@ -104,6 +104,9 @@ case class FlowExecutorConfig(
   */
 type StageTyping = (FlowDef, String) => Option[(FlowDef, Context)]
 
+/** The check that a stage runs with the queries it is given, failing the stage by an error */
+type StageTest = ModelTestRun.TestQuery => Unit
+
 object StageTyping:
   val none: StageTyping = (_, _) => None
 
@@ -224,7 +227,9 @@ class FlowExecutor(
     isCancelRequested: () => Boolean = () => false,
     stageSlots: StageSlots = StageSlots.unlimited,
     typeStage: StageTyping = StageTyping.none,
-    commandRunner: Option[CommandRunner] = None
+    commandRunner: Option[CommandRunner] = None,
+    // The stages that check rows and write none, by name
+    stageTests: Map[String, StageTest] = Map.empty
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -625,7 +630,7 @@ class FlowExecutor(
           case _ =>
             false
         }
-      if stageRunner.isDefined || savesElsewhere then
+      if stageRunner.isDefined || savesElsewhere || stageTests.contains(ls.name) then
         None
       else
         try
@@ -1941,17 +1946,45 @@ class FlowExecutor(
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Stage ${ls.name} has no executable body")
       )
 
-    val stageEngine = engineFor(ls)
-    val engineName  = engineNameFor(ls)
-    val hooks       = StatementHooks(registerStatement, deregisterStatement)
+    val hooks = StatementHooks(registerStatement, deregisterStatement)
+    stageTests.get(ls.name) match
+      case Some(test) =>
+        test { (query, rowLimit, testContext) =>
+          given Context = testContext
+          withForeignTables(ls, query, tableFor)(_.query(_, rowLimit))
+        }
+      case None =>
+        val executable = FlowExecutor.rewriteStageRefs(
+          body,
+          ls.name,
+          stageNames,
+          tableFor,
+          routeFilters
+        )
+        withForeignTables(ls, executable, tableFor) {
+          case (stageEngine, save: Save) =>
+            // A stage whose body persists its result (`save to t`, `save as view v`, as in the
+            // stages `wvlet build` plans for materialized models) writes to its own target instead
+            // of a run-scoped stage table
+            debug(s"Saving stage ${ls.name}")
+            stageEngine.save(save, hooks)
+          case (stageEngine, staged) =>
+            // A regular (non-temp) table: parallel stages materialize on separate sessions, and
+            // temp tables are session-scoped. The registered handle lets the scheduler stop the
+            // statement on a timeout or cancellation while it is executing
+            stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
+        }
+    end match
 
-    val executable = FlowExecutor.rewriteStageRefs(
-      body,
-      ls.name,
-      stageNames,
-      tableFor,
-      routeFilters
-    )
+  end materializeStage
+
+  /** Run `body` of a stage on its engine, with the tables it reads from other connectors */
+  private def withForeignTables[A](
+      ls: FlowLowering.LoweredStage,
+      body: Relation,
+      tableFor: String => String
+  )(run: (FlowStageEngine, Relation) => A)(using Context): A =
+    val stageEngine = engineFor(ls)
 
     // Materialize tables living on other connectors into run-scoped staging tables on this
     // stage's engine, and point the body at them
@@ -1959,32 +1992,21 @@ class FlowExecutor(
     val stagingTables = mutable.ListBuffer.empty[String]
     try
       val staged = stageForeignTables(
-        executable,
-        engineName,
+        body,
+        engineNameFor(ls),
         stageEngine,
         tableFor,
         ls.name,
         stagingTables,
         remoteStats
       )
-      staged match
-        case save: Save =>
-          // A stage whose body persists its result (`save to t`, `save as view v`, as in the
-          // stages `wvlet build` plans for materialized models) writes to its own target instead
-          // of a run-scoped stage table
-          debug(s"Saving stage ${ls.name}")
-          stageEngine.save(save, hooks)
-        case _ =>
-          // A regular (non-temp) table: parallel stages materialize on separate sessions, and
-          // temp tables are session-scoped. The registered handle lets the scheduler stop the
-          // statement on a timeout or cancellation while it is executing
-          stageEngine.createTableAs(tableFor(ls.name), staged, hooks)
+      run(stageEngine, staged)
     finally
       remoteStats.close()
       dropStagingTables(stageEngine, stagingTables.toList)
     end try
 
-  end materializeStage
+  end withForeignTables
 
   private def dropStagingTables(stageEngine: FlowStageEngine, stagingTables: List[String]): Unit =
     // Staging tables only feed the stage statement; drop them immediately (a retried attempt

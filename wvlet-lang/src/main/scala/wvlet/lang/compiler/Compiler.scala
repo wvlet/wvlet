@@ -39,6 +39,7 @@ import wvlet.lang.compiler.transform.TrinoRewritePivot
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -115,7 +116,9 @@ case class CompilerOptions(
     // Whether compiling may read the footers of the remote files that the context unit reaches
     typeRemoteFiles: Boolean = false,
     // Files in the source folders that define a connector's tables, which aren't queries
-    schemaFiles: Seq[String] = Nil
+    schemaFiles: Seq[String] = Nil,
+    // Whether to compile the units that have only queries when a query has a `test`
+    compileTestQueries: Boolean = false
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -131,6 +134,11 @@ case class CompilerOptions(
 
   /** Don't compile these files, from `Profile.schemaFiles` */
   def withSchemaFiles(schemaFiles: Seq[String]): CompilerOptions = copy(schemaFiles = schemaFiles)
+
+  /** Set to true in a host that runs the data tests of a project, not only its definitions */
+  def withCompileTestQueries(compileTestQueries: Boolean): CompilerOptions = copy(
+    compileTestQueries = compileTestQueries
+  )
 
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
@@ -393,7 +401,7 @@ case class CompileResult(
     */
   def withRemoteTypes(
       unit: CompilationUnit,
-      definition: ModelDef | FlowDef,
+      definition: ModelDef | FlowDef | Relation,
       stage: Option[String] = None
   ): Option[(CompileResult, CompilationUnit)] =
     // Also the units without definitions, which `from 'query.wv'` reads
@@ -403,7 +411,11 @@ case class CompileResult(
     else
       // A compiler and units of its own: other parts of the units may be running
       val fresh = Compiler(
-        compiler.compilerOptions.copy(sourceFolders = Nil).withTypeRemoteFiles(true)
+        compiler
+          .compilerOptions
+          .copy(sourceFolders = Nil)
+          .withTypeRemoteFiles(true)
+          .withCompileTestQueries(false)
       )
       fresh.setDefaultCatalog(compiler.getDefaultCatalog)
       fresh.setAccessControl(context.global.principal, context.global.accessControl)

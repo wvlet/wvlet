@@ -42,7 +42,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 ```
 
 - `materialized:` is `ephemeral` (default, inlined), `view`, `table`, `incremental`, or `snapshot`. Other
-  keys: `schema`, `alias`, `engine`, `retries`, `timeout`.
+  keys: `schema`, `alias`, `engine`, `test_severity`, `retries`, `timeout`.
 - The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
@@ -72,6 +72,11 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - A build types the source tables and files that models read, so `email.lower` works on them, and a
   misspelled source column fails before anything runs (also with `--dry-run`). Qualify the columns
   of joined models by the model names (`stg_orders.customer_id`) or aliases.
+- `wvlet build` runs data tests on the built rows after each model: `primary key`, `unique`, and
+  `not null` columns of a declaration the model `extends`, `test` lines that end a model's body,
+  and queries with `test` that name a model, in any project file such as `tests/orders.wv`. A
+  failure skips the downstream models, fails the build, and publishes no L-Store table.
+  `test_severity: 'warn'` in `with { }` only warns; `--skip-tests` skips them.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.

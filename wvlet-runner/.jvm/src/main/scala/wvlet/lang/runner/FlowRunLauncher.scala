@@ -250,7 +250,8 @@ object FlowRunLauncher extends LogSupport:
       oneTransaction: Boolean = false,
       incremental: IncrementalBuild = IncrementalBuild.empty,
       run: FlowRunOptions = FlowRunOptions(),
-      typeStage: StageTyping = StageTyping.none
+      typeStage: StageTyping = StageTyping.none,
+      stageTests: Map[String, StageTest] = Map.empty
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
     Control.withResource(ConnectorProvider(workEnv, cluster = run.cluster)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
@@ -304,7 +305,8 @@ object FlowRunLauncher extends LogSupport:
         isCancelRequested = run.isCancelRequested,
         stageSlots = run.stageSlots,
         typeStage = typeStage,
-        commandRunner = run.commandRunner
+        commandRunner = run.commandRunner,
+        stageTests = stageTests
       )
       val result =
         try

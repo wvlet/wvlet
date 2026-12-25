@@ -15,6 +15,7 @@ import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
 import wvlet.lang.runner.compat.Sleep
@@ -129,7 +130,13 @@ trait WvletCliCommands extends LogSupport:
     checkBuildOptions(opt)
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
-    val plan    = ModelBuildPlan.planOn(profile, opt.root, workEnv, opt.selectors)
+    val plan    = ModelBuildPlan.planOn(
+      profile,
+      opt.root,
+      workEnv,
+      opt.selectors,
+      runsTests = !opt.skipTests
+    )
     if plan.graph.inlinedViews.nonEmpty then
       println(
         s"-- View models inlined into the models that read them (the wvlet engine has no views): ${plan
@@ -150,14 +157,25 @@ trait WvletCliCommands extends LogSupport:
           statements.foreach(stmt => println(s"${stmt};"))
           println()
         }
+      plan.tests.foreach(t => println(s"-- test ${t.name}"))
     else
       val result = executeBuild(opt, plan, profile, workEnv)
       println(result.toPrettyBox())
       if result.hasError then
-        val failed = result.stageResults.filter(_.state == StageState.Failed).map(_.name)
+        val (tests, models) = result
+          .stageResults
+          .filter(_.state == StageState.Failed)
+          .partition(_.isTest)
+        def names(kind: String, rs: List[StageResult]) =
+          Option.when(rs.nonEmpty)(s"${kind}: ${rs.map(_.name).mkString(", ")}")
         throw StatusCode
           .QUERY_EXECUTION_FAILURE
-          .newException(s"Failed to build models: ${failed.mkString(", ")}")
+          .newException(
+            (names("Failed to build models", models) ++ names("Failed data tests", tests)).mkString(
+              ". "
+            )
+          )
+    end if
   }
 
   @command(description =

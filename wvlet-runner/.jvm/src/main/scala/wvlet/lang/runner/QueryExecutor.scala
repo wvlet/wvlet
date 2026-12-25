@@ -2522,57 +2522,9 @@ class QueryExecutor(
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector
 
-          val result =
-            connector.sqlConnector match
-              case Some(sc) =>
-                // Engines that execute over HTTP instead of JDBC (Trino) return rows as
-                // `Seq[Option[String]]` per column — no JDBC ResultSet, no `JDBCCodec`. DuckDB
-                // deliberately stays on the JDBC branch below even though it has a stateful
-                // `asSqlConnector` view: the cross-platform rows are varchar-coerced, and the
-                // JDBC path preserves typed values for `test _.rows` assertions and the web UI.
-                TableRows.fromCrossPlatformResult(sc.execute(generatedSQL.sql), config.rowLimit)
-              case None =>
-                sending(TestedError.Sent.Database) {
-                  connector.runQuery(generatedSQL.sql) { rs =>
-                    val metadata = rs.getMetaData
-                    val fields   =
-                      for i <- 1 to metadata.getColumnCount
-                      yield NamedType(
-                        Name.termName(metadata.getColumnName(i)),
-                        Try(DataTypeParser.parseResultType(metadata.getColumnTypeName(i)))
-                          .getOrElse {
-                            UnresolvedType(metadata.getColumnTypeName(i))
-                          }
-                      )
-                    val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
-                    trace(outputType)
-
-                    val codec    = JDBCCodec(rs)
-                    val rowCodec = summon[Weaver[Seq[Any]]]
-                    var rowCount = 0
-                    val it       = codec.mapMsgPackArrayRows { msgpack =>
-                      if rowCount <= config.rowLimit then
-                        rowCodec.unweave(msgpack)
-                      else
-                        null
-                    }
-
-                    val rows = Seq.newBuilder[IndexedSeq[Any]]
-                    while it.hasNext do
-                      val row = it.next()
-                      rowCount += 1
-                      if row != null && rowCount <= config.rowLimit then
-                        rows += row.toIndexedSeq
-
-                    TableRows.ofPositional(
-                      outputType,
-                      rows.result(),
-                      rowCount,
-                      valueSource = ValueSource.Jdbc
-                    )
-                  }
-                }
-          result
+          sending(TestedError.Sent.Database) {
+            SqlTableRows.query(connector, generatedSQL.sql, config.rowLimit)
+          }
         catch
           case e: SQLException =>
             // Preserve existing error shape including the SQL text

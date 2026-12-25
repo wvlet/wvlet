@@ -99,6 +99,56 @@ wvlet build -s stg_orders,customer_totals
 
 Materialized models must not form a dependency cycle. That includes a model that reads itself, directly or through ephemeral models. `wvlet build` reports such a cycle as a path (for example `Cyclic model dependency: a -> b -> a`) and builds nothing, even when the selection avoids the cycle.
 
+### Test the built rows {#data-tests}
+
+`wvlet build` tests each model right after building it, as `dbt build` does. A failed test skips the models built on the tested rows, and the build fails. There are three ways to write a test:
+
+```wvlet
+-- 1. Constraints on a declaration that the model extends
+type order_row = {
+  order_id: int primary key
+  code: string unique
+  status: string not null
+}
+
+model stg_orders extends order_row with { materialized: 'table' } = {
+  from raw.orders
+  select order_id, code, status, customer_id
+  -- 2. Tests at the end of the model's body
+  test _.columns should contain 'customer_id'
+}
+```
+
+```wvlet
+-- 3. Queries on models, in any file of the project, such as tests/orders.wv
+from stg_orders
+where status not in ('new', 'paid', 'shipped')
+test _.size should be 0
+
+from stg_orders as o
+left join stg_customers as c on o.customer_id = c.customer_id
+where c.customer_id is null
+test _.size should be 0
+```
+
+```
+flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
+  stage stg_orders: success (attempts: 1)
+  test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 1, rows_with_this_value = 2)
+  test stg_orders: order_id not null: success
+  ...
+  stage customer_totals: skipped (attempts: 0)
+```
+
+- `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
+- A test query counts as a data test when it names a model of the project and writes nothing. See [Test syntax](test-syntax.md) for what `test` can check.
+- `-s` runs the tests that name a selected model. A test that also reads a model that has never been built is skipped with a warning.
+- A test that reads several models runs after all of them, and stops only the models that are downstream of all of them.
+- `with { test_severity: 'warn' }` on a model turns its failed tests into warnings: the build goes on and succeeds. A query on several models only warns when all of them have it.
+- `wvlet build --skip-tests` builds without running the tests, and `--dry-run` lists them.
+
+On the wvlet engine, a failed test leaves the tables of the last successful build in place, because a build [publishes its tables together at the end](#when-a-build-fails). On DuckDB, Trino, and other SQL engines each model is written when it is built, so the tables that fail a test stay there until the next build.
+
 ### Where built tables live
 
 Builds run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and `target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their upstream models there. `--schema dev` builds the default schema's models into `target/lstore/dev`.
@@ -111,7 +161,7 @@ The built tables are read by later builds. To query them with `wvlet run` or the
 
 ### When a build fails
 
-A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. On the JVM CLI:
+A build commits the tables it writes together at its end, as one version of each database it wrote, so a failed build publishes none of them. A failed [data test](#data-tests) fails the build in the same way. On the JVM CLI:
 
 - A failed model is retried as its config says (`retries:` and the other [retry keys](#config-keys)).
 - Models downstream of a failure are skipped, and the command exits with a non-zero code.
@@ -518,10 +568,9 @@ After fixing the TODOs, build and test the project:
 
 ```bash
 wvlet build -w jaffle_wv               # view models are inlined; -t duckdb creates them as views
-wvlet run -w jaffle_wv -f tests/orders.wv
 ```
 
-Like any `wvlet run`, the data tests run the models from their sources rather than reading the built tables. The import refuses to write into a folder that isn't empty; `--force` overwrites the files it writes.
+The build also runs the converted [data tests](#data-tests) in `tests/` on the built rows. The import refuses to write into a folder that isn't empty; `--force` overwrites the files it writes.
 
 Wvlet doesn't add a text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines. [Feature parity with dbt](#feature-parity-with-dbt) maps each dbt feature to its Wvlet counterpart.
 
@@ -535,6 +584,7 @@ Wvlet doesn't add a text-template layer like Jinja. Templates would lose compile
 | `schema` | Target schema. Defaults to the profile's current schema |
 | `alias` | Target relation name. Defaults to the model name |
 | `engine` | Profile connector to build the model on. Defaults to the default engine |
+| `test_severity` | `error` (default), or `warn` to only warn about the model's failed [data tests](#data-tests) |
 | `updated_at` | [Snapshots](#snapshots): the column with the time a row was last updated. By default, columns are compared |
 | `compare` | [Snapshots](#snapshots): the columns to compare, as a name or a list of names. Defaults to all columns outside the key |
 | `deleted_rows` | [Snapshots](#snapshots): `'close'` (default) ends the current version of a row that is gone from the source, and `'ignore'` keeps it |
@@ -570,7 +620,7 @@ Separate several selectors with commas. A selector that names no model (for exam
 
 ### JVM, npm, and Native CLIs
 
-On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences:
+On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model and data test, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences:
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.
@@ -599,8 +649,9 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
-| Singular data tests | [`test` assertions](test-syntax.md) |
-| Generic tests (unique, not_null, relationships) | Column constraints on `table` declarations. Running them as data tests is planned |
+| Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
+| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests), which `wvlet import dbt` writes |
+| Test `severity` | [`test_severity: 'warn'`](#data-tests), set per model |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()`, `env_var()` | Flow parameters. Model variables are planned |

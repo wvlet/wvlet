@@ -67,6 +67,8 @@ object Materialization:
   *   the default engine
   * @param stageConfig
   *   Flow stage keys (retries, timeout, ...) passed through to the model's build stage
+  * @param warnsOnTestFailure
+  *   Whether a failed data test of the model is only a warning (`test_severity: 'warn'`)
   * @param snapshot
   *   How a `snapshot` model finds changed rows
   */
@@ -76,6 +78,7 @@ case class ModelBuildSpec(
     alias: Option[String],
     engine: Option[String],
     stageConfig: List[ConfigItem],
+    warnsOnTestFailure: Boolean = false,
     snapshot: SnapshotConfig = SnapshotConfig()
 ):
   def isMaterialized: Boolean = materialization != Materialization.Ephemeral
@@ -90,7 +93,13 @@ case class ModelBuildSpec(
     schema.map(s => s"${s}.${name}").getOrElse(name)
 
 object ModelBuildSpec:
-  private val materializationKeys = Set("materialized", "schema", "alias", "engine")
+  private val materializationKeys = Set(
+    "materialized",
+    "schema",
+    "alias",
+    "engine",
+    "test_severity"
+  )
 
   /**
     * Flow stage keys a model passes through to its build stage. Activity-only keys (concurrency,
@@ -130,6 +139,7 @@ object ModelBuildSpec:
     var schema: Option[String]           = None
     var alias: Option[String]            = None
     var engine: Option[String]           = None
+    var warnsOnTestFailure               = false
     val stageConfig                      = List.newBuilder[ConfigItem]
     m.config
       .foreach { item =>
@@ -154,6 +164,19 @@ object ModelBuildSpec:
             alias = Some(nameValue(item))
           case "engine" =>
             engine = Some(nameValue(item))
+          case "test_severity" =>
+            warnsOnTestFailure =
+              nameValue(item) match
+                case "warn" =>
+                  true
+                case "error" =>
+                  false
+                case other =>
+                  throw invalid(
+                    s"unknown test_severity '${other}'. Use 'error' or 'warn'",
+                    m,
+                    item.span
+                  )
           case SnapshotConfig.UpdatedAt =>
             snapshot = snapshot.withUpdatedAt(nameValue(item))
           case SnapshotConfig.Compare =>
@@ -195,6 +218,7 @@ object ModelBuildSpec:
       alias,
       engine.orElse(pinned),
       stageConfig.result(),
+      warnsOnTestFailure,
       snapshot
     )
     m.config
@@ -245,16 +269,28 @@ case class BuildModel(model: ModelDef, spec: ModelBuildSpec, targetName: String)
   *   Ephemeral (inlined) models by name, traversed when reading through them
   * @param inlinedViews
   *   `view` models inlined like ephemeral ones, on an engine without views
+  * @param modelAt
+  *   The materialized model that a build writes to a relation
+  * @param upstreamsOfInlined
+  *   The materialized models that an ephemeral model reads
+  * @param warnsOnTestFailure
+  *   Whether a failed data test of a model is only a warning
   */
 case class ModelGraph(
     models: List[BuildModel],
     upstreams: Map[String, List[String]],
     ephemeral: Map[String, ModelDef] = Map.empty,
-    inlinedViews: List[String] = Nil
+    inlinedViews: List[String] = Nil,
+    modelAt: TableName => Option[String] = _ => None,
+    upstreamsOfInlined: String => List[String] = _ => Nil,
+    warnsOnTestFailure: String => Boolean = _ => false
 ):
   private val byName: Map[String, BuildModel] = models.map(m => m.name -> m).toMap
 
   def get(name: String): Option[BuildModel] = byName.get(name)
+
+  /** Whether the project defines the model, of any materialization */
+  def defines(name: String): Boolean = byName.contains(name) || ephemeral.contains(name)
 
   private def names: List[String] = models.map(_.name)
 
@@ -404,7 +440,16 @@ object ModelBuildPlanner:
       materialized,
       materialized.map(m => m.name -> upstreamsOf(m.model)).toMap,
       defs.filterNot((name, _) => materializedNames.contains(name)),
-      inlinedViews
+      inlinedViews,
+      modelAt = modelAt,
+      upstreamsOfInlined = n => defs.get(n).map(upstreamsOf).getOrElse(Nil),
+      warnsOnTestFailure =
+        withSpec
+          .collect {
+            case (m, spec) if spec.warnsOnTestFailure =>
+              m.name.name
+          }
+          .toSet
     )
     // Reject every cycle, whatever the selection: a model on a cycle cannot be built from scratch,
     // and building part of a cycle would read a stale relation of the rest
@@ -431,8 +476,7 @@ object ModelBuildPlanner:
         val name = s.name.name
         graph.get(name) match
           case Some(target) =>
-            val tpe = target.model.relationType
-            Some(TableScan(TableName.parse(target.targetName), tpe, tpe.fields, s.span))
+            Some(persistedScan(target, s.span))
           case None if s.modelArgs.isEmpty && !inlining.contains(name) =>
             graph.ephemeral.get(name).map(md => loop(md.child.body, inlining + name))
           case None =>
@@ -460,6 +504,11 @@ object ModelBuildPlanner:
     loop(q, Set.empty)
 
   end readPersisted
+
+  /** The rows that a build wrote for a model */
+  def persistedScan(m: BuildModel, span: Span): TableScan =
+    val tpe = m.model.relationType
+    TableScan(TableName.parse(m.targetName), tpe, tpe.fields, span)
 
   private def targetExpr(name: String): QualifiedName =
     name.split("\\.").toList.map(n => UnquotedIdentifier(n, NoSpan)) match

@@ -351,6 +351,8 @@ case class WvletBuildOption(
       description = "Rebuild incremental models fully, even when their sources are unchanged"
     )
     fullRefresh: Boolean = false,
+    @option(prefix = "--skip-tests", description = "Build without running the models' data tests")
+    skipTests: Boolean = false,
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
@@ -374,6 +376,7 @@ case class WvletBuildOption(
   def noSelect(): WvletBuildOption                            = copy(select = None)
   def withDryRun(dryRun: Boolean): WvletBuildOption           = copy(dryRun = dryRun)
   def withFullRefresh(fullRefresh: Boolean): WvletBuildOption = copy(fullRefresh = fullRefresh)
+  def withSkipTests(skip: Boolean): WvletBuildOption          = copy(skipTests = skip)
   def withProfile(profile: String): WvletBuildOption          = copy(profile = Some(profile))
   def noProfile(): WvletBuildOption                           = copy(profile = None)
   def withTargetDBType(dbType: String): WvletBuildOption      = copy(targetDBType = Some(dbType))
