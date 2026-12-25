@@ -906,6 +906,9 @@ object Typer extends Phase("typer") with LogSupport:
   private def prepareRelation(r: Relation)(using ctx: Context): Relation = prepare(r, Map.empty)
     .asInstanceOf[Relation]
 
+  private def localRelation(ref: TableRef, scope: Map[String, RelationType]): Option[RelationType] =
+    scope.get(ref.name.fullName).orElse(scope.get(ref.name.fullName.toLowerCase))
+
   /**
     * Recursive worker for prepareRelation. The scope argument carries locally-defined relation
     * names (CTE aliases from `with ... as`, flow stage names) that are visible only within the
@@ -925,7 +928,9 @@ object Typer extends Phase("typer") with LogSupport:
             val resolved = resolveRelation(d, cteScope).asInstanceOf[AliasedRelation]
             if !(resolved eq d) then
               changed = true
-            cteScope += resolved.alias.fullName -> resolved.relationType
+            // Engines ignore the case of CTE names
+            cteScope += resolved.alias.fullName             -> resolved.relationType
+            cteScope += resolved.alias.fullName.toLowerCase -> resolved.relationType
             resolved
           }
         val newBody      = prepare(w.queryBody, cteScope).asInstanceOf[Relation]
@@ -938,10 +943,10 @@ object Typer extends Phase("typer") with LogSupport:
             w
         typeRelationNode(resolvedWith)
         resolvedWith
-      case ref: TableRef if scope.contains(ref.name.fullName) =>
+      case ref: TableRef if localRelation(ref, scope).isDefined =>
         // A reference to a locally-defined relation (CTE alias or flow stage). The node stays a
         // TableRef so that generated SQL keeps referencing the alias; only its type is assigned
-        ref.tpe = scope(ref.name.fullName)
+        localRelation(ref, scope).foreach(t => ref.tpe = t)
         typeRelationNode(ref)
         ref
       case r: RunFlow =>

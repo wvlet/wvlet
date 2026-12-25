@@ -249,9 +249,9 @@ private[engine] object SharedScans extends LogSupport:
           tableOf(q.body)
         case a: AliasedRelation if a.columnNames.isEmpty =>
           tableOf(a.child).map(t => t.copy(_4 = Some(a.alias.leafName)))
-        case t: TableRef if !cteNames.contains(t.name.leafName.toLowerCase) =>
+        case t: TableRef if !Planner.cteNameOf(t).exists(cteNames) =>
           Some((t, t.name.leafName, t.name.fullName, None))
-        case t: TableScan if !cteNames.contains(t.name.name.toLowerCase) =>
+        case t: TableScan if !Planner.cteNameOf(t).exists(cteNames) =>
           Some((t, t.name.name, t.name.fullName, None))
         case _ =>
           None

@@ -91,7 +91,8 @@ object ViewSource:
   ): Relation =
     def visit(p: LogicalPlan, ctes: Set[String]): LogicalPlan =
       def table(name: String, fullName: String): LogicalPlan =
-        if ctes.contains(name.toLowerCase) then
+        // The CTEs in scope hide a table only by its bare name
+        if ctes.contains(name.toLowerCase) && fullName.equalsIgnoreCase(name) then
           p
         else
           f(name, fullName, p.span).getOrElse(p)
