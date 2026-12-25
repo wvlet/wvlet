@@ -44,6 +44,24 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
       validate(unit.resolvedPlan)(using context)
     unit
 
+  /**
+    * Check a statement that was typed again as it runs. The calls that the compile-time check left
+    * for then must resolve now
+    */
+  def validateAtRun(statement: LogicalPlan)(using context: Context): Unit =
+    if context.dbType.checksFunctionNames then
+      validate(statement)
+
+  /** Whether `plan` reads a table that the catalog didn't have when it was typed */
+  def readsUnknownTable(plan: LogicalPlan): Boolean =
+    var found = false
+    plan.traverse {
+      // A reference to a definition of `with` has a type
+      case t: TableRef if t.pin.isEmpty && !t.relationType.isResolved =>
+        found = true
+    }
+    found
+
   private def validate(plan: LogicalPlan)(using context: Context): Unit =
     plan match
       case _: TypeDef | _: TopLevelFunctionDef =>
@@ -53,11 +71,22 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
         // child plans are walked here
         p.childExpressions
           .foreach { e =>
-            e.traverseExpressions { case f: FunctionApply =>
-              checkCall(f)
+            e.traverseExpressions {
+              case f: FunctionApply if !isLeftForRun(f, p) =>
+                checkCall(f)
             }
           }
         p.children.foreach(validate)
+
+  // A method of a column whose table is unknown: a statement before it may open its database, so
+  // the method is looked up when the statement runs
+  private def isLeftForRun(f: FunctionApply, plan: LogicalPlan): Boolean =
+    f.base match
+      case d: DotRef =>
+        !d.qualifier.dataType.isResolved && readsUnknownTable(plan) &&
+        stdlibMethods.contains(d.name.leafName.toLowerCase)
+      case _ =>
+        false
 
   private def checkCall(f: FunctionApply)(using context: Context): Unit =
     val names: List[String] =
@@ -106,6 +135,26 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
       case _: WvletLangException =>
         // An ambiguous definition is reported by the inliner, not here
         true
+
+  // The lower-case names of the methods that the stdlib defines on some type
+  private lazy val stdlibMethods: Set[String] =
+    CompilationUnit
+      .stdLib
+      .flatMap { unit =>
+        ParserPhase.parseOnly(unit) match
+          case p: PackageDef =>
+            p.statements
+              .collect { case t: TypeDef =>
+                t.elems
+                  .collect { case fd: FunctionDef =>
+                    fd.name.name.toLowerCase
+                  }
+              }
+              .flatten
+          case _ =>
+            Nil
+      }
+      .toSet
 
   /** The stdlib function that another engine's variant expands to the given name, if any */
   private[analyzer] def stdlibAlternative(name: String): Option[String] = stdlibAlternatives.get(

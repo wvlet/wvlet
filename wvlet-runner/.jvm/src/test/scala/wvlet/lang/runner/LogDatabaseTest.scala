@@ -87,6 +87,46 @@ class LogDatabaseTest extends UniTest:
     e.query("from [[3, 'c']] as t(id, name)\nappend to prod.main.orders")
     (prod, dev)
 
+  test("call methods on the columns of a database that the script opens") {
+    val fx = newWarehouse()
+    withEngine { e =>
+      e.query(s"create database '${fx}' as fx")
+      e.query(
+        "from [['apple', 1, '2026-01-05':date], ['bee', 2, '2025-03-01':date]] as t(x, n, d)\n" +
+          "save to fx.main.t"
+      )
+    }
+    def script(open: String, query: String): Unit = run(newWarehouse(), s"${open}\n\n${query}")
+    val opens                                     = Seq(
+      s"create database '${fx}' as fx if not exists\nuse fx",
+      s"import database '${fx}' as fx\nuse fx"
+    )
+    val queries = Seq(
+      "from t where x.like('a%')\nselect x, n\ntest _.rows should be [['apple', 1]]",
+      "from t where x.in('bee', 'c')\nselect n\ntest _.rows should be [[2]]",
+      "from t select d.extract('year') as y\norder by y\ntest _.rows should be [[2025], [2026]]",
+      "from t group by x.substring(1, 1) as c\nagg n.sum as s\norder by c\ntest _.rows should be [['a', 1], ['b', 2]]"
+    )
+    val more = Seq(
+      "from t where x.like('a%')\nselect n\nsave to u\n\nfrom u\ntest _.rows should be [[1]]",
+      "model m = {\n  from t where x.like('b%') select n\n}\n\nfrom m\ntest _.rows should be [[2]]",
+      "from t as a\njoin t as b on a.n = b.n\nwhere a.x.like('b%')\nselect b.n\ntest _.rows should be [[2]]"
+    )
+    for
+      o <- opens
+      q <- queries ++ more
+    do
+      script(o, q)
+    // The default database of the connector isn't open either when the script compiles
+    queries.foreach(q => run(fx, q))
+    val e = intercept[WvletLangException](script(opens.head, "from t where x.no_such('a')"))
+    e.statusCode shouldBe StatusCode.FUNCTION_NOT_FOUND
+    val number = intercept[WvletLangException](script(opens.head, "from t where n.like('a%')"))
+    number.getMessage shouldContain "like"
+    val missing = intercept[WvletLangException](script(opens.head, "from w where x.like('a%')"))
+    missing.statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+  }
+
   test("join tables of two databases") {
     withEngine { e =>
       prodAndDev(e)
