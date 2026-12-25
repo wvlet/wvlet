@@ -4,6 +4,7 @@ import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.ProjectVariables
@@ -11,6 +12,7 @@ import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
@@ -183,6 +185,23 @@ case class WvletCliCompileOption(
         case _ =>
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
+
+  /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
+  def inputUnit(forSQL: Boolean = false): CompilationUnit =
+    (file, query) match
+      case (Some(f), None) =>
+        val path = s"${workFolder}/${f}".stripPrefix("./")
+        // Not isFile, which is false for a pipe such as /dev/stdin
+        if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
+          throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
+        CompilationUnit.fromFile(path)
+      case (None, Some(q)) =>
+        if forSQL then
+          CompilationUnit.fromSqlString(q)
+        else
+          CompilationUnit.fromWvletString(q)
+      case _ =>
+        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
 
 end WvletCliCompileOption
 

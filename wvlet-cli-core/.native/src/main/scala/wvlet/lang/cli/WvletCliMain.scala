@@ -21,5 +21,5 @@ object WvletCliMain:
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
       // --version: the version is already printed
       case e: Throwable =>
-        Console.err.println(e.getMessage)
+        WvletCliCommands.printError(e)
         sys.exit(1)
