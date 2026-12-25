@@ -761,10 +761,10 @@ Configuration values take typed duration literals. A duration literal is an inte
 ```wvlet
 flow duration_example = {
   stage work with {
-    timeout: 100ms
-    retry_delay: 30s
-    max_retry_delay: 5m
-    heartbeat: 2h
+    timeout: 2h
+    heartbeat: 5m
+    retry_delay: 100ms
+    max_retry_delay: 30s
   } = from source | select *
 }
 ```
