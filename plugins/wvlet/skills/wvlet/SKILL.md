@@ -144,7 +144,7 @@ by `wvlet import dbt`, follow [references/dbt-migration.md](references/dbt-migra
 | `wvlet run -f q.wv` / `wvlet run "<query>"` | Run on the wvlet engine, or on `-t duckdb` / `-p <profile>`; `--format csv` |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
 | `wvlet init <folder>` | Create a small project that `wvlet build` builds as is |
-| `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order |
+| `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--dry-run` shows what an edit changes |
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |
 | `wvlet repl` | Interactive REPL (`wv` is an alias on the JVM CLI); `wvlet repl -c "<query>"` runs one query |
 

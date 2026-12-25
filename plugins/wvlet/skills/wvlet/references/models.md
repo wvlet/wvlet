@@ -46,7 +46,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
 - `wvlet build` builds all; `-s m` one model, `-s m+` downstream, `-s +m` upstream;
-  `--dry-run` prints the order, SQL, and incremental actions.
+  `--dry-run` builds nothing and shows what an edit changes from the last build: columns per model
+  (`+` added, `-` removed, `~` retyped), what is downstream, incremental actions, and every model and
+  test that a missing column breaks. Run it after each edit; `--sql` adds the SQL. An edit that keeps
+  the columns of a `table` model reads `same columns`, not `unchanged`.
 - An `incremental` model is skipped (`no data`) while its definition and its source tables in
   the build's L-Store databases (one per schema under `target/lstore`) are unchanged. When a
   source changed, a model that only scans, filters, projects, `concat`s, and inner- or left-joins

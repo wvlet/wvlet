@@ -49,6 +49,14 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 - The state also records the model table's own id, schema version, and last file change after the build's write. A write by anything else (a `table` build of the same name, `append to`, `rewrite_files`) keeps the properties but moves these, so the next build is `full (table changed since its build)`.
 - The fingerprint hashes the model's generated build SQL, so formatting changes don't rebuild a model, but any change to its query, target, or the upstream relations it reads does.
 
+## Previewing a build
+
+- `wvlet build --dry-run` ([`ModelBuildPreview`](../wvlet-runner/src/main/scala/wvlet/lang/runner/ModelBuildPreview.scala)) writes nothing and adds no stored state. `BuiltModelState` is what is known of a definition since its build: only the fingerprint above proves `Unchanged`, so any other model whose columns are the same is `Unknown`, never unchanged.
+- The fingerprint covers the header comment of the generated SQL, which has the wvlet version and the model's line. A model that moved in its file, or an upgrade, therefore counts as a changed definition, in a build and in the preview.
+- Columns come from planning each model's query on its engine with the selected upstream models inlined (`PreviewQuery`), not from compile-time types, which can differ from the stored ones. Snapshots aren't inlined, since their table is a history.
+- An L-Store table lists its columns by id, not in the query's order, so an order change is shown only for DuckDB and Trino.
+- `BuildPreviewTest` compares each preview with what the build then does.
+
 ## What can't be skipped
 
 A model is `full` on every build when `IncrementalSources.of` or the session can't follow its sources:

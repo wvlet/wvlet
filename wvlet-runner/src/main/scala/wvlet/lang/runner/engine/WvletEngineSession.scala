@@ -820,6 +820,11 @@ class WvletEngineSession private (
     queryEngine.explainWithEstimates(pinReads(r))
   )
 
+  /** The columns of a query, from its plan: no row is read */
+  def schemaOf(r: Relation)(using ctx: Context): DataType.SchemaType = guarded(
+    EngineTableRows.schemaOf(queryEngine.schemaOf(pinReads(r)))
+  )
+
   /** Run a query, and return its physical plan with the rows and the time of each operator */
   def explainAnalyze(r: Relation)(using ctx: Context): String = guarded(
     queryEngine.explainAnalyze(pinReads(r))
@@ -3919,6 +3924,24 @@ class WvletEngineSession private (
   def tableProperties(name: String): Map[String, String] =
     val key = tableKey(name)
     logOf(key).flatMap(_.tableState(key)).map(_.properties).getOrElse(Map.empty)
+
+  /**
+    * What the last incremental build of table `name` recorded, None when something else has written
+    * the table since, or when it isn't an L-Store table
+    */
+  def recordedState(name: String): Option[IncrementalState] =
+    val key = tableKey(name)
+    for
+      t <- logOf(key).flatMap(_.tableState(key))
+      r <- IncrementalState.fromProperties(t.properties)
+      if r.table == tableVersionOf(t)
+    yield r
+
+  /** The columns of a registered table */
+  def tableSchema(name: String): Option[DataType.SchemaType] = engine
+    .catalog
+    .find(tableKey(name))
+    .map(t => EngineTableRows.schemaOf(t.schema.mapFields(_.noQualifier)))
 
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined

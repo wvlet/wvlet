@@ -395,7 +395,8 @@ wvlet build [options]
 |--------|-------------|
 | `-w <folder>` | Project folder with .wv files (default `.`: the nearest folder at or above the current folder that holds a [`wvlet.json`](../syntax/model-pipelines.md#projects), else the current folder) |
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
-| `--dry-run` | Print the build order, SQL, and data tests without running anything |
+| `--dry-run` | Build nothing, and show [what a build would change](../syntax/model-pipelines.md#preview): models, columns, and the models and tests that break |
+| `--sql` | With `--dry-run`, also print the SQL of each model |
 | `--skip-tests` | Build without running the models' [data tests](../syntax/model-pipelines.md#data-tests) |
 | `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 | `-p, --profile <name>` | Profile to use |
