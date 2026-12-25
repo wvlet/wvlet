@@ -95,6 +95,9 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   // A part in the string interpolation
   case STRING_PART extends WvletToken(Literal, "<string part>")
 
+  // Operator characters that are no operator, such as `==`
+  case UNKNOWN_SYMBOL extends WvletToken(Control, "<unknown symbol>")
+
   // Identifiers
   case IDENTIFIER extends WvletToken(Identifier, "<identifier>")
   // Identifier wrapped in backquotes `....`
@@ -445,6 +448,7 @@ object WvletToken:
     override def errorToken: WvletToken                       = WvletToken.ERROR
     override def eofToken: WvletToken                         = WvletToken.EOF
     override def identifier: WvletToken                       = WvletToken.IDENTIFIER
+    override def unknownSymbol: WvletToken                    = WvletToken.UNKNOWN_SYMBOL
     override val keywordsAndSymbols: KeywordTable[WvletToken] = KeywordTable(
       allKeywordAndSymbol.map(x => x.str -> x)
     )

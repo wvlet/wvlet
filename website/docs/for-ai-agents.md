@@ -208,6 +208,7 @@ Engines:
 |---------|-----|
 | Starting with `select ... from t` | Start with `from t`; put `select` at the end, or omit it. |
 | `==` or `<>` for comparison | Use `=` and `!=`. |
+| `[1 2]`, or `in (1 2)` | Put a comma between the items of a list. |
 | `HAVING` after `GROUP BY` | Use `where` after `agg`. |
 | `UNION` / `UNION ALL` | Use `concat { ... }`. Wvlet has no duplicate-eliminating `union`; add `dedup` if needed. |
 | `CASE ... END` | `case` has no `end`: `case when c then a else b as col`. Or use `if c then a else b`. |

@@ -52,6 +52,7 @@ given TokenTypeInfo[MarkdownToken] with
   override def errorToken: MarkdownToken                       = MarkdownToken.ERROR
   override def eofToken: MarkdownToken                         = MarkdownToken.EOF
   override def identifier: MarkdownToken                       = MarkdownToken.TEXT
+  override def unknownSymbol: MarkdownToken                    = MarkdownToken.TEXT
   override val keywordsAndSymbols: KeywordTable[MarkdownToken] = KeywordTable(Nil)
   override def integerLiteral: MarkdownToken                   = MarkdownToken.TEXT
   override def longLiteral: MarkdownToken                      = MarkdownToken.TEXT

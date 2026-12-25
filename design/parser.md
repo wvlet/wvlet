@@ -6,6 +6,8 @@
 
 - `ParserPhase.parseOnly` throws if the text has any mistake, with the first few in the message, and never repairs a text. Callers use the throw as an answer: `QueryLanguage.Auto` ("not this language"), the REPL ("the input isn't complete"), and the dbt import. A repaired text would run another query than the one written.
 - Text that is not a valid token fails in the scanner, where it is: at the opener for an unclosed quote or comment. No scanner path may log a problem and go on.
+- Operator characters that are no operator, such as `==`, are an `UNKNOWN_SYMBOL` token, which no rule of the grammar accepts. They are names only in quotes. A new operator needs its own token.
+- The items of a list in brackets need a comma between them: call `endOfItem` (Wvlet) or `missingComma` after each item. Two commas in a row are an error, and a comma at either end of the list is not.
 
 ## Reading on after an error
 

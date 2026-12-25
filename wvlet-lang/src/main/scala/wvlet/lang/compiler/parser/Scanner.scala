@@ -352,19 +352,24 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     tokenBuffer.clear()
     str
 
-  /** Read the characters in the buffer as a keyword, a symbol, or else a name */
+  /** Read the characters in the buffer as a keyword, a symbol, or a name */
   protected def finishNamedToken(): Unit =
-    setNamedToken(tokenBuffer.chars, 0, tokenBuffer.length)
+    val other =
+      if Character.isLetter(tokenBuffer.chars(0)) then
+        tokenTypeInfo.identifier
+      else
+        tokenTypeInfo.unknownSymbol
+    setNamedToken(tokenBuffer.chars, 0, tokenBuffer.length, other)
     tokenBuffer.clear()
 
-  private def setNamedToken(chars: Array[Char], start: Int, length: Int): Unit =
+  private def setNamedToken(chars: Array[Char], start: Int, length: Int, other: Token): Unit =
     val table = tokenTypeInfo.keywordsAndSymbols
     val index = table.indexOf(chars, start, length)
     if index >= 0 then
       current.token = table.tokenAt(index)
       current.str = table.textAt(index)
     else
-      current.token = tokenTypeInfo.identifier
+      current.token = other
       current.str = String(chars, start, length)
 
   protected def getWhiteSpaces(): Unit =
@@ -394,7 +399,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       end += 1
     charOffset = end
     nextChar()
-    setNamedToken(buf.unsafeArray, start, end - start)
+    setNamedToken(buf.unsafeArray, start, end - start, tokenTypeInfo.identifier)
 
   protected def getOperator(): Unit =
     putChar(ch)

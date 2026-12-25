@@ -491,3 +491,63 @@ select a from t grop by a
  1 | select a from t grop by a
    |                 ^^^^
    = hint: did you mean 'group'?
+
+=== double equals as an alias
+select a == from t
+=>
+[SYNTAX_ERROR] There is no operator '=='
+  --> query.sql:1:10
+   |
+ 1 | select a == from t
+   |          ^^
+   = hint: write '='
+
+=== text joined with bars
+select 'a' || b from t
+=>
+[SYNTAX_ERROR] '||' is not supported
+  --> query.sql:1:12
+   |
+ 1 | select 'a' || b from t
+   |            ^^
+   = hint: write 'concat(a, b)' to join text
+
+=== text joined with bars and no value
+select a || from t
+=>
+[SYNTAX_ERROR] '||' is not supported
+  --> query.sql:1:10
+   |
+ 1 | select a || from t
+   |          ^^
+   = hint: write 'concat(a, b)' to join text
+
+=== no comma in a map
+select map {1: 2 3: 4} from t
+=>
+[SYNTAX_ERROR] Expected ',' or '}' after '2', but found '3'
+  --> query.sql:1:18
+   |
+ 1 | select map {1: 2 3: 4} from t
+   |                  ^ in the select list
+   = hint: add ',' after 2
+
+=== no comma between the pairs of json_object
+select json_object('a', 1 'b', 2) from t
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after '1', but found 'b'
+  --> query.sql:1:27
+   |
+ 1 | select json_object('a', 1 'b', 2) from t
+   |                           ^^^ in the select list
+   = hint: add ',' after 1
+
+=== no comma in a list
+select [1 2] from t
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after '1', but found '2'
+  --> query.sql:1:11
+   |
+ 1 | select [1 2] from t
+   |           ^ in the select list
+   = hint: add ',' after 1

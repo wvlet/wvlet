@@ -179,6 +179,16 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
         .foreach(b => unclosed(b, before.last))
     failAt(t, s"Expected ${describe(token)}")
 
+  /** Fail at `t`, which follows an item of a list that ends with `closing` */
+  protected def missingComma(closing: Token, t: TokenData[Token])(using SourceCode): Nothing =
+    if isEndOfFile(t.token) || startsClause(t.token) || bracketOf(t.token).exists(isClosing) then
+      expectedToken(closing, t)
+    else
+      val close = bracketOf(closing).map(b => s" or '${b}'").getOrElse("")
+      failAt(t, s"${missingCommaPrefix}${close}")
+
+  private def missingCommaPrefix = "Expected ','"
+
   private def isClosedLater(b: OpenBracket): Boolean =
     !openBrackets(tokensBefore(Int.MaxValue)).exists(_.at.offset == b.at.offset)
 
@@ -295,6 +305,10 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           .filterNot(_ => beforeWord.exists(b => endsValue(b.token)))
           .map(reservedWordHint(_, beforeWord))
           .getOrElse("")
+    else if expectation.startsWith(s"${missingCommaPrefix} or") &&
+      (endsValue(t.token) || bracketOf(t.token).nonEmpty)
+    then
+      previous.map(p => s"add ',' after ${quoted(p.span, quote = false)}").getOrElse("")
     else if expectation.startsWith("Expected a ") then
       reservedWordHint(t, previous)
     else

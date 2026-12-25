@@ -3,7 +3,7 @@ package wvlet.lang.compiler.parser
 /** Mistakes that have a known fix. Used only for the message of an error */
 object KnownMistakes:
 
-  // Operators of other languages. The scanners read them as names
+  // Operators of other languages
   private val operators = Map("==" -> "=", "===" -> "=", "!==" -> "!=", "&&" -> "and")
 
   private val wvletOperators = operators ++ Map("<>" -> "!=", "||" -> "or")
@@ -118,10 +118,16 @@ object KnownMistakes:
   /** Whether `word` goes on with a value or a condition, so that it is hardly meant as a name */
   def isConnective(word: String): Boolean = connectives.contains(word.toLowerCase)
 
+  // `a =-1` is read as one symbol
+  private def minusHint(symbol: String): Option[String] = Some(symbol.stripSuffix("-"))
+    .filter(o => o != symbol && Set("=", "!=", "<>", "<=", ">", ">=", "+", "*", "/").contains(o))
+    .map(o => s"write '${o} -', with a space")
+
   /** What to write in SQL instead of `symbol`, an operator of another language */
   def sqlOperatorHint(symbol: String): Option[String] = operators
     .get(symbol)
     .map(o => s"write '${o.toUpperCase}'")
+    .orElse(minusHint(symbol))
 
   /** What to write in Wvlet instead of `symbol`, an operator of another language or SQL */
   def wvletOperatorHint(symbol: String): Option[String] = wvletOperators
@@ -132,6 +138,7 @@ object KnownMistakes:
       case o =>
         s"write '${o}'"
     }
+    .orElse(minusHint(symbol))
 
   /** The keyword of Wvlet that `word`, at the start of a statement or after one, misspells */
   def wvletWordFor(word: String, startsStatement: Boolean): Option[String] = closest(
