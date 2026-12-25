@@ -33,6 +33,7 @@ class LogGoldenDatabaseTest extends UniTest:
         val expected = String(FileSystem.readBytes(src / "expected.txt"), StandardCharsets.UTF_8)
         val db       = s"target/lstore-golden/${System.nanoTime()}-${release}"
         LogGoldenDatabases.copy(s"${src}/db", db)
+        LogGoldenDatabases.loadExternal(release)
         LogGoldenDatabases.describe(db) shouldBe expected
       }
     }

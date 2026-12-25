@@ -136,7 +136,7 @@ object TextIndexLookup extends LogSupport:
         settingsOf(t.properties, t.columns, columns, analyzer).flatMap { (settings, ids) =>
           // A scan reads a list of files by their paths
           val files = t.logFiles.sortBy(_.path)
-          val parts = files.map(f => LogTableFiles.part(t.name, t.path, f, t.isOlder(f), t.columns))
+          val parts = files.map(f => t.partOf(f))
           lookup(files, settings, ids)(i => (parts(i), parts(i), () => None)) { group =>
             t.over(group.map(files(_)))
           }
@@ -174,9 +174,12 @@ object TextIndexLookup extends LogSupport:
   )(part: Int => (TableSource, LogPart, () => Option[BitSet]))(
       unindexed: IndexedSeq[Int] => TableSource
   ): Option[IndexedSeq[TextFiles]] =
-    val storage  = files.headOption.map(f => storageOf(f.path))
+    // Files outside the database have no segment, and other folders
+    val storage  = files.find(!_.isExternal).map(f => storageOf(f.path))
     val segments =
-      LogCatalog.parallelCalls(files.size)(i => segmentOf(storage.get, files(i), settings))
+      LogCatalog.parallelCalls(files.size)(i =>
+        storage.filter(_ => !files(i).isExternal).flatMap(segmentOf(_, files(i), settings))
+      )
     Option.when(segments.exists(_.isDefined)) {
       val out              = IndexedSeq.newBuilder[TextFiles]
       val rest             = mutable.ArrayBuffer.empty[Int]

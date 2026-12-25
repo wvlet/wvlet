@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.S3Config
@@ -98,22 +99,31 @@ private[engine] object RemoteS3:
         base
     S3ObjectStore(c.withHttpClient(RemoteHttp.config.withChannelFactory(channel)))
 
+  // Sends a first request to the bucket of `loc`, again when it tells that it is in another region
+  private def first[A](loc: RemoteLocation, s: S3Settings)(request: S3ObjectStore => A): A =
+    val channel = Channel(loc, None)
+    try
+      request(store(loc, s, channel))
+    catch
+      case e: Exception =>
+        channel.otherRegion.filter(_ => mayMove(s)) match
+          case Some(r) =>
+            regions.synchronized(regions.put(loc.host, r))
+            request(store(loc, s, channel))
+          case None =>
+            throw e
+
+  /** The paths of the objects directly under the folder `loc`, which ends with a slash */
+  def list(loc: RemoteLocation, s: S3Settings): Seq[String] =
+    try
+      RemoteCall.run(first(loc, s)(_.list(uriOf(loc), false).map(_.uri.toString)))
+    catch
+      case e: Throwable =>
+        throw RemoteHttp.error(loc, e)
+
   /** The current version of the object */
   def probe(loc: RemoteLocation, s: S3Settings): ObjectVersion =
-    val channel = Channel(loc, None)
-    def head()  = store(loc, s, channel).head(uriOf(loc))
-    val info    =
-      try
-        head()
-      catch
-        case e: Exception =>
-          channel.otherRegion.filter(_ => mayMove(s)) match
-            case Some(r) =>
-              regions.synchronized(regions.put(loc.host, r))
-              head()
-            case None =>
-              throw e
-    info match
+    first(loc, s)(_.head(uriOf(loc))) match
       case Some(i) =>
         ObjectVersion(i.size, i.etag, i.lastModified)
       case None =>

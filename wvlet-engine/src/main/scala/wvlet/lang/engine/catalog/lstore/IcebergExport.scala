@@ -272,6 +272,17 @@ object IcebergExport:
     }
     val typeOf = types.toMap
     val files  = view.files(id)
+    files
+      .map(_._2.file)
+      .find(_.isExternal)
+      .foreach { f =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${name} has files of the format ${f.format.get}, such as ${f.path}, which Iceberg " +
+              s"can't read: turn them into Parquet first (call rewrite_files('${name}'))"
+          )
+      }
     // The columns of each schema version the files were written with
     val versions = files.map(_._2.schemaVersion).distinct
     val fileCols =

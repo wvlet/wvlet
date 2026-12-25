@@ -669,11 +669,45 @@ call prod.rewrite_files()                       -- every table of an imported da
 - Files under 32 MB are small. They are merged in the order they were written, into files of up to 128 MB of small files each. Change these with `small_bytes:` and `target_bytes:` (in bytes).
 - `sort_by:` names the columns (comma-separated, ascending) to sort merged files by. The table keeps it as its property `rewrite.sort_by`, so later rewrites sort the same way. Without it, merged files keep the order rows were appended in.
 - Merged files hold the table's current columns, so a table whose files span [column changes](#columns) reads as fast as before them.
-- The result is one row whose `content` lists, per table, the version it committed and the files and bytes before and after, such as `{"tables":[{"table":"events","version":12,"files_before":40,"files_after":1,"bytes_before":81920,"bytes_after":20480,"files_merged":40}]}`. A table with fewer than two small files is left as it is (`"version":null`).
+- The result is one row whose `content` lists, per table, the version it committed and the files and bytes before and after, such as `{"tables":[{"table":"events","version":12,"files_before":40,"files_after":1,"bytes_before":81920,"bytes_after":20480,"files_merged":40}]}`. A table with fewer than two small files is left as it is (`"version":null`), unless it reads [MPC1 files](#mpc1-files), which are always rewritten.
 
 A rewrite is a version: `show versions` lists it as `rewrite`, and `at version` reads before it still see the old files. Those files stay until [expiry](#retention-and-expiry) removes them, once no retained version reads them. A rewrite never conflicts with appends. A `delete` that runs at the same time fails only when it touches one of the merged files, and it can run again. It can't run inside a `transaction` block. From the shell, `wvlet catalog rewrite-files <database path> [table]` does the same and prints a table of files and bytes before and after.
 
 After a write leaves a table with more than 32 small files, the database rewrites that table by itself (after a `transaction` block or a `wvlet build`, once it commits). These automatic rewrites merge the newest small files and leave much larger older files alone until enough new data has built up, so a frequently appended table doesn't copy its whole history on every rewrite. The first rewrite adds the format feature `rewrite_files` to the database, so builds older than this release can no longer open it.
+
+### Read MPC1 files in place {#mpc1-files}
+
+A table can read existing MPC1 files, the columnar files of Plazma, without copying them. The files stay where they are, outside the database folder, and the table reads their rows together with those of its own Parquet files. Create the table first, then add the files:
+
+```wvlet
+table events in prod.main = {
+  id: long
+  name: string
+}
+create table prod.main.events
+
+call prod.add_files('events', files: '/data/plazma/2026-12/*.mpc1')
+from prod.main.events
+```
+
+- `files:` is one file, a folder (the files directly in it), or a path with `*` in its last part, on the local disk or on `s3://`. A relative path starts at the folder you run Wvlet in. A database on an object store can add only files on S3, and `gs://` and `az://` files aren't supported.
+- A column of the table takes the values of the file's column with exactly the same name, and is NULL where the file has none. Renaming the column later keeps the values.
+- Columns can be `int`, `long`, `double`, `boolean`, `string`, or `binary`. MPC1 has no dates or decimals. Keep such values as they are stored, and convert them in a query.
+- `add_files` reads each file once. It fails, and adds nothing, when a value doesn't fit its column or when a file has a column that the table lacks. Pass `ignore_extra_columns: true` to leave those columns out.
+- A table records the real path of a local file: a symbolic link is followed when the file is added, and later changes of the link have no effect.
+- Files that the table already has are skipped, so you can call it again for a folder that got new files. A file that the table had earlier is refused, because its rows may be in other files by now. Pass `add_again: true` to add it anyway.
+- The result's `content` gives the new `version`, `files_added`, `rows_added`, `bytes_added`, and `files_skipped`.
+- A table with a declared unique key can't take files, and neither procedure runs inside a `transaction` block.
+
+**Wvlet never changes or deletes these files**, also when you drop the table or its versions expire. Keep them as long as a version reads them: a query on a missing or replaced file fails with `CORRUPTED_DATA_FILE`. To take files out of the table, whether they still exist or not:
+
+```wvlet
+call prod.remove_files('events', files: '/data/plazma/2026-12/01.mpc1')
+```
+
+`delete`, `update`, time travel, clones, and branches work as for other tables. Queries on MPC1 files are slower than on Parquet, since a filter can skip a whole file but no part of one. [`call rewrite_files('events')`](#rewrite-files) copies their rows into Parquet files of the database, and leaves the MPC1 files where they are. Do it before you [export the table to Iceberg](#iceberg-export), which reads only Parquet. Automatic rewrites don't touch MPC1 files.
+
+The first `add_files` adds the format feature `data_file_mpc1` to the database, so [older releases](#upgrade) can no longer open it. A copy of the database folder doesn't contain the MPC1 files: back them up too, and keep their paths. On a [cluster](wvlet-engine-cluster.md), every worker must reach them by the same path.
 
 ### Index text columns {#text-index}
 
@@ -775,7 +809,7 @@ It reads every branch: the log's checksums and that no version is missing, every
 
 A newer wvlet always opens databases that older releases wrote from the L-Store 1.0 format on. The reverse doesn't hold once a newer release adds a format feature: the first write that needs the feature records it in the database's `protocol/` folder, and from then on releases without it fail with `UNSUPPORTED_LOG_FORMAT`, naming the feature and the release to upgrade to. Reading never adds a feature. Upgrade every process that opens the database, including scheduled jobs and other machines that share it, before using a new feature.
 
-The 1.0 format has no such features. Databases made by development builds before 1.0 don't open: copy their tables out with the build that wrote them, and save them to a new database.
+The first release of the 1.0 format had no such features. Databases made by development builds before 1.0 don't open: copy their tables out with the build that wrote them, and save them to a new database.
 
 ## Read tables from other engines {#iceberg-export}
 

@@ -199,7 +199,8 @@ object LogFiles:
     * in parallel), before any footer is read
     */
   def checkSizes(table: String, files: Seq[DataFile]): Unit =
-    val fs         = files.toIndexedSeq
+    // A file outside the database is checked when it is read
+    val fs         = files.filterNot(_.isExternal).toIndexedSeq
     val mismatches =
       if fs.exists(f => ObjectDatabases.contains(f.path)) then
         LogCatalog.parallelCalls(fs.size)(i => sizeMismatch(fs(i).path, fs(i))).iterator.flatten

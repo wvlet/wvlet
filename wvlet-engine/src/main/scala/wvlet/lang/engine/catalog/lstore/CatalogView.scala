@@ -645,7 +645,7 @@ trait CatalogReader:
   /** An estimate of the table's live data files and their bytes, from the catalog only */
   def fileEstimate(id: LogId): (Long, Long) = stable {
     val r       = root
-    val own     = ownFiles(id).map(_._2.file.bytes).toSeq
+    val own     = ownFiles(id).map(_._2.file.storedBytes).toSeq
     val inSets  = largeSets(r, id).map(_._2.set.count.toLong).sum
     val covered =
       if retiredAll(id).exists(op => r.exists(_.seq < op.seq)) then
@@ -670,7 +670,7 @@ trait CatalogReader:
     ownFiles(id, f)
       .nextOption()
       .filter(_._1 == f)
-      .map(_._2.file.bytes)
+      .map(_._2.file.storedBytes)
       .orElse(
         root
           .filter(_.covers(f))
@@ -1040,7 +1040,7 @@ class CatalogView(
     */
   def smallFiles(id: LogId): Long = stable {
     val held = ownFiles(id).count((_, p) =>
-      !p.isDelete && p.file.bytes < RewriteOptions.DefaultSmallBytes
+      !p.isDelete && !p.file.isExternal && p.file.bytes < RewriteOptions.DefaultSmallBytes
     )
     val r       = root.filter(_.columnar)
     val covered =

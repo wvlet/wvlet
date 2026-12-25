@@ -217,7 +217,7 @@ private[distributed] class FragmentReader(
             location,
             columns,
             keys,
-            seq(LogDataFile(dataFile(), bool(), seq(deletes(int())))),
+            seq(LogDataFile(dataFile(), bool(), seq(deletes(int())), seq(logColumn()))),
             int(),
             bool(),
             bool(),
@@ -321,7 +321,8 @@ private[distributed] class FragmentReader(
     long(),
     long(),
     seq(ColumnStats(int(), logValue(), logValue(), long())),
-    opt(long())
+    opt(long()),
+    opt(str())
   )
 
   private def logValue(): LogValue =

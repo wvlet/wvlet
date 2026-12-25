@@ -78,16 +78,32 @@ case class SchemaColumn(id: Option[Int], name: String, dataType: String)
 case class ColumnStats(columnId: Int, min: LogValue, max: LogValue, nulls: Long)
 
 /**
-  * A data file, by its path relative to the catalog root: its rows, its size in bytes, column
-  * statistics, and the CRC32 of its bytes (None in entries written before checksums)
+  * A data file: its rows, its size in bytes, column statistics, and the CRC32 of its bytes (None in
+  * entries written before checksums). A Parquet file has no `format` and a path relative to the
+  * catalog root. A file of another format ([[DataFile.Mpc1]]) stays where it is, outside the
+  * database, at an absolute path, and is never deleted ([[ExternalFiles]])
   */
 case class DataFile(
     path: String,
     rows: Long,
     bytes: Long,
     stats: Seq[ColumnStats] = Seq.empty,
-    checksum: Option[Long] = None
-)
+    checksum: Option[Long] = None,
+    format: Option[String] = None
+):
+  /** Whether the file is outside the database, which reads it but doesn't own it */
+  def isExternal: Boolean = format.isDefined
+
+  /** The bytes that deleting the file would free: none outside the database */
+  def storedBytes: Long =
+    if isExternal then
+      0L
+    else
+      bytes
+
+object DataFile:
+  /** The format of Plazma's MPC1 files */
+  val Mpc1 = "mpc1"
 
 /**
   * A Parquet file of data file entries of one table, under `partition_sets/`, as an

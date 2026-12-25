@@ -24,7 +24,9 @@ import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
@@ -34,6 +36,7 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -159,7 +162,8 @@ object LogCommandHistoryTest:
 
   /**
     * `run` runs the command; `then_` follows its success; `reads` are old versions it names.
-    * `other` is its effect when it read its base after another command, where that differs. With
+    * `other` is its effect when it read its base after another command, where that differs, and
+    * `renamed` when another command gave the name it writes to another table before. With
     * `readsLog`, it needs the log since the version it names, which truncation may have deleted
     */
   private case class Command(
@@ -170,6 +174,7 @@ object LogCommandHistoryTest:
       then_ : () => Unit = () => (),
       reads: Seq[(Int, Long)] = Nil,
       other: Option[Effect] = None,
+      renamed: Option[Effect] = None,
       readsLog: Boolean = false
   )
 
@@ -196,6 +201,7 @@ object LogCommandHistoryTest:
   private val Kinds = Seq(
     "save",
     "append",
+    "add files",
     "upsert",
     "merge-on-read",
     "delete",
@@ -232,6 +238,14 @@ object LogCommandHistoryTest:
       LogDatabases.setStore(s"s3://lstore-history-${seed}", MemoryObjectStore())
 
     LogWarehouse.create(root)
+
+    // MPC1 files, which nothing the histories do may delete
+    // Draws of their own, so that the seeds keep the histories they had
+    private val files         = Random(seed)
+    private val external      = s"s3://lstore-history-external-${seed}/${System.nanoTime()}"
+    private val externalStore = MemoryObjectStore()
+    private val externalFiles = mutable.ArrayBuffer.empty[String]
+    ObjectDatabases.register(external, externalStore, StoreAccess())
 
     private val branches = mutable.LinkedHashMap("main" -> Branch("main", None))
     branches("main").versions(0L) = State()
@@ -336,7 +350,7 @@ object LogCommandHistoryTest:
               command match
                 case Some(c) if b.name == branch && !applied =>
                   applied = true
-                  (c.effect +: c.other.toSeq).map(_(v, before)).distinct match
+                  (c.effect +: (c.other.toSeq ++ c.renamed)).map(_(v, before)).distinct match
                     case Seq(one) =>
                       one
                     case either =>
@@ -445,23 +459,51 @@ object LogCommandHistoryTest:
               st.tables
                 .find(_._2.uid == o.uid)
                 .fold(st)((m, t) => st.put(m, Table(t.uid, t.cols, rows)))
-          )
+          ),
+        renamed = Some((_, st) =>
+          st.tables
+            .get(n)
+            .filterNot(now => old.exists(_.uid == now.uid))
+            .fold(st)(now => st.put(n, Table(now.uid, cols, rows)))
+        )
       )
 
     end save
 
+    // Adds an MPC1 file of `rows` to table `n`, without some column, which then reads as NULL
+    private def addFile(s: Session, n: String, t: Table, rows: Vector[Row]): Command =
+      val cols  = t.cols.filter(c => c == K || c == V || files.nextInt(3) > 0)
+      val path  = s"${external}/${externalFiles.size}.mpc1"
+      val bytes = Mpc1TestFiles.bytes(cols.map(_.name), rows.map(r => cols.map(c => r(c.id))))
+      externalStore.put(ObjectUri.parse(path), bytes, "application/octet-stream")
+      externalFiles += path
+      val ids   = cols.map(_.id).toSet
+      val added = rows.map(_.filter((id, _) => ids(id)))
+      Command(
+        "add files",
+        s"add ${path} of ${rows.size} rows to ${n}",
+        () =>
+          s.w.addFiles(n, path)
+          s.refresh()
+        ,
+        (_, st) => st.rows(n, t)(_ ++ added)
+      )
+
     // A command on table `n`, with columns `cols`
-    private def write(s: Session, n: String, t: Table): Command =
+    private def write(s: Session, n: String, t: Table, inBlock: Boolean = false): Command =
       val cols = t.cols
       rnd.nextInt(12) match
         case 0 | 1 | 2 =>
           val rows = rowsOf(cols, 1 + rnd.nextInt(4))
-          Command(
-            "append",
-            s"append ${rows.size} rows to ${n}",
-            () => s.writer.appendTo(n, query(s, cols, rows)),
-            (_, st) => st.rows(n, t)(_ ++ rows)
-          )
+          if !inBlock && files.nextInt(3) == 0 then
+            addFile(s, n, t, rows)
+          else
+            Command(
+              "append",
+              s"append ${rows.size} rows to ${n}",
+              () => s.writer.appendTo(n, query(s, cols, rows)),
+              (_, st) => st.rows(n, t)(_ ++ rows)
+            )
         case 3 | 4 =>
           val rows = rowsOf(cols, 1 + rnd.nextInt(3), distinctKeys = true)
           val byK  = rows.map(r => r(K.id) -> r).toMap
@@ -602,7 +644,10 @@ object LogCommandHistoryTest:
             case _ if view.tables.nonEmpty =>
               val (n, t) = pick(view.tables)
               // A block can't add a delete file after data files of the same table
-              Iterator.continually(write(s, n, t)).find(_.kind != "merge-on-read").get
+              Iterator
+                .continually(write(s, n, t, inBlock = true))
+                .find(_.kind != "merge-on-read")
+                .get
             case _ =>
               save(s, view)
         commands += c
@@ -1007,6 +1052,9 @@ object LogCommandHistoryTest:
       val issues = open(LogDatabases.storage(root)).checkNow().issues
       if issues.nonEmpty then
         throw AssertionError(s"check: ${issues}")
+      externalFiles
+        .find(p => externalStore.head(ObjectUri.parse(p)).isEmpty)
+        .foreach(p => throw AssertionError(s"${p} was deleted"))
 
     end run
 

@@ -55,7 +55,7 @@ trait LogFileFormat:
 end LogFileFormat
 
 object LogFileFormat:
-  /** The format of every data file: the catalog records none */
+  /** The format of the files that L-Store writes, for which the catalog records none */
   val default: LogFileFormat = ParquetLogFiles
 
 /** One data file of a [[LogWarehouse]] table, with its rows in the order of the file */
@@ -64,6 +64,9 @@ trait LogPart extends WarehousePart:
 
   /** Whether it was written at a schema version with other columns, so it is read by column id */
   def isOlder: Boolean
+
+  /** The columns it was written with, when they are found by their names then */
+  def written: Seq[LogColumn] = Nil
 
   override def filePath: String = file.path
 

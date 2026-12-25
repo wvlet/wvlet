@@ -40,7 +40,8 @@ case class LogColumn(id: Int, name: String, dataType: String):
   *
   * `olderFiles` are the paths of the files written at a schema version whose columns differ from
   * `columns` (after a metadata-only `alter`). `tableFiles` counts the version's files when `all`
-  * doesn't hold them ([[LogTableFiles]]). `parallelOpen` opens the files in parallel.
+  * doesn't hold them ([[LogTableFiles]]). `parallelOpen` opens the files in parallel. `written`
+  * gives the columns, as they were when it was added, of each file whose columns are found by name.
   */
 case class LogTableVersion(
     name: String,
@@ -55,7 +56,8 @@ case class LogTableVersion(
     sizes: Option[LogTable.SizeCheck] = None,
     olderFiles: Set[String] = Set.empty,
     tableFiles: Option[Int] = None,
-    parallelOpen: Boolean = false
+    parallelOpen: Boolean = false,
+    written: Map[String, Seq[LogColumn]] = Map.empty
 )
 
 /**
@@ -100,7 +102,7 @@ trait LogTable extends WarehouseTable:
 
   // One check of every file of the version, shared by the pruned tables made from this one, which
   // the planner makes per query: a file of a committed version never changes
-  private lazy val sizeCheck = version.sizes.getOrElse(LogTable.SizeCheck(name, allFiles))
+  protected lazy val sizeCheck = version.sizes.getOrElse(LogTable.SizeCheck(name, allFiles))
 
   /** Fails when a file of the version is missing or has another size, before a reader opens it */
   private[lstore] def checkSizes(): Unit = sizeCheck.run()
@@ -159,6 +161,16 @@ trait LogTable extends WarehouseTable:
 
   end over
 
+  /** The source of file `f` alone */
+  private[lstore] def partOf(f: DataFile): LogPart = LogTableFiles.part(
+    name,
+    version.location,
+    f,
+    isOlder(f),
+    columns,
+    version.written.getOrElse(f.path, Nil)
+  )
+
   /** Whether `f` holds other columns than the table's */
   private[lstore] def isOlder(f: DataFile): Boolean = version.olderFiles.contains(f.path)
 
@@ -180,7 +192,9 @@ trait LogTable extends WarehouseTable:
           version.location,
           columns,
           version.keys,
-          logFiles.map(f => LogDataFile(f, isOlder(f))),
+          logFiles.map(f =>
+            LogDataFile(f, isOlder(f), written = version.written.getOrElse(f.path, Nil))
+          ),
           versionFiles,
           catalogStats,
           deletable = false
@@ -255,7 +269,11 @@ end LogTable
 
 object LogTable:
   /** The table that reads `version`'s files */
-  def apply(version: LogTableVersion): LogTable = LogFileFormat.default.table(version)
+  def apply(version: LogTableVersion): LogTable =
+    if version.logFiles.exists(_.isExternal) then
+      MixedLogTable(version)
+    else
+      LogFileFormat.default.table(version)
 
   /** Checks the sizes of a version's files once, on the first call of [[run]] that succeeds */
   class SizeCheck(table: String, files: Seq[DataFile]):

@@ -296,6 +296,11 @@ class StagedSourceAccessTest extends UniTest:
       withRunner(default) { r =>
         r.run(alice, "call bot.ping()\nselect status") shouldBe Seq(Seq("ok"))
         r.failure("call other_bot.ping()") shouldBe StatusCode.PERMISSION_DENIED
+        // Not even with usage of the connection: they decide which files this process reads
+        Seq("add_files", "remove_files").foreach { p =>
+          r.failure(s"call bot.${p}('t', files: '/data/a.mpc1')") shouldBe
+            StatusCode.PERMISSION_DENIED
+        }
       }
     }
   }

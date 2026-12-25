@@ -690,9 +690,55 @@ object CatalogExpiry:
       .flatten
       .toSet
 
+  /**
+    * The paths of the files outside the database that table `id`, or a table it is a clone of, had
+    * at any version the log still tells of
+    */
+  private[lstore] def externalPaths(c: LogCatalog, id: LogId): Set[String] =
+    val relations = c.relations
+    val head      = c.head
+    val family    =
+      Iterator
+        .iterate(Option(id))(
+          _.flatMap(t => relations.tables.versions(t).flatMap(_.row.parent).headOption)
+        )
+        .takeWhile(_.isDefined)
+        .flatten
+        .toSeq
+    val out  = Set.newBuilder[String]
+    val sets = PassPartitionSets(relations.setSource)
+    family.foreach { t =>
+      relations.foreachFile(Some(t), source = sets)((_, _, v) =>
+        if v.row.file.isExternal then
+          out += v.row.file.path
+      )
+      val own =
+        relations
+          .partitionSets
+          .entriesFrom((t, LogId.min))
+          .takeWhile(_._1._1 == t)
+          .flatMap(_._2.filter(_.addedSeq <= head).map(_.row))
+          .toSeq
+      val stored = present(c.database, own.map(_.set.path))
+      own
+        .filter(e => stored.contains(e.set.path))
+        .foreach(e =>
+          sets
+            .rows(e, Nil)
+            .foreach((_, p) =>
+              if p.file.isExternal then
+                out += p.file.path
+            )
+        )
+    }
+    out.result()
+
+  end externalPaths
+
   // Every file and partition set the log of branch `c` up to `head` references, by path. Commits
   // applied after `head` are left out: `kept` didn't see them. Reads the partition sets into
-  // `pass`, in parallel, but for those at the paths `skipped`, which it leaves out with their files
+  // `pass`, in parallel, but for those at the paths `skipped`, which it leaves out with their files.
+  // Files outside the database are left out: no pass deletes one (`ExpirySkip.lean`)
   private[lstore] def referenced(
       c: LogCatalog,
       head: Long,
@@ -722,14 +768,17 @@ object CatalogExpiry:
         .filterNot(s => skipped.contains(s.path))
     )
     relations.foreachFile(source = pass.without(skipped))((t, _, v) =>
-      if v.addedSeq <= head then
+      if v.addedSeq <= head && !v.row.file.isExternal then
         out(v.row.file.path) = Ref(v.row.file.path, t, v.row.file.bytes, false)
     )
     held.foreach { (t, e) =>
       out(e.set.path) = Ref(e.set.path, t, 0L, true)
       pass
         .rows(e, Nil)
-        .foreach((_, p) => out(p.file.path) = Ref(p.file.path, t, p.file.bytes, false))
+        .foreach((_, p) =>
+          if !p.file.isExternal then
+            out(p.file.path) = Ref(p.file.path, t, p.file.bytes, false)
+        )
     }
     out.toMap
 

@@ -40,6 +40,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.distributed.DatabaseSink
 import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.distributed.WriteSink
+import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.TextLines
@@ -49,6 +50,7 @@ import wvlet.lang.model.plan.TablePin
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 
 import scala.collection.mutable
@@ -210,7 +212,12 @@ class LogWarehouse(
   // The version each table's parts were listed at, the base of a copy-on-write rewrite
   private val listedAt = mutable.HashMap.empty[String, Long]
 
-  private def absolute(rel: String): String = s"${root.stripSuffix("/")}/${rel}"
+  // A file outside the database has an absolute path already
+  private def absolute(path: String): String =
+    if ExternalFiles.isExternal(path) then
+      path
+    else
+      s"${root.stripSuffix("/")}/${path}"
 
   private def location(id: LogId): String = absolute(s"data/${id}")
 
@@ -347,7 +354,8 @@ class LogWarehouse(
           keys,
           row.properties,
           query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
-          olderFiles = olderFiles(view, id, rows)
+          olderFiles = olderFiles(view, id, rows),
+          written = writtenColumns(view, id, rows)
         )
       )
 
@@ -374,6 +382,21 @@ class LogWarehouse(
           absolute(p.file.path)
       }
       .toSet
+
+  /** The columns of each file outside the database at its schema version, by its path */
+  private def writtenColumns(
+      view: CatalogReader,
+      id: LogId,
+      rows: Seq[(FileId, PartitionRow)]
+  ): Map[String, Seq[LogColumn]] =
+    val external = rows.map(_._2).filter(_.file.isExternal)
+    val columns  =
+      external
+        .map(_.schemaVersion)
+        .distinct
+        .map(v => v -> view.columns(id, v).map((i, c) => LogColumn(i, c.name, c.dataType)))
+        .toMap
+    external.map(p => p.file.path -> columns(p.schemaVersion)).toMap
 
   // ---- Schemas ----
 
@@ -2248,6 +2271,207 @@ class LogWarehouse(
           }
         LogWarehouse.Compaction(Some(r.seq), rewritten)
 
+  // ---- Files outside the database ----
+
+  /**
+    * Adds the MPC1 files that `pattern` names ([[ExternalFiles.find]]) to table `key`, which reads
+    * them where they are (`call add_files(...)`). Each new file is read once, for its rows,
+    * statistics, and checksum. A file the table holds is skipped. One it held at an earlier version
+    * is refused unless `addAgain`, as a rewrite or an update may have put its rows in other files
+    */
+  def addFiles(
+      key: String,
+      pattern: String,
+      ignoreExtra: Boolean = false,
+      addAgain: Boolean = false
+  ): AddedFiles =
+    outsideBlock("add_files")
+    val at    = externalPattern(pattern)
+    val view  = catalog.latest
+    val id    = require(view, key)._1
+    val found = externalFiles(at)
+    if found.isEmpty then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No files found at ${pattern}")
+    found
+      .flatMap(ExternalFiles.checkPath)
+      .headOption
+      .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
+    found.foreach(checkOutside)
+    val (held, fresh) = notHeld(view, id, found, addAgain)
+    val columns       = columnsOf(view, id)
+    // Each scan holds a file and its values in memory
+    val scanned =
+      fresh
+        .grouped(LogWarehouse.ParallelFileScans)
+        .flatMap(fs =>
+          TaskRunner.inParallel(TaskRunner.default, fs.size)(i =>
+            Mpc1LogFiles.scan(fs(i), root, columns, ignoreExtra)
+          )
+        )
+        .toIndexedSeq
+    if fresh.isEmpty then
+      AddedFiles(nameOf(key), None, 0, 0L, 0L, held)
+    else
+      val files = fresh
+        .zip(scanned)
+        .map((p, s) => DataFile(p, s.rows, s.bytes, s.stats, Some(s.checksum), Some(DataFile.Mpc1)))
+      // Before a commit has such a file, also one that names it only in a partition set
+      if !catalog.protocol.lists(Set(LogProtocol.DataFileMpc1)) then
+        catalog.enableFeatures(Set(LogProtocol.DataFileMpc1))
+      // Whether what was read of the files no longer fits, which another try can't change
+      var stale                      = false
+      def tryCommit(): CatalogReader =
+        commit(key, advancePin = false) { (tx, now) =>
+          val (nowId, row) = require(now, key)
+          if nowId != id || columnsOf(now, id) != columns then
+            stale = true
+            throw columnsChanged(key)
+          checkDeclarations(key, row, columns, fresh.zip(scanned))
+          if notHeld(now, id, fresh, addAgain)._1 > 0 then
+            stale = true
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"Another commit added some of the files to ${key}: run it again")
+          val t = tx.ref(id)
+          tx.stage(
+            Seq(filesOp(tx, t, row.schemaVersion, files)),
+            // So that two adds of a file don't both commit
+            Seq(CatalogCondition.NoFileChangeSince(t, tx.base))
+          )
+        }
+      def commitWithin(tries: Int): CatalogReader =
+        try
+          tryCommit()
+        catch
+          case e: WvletLangException
+              if e.statusCode == StatusCode.COMMIT_CONFLICT && !stale && tries > 1 =>
+            commitWithin(tries - 1)
+      val committed = commitWithin(LogWarehouse.AddFilesTries)
+      AddedFiles(
+        nameOf(key),
+        committedVersion(committed),
+        files.size,
+        files.map(_.rows).sum,
+        files.map(_.bytes).sum,
+        held
+      )
+    end if
+
+  end addFiles
+
+  /**
+    * Takes the files outside the database that `pattern` names out of table `key`, with their rows
+    * (`call remove_files(...)`). It doesn't read them, so it also takes out files that are gone
+    */
+  def removeFiles(key: String, pattern: String): RemovedFiles =
+    outsideBlock("remove_files")
+    val at    = externalPattern(pattern)
+    val links =
+      try
+        externalFiles(at).toSet
+      catch
+        // Gone, or not readable from here: the entries' own paths decide
+        case NonFatal(_) =>
+          Set.empty[String]
+    var removed = Seq.empty[DataFile]
+    val view    =
+      commit(key, advancePin = false) { (tx, now) =>
+        val (id, _) = require(now, key)
+        val files   = now
+          .files(id)
+          .filter((_, p) =>
+            p.file.isExternal &&
+              (links.contains(p.file.path) || ExternalFiles.matches(at, p.file.path))
+          )
+        if files.isEmpty then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Table ${key} has no file outside its database at ${pattern}")
+        removed = files.map(_._2.file)
+        tx.stage(Seq(RetireFiles(tx.ref(id), files.map(_._1))))
+      }
+    RemovedFiles(nameOf(key), committedVersion(view), removed.size, removed.map(_.rows).sum)
+
+  end removeFiles
+
+  // `pattern` as an absolute path that isn't in this database
+  private def externalPattern(pattern: String): String =
+    val at = ExternalFiles.canonical(pattern)
+    if !ExternalFiles.isExternal(at) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Not a path of files: ${pattern}")
+    checkOutside(at)
+    at
+
+  private def checkOutside(path: String): Unit =
+    if ExternalFiles.isIn(path, ExternalFiles.canonical(root)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${path} is in the folder of the database, which deletes files it doesn't know: " +
+            "keep the files outside it"
+        )
+
+  // The files that `at` names, by their own names where it names links to them
+  private def externalFiles(at: String): Seq[String] =
+    ExternalFiles.find(at, root).map(ExternalFiles.canonical).distinct.sorted
+
+  // How many of `paths` table `id` holds, and the others. Fails when a held one was replaced
+  // since, or when an earlier version of the table held one of the others
+  private def notHeld(
+      view: CatalogReader,
+      id: LogId,
+      paths: Seq[String],
+      addAgain: Boolean
+  ): (Int, IndexedSeq[String]) =
+    if !catalog.protocol.lists(Set(LogProtocol.DataFileMpc1)) then
+      (0, paths.toIndexedSeq)
+    else
+      val live = view.files(id).map(_._2.file).filter(_.isExternal).map(f => f.path -> f).toMap
+      val (held, fresh) = paths.toIndexedSeq.partition(live.contains)
+      LogCatalog.parallelCalls(held.size)(i => ExternalFiles.reading(live(held(i)), root)(_ => ()))
+      if !addAgain then
+        val before = CatalogExpiry.externalPaths(catalog, id)
+        fresh
+          .find(before.contains)
+          .foreach { p =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"The table held ${p} before, and its rows may be in other files now, after a " +
+                  "rewrite or an update: pass add_again: true to add them once more"
+              )
+          }
+      (held.size, fresh)
+
+  // The rows of the files must keep what `create table` declared, which nothing checks later
+  private def checkDeclarations(
+      key: String,
+      row: TableRow,
+      columns: Seq[LogColumn],
+      files: Seq[(String, Mpc1LogFiles.Scanned)]
+  ): Unit = row
+    .properties
+    .get(TableWriter.SpecProperty)
+    .filter(_.nonEmpty)
+    .map(TableWriter.specFromJson(_, LogTableFiles.schemaOf(columns)))
+    .foreach { spec =>
+      if spec.uniqueKeys.nonEmpty then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Table ${key} declares a unique key, which add_files can't check: append the rows " +
+              "instead"
+          )
+      for
+        c         <- spec.columns.filter(_.notNull)
+        column    <- columns.find(_.name.equalsIgnoreCase(c.name))
+        (path, s) <- files.find(_._2.withNulls.contains(column.id))
+      do
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Can't add ${path}: column ${c.name} is NOT NULL, but has a NULL there")
+    }
+
   // ---- Data compaction ----
 
   /**
@@ -2462,7 +2686,7 @@ class LogWarehouse(
           None
 
   /** Checks the whole database, every branch (`call check()`); reads only */
-  def checkNow(): CatalogCheck = LogCatalogCheck.run(catalog.database)
+  def checkNow(): CatalogCheck = LogCatalogCheck.run(catalog.database, root)
 
   // ---- Retention ----
 
@@ -2680,7 +2904,7 @@ class LogWarehouse(
     val todo  =
       if rebuild then
         TextIndexLookup.clear()
-        files.filter(f => IndexFiles.pathOf(f.path, settings).isDefined)
+        files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
       else
         lacking(files, settings)
     val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
@@ -2702,7 +2926,12 @@ class LogWarehouse(
 
   // The files that can have a segment of `settings`, and don't
   private def lacking(files: Seq[DataFile], settings: IndexSettings): Seq[DataFile] =
-    val named = files.flatMap(f => IndexFiles.pathOf(f.path, settings).map(f -> _)).toIndexedSeq
+    // A search scans the files outside the database
+    val named =
+      files
+        .filterNot(_.isExternal)
+        .flatMap(f => IndexFiles.pathOf(f.path, settings).map(f -> _))
+        .toIndexedSeq
     LogCatalog
       .parallelCalls(named.size)(i => catalog.database.info(named(i)._2).isEmpty)
       .zip(named)
@@ -2738,7 +2967,12 @@ class LogWarehouse(
                 val ids = recent.map(_._1).toSet
                 view.files(id).filterNot(f => ids.contains(f._1))
             ).flatMap(
-                _().sortBy(_._1).reverseIterator.map(_._2.file).grouped(LogWarehouse.IndexLookback)
+                _()
+                  .sortBy(_._1)
+                  .reverseIterator
+                  .map(_._2.file)
+                  .filterNot(_.isExternal)
+                  .grouped(LogWarehouse.IndexLookback)
               )
               .map(lacking(_, settings))
               .takeWhile(_.nonEmpty)
@@ -3460,10 +3694,18 @@ class LogWarehouse(
       files: Seq[(FileId, PartitionRow)]
   ): Seq[LogPart] =
     val older     = olderFiles(view, id, files)
+    val written   = writtenColumns(view, id, files)
     lazy val cols = columnsOf(view, id)
     files.map { (_, p) =>
       val file = p.file.copy(path = absolute(p.file.path))
-      LogTableFiles.part(key, location(id), file, older.contains(file.path), cols)
+      LogTableFiles.part(
+        key,
+        location(id),
+        file,
+        older.contains(file.path),
+        cols,
+        written.getOrElse(file.path, Nil)
+      )
     }
 
   private val deleteKeys = DeleteKeyCache()
@@ -3893,6 +4135,10 @@ object LogWarehouse:
           .newException(s"L-Store can't store a column of type ${t.name}: cast it to string")
       case _ =>
         t.name
+
+  // `add_files`: files read at a time, and commits tried while others change the table
+  private val ParallelFileScans = 4
+  private val AddFilesTries     = 5
 
   /** Whether the catalog type `dataType` is the name of the engine type it reads as, not `any` */
   private[lstore] def isTyped(dataType: String): Boolean =

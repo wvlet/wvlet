@@ -235,6 +235,7 @@ private[distributed] class FragmentWriter(
           dataFile(f.file)
           bool(f.older)
           seq(f.deletes)(d => int(indexOf(d)))
+          seq(f.written)(logColumn)
         }
         int(t.tableFiles)
         bool(t.catalogStats)
@@ -400,6 +401,7 @@ private[distributed] class FragmentWriter(
       long(s.nulls)
     }
     opt(f.checksum)(long)
+    opt(f.format)(str)
 
   private def logValue(v: LogValue): Unit =
     int(v.ordinal)

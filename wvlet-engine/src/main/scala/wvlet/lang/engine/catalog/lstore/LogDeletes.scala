@@ -444,7 +444,8 @@ class DeletedLogTable(
       catalogStats,
       sizes = Some(sizeCheck),
       olderFiles = parts.map(_.base).filter(_.isOlder).map(_.filePath).toSet,
-      parallelOpen = parallelOpen
+      parallelOpen = parallelOpen,
+      written = parts.map(_.base).filter(_.written.nonEmpty).map(p => p.filePath -> p.written).toMap
     )
   )
 
@@ -773,7 +774,7 @@ class DeletedLogTable(
       p.applied match
         case d: FileDeletes =>
           val (file, older) = p.file
-          Some(LogDataFile(file, older, d.files))
+          Some(LogDataFile(file, older, d.files, p.base.written))
         case _ =>
           None
     )

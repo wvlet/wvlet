@@ -19,6 +19,10 @@ Iceberg export names the path.
   same transaction (`Adds`). So of two files with one path, the later one was added by such a
   transaction (`marks`).
 - `skip_correct`: the two together.
+
+A table may also hold files outside the database (`outside`), which a pass treats as pinned: it
+never deletes one (`outside_never_deleted`). Any commit may add such a path again, after a removal
+or to another table, so the writers' rule covers only the paths inside.
 -/
 namespace Wvlet.LogCatalog.ExpirySkip
 
@@ -39,22 +43,24 @@ def seen (rows : List Row) (read : Nat → Bool) : List Row := rows.filter (fun 
 def Intact (rows : List Row) (kept : Row → Prop) (read : Nat → Bool) : Prop :=
   ∀ r ∈ rows, read r.set = false → kept r
 
-/-- Every set that may name the path of an unkept row that was read, was read. -/
-def Closed (rows : List Row) (kept : Row → Prop) (read : Nat → Bool)
+/-- Every set that may name the path of an unkept, unpinned row that was read, was read. -/
+def Closed (rows : List Row) (kept : Row → Prop) (pinned : Nat → Prop) (read : Nat → Bool)
     (mayShare : Row → Row → Prop) : Prop :=
-  ∀ r ∈ seen rows read, ¬ kept r → ∀ k ∈ rows, mayShare r k → read k.set = true
+  ∀ r ∈ seen rows read, ¬ kept r → ¬ pinned r.path →
+    ∀ k ∈ rows, mayShare r k → read k.set = true
 
 theorem deleted_iff (rows : List Row) (kept : Row → Prop) (pinned : Nat → Prop)
     (read : Nat → Bool) (mayShare : Row → Row → Prop) (hi : Intact rows kept read)
-    (hc : Closed rows kept read mayShare)
-    (hs : ∀ r ∈ rows, ∀ k ∈ rows, r.path = k.path → mayShare r k) (p : Nat) :
+    (hc : Closed rows kept pinned read mayShare)
+    (hs : ∀ r ∈ rows, ∀ k ∈ rows, ¬ pinned r.path → r.path = k.path → mayShare r k) (p : Nat) :
     Deleted (seen rows read) kept pinned p ↔ Deleted rows kept pinned p := by
   constructor
   · rintro ⟨⟨r, hr, hp⟩, hk, hx⟩
     have hr' := (List.mem_filter.mp hr).1
     refine ⟨⟨r, hr', hp⟩, ?_, hx⟩
     intro k hkm hkp
-    have hread := hc r hr (hk r hr hp) k hkm (hs r hr' k hkm (hp.trans hkp.symm))
+    have hx' : ¬ pinned r.path := hp ▸ hx
+    have hread := hc r hr (hk r hr hp) hx' k hkm (hs r hr' k hkm hx' (hp.trans hkp.symm))
     exact hk k (List.mem_filter.mpr ⟨hkm, hread⟩) hkp
   · rintro ⟨⟨r, hr, hp⟩, hk, hx⟩
     refine ⟨⟨r, ?_, hp⟩, fun k hkm hkp => hk k (List.mem_filter.mp hkm).1 hkp, hx⟩
@@ -64,36 +70,38 @@ theorem deleted_iff (rows : List Row) (kept : Row → Prop) (pinned : Nat → Pr
     | false => exact absurd (hi r hr h) (hk r hr hp)
 
 /-- Files in the order they were added, the last one first: id and path. Ids grow, and a file whose
-path is named already is added by a transaction in `marks`. -/
-inductive Adds (marks : Nat → Prop) : List (Nat × Nat) → Prop where
-  | nil : Adds marks []
-  | add (i p : Nat) (fs : List (Nat × Nat)) (h : Adds marks fs) (hi : ∀ f ∈ fs, f.1 < i)
-      (hp : (∃ f ∈ fs, f.2 = p) → marks i) : Adds marks ((i, p) :: fs)
+path is named already is added by a transaction in `marks`, unless it is outside the database. -/
+inductive Adds (marks outside : Nat → Prop) : List (Nat × Nat) → Prop where
+  | nil : Adds marks outside []
+  | add (i p : Nat) (fs : List (Nat × Nat)) (h : Adds marks outside fs) (hi : ∀ f ∈ fs, f.1 < i)
+      (hp : ¬ outside p → (∃ f ∈ fs, f.2 = p) → marks i) : Adds marks outside ((i, p) :: fs)
 
 /-- The rows that may have the path of `r`: the same file, a later one a restore added, or, when a
 restore added `r`, an earlier one. -/
 def MayShare (marks : Nat → Prop) (r k : Row) : Prop :=
   k.id = r.id ∨ (r.id < k.id ∧ marks k.id) ∨ (k.id < r.id ∧ marks r.id)
 
-theorem later_marked {marks : Nat → Prop} {fs : List (Nat × Nat)} (h : Adds marks fs) :
-    ∀ f ∈ fs, ∀ g ∈ fs, f.2 = g.2 → f.1 < g.1 → marks g.1 := by
+theorem later_marked {marks outside : Nat → Prop} {fs : List (Nat × Nat)}
+    (h : Adds marks outside fs) :
+    ∀ f ∈ fs, ∀ g ∈ fs, ¬ outside g.2 → f.2 = g.2 → f.1 < g.1 → marks g.1 := by
   induction h with
   | nil => intro f hf; cases hf
   | add i p fs _ hi hp ih =>
-    intro f hf g hg he hlt
+    intro f hf g hg ho he hlt
     rcases List.mem_cons.mp hf with rfl | hf' <;> rcases List.mem_cons.mp hg with rfl | hg'
     · exact absurd hlt (Nat.lt_irrefl _)
     · exact absurd (hi g hg') (Nat.lt_asymm hlt)
-    · exact hp ⟨f, hf', he⟩
-    · exact ih f hf' g hg' he hlt
+    · exact hp ho ⟨f, hf', he⟩
+    · exact ih f hf' g hg' ho he hlt
 
-theorem mayShare_sound {marks : Nat → Prop} {fs : List (Nat × Nat)} (h : Adds marks fs)
-    (r k : Row) (hr : (r.id, r.path) ∈ fs) (hk : (k.id, k.path) ∈ fs) (he : r.path = k.path) :
-    MayShare marks r k := by
+theorem mayShare_sound {marks outside : Nat → Prop} {fs : List (Nat × Nat)}
+    (h : Adds marks outside fs) (r k : Row) (hr : (r.id, r.path) ∈ fs) (hk : (k.id, k.path) ∈ fs)
+    (ho : ¬ outside r.path) (he : r.path = k.path) : MayShare marks r k := by
+  have ho' : ¬ outside k.path := he ▸ ho
   rcases Nat.lt_trichotomy r.id k.id with hlt | heq | hgt
-  · exact Or.inr (Or.inl ⟨hlt, later_marked h _ hr _ hk he hlt⟩)
+  · exact Or.inr (Or.inl ⟨hlt, later_marked h _ hr _ hk ho' he hlt⟩)
   · exact Or.inl heq.symm
-  · exact Or.inr (Or.inr ⟨hgt, later_marked h _ hk _ hr he.symm hgt⟩)
+  · exact Or.inr (Or.inr ⟨hgt, later_marked h _ hk _ hr ho he.symm hgt⟩)
 
 /-- Each branch has its own history after its fork, so a path two branches both name was added before
 the fork, or again by a restore in each: two such files may share it whatever their order. -/
@@ -106,12 +114,20 @@ theorem mayShare_branches {marks : Nat → Prop} (r k : Row) (hr : marks r.id) (
 
 /-- A pass that reads the sets with an unkept file, and the sets `MayShare` names for those files,
 deletes what a pass over every set deletes. -/
-theorem skip_correct (marks : Nat → Prop) (fs : List (Nat × Nat)) (h : Adds marks fs)
-    (rows : List Row) (hrows : ∀ r ∈ rows, (r.id, r.path) ∈ fs) (kept : Row → Prop)
-    (pinned : Nat → Prop) (read : Nat → Bool) (hi : Intact rows kept read)
-    (hc : Closed rows kept read (MayShare marks)) (p : Nat) :
+theorem skip_correct (marks outside : Nat → Prop) (fs : List (Nat × Nat))
+    (h : Adds marks outside fs) (rows : List Row) (hrows : ∀ r ∈ rows, (r.id, r.path) ∈ fs)
+    (kept : Row → Prop) (pinned : Nat → Prop) (ho : ∀ p, outside p → pinned p)
+    (read : Nat → Bool) (hi : Intact rows kept read)
+    (hc : Closed rows kept pinned read (MayShare marks)) (p : Nat) :
     Deleted (seen rows read) kept pinned p ↔ Deleted rows kept pinned p :=
   deleted_iff rows kept pinned read _ hi hc
-    (fun r hr k hk he => mayShare_sound h r k (hrows r hr) (hrows k hk) he) p
+    (fun r hr k hk hx he =>
+      mayShare_sound h r k (hrows r hr) (hrows k hk) (fun o => hx (ho _ o)) he) p
+
+/-- No pass deletes a file outside the database, whatever lists it and whichever sets it read. -/
+theorem outside_never_deleted (outside : Nat → Prop) (rows : List Row) (kept : Row → Prop)
+    (pinned : Nat → Prop) (ho : ∀ p, outside p → pinned p) (p : Nat) (h : outside p) :
+    ¬ Deleted rows kept pinned p :=
+  fun hd => hd.2.2 (ho p h)
 
 end Wvlet.LogCatalog.ExpirySkip

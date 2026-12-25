@@ -131,7 +131,7 @@ final class RemoteFile private[catalog] (
       case e: wvlet.uni.cloud.parquet.ParquetException =>
         throw RemoteHttp.error(location, e)
 
-  private def source(): ByteSource =
+  private[catalog] def source(): ByteSource =
     new ByteSource:
       def name: String                                 = location.display
       def size: Long                                   = version.size

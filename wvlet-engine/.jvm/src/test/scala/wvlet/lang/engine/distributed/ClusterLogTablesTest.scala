@@ -25,12 +25,14 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.Mpc1TestFiles
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.Column
@@ -141,6 +143,44 @@ class ClusterLogTablesTest extends UniTest:
     rowsOf(pruned).map(_.head) shouldBe Seq(4L, 5L)
     pruned.explainDetail(0).get shouldContain "1 of 2"
     rowsOf(shipped(t.pruned(ParquetFilter.col("id") >= 100L))) shouldBe Nil
+  }
+
+  test("should read MPC1 files outside the database on workers, with delete files") {
+    val w   = twoFiles()
+    val dir = Mpc1TestFiles.folder()
+    (6 to 9).foreach(i =>
+      Mpc1TestFiles.write(s"${dir}/${i}.mpc1", Seq("id", "v"), Seq(Seq(i, s"v${i}")))
+    )
+    w.addFiles("t", dir)
+    w.refresh()
+    w.alter(
+      "t",
+      Seq(TableAlteration.RenameColumn("v", "w"), TableAlteration.AddColumn(Field("v", PType.Str))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    w.refresh()
+    def check(ids: Long*) =
+      val t = w.table("t")
+      rowsOf(shipped(t)) shouldBe ids.map(i => Seq(i, s"v${i}", null))
+      withCluster(w) { (e, cluster) =>
+        withPlan(e) { p =>
+          val plan = cluster.prepare(p)
+          plan.processBound shouldBe Map.empty
+          result(cluster, plan) shouldBe ids.map(i => Seq(i, null))
+        }
+      }
+    check(1, 2, 3, 4, 5, 6, 7, 8, 9)
+    w.upsertByKey(
+      "t",
+      w.table("t").schema,
+      Seq("id"),
+      Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(2L, 7L))), 2)),
+      Nil
+    )
+    w.refresh()
+    w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
+    check(1, 3, 4, 5, 6, 8, 9)
   }
 
   test("should read a database on an object store, reached as the server reaches it") {

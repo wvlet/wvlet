@@ -47,6 +47,7 @@ class LogGoldenWriteTest extends UniTest:
           fail(s"${dest} exists: golden databases are never edited")
         val db = s"${dest}/db"
         LogGoldenDatabases.copy(root, db)
+        LogGoldenDatabases.saveExternal(dest / "external")
         if release.endsWith("-truncated") then
           LogGoldenDatabases.truncate(db)
         FileSystem.writeBytes(

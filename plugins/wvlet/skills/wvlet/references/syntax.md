@@ -484,6 +484,7 @@ create table orders_test clone orders at version 120  -- no data copied
 from system.commits                        -- also system.changesets (one row per transaction), system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
+call add_files('events', files: '/data/in/*.mpc1')  -- read MPC1 files in place, matched by column name (file, folder, or glob; local or s3://); never deleted. ignore_extra_columns: true, add_again: true. call remove_files('events', files: '...') takes them out; rewrite_files copies them to Parquet
 call create_text_index('articles', columns: 'title, body')  -- keep a text index (tokenizer: 'words+porter' to choose one); writes keep it up to date. search directly on the table (no where before it) uses it, with the same rows and scores
 call build_text_index('articles')          -- build it for files that lack it (rebuild: true for all); call drop_text_index('articles') removes it
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it

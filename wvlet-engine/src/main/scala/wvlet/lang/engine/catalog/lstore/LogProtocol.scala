@@ -149,14 +149,18 @@ object LogProtocol:
   /** A database with a list, struct, or map column, whose type older builds can't read */
   val NestedColumns: LogFeature = LogFeature("nested_columns", reader = true)
 
+  /** A database with an MPC1 data file outside it, which older builds can't read */
+  val DataFileMpc1: LogFeature = LogFeature("data_file_mpc1", reader = true)
+
   /** What this build supports */
   val current: Support = Support(
-    known = Set(ColumnarRoots, TransactionMetadata, NestedColumns),
+    known = Set(ColumnarRoots, TransactionMetadata, NestedColumns, DataFileMpc1),
     requiredBy =
       tx =>
         Set(
           TransactionMetadata -> CatalogCodec.isMetadata,
-          NestedColumns       -> CatalogCodec.hasNestedColumn
+          NestedColumns       -> CatalogCodec.hasNestedColumn,
+          DataFileMpc1        -> CatalogCodec.addsMpc1File
         ).collect {
           case (feature, needs) if tx.operations.exists(needs) =>
             feature
