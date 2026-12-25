@@ -8,32 +8,80 @@ title: Model Pipelines
 
 A folder of `.wv` files can work like a [dbt](https://www.getdbt.com/) project. You define [models](data-models.md), mark the ones to persist, and `wvlet build` writes them as tables or views in dependency order. Use it when you want query results kept for dashboards and other tools, or refreshed without recomputing everything. Wvlet works out the dependency graph from model references, so you don't need `ref()` calls or a separate DAG file.
 
-```wvlet
--- staging.wv
-model stg_orders with { materialized: 'table' } = {
-  from raw.orders
-  where status != 'cancelled'
-}
+## Start a project {#start-a-project}
 
--- marts.wv
-model customer_totals with { materialized: 'table', schema: 'marts' } = {
-  from stg_orders
-  group by customer_id
-  agg amount.sum as total
-}
-```
+`wvlet init` creates a small project that builds as is, with no profile and no database to set up:
 
 ```bash
+wvlet init shop
+cd shop
 wvlet build
 ```
 
 ```
 flow build (run: ...):
   stage stg_orders: success (attempts: 1)
-  stage customer_totals: success (attempts: 1)
+  test stg_orders: order_id primary key: success
+  test stg_orders: order_id not null: success
+  test tests/orders.wv:2: success
+  stage daily_revenue: success (attempts: 1)
+  test daily_revenue: ordered_on primary key: success
+  test daily_revenue: ordered_on not null: success
 ```
 
-`customer_totals` reads `stg_orders`, so the build writes `stg_orders` first. A model can read models defined in other `.wv` files of the project folder. This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
+The project has raw data in `data/orders.csv` and two models. `models/staging/stg_orders.wv` cleans the raw rows, and `models/marts/daily_revenue.wv` sums them by day:
+
+```wvlet
+type order_key = {
+  order_id: int primary key
+}
+
+model stg_orders extends order_key with { materialized: 'table' } = {
+  from 'data/orders.csv'
+  select
+    id as order_id,
+    customer,
+    status.lower as status,
+    ordered_at::date as ordered_on,
+    amount::decimal[10,2] as amount
+}
+```
+
+```wvlet
+type day_key = {
+  ordered_on: date primary key
+}
+
+model daily_revenue extends day_key with { materialized: 'table' } = {
+  from stg_orders
+  where status != 'cancelled'
+  group by ordered_on
+  agg _.count as orders, amount.sum as revenue
+}
+```
+
+`daily_revenue` reads `stg_orders`, so the build writes `stg_orders` first. The build then [tests the rows](#data-tests): each `primary key` must be unique and not null, and the query in `tests/orders.wv` must return no rows. To see the result, run the model:
+
+```bash
+wvlet run "from daily_revenue"
+```
+
+```
+┌────────────┬────────┬───────────────┐
+│ ordered_on │ orders │    revenue    │
+│    date    │  long  │ decimal(38,2) │
+├────────────┼────────┼───────────────┤
+│ 2026-01-05 │      2 │        155.50 │
+│ 2026-01-06 │      1 │         64.25 │
+│ 2026-01-07 │      2 │        228.90 │
+├────────────┴────────┴───────────────┤
+│ 3 rows                              │
+└─────────────────────────────────────┘
+```
+
+To make the project yours, replace `data/orders.csv`, or read a table instead of the file, and add a `.wv` file in `models/` for each new model. A model can read models defined in other `.wv` files of the project folder.
+
+This page explains how to choose what each model persists, how the build orders and selects models, how incremental models refresh, and how to organize, deploy, and migrate a project. The [Reference](#reference) at the end lists every config key and option.
 
 ## Mark the models to persist {#materializing-models}
 
@@ -88,12 +136,12 @@ wvlet build --dry-run
 wvlet build --full-refresh
 
 # Build one model, its downstream models, or its upstream models
-wvlet build -s customer_totals
+wvlet build -s daily_revenue
 wvlet build -s stg_orders+
-wvlet build -s +customer_totals
+wvlet build -s +daily_revenue
 
 # Several selectors, comma-separated
-wvlet build -s stg_orders,customer_totals
+wvlet build -s stg_orders,daily_revenue
 ```
 
 `-s m` builds only `m`, so the materialized models it reads must already be built. If a selection reads a materialized model that has never been built, the build stops before running anything and names the models to build first. `+m` builds them too. See [Selectors](#selectors) for every form.
@@ -138,7 +186,7 @@ flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
   test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 1, rows_with_this_value = 2)
   test stg_orders: order_id not null: success
   ...
-  stage customer_totals: skipped (attempts: 0)
+  stage daily_revenue: skipped (attempts: 0)
 ```
 
 - `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
@@ -714,6 +762,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 
 | dbt | Wvlet |
 |-----|-------|
+| `dbt init` | [`wvlet init`](#start-a-project), whose project builds with no profile |
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |

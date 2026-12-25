@@ -371,6 +371,16 @@ wvlet repl [-p <profile>] [-t <engine>] [-c <command>] [-f <file>]
 
 `-c` runs a command and exits, `-f` runs the commands in a file and exits.
 
+### `wvlet init`
+
+Create a small project that `wvlet build` builds as is: raw data as a CSV file, two models with keys, a data test, and a README with the next commands. It needs no profile and no network. See [Model Pipelines](../syntax/model-pipelines.md#start-a-project).
+
+```bash
+wvlet init shop
+```
+
+The folder must be new or empty, apart from a `.git` folder. `wvlet init .` fills the current folder.
+
 ### `wvlet build`
 
 Build materialized models in dependency order. The npm and Native `wvlet` build one model at a time; see [Model Pipelines](../syntax/model-pipelines.md) for what only the JVM CLI does.
