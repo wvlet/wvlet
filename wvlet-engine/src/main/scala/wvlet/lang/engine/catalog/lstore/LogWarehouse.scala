@@ -3777,7 +3777,8 @@ class LogWarehouse(
       k -> v
     }
     val columnChanges = changes.filterNot(_.isInstanceOf[TableAlteration.SetProperty])
-    val base          = synchronized(staged.fold(pinned)(_.base))
+    // `rows` may read the pinned version, which a block that began since can be ahead of
+    val base = synchronized(staged.fold(pinned)(_.base.min(pinned)))
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
       val t         = tx.ref(id)

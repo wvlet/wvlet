@@ -20,6 +20,8 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.MemTable
@@ -225,6 +227,31 @@ class LogConcurrentCommandsTest extends UniTest:
     }
 
   end for
+
+  test("should not bring back rows deleted before a block that alters their table began") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
+      val engine = WvletEngine()
+      w.tables.foreach(engine.catalog.register)
+      w.beginTransaction()
+      var done = false
+      try
+        TableWriter(engine, _ => Some(w)).alterTable(
+          "t",
+          Seq(AlterOp.AddColumn(ColumnSpec("x", PType.Int64), ifNotExists = false))
+        )
+        done = true
+      finally
+        w.endTransaction(publish = done)
+    } { w =>
+      w.removeRows("t", schema)
+      ()
+    } { (w, failure) =>
+      failure.foreach(
+        _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      )
+      contentOf(w.table("t")) shouldBe Nil
+    }
+  }
 
   test("should restore the version it names while the table changes") {
     var restored = Seq.empty[(Long, Long)]
