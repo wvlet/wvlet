@@ -206,6 +206,12 @@ trait Warehouse:
   ): TableTarget
 
   /**
+    * Called before a write to the registered table `key`: the table to register again, for a
+    * warehouse whose [[refresh]] doesn't return the tables that other writers changed
+    */
+  def writeTo(key: String): Option[WarehouseTable] = None
+
+  /**
     * Called before each statement: the tables that other writers changed since the last call, to
     * register again, and the keys of the tables they dropped. A warehouse whose tables re-read
     * their files on their own returns nothing

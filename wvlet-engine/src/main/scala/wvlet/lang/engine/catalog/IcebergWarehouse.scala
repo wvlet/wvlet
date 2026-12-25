@@ -37,23 +37,28 @@ import scala.util.control.NonFatal
 /**
   * A table of an [[IcebergWarehouse]]: an Apache Iceberg table at `path` that the engine writes.
   * Reads go through uni's Iceberg reader as for any [[ParquetSource]]
+  *
+  * @param openedAt
+  *   for the target of a write, the table's state from before its columns were read
   */
-class ManagedTable(name: String, path: String)
+class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = None)
     extends ParquetSource(name, path, folderFiles = false)
     with WarehouseTable:
   override def reopened: ManagedTable = ManagedTable(name, path)
 
   @volatile
-  private var lastRead: Option[IcebergRead] = None
+  private var lastState: Option[IcebergState] = None
 
   // Each scan reads the table as it is then, so this must be taken before the first one. A changed
-  // table is listed again, as a scan of an older listing would read less than this state has
+  // table is listed again, as a scan of an older listing would read less than this state has. When
+  // the columns may be older than the table's, the state is theirs, so that the write conflicts
   override def read: Option[TableRead] =
-    val now = Some(IcebergRead(path, IcebergRead.stateOf(path)))
-    if lastRead != now then
+    val now = IcebergRead.stateOf(path)
+    if lastState != now then
       ParquetSource.folderAppends.incrementAndGet()
-      lastRead = now
-    now
+      lastState = now
+    val outdated = openedAt.filterNot(o => now.exists(_.hasColumnsOf(o)))
+    Some(IcebergRead(path, outdated.orElse(now)))
 
   /** The table properties */
   lazy val properties: Map[String, String] =
@@ -217,6 +222,10 @@ class IcebergWarehouse(
 
   override def table(key: String): ManagedTable = ManagedTable(key, pathOf(key))
 
+  override def writeTo(key: String): Option[ManagedTable] =
+    val path = pathOf(key)
+    IcebergRead.stateOf(path).map(state => ManagedTable(key, path, Some(state)))
+
   // ---- Writes: each is one Iceberg commit ----
 
   /** Fail unless the schema of table `key` exists */
@@ -259,7 +268,7 @@ class IcebergWarehouse(
   private[catalog] def readsOf(key: String, reads: Seq[TableRead]): Seq[IcebergRead] =
     val path = pathOf(key)
     reads.collect {
-      case r: IcebergRead if r.path == path =>
+      case r: IcebergRead if r.path.equalsIgnoreCase(path) =>
         r
     }
 
@@ -445,6 +454,9 @@ class IcebergWarehouse(
       val ds = ParquetSource.openDataset(pathOf(key))
       try
         checkUnchanged(key, own)
+        // Files rewritten without a column that another writer added would lose its values
+        if !IcebergRead.hasColumns(ds, schema) then
+          throw changedMeanwhile(key)
       catch
         case e: Throwable =>
           ds.close()

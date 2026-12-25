@@ -30,7 +30,10 @@ private[engine] case class IcebergState(
     table: String,
     schemaId: Option[Long],
     snapshotId: Option[Long]
-)
+):
+  /** Whether both are states of one table with the same columns */
+  def hasColumnsOf(other: IcebergState): Boolean =
+    table == other.table && schemaId == other.schemaId
 
 private[engine] object IcebergRead:
   // `v3.metadata.json`, `v3.gz.metadata.json`, or `00003-<uuid>.metadata.json`
@@ -90,6 +93,11 @@ private[engine] object IcebergRead:
     .declaredSchema
     .filter(s => sameColumns(s.fields, DataFileWriter.parquetSchemaOf(schema).fields))
     .map(_ => ds.files.map(_.path))
+
+  /** Whether `schema`, the columns of a [[ManagedTable]], are those of the table `ds` */
+  def hasColumns(ds: ParquetDataset, schema: Schema): Boolean =
+    ds.schema.fields.map(f => f.name -> ParquetSource.columnPtypeOf(f)) ==
+      schema.fields.map(f => f.name -> f.ptype)
 
   private def sameColumns(a: Seq[ParquetField], b: Seq[ParquetField]): Boolean =
     a.size == b.size &&
