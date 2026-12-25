@@ -105,6 +105,22 @@ class LogReadTargetTest extends UniTest:
       }
     }
 
+  test("should delete and merge in the current database of use") {
+    withRunner { (runner, _) =>
+      val other = Files.createTempDirectory("wvlet-read-target-db").toRealPath()
+      run(runner, s"create database '${other}/dev' as dev")
+      run(runner, "use dev")
+      run(runner, "from [[1::long, 10::long]] as t(k, v)\nsave to t")
+      run(runner, "from [[2::long, 20::long]] as t(k, v)\nappend to t")
+      run(runner, "from t\nwhere v = (from t select v.max as m)\ndelete")
+      run(
+        runner,
+        "from [[1::long, 11::long]] as s(k, v)\nappend to t on k\n  when matched then update v = new.v"
+      )
+      run(runner, "from t select k, v\ntest _.rows should be [[1, 11]]")
+    }
+  }
+
   test("should save a table to itself, also in a block") {
     withRunner { (runner, w) =>
       run(runner, "from t where k > 1\nsave to t")

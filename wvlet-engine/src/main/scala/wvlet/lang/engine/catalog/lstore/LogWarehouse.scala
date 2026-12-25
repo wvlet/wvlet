@@ -334,17 +334,7 @@ class LogWarehouse(
     val files   = withPaths(rows)
     val deletes = deletesOf(view, id, name)
     // A table under another key is one at a version that the query names, or a part of one
-    val read =
-      Option.when(key.isEmpty && only.isEmpty)(
-        LogTableRead(
-          catalog.protocol.id,
-          catalog.branch,
-          id,
-          nameIn(view, row),
-          view.seq,
-          row.schemaVersion
-        )
-      )
+    val read = Option.when(key.isEmpty && only.isEmpty)(readOf(view, id, row))
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties, read)
     else if deletes.isDefined then
@@ -3634,11 +3624,13 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): WarehouseTable =
-    val base = listedBase(key)
+    val listed = listedBase(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
+      val base      = readAt(view, key, reads).fold(listed)(_.min(tx.base))
       checkColumns(view, id, key, schema)
       val t     = tx.ref(id)
       val files = writeFiles(tx, t, schema, batches)
@@ -3660,7 +3652,21 @@ class LogWarehouse(
       )
     }
 
-  // The version the parts of table `key` were listed at: the block's base inside a transaction
+  override def readNow(key: String): Option[TableRead] =
+    val view: CatalogReader = synchronized(staged).fold(catalog.latest)(_.overlay)
+    lookup(view, key).map((id, row) => readOf(view, id, row))
+
+  private def readOf(view: CatalogReader, id: LogId, row: TableRow): LogTableRead = LogTableRead(
+    catalog.protocol.id,
+    catalog.branch,
+    id,
+    nameIn(view, row),
+    view.seq,
+    row.schemaVersion
+  )
+
+  // The version the parts of table `key` were last listed at, for a write that gives no `reads`:
+  // the block's base inside a transaction
   private def listedBase(key: String): Long = synchronized(
     staged.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base)
   )
@@ -3720,15 +3726,17 @@ class LogWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)
     else
-      val open = synchronized(staged)
-      val base = listedBase(key)
+      val open      = synchronized(staged)
+      val listedSeq = listedBase(key)
       committed(key) { (tx, view) =>
         val (id, row) = require(view, key)
+        val base      = readAt(view, key, reads).fold(listedSeq)(_.min(tx.base))
         val t         = tx.ref(id)
         // Inside a transaction block, the parts were listed from the staged changes
         val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)

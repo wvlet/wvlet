@@ -313,7 +313,8 @@ class IcebergWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): ManagedTable =
     if files.nonEmpty then
       IcebergWriter.write(

@@ -106,7 +106,8 @@ trait Warehouse:
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable = append(key, schema, batches)
 
   /**
@@ -120,15 +121,22 @@ trait Warehouse:
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
     * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
     * changes; a warehouse that knows the statistics of its files may let a concurrent write of
-    * files that can't hold such rows commit before it
+    * files that can't hold such rows commit before it. `reads` are those given to [[parts]]
     */
   def replaceFiles(
       key: String,
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter] = None
+      filter: Option[ParquetFilter] = None,
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable
+
+  /**
+    * The version of table `key` that a statement starting now reads, to give to [[parts]] and to
+    * the write of what it found. None for a warehouse that detects no conflicts
+    */
+  def readNow(key: String): Option[TableRead] = None
 
   /**
     * The table's data files as parts that read with the table's schema, and a function that closes

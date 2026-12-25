@@ -586,6 +586,25 @@ class LogConcurrentCommandsTest extends UniTest:
     contentOf(db.reopened().table("t")) shouldBe Seq(5L -> 50L)
   }
 
+  test("should check a write from the version it listed, whatever another statement listed") {
+    val db         = Database(_.replace("t", schema, batches(1L -> 10L)))
+    val w          = db.first
+    val read       = w.readNow("t").toSeq
+    val (parts, _) = w.parts("t", schema, None, read)
+    db.second.append("t", schema, batches(2L -> 20L))
+    // Another statement of the same session
+    w.parts("t", schema, None, w.readNow("t").toSeq)
+    isConflict(
+      intercept[WvletLangException](
+        w.replaceFiles("t", schema, parts.map(_.filePath), batches(1L -> 11L), None, read)
+      )
+    )
+    isConflict(
+      intercept[WvletLangException](w.insertUnmatched("t", schema, batches(2L -> 21L), None, read))
+    )
+    contentOf(db.reopened().table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L)
+  }
+
   test("should not overwrite a concurrent update in a keyed append that reads its table") {
     // Adds 1 to the value of every row
     val next = Project(

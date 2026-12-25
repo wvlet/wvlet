@@ -1158,7 +1158,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     // A subquery reads the registered version of this table, so its files must be of that one
     val subquery       = Planner.hasSubquery(cond)
     val reads          = table.read.filter(_ => subquery).toSeq
-    val (parts, close) = wh(name).parts(name, schema, filter, reads)
+    val listed         = reads ++ wh(name).readNow(name)
+    val (parts, close) = wh(name).parts(name, schema, filter, listed)
     // The rows of one file go by a name of their own, so that a subquery still reads all of them
     val (partName, rows) =
       if subquery then
@@ -1197,7 +1198,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             touched
               .flatMap(_._2)
               .map(b => castBatch(b, schema, schema, identityOf(schema), nulls(schema))),
-            filter
+            filter,
+            listed
           )
         )
     finally
@@ -1277,7 +1279,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         }
         .reduceOption(_ && _)
       val catalogFilter  = keyFilter.filter(_ => catalogPruning)
-      val (parts, close) = wh(name).parts(name, schema, catalogFilter, reads)
+      val listed         = reads ++ wh(name).readNow(name)
+      val (parts, close) = wh(name).parts(name, schema, catalogFilter, listed)
       try
         val matched = mutable.HashSet.empty[Seq[Any]]
         // Files with a matching key are read in full and rewritten with the updates
@@ -1312,9 +1315,11 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
-          register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
+          register(wh(name).insertUnmatched(name, schema, written, catalogFilter, listed))
         else
-          register(wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter))
+          register(
+            wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter, listed)
+          )
       finally
         close()
       end try
@@ -1390,7 +1395,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val catalogFilter = keyFilter.filter(_ => catalogPruning)
         // A clause's subquery may read this table too
         val clauseReads    = m.read.filter(_ => clauses.exists(Planner.hasSubquery))
-        val (parts, close) = wh(name).parts(name, schema, catalogFilter, reads ++ clauseReads)
+        val listed         = reads ++ clauseReads ++ wh(name).readNow(name)
+        val (parts, close) = wh(name).parts(name, schema, catalogFilter, listed)
         try
           val candidates = parts.filter { part =>
             allRows ||
@@ -1433,7 +1439,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               wh(name).changedNothing(name, catalogFilter)
             table
           else if touched.isEmpty then
-            register(wh(name).insertUnmatched(name, schema, written, catalogFilter))
+            register(wh(name).insertUnmatched(name, schema, written, catalogFilter, listed))
           else
             register(
               wh(name).replaceFiles(
@@ -1441,7 +1447,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 schema,
                 touched.map(candidates(_).filePath),
                 written,
-                catalogFilter
+                catalogFilter,
+                listed
               )
             )
         finally
@@ -1491,8 +1498,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         .toIndexedSeq
     val oldSchema = Schema(schema.fields :+ Field(pos, PType.Int64))
     val overlay   = catalog
-      .overlay(MemTable(oldName, oldSchema, Seq(toBatch(oldSchema, oldRows))))
-      .overlay(MemTable(newName, unqualified(result.schema), result.batches))
+      .overlay(oldName, MemTable(oldName, oldSchema, Seq(toBatch(oldSchema, oldRows))))
+      .overlay(newName, MemTable(newName, unqualified(result.schema), result.batches))
     val plan = wvlet
       .lang
       .compiler

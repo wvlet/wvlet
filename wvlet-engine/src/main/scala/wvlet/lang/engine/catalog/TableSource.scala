@@ -2973,16 +2973,30 @@ class EngineCatalog:
     * A copy of this catalog, with the same naming, where `source` replaces the table of its name:
     * for running a query over one part of a table
     */
-  def overlay(source: TableSource): EngineCatalog = overlay(source.name, source)
+  def overlay(source: TableSource): EngineCatalog =
+    val c = copyOfTables()
+    c.register(source)
+    c
 
-  /** [[overlay]] with `source` under `name`, whatever its own name is */
+  /**
+    * A copy of this catalog where a reference to exactly `name` reads `source`, whatever the scheme
+    * that names the other tables ([[withNameKey]])
+    */
   def overlay(name: String, source: TableSource): EngineCatalog =
+    val c = copyOfTables()
+    c.overlaid += name.toLowerCase -> source
+    c
+
+  // Tables that a reference names exactly, before `nameKey` applies
+  private var overlaid = Map.empty[String, TableSource]
+
+  private def copyOfTables(): EngineCatalog =
     val c = EngineCatalog()
     tables.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns
-    c.tables(name.toLowerCase) = source
+    c.overlaid = overlaid
     c
 
   /**
@@ -3000,13 +3014,16 @@ class EngineCatalog:
     * The table a reference (`name`, qualified as `fullName`) points to. A registered table comes
     * first, then a built-in benchmark table (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]])
     */
-  def lookup(name: String, fullName: String): Option[TableSource] =
-    nameKey match
-      case Some(key) =>
-        find(key(fullName)).orElse(BenchmarkCatalogs.find(fullName))
-      case None =>
-        // A qualified reference names its table exactly; the bare name is the fallback
-        find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
+  def lookup(name: String, fullName: String): Option[TableSource] = overlaid
+    .get(fullName.toLowerCase)
+    .orElse {
+      nameKey match
+        case Some(key) =>
+          find(key(fullName)).orElse(BenchmarkCatalogs.find(fullName))
+        case None =>
+          // A qualified reference names its table exactly; the bare name is the fallback
+          find(fullName).orElse(BenchmarkCatalogs.find(fullName)).orElse(find(name))
+    }
 
   /** Whether a view is registered */
   def hasViews: Boolean = tables.synchronized(
