@@ -90,6 +90,15 @@ object ParquetFooterCache:
         stats = s
       s
 
+  private[engine] object Entry:
+    /** The footer of `f`, counting the column chunks it describes */
+    def of(f: ParquetFile, size: Long, lastModified: Long): Entry = Entry(
+      size,
+      lastModified,
+      f.metadata,
+      f.rowGroups.iterator.map(_.columns.size.toLong).sum
+    )
+
   /**
     * A file opened through the cache: `entry` is set when its footer is cached, `hit` when reused
     */
@@ -99,13 +108,10 @@ object ParquetFooterCache:
       .map(_.columnStatistics(file))
       .getOrElse(file.columnStatistics)
 
-  // Access-ordered, so that the eldest entry is the least recently used
-  private val entries = java.util.LinkedHashMap[String, Entry](16, 0.75f, true)
-  // The column chunks of the kept entries
-  private var chunks = 0L
+  private val entries = FooterLru[String, Entry](_.chunks)
 
   /** The column chunks the kept footers describe */
-  def keptChunks: Long = entries.synchronized(chunks)
+  def keptChunks: Long = entries.keptChunks
 
   /** Keep `e` for `path`, evicting the least recently used entries over the limits */
   private[engine] def keep(
@@ -113,16 +119,7 @@ object ParquetFooterCache:
       e: Entry,
       maxEntries: Int = MaxEntries,
       maxChunks: Long = MaxChunks
-  ): Unit = entries.synchronized {
-    Option(entries.put(path, e)).foreach(old => chunks -= old.chunks)
-    chunks += e.chunks
-    val it = entries.entrySet().iterator()
-    while (entries.size() > maxEntries || chunks > maxChunks) && it.hasNext do
-      val eldest = it.next()
-      if eldest.getKey != path then
-        chunks -= eldest.getValue.chunks
-        it.remove()
-  }
+  ): Unit = entries.put(path, e, maxEntries, maxChunks)
 
   /**
     * The version (size, last-modified epoch milliseconds) of the local file at `path`, or None when
@@ -165,22 +162,17 @@ object ParquetFooterCache:
       case None =>
         Opened(read(path), None, false)
       case Some((size, mtime)) =>
-        val cached = entries.synchronized(entries.get(path))
+        val cached = entries.get(path).orNull
         if cached != null && cached.size == size && cached.lastModified == mtime then
           Opened(Parquet.open(path, cached.metadata), Some(cached), true)
         else
           // Parse outside the lock, so that opening other files doesn't wait
           val f = read(path)
           if isRecentWrite(mtime) then
-            entries.synchronized(Option(entries.remove(path)).foreach(old => chunks -= old.chunks))
+            entries.remove(path)
             Opened(f, None, false)
           else
-            val e = Entry(
-              size,
-              mtime,
-              f.metadata,
-              f.rowGroups.iterator.map(_.columns.size.toLong).sum
-            )
+            val e                       = Entry.of(f, size, mtime)
             val (maxEntries, maxChunks) = processLimits
             keep(path, e, maxEntries, maxChunks)
             Opened(f, Some(e), false)
@@ -258,14 +250,11 @@ object ParquetFooterCache:
       SourceIO.isDirectory(s"${ds.root.stripSuffix("/")}/_delta_log")
 
   /** Whether `path` has a cached footer (for tests) */
-  def contains(path: String): Boolean = entries.synchronized(entries.containsKey(path))
+  def contains(path: String): Boolean = entries.contains(path)
 
   /** Drop every cached footer */
   def clear(): Unit =
-    entries.synchronized {
-      entries.clear()
-      chunks = 0
-    }
+    entries.clear()
     datasetSchemas.synchronized(datasetSchemas.clear())
 
 end ParquetFooterCache

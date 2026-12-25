@@ -452,6 +452,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ParquetFooterCacheTest checks the limits with and without the flag
     Optimization.ParquetFooterCacheChunks ->
       "Changes how many parsed Parquet footers are kept, not the plan",
+    // RemoteDatasetScanTest checks the limits, and the requests of a glob of more than 256 files
+    Optimization.RemoteFooterCacheChunks ->
+      "Changes how many footers of remote files are kept, not the plan",
     // ParquetFooterCacheTest checks that a folder's schema is kept until a file changes
     Optimization.ParquetDatasetSchemaCache ->
       "Changes how often a folder's footers are parsed for its schema, not the plan",

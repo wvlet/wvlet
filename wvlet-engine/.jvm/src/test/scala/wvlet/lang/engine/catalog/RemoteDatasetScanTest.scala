@@ -256,6 +256,34 @@ class RemoteDatasetScanTest extends UniTest:
     server.count("HEAD") shouldBe 0
   }
 
+  test("should keep the footers of a glob of more than 256 files across queries") {
+    fresh()
+    val small = Files.readAllBytes(parquet("small.parquet", 10, 0))
+    val n     = RemoteFiles.MaxEntries + 44
+    (0 until n).foreach(i =>
+      server.put(f"/bucket/wide/${i}%03d.parquet", small, Some(s"\"w${i}\""))
+    )
+    // A read of a file's last bytes opens its footer
+    def footerReads = server
+      .requests
+      .asScala
+      .count(r =>
+        r.method == "GET" && r.headers.get("range").exists(_.endsWith(s"-${small.length - 1}"))
+      )
+    val q = "from 's3://bucket/wide/*.parquet' agg id.sum as t"
+    run(q) shouldBe Seq(Seq(45L * n))
+    footerReads >= n shouldBe true
+    server.requests.clear()
+    run(q) shouldBe Seq(Seq(45L * n))
+    footerReads shouldBe 0
+  }
+
+  test("should bound remote footers by files alone without remote_footer_cache_chunks") {
+    RemoteFiles.footerLimits(byChunks = true) shouldBe
+      (ParquetFooterCache.MaxEntries, ParquetFooterCache.MaxChunks)
+    RemoteFiles.footerLimits(byChunks = false) shouldBe (RemoteFiles.MaxEntries, Long.MaxValue)
+  }
+
   test("should fail a query whose file of a glob is replaced after the listing") {
     fresh()
     // Once the listing is answered

@@ -151,13 +151,13 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 
 ## Parquet footer cache
 
-- `ParquetFooterCache` (`catalog/`) keeps parsed footers of local Parquet files, process-wide, LRU up to 256 files. Behind `parquet_footer_cache` (on by default).
+- `ParquetFooterCache` (`catalog/`) keeps parsed footers of local Parquet files, process-wide, LRU up to 8,192 files and 4 million column chunks (row groups times columns), or 256 files without `parquet_footer_cache_chunks`. Behind `parquet_footer_cache` (on by default).
 - An entry is valid while the file's size and last-modified time match a stat taken before the footer read. Symbolic links, files without an mtime, and files modified within the last 10 seconds are not cached, as DuckDB's `parquet_metadata_cache` does for coarse mtimes.
 - Scans use it when `ScanSpec.footerCache` is set (from the toggle at lowering); planning reads when the `ParquetSource` was built with `footerCache` (file paths in queries). Other callers parse as before.
 - `ParquetSource.estimatedDistinct` caches estimates per (path, column) with the file version from the same stat helper (`ParquetFooterCache.fileVersion`), LRU up to 4096 entries. `ParquetSource.valueCounts` (string value samples from up to 4 row groups, for `string_value_selectivity`) caches the same way in its own LRU of 512 entries. `ParquetSource.keyRunLength` (the mean run of equal consecutive values in the same sampled row groups, for integer, date and string columns) shares the distinct-count LRU. A changed version recomputes; files the footer cache skips are estimated once per `ParquetSource` (one query), not shared. It validates with or without the toggle. A source reads the file version at most once per second (`ParquetSource.VersionRecheckNanos`): join ordering asks for estimates thousands of times per query, and a stat per call took most of TPC-DS q64's planning time.
 - `ParquetFooterReader` decodes the row groups of a local footer directly and leaves the rest of it, and any footer it doesn't fully understand, to uni (`parquet_direct_footer`). `ParquetFooterReaderTest` compares it with uni on every Parquet file under spec and on damaged footers.
 - `ColumnSample` computes a column's distinct strings and run lengths for the planner without building strings, and the row groups sampled are read in parallel (`parallel_column_samples`). Estimates are the same with the toggle off, so plans don't depend on it.
-- Footers of remote files are cached by `RemoteFiles` instead ([remote files](#remote-files)).
+- Footers of remote files are cached by `RemoteFiles` instead ([remote files](#remote-files)), in a cache of their own with the same limits (`FooterLru`), or 256 files without `remote_footer_cache_chunks`. Both `_chunks` toggles are read once per process, not per query. Only a file with a strong ETag keeps its footer across queries.
 
 ## Remote files
 
