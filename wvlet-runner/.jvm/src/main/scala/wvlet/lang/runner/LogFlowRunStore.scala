@@ -427,6 +427,10 @@ class LogFlowRunStore(
         catch
           case NonFatal(e) =>
             warn(s"Failed to clean up the flow run log: ${e.getMessage}")
+          case e: Throwable =>
+            // Ends this thread, not the cleanups of later roots
+            cleanups.set(0)
+            throw e
         asked = cleanups.addAndGet(-asked)
 
   /** Whether a root is being written, for tests */

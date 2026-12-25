@@ -127,7 +127,7 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     try
       // The third root is the first one with an older one to delete
       commits(store, interval * 3)
-      started.await()
+      started.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
       commits(store, interval)
     finally
       goOn.countDown()
