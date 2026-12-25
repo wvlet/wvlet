@@ -27,6 +27,7 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 5](./groups-hold-rows.md), you learn how `group by` and `agg` compute one value from many rows.
 - In [Chapter 6](./windows-keep-rows.md), you learn how a window function computes a value from many rows and keeps every row.
 - In [Chapter 7](./joins-pair-rows.md), you learn how many rows a `join` returns, and how to put the rows of two tables together.
+- In [Chapter 8](./values-in-values.md), you learn how one value can hold a list or a set of named values.
 
 The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
