@@ -330,7 +330,7 @@ When the window moves, for example on the next day, the build deletes the rows t
 
 ### When a model rebuilds
 
-Right and full joins, window functions without `partition by`, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation. A model also rebuilds:
+Right and full joins, window functions without `partition by` or over the result of another window function, `with` clauses, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation. A model also rebuilds:
 
 - When an upstream `table` model was rebuilt in the same build. An upstream incremental model that has to rebuild passes on only the rows that differ from its previous result, so the models reading it still refresh incrementally, unless its table is large (over 32 MiB), its definition changed, or the build uses `--full-refresh`.
 - When a refresh would read more than half as much data as a rebuild (`too many changes`).
@@ -413,6 +413,26 @@ Set a place for the history before you rely on it: `wvlet build` warns when it g
 :::
 
 Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. As with every model, `wvlet run` and the REPL inline a snapshot instead of reading its table, so there it returns only the current rows of the source. To query the history, read the table by its qualified name, such as `from main.customer_history`, with the profile you build with.
+
+## Check that sources are fresh {#source-freshness}
+
+A build succeeds even when the job that loads a source has stopped, and then your tables quietly show old data. To catch this, compare the newest load time in the source with the current time in a [test](test-syntax.md), for example in `freshness/orders.wv`:
+
+```wvlet
+-- Orders arrive every hour
+from raw.orders
+agg updated_at.max as last_loaded_at
+select last_loaded_at > now() - '6 hours':duration as is_fresh
+test _.rows should be [[true]]
+```
+
+Run it before the build, so that a stale source stops the job:
+
+```bash
+wvlet run -f freshness/orders.wv && wvlet build
+```
+
+The test also fails when the source is empty. `now()` is in UTC, so compare it with a column in UTC. To run the check on a schedule, or to send an alert when it fails, call both commands from your scheduler.
 
 ## Projects and `wvlet.json` {#projects}
 
@@ -577,6 +597,8 @@ The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (
 Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, the model definition to write, and the models it reads, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet. An AI agent can do the rewrite: `wvlet skill show dbt-migration` prints the guide it follows, with dbt-to-Wvlet mappings for macros and `dbt_utils`.
 :::
 
+SQL's `a || b` isn't converted either, because it differs from Wvlet's `+`: `||` returns NULL when either side is NULL, and [`+` counts NULL as an empty string](expressions.md#concatenate-strings). Write `a + b`, or `if a is null or b is null then null else a + b` where a side can be NULL and the result must be too.
+
 After fixing the TODOs, build and test the project:
 
 ```bash
@@ -658,14 +680,14 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Right and full joins are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
-| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
+| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
-| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends, and `test` queries for the others |
-| Test `severity` | [`test_severity: 'warn'`](#data-tests) on the model |
+| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests), which `wvlet import dbt` writes |
+| Test `severity` | [`test_severity: 'warn'`](#data-tests), set per model |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()` and `--vars` | [`var.<name>`](#variables) with typed defaults in `wvlet.json`, and `--var name=value` |

@@ -140,6 +140,16 @@ object CatalogCodec:
   def setsProperties(op: LogOperation): Boolean =
     op.tag == OpTag.SetProperties || op.tag == OpTag.CreateWorkspace
 
+  /** Whether `op` sets the history mark of a table mirrored from an OLTP store */
+  def setsMirrorMark(op: LogOperation): Boolean =
+    op.tag == OpTag.SetProperties && (
+      decode(op) match
+        case SetProperties(_, props) =>
+          props.contains(OltpMirror.markProperty)
+        case _ =>
+          false
+    )
+
   /** Whether `op` is a `MergeFrom` */
   def isMergeFrom(op: LogOperation): Boolean = op.tag == OpTag.MergeFrom
 

@@ -1,0 +1,7 @@
+model revenue_by_country with { materialized: 'incremental' } = {
+  from fct_orders
+  left join stg_customers on fct_orders.customer_id = stg_customers.customer_id
+  where status in ('completed', 'shipped')
+  group by coalesce(country_code, 'unknown') as country_code
+  agg _.count as orders, paid_amount.sum as revenue
+}
