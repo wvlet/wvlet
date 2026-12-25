@@ -449,4 +449,14 @@ class DbtImporterTest extends UniTest:
     r.files("tests/a.wv") shouldContain "-- not_null:\n--   where: id > 0\n--   severity: warn"
   }
 
+  test("should convert the decimal column types of seeds") {
+    val r = convert(
+      "seeds/prices.csv" -> "id,price\n1,1.5\n",
+      "seeds/schema.yml" ->
+        "seeds:\n  - name: prices\n    config: {column_types: {price: 'numeric(16, 2)'}}\n"
+    )
+    r.todos shouldBe Nil
+    r.files("seeds/prices.wv") shouldContain "[1, '1.5'::decimal[16,2]]"
+  }
+
 end DbtImporterTest

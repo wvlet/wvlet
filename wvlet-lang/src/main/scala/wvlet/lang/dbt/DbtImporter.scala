@@ -960,7 +960,12 @@ object DbtImporter extends LogSupport:
         case "timestamp" =>
           Some("timestamp")
         case _ if t.matches("(decimal|numeric)\\s*\\(\\s*[0-9]+\\s*,\\s*[0-9]+\\s*\\)") =>
-          Some(t.replace("numeric", "decimal").replaceAll("\\s", ""))
+          Some(
+            t.replace("numeric", "decimal")
+              .replaceAll("\\s", "")
+              .replace('(', '[')
+              .replace(')', ']')
+          )
         case _ =>
           None
 
@@ -1043,13 +1048,19 @@ object DbtImporter extends LogSupport:
               s"""  from [
                  |    ${values}
                  |  ] as ${ident(name)}(${columns.map(ident).mkString(", ")})""".stripMargin
-          out(file) =
+          val seed =
             s"""${header("seed", path)}
                |${modelHead}
                |${body}
                |}
                |""".stripMargin
-          defined += ident(name)
+          parses(seed) match
+            case Left(reason) =>
+              todo(file, path, reason)
+              out(file) = todoFile("seed", path, text, reason)
+            case Right(_) =>
+              out(file) = seed
+              defined += ident(name)
       end match
 
     end convertSeed
