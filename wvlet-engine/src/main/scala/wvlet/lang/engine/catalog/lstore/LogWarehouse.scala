@@ -2782,7 +2782,11 @@ class LogWarehouse(
     * Declares a text index as [[createTextIndex]] does, without building it, so it can be staged in
     * a transaction block. Writes nothing when the table already declares it
     */
-  def declareTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): Unit =
+  def declareTextIndex(
+      key: String,
+      columns: Seq[String],
+      analyzer: TextAnalyzer
+  ): TextIndexSettings =
     declareIndex(TextIndexes, key, columns) { (table, column) =>
       if LogWarehouse.ptypeOf(column.dataType) != PType.Str then
         throw StatusCode
@@ -2795,59 +2799,89 @@ class LogWarehouse(
 
   /**
     * Declares a vector index on a column of lists of numbers of table `key`, for searches by
-    * `metric`, in place of the one it has, and builds it for the table's files (`call
+    * `metric`, beside those it has, and builds it for the table's files (`call
     * create_vector_index(...)`)
     */
   def createVectorIndex(key: String, column: String, metric: VectorMetric): IndexBuild =
     createIndex(VectorIndexes, key)(declareVectorIndex(key, column, metric))
 
   /** Declares a vector index as [[createVectorIndex]] does, also in a transaction block */
-  def declareVectorIndex(key: String, column: String, metric: VectorMetric): Unit =
-    declareIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
-      LogWarehouse.ptypeOf(column.dataType) match
-        case PType.ListT(e) if e.isNumeric =>
-          ()
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"A vector index needs a column of lists of numbers, but ${column.name} of " +
-                s"${table} is ${column.dataType}"
-            )
-    }(ids => VectorIndexSettings(ids.head, metric))
+  def declareVectorIndex(key: String, column: String, metric: VectorMetric): VectorIndexSettings =
+    declareIndex(VectorIndexes, key, Seq(column))(checkVectorColumn)(ids =>
+      VectorIndexSettings(ids.head, metric)
+    )
+
+  /**
+    * Declares these vector indexes, each a column and a metric, in place of all that table `key`
+    * has, without building them, also in a transaction block. Writes nothing when the table already
+    * declares them and no other
+    */
+  def declareVectorIndexes(key: String, indexes: Seq[(String, VectorMetric)]): Unit =
+    val kind = VectorIndexes
+    commit(key) { (tx, view) =>
+      val (id, row) = require(view, key)
+      val settings  = indexes.map((column, metric) =>
+        VectorIndexSettings(columnIds(view, id, row, Seq(column))(checkVectorColumn).head, metric)
+      )
+      val same =
+        !kind.isUnknown(row.properties) && kind.declared(row.properties).toSet == settings.toSet
+      if !same then
+        stageDeclaration(tx, kind, id, row, kind.declareOnly(settings))
+    }
+    touch(key)
+
+  private def checkVectorColumn(table: String, column: ColumnRow): Unit =
+    LogWarehouse.ptypeOf(column.dataType) match
+      case PType.ListT(e) if e.isNumeric =>
+        ()
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A vector index needs a column of lists of numbers, but ${column.name} of " +
+              s"${table} is ${column.dataType}"
+          )
 
   // Declares the index with `declare`, and builds it
-  private def createIndex(kind: TableIndex, key: String)(declare: => Unit): IndexBuild =
+  private def createIndex(kind: TableIndex, key: String)(declare: => kind.Settings): IndexBuild =
     outsideBlock(s"create_${kind.kind}_index")
-    declare
+    val settings = declare
     declarationChanged(key)
-    buildIndex(kind, key)
+    val view      = catalog.latest
+    val (id, row) = require(view, key)
+    buildIndexes(kind, view, id, row, rebuild = false)(Seq(settings))
+
+  // The ids of the columns, each checked with `check`
+  private def columnIds(view: CatalogReader, id: LogId, row: TableRow, columns: Seq[String])(
+      check: (String, ColumnRow) => Unit
+  ): Seq[Int] = columns.map { name =>
+    val (columnId, c) = view
+      .schema(id)
+      .find(_._2.name.equalsIgnoreCase(name))
+      .getOrElse(
+        throw StatusCode.COLUMN_NOT_FOUND.newException(s"Table ${row.name} has no column ${name}")
+      )
+    check(row.name, c)
+    columnId
+  }
 
   // Declares the index with the settings of the columns' ids
   private def declareIndex(kind: TableIndex, key: String, columns: Seq[String])(
       checkColumn: (String, ColumnRow) => Unit
-  )(settingsOf: Seq[Int] => kind.Settings): Unit =
+  )(settingsOf: Seq[Int] => kind.Settings): kind.Settings =
+    var declared = Option.empty[kind.Settings]
     commit(key) { (tx, view) =>
       val (id, row) = require(view, key)
-      val ids       = columns.map { name =>
-        val (columnId, c) = view
-          .schema(id)
-          .find(_._2.name.equalsIgnoreCase(name))
-          .getOrElse(
-            throw StatusCode
-              .COLUMN_NOT_FOUND
-              .newException(s"Table ${row.name} has no column ${name}")
-          )
-        checkColumn(row.name, c)
-        columnId
-      }
+      val ids       = columnIds(view, id, row, columns)(checkColumn)
       if ids.isEmpty then
         throw StatusCode.INVALID_ARGUMENT.newException(s"A ${kind.kind} index needs a column")
       val settings = settingsOf(ids)
+      declared = Some(settings)
       if !kind.declared(row.properties).contains(settings) then
-        stageDeclaration(tx, kind, id, row, kind.encode(settings))
+        stageDeclaration(tx, kind, id, row, kind.declare(row.properties, settings))
     }
     touch(key)
+    declared.get
 
   end declareIndex
 
@@ -2867,6 +2901,9 @@ class LogWarehouse(
               .name} is mirrored from an OLTP source, and only its subscriber writes it: " +
             s"set its ${kind.kind} index in the mirror's configuration"
         )
+    // The declaration holds the other indexes too, as this transaction read them
+    if kind.allowsSeveral then
+      tx.requireUnchanged(tx.ref(id), kind.property)
     tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> declaration))))
 
   // Whether the configuration of the table's mirror is what declares its indexes
@@ -2874,12 +2911,39 @@ class LogWarehouse(
     OltpMirror.mirrorOf(row.properties).isDefined
 
   /**
-    * Takes back the declaration of table `key`'s index of `kind` (`call drop_<kind>_index(...)`);
-    * false when it has none. Garbage collection deletes its files
+    * Takes back the declarations of all indexes of `kind` of table `key` (`call
+    * drop_<kind>_index(...)`); false when it has none. Garbage collection deletes their files
     */
   def dropIndex(kind: TableIndex, key: String): Boolean =
+    dropping(kind, key)(undeclareIndex(kind, key))
+
+  /**
+    * Drops the vector indexes of table `key` on this column and by this metric, each of them any
+    * when None, as [[dropIndex]] does
+    */
+  def dropVectorIndex(key: String, column: Option[String], metric: Option[VectorMetric]): Boolean =
+    if column.isEmpty && metric.isEmpty then
+      dropIndex(VectorIndexes, key)
+    else
+      dropping(VectorIndexes, key) {
+        val (id, row) = require(current, key)
+        val columnId  = column.map(c => columnIds(current, id, row, Seq(c))((_, _) => ()).head)
+        def isGone(s: VectorIndexSettings): Boolean =
+          columnId.forall(_ == s.columnId) && metric.forall(_ == s.metric)
+        val has = VectorIndexes.declared(row.properties).exists(isGone)
+        if has then
+          commit(key) { (tx, view) =>
+            val (id, row) = require(view, key)
+            val left      = VectorIndexes.undeclare(row.properties)(isGone)
+            stageDeclaration(tx, VectorIndexes, id, row, left)
+          }
+          touch(key)
+        has
+      }
+
+  private def dropping(kind: TableIndex, key: String)(undeclare: => Boolean): Boolean =
     outsideBlock(s"drop_${kind.kind}_index")
-    val dropped = undeclareIndex(kind, key)
+    val dropped = undeclare
     if dropped then
       declarationChanged(key)
     dropped
@@ -2896,50 +2960,63 @@ class LogWarehouse(
     has
 
   /**
-    * Builds the index of `kind` of table `key` for the files of its latest version that lack it, or
-    * with `rebuild` for all of them (`call build_<kind>_index(...)`)
+    * Builds the indexes of `kind` of table `key` for the files of its latest version that lack
+    * them, or with `rebuild` for all of them (`call build_<kind>_index(...)`)
     */
   def buildIndex(kind: TableIndex, key: String, rebuild: Boolean = false): IndexBuild =
     outsideBlock(s"build_${kind.kind}_index")
     val view      = catalog.latest
     val (id, row) = require(view, key)
-    val settings  = kind
-      .of(row.properties, view.schema(id))
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Table ${row.name} has no ${kind.kind} index: " + (
-              if isInMirrorConfig(row) then
-                "its mirror's configuration declares one, with the next changes the mirror copies"
-              else
-                s"declare one with create_${kind.kind}_index"
-            )
+    val settings  = kind.of(row.properties, view.schema(id))
+    if settings.isEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Table ${row.name} has no ${kind.kind} index: " + (
+            if isInMirrorConfig(row) then
+              "its mirror's configuration declares one, with the next changes the mirror copies"
+            else
+              s"declare one with create_${kind.kind}_index"
           )
-      )
-    val files = view.files(id).map(_._2.file)
-    val todo  =
-      if rebuild then
-        OpenedSegments.clear()
-        files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
-      else
-        lacking(files, settings)
-    val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
-    IndexBuild(
-      row.name,
-      view
-        .schema(id)
-        .collect {
-          case (c, column) if settings.columnIds.contains(c) =>
-            column.name
-        },
-      kind.describe(settings),
-      files.size,
-      todo.size,
-      bytes.sum
-    )
+        )
+    buildIndexes(kind, view, id, row, rebuild)(settings)
 
   end buildIndex
+
+  private def buildIndexes(
+      kind: TableIndex,
+      view: CatalogReader,
+      id: LogId,
+      row: TableRow,
+      rebuild: Boolean
+  )(indexes: Seq[kind.Settings]): IndexBuild =
+    if rebuild then
+      OpenedSegments.clear()
+    val files   = view.files(id).map(_._2.file)
+    val columns = view.schema(id)
+    IndexBuild(
+      row.name,
+      files.size,
+      indexes.map { settings =>
+        val todo =
+          if rebuild then
+            files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
+          else
+            lacking(files, settings)
+        val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
+        BuiltIndex(
+          columns.collect {
+            case (c, column) if settings.columnIds.contains(c) =>
+              column.name
+          },
+          kind.describe(settings),
+          todo.size,
+          bytes.sum
+        )
+      }
+    )
+
+  end buildIndexes
 
   // The files that can have a segment of `settings`, and don't
   private def lacking(files: Seq[DataFile], settings: IndexSettings): Seq[DataFile] =
@@ -2957,33 +3034,33 @@ class LogWarehouse(
       }
 
   /**
-    * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
+    * Builds the indexes of `kind` of table `key`, if it has any, for the files that a write just
     * added, outside a transaction block ([[TableIndex.buildToggle]]). It looks from the newest file
     * back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a segment, so a
     * write to a table of many files asks for few of them. It builds from the oldest of them on, and
     * goes on after a file that fails, so that a build that stops leaves no gap behind newer files,
     * where the next one wouldn't look. After [[LogWarehouse.MaxIndexBuildFailures]] failures in a
-    * row it stops, as the cause isn't one file. Fails at the end if a file did. Returns the number
-    * of files built
+    * row it stops, as the cause isn't one file, and goes on with the next index. Fails at the end
+    * if a file did. Returns the number of segments to build
     */
   def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
       0
     else
-      val view = catalog.latest
-      val todo =
-        for
-          (id, row) <- lookup(view, key).toSeq
-          settings  <- kind.of(row.properties, view.schema(id)).toSeq
-          recent = view.filesAfterRoot(id)
-          // Reading what the root covers costs more, so only when the recent files don't settle it
-          found =
-            Iterator(
-              () => recent,
-              () =>
-                val ids = recent.map(_._1).toSet
-                view.files(id).filterNot(f => ids.contains(f._1))
-            ).flatMap(
+      val view   = catalog.latest
+      var failed = Option.empty[Throwable]
+      var count  = 0
+      for (id, row) <- lookup(view, key) do
+        val settings    = kind.of(row.properties, view.schema(id))
+        lazy val recent = view.filesAfterRoot(id)
+        // Reading what the root covers costs more, so only when the recent files don't settle it
+        lazy val older =
+          val ids = recent.map(_._1).toSet
+          view.files(id).filterNot(f => ids.contains(f._1))
+        for index <- settings do
+          val todo =
+            Iterator(() => recent, () => older)
+              .flatMap(
                 _()
                   .sortBy(_._1)
                   .reverseIterator
@@ -2991,33 +3068,33 @@ class LogWarehouse(
                   .filterNot(_.isExternal)
                   .grouped(LogWarehouse.IndexLookback)
               )
-              .map(lacking(_, settings))
+              .map(lacking(_, index))
               .takeWhile(_.nonEmpty)
               .toSeq
               .flatten
-          f <- found
-        yield (f, settings)
-      var failed = Option.empty[Throwable]
-      var inRow  = 0
-      todo
-        .reverseIterator
-        .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
-        .foreach { (f, s) =>
-          try
-            kind.build(catalog.database, f, absolute(f.path), s)
-            inRow = 0
-          catch
-            case NonFatal(e) =>
-              inRow += 1
-              failed match
-                case Some(first) =>
-                  if first ne e then
-                    first.addSuppressed(e)
-                case None =>
-                  failed = Some(e)
-        }
+          count += todo.size
+          var inRow = 0
+          todo
+            .reverseIterator
+            .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
+            .foreach { f =>
+              try
+                kind.build(catalog.database, f, absolute(f.path), index)
+                inRow = 0
+              catch
+                case NonFatal(e) =>
+                  inRow += 1
+                  failed match
+                    case Some(first) =>
+                      if first ne e then
+                        first.addSuppressed(e)
+                    case None =>
+                      failed = Some(e)
+            }
+        end for
+      end for
       failed.foreach(throw _)
-      todo.size
+      count
 
   /**
     * Builds the indexes of the files that a committed write or rewrite of table `key` added, each

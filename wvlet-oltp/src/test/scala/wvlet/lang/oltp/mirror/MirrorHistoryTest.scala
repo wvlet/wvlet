@@ -313,7 +313,7 @@ class MirrorHistoryTest extends UniTest:
       MirrorSubscriber(s, w, c).cut() shouldBe Some(1L)
     }
     val (id, before) = w.catalog.latest.tableNamed("docs").get
-    TextIndexes.declared(before.properties).isDefined shouldBe true
+    TextIndexes.declared(before.properties).size shouldBe 1
     using(OltpStore.inMemory()) { s =>
       commit(s, Seq(4L -> Some(40L)))
       val sub = MirrorSubscriber(s, w, c)
@@ -368,8 +368,10 @@ class MirrorHistoryTest extends UniTest:
       MirrorSubscriber(s, w, config.withTables(Seq(table(after)))).rebuild() shouldBe 1L
       val view      = w.catalog.latest
       val (id, row) = view.tableNamed("docs").get
-      TextIndexes.declared(row.properties) shouldBe None
-      val index = VectorIndexes.declared(row.properties).get
+      TextIndexes.declared(row.properties) shouldBe Nil
+      val indexes = VectorIndexes.declared(row.properties)
+      indexes.size shouldBe 1
+      val index = indexes.head
       index.metric shouldBe VectorMetric.Cosine
       view.schema(id).find(_._1 == index.columnId).map(_._2.name) shouldBe Some("vec")
     }

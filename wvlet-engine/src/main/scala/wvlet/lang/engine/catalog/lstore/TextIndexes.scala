@@ -37,7 +37,8 @@ import scala.collection.mutable
 object TextIndexes extends TableIndex:
   type Settings = TextIndexSettings
 
-  val kind: String = IndexFiles.TextKind
+  val kind: String           = IndexFiles.TextKind
+  def allowsSeveral: Boolean = false
 
   def buildToggle: Optimization = Optimization.LogTextIndexBuild
 

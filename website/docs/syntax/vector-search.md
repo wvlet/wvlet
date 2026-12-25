@@ -73,7 +73,7 @@ Without an index, every search reads the vectors of all rows, so narrow a large 
 
 ## Search a large table through an index
 
-A table in an [L-Store database](../engines/wvlet-engine-lstore.md#vector-index) can have a vector index. Declare it once, for the metric you search by:
+A table in an [L-Store database](../engines/wvlet-engine-lstore.md#vector-index) can have vector indexes. Declare one for each column and metric you search by:
 
 ```wvlet
 call create_vector_index('docs', column: 'embedding')

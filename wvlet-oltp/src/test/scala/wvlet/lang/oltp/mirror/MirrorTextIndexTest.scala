@@ -70,7 +70,7 @@ class MirrorTextIndexTest extends UniTest:
   private def lacking(w: LogWarehouse): Seq[String] =
     val v        = w.catalog.latest
     val (id, r)  = v.tableNamed("docs").get
-    val settings = TextIndexes.declared(r.properties).get
+    val settings = TextIndexes.declared(r.properties).head
     v.files(id)
       .map(_._2.file.path)
       .filter(p => w.catalog.database.info(IndexFiles.pathOf(p, settings).get).isEmpty)
@@ -342,7 +342,7 @@ class MirrorTextIndexTest extends UniTest:
   private def propertiesOf(w: LogWarehouse): Map[String, String] =
     w.catalog.latest.tableNamed("docs").get._2.properties
 
-  private def declared(w: LogWarehouse): Option[TextIndexSettings] = TextIndexes.declared(
+  private def declared(w: LogWarehouse): Seq[TextIndexSettings] = TextIndexes.declared(
     propertiesOf(w)
   )
 
@@ -416,11 +416,11 @@ class MirrorTextIndexTest extends UniTest:
             sub.cut() shouldBe Some(v)
           }
         }
-        declared(w) shouldBe None
+        declared(w) shouldBe Nil
         subscribed(store, w, base.withTables(Seq(docs.withTextIndex(bodyIndex)))) { sub =>
           // Nothing new to copy: the setting waits
           sub.cut() shouldBe None
-          declared(w) shouldBe None
+          declared(w) shouldBe Nil
           intercept[WvletLangException](w.buildIndex(TextIndexes, "docs")).getMessage shouldContain
             "with the next changes the mirror copies"
           // A catch-up in three commits, whose first one declares it
@@ -429,7 +429,7 @@ class MirrorTextIndexTest extends UniTest:
           sub.cut() shouldBe Some(10L)
           w.catalog.head shouldBe head + 3
           declarationsSince(w, head) shouldBe 1
-          declared(w).map(_.analyzer) shouldBe Some(TextAnalyzer.default)
+          declared(w).map(_.analyzer) shouldBe Seq(TextAnalyzer.default)
           sub.awaitCompaction()
           // The files from before the declaration have segments too
           lacking(w) shouldBe Nil
@@ -455,7 +455,7 @@ class MirrorTextIndexTest extends UniTest:
       subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
       commit(store, Seq(4L -> Some(4L)))
       subscribed(store, w, withIndex(bodyIndex))(_.reseed(2L)) shouldBe true
-      declared(w).isDefined shouldBe true
+      declared(w).size shouldBe 1
     }
   }
 
@@ -468,18 +468,18 @@ class MirrorTextIndexTest extends UniTest:
         commit(store, Seq(v * 2 -> Some(v)))
         subscribed(store, w, c)(_.cut()) shouldBe Some(v)
       cut(withIndex(bodyIndex))
-      declared(w).map(_.analyzer) shouldBe Some(TextAnalyzer.default)
+      declared(w).map(_.analyzer) shouldBe Seq(TextAnalyzer.default)
       cut(withIndex(bodyIndex.withTokenizer(porter)))
-      declared(w).map(_.analyzer) shouldBe Some(porter)
+      declared(w).map(_.analyzer) shouldBe Seq(porter)
       lacking(w) shouldBe Nil
       // Without the setting, the index stays
       cut(config)
-      declared(w).map(_.analyzer) shouldBe Some(porter)
+      declared(w).map(_.analyzer) shouldBe Seq(porter)
       lacking(w) shouldBe Nil
       val from = w.catalog.head
       cut(withIndex(MirrorTextIndex.none))
       cut(withIndex(MirrorTextIndex.none))
-      declared(w) shouldBe None
+      declared(w) shouldBe Nil
       declarationsSince(w, from) shouldBe 1
       // And back
       cut(withIndex(bodyIndex))

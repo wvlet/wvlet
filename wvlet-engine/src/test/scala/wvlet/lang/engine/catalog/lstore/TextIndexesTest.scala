@@ -219,7 +219,7 @@ class TextIndexesTest extends UniTest:
             ).isDefined
           }
         }
-        .getOrElse(0)
+        .sum
 
   end TextHistory
 
@@ -250,7 +250,8 @@ class TextIndexesTest extends UniTest:
     w.alter("t", Seq(TableAlteration.RenameColumn("title", "name")), () => Nil, false)
     w.refresh()
     val again = w.buildIndex(TextIndexes, "t")
-    (again.columns, again.files, again.built) shouldBe (Seq("name", "body"), 1, 0)
+    (again.indexes.flatMap(_.columns), again.files, again.built) shouldBe
+      (Seq("name", "body"), 1, 0)
     w.append("t", w.table("t").schema, batch(schema, Seq(Seq(3L, "d", "e"))))
     w.buildNewIndex(TextIndexes, "t") shouldBe 1
     w.buildNewIndex(TextIndexes, "t") shouldBe 0
@@ -580,15 +581,16 @@ class TextIndexesTest extends UniTest:
 
   test("should ignore a declaration it doesn't know") {
     val ok = """{"columns":[1],"tokenizer":"words"}"""
-    TextIndexes.declared(Map(TextIndexes.property -> ok)).isDefined shouldBe true
+    TextIndexes.declared(Map(TextIndexes.property -> ok)).size shouldBe 1
     Seq(
       "",
       "x",
       "[]",
+      s"[${ok}]",
       """{"columns":[],"tokenizer":"words"}""",
       """{"columns":["a"],"tokenizer":"words"}""",
       """{"columns":[1],"tokenizer":"newer"}"""
-    ).foreach(v => TextIndexes.declared(Map(TextIndexes.property -> v)) shouldBe None)
+    ).foreach(v => TextIndexes.declared(Map(TextIndexes.property -> v)) shouldBe Nil)
   }
 
 end TextIndexesTest

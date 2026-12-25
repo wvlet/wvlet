@@ -82,12 +82,12 @@ class MirrorVectorIndexTest extends UniTest:
   private def propertiesOf(w: LogWarehouse): Map[String, String] =
     w.catalog.latest.tableNamed("docs").get._2.properties
 
-  private def declared(w: LogWarehouse): Option[VectorIndexSettings] = VectorIndexes.declared(
+  private def declared(w: LogWarehouse): Seq[VectorIndexSettings] = VectorIndexes.declared(
     propertiesOf(w)
   )
 
-  // The name and the metric of the indexed column
-  private def indexed(w: LogWarehouse): Option[(String, VectorMetric)] =
+  // The name and the metric of each indexed column
+  private def indexed(w: LogWarehouse): Seq[(String, VectorMetric)] =
     val v       = w.catalog.latest
     val columns = v.schema(v.tableId("docs").get).toMap
     declared(w).map(s => columns(s.columnId).name -> s.metric)
@@ -96,10 +96,12 @@ class MirrorVectorIndexTest extends UniTest:
   private def lacking(w: LogWarehouse, kind: TableIndex = VectorIndexes): Seq[String] =
     val v        = w.catalog.latest
     val (id, r)  = v.tableNamed("docs").get
-    val settings = kind.declared(r.properties).get
+    val settings = kind.declared(r.properties)
+    settings.nonEmpty shouldBe true
     v.files(id)
       .map(_._2.file.path)
-      .filter(p => w.catalog.database.info(IndexFiles.pathOf(p, settings).get).isEmpty)
+      .flatMap(p => settings.map(IndexFiles.pathOf(p, _).get))
+      .filter(w.catalog.database.info(_).isEmpty)
 
   /** How many operations of the commits after `from` write the property of the index of `kind` */
   private def declarationsSince(
@@ -188,7 +190,7 @@ class MirrorVectorIndexTest extends UniTest:
         sub.cut() shouldBe Some(1L)
         w.catalog.head shouldBe 1L
         sub.awaitCompaction()
-        indexed(w) shouldBe Some("vec" -> VectorMetric.Cosine)
+        indexed(w) shouldBe Seq("vec" -> VectorMetric.Cosine)
         lacking(w) shouldBe Nil
         w.refresh()
         checkNearest(w.table("docs"), 100, 5) shouldBe true
@@ -222,11 +224,11 @@ class MirrorVectorIndexTest extends UniTest:
             sub.cut() shouldBe Some(v)
           }
         }
-        declared(w) shouldBe None
+        declared(w) shouldBe Nil
         subscribed(store, w, base.withTables(Seq(docs.withVectorIndexes(Seq(vecIndex))))) { sub =>
           // Nothing new to copy: the setting waits
           sub.cut() shouldBe None
-          declared(w) shouldBe None
+          declared(w) shouldBe Nil
           intercept[WvletLangException](w.buildIndex(VectorIndexes, "docs"))
             .getMessage shouldContain "with the next changes the mirror copies"
           // A catch-up in three commits, whose first one declares it
@@ -260,7 +262,7 @@ class MirrorVectorIndexTest extends UniTest:
       subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
       commit(store, Seq(4L -> Some(4L)))
       subscribed(store, w, withIndex(vecIndex))(_.reseed(2L)) shouldBe true
-      declared(w).isDefined shouldBe true
+      declared(w).size shouldBe 1
     }
   }
 
@@ -271,7 +273,7 @@ class MirrorVectorIndexTest extends UniTest:
         v += 1
         commit(store, Seq(v * 2 -> Some(v)))
         subscribed(store, w, c)(_.cut()) shouldBe Some(v)
-        indexed(w) shouldBe expected
+        indexed(w) shouldBe expected.toSeq
         expected.foreach { (column, metric) =>
           lacking(w) shouldBe Nil
           w.refresh()
@@ -294,13 +296,45 @@ class MirrorVectorIndexTest extends UniTest:
     }
   }
 
+  test("should declare several indexes, and drop those that the setting no longer names") {
+    withStore("vector-several") { (store, w) =>
+      val all = Seq(
+        vecIndex,
+        vecIndex.withMetric(VectorMetric.Euclidean),
+        MirrorVectorIndex("other")
+      )
+      var v                                                        = 0L
+      def cut(c: MirrorConfig, expected: MirrorVectorIndex*): Unit =
+        v += 1
+        commit(store, Seq(v * 2 -> Some(v)))
+        subscribed(store, w, c)(_.cut()) shouldBe Some(v)
+        indexed(w) shouldBe expected.map(i => i.column -> i.metric)
+        lacking(w) shouldBe Nil
+        w.refresh()
+        expected.foreach(i => checkNearest(w.table("docs"), v, 3, i.column, i.metric) shouldBe true)
+      cut(withIndex(all*), all*)
+      val from = w.catalog.head
+      // Without a setting, in another order, and with one of them twice, nothing changes
+      cut(config, all*)
+      cut(withIndex(all.reverse*), all*)
+      cut(withIndex(all :+ all.head*), all*)
+      declarationsSince(w, from) shouldBe 0
+      cut(withIndex(all.tail*), all.tail*)
+      declarationsSince(w, from) shouldBe 1
+      // A rebuild keeps those of the old table
+      subscribed(store, w, config)(_.rebuild())
+      indexed(w) shouldBe all.tail.map(i => i.column -> i.metric)
+      cut(withIndex(all.last), all.last)
+    }
+  }
+
   test("should keep an index declared before the first copy without a setting") {
     withStore("vector-before") { (store, w) =>
       w.create("docs", schema, Map.empty, replace = false)
       w.createVectorIndex("docs", "vec", VectorMetric.InnerProduct)
       commit(store, (0L until 20L).map(k => k -> Some(k)))
       subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
-      indexed(w) shouldBe Some("vec" -> VectorMetric.InnerProduct)
+      indexed(w) shouldBe Seq("vec" -> VectorMetric.InnerProduct)
       lacking(w) shouldBe Nil
     }
   }
@@ -318,8 +352,8 @@ class MirrorVectorIndexTest extends UniTest:
       def text = TextIndexes.declared(propertiesOf(w)).map(_.analyzer)
       cut(docs)
       cut(both)
-      text shouldBe Some(TextAnalyzer.default)
-      indexed(w) shouldBe Some("vec" -> VectorMetric.Cosine)
+      text shouldBe Seq(TextAnalyzer.default)
+      indexed(w) shouldBe Seq("vec" -> VectorMetric.Cosine)
       lacking(w) shouldBe Nil
       lacking(w, TextIndexes) shouldBe Nil
       w.refresh()
@@ -336,17 +370,17 @@ class MirrorVectorIndexTest extends UniTest:
           .withTextIndex(bodyIndex.withTokenizer(porter))
           .withVectorIndexes(Seq(vecIndex.withMetric(VectorMetric.Euclidean)))
       )
-      text shouldBe Some(porter)
-      indexed(w) shouldBe Some("vec" -> VectorMetric.Euclidean)
+      text shouldBe Seq(porter)
+      indexed(w) shouldBe Seq("vec" -> VectorMetric.Euclidean)
       lacking(w) shouldBe Nil
       lacking(w, TextIndexes) shouldBe Nil
       cut(docs.withVectorIndexes(MirrorVectorIndex.none))
-      text shouldBe Some(porter)
-      declared(w) shouldBe None
+      text shouldBe Seq(porter)
+      declared(w) shouldBe Nil
       // And one is removed in the cut that declares the other
       cut(docs.withTextIndex(MirrorTextIndex.none).withVectorIndexes(Seq(vecIndex)))
-      text shouldBe None
-      indexed(w) shouldBe Some("vec" -> VectorMetric.Cosine)
+      text shouldBe Nil
+      indexed(w) shouldBe Seq("vec" -> VectorMetric.Cosine)
     }
   }
 
@@ -389,8 +423,8 @@ class MirrorVectorIndexTest extends UniTest:
           finally
             store.close()
         }
-      TextIndexes.declared(propertiesOf(w)).map(_.analyzer) shouldBe text
-      indexed(w) shouldBe vector
+      TextIndexes.declared(propertiesOf(w)).map(_.analyzer) shouldBe text.toSeq
+      indexed(w) shouldBe vector.toSeq
       lacking(w, TextIndexes) shouldBe Nil
       vector.foreach { (column, metric) =>
         lacking(w) shouldBe Nil
@@ -435,10 +469,6 @@ class MirrorVectorIndexTest extends UniTest:
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       e.getMessage shouldContain s"${c} of mirrored table docs"
     }
-    val two = intercept[WvletLangException](
-      docs.withVectorIndexes(Seq(vecIndex, MirrorVectorIndex("other")))
-    )
-    two.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     val texts = docs.withSchema(
       Schema(schema.fields.init :+ Field("other", PType.ListT(PType.Str)))
     )
