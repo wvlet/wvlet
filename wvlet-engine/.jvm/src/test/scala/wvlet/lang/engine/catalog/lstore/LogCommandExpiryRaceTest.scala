@@ -467,4 +467,40 @@ class LogCommandExpiryRaceTest extends UniTest:
     e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
+  test("should delete a dropped table's files after a branch that read them goes during a pass") {
+    // Files that commits name themselves, which only root partition sets list later
+    inline = LogWarehouse.DefaultMaxInlineFileBytes
+    val policy = Some(RetentionPolicy(0, 1, 0))
+    val base   = MemoryLogStorage()
+    LogCatalog.create(base)
+    val w = open(base)
+    w.replace("t", schema, row(1))
+    w.replace("live", schema, row(1))
+    w.catalog.expire(policy, now)
+    w.catalog.createBranch("b")
+    w.drop("t")
+    w.append("live", schema, row(2))
+    val file    = base.list("data/", limit = Int.MaxValue)
+    var stopped = true
+    var forgot  = 0
+    var at      = 1
+    while stopped do
+      val s    = copyOf(base)
+      val pass = Process(s, at)(_.catalog.expire(policy, later))
+      stopped = pass.runToStop()
+      open(s).catalog.dropBranch("b")
+      // A pass that finds the branch gone may fail; the next one starts over
+      pass.finish()
+      // Each process opens from the latest root
+      for i <- 2 to 3 do
+        open(s).catalog.expire(policy, later + i)
+      val left = s.list("data/", limit = Int.MaxValue)
+      (at, left.size) shouldBe (at, file.size - 1)
+      LogCatalogCheck.run(s).issues shouldBe Nil
+      if open(s).catalog.latest.horizon > 0 then
+        forgot += 1
+      at += 1
+    forgot > 10 shouldBe true
+  }
+
 end LogCommandExpiryRaceTest
