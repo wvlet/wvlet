@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.CompilationUnit
@@ -41,11 +42,15 @@ import scala.util.control.NonFatal
   *   The connector that the statement runs on, where the tables are
   * @param findTable
   *   Looks up a table of the engine
+  * @param sources
+  *   The catalog of the engine that a build types source tables with, None when it records no
+  *   definitions
   */
 private[runner] class BuiltModelReader(
     engine: ConnectorConfig,
     context: Context,
-    findTable: TableName => Option[BuiltTable]
+    findTable: TableName => Option[BuiltTable],
+    sources: => Option[Catalog]
 ) extends LogSupport:
   import BuiltModelReader.*
 
@@ -151,16 +156,35 @@ private[runner] class BuiltModelReader(
       )
     TableName(catalog, schema, name.name)
 
+  // The models as a build plans them. The statement is compiled with the tables that models persist
+  // to, which a build hides, so a model that reads one by its schema may have other SQL there
+  private lazy val asBuilt: Option[ModelBuildPlan] =
+    try
+      sources.map(ModelBuildPlan.definitionsOn(context.global.compilerOptions, _))
+    catch
+      case NonFatal(e) =>
+        debug(s"Can't plan the models as a build does: ${e.getMessage}")
+        None
+
+  private def definitionAsBuilt(m: BuildModel): Option[String] =
+    for
+      plan       <- asBuilt
+      model      <- plan.graph.get(m.name)
+      definition <- ModelBuildPlan.definitionOf(model, plan.graph)(using plan.context)
+    yield definition
+
   private def stateOf(m: BuildModel, g: ModelGraph): Known = known.getOrElseUpdate(
     m.name, {
-      val table = findTable(relationOf(m))
-      val state = BuiltModelState.of(
-        m,
-        table,
-        definedAt(m, g),
-        ModelBuildPlan.definitionOf(m, g)(using planContext)
-      )
-      Known(m, table, state)
+      val table                       = findTable(relationOf(m))
+      val recorded                    = table.flatMap(_.recorded).map(_.fingerprint)
+      def fingerprint: Option[String] =
+        val compiled = ModelBuildPlan.definitionOf(m, g)(using planContext)
+        // Planning again compiles the project, so only when the definition seems changed
+        if compiled.isEmpty || compiled == recorded then
+          compiled
+        else
+          definitionAsBuilt(m).orElse(compiled)
+      Known(m, table, BuiltModelState.of(m, table, definedAt(m, g), fingerprint))
     }
   )
 

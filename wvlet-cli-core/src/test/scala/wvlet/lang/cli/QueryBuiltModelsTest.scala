@@ -46,6 +46,23 @@ class QueryBuiltModelsTest extends UniTest:
 
     def run(args: String*): Output = cli(("run" +: args) :+ "--format" :+ "csv"*)
 
+    /** The result box of a query in the REPL, and what it tells on stderr */
+    def repl(query: String): (String, String) =
+      val runner = PlanScriptRunner(
+        WorkEnv(dir),
+        WvletREPLOption(workFolder = dir).resolveProjectProfile,
+        interactive = false,
+        readsBuiltModels = true
+      )
+      given QueryProgressMonitor = QueryProgressMonitor.noOp
+      val err                    = java.io.ByteArrayOutputStream()
+      try
+        val r =
+          Console.withErr(err)(runner.runStatement(QueryRequest(query = query, isDebugRun = true)))
+        (r.toPrettyBox(), err.toString)
+      finally
+        runner.close()
+
     private def cli(args: String*): Output =
       val out = java.io.ByteArrayOutputStream()
       val err = java.io.ByteArrayOutputStream()
@@ -217,20 +234,29 @@ class QueryBuiltModelsTest extends UniTest:
   test("read the built table of a model that reads another model's table by its schema") {
     val p = shop()
     p.write("orders.wv", orders().replace("'table'", "'table', schema: 'marts'"))
-    p.write(
-      "labels.wv",
+    val labels =
       """model labels with { materialized: 'table' } = {
         |  from marts.orders
         |  add amount::string + customer as label
         |  select label
         |}
         |""".stripMargin
-    )
+    p.write("labels.wv", labels)
     p.build()
     val r = p.run("from labels")
     r.rows shouldBe List("1a", "2a", "3b")
     r.err shouldContain "Read built table labels (built "
     p.run("from marts.orders where amount > 2").rows shouldBe List("b,3")
+    p.run("from marts.orders select amount::string + customer as label").rows shouldBe
+      List("1a", "2a", "3b")
+    val (box, err) = p.repl("from labels")
+    box shouldContain "3b"
+    err shouldContain "Read built table labels (built "
+    err.contains("Ran ") shouldBe false
+    p.repl("from marts.orders select amount::string + customer as label")._1 shouldContain "3b"
+
+    p.edit("labels.wv", labels.replace("select label", "select label.upper as label"))
+    p.repl("from labels")._2 shouldContain "Ran labels from the definition changed"
   }
 
   test("read built tables in joins, subqueries, and views") {

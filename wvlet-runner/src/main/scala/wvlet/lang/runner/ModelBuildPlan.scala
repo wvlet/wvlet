@@ -551,6 +551,22 @@ object ModelBuildPlan extends LogSupport:
   end plan
 
   /**
+    * Every model that compiles in the source folders of `options`, planned with the types that a
+    * build uses, from the default engine's catalog `sources`. For comparing definitions, not for
+    * building: a file that fails to compile is left out
+    */
+  private[runner] def definitionsOn(options: CompilerOptions, sources: Catalog): ModelBuildPlan =
+    val compiler = Compiler(options.withTypeRemoteFiles(false).withFailOnTypeErrors(false))
+    setSourceCatalog(compiler, sources)
+    val compiled = compiler.compile()
+    of(
+      compiled.copy(units = compiled.units.filterNot(_.isFailed)),
+      selectors = Nil,
+      typesFiles = false,
+      keepsColumnErrors = true
+    )
+
+  /**
     * The data tests to run with a plan: those naming a selected model, or one inlined there.
     * Without selectors, also those of the ephemeral models and views that no built model reads.
     * Returned with the missing columns that the tests read
