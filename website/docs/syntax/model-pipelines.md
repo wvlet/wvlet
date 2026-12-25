@@ -67,7 +67,7 @@ model stg_customers: Column not found: emial (available: id, email, country)
 ```
 
 - Only the selected models and the models inlined into them are checked.
-- A source that isn't there yet, one of another connector, a remote file, and a relation that the same project builds, when read by its table name, are read without this check. A wrong column then fails when the model runs.
+- A source that isn't there yet, one of another connector, a remote file, the tables that `prepareTPCH` generates in DuckDB, and a relation that the same project builds, when read by its table name, are read without this check. A wrong column then fails when the model runs.
 
 ## Build all or part of a project {#building-models}
 

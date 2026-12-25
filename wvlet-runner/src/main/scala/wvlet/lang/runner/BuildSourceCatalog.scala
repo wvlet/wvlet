@@ -24,6 +24,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.TablePin
 import wvlet.lang.runner.compat.DriverInstall
@@ -75,7 +76,7 @@ private[runner] object BuildSourceCatalog extends LogSupport:
   def withCatalogOf[A](profile: Profile, workEnv: WorkEnv)(body: Option[Catalog] => A): A =
     val engine = profile.defaultEngine
     if WvletEngineSession.isInProcess(engine) then
-      val session = WvletEngineSession(withExistingStorage(engine), workEnv.path)
+      val session = WvletEngineSession(withExistingStorage(engine, workEnv.path), workEnv.path)
       try body(Some(session.catalog))
       finally session.close()
     else if engine.dbType == DBType.DuckDB || engine.dbType == DBType.Trino then
@@ -90,21 +91,29 @@ private[runner] object BuildSourceCatalog extends LogSupport:
     else
       body(None)
 
-  // Planning creates no storage: without the folder, the build has no stored source either
-  private def withExistingStorage(engine: ConnectorConfig): ConnectorConfig =
-    engine.properties.get("lstoreSchemas") match
-      case Some(dir)
-          if !SourceIO.existsFile(dir.toString) && SourceIO.isAbsolutePath(dir.toString) =>
-        engine.copy(properties = engine.properties - "lstoreSchemas")
-      case _ =>
-        engine
+  // Opening a session creates its storage folders, which planning must not do. A folder that isn't
+  // there holds no source
+  private def withExistingStorage(engine: ConnectorConfig, workFolder: String): ConnectorConfig =
+    def isMissing(folder: String): Boolean =
+      !RemoteAccess.isRemote(folder) && {
+        val path =
+          if SourceIO.isAbsolutePath(folder) then
+            folder
+          else
+            s"${workFolder}/${folder}"
+        !SourceIO.existsFile(path)
+      }
+    val missing = Seq("warehouse", "lstore", "lstoreSchemas").filter(key =>
+      engine.properties.get(key).exists(dir => isMissing(dir.toString))
+    )
+    engine.copy(properties = engine.properties -- missing)
 
   private def tolerant[A](what: String)(default: => A)(body: => A): A =
     try
       body
     catch
       case NonFatal(e) =>
-        warn(s"${what}, so the columns of source tables are not checked: ${e.getMessage}")
+        warn(s"${what}, so source columns are not checked: ${e.getMessage}")
         default
 
   /**
@@ -115,7 +124,8 @@ private[runner] object BuildSourceCatalog extends LogSupport:
       extends InMemoryCatalog(engine.catalog.getOrElse(engine.name), Nil, engine.dbType):
 
     private val isDuckDB = engine.dbType == DBType.DuckDB
-    // An in-memory database has no table before the build
+    // An in-memory database has no table before the build, but those that `prepareTPCH` generates,
+    // which stay untyped
     private var isReachable = !isDuckDB || hasDuckDBFile
 
     private def hasDuckDBFile: Boolean = engine
@@ -131,8 +141,9 @@ private[runner] object BuildSourceCatalog extends LogSupport:
       if !isReachable then
         None
       else
-        tolerant(s"Can't read the tables of ${engine.name}") {
-          isReachable = false
+        tolerant(s"Can't read the columns of ${tableName.fullName} on ${engine.name}") {
+          // One name may be of a catalog that isn't there; don't ask an engine that is down again
+          isReachable = answers
           Option.empty[Catalog.TableDef]
         } {
           columnsQuery(tableName.catalog.orElse(engine.catalog), schema, tableName.name).flatMap {
@@ -150,6 +161,14 @@ private[runner] object BuildSourceCatalog extends LogSupport:
               )
           }
         }
+
+    private def answers: Boolean =
+      try
+        connector().execute("select 1")(using QueryProgressMonitor.noOp)
+        true
+      catch
+        case NonFatal(_) =>
+          false
 
     private def typeOf(name: String): DataType =
       try

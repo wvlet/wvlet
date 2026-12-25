@@ -314,13 +314,16 @@ object ModelBuildPlan:
 
   end plan
 
-  /** The schema and the name of a relation, as engines match them */
-  private def relationOf(t: TableName, compiler: Compiler): (String, String) =
-    (t.schema.getOrElse(compiler.getDefaultSchema).toLowerCase, t.name.toLowerCase)
+  /** The catalog, schema, and name of a relation on the default engine, as engines match them */
+  private def relationOf(t: TableName, compiler: Compiler): (String, String, String) = (
+    t.catalog.getOrElse(compiler.getDefaultCatalog.catalogName).toLowerCase,
+    t.schema.getOrElse(compiler.getDefaultSchema).toLowerCase,
+    t.name.toLowerCase
+  )
 
-  /** The relations that the models of the parsed units persist to */
-  private def targetsOf(compiler: Compiler): Set[(String, String)] =
-    val targets = Set.newBuilder[(String, String)]
+  /** The relations that the models of the parsed units persist to on the default engine */
+  private def targetsOf(compiler: Compiler): Set[(String, String, String)] =
+    val targets = Set.newBuilder[(String, String, String)]
     compiler
       .localCompilationUnits
       .foreach { unit =>
@@ -330,7 +333,7 @@ object ModelBuildPlan:
           .traverse { case m: ModelDef =>
             try
               val spec = ModelBuildSpec.of(m)
-              if spec.isMaterialized then
+              if spec.isMaterialized && spec.engine.isEmpty then
                 targets += relationOf(TableName.parse(spec.targetName(m.name.name)), compiler)
             catch
               // Planning the graph reports an invalid config

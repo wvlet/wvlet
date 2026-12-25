@@ -211,6 +211,15 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
     )
     runCli("build", "--dry-run", "-w", dir)
     IO.exists(IO.path(WorkEnv(dir).lstoreFolder)) shouldBe false
+    for storage <- List("lstore", "warehouse", "lstoreSchemas") do
+      val profile = Profile(
+        name = "local",
+        connectors = Seq(
+          ConnectorConfig(name = "wvlet", `type` = "wvlet", properties = Map(storage -> storage))
+        )
+      )
+      ModelBuildPlan.planOn(profile, dir, WorkEnv(dir), Nil).selected.map(_.name) shouldBe List("m")
+      IO.exists(IO.path(dir, storage)) shouldBe false
   }
 
   test("type the tables of a DuckDB file and the files that models read") {
