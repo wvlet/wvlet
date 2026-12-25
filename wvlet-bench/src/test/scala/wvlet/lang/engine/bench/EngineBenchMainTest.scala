@@ -20,6 +20,7 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
+import scala.jdk.CollectionConverters.*
 
 class EngineBenchMainTest extends UniTest:
   import BenchJvms.*
@@ -116,6 +117,11 @@ class EngineBenchMainTest extends UniTest:
     intercept[WvletLangException](FormatBenchOption(formats = "orc").validate())
     intercept[WvletLangException](FormatBenchOption(rowsPerFile = "many").validate())
     intercept[WvletLangException](FormatBenchOption(select = 0).validate())
+    intercept[WvletLangException](FormatBenchOption(formats = "parquet-snappy-0mb").validate())
+    intercept[WvletLangException](FormatBenchOption(formats = "mpc1-gzip-4mb").validate())
+    intercept[WvletLangException](FormatBenchOption(threads = "0").validate())
+    intercept[WvletLangException](FormatBenchOption(s3Path = Some("/data")).validate())
+    intercept[WvletLangException](FormatBenchOption(s3Endpoint = Some("http://h:1")).validate())
     val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-test")
     val opts = FormatBenchOption(
       rows = 2500,
@@ -123,18 +129,42 @@ class EngineBenchMainTest extends UniTest:
       rowsPerFile = "1000,2500,5000",
       runs = 1,
       warmup = 0,
+      threads = "1,2",
       dataDir = "spec/tpch/data",
       outDir = out.toString
     )
     opts.validate()
     FormatBench.run(opts, Nil)
     val times = BenchJvms.readTsv(out.resolve("formats.tsv").toFile)
-    // 10 operations for every format, and 3 only for Parquet's four
-    times.rows.size shouldBe 2 * (10 * 6 + 3 * 4)
+    // A write for every format and one only for Parquet's four, and with each number of threads, 9
+    // reads for every format and 3 only for Parquet's
+    times.rows.size shouldBe 2 * (6 + 4 + 2 * (9 * 6 + 3 * 4))
     val sizes = BenchJvms.readTsv(out.resolve("formats.sizes.tsv").toFile)
     sizes.rows.size shouldBe 2 * 17 * 6
     // The files themselves are removed
     Files.list(out).filter(Files.isDirectory(_)).count() shouldBe 0L
+  }
+
+  test("time only the selected operations, on files with small row groups") {
+    val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-ops-test")
+    val opts = FormatBenchOption(
+      rows = 60000,
+      rowsPerFile = "60000",
+      formats = "parquet-none,parquet-none-1mb",
+      ops = "read all,range",
+      runs = 1,
+      warmup = 0,
+      threads = "3",
+      dataDir = "spec/tpch/data",
+      outDir = out.toString
+    )
+    opts.validate()
+    FormatBench.run(opts, Nil)
+    BenchJvms.readTsv(out.resolve("formats.tsv").toFile).rows.size shouldBe 2 * 5
+    val sizes  = Files.readAllLines(out.resolve("formats.sizes.tsv")).asScala.map(_.split("\t"))
+    val groups = sizes.filter(_(1) == "total").map(r => r(2) -> r(4).toInt).toMap
+    groups("parquet-none") shouldBe 1
+    (groups("parquet-none-1mb") > 1) shouldBe true
   }
 
   test("reject a file that doesn't hold the source's rows") {
@@ -142,7 +172,8 @@ class EngineBenchMainTest extends UniTest:
     val other  = FormatBench.load("spec/tpch/data/lineitem.parquet", 199)
     source.numRows shouldBe 200
     FormatBench
-      .allFormats(1)
+      .defaultFormats
+      .map(FormatBench.formatOf)
       .foreach { format =>
         val file = java.io.ByteArrayOutputStream()
         FormatBench.writeRows(format, source, file, FormatBench.Timer())

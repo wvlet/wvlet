@@ -25,6 +25,9 @@ import wvlet.uni.cloud.plazma.MPC1
 import wvlet.uni.cloud.plazma.MPC1Compression
 import wvlet.uni.cloud.plazma.MPC1File
 import wvlet.uni.cloud.plazma.MPC1WriteOptions
+import wvlet.uni.cloud.storage.ObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.S3Config
 import wvlet.uni.log.LogSupport
 import wvlet.uni.msgpack.spi.Value
 import wvlet.uni.msgpack.spi.Value.DoubleValue
@@ -37,6 +40,9 @@ import java.io.OutputStream
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 /** The options of `engine-bench formats` */
 case class FormatBenchOption(
@@ -53,14 +59,23 @@ case class FormatBenchOption(
       prefix = "--formats",
       description =
         "Comma-separated formats: mpc1-gzip, mpc1-none, parquet-gzip, parquet-snappy, " +
-          "parquet-none, parquet-snappy-small (small row groups) (default all)"
+          "parquet-none, and a Parquet one with -<n>mb for row groups of n MB of encoded data, " +
+          "such as parquet-snappy-16mb (default: those five and parquet-snappy-4mb)"
     )
     formats: String = FormatBench.defaultFormats.mkString(","),
     @option(
-      prefix = "--row-group-mb",
-      description = "Row group size of parquet-snappy-small in MB of encoded data (default 4)"
+      prefix = "--ops",
+      description =
+        "Comma-separated words: time only the operations with one of them in their names, " +
+          "such as 'read all,range' (default all)"
     )
-    rowGroupMb: Int = 4,
+    ops: String = "",
+    @option(
+      prefix = "--threads",
+      description =
+        "Comma-separated numbers of threads that the reads use (default 1). Writes use one"
+    )
+    threads: String = "1",
     @option(
       prefix = "--select",
       description = "Fraction of the rows in the range read on the sorted key (default 0.01)"
@@ -76,6 +91,14 @@ case class FormatBenchOption(
     )
     dataDir: String = "",
     @option(
+      prefix = "--s3-path",
+      description =
+        "Read the files from this folder, such as s3://bucket/bench, instead of the local disk"
+    )
+    s3Path: Option[String] = None,
+    @option(prefix = "--s3-endpoint", description = "The endpoint of the S3 server of --s3-path")
+    s3Endpoint: Option[String] = None,
+    @option(
       prefix = "--out-dir",
       description = "Folder of the reports (default target/engine-bench)"
     )
@@ -83,26 +106,23 @@ case class FormatBenchOption(
 ):
   import FormatBench.*
 
-  def fileSizes: Seq[Int] = EngineBenchMain
-    .list(rowsPerFile)
+  def fileSizes: Seq[Int] = numbers(rowsPerFile, "rows")
+
+  def threadCounts: Seq[Int] = numbers(threads, "threads").distinct
+
+  private def numbers(values: String, what: String): Seq[Int] = EngineBenchMain
+    .list(values)
     .map(s =>
       s.toIntOption
-        .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Not a number of rows: ${s}"))
+        .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Not a number of ${what}: ${s}"))
     )
 
-  private[bench] def fileFormats: Seq[FileFormat] =
-    val known = allFormats(rowGroupMb)
-    EngineBenchMain
-      .list(formats)
-      .map(n =>
-        known
-          .find(_.name == n)
-          .getOrElse(
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(s"Unknown format ${n}: ${known.map(_.name).mkString(", ")}")
-          )
-      )
+  /** Whether `--ops` selects the operation */
+  private[bench] def selects(op: String): Boolean =
+    val words = EngineBenchMain.list(ops)
+    words.isEmpty || words.exists(op.contains)
+
+  private[bench] def fileFormats: Seq[FileFormat] = EngineBenchMain.list(formats).map(formatOf)
 
   def validate(): Unit =
     def check(ok: Boolean, msg: String): Unit =
@@ -111,19 +131,23 @@ case class FormatBenchOption(
     check(rows >= 1 && fileSizes.nonEmpty && fileSizes.forall(_ >= 1), "Rows must be positive")
     check(runs >= 1 && warmup >= 0, "--runs must be at least 1, and --warmup at least 0")
     check(select > 0 && select <= 1, s"--select must be in (0, 1]: ${select}")
-    check(rowGroupMb >= 1, s"--row-group-mb must be at least 1: ${rowGroupMb}")
     check(fileFormats.nonEmpty, "--formats is empty")
+    check(threadCounts.nonEmpty && threadCounts.forall(_ >= 1), "--threads must be positive")
+    check(s3Path.forall(_.startsWith("s3://")), s"--s3-path must start with s3://: ${s3Path}")
+    check(s3Endpoint.isEmpty || s3Path.nonEmpty, "--s3-endpoint needs --s3-path")
 
 end FormatBenchOption
 
 /**
   * Parquet against MPC1 through uni's readers and writers (`engine-bench formats`): the same rows
-  * of TPC-H lineitem in both formats, on one thread. MPC1 has no decimal or date type, so both
-  * formats store decimals as doubles and dates as 64-bit days.
+  * of TPC-H lineitem in both formats. MPC1 has no decimal or date type, so both formats store
+  * decimals as doubles and dates as 64-bit days.
   *
-  * Reads take files from the local disk (the OS page cache is warm); writes go to a stream that
-  * only counts bytes. Before anything is timed, every format's files must return the source's
-  * values; each timed read also returns a checksum that must match.
+  * Reads take files from the local disk (the OS page cache is warm) or an S3 server; writes go to a
+  * stream that only counts bytes, on one thread. With several threads, a read's tasks are the row
+  * groups of a Parquet file and the columns of an MPC1 file, which has no smaller parts. Before
+  * anything is timed, every format's files must return the source's values; each timed read also
+  * returns a checksum that must match.
   */
 object FormatBench extends LogSupport:
   private[bench] enum FileFormat(val name: String):
@@ -138,26 +162,43 @@ object FormatBench extends LogSupport:
     "parquet-gzip",
     "parquet-snappy",
     "parquet-none",
-    "parquet-snappy-small"
+    "parquet-snappy-4mb"
   )
 
-  private[bench] def allFormats(rowGroupMb: Int): Seq[FileFormat] =
-    // MPC1's writer has one thread
-    val parquet = ParquetWriteOptions.default.withParallelism(1)
-    Seq(
-      Mpc1File("mpc1-gzip", MPC1WriteOptions.default.withCompression(MPC1Compression.GZIP)),
-      Mpc1File("mpc1-none", MPC1WriteOptions.default.noCompression()),
-      ParquetFormat("parquet-gzip", parquet.withCompression(CompressionCodec.GZIP)),
-      ParquetFormat("parquet-snappy", parquet.withCompression(CompressionCodec.SNAPPY)),
-      ParquetFormat("parquet-none", parquet.noCompression()),
-      ParquetFormat(
-        "parquet-snappy-small",
-        parquet
-          .withCompression(CompressionCodec.SNAPPY)
-          .withRowGroupSize(rowGroupMb.toLong * 1024 * 1024)
-      )
-    )
+  private val RowGroupSuffix = "(parquet-.+)-([1-9][0-9]{0,3})mb".r
 
+  private[bench] def formatOf(name: String): FileFormat =
+    // MPC1's writer has one thread
+    val parquet                                 = ParquetWriteOptions.default.withParallelism(1)
+    def options(n: String): ParquetWriteOptions =
+      n match
+        case RowGroupSuffix(base, mb) =>
+          options(base).withRowGroupSize(mb.toLong * 1024 * 1024)
+        case "parquet-gzip" =>
+          parquet.withCompression(CompressionCodec.GZIP)
+        case "parquet-snappy" =>
+          parquet.withCompression(CompressionCodec.SNAPPY)
+        case "parquet-none" =>
+          parquet.noCompression()
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown format ${name}: ${defaultFormats.mkString(
+                  ", "
+                )}, or a Parquet one with another number of MB"
+            )
+    name match
+      case "mpc1-gzip" =>
+        Mpc1File(name, MPC1WriteOptions.default.withCompression(MPC1Compression.GZIP))
+      case "mpc1-none" =>
+        Mpc1File(name, MPC1WriteOptions.default.noCompression())
+      case _ =>
+        ParquetFormat(name, options(name))
+
+  end formatOf
+
+  private val WriteRows     = "write from rows"
   private val Key           = "l_orderkey"
   private val SelectColumns = Seq("l_extendedprice", "l_shipdate")
 
@@ -501,24 +542,97 @@ object FormatBench extends LogSupport:
     var allocated: Long = 0
 
     def time[A](body: => A): A =
-      val a0 = mx.getCurrentThreadAllocatedBytes
-      val c0 = mx.getCurrentThreadCpuTime
       val t0 = System.nanoTime()
-      val r  = body
+      val r  = countWork(body)
       wall += System.nanoTime() - t0
-      cpu += mx.getCurrentThreadCpuTime - c0
-      allocated += mx.getCurrentThreadAllocatedBytes - a0
       r
 
-  /** One format's files of the source rows: `chunks(i)` is the source of `paths(i)` */
-  private case class Dataset(format: FileFormat, paths: Seq[String], chunks: Seq[ColumnBatch])
+    /** Adds what `body` uses on this thread, which may be a worker of the timed one */
+    def countWork[A](body: => A): A =
+      val a0 = mx.getCurrentThreadAllocatedBytes
+      val c0 = mx.getCurrentThreadCpuTime
+      val r  = body
+      val c  = mx.getCurrentThreadCpuTime - c0
+      val a  = mx.getCurrentThreadAllocatedBytes - a0
+      synchronized {
+        cpu += c
+        allocated += a
+      }
+      r
+
+  end Timer
+
+  /** Runs the tasks of a read: on the calling thread, or on `threads` others that stay alive */
+  private class Workers(val threads: Int) extends AutoCloseable:
+    private val pool = Option.when(threads > 1)(Executors.newFixedThreadPool(threads))
+
+    def map[A, B](items: Seq[A], timer: Timer)(f: A => B): Seq[B] =
+      pool match
+        case None =>
+          items.map(f)
+        case Some(p) =>
+          val running = items.map(x => p.submit(() => timer.countWork(f(x))))
+          try
+            running.map(_.get())
+          catch
+            case e: ExecutionException =>
+              // The other tasks must not read files that the caller is about to close
+              running.foreach { r =>
+                r.cancel(false)
+                try
+                  r.get()
+                catch
+                  case _: ExecutionException | _: CancellationException =>
+              }
+              throw e.getCause
+
+    override def close(): Unit = pool.foreach(_.close())
+
+  /** Where the files of a run are: a local folder, or one on an S3 server */
+  private class Storage(o: FormatBenchOption, out: Path) extends AutoCloseable:
+    private val local = Files.createTempDirectory(out, "formats-")
+    private val s3    = o
+      .s3Path
+      .map { p =>
+        val c     = S3Config.default
+        val store = ObjectStore.s3(o.s3Endpoint.fold(c)(e => c.withEndpoint(e).withPathStyle(true)))
+        store -> ObjectUri.parse(s"${p.stripSuffix("/")}/${local.getFileName}")
+      }
+
+    def put(name: String, bytes: Array[Byte]): StoredFile =
+      s3 match
+        case Some((store, folder)) =>
+          val uri = folder.resolve(name)
+          store.put(uri, bytes)
+          StoredFile(bytes.length, () => ByteSource.ofObject(store, uri))
+        case None =>
+          val path = Files.write(local.resolve(name), bytes).toString
+          StoredFile(bytes.length, () => ByteSource.ofFile(path))
+
+    override def close(): Unit =
+      try
+        s3.foreach { (store, folder) =>
+          try store.list(folder).foreach(f => store.delete(f.uri))
+          finally store.close()
+        }
+      finally
+        Option(local.toFile.listFiles()).foreach(_.foreach(_.delete()))
+        Files.delete(local)
+
+  end Storage
+
+  private case class StoredFile(size: Long, open: () => ByteSource)
+
+  /** One format's files of the source rows: `chunks(i)` is the source of `files(i)` */
+  private case class Dataset(format: FileFormat, files: Seq[StoredFile], chunks: Seq[ColumnBatch])
 
   /** Something to time: `run` returns its checksum, or None when the format can't do it */
   private case class Op(
       name: String,
       expected: Option[Long],
-      run: PartialFunction[Dataset, Timer => Long]
-  )
+      run: PartialFunction[Dataset, (Timer, Workers) => Long]
+  ):
+    def isRead: Boolean = expected.isDefined
 
   private def ops(source: ColumnBatch, select: Double): Seq[Op] =
     val keys   = source.column(Key).asInstanceOf[LongColumn].values
@@ -528,30 +642,22 @@ object FormatBench extends LogSupport:
     val hi     = keys(from + count - 1)
     val filter = ParquetFilter.col(Key) >= lo && ParquetFilter.col(Key) <= hi
 
-    def eachMpc1(d: Dataset)(f: MPC1File => Long): Timer => Long =
-      timer =>
+    // Opens every file, runs the tasks that `tasks` splits a file into, and adds up their sums
+    def eachTask[F <: AutoCloseable](d: Dataset, open: ByteSource => F)(
+        tasks: F => Seq[() => Long]
+    ): (Timer, Workers) => Long =
+      (timer, workers) =>
         timer.time {
-          var s = 0L
-          d.paths
-            .foreach { p =>
-              val file = MPC1.open(p)
-              try s += f(file)
-              finally file.close()
-            }
-          s
+          val files = workers.map(d.files, timer)(f => open(f.open()))
+          try workers.map(files.flatMap(tasks), timer)(_()).sum
+          finally files.foreach(_.close())
         }
-    def eachBatch(d: Dataset, options: ParquetReadOptions)(f: ColumnBatch => Long): Timer => Long =
-      timer =>
-        timer.time {
-          var s = 0L
-          d.paths
-            .foreach { p =>
-              val file = Parquet.open(p)
-              try file.readBatches(options).foreach(b => s += f(b))
-              finally file.close()
-            }
-          s
-        }
+    def eachRowGroup(d: Dataset, options: ParquetReadOptions)(
+        f: ColumnBatch => Long
+    ): (Timer, Workers) => Long =
+      eachTask(d, Parquet.open(_: ByteSource))(file =>
+        file.selectRowGroups(options).map(g => () => f(file.readRowGroup(g, options)))
+      )
 
     def read(name: String, columns: Seq[String]): Op =
       val cols = columns.map(source.column)
@@ -561,10 +667,27 @@ object FormatBench extends LogSupport:
         d =>
           d.format match
             case _: Mpc1File =>
-              eachMpc1(d)(f => cols.map(c => sum(readMpc1(f, c))).sum)
+              eachTask(d, MPC1.open(_: ByteSource))(f => cols.map(c => () => sum(readMpc1(f, c))))
             case _: ParquetFormat =>
-              eachBatch(d, ParquetReadOptions.default.withColumns(columns*))(_.columns.map(sum).sum)
+              eachRowGroup(d, ParquetReadOptions.default.withColumns(columns*))(
+                _.columns.map(sum).sum
+              )
       )
+
+    // Another way to split a Parquet file, which also helps when it is a single row group
+    def readByColumn(name: String, columns: Seq[String]): Op = Op(
+      name,
+      Some(columns.map(c => sum(source.column(c))).sum),
+      { case d @ Dataset(_: ParquetFormat, _, _) =>
+        eachTask(d, Parquet.open(_: ByteSource))(file =>
+          for
+            g <- 0 until file.numRowGroups
+            c <- columns
+          yield () =>
+            file.readRowGroup(g, ParquetReadOptions.default.withColumns(c)).columns.map(sum).sum
+        )
+      }
+    )
 
     val selected = SelectColumns.map(source.column)
     val inRange  = sumInRange(source.column(Key).asInstanceOf[LongColumn], selected, lo, hi)
@@ -578,10 +701,10 @@ object FormatBench extends LogSupport:
 
     Seq(
       Op(
-        "write from rows",
+        WriteRows,
         None,
         d =>
-          timer =>
+          (timer, _) =>
             val out = CountingStream()
             d.chunks.foreach(b => writeRows(d.format, b, out, timer))
             out.count
@@ -590,13 +713,14 @@ object FormatBench extends LogSupport:
         "write from columns",
         None,
         { case Dataset(ParquetFormat(_, options), _, chunks) =>
-          timer =>
+          (timer, _) =>
             val out = CountingStream()
             timer.time(chunks.foreach(b => writeColumns(b, options, out)))
             out.count
         }
       ),
-      read("read all 16 columns", source.columnNames)
+      read("read all 16 columns", source.columnNames),
+      readByColumn("read all 16 columns, a task per column", source.columnNames)
     ) ++ columnReads.map(read(_, _)) ++
       Seq(
         Op(
@@ -605,17 +729,18 @@ object FormatBench extends LogSupport:
           d =>
             d.format match
               case _: Mpc1File =>
-                eachMpc1(d)(f =>
-                  sumInRange(f.readLongs(Key), selected.map(c => readMpc1(f, c)), lo, hi)
+                // The values need the keys, so the columns are one task
+                eachTask(d, MPC1.open(_: ByteSource))(f =>
+                  Seq(() => sumInRange(f.readLongs(Key), selected.map(c => readMpc1(f, c)), lo, hi))
                 )
               case _: ParquetFormat =>
-                eachBatch(d, withKey)(matching)
+                eachRowGroup(d, withKey)(matching)
         ),
         Op(
           "range, row groups skipped",
           Some(inRange),
           { case d @ Dataset(_: ParquetFormat, _, _) =>
-            eachBatch(d, withKey.withRowGroupFilter(filter))(matching)
+            eachRowGroup(d, withKey.withRowGroupFilter(filter))(matching)
           }
         ),
         Op(
@@ -623,60 +748,83 @@ object FormatBench extends LogSupport:
           Some(inRange),
           { case d @ Dataset(_: ParquetFormat, _, _) =>
             val options = ParquetReadOptions.default.withColumns(SelectColumns*).withFilter(filter)
-            eachBatch(d, options)(b => SelectColumns.map(c => sum(b.column(c))).sum)
+            eachRowGroup(d, options)(b => SelectColumns.map(c => sum(b.column(c))).sum)
           }
         )
       )
 
   end ops
 
-  /** Writes the source in files of `perFile` rows, checking the values each file returns */
-  private def prepare(format: FileFormat, chunks: Seq[ColumnBatch], dir: Path): Dataset =
-    val paths = chunks
+  /**
+    * Writes each chunk as a file, checking the values it returns. Rows take far more memory than
+    * columns, so Parquet files are only written from them too if `fromRows`
+    */
+  private def prepare(
+      format: FileFormat,
+      chunks: Seq[ColumnBatch],
+      storage: Storage,
+      fromRows: Boolean
+  ): Dataset =
+    val files = chunks
       .zipWithIndex
       .map { (b, i) =>
-        val rows = ByteArrayOutputStream()
-        writeRows(format, b, rows, Timer())
-        verify(format, rows.toByteArray, b)
+        def checked(write: OutputStream => Unit): Array[Byte] =
+          val out = ByteArrayOutputStream()
+          write(out)
+          val bytes = out.toByteArray
+          verify(format, bytes, b)
+          bytes
         val bytes =
           format match
             case _: Mpc1File =>
-              rows.toByteArray
+              checked(writeRows(format, b, _, Timer()))
             case ParquetFormat(_, options) =>
-              val columns = ByteArrayOutputStream()
-              writeColumns(b, options, columns)
-              verify(format, columns.toByteArray, b)
-              columns.toByteArray
-        Files.write(dir.resolve(s"${format.name}-${i}"), bytes).toString
+              if fromRows then
+                checked(writeRows(format, b, _, Timer()))
+              checked(writeColumns(b, options, _))
+        storage.put(s"${format.name}-${i}", bytes)
       }
-    Dataset(format, paths, chunks)
+    Dataset(format, files, chunks)
 
   /** The stored bytes of each column, and of the files as `total` */
   private def sizes(d: Dataset): Seq[(String, Long)] =
     val perColumn =
-      d.paths
+      d.files
         .flatMap { p =>
           d.format match
             case _: Mpc1File =>
-              val f = MPC1.open(p)
+              val f = MPC1.open(p.open())
               try f.columns.map(c => c.name -> c.size)
               finally f.close()
             case _: ParquetFormat =>
-              val f = Parquet.open(p)
+              val f = Parquet.open(p.open())
               try f
                   .rowGroups
                   .flatMap(_.columns.map(c => c.path.mkString(".") -> c.totalCompressedSize))
               finally f.close()
         }
         .groupMapReduce(_._1)(_._2)(_ + _)
-    d.chunks.head.columnNames.map(n => n -> perColumn(n)) :+
-      ("total" -> d.paths.map(p => File(p).length()).sum)
+    d.chunks.head.columnNames.map(n => n -> perColumn(n)) :+ ("total" -> d.files.map(_.size).sum)
+
+  /** The row groups of all files, which bound the tasks of a read. An MPC1 file is one */
+  private def rowGroups(d: Dataset): Int =
+    d.format match
+      case _: Mpc1File =>
+        d.files.size
+      case _: ParquetFormat =>
+        d.files
+          .map { p =>
+            val f = Parquet.open(p.open())
+            try f.numRowGroups
+            finally f.close()
+          }
+          .sum
 
   private def uniVersion: String = File(
     classOf[MPC1File].getProtectionDomain.getCodeSource.getLocation.toURI
   ).getName.stripSuffix(".jar")
 
-  private case class Run(op: String, format: String, round: Int, timer: Timer)
+  private case class Run(op: String, format: String, threads: Int, round: Int, timer: Timer)
 
   /** Run the benchmark; `environment` holds the command lines for the env file */
   def run(o: FormatBenchOption, environment: Seq[String]): Unit =
@@ -690,9 +838,9 @@ object FormatBench extends LogSupport:
     val runs    = Seq.newBuilder[String]
     val stored  = Seq.newBuilder[String]
     summary +=
-      "rows_per_file\top\tformat\truns\tmin_ms\tq1_ms\tmedian_ms\tq3_ms\tmax_ms\tcpu_median_ms\talloc_median_mb"
-    runs += "rows_per_file\top\tformat\tround\twall_ms\tcpu_ms\talloc_mb"
-    stored += "rows_per_file\tcolumn\tformat\tfiles\tbytes"
+      "rows_per_file\top\tformat\tthreads\truns\tmin_ms\tq1_ms\tmedian_ms\tq3_ms\tmax_ms\tcpu_median_ms\talloc_median_mb"
+    runs += "rows_per_file\top\tformat\tthreads\tround\twall_ms\tcpu_ms\talloc_mb"
+    stored += "rows_per_file\tcolumn\tformat\tfiles\trow_groups\tbytes"
 
     def write(suffix: String, lines: Seq[String]): Unit =
       val f = File(out, s"formats${suffix}")
@@ -705,8 +853,13 @@ object FormatBench extends LogSupport:
           s"versions: ${uniVersion}, wvlet ${BuildInfo.version}",
           s"data: ${source.numRows} rows of ${dataDir}/lineitem.parquet; decimals as doubles, " +
             "dates as 64-bit days, no nulls",
-          s"rounds: ${o.warmup} untimed, ${o.runs} timed, one thread; range of ${o
-              .select} of the rows",
+          s"rounds: ${o.warmup} untimed, ${o.runs} timed; range of ${o
+              .select} of the rows; reads on ${o
+              .threadCounts
+              .mkString(", ")} threads, writes on one",
+          s"files: ${o
+              .s3Path
+              .fold("local disk")(p => s"${p} at ${o.s3Endpoint.getOrElse("AWS")}")}",
           s"parquet: ${o
               .fileFormats
               .collect { case p: ParquetFormat =>
@@ -721,51 +874,68 @@ object FormatBench extends LogSupport:
       .map(math.min(_, source.numRows))
       .distinct
       .foreach { perFile =>
-        val dir = Files.createTempDirectory(out.toPath, "formats-")
+        val storage = Storage(o, out.toPath)
+        val workers = o.threadCounts.map(Workers(_))
         try
           val chunks = (0 until source.numRows by perFile).map(i =>
             slice(source, i, math.min(i + perFile, source.numRows))
           )
-          val datasets = o.fileFormats.map(prepare(_, chunks, dir))
+          val timedOps = ops(source, o.select).filter(op => o.selects(op.name))
+          val fromRows = timedOps.exists(_.name == WriteRows)
+          val datasets = o.fileFormats.map(prepare(_, chunks, storage, fromRows))
           info(s"${perFile} rows per file: every format returns the source's values")
           val bySize = datasets.map(d => d.format.name -> sizes(d).toMap).toMap
+          val groups = datasets.map(d => d.format.name -> rowGroups(d)).toMap
           (source.columnNames :+ "total").foreach { c =>
-            datasets.foreach(d =>
-              stored +=
-                s"${perFile}\t${c}\t${d.format.name}\t${d.paths.size}\t${bySize(d.format.name)(c)}"
-            )
+            datasets.foreach { d =>
+              val n = d.format.name
+              stored += s"${perFile}\t${c}\t${n}\t${d.files.size}\t${groups(n)}\t${bySize(n)(c)}"
+            }
           }
-          val timed   = time(ops(source, o.select), datasets, o)
+          val timed   = time(timedOps, datasets, workers, o)
           val names   = datasets.map(_.format.name)
-          val opNames = timed.map(_.op).distinct
-          val medians = scala.collection.mutable.Map.empty[(String, String), Double]
+          val opRuns  = timed.map(r => (r.op, r.threads)).distinct
+          val medians = scala.collection.mutable.Map.empty[(String, Int, String), Double]
           for
-            op   <- opNames
-            name <- names
-            rs = timed.filter(r => r.op == op && r.format == name)
+            (op, threads) <- opRuns
+            name          <- names
+            rs = timed.filter(r => r.op == op && r.threads == threads && r.format == name)
             if rs.nonEmpty
           do
             def ms(q: Double, f: Timer => Long): Double = BenchJvms.quantile(
               rs.map(r => f(r.timer) / 1e6).sorted,
               q
             )
-            medians((op, name)) = ms(0.5, _.wall)
+            medians((op, threads, name)) = ms(0.5, _.wall)
             val wall = Seq(0.0, 0.25, 0.5, 0.75, 1.0).map(q => f"${ms(q, _.wall)}%.3f")
-            summary += s"${perFile}\t${op}\t${name}\t${rs.size}\t${wall.mkString("\t")}" +
-              f"\t${ms(0.5, _.cpu)}%.3f\t${ms(0.5, _.allocated)}%.1f"
+            summary +=
+              s"${perFile}\t${op}\t${name}\t${threads}\t${rs.size}\t${wall.mkString("\t")}" +
+                f"\t${ms(0.5, _.cpu)}%.3f\t${ms(0.5, _.allocated)}%.1f"
             rs.foreach(r =>
               runs +=
-                f"${perFile}\t${op}\t${name}\t${r.round}\t${r.timer.wall / 1e6}%.3f\t${r.timer.cpu /
-                    1e6}%.3f\t${r.timer.allocated / 1e6}%.1f"
+                f"${perFile}\t${op}\t${name}\t${threads}\t${r.round}\t${r.timer.wall / 1e6}%.3f\t${r
+                    .timer
+                    .cpu / 1e6}%.3f\t${r.timer.allocated / 1e6}%.1f"
             )
+          end for
           def row(cells: Seq[String]): String = cells.mkString("| ", " | ", " |")
           val table                           =
             Seq(row("" +: names), row(names.map(_ => "---:").prepended("---"))) ++
-              Seq(row("size (MB)" +: names.map(n => f"${bySize(n)("total") / 1e6}%.1f"))) ++
-              opNames.map(op =>
+              Seq(
+                row("size (MB)" +: names.map(n => f"${bySize(n)("total") / 1e6}%.1f")),
+                row("row groups" +: names.map(n => groups(n).toString))
+              ) ++
+              opRuns.map((op, threads) =>
+                val on =
+                  if threads == 1 then
+                    ""
+                  else
+                    s", ${threads} threads"
                 row(
-                  s"${op} (ms)" +:
-                    names.map(n => medians.get((op, n)).map(m => f"${m}%.1f").getOrElse("-"))
+                  s"${op}${on} (ms)" +:
+                    names.map(n =>
+                      medians.get((op, threads, n)).map(m => f"${m}%.1f").getOrElse("-")
+                    )
                 )
               )
           info(
@@ -773,8 +943,8 @@ object FormatBench extends LogSupport:
                 .mkString("\n")}"
           )
         finally
-          Option(dir.toFile.listFiles()).foreach(_.foreach(_.delete()))
-          Files.delete(dir)
+          workers.foreach(_.close())
+          storage.close()
         end try
         // After each size, so that a failure at a later one keeps these
         write(".tsv", summary.result())
@@ -784,21 +954,33 @@ object FormatBench extends LogSupport:
 
   end run
 
-  private def time(ops: Seq[Op], datasets: Seq[Dataset], o: FormatBenchOption): Seq[Run] =
-    val result = Seq.newBuilder[Run]
+  private def time(
+      ops: Seq[Op],
+      datasets: Seq[Dataset],
+      workers: Seq[Workers],
+      o: FormatBenchOption
+  ): Seq[Run] =
+    val result  = Seq.newBuilder[Run]
+    val caller  = Workers(1)
+    val targets = ops.flatMap { op =>
+      if op.isRead then
+        workers.map(op -> _)
+      else
+        Seq(op -> caller)
+    }
     (1 to o.warmup + o.runs).foreach { r =>
-      ops.foreach { op =>
+      targets.foreach { (op, w) =>
         // The formats take turns going first
         val (tail, head) = datasets.splitAt(r % datasets.size)
         (head ++ tail)
           .filter(op.run.isDefinedAt)
           .foreach { d =>
             val timer = Timer()
-            val got   = op.run(d)(timer)
+            val got   = op.run(d)(timer, w)
             if op.expected.exists(_ != got) || (op.expected.isEmpty && got <= 0) then
               throw BenchFailed(s"${d.format.name}: ${op.name} returned a wrong checksum")
             if r > o.warmup then
-              result += Run(op.name, d.format.name, r - o.warmup, timer)
+              result += Run(op.name, d.format.name, w.threads, r - o.warmup, timer)
           }
       }
     }
