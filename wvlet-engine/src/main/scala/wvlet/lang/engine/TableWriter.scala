@@ -1161,7 +1161,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val listed         = reads ++ wh(name).readNow(name)
     val (parts, close) = wh(name).parts(name, schema, filter, listed)
     // The rows of one file go by a name of their own, so that a subquery still reads all of them
-    val (partName, rows) =
+    val rows =
       if subquery then
         val leaf =
           scan match
@@ -1172,12 +1172,17 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             case _ =>
               name.split("\\.").last
         val part = TableRef(UnquotedIdentifier(PartName, NoSpan), NoSpan)
-        (PartName, AliasedRelation(part, UnquotedIdentifier(leaf, NoSpan), None, NoSpan))
+        AliasedRelation(part, UnquotedIdentifier(leaf, NoSpan), None, NoSpan)
       else
-        (table.name, scan)
+        scan
+    def catalogOf(part: TableSource) =
+      if subquery then
+        catalog.overlay(PartName, part)
+      else
+        catalog.overlay(part)
     try
       val touched = parts.flatMap { part =>
-        val onPart = engine.withCatalog(catalog.overlay(partName, part))
+        val onPart = engine.withCatalog(catalogOf(part))
         // A probe for one matching row: the condition goes down to the file scan, so statistics
         // skip files and row groups without a match, and only touched files are read in full
         val probe = Limit(Filter(rows, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)

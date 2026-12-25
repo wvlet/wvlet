@@ -3788,9 +3788,17 @@ class LogWarehouse(
     val base: CatalogView   = open.fold(catalog.latest)(tx => catalog.at(tx.base))
     val now: CatalogReader  = open.fold(base)(_.overlay)
     val view: CatalogReader =
-      // The version read, when the table changed after it
+      // The version read, when the table changed after it. The write looks its files up there. In a
+      // block, it looks them up in the staged tables, so only a change of the rows matters
       readAt(now, key, reads).filter(seq =>
-        base.change(require(now, key)._1).exists(_.lastChangeSeq > seq)
+        base
+          .change(require(now, key)._1)
+          .exists(c =>
+            if open.isEmpty then
+              c.lastChangeSeq > seq
+            else
+              c.lastFileChangeSeq > seq
+          )
       ) match
         case None =>
           now

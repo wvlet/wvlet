@@ -605,6 +605,18 @@ class LogConcurrentCommandsTest extends UniTest:
     contentOf(db.reopened().table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L)
   }
 
+  test("should not take a change of a table's properties for one of its rows in a block") {
+    val db = Database(_.replace("t", schema, batches(1L -> 10L)))
+    writing(db.first) { writer =>
+      db.second.setRetention(Some("t"), Some(1.0), Some(5))
+      db.first.beginTransaction()
+      val t = writer.appendTo("t", scan("t"), keys = Seq("k"))
+      db.first.endTransaction(publish = true)
+      t
+    }
+    contentOf(db.reopened().table("t")) shouldBe Seq(1L -> 10L)
+  }
+
   test("should not overwrite a concurrent update in a keyed append that reads its table") {
     // Adds 1 to the value of every row
     val next = Project(
