@@ -21,6 +21,8 @@ const sidebars: SidebarsConfig = {
     'book/values-in-values',
     'book/names-stand-for-queries',
     'book/types-describe-tables',
+    'book/where-tables-live',
+    'book/tests-check-one-line',
   ],
   tutorialSidebar: [
     {

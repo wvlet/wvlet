@@ -46,7 +46,7 @@ Without `--strict`, Wvlet prints a warning for this mistake and continues. The d
 
 ## A New Table Gets the Declared Types
 
-The declaration also says what to create. This file adds two rows to `orders` and reads them. The `append to` line adds the rows of the query above to a table, and creates the table if it doesn't exist. Chapter 11 explains it further:
+The declaration also says what to create. This file adds two rows to `orders` and reads them. The `append to` line adds the rows of the query above to a table, and creates the table if it doesn't exist. [Chapter 11](./where-tables-live.md) explains it further:
 
 ```wvlet title="new_orders.wv"
 from [[1, 'open'], [2, 'closed']] as t(order_id, status)
@@ -177,3 +177,5 @@ A declared type says what you expect. Wvlet checks names and types before a quer
 - A `trait` adds functions to a type.
 
 [Declaring Types](../syntax/types.md) covers more, such as how one declaration can include the columns of another.
+
+You added rows to tables in this chapter, but each table was gone when the run ended. In [Chapter 11](./where-tables-live.md), you learn how long a table exists and who can read it.

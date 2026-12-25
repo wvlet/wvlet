@@ -202,7 +202,7 @@ These are the two rows of one run. Your numbers will be different:
 This has two consequences:
 
 - The result is always up to date. When you add a line to `sales.csv`, the next read of `shop_totals` includes it.
-- Every read does the work again. If ten queries read a model over a large file, the file is read ten times. To do the work once, save the result as a table, which Chapter 11 explains.
+- Every read does the work again. If ten queries read a model over a large file, the file is read ten times. To do the work once, save the result as a table, which [Chapter 11](./where-tables-live.md) explains.
 
 An unused model costs nothing, because its query doesn't run. For the same reason, a mistake in its query, such as a table that doesn't exist, can stay unnoticed until something reads the model.
 

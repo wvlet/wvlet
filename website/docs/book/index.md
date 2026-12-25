@@ -30,6 +30,8 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 8](./values-in-values.md), you learn how one value can hold a list or a set of named values.
 - In [Chapter 9](./names-stand-for-queries.md), you learn how to name parts of a query, and when a named query runs.
 - In [Chapter 10](./types-describe-tables.md), you learn how to declare the columns of a table, so that Wvlet finds mistakes before a query runs.
+- In [Chapter 11](./where-tables-live.md), you learn how long a saved table lasts, and how to keep one in a database.
+- In [Chapter 12](./tests-check-one-line.md), you learn how to test a query and its data.
 
 The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
