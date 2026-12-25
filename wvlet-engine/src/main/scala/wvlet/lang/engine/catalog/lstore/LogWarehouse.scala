@@ -3634,6 +3634,14 @@ class LogWarehouse(
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
       reads: Seq[TableRead]
+  ): WarehouseTable = appendUnique(key, schema, batches, Seq(filter), reads)
+
+  override def appendUnique(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filters: Seq[Option[ParquetFilter]],
+      reads: Seq[TableRead]
   ): WarehouseTable =
     val listed = listedBase(key)
     committed(key) { (tx, view) =>
@@ -3645,7 +3653,7 @@ class LogWarehouse(
       if files.nonEmpty then
         tx.stage(
           Seq(filesOp(tx, t, row.schemaVersion, files)),
-          Seq(CatalogCondition.NoMatchingFileSince(t, base, rangesOf(filter, view, id)))
+          filters.map(f => CatalogCondition.NoMatchingFileSince(t, base, rangesOf(f, view, id)))
         )
     }
 

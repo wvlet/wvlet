@@ -120,10 +120,16 @@ class LogConcurrentCommandsTest extends UniTest:
     // Several storage calls to stop at
     at > 4 shouldBe true
 
-  private def upsert(w: LogWarehouse, k: Long, v: Long): Unit =
+  private def upsert(w: LogWarehouse, k: Long, v: Long): Unit = appendRow(w, Some(k), v, Seq("k"))
+
+  private def appendRow(w: LogWarehouse, k: Option[Long], v: Long, on: Seq[String] = Nil): Unit =
     val engine = WvletEngine()
     w.tables.foreach(engine.catalog.register)
-    engine.catalog.register(MemTable("src", schema, batches(k -> v)))
+    val row = Batch(
+      Array(Vec.fromValues(PType.Int64, Seq(k.orNull)), Vec.fromValues(PType.Int64, Seq(v))),
+      1
+    )
+    engine.catalog.register(MemTable("src", schema, Seq(row)))
     val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
     val src   = TableScan(
       TableName("src"),
@@ -131,8 +137,166 @@ class LogConcurrentCommandsTest extends UniTest:
       types,
       NoSpan
     )
-    TableWriter(engine, n => Option.when(n != "src")(w)).appendTo("t", src, keys = Seq("k"))
+    TableWriter(engine, n => Option.when(n != "src")(w)).appendTo("t", src, keys = on)
     ()
+
+  // Table t with the rows (1, 10) and (5, 50) in a file each, and with declared unique keys
+  private def declared(keys: Seq[String]*)(w: LogWarehouse): Unit =
+    val columns = schema.fields.map(f => ColumnSpec(f.name, f.ptype))
+    val spec    = TableWriter.TableSpec(columns, keys)
+    w.replace(
+      "t",
+      schema,
+      batches(1L                   -> 10L),
+      Map(TableWriter.SpecProperty -> TableWriter.specToJson(spec))
+    )
+    w.append("t", schema, batches(5L -> 50L))
+    ()
+
+  private def checkConflict(failure: Option[Throwable]): Unit = failure.foreach(
+    _.asInstanceOf[WvletLangException].statusCode match
+      case StatusCode.COMMIT_CONFLICT | StatusCode.INVALID_ARGUMENT =>
+      case other                                                    =>
+        fail(s"Unexpected ${other}")
+  )
+
+  for on <- Seq(Nil, Seq("v")) do
+    test(s"should not append a declared key twice, on (${on.mkString(", ")})") {
+      interrupted(declared(Seq("k")))(appendRow(_, Some(2), 20, on))(
+        appendRow(_, Some(2), 21, on)
+      ) { (w, failure) =>
+        contentOf(w.table("t")).map(_._1) shouldBe Seq(1L, 2L, 5L)
+        checkConflict(failure)
+      }
+    }
+
+  test("should check each of two declared keys") {
+    val keys = declared(Seq("k"), Seq("v"))
+    interrupted(keys)(appendRow(_, Some(2), 20))(appendRow(_, Some(9), 20)) { (w, failure) =>
+      contentOf(w.table("t")).count(_._2 == 20L) shouldBe 1
+      checkConflict(failure)
+    }
+  }
+
+  test("should keep appends of declared keys apart from each other from conflicting") {
+    val keys = declared(Seq("k"), Seq("v"))
+    interrupted(keys)(appendRow(_, Some(2), 20))(appendRow(_, Some(9), 90)) { (w, failure) =>
+      failure shouldBe None
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L, 5L -> 50L, 9L -> 90L)
+    }
+  }
+
+  test("should tell declared keys apart by their range, for every ordered type") {
+    // 100 keys of `t`, from `from`
+    def keys(t: PType, from: Int): Seq[Any] = (from until from + 100).map { i =>
+      t match
+        case PType.Str =>
+          f"k${i}%05d"
+        case PType.Float64 =>
+          i + 0.5
+        case _: PType.Decimal =>
+          java.math.BigDecimal.valueOf(i * 100L + 25, 2)
+        case PType.Int32 | PType.Date =>
+          i
+        case _ =>
+          i.toLong
+    }
+    val types = Seq(
+      PType.Str,
+      PType.Float64,
+      PType.Decimal(12, 2),
+      PType.Int32,
+      PType.Int64,
+      PType.Date,
+      PType.Timestamp
+    )
+    for
+      t                <- types
+      (other, commits) <- Seq(1000 -> true, 99 -> false)
+    do
+      val one                                      = Schema(IndexedSeq(Field("k", t)))
+      def append(w: LogWarehouse, from: Int): Unit =
+        val engine = WvletEngine()
+        w.tables.foreach(engine.catalog.register)
+        val rows = Batch(Array(Vec.fromValues(t, keys(t, from))), 100)
+        engine.catalog.register(MemTable("src", one, Seq(rows)))
+        val types = List(NamedType(Name.termName("k"), t.toDataType))
+        val src   = TableScan(
+          TableName("src"),
+          SchemaType(None, Name.typeName("src"), types),
+          types,
+          NoSpan
+        )
+        TableWriter(engine, n => Option.when(n != "src")(w)).appendTo("t", src)
+        ()
+      interrupted { w =>
+        val spec = TableWriter.TableSpec(Seq(ColumnSpec("k", t)), Seq(Seq("k")))
+        w.replace("t", one, Nil, Map(TableWriter.SpecProperty -> TableWriter.specToJson(spec)))
+        ()
+      }(append(_, 0))(append(_, other)) { (w, failure) =>
+        val rows = w.table("t").scan(ScanSpec()).map(_.size).sum
+        if commits then
+          (t, failure) shouldBe (t, None)
+          (t, rows) shouldBe (t, 200)
+        else
+          checkConflict(failure)
+          (t, rows) shouldBe (t, 100)
+      }
+    end for
+  }
+
+  test("should keep appends of NULL as a declared key from conflicting") {
+    interrupted(declared(Seq("k")))(appendRow(_, None, 20))(appendRow(_, None, 21)) {
+      (w, failure) =>
+        failure shouldBe None
+        w.table("t").scan(ScanSpec()).map(_.size).sum shouldBe 4
+    }
+  }
+
+  test("should find a declared key in files that can't hold the keys of a keyed append or merge") {
+    def mergeRow(w: LogWarehouse, k: Long, v: Long, set: MergeAction): Unit =
+      val engine = WvletEngine()
+      w.tables.foreach(engine.catalog.register)
+      engine.catalog.register(MemTable("src", schema, batches(k -> v)))
+      given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
+      val kind      =
+        set match
+          case _: MergeAction.Insert =>
+            MergeKind.Unmatched
+          case _ =>
+            MergeKind.Matched
+      TableWriter(engine, n => Option.when(n != "src")(w)).mergeInto(
+        "t",
+        "t",
+        scan("src"),
+        Seq("k"),
+        Seq(MergeClause(kind, None, set, NoSpan))
+      )
+      ()
+    def set(column: String, value: Long) = List(
+      UpdateAssignment(
+        UnquotedIdentifier(column, NoSpan),
+        LongLiteral(value, value.toString, NoSpan),
+        NoSpan
+      )
+    )
+    val commands = Seq[(Seq[String], LogWarehouse => Unit)](
+      // The key 1 is in the file of v = 10
+      Seq("k") -> (appendRow(_, Some(1), 50, Seq("v"))),
+      Seq("v") -> (appendRow(_, Some(5), 10, Seq("k"))),
+      Seq("v") -> (mergeRow(_, 5, 10, MergeAction.Update(set("v", 10)))),
+      Seq("k") -> (mergeRow(_, 5, 50, MergeAction.Update(set("k", 1)))),
+      Seq("k") -> (mergeRow(_, 7, 70, MergeAction.Insert(set("k", 1))))
+    )
+    commands
+      .zipWithIndex
+      .foreach { case ((key, command), i) =>
+        val db = Database(declared(key))
+        val e  = intercept[WvletLangException](command(db.first))
+        (i, e.statusCode) shouldBe (i, StatusCode.INVALID_ARGUMENT)
+        contentOf(db.reopened().table("t")) shouldBe Seq(1L -> 10L, 5L -> 50L)
+      }
+  }
 
   test("should not insert a key twice when two keyed appends find no row of it") {
     interrupted(_.replace("t", schema, batches(1L -> 10L)))(upsert(_, 2, 20))(upsert(_, 2, 21)) {

@@ -111,6 +111,18 @@ trait Warehouse:
   ): WarehouseTable = append(key, schema, batches)
 
   /**
+    * Adds rows whose unique keys aren't in table `key` at `reads`, already cast to the table
+    * schema. There is one of `filters` per unique key, as for [[insertUnmatched]]
+    */
+  def appendUnique(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filters: Seq[Option[ParquetFilter]],
+      reads: Seq[TableRead]
+  ): WarehouseTable = insertUnmatched(key, schema, batches, None, reads)
+
+  /**
     * A statement of a transaction block changed no row of table `key`, whose [[parts]] it read. A
     * warehouse that commits blocks makes the block conflict with a concurrent write that may add a
     * row the statement would have changed. `filter` is as in [[replaceFiles]]
