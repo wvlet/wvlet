@@ -33,6 +33,18 @@ apply nearest(embedding, [0.1, 0.2, 0.3], 10)
 where distance < 0.5                      -- drop weak matches
 ```
 
+## Find rows like another row
+
+Put a query in parentheses to take the query vector from a table, instead of copying it into the query:
+
+```wvlet
+from docs
+where id != 42                            -- leave out the document itself
+apply nearest(embedding, (from docs where id = 42 select embedding), 10)
+```
+
+The query in parentheses runs once, before the search, and must return one row with one column that holds a vector. No row, several rows, or a NULL vector is an error. It can't use columns of the rows being searched.
+
 ## Choose a metric
 
 `metric = '...'` sets how the distance is measured. Use the one your embedding model recommends; most text models are made for `cosine`.
@@ -55,7 +67,7 @@ apply nearest(embedding, [0.1, 0.2, 0.3], 10, metric = 'euclidean')
 - The exact `k` nearest rows, or all rows with a vector when there are fewer. Only a table with a [vector index](#search-a-large-table-through-an-index) gives an approximate result.
 - Never a row whose vector is NULL. With `cosine`, a vector of all zeros has no direction, so its distance is NaN and it comes last.
 
-The column must be an array of numbers. The query vector and `k` must be constants: literals, a `val`, or model arguments. A vector with another number of dimensions than the query, or with a NULL element, is an error.
+The column must be an array of numbers. The query vector and `k` must be constants: literals, a `val`, or model arguments. The query vector can also come [from a query](#find-rows-like-another-row). A vector with another number of dimensions than the query, or with a NULL element, is an error.
 
 Without an index, every search reads the vectors of all rows, so narrow a large table with `where` first when you can. Vectors stored in Parquet as `FLOAT` or `DOUBLE` lists are the fastest to read.
 

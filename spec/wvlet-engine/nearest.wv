@@ -37,6 +37,14 @@ select id, distance
 test _.rows should be [[4, 1.0]]
 ;
 
+-- Rows like row 4: the query vector from a query, which returns one vector
+from nr_docs
+where id != 4
+apply nearest(embedding, (from nr_docs where id = 4 select embedding), 2)
+select id, distance.round(6) as distance
+test _.rows should be [[2, 0.2], [1, 0.4]]
+;
+
 from nr_docs
 apply nearest(embedding, nr_query, 2, metric = 'inner_product')
 select id, distance

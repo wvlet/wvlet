@@ -80,6 +80,14 @@ class VectorIndexCallTest extends UniTest:
         Seq(Seq(2L, "b"), Seq(1L, "a"))
       e.query(s"from docs\nselect v, id as n\n${search}\nselect n").rows shouldBe
         Seq(Seq(3L), Seq(2L))
+      // The query vector of a row, and of another search through the index
+      val like = "apply nearest(v, (from docs where id = 3 select v), 2)"
+      explain(s"from docs\n${like}") shouldContain "NearestIndex"
+      e.query(s"from docs\n${like}\nselect id").rows shouldBe Seq(Seq(3L), Seq(2L))
+      e.query(
+          "from docs\napply nearest(v, (from docs apply nearest(v, [1.0, 0.0], 1) select v), 1)\nselect id"
+        )
+        .rows shouldBe Seq(Seq(1L))
       // Compared one by one
       Seq(
         "apply nearest(v, [0.0, 1.0], 2, exact = true)",

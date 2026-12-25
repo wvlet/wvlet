@@ -230,7 +230,8 @@ test _.rows should be [[1], [3]]
 
 - A `where` before it chooses the rows to search; one after it only drops rows from the result.
 - `metric = 'cosine'` is the default; also `'euclidean'` and `'inner_product'`, whose distance is the negated inner product.
-- The query vector and `k` are constants, `val`s, or model arguments. The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
+- The query vector and `k` are constants, `val`s, or model arguments. For rows like row 42, the query vector can be a query that returns one vector: `apply nearest(embedding, (from docs where id = 42 select embedding), 10)`. No row, several rows, or NULL is an error.
+- The column is an array of numbers with the query's dimensions; NULL vectors are never returned. Rename an input column named `distance`.
 - Wvlet doesn't compute embeddings: the user supplies the vectors.
 - Runs on the wvlet engine only. On DuckDB and Trino, use `add embedding.cosine_distance([...]) as distance`, `order by distance`, and `limit k`.
 

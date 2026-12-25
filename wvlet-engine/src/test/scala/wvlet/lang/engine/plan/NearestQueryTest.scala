@@ -113,6 +113,50 @@ class NearestQueryTest extends UniTest:
     }.getMessage shouldContain "constant"
   }
 
+  test("should take the query vector from a subquery") {
+    val table                                 = s"model d = {\n${docs}}\n"
+    def near(sub: String, args: String = "2") =
+      s"${table}from d\napply nearest(v, (${sub}), ${args})\nselect id, distance"
+    rows(near("from d where id = 2 select v")) shouldBe
+      rows(s"${docs}apply nearest(v, [0.0, 2.0], 2)\nselect id, distance")
+    rows(near("from d where id = 2 select v", "3, metric = 'euclidean'")) shouldBe
+      rows(s"${docs}apply nearest(v, [0.0, 2.0], 3, metric = 'euclidean')\nselect id, distance")
+    rows(near("(from d where id = 2 select v)::array[double]")).head shouldBe Seq(2, 0.0)
+    // Rows like those of a document, from its id
+    rows(s"""${table}model similar(doc: int, n: int) = {
+         |  from d where id != doc
+         |  apply nearest(v, (from d where id = doc select v), n)
+         |}
+         |from similar(1, 1) select id""".stripMargin) shouldBe Seq(Seq(4))
+    // Another search may tell the vector
+    rows(near("from d apply nearest(v, [0.0, 1.0], 1) select v")).head shouldBe Seq(2, 0.0)
+  }
+
+  test("should run the subquery of the query vector once") {
+    val found =
+      run("""from [[1, [1.0, 0.0]], [2, [0.0, 1.0]], [3, [1.0, 1.0]]] as d(id, v)
+        |apply nearest(v, (from [[1]] as r(x) select [random(), random()] as q), 3, metric = 'inner_product')
+        |select id, distance""".stripMargin).map(r => r(0) -> r(1).asInstanceOf[Double]).toMap
+    // The distances are -x, -y, and -(x + y) of one query vector
+    (math.abs(found(1) + found(2) - found(3)) < 1e-9) shouldBe true
+  }
+
+  test("should fail when the subquery doesn't return one vector") {
+    def failure(sub: String): String =
+      intercept[WvletLangException] {
+        run(s"model d = {\n${docs}}\nfrom d\napply nearest(v, (${sub}), 2)")
+      }.getMessage
+    val oneVector = "The subquery of nearest must return one vector"
+    failure("from d where id = 9 select v") shouldContain oneVector
+    failure("from d where id = 3 select v") shouldContain oneVector
+    failure("(from d where id = 9 select v)::array[double]") shouldContain oneVector
+    failure("from d select v") shouldContain "more than one row"
+    failure("from d where id = 1") shouldContain "returns 3 columns, where one is expected"
+    failure("from d where id = 1 select tenant") shouldContain
+      "The query vector of nearest must be an array of numbers, not string"
+    failure("from d where id = 1 select [1.0] as q") shouldContain "same dimensions"
+  }
+
   test("should fail for vectors of other dimensions") {
     intercept[WvletLangException] {
       run(s"${docs}apply nearest(v, [1.0, 0.0, 0.0], 2)")

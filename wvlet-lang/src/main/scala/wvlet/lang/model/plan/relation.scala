@@ -1609,7 +1609,7 @@ object TextSearch:
   * below it. It runs only on the Wvlet engine
   *
   * @param query
-  *   the query vector, a constant list of numbers
+  *   the query vector: a constant list of numbers, or a subquery that returns one
   * @param k
   *   the number of rows, a constant
   * @param effort
@@ -1627,6 +1627,19 @@ case class Nearest(
     exact: Boolean,
     span: Span
 ) extends UnaryRelation:
+  /** The query that `query` is, if it is one in parentheses and nothing else */
+  def vectorQuery: Option[Relation] =
+    @scala.annotation.tailrec
+    def subquery(e: Expression): Option[Relation] =
+      e match
+        case ParenthesizedExpression(child, _) =>
+          subquery(child)
+        case s: SubQueryExpression =>
+          Some(s.query)
+        case _ =>
+          None
+    subquery(query)
+
   override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
 
   override def relationType: RelationType = ProjectedType(
@@ -1635,6 +1648,8 @@ case class Nearest(
       NamedType(Name.termName(Nearest.distanceColumn), DataType.DoubleType),
     child.relationType
   )
+
+end Nearest
 
 object Nearest:
   /** The name of the operator, which a partial query of the same name shadows */
