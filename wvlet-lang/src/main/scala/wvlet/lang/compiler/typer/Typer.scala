@@ -735,8 +735,18 @@ object Typer extends Phase("typer") with LogSupport:
     // to a fixpoint
     var current = prepared
     if needsFunctionResolution(current) then
-      var continue         = true
-      var rounds           = 0
+      var continue = true
+      var rounds   = 0
+      // The names that the query has, not those of the bodies of inlined defs
+      val written = java.util.IdentityHashMap[Identifier, Unit]()
+      prepared.traverse { case p =>
+        p.childExpressions
+          .foreach(
+            _.traverseExpressions { case id: Identifier =>
+              written.put(id, ())
+            }
+          )
+      }
       def lambdaDepth: Int =
         var depth = 0
         current.traverseExpressions { case l: LambdaExpr =>
@@ -756,6 +766,8 @@ object Typer extends Phase("typer") with LogSupport:
         // A bare zero-argument def expands only where the input columns are all known: with an
         // unknown schema (e.g. a table missing from the catalog), the identifier may be a column
         var expandBareDefs = true
+        // The same holds in a subquery for the columns of the queries around it
+        val outerColumns = outerColumnReferences(current)
         // f(x) over (...): the declared type of f applies to the windowed value
         def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = t.copy(child =
           w.copy(base = t.child)
@@ -869,13 +881,17 @@ object Typer extends Phase("typer") with LogSupport:
                     try other.mapChildExpressions(inlineExpr)
                     finally expandBareDefs = true
               mapped match
-                case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
+                case id: Identifier
+                    if id.unresolved && id.nonEmpty && !hasResolvedType(id) &&
+                      !(written.containsKey(id) && outerColumns.get(id) == OuterColumn.Known) =>
                   // Replace references to native (compile-time evaluated) functions, and expand
                   // bare zero-argument defs such as `current_date`
                   FunctionInliner
                     .findNativeFunction(ctx, id.fullName)
                     .orElse {
-                      if expandBareDefs then
+                      if expandBareDefs &&
+                        !(written.containsKey(id) && outerColumns.containsKey(id))
+                      then
                         FunctionInliner.inlineBareFunction(id, inlinePath)(using ctx)
                       else
                         None
@@ -1570,21 +1586,75 @@ object Typer extends Phase("typer") with LogSupport:
     * fixpoint. This scan keeps simple queries to a single typing pass
     */
   private def needsFunctionResolution(r: Relation): Boolean =
-    var needs = false
-    r.traverseExpressions {
+    var needs                                        = false
+    val findCalls: PartialFunction[Expression, Unit] =
       case _: FunctionApply =>
         needs = true
       case _: DotRef =>
         needs = true
       case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
         needs = true
+    // Unlike traverseExpressions, this visits every operator of a query inside an expression
+    r.traverse {
+      case p if !needs =>
+        p match
+          case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
+            needs = true
+          case _ =>
+            p.childExpressions.foreach(_.traverseExpressions(findCalls))
     }
-    if !needs then
-      r.traverse { case p: AggSelect =>
-        if p.selectItems.exists(_.nameExpr.isGroupingKeyIndex) then
-          needs = true
-      }
     needs
+
+  /** Whether a name in a subquery is a column of a query around it, or may be one */
+  private enum OuterColumn:
+    case Known,
+      Possible
+
+  /**
+    * The identifiers in the subqueries of `r` that name, or with an unknown schema may name, a
+    * column of a query around their own
+    */
+  private def outerColumnReferences(
+      r: Relation
+  ): java.util.IdentityHashMap[Identifier, OuterColumn] =
+    val found = java.util.IdentityHashMap[Identifier, OuterColumn]()
+    // `outer` holds the columns of the queries around `p`, None when they aren't all known
+    def visit(p: LogicalPlan, isNested: Boolean, outer: Option[Set[String]]): Unit =
+      val children =
+        p match
+          case w: WithQuery =>
+            w.queryDefs :+ w.queryBody
+          case _ =>
+            p.children
+      children.foreach(visit(_, isNested, outer))
+      p.childExpressions
+        .foreach { e =>
+          if isNested then
+            e.traverseExpressions {
+              case id: Identifier if outer.forall(_.contains(id.leafName.toLowerCase)) =>
+                found.put(
+                  id,
+                  if outer.isDefined then
+                    OuterColumn.Known
+                  else
+                    OuterColumn.Possible
+                )
+            }
+          e.traversePlanOnce { case nested: LogicalPlan =>
+            val input   = p.inputRelationType
+            val columns =
+              if input.isResolved then
+                outer.map(_ ++ input.fields.map(_.name.name.toLowerCase))
+              else
+                None
+            visit(nested, isNested = true, columns)
+          }
+        }
+    end visit
+    visit(r, isNested = false, Some(Set.empty))
+    found
+
+  end outerColumnReferences
 
   /**
     * Import a query from another .wv or .sql file by compiling the referenced unit with this phase
