@@ -78,7 +78,7 @@ add amount.sum as total
 Aggregate function sum is not allowed here
 ```
 
-To add a total to each row, use a [window function](../syntax/window.md).
+To add a total to each row, use a window function, which [Chapter 6](./windows-keep-rows.md) explains.
 
 ## The Rows Are Gone After `agg`
 
@@ -215,3 +215,5 @@ agg
 - `sum`, `avg`, `max`, and `count` skip nulls.
 
 [Grouping and Aggregation](../syntax/aggregation.md) covers more ways to use a group, and `pivot`, which turns the values of a column into columns.
+
+`agg` returns fewer rows than it takes. In [Chapter 6](./windows-keep-rows.md), you compute the same totals and keep every row.
