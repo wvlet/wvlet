@@ -829,16 +829,6 @@ object CatalogSegments:
     .loadedEntriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
     .map((k, vs) => k._2 -> vs)
 
-  // [[range]] without loading what it reads
-  private def peekedRange[R](
-      relation: LogRelation[(LogId, String), R],
-      w: LogId,
-      lo: Option[String],
-      hi: Option[String]
-  ): Iterator[(String, Seq[RowVersion[R]])] = relation
-    .peekEntriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
-    .map((k, vs) => k._2 -> vs)
-
   /**
     * The chunks of workspace `w` in a root at `seq`. Chunk `i` of `prev` (the previous root's, at
     * `prevSeq`) owns the paths from its first path to the next chunk's, the first chunk also those
@@ -921,14 +911,21 @@ object CatalogSegments:
       val his                      = prev.tail.map(c => Some(c.first)) :+ None
       def touched(i: Int): Boolean =
         changedIn(loadedRange(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
-          changedIn(loadedRange(relations.pathChanges, w, los(i), his(i)), prevSeq, seq) ||
-          expired.exists(gone =>
-            peekedRange(relations.workspaceFiles, w, los(i), his(i)).exists(_._2.exists(gone)) ||
-              peekedRange(relations.pathChanges, w, los(i), his(i)).exists(_._2.exists(gone))
+          changedIn(loadedRange(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
+      // An unread chunk stays unread; both of its relations are in the one segment read here
+      def expires(i: Int, gone: RowVersion[?] => Boolean): Boolean =
+        loadedRange(relations.workspaceFiles, w, los(i), his(i)).exists(_._2.exists(gone)) ||
+          loadedRange(relations.pathChanges, w, los(i), his(i)).exists(_._2.exists(gone)) || (
+            relations.workspaceFiles.isUnloaded((w, prev(i).first)) &&
+              chunkParts(w, prev(i), database.read).exists(_._2.exists(_._2.exists(gone)))
           )
-      val marks = prev.indices.map(touched)
-      val out   = Seq.newBuilder[WorkspaceChunk]
-      var i     = 0
+      val changed = prev.indices.map(touched)
+      val marks   =
+        expired.fold(changed)(gone =>
+          LogCatalog.parallelCalls(prev.size)(i => changed(i) || expires(i, gone))
+        )
+      val out = Seq.newBuilder[WorkspaceChunk]
+      var i   = 0
       while i < prev.size do
         if !marks(i) then
           out += prev(i)
