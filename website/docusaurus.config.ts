@@ -55,6 +55,14 @@ const docRedirects = [
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
   {from: '/docs/syntax/query-syntax', to: '/docs/syntax/'},
   {from: '/docs/syntax/stdlib-reference', to: '/docs/syntax/stdlib'},
+  {from: '/docs/book/each-line-returns-a-table', to: '/docs/book/table-flow/'},
+  {from: '/docs/book/every-value-has-a-type', to: '/docs/book/common-concepts/'},
+  {from: '/docs/book/groups-hold-rows', to: '/docs/book/aggregation/'},
+  {from: '/docs/book/windows-keep-rows', to: '/docs/book/window-functions/'},
+  {from: '/docs/book/joins-pair-rows', to: '/docs/book/combining-tables/'},
+  {from: '/docs/book/values-in-values', to: '/docs/book/arrays-and-structs/'},
+  {from: '/docs/book/names-stand-for-queries', to: '/docs/book/naming-queries/'},
+  {from: '/docs/book/types-describe-tables', to: '/docs/book/types-and-traits/'},
 ];
 
 // Site-wide structured data for search engines and AI search.

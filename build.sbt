@@ -732,7 +732,13 @@ lazy val cli = project
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
-  .dependsOn(server % "compile->compile;test->test", cliCore.jvm, oltp.jvm, kafka, testUtil % Test)
+  .dependsOn(
+    server      % "compile->compile;test->test",
+    cliCore.jvm % "compile->compile;test->test",
+    oltp.jvm,
+    kafka,
+    testUtil % Test
+  )
 
 // The Kafka sink of `wvlet changes --sink kafka://`. Shared CLI code finds it through
 // ServiceLoader (WvletChangeSinkProvider), so only the JVM CLI carries the Java client. The

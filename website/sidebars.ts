@@ -11,16 +11,115 @@ const sidebars: SidebarsConfig = {
   // The Wvlet Book teaches the language in chapter order. It is separate from the reference docs.
   bookSidebar: [
     'book/index',
-    'book/getting-started',
-    'book/first-question',
-    'book/each-line-returns-a-table',
-    'book/every-value-has-a-type',
-    'book/groups-hold-rows',
-    'book/windows-keep-rows',
-    'book/joins-pair-rows',
-    'book/values-in-values',
-    'book/names-stand-for-queries',
-    'book/types-describe-tables',
+    {
+      type: 'category',
+      label: '1. Getting Started',
+      link: {type: 'doc', id: 'book/getting-started/index'},
+      items: [
+        'book/getting-started/installation',
+        'book/getting-started/hello-wvlet',
+        'book/getting-started/query-files',
+      ],
+    },
+    'book/first-question/index',
+    {
+      type: 'category',
+      label: '3. Understanding Table Flow',
+      link: {type: 'doc', id: 'book/table-flow/index'},
+      items: [
+        'book/table-flow/line-results',
+        'book/table-flow/available-columns',
+        'book/table-flow/line-order',
+      ],
+    },
+    {
+      type: 'category',
+      label: '4. Common Query Concepts',
+      link: {type: 'doc', id: 'book/common-concepts/index'},
+      items: [
+        'book/common-concepts/changing-columns',
+        'book/common-concepts/data-types',
+        'book/common-concepts/null-values',
+      ],
+    },
+    {
+      type: 'category',
+      label: '5. Grouping and Aggregation',
+      link: {type: 'doc', id: 'book/aggregation/index'},
+      items: [
+        'book/aggregation/group-by-and-agg',
+        'book/aggregation/filtering-groups',
+      ],
+    },
+    {
+      type: 'category',
+      label: '6. Window Functions',
+      link: {type: 'doc', id: 'book/window-functions/index'},
+      items: [
+        'book/window-functions/running-totals',
+        'book/window-functions/ranking-rows',
+        'book/window-functions/window-frames',
+      ],
+    },
+    {
+      type: 'category',
+      label: '7. Combining Tables',
+      link: {type: 'doc', id: 'book/combining-tables/index'},
+      items: [
+        'book/combining-tables/joins',
+        'book/combining-tables/left-joins',
+        'book/combining-tables/concat',
+      ],
+    },
+    {
+      type: 'category',
+      label: '8. Arrays and Structs',
+      link: {type: 'doc', id: 'book/arrays-and-structs/index'},
+      items: [
+        'book/arrays-and-structs/arrays-and-unnest',
+        'book/arrays-and-structs/structs',
+      ],
+    },
+    {
+      type: 'category',
+      label: '9. Naming and Reusing Queries',
+      link: {type: 'doc', id: 'book/naming-queries/index'},
+      items: [
+        'book/naming-queries/val-and-with',
+        'book/naming-queries/models',
+        'book/naming-queries/functions',
+      ],
+    },
+    {
+      type: 'category',
+      label: '10. Types and Traits',
+      link: {type: 'doc', id: 'book/types-and-traits/index'},
+      items: [
+        'book/types-and-traits/declaring-tables',
+        'book/types-and-traits/typed-parameters',
+        'book/types-and-traits/traits',
+      ],
+    },
+    {
+      type: 'category',
+      label: '11. Storing Tables',
+      link: {type: 'doc', id: 'book/storing-tables/index'},
+      items: [
+        'book/storing-tables/files-and-session-tables',
+        'book/storing-tables/databases',
+        'book/storing-tables/changing-rows',
+        'book/storing-tables/table-versions',
+      ],
+    },
+    {
+      type: 'category',
+      label: '12. Writing Tests',
+      link: {type: 'doc', id: 'book/writing-tests/index'},
+      items: [
+        'book/writing-tests/how-to-write-tests',
+        'book/writing-tests/logic-and-data',
+      ],
+    },
   ],
   tutorialSidebar: [
     {
