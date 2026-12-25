@@ -377,6 +377,13 @@ class LogCatalog private (
   def inlineBytes: Long = relations.inlineBytes
 
   /**
+    * The log batches of this branch applied since the root, each of which opening the branch reads
+    * with one request. On a branch without a root of its own, the batches after its fork
+    */
+  def tailBatches: Long =
+    (appliedSeq - relations.root.fold(0L)(_.seq).max(branchInfo.fold(0L)(_.forkSeq))).max(0L)
+
+  /**
     * Writes a root at the latest version, moving the statistics of files added since the last root
     * into root partition sets, and adopts it. Not a commit: no read changes. Another process's root
     * at the same version is adopted instead. Returns the adopted root. With `stateHash`, the root
@@ -538,6 +545,15 @@ class LogCatalog private (
     }
 
   end followRootIfDue
+
+  /** Adopts the latest root when another process wrote it after the one adopted here */
+  private[lstore] def followRoot(): Unit =
+    if maxRootSeq == Long.MaxValue then
+      compactLock.synchronized {
+        // The root may be at a version that this catalog hasn't applied yet
+        head
+        adoptHinted()
+      }
 
   // Adopts the root `roots/latest` names when it is newer than the adopted one. Call under
   // `compactLock`

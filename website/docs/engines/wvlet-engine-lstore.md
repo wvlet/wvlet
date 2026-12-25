@@ -648,7 +648,7 @@ A statement whose data files would take more than 64 KB of catalog rows lists th
 
 ### Compact the catalog {#compaction}
 
-A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
+A database compacts its catalog by itself after a write once the statistics written since the last root take more than 4 MB of the log, or once more than 512 log entries (one for a commit, or for several that were committed together) follow that root. Each compaction writes a root, which later opens of the database start from. To compact now, for example after a bulk load or before handing a database to readers, call `compact_catalog` on the database:
 
 ```wvlet
 call compact_catalog()          -- the current database (after use prod)

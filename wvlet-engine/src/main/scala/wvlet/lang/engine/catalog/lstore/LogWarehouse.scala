@@ -98,10 +98,11 @@ class EmptyLogTable(
   * `AttachPartitionSet` pointer.
   *
   * Once the inline `AddFiles` rows applied since the catalog's last root take more than
-  * `compactionBytes` of the log, [[compactIfDue]] writes a root that moves their statistics into
-  * root partition sets ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data
-  * files, or more than `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the
-  * files no retained version reads ([[LogCatalog.expire]]).
+  * `compactionBytes` of the log, or more than `compactionBatches` log batches follow that root,
+  * [[compactIfDue]] writes a root that moves their statistics into root partition sets
+  * ([[LogCatalog.compact]]). Once writes retire more than `expiryBytes` of data files, or more than
+  * `expiryFiles` files, since the last expiry, [[expireIfDue]] deletes the files no retained
+  * version reads ([[LogCatalog.expire]]).
   *
   * A write starts another data file once one has `dataFileBytes`: by default
   * [[DatabaseSink.DefaultFileBytes]] on an object store, where a file is held in memory until it is
@@ -120,7 +121,8 @@ class LogWarehouse(
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
     dataFileBytes: Option[Long] = None,
     rowGroupRows: Option[Int] = None,
-    footerBytes: Option[Long] = None
+    footerBytes: Option[Long] = None,
+    val compactionBatches: Long = LogWarehouse.DefaultCompactionBatches
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -167,7 +169,8 @@ class LogWarehouse(
         expiryBytes,
         expiryFiles,
         dataFileBytes,
-        rowGroupRows
+        rowGroupRows,
+        compactionBatches = compactionBatches
       )
     w.blockTables = blockTables
     w
@@ -2238,13 +2241,24 @@ class LogWarehouse(
 
   /**
     * Compacts the catalog when the inline rows since its last root take more than
-    * [[compactionBytes]] of the log, outside a transaction block. Returns the new root, if any
+    * [[compactionBytes]] of the log, or more than [[compactionBatches]] log batches follow it,
+    * outside a transaction block. Returns the new root, if any
     */
   def compactIfDue(): Option[CatalogRoot] =
-    if inTransaction || catalog.inlineBytes <= compactionBytes then
+    if inTransaction || !isCompactionDue(catalog) then
       None
     else
       catalog.compact()
+
+  // Several writers of small commits see the same batches: whoever comes after the first adopts its
+  // root, or finds it adopted by another thread, instead of writing one more
+  private def isCompactionDue(c: LogCatalog): Boolean =
+    def tooManyBatches = c.tailBatches > compactionBatches
+    c.inlineBytes > compactionBytes ||
+    tooManyBatches && {
+      c.followRoot()
+      tooManyBatches
+    }
 
   /**
     * Compacts branch catalog `c` as [[compactIfDue]] does, after a committed write by a client
@@ -2254,7 +2268,7 @@ class LogWarehouse(
     */
   def compactAfterWrite(c: LogCatalog = catalog): Unit =
     try
-      if !inTransaction && c.inlineBytes > compactionBytes then
+      if !inTransaction && isCompactionDue(c) then
         c.compact()
     catch
       case NonFatal(e) =>
@@ -4284,6 +4298,9 @@ object LogWarehouse:
 
   /** The inline `AddFiles` log bytes since the last root that make a write compact */
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
+
+  /** The log batches since the last root that make a write compact */
+  val DefaultCompactionBatches: Long = 512L
 
   /** The L-Store catalog at `root`, created when it holds none */
   def apply(

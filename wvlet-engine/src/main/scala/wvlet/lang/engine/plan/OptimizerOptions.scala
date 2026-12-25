@@ -883,7 +883,8 @@ enum Optimization(val name: String):
 
   /**
     * After a write to an L-Store table, once the inline `AddFiles` rows applied since the last root
-    * take more than `LogWarehouse.compactionBytes` of the log, the catalog writes a root that moves
+    * take more than `LogWarehouse.compactionBytes` of the log, or more than
+    * `LogWarehouse.compactionBatches` log batches follow it, the catalog writes a root that moves
     * their column statistics into root partition sets (`root/<seq>`). Not a commit, and no query
     * result changes; pruning then reads the statistics by row group. Off, writes never compact
     * (roots others wrote are still used)
