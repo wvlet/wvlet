@@ -2050,6 +2050,53 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "gate") shouldBe 2L
   }
 
+  test("call methods on the input columns in a sensor condition") {
+    val result = runFlow("""flow SensorMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
+        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
+        |}""".stripMargin)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "gate") shouldBe 2L
+    countStageRows(result, "bare") shouldBe 2L
+  }
+
+  test("call methods on the input columns in route cases") {
+    val result = runFlow("""flow RouteMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd'], [3, 'ab']] as t(id, s)
+        |  stage gate = from src | route {
+        |    case _.s.upper = 'AB' -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from gate | select id
+        |  stage miss = from gate | select id
+        |}""".stripMargin)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "hit") shouldBe 2L
+    countStageRows(result, "miss") shouldBe 1L
+  }
+
+  test("read a flow parameter, not the function of the same name") {
+    val result = runFlow(
+      """flow ParamNamedLikeFunctionFlow(rank: int) = {
+        |  stage src = from [[1], [2], [3]] as t(id)
+        |  stage filtered = from src | where id > rank
+        |  stage gate with { poll_interval: 20ms, timeout: 5s } = from src | wait until _.id = rank
+        |  stage split = from src | route {
+        |    case rank < _.id -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from split
+        |  stage miss = from split
+        |}""".stripMargin,
+      args = List(namedArg("rank", LongLiteral(1L, "1", Span.NoSpan)))
+    )
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    countStageRows(result, "filtered") shouldBe 2L
+    countStageRows(result, "hit") shouldBe 2L
+    countStageRows(result, "miss") shouldBe 1L
+  }
+
   // --- Implicit run_time / run_date bindings ---
 
   private val utcRunTime = java

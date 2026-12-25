@@ -73,22 +73,28 @@ object TyperRules:
       e
   }
 
-  /** The declared type of the enclosing model's parameter of the name, unknown for `any` */
-  private[compiler] def modelParameterType(name: Name)(using ctx: Context): Option[DataType] = ctx
-    .outersIterator
-    .map(_.owner.tree)
-    .collectFirst { case m: ModelDef =>
-      m.params
-    }
-    .flatMap(_.find(_.name == name))
-    .map {
-      _.dataType match
-        case DataType.AnyType =>
-          // The argument decides the type
-          DataType.UnknownType
-        case t =>
-          t
-    }
+  /**
+    * The declared type of the enclosing model's or flow's parameter of the name, unknown for `any`
+    */
+  private[compiler] def enclosingParameterType(name: Name)(using ctx: Context): Option[DataType] =
+    ctx
+      .outersIterator
+      .map(_.owner.tree)
+      .collectFirst {
+        case m: ModelDef =>
+          m.params
+        case f: FlowDef =>
+          f.params
+      }
+      .flatMap(_.find(_.name == name))
+      .map {
+        _.dataType match
+          case DataType.AnyType =>
+            // The argument decides the type
+            DataType.UnknownType
+          case t =>
+            t
+      }
 
   /**
     * All typing rules for relations. Sets tpe field from relationType.
@@ -157,7 +163,7 @@ object TyperRules:
             case _ =>
               false
         )
-      def modelParam: Option[DataType]    = modelParameterType(id.toTermName)
+      def modelParam: Option[DataType]    = enclosingParameterType(id.toTermName)
       def columnOrParam: Option[DataType] = inputColumn.map(_.dataType).orElse(modelParam)
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
@@ -579,6 +585,14 @@ object TyperRules:
     case dotRef: DotRef =>
       val qualifierType =
         (dotRef.qualifier, dotRef.qualifier.tpe) match
+          case (row: ContextInputRef, _: ErrorType) =>
+            // `_.x` is the column x of the input row
+            List(row.dataType, ctx.inputType)
+              .collectFirst {
+                case r: RelationType if r.fields.exists(_.name.name == dotRef.name.leafName) =>
+                  r
+              }
+              .getOrElse(row.tpe)
           case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
             // Not a column: the qualifier may name a relation in the input, which hides a function
             RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
