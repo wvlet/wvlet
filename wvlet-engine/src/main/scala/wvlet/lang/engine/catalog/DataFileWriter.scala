@@ -224,26 +224,28 @@ object DataFileWriter extends LogSupport:
 
   end writeParquet
 
-  // Whether the lists of a column have LongListValues values on average, as embeddings do
-  private def hasLongLists(schema: Schema, b: Batch): Boolean =
-    val rows = math.min(b.size, 1000)
-    schema
-      .fields
-      .indices
-      .exists { c =>
-        schema(c).ptype.isInstanceOf[PType.ListT] && {
-          val v      = b.column(c)
-          var values = 0L
-          var i      = 0
-          while i < rows do
-            v.get(i) match
-              case l: Seq[?] =>
-                values += l.size
-              case _ =>
-            i += 1
-          values >= rows.toLong * LongListValues
-        }
+  // Whether the non-null lists of a column have LongListValues values on average, as embeddings do
+  private def hasLongLists(schema: Schema, head: Seq[Batch]): Boolean = schema
+    .fields
+    .indices
+    .filter(schema(_).ptype.isInstanceOf[PType.ListT])
+    .exists { c =>
+      var lists  = 0L
+      var values = 0L
+      head.foreach { b =>
+        val v    = b.column(c)
+        val rows = math.min(b.size, 1000)
+        var i    = 0
+        while i < rows do
+          v.get(i) match
+            case l: Seq[?] =>
+              lists += 1
+              values += l.size
+            case _ =>
+          i += 1
       }
+      lists > 0 && values >= lists * LongListValues
+    }
 
   // Writes the non-empty batches and closes the writer, aborting it on an error
   private def writeBatches(
@@ -300,13 +302,8 @@ object DataFileWriter extends LogSupport:
       rowGroupRows: Int = defaultRowGroupRows(onObjectStore = false)
   ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
-    val rest    = batches.iterator.filter(_.size > 0).buffered
-    val options =
-      val o = writeOptionsOf(Map.empty)
-      if rowGroupRows < Int.MaxValue && rest.headOption.exists(hasLongLists(schema, _)) then
-        o.withRowGroupSize(o.rowGroupSize.min(LongListRowGroupBytes))
-      else
-        o
+    val options = writeOptionsOf(Map.empty)
+    val rest    = batches.iterator.filter(_.size > 0)
     val first   = List.newBuilder[Batch]
     var sampled = 0
     var bytes   = 0L
@@ -320,7 +317,9 @@ object DataFileWriter extends LogSupport:
     // Rows this large fill a row group by its bytes long before its rows.
     // Asking `rest` for more here would take rows of the next file, which starts by bytes written
     val bounded =
-      if sampled >= SampleRows && bytes < options.rowGroupSize then
+      if rowGroupRows < Int.MaxValue && hasLongLists(schema, head) then
+        options.withRowGroupSize(options.rowGroupSize.min(LongListRowGroupBytes))
+      else if sampled >= SampleRows && bytes < options.rowGroupSize then
         options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
       else
         options

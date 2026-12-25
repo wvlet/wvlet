@@ -107,8 +107,16 @@ class LogRowGroupsTest extends UniTest:
     val random = scala.util.Random(1)
 
     def groupBytes(length: Int, rows: Int, limit: Int = limit): Seq[Long] =
-      val lists = Array.fill[AnyRef](rows)(Seq.fill(length)(random.nextDouble()))
-      val b     = Batch(Array[Vec](ObjVec(PType.ListT(PType.Float64), lists, null)), rows)
+      // Mostly NULL, as in a table with few embeddings yet
+      val lists =
+        Array.tabulate[AnyRef](rows)(i =>
+          if i % 5 != 0 then
+            null
+          else
+            Seq.fill(length)(random.nextDouble())
+        )
+      val nulls = lists.map(_ == null)
+      val b     = Batch(Array[Vec](ObjVec(PType.ListT(PType.Float64), lists, nulls)), rows)
       val out   = java.io.ByteArrayOutputStream()
       DataFileWriter.writeParquet(out, schema, Iterator(b.slice(0, 1), b), Seq(1, 2), limit)
       val f = wvlet.uni.cloud.parquet.Parquet.open(out.toByteArray)
@@ -119,11 +127,11 @@ class LogRowGroupsTest extends UniTest:
         f.close()
 
     val max    = DataFileWriter.LongListRowGroupBytes
-    val rows   = (max * 5 / 2 / (512 * 8)).toInt
+    val rows   = (max * 5 / 2 / (512 * 8)).toInt * 5
     val groups = groupBytes(512, rows)
     groups.size shouldBe 3
     groups.foreach(b => (b < max * 5 / 4) shouldBe true)
-    groupBytes(64, rows * 8).size shouldBe 1
+    groupBytes(64, rows * 2).size shouldBe 1
     // With warehouse_row_group_rows off
     groupBytes(512, rows, Int.MaxValue).size shouldBe 1
   }
