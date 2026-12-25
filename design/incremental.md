@@ -54,6 +54,7 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 - `wvlet build --dry-run` ([`ModelBuildPreview`](../wvlet-runner/src/main/scala/wvlet/lang/runner/ModelBuildPreview.scala)) writes nothing and adds no stored state. `BuiltModelState` is what is known of a definition since its build: only the fingerprint above proves `Unchanged`, so any other model whose columns are the same is `Unknown`, never unchanged.
 - The fingerprint covers the header comment of the generated SQL, which has the wvlet version and the model's line. A model that moved in its file, or an upgrade, therefore counts as a changed definition, in a build and in the preview.
 - Columns come from planning each model's query on its engine with the selected upstream models inlined (`PreviewQuery`), not from compile-time types, which can differ from the stored ones. Snapshots aren't inlined, since their table is a history.
+- `--rows` (`RowChanges`) groups the union of the query's rows and the table's rows by all shared columns and compares the counts, so repeated rows and NULLs match. The same SQL runs on every engine. The wvlet engine reads the edited query as a temporary view, so nothing is stored.
 - An L-Store table lists its columns by id, not in the query's order, so an order change is shown only for DuckDB and Trino.
 - `BuildPreviewTest` compares each preview with what the build then does.
 

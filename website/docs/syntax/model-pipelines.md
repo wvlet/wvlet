@@ -191,6 +191,28 @@ Compared with the last build:
 - Only [incremental models](#incremental-models) record their definition, so only they can be `definition unchanged`. A changed one may only have moved to another line of its file, or been built by another wvlet version. For the other models, `same columns` doesn't mean that the query is the same: an edited filter doesn't show.
 - A [snapshot](#snapshots) whose query no longer has the columns of its history fails here too, as in the build.
 - `--sql` also prints the SQL of each model, in build order.
+
+Add `--rows` to compare rows too. It finds what the columns don't show, such as an edited filter:
+
+```
+$ wvlet build --dry-run --rows
+Compared with the last build:
+  stg_orders (table): same columns
+    rows: 6 -> 6: 1 changed, 0 added, 0 removed
+      compared by order_id; read data/orders.csv, stg_orders
+      ~ order_id = 6: status placed -> open
+  daily_revenue (table): same columns
+    rows: 3 -> 2: 1 changed, 0 added, 1 removed
+      compared by ordered_on; read data/orders.csv, daily_revenue
+      ~ ordered_on = 2026-01-07: orders 2 -> 1, revenue 228.90 -> 18.90
+      - ordered_on = 2026-01-06, orders = 1, revenue = 64.25
+```
+
+- Rows are matched by the `primary key` of the declaration that the model [extends](#data-tests). Without a key, whole rows are compared, so a changed row counts as one removed and one added.
+- `--rows` runs the query of each selected model that is already built, and reads its table. This can cost as much as a build, so select models with `-s`. When rows differ, the query runs once more for the examples.
+- Only columns with the same name and type on both sides are compared, and the preview names those whose type changed. The differences include new rows in the sources since the last build, not only the effect of your edit.
+- Rows of [snapshots](#snapshots) aren't compared, since their tables are histories.
+
 - The comparison works on the wvlet engine, DuckDB, and Trino. On other connectors, and for a model that reads one built on another engine, the preview says that it can't compare.
 
 ### Test the built rows {#data-tests}
@@ -812,7 +834,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
-| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](#preview) compares with the built tables, column changes included. An edit that keeps the columns shows only for incremental models |
+| `dbt ls --select state:modified+` with a saved manifest | [`wvlet build --dry-run`](#preview) compares with the built tables, column changes included, and `--rows` compares rows. Without `--rows`, an edit that keeps the columns shows only for incremental models |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. [Check freshness](#source-freshness) with a test over the newest load time, in place of `freshness:` and `loaded_at_field` |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |

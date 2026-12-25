@@ -49,7 +49,8 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   `--dry-run` builds nothing and shows what an edit changes from the last build: columns per model
   (`+` added, `-` removed, `~` retyped), what is downstream, incremental actions, and every model and
   test that a missing column breaks. Run it after each edit; `--sql` adds the SQL. An edit that keeps
-  the columns of a `table` model reads `same columns`, not `unchanged`.
+  the columns of a `table` model reads `same columns`, not `unchanged`: add `--rows` to run the
+  queries and compare rows by the model's `primary key` (or as whole rows without one).
 - An `incremental` model is skipped (`no data`) while its definition and its source tables in
   the build's L-Store databases (one per schema under `target/lstore`) are unchanged. When a
   source changed, a model that only scans, filters, projects, `concat`s, and inner- or left-joins
