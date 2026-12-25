@@ -61,6 +61,7 @@ class StagedChanges private (
   private var recorded           = Map.empty[String, Long]
   private var closed             = false
   private var footers            = Vector.empty[Array[Byte]]
+  private var minFooterBytes     = FooterIndex.MinBytes
   private def provisionalSeq     = base + 1
   private def stagingPath        = StagedChanges.stagingPath(attemptId)
   def operations: Seq[CatalogOp] = ops
@@ -297,10 +298,12 @@ class StagedChanges private (
 
   /**
     * Keep the footers of `files`, which staged operations add, in the footer indexes that
-    * [[commit]] puts. A process that resumes the changeset doesn't know them
+    * [[commit]] puts for tables that it adds files of at least `minBytes` to, all together. A
+    * process that resumes the changeset doesn't know them
     */
-  private[lstore] def keepFooters(files: Seq[WrittenFile]): Unit =
+  private[lstore] def keepFooters(files: Seq[WrittenFile], minBytes: Long): Unit =
     footers ++= files.flatMap(_.footer)
+    minFooterBytes = minBytes
 
   /** The transaction [[commit]] submits */
   def toTransaction: LogTransaction = transactionOf(ops, conditions)
@@ -339,7 +342,7 @@ class StagedChanges private (
       .map(CommitResult.Committed(_))
       .getOrElse {
         checkNotDiscarded()
-        FooterIndex.put(catalog.database, footers)
+        FooterIndex.put(catalog.database, footers, minFooterBytes)
         footers = Vector.empty
         catalog.commitAll(Seq(toTransaction)).head match
           case CommitResult.Conflict(reason) =>

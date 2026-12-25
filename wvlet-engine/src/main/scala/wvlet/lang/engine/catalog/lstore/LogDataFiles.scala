@@ -47,7 +47,9 @@ object LogDataFiles extends LogSupport:
       entry: DataFile,
       open: () => RemoteFile,
       index: Option[FooterIndex],
-      chunks: Long
+      chunks: Long,
+      // The index that has its footer, but couldn't be read or wasn't there
+      lacks: Option[String] = None
   )
 
   // By path. Bounded by the column chunks of the footers, as those that are read from files
@@ -57,6 +59,7 @@ object LogDataFiles extends LogSupport:
 
   // The bytes of small files, by path
   private val contents             = FooterLru[String, Array[Byte]](_.length.toLong)
+  private val WholeFileBytes       = 128L << 10
   private lazy val maxContentBytes = (Runtime.getRuntime.maxMemory() / 32).min(256L << 20)
 
   // Indexes that a database lacks, so that each table of older files asks once
@@ -95,58 +98,66 @@ object LogDataFiles extends LogSupport:
 
   /**
     * Learn how to open the data files `entries` (absolute paths) of a table, with one or a few
-    * requests per transaction that wrote them. Returns those that it can't open
+    * requests per transaction that wrote them. Returns those that need a HEAD, as their entries
+    * don't tell their size
     */
   private[lstore] def know(entries: Seq[DataFile]): Seq[DataFile] =
     if !enabled then
       entries
     else
-      // Without its size in the entry, a file needs a HEAD
       val (sized, unsized) = entries.partition(_.bytes > 0)
-      val (small, large)   = sized.filterNot(isKnown).partition(_.bytes < FooterIndex.MinFileBytes)
+      val groups           = sized.filterNot(isKnown).groupBy(indexOf).toIndexedSeq
+      // Files to read whole: tiny ones, and those of transactions too small for an index
+      val (tiny, rest) =
+        groups
+          .map { (index, fs) =>
+            val hasIndex = index.isDefined && fs.iterator.map(_.bytes).sum >= FooterIndex.MinBytes
+            val (t, r)   = fs.partition(f =>
+              f.bytes < WholeFileBytes || !hasIndex && f.bytes < FooterIndex.MinBytes
+            )
+            (index -> t, index -> r)
+          }
+          .unzip
       // Files that don't fit together would be read again for their columns
-      val readsWhole = small.iterator.map(_.bytes).sum <= maxContentBytes
-      small.foreach { f =>
-        val wasRead = AtomicBoolean(!readsWhole)
-        keep(Known(f, () => smallFile(f, wasRead), None, 1))
-      }
-      unsized ++ knowIndexed(large)
+      if tiny.iterator.flatMap(_._2).map(_.bytes).sum <= maxContentBytes then
+        tiny
+          .iterator
+          .flatMap(_._2)
+          .foreach { f =>
+            val wasRead = AtomicBoolean(false)
+            keep(Known(f, () => smallFile(f, wasRead), None, 1))
+          }
+        knowIndexed(rest)
+      else
+        knowIndexed(groups)
+      unsized
 
   private def isKnown(f: DataFile): Boolean = files
     .get(f.path)
-    .exists(k =>
-      k.entry.bytes == f.bytes && (
-        f.bytes < FooterIndex.MinFileBytes || k.index.isDefined ||
-          indexOf(f).forall((root, path) => missing.contains(s"${root}/${path}"))
-      )
-    )
+    .exists(k => k.entry.bytes == f.bytes && k.lacks.forall(missing.contains))
 
   // The database of `f` and the path of the index that has its footer
   private def indexOf(f: DataFile): Option[(String, String)] = ObjectDatabases
     .databaseOf(f.path)
     .flatMap(d => FooterIndex.pathOf(f.path.stripPrefix(s"${d.root}/")).map(d.root -> _))
 
-  /** The size of the files `entries` was checked: they open with no further HEAD */
-  private[lstore] def knowSizes(entries: Seq[DataFile]): Unit =
-    if enabled then
-      entries.filter(_.bytes > 0).foreach(f => keep(Known(f, () => rangesOf(f), None, 1)))
-
   private def keep(k: Known): Unit = files.put(k.entry.path, k, MaxFiles, chunks)
 
-  // The files of `entries` without a footer in an index
-  private def knowIndexed(entries: Seq[DataFile]): Seq[DataFile] =
-    val groups = entries.groupBy(indexOf).toIndexedSeq
-    LogCatalog
-      .parallelCalls(groups.size) { i =>
-        groups(i) match
-          case (Some((root, path)), fs) =>
-            readIndex(root, path).fold(fs) { index =>
-              fs.filterNot(f => knowFrom(index, root, f))
-            }
-          case (None, fs) =>
-            fs
+  // Files without a footer in their index are read by ranges, their footers first
+  private def knowIndexed(groups: IndexedSeq[(Option[(String, String)], Seq[DataFile])]): Unit =
+    LogCatalog.parallelCalls(groups.size) { i =>
+      val (at, fs) = groups(i)
+      val index    = at
+        .filter(_ => fs.iterator.map(_.bytes).sum >= FooterIndex.MinBytes)
+        .map((root, path) => (root, s"${root}/${path}", readIndex(root, path)))
+      fs.foreach { f =>
+        if !index.exists((root, _, x) => x.exists(knowFrom(_, root, f))) then
+          val lacks = index.collect { case (_, name, None) =>
+            name
+          }
+          keep(Known(f, () => rangesOf(f), None, 1, lacks))
       }
-      .flatten
+    }: Unit
 
   private def readIndex(root: String, path: String): Option[FooterIndex] =
     val name = s"${root}/${path}"

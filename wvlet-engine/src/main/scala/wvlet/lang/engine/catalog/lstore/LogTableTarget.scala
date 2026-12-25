@@ -98,7 +98,7 @@ class LogTableTarget(
             .newException(
               s"Cannot commit the change of table ${key}: the table was replaced or its columns changed while the query ran"
             )
-        tx.keepFooters(files)
+        tx.keepFooters(files, FooterIndex.MinBytes)
         addFiles(files.map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum)))
         sent = true
         recorded = true

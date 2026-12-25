@@ -202,7 +202,7 @@ final case class DatabaseSink(
         columnIds,
         rows,
         Some(groupRows),
-        FooterIndex.minFileBytes(onObjectStore = store.isDefined)
+        keepFooter = FooterIndex.minBytes(onObjectStore = store.isDefined).isDefined
       )(hasRoom)
     if store.isEmpty then
       write(_ < fileBytes)
@@ -220,7 +220,7 @@ object DatabaseSink:
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
     * table's ids of the columns, and `rowGroupRows` is as [[LogFileFormat.write]] takes it. The
-    * result has the footer of a file of at least `footerBytes`
+    * result has the footer of the file with `keepFooter`
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -229,7 +229,7 @@ object DatabaseSink:
       columnIds: IndexedSeq[Int],
       rows: Iterator[Batch],
       rowGroupRows: Option[Int] = None,
-      footerBytes: Option[Long] = None
+      keepFooter: Boolean = false
   )(hasRoom: Long => Boolean): WrittenFile =
     val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
     var written                        = 0L
@@ -248,7 +248,7 @@ object DatabaseSink:
       LogFileFormat.default.write(bytes, schema, columnIds, part, rowGroupRows)
     }
     val footer =
-      if footerBytes.exists(bytes.size >= _) then
+      if keepFooter then
         bytes
           .footer
           .flatMap(FooterIndex.footerOf(path, bytes.size, _))

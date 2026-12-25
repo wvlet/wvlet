@@ -107,7 +107,7 @@ class LogFooterIndexTest extends UniTest:
     val random = Random(1)
     w.append("t", schema, longs(Seq.fill(200000)(random.nextLong())))
     indexes(w).size shouldBe 1
-    FooterIndex.minFileBytes(onObjectStore = false) shouldBe None
+    FooterIndex.minBytes(onObjectStore = false) shouldBe None
   }
 
   test("should keep the footers of files that the tasks of a cluster wrote") {
@@ -187,8 +187,8 @@ class LogFooterIndexTest extends UniTest:
 
   test("should write no index with log_footer_index off") {
     val off = OptimizerOptions().withDisabled(Optimization.LogFooterIndex)
-    FooterIndex.minFileBytes(onObjectStore = true, off) shouldBe None
-    FooterIndex.minFileBytes(onObjectStore = true, OptimizerOptions()) shouldBe Some(1L << 20)
+    FooterIndex.minBytes(onObjectStore = true, off) shouldBe None
+    FooterIndex.minBytes(onObjectStore = true, OptimizerOptions()) shouldBe Some(1L << 20)
   }
 
   private val wide = Schema(IndexedSeq.tabulate(4)(i => Field(s"c${i}", PType.Int64)))
@@ -266,6 +266,27 @@ class LogFooterIndexTest extends UniTest:
     asked.forall(_.startsWith("get ")) shouldBe true
   }
 
+  test("should use the index for small files that one transaction added") {
+    val w      = newWarehouse(footerBytes = None)
+    val random = Random(3)
+    val n      = 10000
+    w.beginTransaction()
+    (0 until 5).foreach { f =>
+      val vecs =
+        Array.fill[Vec](4)(Vec.fromValues(PType.Int64, Seq.fill(n)(random.nextLong(1L << 40))))
+      if f == 0 then
+        w.replace("t", wide, Seq(Batch(vecs, n)))
+      else
+        w.append("t", wide, Seq(Batch(vecs, n)))
+    }
+    w.endTransaction(publish = true)
+    val (_, asked) = sumOf(w, "c1")
+    // Not whole files, as only one column is read
+    asked.count(_.startsWith("getRange data/")) shouldBe 5
+    asked.count(_.contains(" indexes/")) shouldBe 1
+    asked.size shouldBe 6
+  }
+
   private def wideRow(v: Long): Batch = Batch(
     Array.fill[Vec](4)(Vec.fromValues(PType.Int64, Seq(v))),
     1
@@ -276,7 +297,7 @@ class LogFooterIndexTest extends UniTest:
     w.catalog.database.delete(indexes(w).head)
     val (sum, asked) = sumOf(w, "c0")
     sum shouldBe sumOfRows
-    asked.count(_.startsWith("head data/")) shouldBe 3
+    asked.count(_.startsWith("head data/")) shouldBe 0
     // One request reads the end of a file with its footer, another its column
     asked.count(_.startsWith("getRange data/")) <= 6 shouldBe true
   }

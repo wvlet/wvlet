@@ -219,8 +219,6 @@ object LogFiles:
       .foreach { why =>
         throw corrupted(s"Table ${table}: ${why}")
       }
-    if isRemote then
-      LogDataFiles.knowSizes(fs)
 
   private[lstore] def corrupted(why: String): WvletLangException = StatusCode
     .CORRUPTED_DATA_FILE

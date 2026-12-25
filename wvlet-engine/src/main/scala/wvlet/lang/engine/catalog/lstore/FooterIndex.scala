@@ -216,10 +216,10 @@ object FooterIndex extends LogSupport:
   val FormatVersion: Int = 1
 
   /**
-    * The smallest data file whose footer is worth keeping: a smaller one is read whole in one
-    * request, with its footer
+    * The least bytes that a transaction adds to a table for an index of their footers. Fewer are as
+    * well read whole, each file in one request with its footer
     */
-  val MinFileBytes: Long = 1L << 20
+  val MinBytes: Long = 1L << 20
 
   /** What the first request reads: all of a small index */
   val FirstRead: Int = 64 * 1024
@@ -305,26 +305,28 @@ object FooterIndex extends LogSupport:
       )
       .map(s => IndexedFooter(path, size, ArraySeq.unsafeWrapArray(s.base), s.rowGroups))
 
-  /** The smallest data file whose footer a write to a database keeps, if it keeps any */
-  private[engine] def minFileBytes(
+  /** The least bytes of a transaction for which a write to a database puts indexes, if any */
+  private[engine] def minBytes(
       onObjectStore: Boolean,
       options: => OptimizerOptions = OptimizerOptions.fromSystem()
   ): Option[Long] =
-    Option.when(onObjectStore && options.isEnabled(Optimization.LogFooterIndex))(MinFileBytes)
+    Option.when(onObjectStore && options.isEnabled(Optimization.LogFooterIndex))(MinBytes)
 
   /**
-    * Put the indexes of the data files that a transaction added, from the index of each one's
-    * footer (`WrittenFile.footer`). An index is never replaced, so that a reader's ranges are all
-    * of one file. Readers do without them, so a failure is only logged
+    * Put the indexes of the data files that a transaction added, of at least `minBytes` per table,
+    * from the index of each one's footer (`WrittenFile.footer`). An index is never replaced, so
+    * that a reader's ranges are all of one file. Readers do without them, so a failure is only
+    * logged
     */
-  private[lstore] def put(storage: LogStorage, footers: Seq[Array[Byte]]): Unit =
+  private[lstore] def put(storage: LogStorage, footers: Seq[Array[Byte]], minBytes: Long): Unit =
     try
       val indexes =
         footers
           .flatMap(ofBytes("a new file", _).footers)
           .groupBy(f => pathOf(f.path))
-          .collect { case (Some(path), fs) =>
-            path -> fs
+          .collect {
+            case (Some(path), fs) if fs.iterator.map(_.size).sum >= minBytes =>
+              path -> fs
           }
           .toIndexedSeq
       LogCatalog.parallelCalls(indexes.size)(i =>
