@@ -121,6 +121,7 @@ class NearestQueryTest extends UniTest:
       rows(s"${docs}apply nearest(v, [0.0, 2.0], 2)\nselect id, distance")
     rows(near("from d where id = 2 select v", "3, metric = 'euclidean'")) shouldBe
       rows(s"${docs}apply nearest(v, [0.0, 2.0], 3, metric = 'euclidean')\nselect id, distance")
+    rows(near("(from d where id = 2 select v)::array[double]")).head shouldBe Seq(2, 0.0)
     // Rows like those of a document, from its id
     rows(s"""${table}model similar(doc: int, n: int) = {
          |  from d where id != doc
@@ -148,6 +149,7 @@ class NearestQueryTest extends UniTest:
     val oneVector = "The subquery of nearest must return one vector"
     failure("from d where id = 9 select v") shouldContain oneVector
     failure("from d where id = 3 select v") shouldContain oneVector
+    failure("(from d where id = 9 select v)::array[double]") shouldContain oneVector
     failure("from d select v") shouldContain "more than one row"
     failure("from d where id = 1") shouldContain "returns 3 columns, where one is expected"
     failure("from d where id = 1 select tenant") shouldContain

@@ -1627,7 +1627,7 @@ case class Nearest(
     exact: Boolean,
     span: Span
 ) extends UnaryRelation:
-  /** The query that returns the query vector, unless that is a constant */
+  /** The query that `query` is, if it is one in parentheses and nothing else */
   def vectorQuery: Option[Relation] =
     @scala.annotation.tailrec
     def subquery(e: Expression): Option[Relation] =

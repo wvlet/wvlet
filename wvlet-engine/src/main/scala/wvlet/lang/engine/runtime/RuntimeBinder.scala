@@ -419,8 +419,13 @@ class RuntimeBinder(planner: Planner):
         throw StatusCode
           .TYPE_ERROR
           .newException(s"The column of ${Nearest.name} must be an array of numbers, not ${t.name}")
-    val query = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
-    if query == null && n.vectorQuery.isDefined then
+    val query       = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
+    var hasSubquery = false
+    n.query
+      .traverseExpressions { case _: SubQueryExpression =>
+        hasSubquery = true
+      }
+    if query == null && hasSubquery then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
