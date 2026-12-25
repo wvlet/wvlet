@@ -7,6 +7,7 @@ import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.TableRef
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
@@ -196,6 +197,13 @@ object DbtImporter extends LogSupport:
         s"-- ${l}"
     )
     .mkString("\n")
+
+  // Lines inside a string literal must stay as they are
+  private def indentCode(text: String): String =
+    if text.linesIterator.exists(_.count(_ == '\'') % 2 == 1) then
+      text
+    else
+      indent(text)
 
   private def indent(text: String): String = text
     .split("\n", -1)
@@ -853,7 +861,7 @@ object DbtImporter extends LogSupport:
         for
           d    <- definition
           body <- rendered.flatMap(withValidityColumns(_, refs)).flatMap(convertSql)
-          text = s"${header("snapshot", s.path)}\n${d} = {\n${indent(body)}\n}\n"
+          text = s"${header("snapshot", s.path)}\n${d} = {\n${indentCode(body)}\n}\n"
           _ <- parses(text)
         yield text
       text match
@@ -1105,7 +1113,7 @@ object DbtImporter extends LogSupport:
           val text =
             s"""${header("model", m.path)}
                |${keyType.map(t => s"${t}\n\n").getOrElse("")}${definition} = {
-               |${indent(body)}
+               |${indentCode(body)}
                |}
                |""".stripMargin
           parses(text) match
@@ -1347,6 +1355,32 @@ object DbtImporter extends LogSupport:
       val keys = testKeysOf(t)
       keys.filter((k, _) => testConfigKeys(k)) ++ asMap(keys.getOrElse("config", null))
 
+    /**
+      * A test that `query` returns no rows. A query on a model is a data test by itself. One that
+      * only warns, or reads no model, is written as a model of its own, since a build finds the
+      * severity and the tests of source tables there
+      */
+    private def dataTest(
+        query: String,
+        name: String,
+        config: collection.Map[String, Any],
+        readsModel: Boolean
+    ): String =
+      val warns = config.get("severity").exists(_.toString.equalsIgnoreCase("warn"))
+      val test  = s"${query}\ntest _.size should be 0"
+      if readsModel && !warns then
+        test
+      else
+        val base  = name.replaceAll("[^A-Za-z0-9_]+", "_").stripSuffix("_")
+        val names = Iterator(base) ++ Iterator.from(2).map(i => s"${base}_${i}")
+        val model = names.map(ident).find(n => !projectNames(n) && testModels.add(n)).get
+        val attrs =
+          if warns then
+            " with { test_severity: 'warn' }"
+          else
+            ""
+        s"model ${model}${attrs} = {\n${indentCode(test)}\n}"
+
     /** Note the configs of a converted test that its Wvlet query doesn't have */
     private def noteTestConfig(
         file: String,
@@ -1354,8 +1388,6 @@ object DbtImporter extends LogSupport:
         test: String,
         config: collection.Map[String, Any]
     ): Unit =
-      if config.get("severity").exists(_.toString.equalsIgnoreCase("warn")) then
-        note(file, path, s"${test} has severity warn, but a failing Wvlet test fails the run")
       val dropped = config.keys.filterNot(testConfigs)
       if dropped.nonEmpty then
         note(file, path, s"${test}: configs not converted: ${dropped.mkString(", ")}")
@@ -1489,7 +1521,20 @@ object DbtImporter extends LogSupport:
 
     end collectTests
 
-    private var testCount = 0
+    private var testCount  = 0
+    private val testModels = mutable.Set.empty[String]
+    // The names of all models, also of those that are disabled or left as a TODO
+    private lazy val projectNames = (modelNames ++ seedNames ++ snapshotNames).map(ident)
+
+    private def readsModel(query: String): Boolean =
+      var found = false
+      ParserPhase
+        .parseOnly(CompilationUnit.fromWvletString(query))
+        .traverse {
+          case t: TableRef if projectNames(ident(t.name.fullName)) =>
+            found = true
+        }
+      found
 
     /** The arguments and configs of a test, as a comment */
     private def original(ct: ColumnTest): String =
@@ -1528,7 +1573,13 @@ object DbtImporter extends LogSupport:
             else
               testQuery(ct) match
                 case Right(q) =>
-                  b ++= s"\n-- dbt test: ${title}\n${q}\ntest _.size should be 0\n"
+                  val test = dataTest(
+                    q,
+                    (label :: column.toList ::: List(name)).mkString("_"),
+                    testConfig(ct.test),
+                    readsModel(q)
+                  )
+                  b ++= s"\n-- dbt test: ${title}\n${test}\n"
                   testCount += 1
                   noteTestConfig(file, ct.source, s"${label}: ${title}", testConfig(ct.test))
                   val dropped = droppedKeys(testArgs(ct.test), testArguments)
@@ -1541,6 +1592,7 @@ object DbtImporter extends LogSupport:
                 case Left(reason) =>
                   b ++= s"\n-- TODO(dbt): ${title} on ${label}: ${reason}\n${original(ct)}"
                   todo(file, ct.source, s"${title} on ${label}: ${reason}")
+            end if
           }
           out(file) = b.result()
         }
@@ -1568,8 +1620,7 @@ object DbtImporter extends LogSupport:
             val text =
               s"""${header("test", path)}
                  |-- The query returns the rows that fail the test
-                 |${query}
-                 |test _.size should be 0
+                 |${dataTest(query, name, config, readsModel(query))}
                  |""".stripMargin
             parses(text) match
               case Right(_) =>
@@ -1622,7 +1673,7 @@ object DbtImporter extends LogSupport:
         b ++=
           "- Snapshots start with an empty history. To keep the one dbt recorded, copy its tables before the first build, and set a storage folder that isn't disposable: https://wvlet.org/docs/syntax/model-pipelines#dbt-snapshot-history\n"
       b ++=
-        "- Run the data tests of a model: `wvlet run -w <this folder> -f tests/<model>.wv`. Like any `wvlet run`, the tests read models from their sources, not the built tables.\n"
+        "- The build runs the data tests in tests/ on the built rows, and fails when one does. `wvlet build --skip-tests` builds without them.\n"
       b.result()
 
     end report

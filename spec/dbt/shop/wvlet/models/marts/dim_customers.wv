@@ -11,7 +11,7 @@ model customer_orders = {
 ---
 One row per customer, with their orders and revenue
 ---
-model dim_customers with { materialized: 'table' } = {
+model dim_customers extends customer_key with { materialized: 'table' } = {
   from stg_customers
   left join customer_orders on stg_customers.customer_id = customer_orders.customer_id
   left join countries on stg_customers.country_code = countries.code

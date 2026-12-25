@@ -1,5 +1,5 @@
-type order_key = {
-  order_id: int primary key
+type order_amount = {
+  paid_amount: decimal[38,2] not null
 }
 
 model order_payments with { materialized: 'incremental' } = {
@@ -14,7 +14,7 @@ model order_payments with { materialized: 'incremental' } = {
 ---
 One row per order, with what was paid for it
 ---
-model fct_orders extends order_key with { materialized: 'incremental' } = {
+model fct_orders extends order_key, order_amount with { materialized: 'incremental' } = {
   from stg_orders
   left join order_payments on stg_orders.order_id = order_payments.order_id
   select

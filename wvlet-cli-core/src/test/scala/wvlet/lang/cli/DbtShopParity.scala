@@ -80,10 +80,9 @@ trait DbtShopParity:
     result.todos.map(_.file).filter(_.startsWith("models/")) shouldBe
       List("models/stg_customers.wv")
     DbtImporter.write(result, dir.path, force = false)
-    copy(
-      IOPath.parse(s"${spec}/wvlet/models/staging/stg_customers.wv"),
-      dir.resolve("models/stg_customers.wv")
-    )
+    for file <- List("keys.wv", "staging/stg_customers.wv") do
+      val source = IOPath.parse(s"${spec}/wvlet/models/${file}")
+      copy(source, dir.resolve(s"models/${source.fileName}"))
     addTablesOfViews(dir)
     dir.path
 
@@ -123,10 +122,9 @@ trait DbtShopParity:
 
   end load
 
-  private def expected(day: Int, missing: Set[String]): List[(String, String)] =
+  private def expected(day: Int): List[(String, String)] =
     IO.list(IOPath.parse(s"${spec}/expected/day${day}"), ListOptions.default)
       .map(f => f.fileName.stripSuffix(".csv") -> IO.readString(f))
-      .filterNot(m => missing(m._1))
       .sortBy(_._1)
       .toList
 
@@ -148,22 +146,44 @@ trait DbtShopParity:
       )
     (lines.head :: rows).mkString("\n")
 
+  // The number of failing rows of each data test that only warned in dbt
+  private def dbtWarnings(day: Int): List[Int] =
+    IO.readString(s"${spec}/expected/tests.csv")
+      .linesIterator
+      .map(_.split(","))
+      .collect {
+        case Array(d, _, "warn", rows) if d == day.toString =>
+          rows.toInt
+      }
+      .toList
+      .sorted
+
   /**
     * The differences from dbt after each day, as `day <n> <model>` and the rows, and the models of
-    * `incremental` that a later day rebuilt in full. The project has no models of `missing`
+    * `incremental` that a later day rebuilt in full. With `warnings`, the build's data tests must
+    * warn about as many rows as dbt's. A failed test fails the build
     */
   protected def differences(
       dir: String,
       incremental: List[String] = Nil,
-      missing: Set[String] = Set.empty
+      warnings: Boolean = false
   ): List[String] = List(1, 2, 3).flatMap { day =>
     load(dir, day)
     val build = wvlet("build", "-w", dir)
     val full  = incremental
       .filter(m => day > 1 && !s"stage ${m}: .*, incremental \\(".r.unanchored.matches(build))
       .map(m => s"day ${day} ${m} wasn't refreshed incrementally:\n${build}")
-    val models = expected(day, missing)
-    models.size shouldBe 10 - missing.size
+    val warned =
+      "success, warning: ([0-9]+) was not equal to 0"
+        .r
+        .findAllMatchIn(build)
+        .map(_.group(1).toInt)
+        .toList
+        .sorted
+    if warnings then
+      warned shouldBe dbtWarnings(day)
+    val models = expected(day)
+    models.size shouldBe 10
     val rows = models.flatMap { (model, csv) =>
       val columns = csv
         .linesIterator

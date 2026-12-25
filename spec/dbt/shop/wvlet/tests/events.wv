@@ -1,0 +1,4 @@
+from event_sessions as s
+left join stg_events as e on s.event_id = e.event_id
+where e.event_id is null
+test _.size should be 0

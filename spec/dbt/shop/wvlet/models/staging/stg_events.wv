@@ -1,4 +1,4 @@
-model stg_events with { materialized: 'view' } = {
+model stg_events extends event_key with { materialized: 'view' } = {
   from raw.events
   select id as event_id, customer_id, page, event_time as occurred_at
 }

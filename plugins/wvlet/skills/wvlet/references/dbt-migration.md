@@ -18,7 +18,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 ## Workflow
 
 1. Read `dbt-import-report.md`. Its TODO list names each file and the reason, and its Notes list
-   conversions that changed meaning (`severity: warn` tests that now fail) and everything left out:
+   conversions that changed meaning and everything left out:
    configs such as hooks and tags, descriptions, source freshness, exposures, and packages. Tell the
    user which of these the project relied on.
 2. For each TODO file, read its header:
@@ -30,8 +30,10 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
    commented-out dbt code once the model works.
 4. Check the folder compiles: `wvlet compile -w <folder> -f models/<name>.wv`. Models that read a
    TODO model fail to compile until it is rewritten, so start with TODOs that nothing else blocks.
-5. Uncomment the TODO tests in `tests/<name>.wv` for the model, and run them:
-   `wvlet run -w <folder> -f tests/<name>.wv`.
+5. Write the TODO tests of `tests/<name>.wv` for the model, as the converted tests of the project
+   are written: a query that returns the failing rows, then `test _.size should be 0`. A test with
+   `severity: warn`, or of a source table, is the body of a model of its own
+   (`model x with { test_severity: 'warn' } = { ... }`), which `wvlet build` tests in step 7.
 6. Compare rows with dbt when the warehouse is reachable: run the dbt model's compiled SQL
    (`target/compiled/...`) and `wvlet run -w <folder> "from <name>"` on the same data. Sort both
    before comparing.

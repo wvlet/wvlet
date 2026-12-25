@@ -10,7 +10,8 @@ class DbtShopParityTest extends UniTest with IncrementalBuildSupport with DbtSho
   test("should build the rows of dbt on each day with the native models") {
     differences(
       nativeProject(),
-      incremental = List("order_payments", "fct_orders", "sessions", "revenue_by_country")
+      incremental = List("order_payments", "fct_orders", "sessions", "revenue_by_country"),
+      warnings = true
     ) shouldBe Nil
   }
 
