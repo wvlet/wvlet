@@ -86,14 +86,6 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     lst.result()
 
   /**
-    * The nodes under this node that have a source span, ordered by start offset and then outer
-    * nodes first. Nodes with the same span keep their pre-order
-    */
-  def nodesInSourceOrder: List[SyntaxTreeNode] = collectAllNodes
-    .filter(_.span.nonEmpty)
-    .sorted(using SyntaxTreeNode.sourceOrder)
-
-  /**
     * Copy the symbol, type, and comments of the given node into this node. This is the metadata
     * half of replacing a node in the plan: when the source node is its symbol's definition tree,
     * the definition link follows the replacement, so symbol.tree always points to the latest
@@ -187,13 +179,3 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     n.stripSuffix("$")
 
 end SyntaxTreeNode
-
-object SyntaxTreeNode:
-  /** Orders nodes by start offset, then by end offset descending, without boxing tuples */
-  val sourceOrder: Ordering[SyntaxTreeNode] =
-    (a: SyntaxTreeNode, b: SyntaxTreeNode) =>
-      val c = Integer.compare(a.span.start, b.span.start)
-      if c != 0 then
-        c
-      else
-        Integer.compare(b.span.end, a.span.end)
