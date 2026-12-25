@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.RemoteFile
 import wvlet.lang.engine.catalog.RemoteHttp
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.ObjectLogStorage
@@ -67,7 +68,7 @@ object LogDataFiles extends LogSupport:
   // The bytes of small files, by path
   private val contents             = FooterLru[String, Array[Byte]](_.length.toLong)
   private val WholeFileBytes       = 128L << 10
-  private lazy val maxContentBytes = (Runtime.getRuntime.maxMemory() / 32).min(256L << 20)
+  private lazy val maxContentBytes = (SpillCompat.maxHeapBytes / 32).min(256L << 20)
 
   // Indexes that a database lacks, so that each table of older files asks once
   private val missing    = FooterLru[String, Unit](_ => 0)
