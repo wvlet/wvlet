@@ -104,6 +104,17 @@ case class ToggledRows(before: AppliedDeletes, after: AppliedDeletes, hiddenNow:
         hb(i) && !ha(i)
     )
 
+/** `filter`, giving which rows of each batch it keeps to `seen` */
+class SeenRows(filter: RowFilter, seen: Array[Boolean] => Unit) extends RowFilter:
+  def isEmpty: Boolean                        = filter.isEmpty
+  def columns: Seq[String]                    = filter.columns
+  def renamed(to: String => String): SeenRows = SeenRows(filter.renamed(to), seen)
+
+  def kept(b: Batch, names: Seq[String]): Array[Boolean] =
+    val mask = filter.kept(b, names)
+    seen(mask)
+    mask
+
 object AppliedDeletes:
   val none: AppliedDeletes = AppliedDeletes(Nil)
 
@@ -121,6 +132,9 @@ class DeleteKeyCache(maxFiles: Int = 256):
   private val merging: Entries[Seq[String]] = mutable.LinkedHashMap.empty
   private val room                          = MergingKeySet.Room()
 
+  /** The rows that these delete files were found to hide */
+  val hiddenRows: HiddenRowCache = HiddenRowCache()
+
   private def cached[K](entries: Entries[K], max: Int, key: K)(
       read: => Seq[DeleteKeys]
   ): Seq[DeleteKeys] =
@@ -133,7 +147,8 @@ class DeleteKeyCache(maxFiles: Int = 256):
     }
     entry.keys
 
-  private def nameOf(d: LogDeleteFile): String =
+  /** Names the keys of `d`, as columns of these types */
+  private[lstore] def nameOf(d: LogDeleteFile): String =
     s"${d.file.path}:${d.keyColumns.map(_.dataType).mkString(",")}"
 
   /**
@@ -193,6 +208,14 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
         .map((cols, ds) => cols.map(_.name) -> keysOf(ds))
     )
 
+  /** Where the rows that delete files hide are remembered */
+  def hiddenRows: HiddenRowCache = cache.hiddenRows
+
+  /** What the hidden rows of the data file at `path` are remembered by */
+  def hiddenRowsKey(path: String): HiddenRowCache.Key = HiddenRowCache
+    .Key
+    .of(path, files.map(cache.nameOf))
+
   /**
     * Reads the delete files into the cache, from the `start`-th on, so that scans of one data
     * file's parts read different ones at the same time
@@ -200,6 +223,8 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
   def prefetch(start: Int): Unit = files
     .indices
     .foreach(k => cache.keysOf(location, files((start + k) % files.size)))
+
+end FileDeletes
 
 object LogDeletes:
   /**
@@ -329,22 +354,41 @@ class DeletedLogPart(val base: LogPart, val applied: () => RowFilter) extends Wa
   /**
     * What turns the batches of the file's parts into the rows it keeps, by `keep`
     * ([[LogDeletes.withKeys]]), read when part `k` of them first needs it. With `merged`, the keys
-    * of its delete files are one set
+    * of its delete files are one set. A part with `seen` gives it the rows it keeps
     */
-  def hiding(keep: RowFilter => Batch => Batch, merged: Boolean): Int => Batch => Batch =
-    lazy val hide = keep(
+  def hiding(
+      keep: RowFilter => Batch => Batch,
+      merged: Boolean
+  ): (Int, Option[Array[Boolean] => Unit]) => Batch => Batch =
+    lazy val filter =
       applied match
         case d: FileDeletes if merged =>
           d.merged
         case _ =>
           applied()
-    )
-    k =>
+    lazy val hide = keep(filter)
+    (k, seen) =>
       applied match
         case d: FileDeletes if d.files.size > 1 =>
           d.prefetch(k)
         case _ =>
-      hide
+      seen.fold(hide)(s => keep(SeenRows(filter, s)))
+
+  /** Where the rows that its delete files hide are remembered; None when none applies to it */
+  private[lstore] def hiddenRowCache: Option[HiddenRowCache] =
+    applied match
+      case d: FileDeletes if d.files.nonEmpty =>
+        Some(d.hiddenRows)
+      case _ =>
+        None
+
+  /** What they are remembered by, made on first use since it names every delete file */
+  private[lstore] lazy val hiddenRowsKey: Option[HiddenRowCache.Key] =
+    applied match
+      case d: FileDeletes =>
+        Some(d.hiddenRowsKey(base.filePath))
+      case _ =>
+        None
 
 end DeletedLogPart
 
@@ -357,6 +401,9 @@ end DeletedLogPart
   * delete files hide too, so that row counts are upper bounds and value ranges may be wider than
   * the visible values. A scan skips files ([[pruned]]) and row groups by its filters, and each row
   * group is a part. Otherwise it reads every file whole, without statistics.
+  *
+  * With `hiddenRows` (`lstore_hidden_rows`), a scan reads no key columns of a file whose hidden
+  * rows earlier scans found ([[HiddenRowCache]]).
   *
   * `whole` is the table before [[pruned]] left files out
   */
@@ -373,7 +420,8 @@ class DeletedLogTable(
     val catalogStats: Boolean = true,
     whole: Option[DeletedLogTable] = None,
     parallelOpen: Boolean = false,
-    mergedKeys: Boolean = true
+    mergedKeys: Boolean = true,
+    hiddenRows: Boolean = true
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -410,6 +458,7 @@ class DeletedLogTable(
       fileScans: Boolean = fileScans,
       catalogStats: Boolean = catalogStats,
       mergedKeys: Boolean = mergedKeys,
+      hiddenRows: Boolean = hiddenRows,
       sizes: Option[LogTable.SizeCheck] = sizes,
       whole: Option[DeletedLogTable] = None
   ): DeletedLogTable = DeletedLogTable(
@@ -425,26 +474,36 @@ class DeletedLogTable(
     catalogStats,
     whole,
     parallelOpen,
-    mergedKeys
+    mergedKeys,
+    hiddenRows
   )
 
   private lazy val withoutFileScans: DeletedLogTable = like(fileScans = false)
-  // By `catalogStats` and `mergedKeys`
-  private val variants = mutable.Map.empty[(Boolean, Boolean), DeletedLogTable]
+  // By `catalogStats`, `mergedKeys`, and `hiddenRows`
+  private val variants = mutable.Map.empty[(Boolean, Boolean, Boolean), DeletedLogTable]
 
   /** This table as a planner with these optimizations on or off reads it */
-  def planned(fileScans: Boolean, catalogStats: Boolean, mergedKeys: Boolean): DeletedLogTable =
-    val stats = this.catalogStats && catalogStats
-    val merge = this.mergedKeys && mergedKeys
+  def planned(
+      fileScans: Boolean,
+      catalogStats: Boolean,
+      mergedKeys: Boolean,
+      hiddenRows: Boolean = true
+  ): DeletedLogTable =
+    val stats    = this.catalogStats && catalogStats
+    val merge    = this.mergedKeys && mergedKeys
+    val remember = this.hiddenRows && hiddenRows
     if !this.fileScans then
       this
     else if !fileScans then
       withoutFileScans
-    else if stats == this.catalogStats && merge == this.mergedKeys then
+    else if (stats, merge, remember) == (this.catalogStats, this.mergedKeys, this.hiddenRows) then
       this
     else
       variants.synchronized {
-        variants.getOrElseUpdate((stats, merge), like(catalogStats = stats, mergedKeys = merge))
+        variants.getOrElseUpdate(
+          (stats, merge, remember),
+          like(catalogStats = stats, mergedKeys = merge, hiddenRows = remember)
+        )
       }
 
   // Pruned tables by their files, so that a repeated query reuses one table's opened footers
@@ -515,8 +574,18 @@ class DeletedLogTable(
     val paths   = parts.map(_.filePath)
     val keyed   = parts.map(_.keyColumns)
     val records = mutable.ListBuffer.empty[() => Unit]
+    // A row filter leaves rows out before their positions count
+    val remembers        = hiddenRows && spec.rowFilter.isEmpty
+    val (known, unkeyed) =
+      if remembers then
+        knownHiddenRows(spec, paths, records)
+      else
+        (Map.empty[Int, Map[Int, HiddenRows]], None)
     // A scan per set of key columns, so that files without deletes don't read any
-    val scans = keyed
+    val scans = parts
+      .indices
+      .filterNot(known.contains)
+      .map(keyed)
       .distinct
       .map { ks =>
         val (read, keep) =
@@ -524,36 +593,60 @@ class DeletedLogTable(
             (spec, null)
           else
             LogDeletes.withKeys(spec, schema.names, ks)
-        (files.fileScanSplits(read, paths, i => keyed(i) == ks, records += _), keep)
+        val splits = files.fileScanSplits(
+          read,
+          paths,
+          i => !known.contains(i) && keyed(i) == ks,
+          records += _
+        )
+        (splits, keep)
       }
-    def close(): Unit = scans.foreach(_._1.foreach(_.close()))
+    def close(): Unit = (scans.flatMap(_._1) ++ unkeyed).foreach(_.close())
     if scans.exists(_._1.isEmpty) then
       close()
       None
     else
       try
-        val read = scans.flatMap { (s, keep) =>
+        def partsOf(splits: ScanSplits)(hide: Int => Option[Batch => Batch]) = splits
+          .parts
+          .indices
+          .map { k =>
+            val part = splits.parts(k)
+            val read =
+              hide(k) match
+                case Some(h) =>
+                  () => part().map(h)
+                case None =>
+                  part
+            (splits.buckets(k), read, splits.rows(k), splits.bytes(k))
+          }
+        val keyedParts = scans.flatMap { (s, keep) =>
           val splits = s.get
           val hiding =
             if keep == null then
-              Map.empty[Int, Int => Batch => Batch]
+              Map.empty[Int, (Int, Option[Array[Boolean] => Unit]) => Batch => Batch]
             else
               splits.buckets.distinct.map(i => i -> parts(i).hiding(keep, mergedKeys)).toMap
-          splits
-            .parts
-            .indices
-            .map { k =>
-              val i    = splits.buckets(k)
-              val part = splits.parts(k)
-              val rows = splits.rows(k)
-              val size = splits.bytes(k)
-              hiding.get(i) match
-                case Some(h) =>
-                  (i, () => part().map(h(k)), rows, size)
-                case None =>
-                  (i, part, rows, size)
-            }
+          partsOf(splits) { k =>
+            val i = splits.buckets(k)
+            hiding
+              .get(i)
+              .map { hide =>
+                val seen =
+                  if remembers then
+                    parts(i).hiddenRowCache.map(remember(_, parts(i), splits, k))
+                  else
+                    None
+                // Read when the part runs: its first batch reads the delete files
+                lazy val h = hide(k, seen)
+                b => h(b)
+              }
+          }
         }
+        val knownParts = unkeyed
+          .toIndexedSeq
+          .flatMap(s => partsOf(s)(k => Some(known(s.buckets(k))(s.groups(k)).visible)))
+        val read = keyedParts ++ knownParts
         // Stable, so that each file's row groups stay in order
         val ordered = read.sortBy(_._1)
         // Fewer parts are read by `scan`, which counts them itself
@@ -565,7 +658,7 @@ class DeletedLogTable(
             () => close(),
             ordered.map(_._3),
             ordered.map(_._4),
-            remote = scans.exists(_._1.get.remote),
+            remote = (scans.flatMap(_._1) ++ unkeyed).exists(_.remote),
             exactRows = keyed.forall(_.isEmpty)
           )
         )
@@ -576,6 +669,67 @@ class DeletedLogTable(
     end if
 
   end rowGroupSplits
+
+  /** What puts the rows kept of part `k`, a whole row group, into `cache` */
+  private def remember(
+      cache: HiddenRowCache,
+      part: DeletedLogPart,
+      splits: ScanSplits,
+      k: Int
+  ): Array[Boolean] => Unit =
+    kept =>
+      if splits.groups.nonEmpty && kept.length == splits.rows(k) then
+        part.hiddenRowsKey.foreach(cache.put(_, splits.groups(k), HiddenRows.of(kept)))
+
+  /**
+    * The hidden rows of the files for which earlier scans found those of every row group that
+    * `spec` reads, by file and row group, and the parts that read these files without key columns
+    */
+  private def knownHiddenRows(
+      spec: ScanSpec,
+      paths: IndexedSeq[String],
+      records: mutable.ListBuffer[() => Unit]
+  ): (Map[Int, Map[Int, HiddenRows]], Option[ScanSplits]) =
+    val held =
+      parts
+        .indices
+        .flatMap { i =>
+          for
+            cache <- parts(i).hiddenRowCache
+            if !cache.isEmpty
+            key <- parts(i).hiddenRowsKey
+            if cache.contains(key)
+          yield i -> (cache, key)
+        }
+        .toMap
+    if held.isEmpty then
+      (Map.empty, None)
+    else
+      val found = mutable.ListBuffer.empty[() => Unit]
+      files.fileScanSplits(spec, paths, held.contains, found += _) match
+        case Some(all) =>
+          val groups = all.buckets.zip(all.groups).groupMap(_._1)(_._2)
+          val known  = held.flatMap { case (i, (cache, key)) =>
+            cache.get(key, groups.getOrElse(i, Nil)).map(i -> _)
+          }
+          if known.size == held.size then
+            records ++= found
+            (known, Some(all))
+          else
+            all.close()
+            val some =
+              if known.isEmpty then
+                None
+              else
+                files.fileScanSplits(spec, paths, known.contains, records += _)
+            if some.isEmpty then
+              (Map.empty, None)
+            else
+              (known, some)
+        case None =>
+          (Map.empty, None)
+
+  end knownHiddenRows
 
   // Tables pruned to the same files of one version read the same rows
   override def key: Any =

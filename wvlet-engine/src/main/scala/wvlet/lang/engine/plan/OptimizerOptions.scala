@@ -957,6 +957,13 @@ enum Optimization(val name: String):
   case LStoreMergedDeleteKeys extends Optimization("lstore_merged_delete_keys")
 
   /**
+    * A scan of an L-Store table with delete files remembers which rows of each row group they hide,
+    * so that later scans of the same files read no key columns that the query doesn't ask for
+    * (`DeleteFiles.lean`, `remembered_rows`). Off, each scan looks its rows up by key
+    */
+  case LStoreHiddenRows extends Optimization("lstore_hidden_rows")
+
+  /**
     * An open L-Store catalog moves on to the latest root another process wrote, so that a process
     * that only reads keeps bounded history in memory. Off, it keeps the root it opened from until
     * it compacts the catalog itself. Reads give the same rows either way

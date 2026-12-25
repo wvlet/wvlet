@@ -489,7 +489,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off
     Optimization.LStoreDeletePruning ->
       "Changes which delete files an L-Store data file reads, not plans",
-    Optimization.WarehouseRowGroupRows  -> "it changes the files a write makes, not a plan",
+    Optimization.WarehouseRowGroupRows -> "it changes the files a write makes, not a plan",
+    Optimization.LStoreHiddenRows      ->
+      "Changes how scans of L-Store tables with delete files find hidden rows, not plans",
     Optimization.LStoreMergedDeleteKeys ->
       "Changes how scans of L-Store tables with delete files look rows up, not plans",
     Optimization.LStoreDeleteFileScans ->

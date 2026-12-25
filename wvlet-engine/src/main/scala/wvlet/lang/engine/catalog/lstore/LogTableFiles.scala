@@ -81,7 +81,9 @@ case class LogTableFiles(
         fileScans = fileScans,
         catalogStats = catalogStats,
         parallelOpen = parallelFooters,
-        mergedKeys = mergedKeys
+        mergedKeys = mergedKeys,
+        // The cache lives only as long as this source
+        hiddenRows = false
       )
     else
       LogTable(
