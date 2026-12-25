@@ -144,6 +144,23 @@ class LogRowGroupsTest extends UniTest:
       IcebergWriter.openReplace(replaced)(_.writeOptions.rowGroupSize) shouldBe max
   }
 
+  test("know the range of a floating-point column over the files") {
+    val root            = s"target/engine-lstore-row-groups/${System.nanoTime()}"
+    val schema          = Schema(IndexedSeq(Field("x", PType.Float64), Field("y", PType.Float64)))
+    def of(xs: Double*) = DoubleVec(xs.toArray, null)
+    def table: LogTable = w.table("t").asInstanceOf[LogTable]
+    lazy val w          = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    w.replace("t", schema, Seq(Batch(Array[Vec](of(1.5, -2.5), of(1.0, 2.0)), 2)))
+    w.append("t", schema, Seq(Batch(Array[Vec](of(7.0), of(Double.NaN)), 1)))
+    // Only NULLs in x
+    w.append("t", schema, Seq(Batch(Array[Vec](DoubleVec(Array(0.0), Array(true)), of(3.0)), 1)))
+    w.refresh()
+    table.realRange("x") shouldBe Some((-2.5, 7.0))
+    // A file with a NaN has no statistics
+    table.realRange("y") shouldBe None
+    table.columnRange("x") shouldBe None
+  }
+
   test("write rows of any size with any row limit") {
     val schema = Schema(IndexedSeq(Field("s", PType.Str)))
     val large  = "x" * 20000

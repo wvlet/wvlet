@@ -78,6 +78,7 @@ trait PhysicalSteps:
     plainStringBytes = enabled(Optimization.PlainStringBytes),
     flatFloatLists = enabled(Optimization.FlatFloatLists),
     selectiveRowFilters = enabled(Optimization.SelectiveScanRowFilters),
+    listScanRowFilters = enabled(Optimization.ListScanRowFilters),
     maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
     windowSharePartitions = enabled(Optimization.WindowSharePartitions),
     windowTopNStream = enabled(Optimization.WindowTopNStream),

@@ -1011,6 +1011,14 @@ enum Optimization(val name: String):
   case SelectiveScanRowFilters extends Optimization("selective_scan_row_filters")
 
   /**
+    * With `scan_row_filters`, the exact conjuncts of a scan that reads a list column move into its
+    * row filter when they are estimated to keep at most [[ScanFilters.MaxListRowFilterSelectivity]]
+    * of its rows, and `<`, `<=`, and `=` on its floating-point columns count as exact. uni passes
+    * over the pages of a list column without a row to keep
+    */
+  case ListScanRowFilters extends Optimization("list_scan_row_filters")
+
+  /**
     * With `scan_join_row_filters`, the per-row join filters in a probe scan's row filter are
     * ordered by expected pass rates that count the probe column's distinct values rather than the
     * width of its [min, max] range, which overstates a sparse column's values: TPC-H's order keys

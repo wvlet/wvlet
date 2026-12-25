@@ -168,6 +168,7 @@ class OptimizerOptionsTest extends UniTest:
         "lstore_lazy_workspace_chunks",
         "scan_row_filters",
         "selective_scan_row_filters",
+        "list_scan_row_filters",
         "sparse_key_pass_rates",
         "key_set_row_groups",
         "parallel_column_decode",

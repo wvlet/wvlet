@@ -366,6 +366,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineVectorDistanceTest checks that the flag reaches the scans and that the results match
     // boxed lists
     Optimization.FlatFloatLists -> "Changes how scans hold lists of floats, not the plan",
+    // EngineScanRowFiltersTest checks the plans and the results
+    Optimization.ListScanRowFilters -> "TPC-H and TPC-DS tables have no list columns",
     // EngineLazyDictionaryStringsTest checks that the flag reaches the scans and that the
     // entries-backed vectors give the same strings
     Optimization.LazyDictionaryStrings ->
