@@ -37,6 +37,7 @@ import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
+import wvlet.lang.compiler.parser.KnownMistakes
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
@@ -1354,7 +1355,15 @@ object FunctionInliner extends ContextLogSupport:
           if partialQueryName.name.equalsIgnoreCase("union") then
             ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
           else
-            aliasHint(p)
+            KnownMistakes
+              .wvletOperatorHint(partialQueryName.name)
+              .map(h => s". There is no such operator: ${h}")
+              .orElse(
+                KnownMistakes
+                  .wvletWordFor(partialQueryName.name, startsStatement = false)
+                  .map(w => s". Did you mean '${w}'?")
+              )
+              .getOrElse(aliasHint(p))
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(

@@ -91,6 +91,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case t =>
         s"'${t.str.toUpperCase}'"
 
+  override protected def isReservedWord(token: SqlToken): Boolean = token.isReservedKeyword
+
+  override protected def quotedName(word: String): String = s"\"${word}\""
+
+  override protected def operatorHint(symbol: String): Option[String] = KnownMistakes
+    .sqlOperatorHint(symbol)
+
+  override protected def keywordLike(word: String, startsStatement: Boolean): Option[String] =
+    KnownMistakes.sqlWordFor(word, startsStatement)
+
   override protected def endsValue(token: SqlToken): Boolean =
     token.isIdentifier || token.tokenType == TokenType.Literal ||
       Set(SqlToken.R_PAREN, SqlToken.R_BRACKET, SqlToken.R_BRACE).contains(token)

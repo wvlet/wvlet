@@ -1,0 +1,108 @@
+package wvlet.lang.compiler.parser
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.test.UniTest
+
+class KnownMistakesTest extends UniTest:
+
+  private def errorOf(query: String, sql: Boolean): String =
+    val unit =
+      if sql then
+        CompilationUnit.fromSqlString(query)
+      else
+        CompilationUnit.fromWvletString(query)
+    try
+      Compiler(CompilerOptions(workEnv = WorkEnv(path = "."))).compileSingleUnit(unit)
+      ""
+    catch
+      case e: WvletLangException =>
+        e.getMessage
+
+  private def suggests(sql: Boolean)(cases: (String, String, String)*): Unit =
+    for (mistake, hint, fixed) <- cases do
+      (mistake, errorOf(mistake, sql).contains(hint)) shouldBe (mistake, true)
+      (fixed, errorOf(fixed, sql)) shouldBe (fixed, "")
+
+  private val t = "from [[1, 2]] as t(a, b)"
+
+  // A query, the hint in its error, and the query as the hint says
+  test("suggest forms of Wvlet that compile") {
+    suggests(sql = false)(
+      (s"${t} where a == 1", "write '='", s"${t} where a = 1"),
+      (s"${t} where a == b", "write '='", s"${t} where a = b"),
+      (s"${t} where a <> 1", "write '!='", s"${t} where a != 1"),
+      (s"${t} where a !== 1", "write '!='", s"${t} where a != 1"),
+      (s"${t} where a = 1 && b = 2", "write 'and'", s"${t} where a = 1 and b = 2"),
+      (s"${t} where a = 1 || b = 2", "write 'or'", s"${t} where a = 1 or b = 2"),
+      (s"${t} select 'x' || 'y' as c, a", "'+' to join text", s"${t} select 'x' + 'y' as c, a"),
+      (
+        s"${t} group by a having count(*) > 1",
+        "use 'where' after 'group by'",
+        s"${t} group by a where count(*) > 1"
+      ),
+      (s"${t} order a", "write 'order by a'", s"${t} order by a"),
+      (s"${t} group a", "write 'group by a'", s"${t} group by a"),
+      (
+        s"${t} select if a > 1 then 'x'",
+        "add 'else null'",
+        s"${t} select if a > 1 then 'x' else null"
+      ),
+      (
+        "from { select a from [[1]] as t(a) }",
+        "from t select a",
+        "from { from [[1]] as t(a) select a }"
+      ),
+      (s"${t} select a as x, order", "write `order`", s"${t} rename a as `order` select `order`"),
+      (s"${t} where limit = 1", "write `limit`", s"${t} rename a as `limit` where `limit` = 1"),
+      ("form [[1, 2]] as t(a, b)", "did you mean 'from'?", t),
+      (s"${t} selec a", "Did you mean 'select'?", s"${t} select a"),
+      (s"${t}\n| slect a, b", "Did you mean 'select'?", s"${t}\n| select a, b"),
+      (s"${t} limt 1", "did you mean 'limit'?", s"${t} limit 1")
+    )
+  }
+
+  test("suggest forms of SQL that compile") {
+    val v = "from (values (1, 2)) as t(a, b)"
+    suggests(sql = true)(
+      (s"select a ${v} where a == 1", "write '='", s"select a ${v} where a = 1"),
+      (
+        s"select a ${v} where a = 1 && b = 2",
+        "write 'AND'",
+        s"select a ${v} where a = 1 AND b = 2"
+      ),
+      (s"select a ${v} order a", "write 'order by a'", s"select a ${v} order by a"),
+      (s"select a ${v} group a", "write 'group by a'", s"select a ${v} group by a"),
+      (s"slect a ${v}", "did you mean 'select'?", s"select a ${v}"),
+      (s"select a ${v} wher a = 1", "did you mean 'where'?", s"select a ${v} where a = 1"),
+      (s"select a ${v} grop by a", "did you mean 'group'?", s"select a ${v} group by a"),
+      (
+        "select order from (values (1)) as t(\"order\")",
+        "write \"order\"",
+        "select \"order\" from (values (1)) as t(\"order\")"
+      )
+    )
+  }
+
+  test("suggest nothing for a word that is close to no keyword") {
+    for
+      w               <- List("foo", "ab", "total", "a")
+      startsStatement <- List(true, false)
+    do
+      KnownMistakes.wvletWordFor(w, startsStatement) shouldBe None
+      KnownMistakes.sqlWordFor(w, startsStatement) shouldBe None
+    errorOf(s"${t} foo a", sql = false).toLowerCase shouldNotContain "did you mean"
+    // The name of a table is not taken for an operator
+    errorOf("from orders 1", sql = false).toLowerCase shouldNotContain "did you mean"
+  }
+
+  test("don't blame a name for an error behind it") {
+    // `dedupe` could be a partial query, and `wher` an alias
+    errorOf(s"${t} dedupe where )", sql = false) shouldNotContain "dedup'"
+    errorOf("select a from t wher where )", sql = true) shouldNotContain "did you mean"
+  }
+
+end KnownMistakesTest

@@ -141,6 +141,46 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case t =>
         s"'${t.str}'"
 
+  override protected def isReservedWord(token: WvletToken): Boolean = token.isReservedKeyword
+
+  override protected def quotedName(word: String): String = s"`${word}`"
+
+  override protected def operatorHint(symbol: String): Option[String] = KnownMistakes
+    .wvletOperatorHint(symbol)
+
+  override protected def keywordLike(word: String, startsStatement: Boolean): Option[String] =
+    KnownMistakes.wvletWordFor(word, startsStatement)
+
+  override protected def languageHint(
+      before: IndexedSeq[TokenData[WvletToken]],
+      t: TokenData[WvletToken],
+      expectation: String
+  ): Option[Fix] =
+    if t.str.equalsIgnoreCase("having") && !t.token.isStringLiteral then
+      Some(Fix("Wvlet has no 'having'", t.span, "use 'where' after 'group by'"))
+    else if expectation == "Expected 'else'" then
+      Some(Fix("'if' needs an 'else'", placeOf(t), "add 'else null' if there is no other value"))
+    else if t.token == WvletToken.FROM && selectsBefore(before) then
+      Some(Fix("'from' comes before 'select' in Wvlet", t.span, "write 'from t select a'"))
+    else
+      None
+
+  /** Whether the innermost open brace starts with `select` */
+  private def selectsBefore(before: IndexedSeq[TokenData[WvletToken]]): Boolean =
+    var depth = 0
+    val open  = before.lastIndexWhere { t =>
+      bracketOf(t.token) match
+        case Some(')' | ']' | '}') =>
+          depth += 1
+          false
+        case Some(_) =>
+          depth -= 1
+          depth < 0
+        case None =>
+          false
+    }
+    before.lift(open + 1).exists(_.token == WvletToken.SELECT)
+
   override protected def endsValue(token: WvletToken): Boolean =
     token.isIdentifier || token.tokenType == TokenType.Literal ||
       Set(WvletToken.R_PAREN, WvletToken.R_BRACKET, WvletToken.R_BRACE).contains(token)
@@ -3759,7 +3799,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     if items.isEmpty then
       val end  = lastToken.offset + lastToken.length
       val name = src.getContent.slice(op.offset, end).mkString.stripSuffix(",").trim
-      syntaxError(s"'${name}' needs at least one item after it", op.span)
+      syntaxError(
+        s"'${name}' needs at least one item after it",
+        op.span,
+        hint = reservedWordHint(scanner.lookAhead(), Some(lastToken))
+      )
     items
 
   private def columnList(): List[Identifier] =
