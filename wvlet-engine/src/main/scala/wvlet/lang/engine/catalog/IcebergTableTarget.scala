@@ -83,8 +83,12 @@ class IcebergTableTarget(
       iceberg = Some(IcebergSink(path, marker, fieldIds(planned.get._2)))
     )
 
-  // With `replaced`, a replace removes only those files
-  private def open(schema: Schema, replaced: Option[Seq[String]] = None): IcebergFileCommit =
+  // With `replaced`, a replace removes only those files. One of the whole table expects `snapshot`
+  private def open(
+      schema: Schema,
+      replaced: Option[Seq[String]] = None,
+      snapshot: Option[Option[Long]] = None
+  ): IcebergFileCommit =
     def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = Iceberg.newFileCommit(
       path,
       DataFileWriter.parquetSchemaOf(schema),
@@ -94,7 +98,7 @@ class IcebergTableTarget(
       if append then
         commitWith(IcebergWriter.optionsOf(ParquetWriteMode.Append))
       else
-        IcebergWriter.openReplace(replaced)(commitWith)
+        IcebergWriter.openReplace(replaced, snapshot)(commitWith)
     catch
       case e: ParquetException =>
         throw IcebergWriter.failed(path, e)
@@ -146,6 +150,8 @@ class IcebergTableTarget(
               None
             else
               warehouse.replacedFiles(key, schema)
+            ,
+            IcebergRead.snapshotOf(own)
           )
         catch
           case e: WvletLangException =>

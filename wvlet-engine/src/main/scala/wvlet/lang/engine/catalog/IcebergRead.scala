@@ -35,6 +35,9 @@ private[engine] case class IcebergState(
     schemaId: Option[Long],
     snapshotId: Option[Long]
 ):
+  /** The snapshot as uni gives it: older writers record -1 for a table without one */
+  def currentSnapshot: Option[Long] = snapshotId.filter(_ >= 0)
+
   /** Whether both are states of one table with the same columns */
   def hasColumnsOf(other: IcebergState): Boolean =
     table == other.table && schemaId == other.schemaId
@@ -201,6 +204,12 @@ private[engine] object IcebergRead:
       case r: IcebergRead if RealPath.of(r.path) == target =>
         r
     }
+
+  /** The snapshot that a commit replacing every row must find in the table that `reads` are of */
+  def snapshotOf(reads: Seq[IcebergRead]): Option[Option[Long]] = reads
+    .headOption
+    .flatMap(_.state)
+    .map(_.currentSnapshot)
 
   /** Fail unless the table at `path`, shown as `name`, is still as `reads` found it */
   def checkUnchanged(name: String, path: String, reads: Seq[IcebergRead]): Unit =

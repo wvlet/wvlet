@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetBatchWriter
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
@@ -116,6 +117,7 @@ object IcebergWriter:
         // A replaced warehouse table's declared defaults and constraints no longer apply, as with
         // `save to t`
         Map(TableWriter.SpecProperty -> ""),
+        IcebergRead.snapshotOf(reads),
         beforeCommit = () => IcebergRead.checkUnchanged(path, path, reads),
         partitionBy,
         writeOptions
@@ -196,19 +198,22 @@ object IcebergWriter:
     * Opens a write that replaces the rows of a table. With `replaced`, it removes only those files,
     * so that rows which another writer adds before the commit stay. A commit can't replace no
     * files, so a table without any is appended to. A table that uni can only replace as a whole,
-    * such as one with a partition spec that it can't write, is replaced so
+    * such as one with a partition spec that it can't write, is replaced so. With `snapshot`, the
+    * one that the rows were made from, replacing the whole table fails when it has another by then
     */
-  private[catalog] def openReplace[A](replaced: Option[Seq[String]])(
-      open: ParquetDatasetWriteOptions => A
-  ): A =
-    val whole = optionsOf(ParquetWriteMode.Overwrite)
+  private[catalog] def openReplace[A](
+      replaced: Option[Seq[String]],
+      snapshot: Option[Option[Long]] = None
+  )(open: ParquetDatasetWriteOptions => A): A =
+    val overwrite = optionsOf(ParquetWriteMode.Overwrite)
+    val whole     = snapshot.fold(overwrite)(overwrite.withExpectedSnapshot)
     replaced match
       case Some(files) =>
         val options =
           if files.isEmpty then
             optionsOf(ParquetWriteMode.Append)
           else
-            whole.withOverwriteSchema(false).withReplacedFiles(files)
+            overwrite.withOverwriteSchema(false).withReplacedFiles(files)
         try
           open(options)
         catch
@@ -224,6 +229,7 @@ object IcebergWriter:
       batches: Seq[Batch],
       replaced: Option[Seq[String]],
       properties: Map[String, String],
+      snapshot: Option[Option[Long]],
       beforeCommit: () => Unit,
       partitionBy: Seq[String] = Nil,
       writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty)
@@ -231,7 +237,7 @@ object IcebergWriter:
     val pschema = DataFileWriter.parquetSchemaOf(schema)
     try
       val writer =
-        openReplace(replaced)(options =>
+        openReplace(replaced, snapshot)(options =>
           Parquet.newDatasetBatchWriter(
             path,
             pschema,
@@ -256,15 +262,22 @@ object IcebergWriter:
     .takeWhile(_ != null)
     .take(20)
     .exists {
+      case _: IcebergSnapshotConflict =>
+        false
       case p: ParquetException =>
         p.getClass != classOf[ParquetException]
       case _ =>
         false
     }
 
-  private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
-    .NOT_IMPLEMENTED
-    .newException(s"Cannot write the Iceberg table ${path}: ${e.getMessage}", e)
+  private[catalog] def failed(path: String, e: ParquetException): WvletLangException =
+    e match
+      case _: IcebergSnapshotConflict =>
+        IcebergRead.changedMeanwhile(path)
+      case _ =>
+        StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"Cannot write the Iceberg table ${path}: ${e.getMessage}", e)
 
   /** Write `batches` with `writer`, whose close commits them; an error takes its files back */
   private[catalog] def commit(

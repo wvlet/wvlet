@@ -130,8 +130,11 @@ class HostedTable(
     perQuery = true
   )
 
-/** The metadata file of table `<catalog>.<schema>.<table>` that a query read */
-case class HostedRead(table: String, metadata: String) extends TableRead
+/**
+  * The metadata file of table `<catalog>.<schema>.<table>` that a query read, and its current
+  * snapshot, if it has one
+  */
+case class HostedRead(table: String, metadata: String, snapshotId: Option[Long]) extends TableRead
 
 object HostedCatalog:
   /** The schema of `<name>.<table>`: the connector's `schema` */
