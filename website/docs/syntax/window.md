@@ -75,10 +75,12 @@ val scores(name, score) = [['a', 5], ['b', 5], ['c', 3]]
 from scores
 add
   score.sum over (order by score desc) as default_total,
-  score.sum over (order by score desc, name rows [,0]) as rows_total
+  score.sum over (order by score desc rows [,0]) as rows_total
 order by name
 -- Returns [['a', 5, 10, 5], ['b', 5, 10, 10], ['c', 3, 13, 13]]
 ```
+
+With `rows`, the total of a tied row depends on which of the tied rows comes first, and `order by` doesn't decide that. To get the same totals in every run, add a column that breaks the ties, such as `order by score desc, name`.
 
 To add one row at a time, write `rows [,0]`:
 
@@ -87,7 +89,7 @@ from orders
 select o_custkey, o_orderdate,
   o_totalprice.sum() over (
     partition by o_custkey
-    order by o_orderdate
+    order by o_orderdate, o_orderkey
     rows [,0]
   ) as cumulative_amount
 order by o_custkey, o_orderdate
