@@ -19,6 +19,8 @@ const sidebars: SidebarsConfig = {
     'book/windows-keep-rows',
     'book/joins-pair-rows',
     'book/values-in-values',
+    'book/names-stand-for-queries',
+    'book/types-describe-tables',
   ],
   tutorialSidebar: [
     {
