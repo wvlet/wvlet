@@ -397,6 +397,7 @@ wvlet build [options]
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
 | `--dry-run` | Build nothing, and show [what a build would change](../syntax/model-pipelines.md#preview): models, columns, and the models and tests that break |
 | `--sql` | With `--dry-run`, also print the SQL of each model |
+| `--rows` | With `--dry-run`, also run the query of each model that is already built, and show the rows that differ from its table |
 | `--skip-tests` | Build without running the models' [data tests](../syntax/model-pipelines.md#data-tests) |
 | `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 | `-p, --profile <name>` | Profile to use |

@@ -820,6 +820,12 @@ class WvletEngineSession private (
     queryEngine.explainWithEstimates(pinReads(r))
   )
 
+  /** Runs `body` while SQL can read the rows of query `r` as table `name`, without storing them */
+  def withQueryAs[A](name: String, r: Relation)(body: => A)(using ctx: Context): A =
+    guarded(registerTemporary(engine.viewOf(name, pinReads(r))(fullTableName)))
+    try body
+    finally dropTemporary(name)
+
   /** The columns of a query, from its plan: no row is read */
   def schemaOf(r: Relation)(using ctx: Context): DataType.SchemaType = guarded(
     EngineTableRows.schemaOf(queryEngine.schemaOf(pinReads(r)))

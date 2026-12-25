@@ -5,6 +5,12 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.api.Span
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.expr.SingleQuoteString
+import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.BuiltModelState
@@ -75,21 +81,43 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       profile = Some(profile)
     )
 
-    def preview(select: String*): ModelBuildPreview =
+    def preview(select: String*): ModelBuildPreview = previewOf(select.toList, withRows = false)
+    def previewRows(): ModelBuildPreview            = previewOf(Nil, withRows = true)
+
+    private def previewOf(select: List[String], withRows: Boolean): ModelBuildPreview =
       val workEnv = WorkEnv(dir)
-      val plan    = ModelBuildPlan.planOn(
-        profile,
-        dir,
-        workEnv,
-        select.toList,
-        keepsColumnErrors = true
-      )
+      val plan    = ModelBuildPlan.planOn(profile, dir, workEnv, select, keepsColumnErrors = true)
       ModelBuildPreview.of(
         plan,
         profile,
         workEnv,
-        plan.dryRunActions(profile, workEnv, fullRefresh = false)
+        plan.dryRunActions(profile, workEnv, fullRefresh = false),
+        withRows
       )
+
+    /** The rows of a built table, as text by column */
+    def rowsOf(table: String): List[Map[String, String]] =
+      val names = columnsOf(table).map(_.takeWhile(_ != ' '))
+      val sql   = s"select ${names.map(n => s"cast(${n} as varchar)").mkString(", ")} from ${table}"
+      val rows  =
+        if isDuckDB then
+          val provider = SqlConnectorProvider(profile)
+          try provider
+              .defaultConnector
+              .execute(sql)(using QueryProgressMonitor.noOp)
+              .rows
+              .map(_.values.map(_.orNull))
+          finally provider.close()
+        else
+          val context = ModelBuildPlan.planOn(profile, dir, WorkEnv(dir), Nil).context
+          val session = WvletEngineSession(profile.defaultEngine, dir)
+          val query   = RawSQL(SingleQuoteString(sql, Span.NoSpan), Span.NoSpan)
+          try session
+              .execute(query, Int.MaxValue)(using context)
+              .valueRows
+              .map(_.map(v => Option(v).map(_.toString).orNull))
+          finally session.close()
+      rows.map(r => names.zip(r).toMap).toList
 
     /** The columns of a built table, as `name type` */
     def columnsOf(table: String): List[String] =
@@ -99,8 +127,10 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
           try
             provider
               .defaultConnector
-              .execute(s"select * from ${table} limit 0")(using QueryProgressMonitor.noOp)
-              .columns
+              .execute(s"describe ${table}")(using QueryProgressMonitor.noOp)
+              .rows
+              .map(_.values.map(_.getOrElse("")))
+              .map(r => NamedType(Name.termName(r(0)), DataType.parse(r(1).toLowerCase)))
               .toList
           finally provider.close()
         else
@@ -154,6 +184,36 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     models.foreach(m => (m, changesOf(shop.preview(), m)) shouldBe (m, Nil))
     p
 
+  // Previews the rows of an edit, builds it, and checks the counts against the tables' rows
+  private def checkRows(shop: Shop, models: List[String])(edit: => Unit): ModelBuildPreview =
+    val before = models.map(m => m -> shop.rowsOf(m)).toMap
+    edit
+    val p = shop.previewRows()
+    models.foreach(m => shop.rowsOf(m).toSet shouldBe before(m).toSet)
+    shop.build()
+    models.foreach { m =>
+      val found = p.get(m).flatMap(_.rows).getOrElse(fail(s"no rows of ${m}: ${p.toText}"))
+      val after = shop.rowsOf(m)
+      val names =
+        before(m).headOption.map(_.keySet).getOrElse(Set.empty) intersect
+          after.headOption.map(_.keySet).getOrElse(Set.empty)
+      val was                           = before(m).map(_.filter((k, _) => names(k)))
+      val now                           = after.map(_.filter((k, _) => names(k)))
+      val removed                       = was.diff(now)
+      val added                         = now.diff(was)
+      def keyOf(r: Map[String, String]) = found.key.map(r)
+      val changed                       =
+        if found.key.isEmpty then
+          0
+        else
+          added.map(keyOf).intersect(removed.map(keyOf)).size
+      (m, found.before, found.after, found.added, found.removed, found.changed) shouldBe
+        (m, was.size, now.size, added.size - changed, removed.size - changed, changed)
+    }
+    p
+
+  end checkRows
+
   private def onEngines(body: Shop => Unit): Unit =
     body(Shop("wvlet"))
     if DuckDB.canExecute then
@@ -204,6 +264,24 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
         }
       changesOf(p, "stg_orders") shouldBe List("~customer_id string")
       changesOf(p, "customer_totals") shouldBe List("~customer_id string")
+      shop.write(
+        staging.replace("\n}", "\n  select order_id, customer_id, status, 'x' as amount\n}")
+      )
+      val rows = shop.previewRows().toText
+      rows shouldContain "no difference in the compared columns"
+      rows shouldContain "not compared, as the type changed: customer_id, amount"
+      val dated =
+        checkEdit(shop) {
+          shop.write(
+            staging.replace(
+              "\n}",
+              "\n  select order_id, customer_id.to_string as customer_id, status, '2026-01-02'.to_date as amount\n}"
+            ),
+            marts.replace("agg amount.sum as total", "agg amount.max as total")
+          )
+        }
+      changesOf(dated, "done_orders") shouldBe List("~amount date")
+      changesOf(dated, "customer_totals") shouldBe List("~total date")
     }
   }
 
@@ -298,6 +376,7 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       val same = shop.preview()
       changesOf(same, "order_history") shouldBe Nil
       same.get("order_history").map(_.errors) shouldBe Some(Nil)
+      shop.previewRows().toText shouldContain "rows: not compared, as its table is a history"
       Seq("order_id, status, amount", "order_id", "order_id, 1 as status").foreach { columns =>
         shop.write(staging, marts + history.replace("order_id, status", columns))
         val p = shop.preview()
@@ -332,6 +411,113 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     text shouldContain "  done_orders\n    breaks on Column not found: statuss"
   }
 
+  private val keyed =
+    """type order_key = {
+      |  order_id: int primary key
+      |}
+      |
+      |model stg_orders extends order_key with { materialized: 'table' } = {
+      |  from [[1, 10, 'open', 2.5], [2, 10, 'done', 4.0], [3, 11, 'done', 1.0], [4, null, 'done', 1.0]]
+      |    as raw(order_id, customer_id, status, amount)
+      |}
+      |""".stripMargin
+
+  private val rowModels = List("stg_orders", "done_orders", "customer_totals")
+
+  test("count the rows that a changed filter adds, removes, and changes") {
+    onEngines { shop =>
+      shop.write(keyed)
+      shop.build()
+      val p =
+        checkRows(shop, rowModels) {
+          shop.write(keyed, marts.replace("status = 'done'", "order_id < 3"))
+        }
+      p.get("stg_orders").flatMap(_.rows).map(_.isEmpty) shouldBe Some(true)
+      p.get("done_orders").flatMap(_.rows).map(r => (r.added, r.removed)) shouldBe Some((1L, 2L))
+      p.toText shouldContain "rows: 3 -> 2: 1 added, 2 removed"
+      p.toText shouldContain "- order_id = 4, customer_id = null, amount = 1.0"
+      p.toText shouldContain "read stg_orders"
+      p.toText shouldNotContain "the same columns don't mean the same query"
+    }
+  }
+
+  test("match rows by the model's key, with the old and new values of changed ones") {
+    onEngines { shop =>
+      shop.write(keyed)
+      shop.build()
+      val p =
+        checkRows(shop, rowModels) {
+          shop.write(
+            keyed
+              .replace("[2, 10, 'done', 4.0]", "[2, 10, 'open', 4.0]")
+              .replace("[3, 11, 'done', 1.0]", "[5, 11, 'done', 1.0]")
+          )
+        }
+      p.get("stg_orders").flatMap(_.rows).map(r => (r.added, r.removed, r.changed)) shouldBe
+        Some((1L, 1L, 1L))
+      p.toText shouldContain "~ order_id = 2: status done -> open"
+      p.toText shouldContain "+ order_id = 5, customer_id = 11"
+      p.toText shouldContain "- order_id = 3, customer_id = 11"
+      p.toText shouldContain "compared by order_id"
+    }
+  }
+
+  test("compare rows in the columns that both have") {
+    onEngines { shop =>
+      shop.write(keyed)
+      shop.build()
+      val p =
+        checkRows(shop, rowModels) {
+          shop.write(
+            keyed.replace("status, amount)\n", "status, amount)\n  add amount * 2 as doubled\n")
+          )
+        }
+      p.models.flatMap(_.rows).forall(_.isEmpty) shouldBe true
+      p.toText shouldContain "rows: 4 -> 4: no difference"
+    }
+  }
+
+  test("count repeated rows, and rows of an empty table") {
+    onEngines { shop =>
+      val repeated =
+        "model stg_orders with { materialized: 'table' } = {\n  from [[1, 'a'], [1, 'a'], [2, null]] as t(id, name)\n}\n"
+      shop.write(repeated, "")
+      shop.build()
+      val p =
+        checkRows(shop, List("stg_orders")) {
+          shop.write(repeated.replace("[1, 'a'], [1, 'a']", "[1, 'a'], [2, null], [2, null]"), "")
+        }
+      p.toText shouldContain "+ id = 2, name = null (2 times)"
+      shop.write(repeated.replace("\n}", "\n  where id > 5\n}"), "")
+      shop.previewRows().get("stg_orders").flatMap(_.rows).map(r => (r.after, r.removed)) shouldBe
+        Some((0L, 4L))
+      shop.build()
+      shop.write(repeated, "")
+      shop.previewRows().get("stg_orders").flatMap(_.rows).map(r => (r.before, r.added)) shouldBe
+        Some((0L, 3L))
+    }
+  }
+
+  test("say why rows can't be compared, and that a query's rows vary") {
+    onEngines { shop =>
+      shop.write(keyed, "")
+      shop.build()
+      shop.write(
+        keyed.replace(
+          "status, amount)\n",
+          "status, amount)\n  select order_id.to_string as order_id, status\n"
+        ),
+        ""
+      )
+      shop.previewRows().toText shouldContain "rows: can't be compared: the key order_id"
+      shop.write(
+        keyed.replace("status, amount)\n", "status, amount)\n  where order_id > random() - 1\n"),
+        ""
+      )
+      shop.previewRows().toText shouldContain "so its rows can differ at every run"
+    }
+  }
+
   test("compare the columns of every type with the stored ones") {
     onEngines { shop =>
       val typed =
@@ -350,6 +536,8 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       shop.write(typed)
       shop.build()
       changesOf(shop.preview(), "stg_orders") shouldBe Nil
+      val rows = shop.previewRows()
+      rows.get("stg_orders").flatMap(_.rows).map(_.isEmpty) shouldBe Some(true)
     }
   }
 
@@ -380,8 +568,10 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     shop.write(staging)
     runCli("build", "--dry-run", "-w", shop.dir) shouldNotContain "create"
     runCli("build", "--dry-run", "--sql", "-w", shop.dir) shouldContain "-- stg_orders (table"
-    intercept[WvletLangException](runCli("build", "--sql", "-w", shop.dir)).statusCode shouldBe
-      StatusCode.INVALID_ARGUMENT
+    Seq("--sql", "--rows").foreach(o =>
+      intercept[WvletLangException](runCli("build", o, "-w", shop.dir)).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    )
   }
 
 end BuildPreviewTest
