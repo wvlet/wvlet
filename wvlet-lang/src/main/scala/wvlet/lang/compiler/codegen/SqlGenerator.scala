@@ -3393,16 +3393,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.pin
         case _ =>
           None
-    def projectFile(path: StringLiteral): Doc = expr(
-      SingleQuoteString(ctx.projectPath(path.unquotedValue), path.span)
-    )
+    def projectFile(path: String): Doc = expr(SingleQuoteString(ctx.projectPath(path), t.span))
     pin match
       case None =>
         t match
           case f: FileRef if ctx.printsProjectPaths =>
-            projectFile(f.path)
+            projectFile(f.filePath)
           case f: FileScan if ctx.printsProjectPaths =>
-            projectFile(f.path)
+            projectFile(f.writtenPath)
           case _ =>
             expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>

@@ -531,7 +531,8 @@ case class Context(
     queryProgressMonitor = queryProgressMonitor,
     typerState = typerState,
     pinnedCatalog = pinnedCatalog,
-    requiredPlacement = requiredPlacement
+    requiredPlacement = requiredPlacement,
+    printsProjectPaths = printsProjectPaths
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))
@@ -606,22 +607,17 @@ case class Context(
       s"${global.compilerOptions.workEnv.path}/${relativePath}"
 
   /**
-    * The path of a data file relative to the work folder, the same however that folder was given:
-    * the inverse of [[dataFilePath]]. A remote URL, or an absolute path outside the folder, is
-    * returned as is
+    * The path of a data file, as a query has it, relative to the work folder, the same however that
+    * folder was given. A remote URL, or an absolute path outside the folder, is returned as is
     */
   def projectPath(path: String): String =
     if DataFilePath.isRemote(path) then
       path
+    else if SourceIO.isAbsolutePath(path) then
+      val folder = SourceIO.absolutePath(global.compilerOptions.workEnv.path)
+      SourceIO.absolutePath(path).stripPrefix(s"${folder.stripSuffix("/")}/")
     else
-      val folder = global.compilerOptions.workEnv.path
-      val inner  = path.stripPrefix(s"${folder}/")
-      if SourceIO.isAbsolutePath(inner) then
-        SourceIO
-          .absolutePath(inner)
-          .stripPrefix(s"${SourceIO.absolutePath(folder).stripSuffix("/")}/")
-      else
-        IO.path(inner).normalize.path
+      IO.path(path).normalize.path
 
   /**
     * Return a resolved file path or URL

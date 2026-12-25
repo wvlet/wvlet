@@ -39,12 +39,12 @@ class DataFilePathResolutionTest extends UniTest:
     val cwd = IO.currentDirectory.posixPath
     for folder <- List(".", "work", "work/", s"${cwd}/work") do
       val ctx = Context.testGlobalContext(folder).getContextOf(CompilationUnit.empty)
-      for path <- List("data/t.csv", "./data/t.csv", "../t.csv", "data/*.csv", "s3://b/t.csv") do
-        val expected = path.stripPrefix("./")
-        ctx.projectPath(path) shouldBe expected
-        ctx.projectPath(ctx.dataFilePath(path)) shouldBe expected
+      for path <- List("data/t.csv", "work/t.csv", "../t.csv", "data/*.csv", "s3://b/t.csv") do
+        ctx.projectPath(path) shouldBe path
+      ctx.projectPath("./data//t.csv") shouldBe "data/t.csv"
+      val inFolder = SourceIO.absolutePath(ctx.dataFilePath("data/t.csv"))
+      ctx.projectPath(inFolder) shouldBe "data/t.csv"
       ctx.projectPath("/abs/t.csv") shouldBe "/abs/t.csv"
-    context.projectPath(s"${cwd}/work/data/t.csv") shouldBe "data/t.csv"
     context.projectPath(s"${cwd}/work2/t.csv") shouldBe s"${cwd}/work2/t.csv"
   }
 

@@ -339,9 +339,12 @@ case class FileScan(
     schema: RelationType,
     // Projected columns
     columns: List[NamedType],
-    span: Span
+    span: Span,
+    // The path that the query has, where `path` may be resolved against the work folder
+    written: Option[String] = None
 ) extends TableInput:
   def filePath: String                    = path.unquotedValue
+  def writtenPath: String                 = written.getOrElse(filePath)
   override def sqlExpr: Expression        = path
   override def toString: String           = s"FileScan(${filePath})"
   override val relationType: RelationType =

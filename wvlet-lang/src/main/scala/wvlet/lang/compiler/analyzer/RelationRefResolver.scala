@@ -545,34 +545,36 @@ object RelationRefResolver extends ContextLogSupport:
     */
   def resolveDataFileRef(f: FileRef)(using context: Context): Option[Relation] =
     def asWritten = scanOfCatalogFile(f.filePath, f.span)
-    DataFilePath.parse(f.filePath) match
-      case Some(dataFile) if isTableMetadata(f.filePath) =>
-        asWritten.orElse(analyzeDataFile(f, dataFile))
-      case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
-        asWritten.orElse(analyzeDataFile(f, dataFile))
-      case Some(dataFile) =>
-        // The engine tells a Parquet file's columns without loading DuckDB. Asking another
-        // connector's catalog would open that connector
-        def fromEngine =
-          if dataFile.format == DataFilePath.Format.PARQUET &&
-            context.catalog.dbType == DBType.Wvlet
-          then
-            scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
-          else
-            None
-        fromEngine.orElse(analyzeDataFile(f, dataFile)) match
-          case Some(a) if a.schema == EmptyRelationType =>
-            // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
-            // the analyzed path, which is resolved against the working folder
-            scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
-          case Some(a) =>
-            Some(a)
-          case None =>
-            // No DuckDB on this platform
-            asWritten
-      case None =>
-        // A folder, a glob, or an Iceberg table
-        asWritten
+    val resolved  =
+      DataFilePath.parse(f.filePath) match
+        case Some(dataFile) if isTableMetadata(f.filePath) =>
+          asWritten.orElse(analyzeDataFile(f, dataFile))
+        case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
+          asWritten.orElse(analyzeDataFile(f, dataFile))
+        case Some(dataFile) =>
+          // The engine tells a Parquet file's columns without loading DuckDB. Asking another
+          // connector's catalog would open that connector
+          def fromEngine =
+            if dataFile.format == DataFilePath.Format.PARQUET &&
+              context.catalog.dbType == DBType.Wvlet
+            then
+              scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
+            else
+              None
+          fromEngine.orElse(analyzeDataFile(f, dataFile)) match
+            case Some(a) if a.schema == EmptyRelationType =>
+              // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
+              // the analyzed path, which is resolved against the working folder
+              scanOfCatalogFile(a.filePath, f.span).orElse(Some(a))
+            case Some(a) =>
+              Some(a)
+            case None =>
+              // No DuckDB on this platform
+              asWritten
+        case None =>
+          // A folder, a glob, or an Iceberg table
+          asWritten
+    resolved.map(_.copy(written = Some(f.filePath)))
 
   end resolveDataFileRef
 

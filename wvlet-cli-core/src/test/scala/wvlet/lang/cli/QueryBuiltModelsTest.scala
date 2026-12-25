@@ -413,10 +413,16 @@ class QueryBuiltModelsTest extends UniTest:
           |""".stripMargin
     )
     val byName = Project(folder, files*)
+    // A folder in the project with the project's own path
+    byName.write(s"${folder}/orders.csv", "customer,amount\nb,2\n")
+    byName.write(
+      "inner.wv",
+      s"model inner_orders with { materialized: 'table' } = {\n  from '${folder}/orders.csv'\n}\n"
+    )
     val byPath = Project(s"${IO.currentDirectory.posixPath}/${folder}")
     for (built, read) <- List((byName, byPath), (byPath, byName)) do
       built.build()
-      for model <- List("direct", "nested") do
+      for model <- List("direct", "nested", "inner_orders") do
         val err = read.run(s"from ${model}").err
         err shouldContain s"Read built table ${model} (built "
         err.contains("unknown") shouldBe false
