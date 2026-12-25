@@ -227,4 +227,171 @@ class DbtImporterTest extends UniTest:
       true
   }
 
+  private def notesOf(r: DbtImportResult): List[String] = r
+    .notes
+    .map(n => s"${n.file}: ${n.message}")
+
+  test("should keep a snapshot as a TODO of its own") {
+    val r = convert(
+      "models/sources.yml" -> """sources:
+          |  - name: raw
+          |    tables: [{name: customers}]
+          |""".stripMargin,
+      "snapshots/customers_snapshot.sql" -> """{% snapshot customers_snapshot %}
+          |{{ config(unique_key='id', strategy='timestamp', updated_at='updated_at') }}
+          |select * from {{ source('raw', 'customers') }}
+          |{% endsnapshot %}
+          |""".stripMargin,
+      "snapshots/snapshots.yml" -> """snapshots:
+          |  - name: customers_snapshot
+          |    description: Customers over time
+          |    columns:
+          |      - name: id
+          |        data_tests: [not_null]
+          |  - name: orders_snapshot
+          |    relation: source('raw', 'orders')
+          |    config:
+          |      unique_key: id
+          |      strategy: check
+          |      check_cols: [status, amount]
+          |""".stripMargin,
+      "models/history.sql" -> "select * from {{ ref('customers_snapshot') }}"
+    )
+    r.todos.map(t => t.file -> t.source) shouldBe
+      List(
+        "models/history.wv"               -> "models/history.sql",
+        "snapshots/customers_snapshot.wv" -> "snapshots/customers_snapshot.sql",
+        "snapshots/orders_snapshot.wv"    -> "snapshots/snapshots.yml",
+        "tests/customers_snapshot.wv"     -> "snapshots/snapshots.yml"
+      )
+    r.todos.head.message shouldContain "`ref('customers_snapshot')` of a snapshot"
+    r.files("models/history.wv") shouldContain "-- Reads: customers_snapshot"
+    val fromSql = r.files("snapshots/customers_snapshot.wv")
+    fromSql shouldContain "-- Reads: raw.customers"
+    fromSql shouldContain "-- {{ config(unique_key='id', strategy='timestamp'"
+    r.files("snapshots/orders_snapshot.wv") shouldContain "--   check_cols: [status, amount]"
+    notesOf(r) shouldContain
+      "snapshots/customers_snapshot.wv: customers_snapshot: properties not converted: description"
+    r.files(DbtImporter.reportFile) shouldContain "| Snapshots | 0 | 2 |"
+  }
+
+  test("should note the properties of sources and models that aren't converted") {
+    val r = convert(
+      "models/orders.sql" -> "select 1 as id, 2 as amount",
+      "models/schema.yml" -> """sources:
+          |  - name: raw
+          |    loaded_at_field: updated_at
+          |    freshness:
+          |      warn_after: {count: 12, period: hour}
+          |    tables:
+          |      - name: orders
+          |        description: Raw orders
+          |        freshness:
+          |          error_after: {count: 24, period: hour}
+          |models:
+          |  - name: orders
+          |    description: Orders, one row each
+          |    columns:
+          |      - name: id
+          |        description: Order key
+          |      - name: amount
+          |        description: In dollars
+          |        data_type: decimal
+          |exposures:
+          |  - name: weekly_report
+          |    type: dashboard
+          |""".stripMargin
+    )
+    r.todos shouldBe Nil
+    notesOf(r) shouldBe
+      List(
+        "models/orders.wv: orders: properties not converted: description; description of id, amount; data_type of amount",
+        "models/schema.yml: source raw: properties not converted: loaded_at_field; freshness",
+        "models/schema.yml: source raw.orders: properties not converted: description; freshness",
+        "models/schema.yml: not converted: exposures (weekly_report)"
+      )
+    r.files(DbtImporter.reportFile) shouldContain "- `models/schema.yml`: source raw: "
+  }
+
+  test("should note the configs of a model, also when the model becomes a TODO") {
+    val config = "{{ config(post_hook='grant select', on_schema_change='fail', tags=['nightly']) }}"
+    val r      = convert(
+      "models/a.sql" -> s"${config}\nselect 1 as x",
+      "models/b.sql" -> s"${config}\nselect {{ dbt_utils.star(ref('a')) }} from {{ ref('a') }}"
+    )
+    val message = "configs not converted: post_hook, on_schema_change, tags"
+    notesOf(r) shouldBe List(s"models/a.wv: ${message}", s"models/b.wv: ${message}")
+  }
+
+  test("should note the parts of the project that aren't converted") {
+    val r = DbtImporter.convert(
+      ListMap(
+        "dbt_project.yml" -> """name: shop
+          |on-run-end: ["grant usage on schema x to y"]
+          |snapshots:
+          |  shop:
+          |    +target_schema: snapshots
+          |""".stripMargin,
+        "packages.yml"       -> "packages:\n  - package: dbt-labs/dbt_utils\n    version: 1.3.0\n",
+        "analyses/adhoc.sql" -> "select 1"
+      )
+    )
+    notesOf(r) shouldBe
+      List(
+        "dbt_project.yml: not converted: on-run-end",
+        "dbt_project.yml: not converted: snapshots",
+        "packages.yml: packages are not converted: dbt-labs/dbt_utils",
+        "analyses/adhoc.sql: analyses are not converted"
+      )
+  }
+
+  test("should convert the data tests of seeds, and note the configs of tests") {
+    val r = convert(
+      "seeds/countries.csv" -> "code,name\njp,Japan\n",
+      "seeds/schema.yml"    -> """seeds:
+          |  - name: countries
+          |    config:
+          |      quote_columns: true
+          |    columns:
+          |      - name: code
+          |        data_tests:
+          |          - unique:
+          |              severity: warn
+          |              config: {store_failures: true}
+          |          - not_null:
+          |              where: "code <> ''"
+          |""".stripMargin,
+      "tests/off.sql"  -> "{{ config(enabled=false) }}\nselect 1",
+      "tests/warn.sql" ->
+        "{{ config(severity='warn') }}\nselect * from {{ ref('countries') }} where name is null"
+    )
+    r.tests shouldBe 2
+    r.todos.map(_.message) shouldBe
+      List("not_null(code) on countries: not_null: the `where` config is not supported")
+    r.files.contains("tests/off.wv") shouldBe false
+    notesOf(r) shouldBe
+      List(
+        "seeds/countries.wv: configs not converted: quote_columns",
+        "tests/countries.wv: countries: unique(code) has severity warn, but a failing Wvlet test fails the run",
+        "tests/countries.wv: countries: unique(code): configs not converted: store_failures",
+        "tests/off.wv: the test is disabled (enabled: false), so it isn't converted",
+        "tests/warn.wv: warn has severity warn, but a failing Wvlet test fails the run"
+      )
+  }
+
+  test("should convert names that are Wvlet keywords") {
+    val r = convert(
+      "models/orders.sql" -> "select 1 as id, 2 as add",
+      "models/m.sql"      ->
+        """with agg as (select id, max(add) as test from {{ ref('orders') }} group by 1)
+          |select o.id, a.test, agg.id as model
+          |from {{ ref('orders') }} o left join agg a on a.id = o.id left join agg on agg.id = o.id
+          |""".stripMargin
+    )
+    r.todos shouldBe Nil
+    r.models shouldBe 2
+    r.files("models/m.wv") shouldContain "with `agg` as"
+    r.files("models/m.wv") shouldContain "a.test"
+  }
+
 end DbtImporterTest

@@ -372,8 +372,9 @@ The folder holds:
 
 - `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
 - `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
-- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests of `schema.yml`, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
-- `dbt-import-report.md`: what needs a manual fix, and what changed meaning.
+- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
+- `snapshots/<name>.wv`: each dbt snapshot as a `TODO(dbt)` comment with its original code, because Wvlet has no snapshots yet.
+- `dbt-import-report.md`: what needs a manual fix, what changed meaning, and what was left out, such as descriptions, tags, hooks, source freshness, exposures, and packages.
 
 For example, this dbt model:
 
