@@ -358,6 +358,10 @@ class StrictDbt(Dbt):
             sys.exit(f"{project} has no '{old}'")
         project.write_text(text.replace(old, old + "    +static_analysis: strict\n"))
 
+    def steps(self, task):
+        return [Write(s.path, s.text + "models:\n  +static_analysis: strict\n")
+                if isinstance(s, Write) and s.path == "dbt_project.yml" else s for s in super().steps(task)]
+
 
 class Wvlet(Tool):
     command = "wvlet"
@@ -460,6 +464,8 @@ def slip_result(tool, slip):
         new = [tool.rows(folder, query.format(t)) for t in published]
         n = sum(sorted(a) != sorted(b) for a, b in zip(old, new))
         result = f"fails after changing {n} of {len(old)} tables" if n else "fails, changes no table"
+        if any(len(b) < len(a) for a, b in zip(old, new)):
+            result += ", and rows are lost"
     errors = [l.strip() for l in out.splitlines() if re.search(r"error|not found", l, re.I)]
     return result, errors
 
