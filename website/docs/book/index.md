@@ -34,6 +34,8 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 10](./types-and-traits/index.md), you learn how to declare the columns of a table, so that Wvlet finds mistakes before a query runs.
 - In [Chapter 11](./storing-tables/index.md), you learn how long a saved table lasts, and how to keep one in a database.
 - In [Chapter 12](./writing-tests/index.md), you learn how to test a query and its data.
+- In [Chapter 13](./sales-report/index.md), a project, you turn two files into a tested report.
+- In [Chapter 14](./pipelines/index.md), you learn how a build saves models as tables, and how it processes only the changes.
 
 The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
