@@ -359,7 +359,7 @@ order by product_count desc;
 
 ## Stack rows with concat
 
-`concat { query }` appends the rows of another query, the same as SQL's `UNION ALL`. As in SQL, the inputs are matched by column position, so give both the same columns in the same order:
+`concat { query }` appends the rows of another query, the same as SQL's `UNION ALL`. As in SQL, the inputs are matched by column position, so give both the same columns in the same order. Inputs with different numbers of columns are a compile error:
 
 ```wvlet
 val t1(id, val) = [

@@ -19,6 +19,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.Type
+import wvlet.lang.model.plan.SetOperation
 
 object TyperError:
   /**
@@ -45,6 +46,9 @@ sealed trait TyperError:
   def severity: TyperError.Severity                      = TyperError.Severity.Error
   def statusCode: StatusCode                             = StatusCode.TYPE_ERROR
   def sourceLocation(using ctx: Context): SourceLocation = ctx.sourceLocationAt(span)
+
+  /** Whether no engine can run the query, so that it fails to compile also without --strict */
+  def isFatal: Boolean = false
 
 /**
   * Error for a column that the input of an operator doesn't have
@@ -93,6 +97,26 @@ end ColumnNotFound
 
 object ColumnNotFound:
   private inline val maxShownColumns = 20
+
+/**
+  * Error for a set operation, such as `concat`, over queries of different numbers of columns
+  */
+case class ColumnCountMismatch(
+    operator: String,
+    left: Int,
+    right: Int,
+    location: SourceLocation,
+    span: Span
+) extends TyperError:
+  override def sourceLocation(using ctx: Context): SourceLocation =
+    if location == SourceLocation.NoSourceLocation then
+      super.sourceLocation
+    else
+      location
+
+  override def isFatal: Boolean = true
+
+  def message: String = SetOperation.columnCountMismatch(operator, left, right)
 
 /**
   * Error for an argument that can't be of the type its parameter is declared with

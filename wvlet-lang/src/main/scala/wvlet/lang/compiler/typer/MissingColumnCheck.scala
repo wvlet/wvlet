@@ -36,7 +36,8 @@ import scala.util.control.NonFatal
 
 /**
   * Finds the columns that a typed query reads but its input doesn't have. They are warnings, and
-  * errors with `--strict`.
+  * errors with `--strict`. It also reports set operations whose sides have different numbers of
+  * columns, which are always errors.
   *
   * A column is missing only when every column of the input is known. An input of unknown columns (a
   * table no catalog has, raw SQL, a pivot) reports nothing, and so does a name that some target may
@@ -49,6 +50,9 @@ private[lang] object MissingColumnCheck:
   private[typer] case class Missing(name: NameExpr, fullName: String, available: List[String]):
     def isSameAs(other: Missing): Boolean =
       name.span == other.name.span && fullName == other.fullName
+
+  /** A set operation over queries of different numbers of columns */
+  private case class CountMismatch(operation: SetOperation, left: Int, right: Int)
 
   /** A missing column in the body of the fragment that `at` applies */
   private[typer] case class InFragment(column: Missing, at: PartialQueryApply)
@@ -65,37 +69,48 @@ private[lang] object MissingColumnCheck:
   def report(r: LogicalPlan, params: Set[String] = Set.empty)(using ctx: Context): Unit =
     if isEnabled then
       val severity = TyperError.severityByOption
-      find(r, params).foreach { m =>
-        val location = SourceLocator.locationOf(m.name)
-        ctx.typerState.missingInFragments.filter(_.column.isSameAs(m)).map(_.at) match
-          case Nil =>
-            ctx.addTyperError(
-              ColumnNotFound(m.fullName, m.available, None, location, m.name.span, severity)
-            )
-          case applies =>
-            applies.foreach { p =>
-              val at = SourceLocator.locationOf(p)
+      val finder   = finderOver(r, params)
+      finder
+        .countMismatches
+        .foreach { m =>
+          val op = m.operation
+          ctx.addTyperError(
+            ColumnCountMismatch(op.toWvOp, m.left, m.right, SourceLocator.locationOf(op), op.span)
+          )
+        }
+      finder
+        .result
+        .foreach { m =>
+          val location = SourceLocator.locationOf(m.name)
+          ctx.typerState.missingInFragments.filter(_.column.isSameAs(m)).map(_.at) match
+            case Nil =>
               ctx.addTyperError(
-                ColumnNotFound(
-                  m.fullName,
-                  m.available,
-                  Some((p.partialQueryRef.leafName, at)),
-                  if location == SourceLocation.NoSourceLocation then
-                    at
-                  else
-                    location
-                  ,
-                  // Editors show the span in this file, which the definition may not be in
-                  if location.path == at.path then
-                    m.name.span
-                  else
-                    p.span
-                  ,
-                  severity
-                )
+                ColumnNotFound(m.fullName, m.available, None, location, m.name.span, severity)
               )
-            }
-      }
+            case applies =>
+              applies.foreach { p =>
+                val at = SourceLocator.locationOf(p)
+                ctx.addTyperError(
+                  ColumnNotFound(
+                    m.fullName,
+                    m.available,
+                    Some((p.partialQueryRef.leafName, at)),
+                    if location == SourceLocation.NoSourceLocation then
+                      at
+                    else
+                      location
+                    ,
+                    // Editors show the span in this file, which the definition may not be in
+                    if location.path == at.path then
+                      m.name.span
+                    else
+                      p.span
+                    ,
+                    severity
+                  )
+                )
+              }
+        }
 
   /**
     * Remember which columns the inlined body of `p` misses. Once inlined, its nodes don't tell
@@ -109,9 +124,12 @@ private[lang] object MissingColumnCheck:
         .foreach(m => ctx.typerState.addMissingInFragment(InFragment(m, p)))
 
   private def find(r: LogicalPlan, params: Set[String])(using ctx: Context): List[Missing] =
+    finderOver(r, params).result
+
+  private def finderOver(r: LogicalPlan, params: Set[String])(using ctx: Context): Finder =
     val finder = Finder()
     finder.visitPlan(r, Nil, params.map(_.toLowerCase))
-    finder.result
+    finder
 
   /**
     * The columns of relation types, each computed once, as types of self-joins share their inputs
@@ -157,6 +175,18 @@ private[lang] object MissingColumnCheck:
       * the relation doesn't have, but not the other way around
       */
     def columnsOf(t: RelationType): Option[List[String]] = memoized(columns, t)(computeColumnsOf(t))
+
+    /** The number of columns of the rows, or None unless it is certain */
+    def countOf(t: RelationType): Option[Int] =
+      t match
+        case a: AliasedType =>
+          countOf(a.baseType)
+        case _: AggregationType | _: RelationTypeList =>
+          None
+        case _ =>
+          Option.when(
+            !isOpen(t) && t.fields.nonEmpty && !t.fields.exists(_.name.name.endsWith("*"))
+          )(t.fields.size)
 
     private def computeColumnsOf(t: RelationType): Option[List[String]] =
       def all(inputs: List[RelationType]): Option[List[String]] =
@@ -270,6 +300,9 @@ private[lang] object MissingColumnCheck:
     private val missing       = List.newBuilder[Missing]
     def result: List[Missing] = missing.result()
 
+    private val mismatches                   = List.newBuilder[CountMismatch]
+    def countMismatches: List[CountMismatch] = mismatches.result()
+
     // `group by k | select k = upper(name)`: a key can name an item of the select it is grouped for
     private val selectAliases = java.util.IdentityHashMap[GroupBy, Set[String]]()
 
@@ -299,6 +332,11 @@ private[lang] object MissingColumnCheck:
               recordAliases(p.child, p.selectItems)
             case a: Agg =>
               recordAliases(a.child, a.aggExprs)
+            case s: SetOperation =>
+              s.children.map(c => known.countOf(c.relationType)) match
+                case List(Some(l), Some(r)) if l != r =>
+                  mismatches += CountMismatch(s, l, r)
+                case _ =>
             case _ =>
           visitExpressions(r, outer, bound)
           r.children.foreach(visitPlan(_, outer, bound))

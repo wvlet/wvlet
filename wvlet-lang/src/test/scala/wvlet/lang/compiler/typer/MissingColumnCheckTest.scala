@@ -64,6 +64,28 @@ class MissingColumnCheckTest extends UniTest:
     e.getMessage shouldContain message
     (e.sourceLocation.position.line, e.sourceLocation.position.column) shouldBe (line, column)
 
+  test("report a set operation over different numbers of columns, also without --strict") {
+    for op <- List("concat", "intersect all", "except all") do
+      val e = intercept[WvletLangException](
+        compile(s"${values}${op} {\n  from [[2]] as u(id)\n}", strict = false)
+      )
+      e.statusCode shouldBe StatusCode.TYPE_ERROR
+      e.getMessage shouldContain
+        s"${op} needs the same number of columns on both sides, but got 2 and 1"
+  }
+
+  test("accept set operations of equal or unknown numbers of columns") {
+    List(
+      s"${values}concat { from [[2, 'y']] as u(a, b) }",
+      s"${values}concat { from unknown_table }",
+      s"${values}concat { from sql\"select 1, 'z'\" }",
+      s"${values}select * concat { from [[2, 'y']] as u(a, b) select *, 1 as c | exclude c }",
+      s"${values}group by id | agg _.count as c\nconcat { from [[2, 3]] as u(a, b) }",
+      s"${values}group by id\nconcat { from [[2, 'y']] as u(id, name) | group by id }",
+      s"${values}join { from [[1, 2]] as u(id, v) } on id\nconcat { from [[1, 'x', 3]] as w(a, b, c) }"
+    ).foreach(wv => compile(wv, strict = false))
+  }
+
   test("report a missing column of a declared table at its position") {
     missing(
       s"${nation}from nation\nwhere c_mktsegment = 'A'",

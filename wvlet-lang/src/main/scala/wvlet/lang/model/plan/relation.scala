@@ -1413,6 +1413,10 @@ sealed trait SetOperation extends Relation with LogSupport:
 end SetOperation
 
 object SetOperation:
+  /** What is wrong with a set operation over queries of `left` and `right` columns */
+  def columnCountMismatch(operator: String, left: Int, right: Int): String =
+    s"${operator} needs the same number of columns on both sides, but got ${left} and ${right}"
+
   /**
     * The type of a set operation over branches of types `head` and `rest`: the names of `head`, and
     * per column a text type when a branch is text beside numbers, booleans, dates, timestamps, or

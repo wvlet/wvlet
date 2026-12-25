@@ -135,7 +135,11 @@ object Typer extends Phase("typer") with LogSupport:
 
     // Attach the collected type errors to the unit as diagnostics and report them
     unit.typerErrors = preScanCtx.typerErrors
+    def fail(e: TyperError): Nothing =
+      throw e.statusCode.newException(e.message, e.sourceLocation(using context))
+
     if preScanCtx.hasTyperErrors then
+      preScanCtx.typerErrors.find(_.isFatal).foreach(fail)
       warn(s"Typing diagnostics in ${unit.sourceFile.fileName}:")
       preScanCtx
         .typerErrors
@@ -151,12 +155,7 @@ object Typer extends Phase("typer") with LogSupport:
       // Warnings (e.g., duplicate type definitions) never fail the compilation, even in
       // strict mode
       if context.global.compilerOptions.failOnTypeErrors then
-        preScanCtx
-          .typerErrors
-          .find(_.severity == TyperError.Severity.Error)
-          .foreach { first =>
-            throw first.statusCode.newException(first.message, first.sourceLocation(using context))
-          }
+        preScanCtx.typerErrors.find(_.severity == TyperError.Severity.Error).foreach(fail)
 
     // Store the typed plan in CompilationUnit
     unit.resolvedPlan = typed
