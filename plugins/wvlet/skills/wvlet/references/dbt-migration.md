@@ -6,6 +6,12 @@ seeds as `table` models with inlined values, `schema.yml` tests as `test` querie
 rendered. A dbt `unique_key` of an incremental model becomes a `type <model>_key` with `any primary
 key` columns that the model `extends`.
 
+A dbt snapshot becomes a `snapshot` model in `snapshots/`: `strategy='timestamp'` is `updated_at: c`,
+`check_cols` is `compare: [a, b]` (left out for `'all'`), and dbt's default for deleted rows is
+`deleted_rows: 'ignore'`. Models that read it use `valid_from` and `valid_to`. Its history starts empty:
+to continue dbt's, copy the old table before the first build (rename `dbt_valid_from` and
+`dbt_valid_to`, exclude the other `dbt_` columns, `save to` the model's name).
+
 Anything it can't render without guessing stays in the file as a `TODO(dbt)`, and
 `dbt-import-report.md` lists it. Finishing the migration means rewriting each TODO in Wvlet.
 
@@ -48,7 +54,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 | `env_var('X')`, `target.name` | a model parameter or a `val`; connection settings go in profiles |
 | `{{ this }}` outside `is_incremental()` | the model's own name is not readable from itself; restructure as a separate model |
 | Pre- and post-hooks | not converted; run the hook SQL before or after `wvlet build` (model hooks are planned) |
-| Snapshots (SCD2) | not converted; write a model with `materialized: 'snapshot'` that `extends` a type with the `unique_key` as `primary key`. `strategy='timestamp'` is `updated_at: c`, `strategy='check'` is `compare: [a, b]` (leave it out for `check_cols='all'`), and dbt's default for deleted rows is `deleted_rows: 'ignore'`. `dbt_valid_from`/`dbt_valid_to` are `valid_from`/`valid_to` |
+| Snapshots with `hard_deletes='new_record'`, `dbt_valid_to_current`, renamed meta columns, or a custom strategy | write the `snapshot` model by hand: the current version has `valid_to` NULL, and a deleted row ends its last version. Rewrite readers of `dbt_is_deleted` and `dbt_scd_id` with the key, `valid_from`, and `valid_to` |
 | Python models | not supported; keep them outside Wvlet and read their output table |
 
 ## Examples

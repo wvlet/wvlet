@@ -136,11 +136,11 @@ object SnapshotModel:
         s"a snapshot adds ${ValidFrom} and ${ValidTo} to its columns, so it can't have a type. " +
           "Use extends"
       )
-    val source = sourceOf(m.child).relationType
-    if !source.hasUnknownColumns && source.fields.nonEmpty then
-      checkColumns(m.name.name, source.fields.map(_.name.name), key, config).foreach(e =>
-        throw invalid(e)
-      )
+    ModelKeys
+      .columnsOf(sourceOf(m.child).relationType)
+      .filter(_.nonEmpty)
+      .flatMap(columns => checkColumns(m.name.name, columns.map(_.name.name), key, config))
+      .foreach(e => throw invalid(e))
 
   /** Why a query with these columns can't be the source of a snapshot */
   def checkColumns(

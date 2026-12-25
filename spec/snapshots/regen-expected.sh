@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate expected/*.csv: run dbt-duckdb's snapshots over the three days of source/*.csv and dump
+# Regenerate expected/*.csv: run the snapshots of the project in dbt/ over the three days of source/*.csv and dump
 # each history after each day. A time taken from the clock is written as the day of its build, such
 # as day2. Needs uv (https://docs.astral.sh/uv/). CI only reads the CSV files.
 set -euo pipefail
@@ -8,31 +8,13 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export TZ=UTC DBT_SEND_ANONYMOUS_USAGE_STATS=false
 
-mkdir -p "$work/project/snapshots"
-cat > "$work/project/dbt_project.yml" <<'YML'
-name: history
-version: '1.0'
-profile: history
-YML
+cp -R "$here/dbt" "$work/project"
 cat > "$work/profiles.yml" <<YML
 history:
   target: dev
   outputs:
     dev: { type: duckdb, path: $work/history.duckdb, threads: 1 }
 YML
-snapshot() {
-  cat > "$work/project/snapshots/$1.sql" <<SQL
-{% snapshot $1 %}
-{{ config(target_schema='main', unique_key='id', $2) }}
-select * from main.customers
-{% endsnapshot %}
-SQL
-}
-snapshot updated_at "strategy='timestamp', updated_at='updated_at', hard_deletes='invalidate'"
-snapshot updated_at_ignore "strategy='timestamp', updated_at='updated_at'"
-snapshot compare_all "strategy='check', check_cols='all', hard_deletes='invalidate'"
-snapshot compare_country "strategy='check', check_cols=['country'], hard_deletes='invalidate'"
-
 uv venv -q --python 3.12 "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install -q dbt-duckdb==1.12.0
 mkdir -p "$here/expected"
