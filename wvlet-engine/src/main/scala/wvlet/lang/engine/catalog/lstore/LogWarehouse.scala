@@ -135,7 +135,7 @@ class LogWarehouse(
   )
 
   private def minFooterBytes: Option[Long] = footerBytes.orElse(
-    FooterIndex.minFileBytes(onObjectStore = LogDatabases.isObjectStore(root))
+    FooterIndex.minBytes(onObjectStore = LogDatabases.isObjectStore(root))
   )
 
   private var onBranch: LogCatalog = opened
@@ -2066,11 +2066,17 @@ class LogWarehouse(
           rows,
           storage.deleteAll
         )(
-          DatabaseSink.writeFile(storage, _, schema, ids, rows, fileRowGroupRows, minFooterBytes)(
-            _ < fileBytes
-          )
+          DatabaseSink.writeFile(
+            storage,
+            _,
+            schema,
+            ids,
+            rows,
+            fileRowGroupRows,
+            minFooterBytes.isDefined
+          )(_ < fileBytes)
         )
-      tx.keepFooters(written)
+      minFooterBytes.foreach(tx.keepFooters(written, _))
       written.map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 

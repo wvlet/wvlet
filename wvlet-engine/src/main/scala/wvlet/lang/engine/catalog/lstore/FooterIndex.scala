@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ParquetFooterReader
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.index.IndexFiles
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ByteSource
@@ -49,7 +50,7 @@ class FooterIndex private (
     name: String,
     groups: IndexedSeq[FooterIndex.Group],
     read: (Long, Int) => Array[Byte]
-):
+) extends LogSupport:
   import FooterIndex.*
 
   // The blocks read, by their position in `blocks`
@@ -77,16 +78,24 @@ class FooterIndex private (
   /** The data files whose footers it holds, with their sizes */
   def files: Seq[(String, Long)] = filesOf.flatMap(t => t.paths.zip(t.sizes))
 
-  /** The footer of data file `path` with `size` bytes; None when the index holds none for it */
-  def footer(path: String, size: Long): Option[FileMetaData] = byPath
+  /**
+    * The footer of data file `path` with `size` bytes; None when the index holds none for it. When
+    * the index can't be read any more, `own` gives the footer in the file instead
+    */
+  def footer(
+      path: String,
+      size: Long,
+      own: Option[() => FileMetaData] = None
+  ): Option[FileMetaData] = byPath
     .get(path)
     .filter((g, i) => filesOf(g).sizes(i) == size)
     .map { (g, i) =>
       val t         = filesOf(g)
       val from      = t.starts(i)
+      lazy val file = own.map(_())
       val rowGroups = (from until t.starts(i + 1)).map(r =>
         RowGroupMeta(
-          Chunks(g, r),
+          Chunks(g, r, own.map(_ => c => file.get.rowGroups(r - from).columns(c))),
           t.bytes(r),
           t.rows(r),
           Option.when(t.ordinals(r) > 0)(t.ordinals(r).toInt - 1),
@@ -108,21 +117,54 @@ class FooterIndex private (
           .filter(groups(g).columns.indices.contains)
           .map(firstBlock(g) + 1 + _)
       )
-    fetch(groups.indices.map(firstBlock) ++ columns)
+    if !isLost then
+      try
+        fetch(groups.indices.map(firstBlock) ++ columns)
+      catch
+        case NonFatal(e) =>
+          isLost = true
+          throw e
 
   /** The bytes of the index that were read */
   private[lstore] def bytesRead: Long = synchronized(fetchedBytes)
   private var fetchedBytes            = 0L
 
+  // Whether a part of the index couldn't be read, so that the footers in the files are used instead
+  // of what isn't loaded
+  @volatile
+  private var isLost = false
+
+  private def isLoaded(i: Int): Boolean = synchronized(loaded(i) != null)
+
   // The column chunks of row group `r` of a schema group: a list whose elements are read when asked
-  private class Chunks(g: Int, r: Int)
+  private[lstore] class Chunks(g: Int, r: Int, own: Option[Int => ColumnChunkMeta])
       extends scala.collection.immutable.AbstractSeq[ColumnChunkMeta]
       with IndexedSeq[ColumnChunkMeta]:
+    /** Those of the top-level columns that `name` accepts */
+    def named(name: String => Boolean): Seq[ColumnChunkMeta] = groups(g)
+      .schema
+      .columns
+      .filter(c => name(c.path.head))
+      .map(c => apply(c.columnIndex))
+
     override def length: Int                    = groups(g).columns.size
     override def apply(i: Int): ColumnChunkMeta =
       if i < 0 || i >= length then
         throw IndexOutOfBoundsException(s"column ${i} of ${length}")
-      block(firstBlock(g) + 1 + i)(ChunkTable.decode(_, groups(g).rowGroups)).chunk(r)
+      val at    = firstBlock(g) + 1 + i
+      val table =
+        try
+          if isLost && own.isDefined && !isLoaded(at) then
+            None
+          else
+            Some(block(at)(ChunkTable.decode(_, groups(g).rowGroups)))
+        catch
+          case NonFatal(e) if own.isDefined =>
+            // An older build's garbage collection may delete an index that is in use
+            debug(s"Reading the footers of data files: ${e.getMessage}")
+            isLost = true
+            None
+      table.fold(own.get(i))(_.chunk(r))
 
   // Block `i`, decoded once
   private def block[A <: AnyRef](i: Int)(decode: Input => A): A = synchronized {
@@ -181,10 +223,10 @@ object FooterIndex extends LogSupport:
   val FormatVersion: Int = 1
 
   /**
-    * The smallest data file whose footer is worth keeping: a smaller one is read whole in one
-    * request, with its footer
+    * The least bytes that a transaction adds to a table for an index of their footers. Fewer are as
+    * well read whole, each file in one request with its footer
     */
-  val MinFileBytes: Long = 1L << 20
+  val MinBytes: Long = 1L << 20
 
   /** What the first request reads: all of a small index */
   val FirstRead: Int = 64 * 1024
@@ -270,31 +312,48 @@ object FooterIndex extends LogSupport:
       )
       .map(s => IndexedFooter(path, size, ArraySeq.unsafeWrapArray(s.base), s.rowGroups))
 
-  /** The smallest data file whose footer a write to a database keeps, if it keeps any */
-  private[engine] def minFileBytes(
+  /**
+    * The column chunks of `meta` of the top-level columns that `name` accepts. Of a footer from an
+    * index, this reads only the parts for these columns
+    */
+  private[catalog] def chunksOf(meta: RowGroupMeta, name: String => Boolean): Seq[ColumnChunkMeta] =
+    meta.columns match
+      case c: FooterIndex#Chunks =>
+        c.named(name)
+      case all =>
+        all.filter(c => name(c.path.head))
+
+  /** The least bytes of a transaction for which a write to a database puts indexes, if any */
+  private[engine] def minBytes(
       onObjectStore: Boolean,
       options: => OptimizerOptions = OptimizerOptions.fromSystem()
   ): Option[Long] =
-    Option.when(onObjectStore && options.isEnabled(Optimization.LogFooterIndex))(MinFileBytes)
+    Option.when(onObjectStore && options.isEnabled(Optimization.LogFooterIndex))(MinBytes)
 
   /**
-    * Put the indexes of the data files that a transaction added, from the index of each one's
-    * footer (`WrittenFile.footer`). An index is never replaced, so that a reader's ranges are all
-    * of one file. Readers do without them, so a failure is only logged
+    * Put the indexes of the data files that a transaction added, of at least `minBytes` per table,
+    * from the index of each one's footer (`WrittenFile.footer`). An index is never replaced, so
+    * that a reader's ranges are all of one file. Readers do without them, so a failure is only
+    * logged
     */
-  private[lstore] def put(storage: LogStorage, footers: Seq[Array[Byte]]): Unit =
+  private[lstore] def put(storage: LogStorage, footers: Seq[Array[Byte]], minBytes: Long): Unit =
     try
       val indexes =
         footers
           .flatMap(ofBytes("a new file", _).footers)
           .groupBy(f => pathOf(f.path))
-          .collect { case (Some(path), fs) =>
-            path -> fs
+          .collect {
+            case (Some(path), fs) if fs.iterator.map(_.size).sum >= minBytes =>
+              path -> fs
           }
           .toIndexedSeq
       LogCatalog.parallelCalls(indexes.size)(i =>
         storage.putIfAbsent(indexes(i)._1, encode(indexes(i)._2))
       )
+      storage match
+        case o: ObjectLogStorage =>
+          indexes.foreach((path, _) => LogDataFiles.indexed(s"${o.rootUri}/${path}"))
+        case _ =>
     catch
       case NonFatal(e) =>
         warn(s"Couldn't keep the footers of new data files: ${e.getMessage}")

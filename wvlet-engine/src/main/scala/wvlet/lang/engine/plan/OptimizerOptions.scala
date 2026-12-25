@@ -926,6 +926,15 @@ enum Optimization(val name: String):
   case LogFooterIndex extends Optimization("log_footer_index")
 
   /**
+    * Open the data files of L-Store tables on object stores with the size in their catalog entry
+    * and the footer in a footer index, and read files under 1 MiB whole, instead of sending a HEAD
+    * and footer reads per file. What is known is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case LogFooterIndexReads extends Optimization("log_footer_index_reads")
+
+  /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
     * (Parquet `field_id`). Off, every column change rewrites all the table's files

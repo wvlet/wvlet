@@ -14,14 +14,18 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.FolderFiles
 import wvlet.lang.engine.catalog.FolderListing
+import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ParquetFolder
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetSchema
@@ -103,9 +107,61 @@ private class ParquetLogTable(val version: LogTableVersion)
       parallelFooters = version.parallelOpen
     )
     with LogTable:
-  override private[catalog] def mustReadAsFiles: Boolean = mapsColumns
+  // A file that its first read finds damaged must fail, not be read in another way
+  override private[catalog] def mustReadAsFiles: Boolean =
+    mapsColumns || LogDataFiles.enabled && ObjectDatabases.contains(version.location)
+
+  override private[catalog] def folder: Option[FolderFiles] =
+    try
+      super.folder
+    catch
+      case e: ParquetException =>
+        // uni wraps what a read of a footer throws
+        throw Iterator
+          .iterate[Throwable](e)(_.getCause)
+          .takeWhile(_ != null)
+          .take(10)
+          .collectFirst { case w: WvletLangException =>
+            w
+          }
+          .getOrElse(e)
 
   override protected def checkFiles(): Unit = checkSizes()
+
+  // Has the footers of the files `paths` ready for the columns that `spec` reads
+  private def prefetch(spec: ScanSpec, paths: => Seq[String] = logFiles.map(_.path)): Unit =
+    if ObjectDatabases.contains(version.location) then
+      checkSizes()
+      val names = spec
+        .columns
+        .map(
+          _ ++ spec.filter.toSeq.flatMap(_.columnNames) ++
+            spec.rowFilter.toSeq.flatMap(_.columnNames)
+        )
+      val read =
+        names.fold(columns)(ns => columns.filter(c => ns.exists(_.equalsIgnoreCase(c.name))))
+      LogDataFiles.prefetch(paths, read.map(c => LogTable.fieldIdOf(c.id)).toSet)
+
+  override def scan(spec: ScanSpec): Iterator[Batch] =
+    prefetch(spec)
+    super.scan(spec)
+
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    prefetch(spec)
+    super.scanSplits(spec)
+
+  override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] =
+    prefetch(spec)
+    super.bucketSplits(spec, column)
+
+  override private[catalog] def fileScanSplits(
+      spec: ScanSpec,
+      paths: IndexedSeq[String],
+      keep: Int => Boolean,
+      record: (() => Unit) => Unit
+  ): Option[ScanSplits] =
+    prefetch(spec, paths.indices.filter(keep).map(paths))
+    super.fileScanSplits(spec, paths, keep, record)
 
   override protected def readSchema: Schema = catalogSchema.getOrElse(super.readSchema)
 

@@ -92,14 +92,37 @@ private[bench] object LStoreBench extends LogSupport:
           )
     )
 
-  /** Loads `source` as table `table` in one commit, unless it is there */
-  def loadOnce(w: LogWarehouse, table: String, source: ParquetSource, sf: Double): Unit =
+  /** The least rows of a file when a load names the number of files */
+  private val MinFileRows = 10000L
+
+  /**
+    * Loads `source` as table `table` in one commit, unless it is there, in `files` files or, when
+    * 0, files of [[FileRows]] rows
+    */
+  def loadOnce(
+      w: LogWarehouse,
+      table: String,
+      source: ParquetSource,
+      sf: Double,
+      files: Int = 0
+  ): Unit =
     val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}"
     if !isLoaded(w, table, from) then
-      load(w, table, source, from)
+      val rows =
+        if files > 0 then
+          (source.estimatedRows.getOrElse(0L) / files + 1).max(MinFileRows)
+        else
+          FileRows
+      load(w, table, source, from, rows)
 
   // Loads the rows of `source` in their order
-  private def load(w: LogWarehouse, table: String, source: TableSource, from: String): Unit =
+  private def load(
+      w: LogWarehouse,
+      table: String,
+      source: TableSource,
+      from: String,
+      fileRows: Long
+  ): Unit =
     val start                  = System.nanoTime()
     val splits                 = source.scanSplits(ScanSpec())
     val parts: Iterator[Batch] = splits
@@ -121,10 +144,19 @@ private[bench] object LStoreBench extends LogSupport:
     w.beginTransaction()
     try
       parts.foreach { b =>
-        pending :+= b
-        rows += b.size
-        if rows >= FileRows then
-          flush()
+        var at = 0
+        while at < b.size do
+          val until = (at + fileRows - rows).min(b.size).toInt
+          pending :+= (
+            if until - at == b.size then
+              b
+            else
+              b.slice(at, until)
+          )
+          rows += until - at
+          at = until
+          if rows >= fileRows then
+            flush()
       }
       if pending.nonEmpty || !written then
         flush()
