@@ -44,7 +44,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
@@ -114,7 +114,8 @@ class LogFlowRunStore(
   end OpenLog
 
   private val writingRoot = AtomicBoolean(false)
-  private val cleaning    = AtomicBoolean(false)
+  // The cleanups asked for that no finished one covers
+  private val cleanups = AtomicInteger(0)
 
   @volatile
   private var log: OpenLog = request {
@@ -417,14 +418,16 @@ class LogFlowRunStore(
           writingRoot.set(false)
 
   private def cleanUp(): Unit =
-    if cleaning.compareAndSet(false, true) then
-      try
-        roots.cleanUp()
-      catch
-        case NonFatal(e) =>
-          warn(s"Failed to clean up the flow run log: ${e.getMessage}")
-      finally
-        cleaning.set(false)
+    if cleanups.getAndIncrement() == 0 then
+      var asked = 1
+      // Again for the roots written meanwhile
+      while asked > 0 do
+        try
+          roots.cleanUp()
+        catch
+          case NonFatal(e) =>
+            warn(s"Failed to clean up the flow run log: ${e.getMessage}")
+        asked = cleanups.addAndGet(-asked)
 
   /** Whether a root is being written, for tests */
   private[runner] def isWritingRoot: Boolean = writingRoot.get()
