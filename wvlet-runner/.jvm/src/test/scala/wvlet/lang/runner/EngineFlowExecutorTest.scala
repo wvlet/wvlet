@@ -354,16 +354,22 @@ class EngineFlowExecutorTest extends UniTest:
   test("deliver run notifications on the engine") {
     val sink        = RecordingSink("test_notify")
     val (flow, ctx) = compileFlow(
-      """flow EngineNotifyFlow with { on_finish: activate('test_notify') } = {
+      """flow EngineNotifyFlow with { timezone: 'Asia/Tokyo', on_finish: activate('test_notify') } = {
         |  stage src = from [[1]] as t(id)
         |}""".stripMargin
     )
     given Context = ctx
-    val result    = FlowExecutor(engine, workEnv, activationSinks = List(sink)).execute(flow)
+    val result    = FlowExecutor(engine, workEnv, activationSinks = List(sink)).execute(
+      flow,
+      runTime = Some(java.time.ZonedDateTime.parse("2026-07-01T02:00:00+09:00[Asia/Tokyo]"))
+    )
     result.isSuccess shouldBe true
     sink.delivered.size shouldBe 1
     val rows = sink.delivered.head._2
     rows.size shouldBe 1
+    rows.head shouldContain "\"run_state\":\"success\""
+    rows.head shouldContain "\"run_time\":\"2026-07-01"
+    rows.head shouldContain "02:00:00"
     rows.head shouldContain "\"stage\":\"src\""
     rows.head shouldContain "\"state\":\"success\""
   }

@@ -60,17 +60,17 @@ filtering early and consider a lower `message_fetch_limit` for large workspaces.
 ## Posting messages from flows
 
 Every profile connector with tools is an activation target under its instance name. The
-`post_message` tool posts a stage's output (or an explicit `text:`) to a channel:
+`post_message` tool posts a stage's output (or an explicit `text`) to a channel:
 
 ```sql
 flow daily_report = {
   stage summary = from slack.messages | group by channel | agg count(*) as messages
   stage notify = from summary
-    | activate('slack', tool: 'post_message', channel: '#reports')
+    | activate('slack', tool = 'post_message', channel = '#reports')
 }
 ```
 
-When `text:` is omitted, the first rows of the stage output are attached as JSON lines.
+When `text` is omitted, the first rows of the stage output are attached as JSON lines.
 
 ## Posting messages ad hoc
 

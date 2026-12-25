@@ -32,7 +32,7 @@ abstract class FlowDocExamples extends UniTest:
   protected def profile: Profile
 
   /** Text in the examples that are only compiled, because running them needs more than an engine */
-  protected def compiledOnly: List[String] = List("wait('7 days')", "activity '", "sh\"")
+  protected def compiledOnly: List[String] = List("wait(7d)", "activity '", "sh\"")
 
   private val page = "website/docs/syntax/flow.md"
 
@@ -103,10 +103,7 @@ abstract class FlowDocExamples extends UniTest:
   )
 
   /** Flows that examples name and the page doesn't define */
-  private val otherFlows = Map(
-    "ingestion"     -> "flow ingestion = { stage load = from data }",
-    "RetentionFlow" -> "flow RetentionFlow = { stage keep = from users }"
-  )
+  private val otherFlows = Map("ingestion" -> "flow ingestion = { stage load = from data }")
 
   /** Stages that don't run when their upstream stages and flows succeed */
   private val skippedStages = Map(

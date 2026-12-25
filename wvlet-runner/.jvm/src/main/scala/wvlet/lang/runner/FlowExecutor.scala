@@ -204,6 +204,9 @@ trait FlowStageRunner:
   *   stage's `timeout:` nor as a missed heartbeat
   * @param typeStage
   *   Types the remote files a stage reads, right before each attempt and sensor poll
+  * @param rerunsOnSameUpstream
+  *   Whether a flow that `depends on` another may run again without a new success of it, as each
+  *   window of a backfill does
   */
 class FlowExecutor(
     connector: Connector,
@@ -231,7 +234,8 @@ class FlowExecutor(
     typeStage: StageTyping = StageTyping.none,
     commandRunner: Option[CommandRunner] = None,
     // The stages that check rows and write none, by name
-    stageTests: Map[String, StageTest] = Map.empty
+    stageTests: Map[String, StageTest] = Map.empty,
+    rerunsOnSameUpstream: Boolean = false
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -323,38 +327,59 @@ class FlowExecutor(
     eventQueue.put(CancelRequested)
 
   /**
-    * Check whether the flow's cross-flow dependency (`depends on X` or `if X.failed/done`) is
-    * satisfied by the latest recorded run of the referenced flow
+    * Why the flow's cross-flow dependency (`depends on X` or `if X.failed/done`) doesn't let the
+    * run start, if so. `depends on X` needs a success of X that no earlier run of the flow could
+    * read
     */
-  private def dependencySatisfied(flow: FlowDef): Boolean =
-    flow.dependency match
-      case None =>
-        true
-      case Some(dep) =>
-        registry match
-          case None =>
-            workEnv.warn(
-              s"Flow ${flow
-                  .name
-                  .name} has a cross-flow dependency, but no run registry is available; skipping"
-            )
-            false
-          case Some(reg) =>
-            // A running record whose liveness lease expired belongs to a dead process and is
-            // observed as failed, so dependent flows are not blocked by a phantom run forever
-            val now                                         = System.currentTimeMillis()
-            def latestStateOf(name: String): Option[String] = reg
-              .latestRunOf(name, project)
-              .map(_.effectiveStateAt(now))
-            dep match
-              case DependsOnFlow(flowName, _) =>
-                latestStateOf(flowName.fullName).contains(FlowRunRecord.STATE_SUCCESS)
-              case FlowStatePredicate(flowName, "failed", _) =>
-                latestStateOf(flowName.fullName).contains(FlowRunRecord.STATE_FAILED)
-              case FlowStatePredicate(flowName, "done", _) =>
-                latestStateOf(flowName.fullName).exists(_ != FlowRunRecord.STATE_RUNNING)
-              case FlowStatePredicate(_, _, _) =>
-                false
+  private def unmetDependency(flow: FlowDef, runId: String): Option[String] = flow
+    .dependency
+    .flatMap { dep =>
+      registry match
+        case None =>
+          Some("no run registry is available to look up its cross-flow dependency")
+        case Some(reg) =>
+          // A running record whose liveness lease expired belongs to a dead process and is
+          // observed as failed, so dependent flows are not blocked by a phantom run forever
+          val now                                         = System.currentTimeMillis()
+          def latestStateOf(name: String): Option[String] = reg
+            .latestRunOf(name, project)
+            .map(_.effectiveStateAt(now))
+          dep match
+            case DependsOnFlow(flowName, _) =>
+              val upstream = flowName.fullName
+              reg.latestExecutedRunOf(upstream, project) match
+                case None =>
+                  Some(s"flow ${upstream} has not run")
+                case Some(up) if up.effectiveStateAt(now) != FlowRunRecord.STATE_SUCCESS =>
+                  Some(
+                    s"the last run of flow ${upstream} (${up.runId}) is ${up.effectiveStateAt(now)}"
+                  )
+                case Some(up) if !rerunsOnSameUpstream =>
+                  reg
+                    .latestExecutedRunOf(flow.name.name, project, except = Some(runId))
+                    .filter(
+                      _.firstReadAtMillis >= up.finishedAtMillis.getOrElse(up.startedAtMillis)
+                    )
+                    .map(last =>
+                      s"flow ${upstream} has not succeeded again since its last run (${last.runId})"
+                    )
+                case _ =>
+                  None
+            case FlowStatePredicate(flowName, predicate, _) =>
+              val state = latestStateOf(flowName.fullName)
+              val holds =
+                predicate match
+                  case "failed" =>
+                    state.contains(FlowRunRecord.STATE_FAILED)
+                  case "done" =>
+                    state.exists(_ != FlowRunRecord.STATE_RUNNING)
+                  case _ =>
+                    false
+              Option.when(!holds)(
+                s"the last run of flow ${flowName.fullName} is ${state.getOrElse("missing")}"
+              )
+          end match
+    }
 
   /**
     * Execute the given flow. When `resumeFrom` holds the record of a previous failed or cancelled
@@ -473,8 +498,13 @@ class FlowExecutor(
 
     // Evaluate cross-flow dependencies against the run registry before scheduling any stage.
     // A resumed run already passed this gate when it originally started
-    if resumeFrom.isEmpty && !dependencySatisfied(flow) then
-      workEnv.info(s"Flow ${flow.name.name} dependency is not satisfied; skipping all stages")
+    val unmet =
+      if resumeFrom.isEmpty then
+        unmetDependency(flow, runId)
+      else
+        None
+    if unmet.isDefined then
+      workEnv.info(s"Skipping all stages of flow ${flow.name.name}: ${unmet.get}")
       val skipped = FlowExecutionResult(
         flow.name.name,
         runId,
@@ -1527,7 +1557,7 @@ class FlowExecutor(
 
     // Fire the flow-level notification hooks now that the terminal snapshot is persisted.
     // A notification failure is logged and never changes the run result
-    notifyRunResult(flow, result)
+    notifyRunResult(flow, result, currentRecord(finished = true))
 
     // Trigger the control-only jumps recorded by successful stages, each as a new run of the
     // target flow. Jump chains are bounded by maxJumpDepth to terminate cycles (A -> B -> A).
@@ -1573,26 +1603,39 @@ class FlowExecutor(
 
   /**
     * Fire the flow-level notification hooks (`on_failure:` / `on_success:` / `on_finish:`) of a
-    * terminal run. The run summary (flow, run_id, stage, state, attempts, error) is materialized as
-    * a short-lived table so that the regular activation sinks (file, webhook, ServiceLoader) can
-    * deliver it like a stage output; any failure here is logged and never changes the run result
+    * terminal run. The run summary, one row per stage with the values of the run repeated, is
+    * materialized as a short-lived table so that the regular activation sinks (file, webhook,
+    * ServiceLoader) can deliver it like a stage output; any failure here is logged and never
+    * changes the run result
     */
-  private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult)(using Context): Unit =
+  private def notifyRunResult(flow: FlowDef, result: FlowExecutionResult, run: FlowRunRecord)(using
+      Context
+  ): Unit =
     val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(result.hasError)
     if hooks.nonEmpty then
       val summaryTable = s"${AccessCheck.FlowTablePrefix}notify_${result.runId.toLowerCase}"
       AccessCheck.allowOwnTable(summaryTable)
+      val zone                              = FlowScheduleConfig.fromFlow(flow).zoneId
+      def timeOf(millis: Option[Long]): Any = millis.map(FlowExecutor.timestampOf(_, zone)).orNull
+      val timestamp                         = DataType.TimestampType(
+        DataType.TimestampField.TIMESTAMP,
+        withTimeZone = false
+      )
       try
         val source = defaultEngine.activationSource
         defaultEngine.replaceTableWithRows(
           summaryTable,
           List(
-            "flow"     -> DataType.StringType,
-            "run_id"   -> DataType.StringType,
-            "stage"    -> DataType.StringType,
-            "state"    -> DataType.StringType,
-            "attempts" -> DataType.LongType,
-            "error"    -> DataType.StringType
+            "flow"            -> DataType.StringType,
+            "run_id"          -> DataType.StringType,
+            "stage"           -> DataType.StringType,
+            "state"           -> DataType.StringType,
+            "attempts"        -> DataType.LongType,
+            "error"           -> DataType.StringType,
+            "run_state"       -> DataType.StringType,
+            "run_time"        -> timestamp,
+            "run_started_at"  -> timestamp,
+            "run_finished_at" -> timestamp
           ),
           result
             .stageResults
@@ -1604,7 +1647,11 @@ class FlowExecutor(
                 s.name,
                 s.state.stateName,
                 s.attempts.toLong,
-                s.error.flatMap(e => Option(e.getMessage)).orNull
+                s.error.flatMap(e => Option(e.getMessage)).orNull,
+                run.state,
+                timeOf(run.runTimeMillis),
+                timeOf(Some(run.startedAtMillis)),
+                timeOf(run.finishedAtMillis)
               )
             }
             .toList
@@ -2287,6 +2334,15 @@ object FlowExecutor:
     Filter(BracedRelation(input, Span.NoSpan), sensor.condition, Span.NoSpan)
 
   private val runTimeFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+  /** The local time of an instant in the time zone of the flow, as `run_time` is */
+  private def timestampOf(millis: Long, zone: java.time.ZoneId): String = java
+    .time
+    .Instant
+    .ofEpochMilli(millis)
+    .atZone(zone)
+    .format(runTimeFormat)
+
   private val runDateFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
   /**

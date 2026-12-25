@@ -130,5 +130,5 @@ call slack.post_message(channel: '#reports', text: 'ping')
 test _.columns should contain 'status'
 ```
 
-Inside flows, use `activate('<connector>', tool: ...)` instead to deliver a stage's output
+Inside flows, use `activate('<connector>', tool = '...')` instead to deliver a stage's output
 through a tool (see [Flows](../syntax/flow.md)).

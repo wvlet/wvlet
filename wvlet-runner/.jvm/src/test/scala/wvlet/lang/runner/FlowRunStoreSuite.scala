@@ -53,6 +53,20 @@ abstract class FlowRunStoreSuite extends UniTest:
     )
   )
 
+  test("find the latest run of a flow that was not skipped") {
+    withStore { store =>
+      store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
+      store.save(record("run2", "FlowA", FlowRunRecord.STATE_FAILED, 200L))
+      store.save(record("run3", "FlowA", FlowRunRecord.STATE_SKIPPED, 300L))
+      store.save(record("run4", "FlowB", FlowRunRecord.STATE_SKIPPED, 400L))
+      store.latestRunOf("FlowA").map(_.runId) shouldBe Some("run3")
+      store.latestExecutedRunOf("FlowA").map(_.runId) shouldBe Some("run2")
+      store.latestExecutedRunOf("FlowA", except = Some("run2")).map(_.runId) shouldBe Some("run1")
+      store.latestExecutedRunOf("FlowB") shouldBe None
+      store.latestExecutedRunOf("FlowA", Some("sales")) shouldBe None
+    }
+  }
+
   test("save, get, and list runs most recent first") {
     withStore { store =>
       store.save(record("run1", "FlowA", FlowRunRecord.STATE_FAILED, 100L))

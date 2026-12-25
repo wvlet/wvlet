@@ -77,7 +77,7 @@ private[runner] trait FlowStageEngine:
 
   /**
     * Create or replace the table with the given columns and rows. Values are String, Int, Long,
-    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp with time zone
+    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp
     */
   def replaceTableWithRows(table: String, columns: List[(String, DataType)], rows: List[List[Any]])(
       using Context
@@ -213,12 +213,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
+      case t: DataType.TimestampType if t.withTimeZone && db.dbType != DBType.Hive =>
+        "timestamp with time zone"
       case _: DataType.TimestampType =>
-        db.dbType match
-          case DBType.Hive =>
-            "timestamp"
-          case _ =>
-            "timestamp with time zone"
+        "timestamp"
       case _ =>
         "varchar"
 

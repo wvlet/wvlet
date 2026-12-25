@@ -279,7 +279,7 @@ A stage whose upstream didn't succeed and whose trigger doesn't match is `skippe
 
 ### Run another flow after this one {#flow-dependencies}
 
-Use `depends on` to create cross-flow dependencies. The dependent flow runs only after the upstream flow succeeds. The upstream flow must be defined in the same project:
+Use `depends on` to run a flow only when another flow has new results. The dependent flow runs if the upstream flow has succeeded since the dependent flow last ran. The upstream flow must be defined in the same project:
 
 ```wvlet
 flow reporting depends on daily_etl = {
@@ -303,23 +303,49 @@ flow cleanup if daily_etl.done = {
 }
 ```
 
-Cross-flow dependencies (`depends on X`, `if X.failed`, `if X.done`) are evaluated against the latest recorded run of the referenced flow: when the dependency is not satisfied, the flow run is recorded as `skipped` without executing any stage.
+These dependencies don't start a flow. They are checked against the recorded runs when the flow is started, by a [schedule](#combined-schedule-and-dependency) or by hand. When a dependency isn't satisfied, the run is recorded as `skipped` and no stage runs.
+
+`depends on X` needs two things:
+
+- The last run of X succeeded. Runs of X that were skipped don't count, so an earlier success still does.
+- That run ended after the last run of this flow started, so each success of X is used once. Skipped runs of this flow don't count. A failed run does: to retry it, [resume it](#watch-and-manage-runs) with `wvlet flow session resume <run_id>`, which doesn't check the dependency again.
+
+[`wvlet flow backfill`](#backfill) needs only the first, so that it can run every window.
+
+`if X.failed` and `if X.done` look at the latest recorded run of X.
 
 ### Bound the whole run and get notified {#run-notifications}
 
 A flow-level `timeout:` bounds the whole run. When the deadline expires, in-flight stage attempts are stopped and every unfinished stage fails with a flow-timeout error, so the run is recorded as `failed` (not cancelled) and `on_failure:` hooks fire with the summary. A resumed run gets the full timeout budget again, measured from the resume start.
 
-The `on_failure:`, `on_success:`, and `on_finish:` hooks deliver a **run summary** (one row per stage with `flow`, `run_id`, `stage`, `state`, `attempts`, and `error` columns) to an [activation target](#delivering-results-with-activate) after the run reaches its terminal state, so operators hear about failures without polling `wvlet flow session list`:
+The `on_failure:`, `on_success:`, and `on_finish:` hooks deliver a **run summary** (one row per stage) to an [activation target](#delivering-results-with-activate) after the run reaches its terminal state, so operators hear about failures without polling `wvlet flow session list`:
 
 ```wvlet
 flow nightly_etl with {
   schedule: cron('0 2 * * *')
-  on_failure: activate('webhook', url: 'https://alerts.example.com/wvlet')
+  on_failure: activate('webhook', url = 'https://alerts.example.com/wvlet')
 } = {
   stage extract = from source | select *
   stage load = from extract save to warehouse
 }
 ```
+
+Each row of the summary has these columns. The `run_*` columns are the same in every row of a run:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `flow` | String | Name of the flow |
+| `run_id` | String | Id of the run, as in `wvlet flow session show <run_id>` |
+| `stage` | String | Name of the stage |
+| `state` | String | [State](#stage-execution-model) of the stage |
+| `attempts` | Integer | How often the stage was tried |
+| `error` | String | Error message of a failed stage |
+| `run_state` | String | State of the run: `success`, `failed`, or `cancelled` |
+| `run_time` | Timestamp | [Run time](#run-time-run_time-and-run_date) of the run, such as the time of its schedule |
+| `run_started_at` | Timestamp | When the run started |
+| `run_finished_at` | Timestamp | When the run ended |
+
+Times are in the `timezone:` of the flow.
 
 The same targets as `activate` inside stages are available (`file`, `webhook`, and custom-registered sinks). A hook that fails to deliver is logged and never changes the result of the run.
 
@@ -371,7 +397,7 @@ Two flags cover scripting and missed windows:
 Cross-flow dependencies (`depends on`, `if X.failed`) still decide whether a triggered run actually executes. When both `depends on` and `schedule` are specified, the schedule determines **when** to check the dependency, and the dependency determines **if** the flow runs:
 
 ```wvlet
--- Runs at 3 AM, but only if ingestion has succeeded since last run
+-- Runs at 3 AM, but only if ingestion has succeeded since the last run of analytics
 flow analytics depends on ingestion with {
   schedule: cron('0 3 * * *')
 } = {
@@ -409,7 +435,7 @@ flow hourly_metrics with {
 }
 ```
 
-The sweep first marks crashed runs (running records whose [liveness lease](#run-liveness-leases) expired) as failed, then deletes finished runs beyond the policy together with their tables. The most recent finished run of each flow is always kept, because cross-flow dependencies (`depends on X`, `if X.failed`) are evaluated against it.
+The sweep first marks crashed runs (running records whose [liveness lease](#run-liveness-leases) expired) as failed, then deletes finished runs beyond the policy together with their tables. Of each flow, the most recent finished run and the most recent one that wasn't skipped are always kept, because [dependencies between flows](#flow-dependencies) are checked against them.
 
 ## Flow operators
 
@@ -448,15 +474,17 @@ flow notification_flow = {
 
 ### Delayed execution with wait
 
-`wait('<duration>')` delays the materialization of a stage:
+`wait(<duration>)` delays the materialization of a stage. Durations are written as in `timeout:`, such as `30s`, `5m`, `2h`, or `7d`:
 
 ```wvlet
-stage delayed = from entry | wait('7 days')
+stage delayed = from entry | wait(7d)
 ```
+
+A string such as `wait('7 days')` works, too.
 
 ### Event sensors with wait until
 
-`wait until <condition>` waits for an *event* instead of a fixed time: the stage polls its input and proceeds once **at least one row satisfies the condition**. `_.column` in the condition refers to a row of the input (the same convention as `route` cases). The sensor only gates execution: it does not filter the rows the stage materializes.
+`wait until <condition>` waits for an *event* instead of a fixed time: the stage polls its input and proceeds once **at least one row satisfies the condition**. `_.column` in the condition refers to a row of the input (the same convention as `route` cases). The sensor only decides when the stage runs. The stage gets all rows of its input, also those that don't satisfy the condition; add a `where` to keep only some of them.
 
 ```wvlet
 flow load_orders = {
@@ -480,10 +508,12 @@ stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 
 ### Delivering results with activate
 
-`activate('<target>', param: value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
+`activate('<target>', param = value, ...)` delivers the materialized stage output to an external target. Two sinks are built in:
 
-- `activate('file', path: 'out.csv')` exports to a local file. The format comes from the path extension or a `format:` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
-- `activate('webhook', url: 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format: 'ndjson'`. At most `max_rows:` rows (1000 by default) are sent.
+- `activate('file', path = 'out.csv')` exports to a local file. The format comes from the path extension or a `format` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
+- `activate('webhook', url = 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format = 'ndjson'`. At most `max_rows` rows (1000 by default) are sent.
+
+Parameters are named with `=`, as in function calls. The spelling `path: 'out.csv'` works, too.
 
 A sink failure fails the stage attempt and follows the stage's retry policy. The name of each [connector](../connectors/index.md) in the profile is a target, too. A target with any other name is an error before the flow runs, so a typo never loses a delivery. Custom sinks can be plugged in from external modules via the Java ServiceLoader (`wvlet.lang.runner.ActivationSink`).
 
@@ -786,9 +816,9 @@ Triggers evaluate based on terminal states:
 
 | Terminal State | `from A` (stage) | `depends on` (flow) | `if X.failed` | `if X.done` |
 |----------------|------------------|---------------------|---------------|-------------|
-| `success` | Runs | Runs | -- | Runs |
+| `success` | Runs | Runs, once per success | -- | Runs |
 | `failed` | Skipped | Skipped | Runs | Runs |
-| `skipped` | Skipped | Skipped | -- | Runs |
+| `skipped` | Skipped | The run before it decides | -- | Runs |
 | `cancelled` | Skipped | Skipped | -- | Runs |
 
 The `cancelled` row is for flows. Cancelling a run cancels all of its unfinished stages, so no stage runs after a cancelled one.

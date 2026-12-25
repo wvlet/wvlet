@@ -1096,7 +1096,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             a.params
               .map {
                 case f: FunctionArg if f.name.isDefined =>
-                  wl(text(s"${f.name.get.name}:"), expr(f.value))
+                  wl(text(f.name.get.name), "=", expr(f.value))
                 case p =>
                   expr(p)
               }
