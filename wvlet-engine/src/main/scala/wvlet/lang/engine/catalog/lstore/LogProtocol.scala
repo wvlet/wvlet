@@ -152,15 +152,22 @@ object LogProtocol:
   /** A database with an MPC1 data file outside it, which older builds can't read */
   val DataFileMpc1: LogFeature = LogFeature("data_file_mpc1", reader = true)
 
+  /**
+    * A database with an OLTP mirror whose version has a history mark ([[OltpMirror.markProperty]]).
+    * Older builds would move the version and leave the mark
+    */
+  val OltpMirrorMarks: LogFeature = LogFeature("oltp_mirror_marks", reader = false)
+
   /** What this build supports */
   val current: Support = Support(
-    known = Set(ColumnarRoots, TransactionMetadata, NestedColumns, DataFileMpc1),
+    known = Set(ColumnarRoots, TransactionMetadata, NestedColumns, DataFileMpc1, OltpMirrorMarks),
     requiredBy =
       tx =>
         Set(
           TransactionMetadata -> CatalogCodec.isMetadata,
           NestedColumns       -> CatalogCodec.hasNestedColumn,
-          DataFileMpc1        -> CatalogCodec.addsMpc1File
+          DataFileMpc1        -> CatalogCodec.addsMpc1File,
+          OltpMirrorMarks     -> CatalogCodec.setsMirrorMark
         ).collect {
           case (feature, needs) if tx.operations.exists(needs) =>
             feature

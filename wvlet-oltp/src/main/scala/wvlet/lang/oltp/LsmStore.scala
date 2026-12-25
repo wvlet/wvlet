@@ -82,7 +82,8 @@ class LsmStore private (
     initial: LsmState,
     val cache: BlockCache,
     maxFileBytes: Long,
-    fs: FileSystemBase
+    fs: FileSystemBase,
+    marksRequired: Boolean
 ) extends AutoCloseable
     with LogSupport:
   import LsmStore.*
@@ -92,6 +93,8 @@ class LsmStore private (
   private val manifestLock = Object()
   // Runs that merges replaced, until a manifest without them is on disk. Under manifestLock
   private var replaced = Vector.empty[Run]
+  // Whether the manifest refuses builds that don't know history marks. Under manifestLock
+  private var requiresMarks = marksRequired
   @volatile
   private var stopping = false
 
@@ -286,7 +289,26 @@ class LsmStore private (
         SortedRun.fromSorted(entries, maxVersion)
 
   private def saveManifest(s: LsmState): Unit = dir.foreach { d =>
-    writeManifest(fs, d, Manifest(s.flushedVersion, s.runs.map(_.files.map(_.path.fileName))))
+    writeManifest(
+      fs,
+      d,
+      Manifest(s.flushedVersion, s.runs.map(_.files.map(_.path.fileName)), requiresMarks)
+    )
+  }
+
+  /**
+    * Makes builds that don't know [[HistoryMarks]] fail to open the folder from now on, since they
+    * would commit without a mark
+    */
+  private[oltp] def requireMarks(): Unit = manifestLock.synchronized {
+    if !requiresMarks then
+      requiresMarks = true
+      try
+        saveManifest(current)
+      catch
+        case e: Throwable =>
+          requiresMarks = false
+          throw e
   }
 
   /** Closes the run files once the reads in flight end. Reads after it fail */
@@ -311,10 +333,20 @@ object LsmStore:
   // read this one instead of deleting files they don't know
   private val manifestHeader = "wvlet-oltp-runs 2"
 
+  // The first line for a store with history marks, which builds that don't know them can't read
+  private val markedHeader = "wvlet-oltp-runs 3"
+
   private class CompactionStopped extends RuntimeException
 
-  /** The flushed version and the file names of each run, newest run first */
-  private case class Manifest(flushedVersion: Long, runs: Vector[Vector[String]])
+  /**
+    * The flushed version, the file names of each run, newest run first, and whether the store may
+    * have history marks
+    */
+  private case class Manifest(
+      flushedVersion: Long,
+      runs: Vector[Vector[String]],
+      marked: Boolean = false
+  )
 
   /** A state and the number of its users: the store while it is current, and reads */
   private class Held(val state: LsmState):
@@ -349,7 +381,8 @@ object LsmStore:
     LsmState(Memtable(), Vector.empty, Vector.empty, 0L),
     BlockCache(0),
     RunFile.defaultMaxBytes,
-    FileSystem
+    FileSystem,
+    marksRequired = false
   )
 
   /**
@@ -413,7 +446,8 @@ object LsmStore:
         LsmState(Memtable(), Vector.empty, runs, manifest.flushedVersion),
         cache,
         maxFileBytes,
-        fs
+        fs,
+        manifest.marked
       )
     catch
       case e: Throwable =>
@@ -428,10 +462,11 @@ object LsmStore:
       Manifest(0L, Vector.empty)
     else
       val lines = fs.readString(path).split("\n").map(_.trim).toVector
-      if lines.head == manifestHeader then
+      if lines.head == manifestHeader || lines.head == markedHeader then
         Manifest(
           lines(1).toLong,
-          lines.drop(2).map(_.split(" ").filter(_.nonEmpty).toVector).filter(_.nonEmpty)
+          lines.drop(2).map(_.split(" ").filter(_.nonEmpty).toVector).filter(_.nonEmpty),
+          lines.head == markedHeader
         )
       else
         // An older build's: the flushed version, then one file per run
@@ -440,7 +475,12 @@ object LsmStore:
   private def writeManifest(fs: FileSystemBase, dir: IOPath, m: Manifest): Unit =
     // A run without entries has no file
     val runs = m.runs.filter(_.nonEmpty).map(_.mkString(" "))
-    val text = (manifestHeader +: m.flushedVersion.toString +: runs).mkString("", "\n", "\n")
+    val head =
+      if m.marked then
+        markedHeader
+      else
+        manifestHeader
+    val text = (head +: m.flushedVersion.toString +: runs).mkString("", "\n", "\n")
     val tmp  = dir / (manifestName + ".tmp")
     fs.writeBytes(tmp, text.getBytes(StandardCharsets.UTF_8), WriteOptions.default.withSync(true))
     fs.atomicReplace(tmp, dir / manifestName)
