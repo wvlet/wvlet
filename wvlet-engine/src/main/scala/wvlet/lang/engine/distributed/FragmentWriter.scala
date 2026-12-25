@@ -243,6 +243,10 @@ private[distributed] class FragmentWriter(
         opt(t.database)(database)
         bool(t.fileScans)
         bool(t.mergedKeys)
+        seq(t.indexes.toSeq.sorted) { (k, v) =>
+          str(k)
+          str(v)
+        }
       case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
         str(name)
         str(path)

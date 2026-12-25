@@ -39,10 +39,25 @@ object VectorIndexLookup extends SegmentLookup[VectorSegment, VectorIndexSetting
       column: String,
       metric: VectorMetric
   ): Option[IndexedSeq[TableFiles[VectorSegment]]] =
-    filesOf(source) { (properties, table) =>
-      VectorIndexes
-        .declared(properties)
-        .find(s => s.metric == metric && table.exists(c => c.name == column && c.id == s.columnId))
-    }
+    filesOf(source)(settingsOf(_, _, column, metric))
+
+  /** Whether `source` is an L-Store table that declares an index of the column by this metric */
+  def isDeclared(source: TableSource, column: String, metric: VectorMetric): Boolean =
+    source match
+      case t: LogTable if !t.isInstanceOf[LogPart] =>
+        settingsOf(t.properties, t.columns, column, metric).isDefined
+      case t: DeletedLogTable =>
+        settingsOf(t.properties, t.columns, column, metric).isDefined
+      case _ =>
+        false
+
+  private def settingsOf(
+      properties: Map[String, String],
+      columns: Seq[LogColumn],
+      column: String,
+      metric: VectorMetric
+  ): Option[VectorIndexSettings] = VectorIndexes
+    .declared(properties)
+    .find(s => s.metric == metric && columns.exists(c => c.name == column && c.id == s.columnId))
 
 end VectorIndexLookup

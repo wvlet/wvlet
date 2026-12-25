@@ -793,7 +793,8 @@ class DeletedLogTable(
           catalogStats = fileScans && catalogStats,
           deletable = true,
           fileScans = fileScans,
-          mergedKeys = mergedKeys
+          mergedKeys = mergedKeys,
+          indexes = LogTableFiles.indexesOf(properties)
         )
       )
       .flatMap(LogTableFiles.descriptor)

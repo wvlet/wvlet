@@ -16,6 +16,10 @@ must rank exactly, and the rows that rank last only with every cluster.
 - `search_length`: k rows, or all there are, exactly as many as the scan.
 - `search_all_eq_scan`: visiting every cluster and keeping every row gives the rows of the scan, in
   its order.
+
+On a cluster each task searches some of the files on its own, and the k nearest of what the tasks
+return are the result (`searchTasks`). The three hold for it too (`searchTasks_mem`,
+`searchTasks_length`, `searchTasks_all_eq_scan`), as long as every file goes to one task.
 -/
 namespace Wvlet.LogCatalog.VectorSegments
 
@@ -140,5 +144,122 @@ theorem search_all_eq_scan (trans : ∀ a b c, le a b → le b c → le a c)
   · rfl
 
 end Contract
+
+/-! ## A search by the tasks of a cluster -/
+
+/-- Rows of `xs` after its k first are never among the k first with others. -/
+theorem top_append_top (le : Row → Row → Bool) (trans : ∀ a b c, le a b → le b c → le a c)
+    (total : ∀ a b, le a b || le b a) (antisymm : ∀ a b, le a b → le b a → a = b)
+    (k : Nat) (xs ys : List Row) : top le k (top le k xs ++ ys) = top le k (xs ++ ys) := by
+  have hs : (xs.mergeSort le).Pairwise (fun a b => le a b) := List.pairwise_mergeSort trans total xs
+  have hp : (xs.mergeSort le).Perm xs := List.mergeSort_perm xs le
+  unfold top
+  generalize xs.mergeSort le = s at hs hp
+  rcases Nat.lt_or_ge k s.length with hlt | hge
+  · have hW : ((s.take k ++ ys).mergeSort le).Perm (s.take k ++ ys) := List.mergeSort_perm _ le
+    have hWs : ((s.take k ++ ys).mergeSort le).Pairwise (fun a b => le a b) :=
+      List.pairwise_mergeSort trans total _
+    generalize (s.take k ++ ys).mergeSort le = W at hW hWs
+    have hT : (s.take k).length = k := by rw [List.length_take]; omega
+    have hWl : k ≤ W.length := by rw [hW.length_eq, List.length_append]; omega
+    have hTR : ∀ t ∈ s.take k, ∀ r ∈ s.drop k, le t r = true :=
+      (List.pairwise_append.mp (by rw [List.take_append_drop]; exact hs)).2.2
+    have hWs' := List.pairwise_append.mp (by rw [List.take_append_drop k W]; exact hWs)
+    have hXR : ∀ x ∈ W.take k, ∀ r ∈ s.drop k, le x r = true := by
+      intro x hx r hr
+      cases h : le x r with
+      | true => rfl
+      | false =>
+        exfalso
+        have c1 : (s.take k).countP (le · r) = (s.take k).length :=
+          List.countP_eq_length.mpr (fun t ht => hTR t ht r hr)
+        have c2 : (W.take k).countP (le · r) ≠ (W.take k).length := by
+          intro e
+          have := List.countP_eq_length.mp e x hx
+          simp [h] at this
+        have c3 : (W.take k).countP (le · r) ≤ (W.take k).length := List.countP_le_length
+        have c4 : (W.take k).length = k := by rw [List.length_take]; omega
+        have c5 := hW.countP_eq (le · r)
+        rw [← List.take_append_drop k W, List.countP_append, List.countP_append] at c5
+        obtain ⟨d, hd, hdr⟩ := List.countP_pos_iff.mp
+          (show 0 < (W.drop k).countP (le · r) by omega)
+        have := trans x d r (hWs'.2.2 x hx d hd) hdr
+        simp [h] at this
+    have key : (xs ++ ys).mergeSort le = W.take k ++ (W.drop k ++ s.drop k).mergeSort le := by
+      apply List.Perm.eq_of_pairwise (fun a b _ _ => antisymm a b)
+      · exact List.pairwise_mergeSort trans total _
+      · refine List.pairwise_append.mpr ⟨hWs'.1, List.pairwise_mergeSort trans total _, ?_⟩
+        intro x hx y hy
+        rcases List.mem_append.mp ((List.mergeSort_perm _ le).mem_iff.mp hy) with h | h
+        · exact hWs'.2.2 x hx y h
+        · exact hXR x hx y h
+      · refine (List.mergeSort_perm _ le).trans ?_
+        refine List.Perm.trans ?_ (List.Perm.append_left _ (List.mergeSort_perm _ le).symm)
+        rw [← List.append_assoc, List.take_append_drop]
+        refine List.Perm.trans ?_ (hW.append_right _).symm
+        refine (hp.symm.append_right ys).trans ?_
+        conv => lhs; rw [← List.take_append_drop k s]
+        rw [List.append_assoc, List.append_assoc]
+        exact List.Perm.append_left _ List.perm_append_comm
+    rw [key, List.take_append_of_le_length (by rw [List.length_take]; omega), List.take_take,
+      Nat.min_self]
+  · rw [List.take_of_length_le hge]
+    exact top_perm le trans total antisymm k _ _ (hp.append_right ys)
+
+/-- The k first of the k first of each part are the k first of all. -/
+theorem top_flatMap_top (le : Row → Row → Bool) (trans : ∀ a b c, le a b → le b c → le a c)
+    (total : ∀ a b, le a b || le b a) (antisymm : ∀ a b, le a b → le b a → a = b)
+    (k : Nat) (parts : List (List Row)) :
+    top le k (parts.flatMap (top le k)) = top le k parts.flatten := by
+  induction parts with
+  | nil => rfl
+  | cons p ps ih =>
+    have cut (xs ys : List Row) : top le k (top le k xs ++ ys) = top le k (xs ++ ys) :=
+      top_append_top le trans total antisymm k xs ys
+    simp only [List.flatMap_cons, List.flatten_cons]
+    rw [cut]
+    have comm (xs ys : List Row) : top le k (xs ++ ys) = top le k (ys ++ xs) :=
+      top_perm le trans total antisymm k _ _ List.perm_append_comm
+    rw [comm p, ← cut, ih, cut, comm]
+
+/-- What the tasks find, each in its own rows, then the k nearest of that. -/
+def searchTasks (le : Row → Row → Bool) (k : Nat) (find : List Row → List Row)
+    (tasks : List (List Row)) : List Row :=
+  top le k (tasks.flatMap find)
+
+theorem searchTasks_mem (le : Row → Row → Bool) (ok : Row → Bool) (k : Nat)
+    (find : List Row → List Row) (tasks : List (List Row))
+    (h : ∀ rows ∈ tasks, ∀ x ∈ find rows, x ∈ rows ∧ ok x = true) (x : Row)
+    (hx : x ∈ searchTasks le k find tasks) : x ∈ tasks.flatten ∧ ok x = true := by
+  obtain ⟨rows, hr, hf⟩ := List.mem_flatMap.mp (top_mem le k _ x hx)
+  have := h rows hr x hf
+  exact ⟨List.mem_flatten.mpr ⟨rows, hr, this.1⟩, this.2⟩
+
+theorem searchTasks_length (le : Row → Row → Bool) (ok : Row → Bool) (k : Nat)
+    (find : List Row → List Row) (tasks : List (List Row))
+    (h : ∀ rows ∈ tasks, (find rows).length = min k (rows.filter ok).length) :
+    (searchTasks le k find tasks).length = min k (tasks.flatten.filter ok).length := by
+  have sums : min k (tasks.flatMap find).length = min k (tasks.flatten.filter ok).length := by
+    induction tasks with
+    | nil => simp
+    | cons t ts ih =>
+      have h1 := h t (by simp)
+      have h2 := ih (fun rows hr => h rows (by simp [hr]))
+      simp only [List.flatMap_cons, List.flatten_cons, List.filter_append, List.length_append]
+      omega
+  simp only [searchTasks, top_length, sums]
+
+theorem searchTasks_all_eq_scan (le : Row → Row → Bool) (ok : Row → Bool)
+    (trans : ∀ a b c, le a b → le b c → le a c) (total : ∀ a b, le a b || le b a)
+    (antisymm : ∀ a b, le a b → le b a → a = b) (k : Nat) (find : List Row → List Row)
+    (tasks : List (List Row)) (h : ∀ rows ∈ tasks, find rows = top le k (rows.filter ok)) :
+    searchTasks le k find tasks = top le k (tasks.flatten.filter ok) := by
+  have same : tasks.flatMap find = (tasks.map (List.filter ok)).flatMap (top le k) := by
+    induction tasks with
+    | nil => rfl
+    | cons t ts ih =>
+      simp only [List.flatMap_cons, List.map_cons]
+      rw [h t (by simp), ih (fun rows hr => h rows (by simp [hr]))]
+  rw [searchTasks, same, top_flatMap_top le trans total antisymm, List.filter_flatten]
 
 end Wvlet.LogCatalog.VectorSegments

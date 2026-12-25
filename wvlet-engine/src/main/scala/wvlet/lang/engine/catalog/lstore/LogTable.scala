@@ -215,7 +215,8 @@ trait LogTable extends WarehouseTable:
           ),
           versionFiles,
           catalogStats,
-          deletable = false
+          deletable = false,
+          indexes = LogTableFiles.indexesOf(properties)
         )
       )
 

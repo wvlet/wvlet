@@ -2212,6 +2212,13 @@ enum Optimization(val name: String):
   case DistributedPartialLimits extends Optimization("distributed_partial_limits")
 
   /**
+    * In a distributed query, `nearest` over an L-Store table with a vector index gives each task
+    * whole files, whose index it searches ([[NearestVectorIndex]]). Off, or without
+    * [[DistributedPartialLimits]], the tasks compare all rows
+    */
+  case DistributedNearestIndex extends Optimization("distributed_nearest_vector_index")
+
+  /**
     * In a distributed query, a partitioned join that could broadcast its build side, whose build is
     * estimated small enough to be a candidate, holds its probe stage until the build commits; when
     * the build's actual rows are few, every join task reads the build whole and the probe stage

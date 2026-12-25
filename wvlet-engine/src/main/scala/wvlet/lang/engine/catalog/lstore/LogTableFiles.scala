@@ -41,7 +41,8 @@ case class LogDataFile(
   * that version without opening the catalog: a commit, compaction, or schema change after the query
   * was planned changes none of them. `database` is the database when it is on an object store.
   * `tableFiles` counts the version's data files before pruning. With `deletable`, the table has
-  * delete files, and is read as a [[DeletedLogTable]], with its `fileScans` and `mergedKeys`
+  * delete files, and is read as a [[DeletedLogTable]], with its `fileScans` and `mergedKeys`.
+  * `indexes` holds the table properties that declare indexes, for a task that searches them
   */
 case class LogTableFiles(
     name: String,
@@ -54,7 +55,8 @@ case class LogTableFiles(
     deletable: Boolean,
     database: Option[ObjectDatabase] = None,
     fileScans: Boolean = false,
-    mergedKeys: Boolean = false
+    mergedKeys: Boolean = false,
+    indexes: Map[String, String] = Map.empty
 ):
   /**
     * A new source that reads these files. It checks their sizes before it first reads one, so a
@@ -74,7 +76,7 @@ case class LogTableFiles(
         location,
         LogTableFiles.schemaOf(columns),
         keys,
-        Map.empty,
+        indexes,
         parts,
         columns,
         Some(
@@ -98,7 +100,7 @@ case class LogTableFiles(
           files.map(_.file),
           columns,
           keys,
-          Map.empty,
+          indexes,
           catalogStats,
           olderFiles = files.filter(_.older).map(_.file.path).toSet,
           tableFiles = Some(tableFiles),
@@ -136,6 +138,11 @@ object LogTableFiles:
       LogFileFormat.default.olderPart(name, location, file, columns)
     else
       LogFileFormat.default.part(name, file)
+
+  /** The properties of a table that declare indexes */
+  private[lstore] def indexesOf(properties: Map[String, String]): Map[String, String] =
+    val declarations = TableIndex.all.map(_.property).toSet
+    properties.filter((k, v) => v.nonEmpty && declarations.contains(k))
 
   private def bound(v: LogValue): LogValue =
     v match
