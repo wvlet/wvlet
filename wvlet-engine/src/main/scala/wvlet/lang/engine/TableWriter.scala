@@ -23,6 +23,7 @@ import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.IcebergRead
 import wvlet.lang.engine.catalog.IcebergWriter
+import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
 import wvlet.lang.engine.catalog.MemTable
@@ -996,11 +997,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
         }
         apply.failure.foreach(failed)
+        val newKeys = InsertedKeys(keyIdx.map(schema(_).name), apply.newKeys)
         if touched.isEmpty then
           if added.isEmpty then
             catalog.get(name)
           else
-            register(wh(name).insertUnmatched(name, schema, written(added), keyFilter, listed))
+            register(
+              wh(name).insertUnmatched(
+                name,
+                schema,
+                written(added),
+                keyFilter,
+                listed,
+                Some(newKeys)
+              )
+            )
         else
           register(
             wh(name).replaceFiles(
@@ -1009,7 +1020,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               touched.map(_._1),
               ZSet.batchOf(schema, touched.flatMap(_._2)) +: written(added),
               keyFilter,
-              listed
+              listed,
+              Some(newKeys)
             )
           )
       finally
@@ -1435,6 +1447,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         val written  =
           touched.map(t => toBatch(schema, t._2.toIndexedSeq)) ++
             Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
+        val newKeys   = InsertedKeys(keyNames, inserted.flatMap(m.keyOf).toSet)
         val untouched =
           if specOf(name).exists(_.uniqueKeys.nonEmpty) then
             val replaced = touched.map(_._1).toSet
@@ -1445,10 +1458,20 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
-          register(wh(name).insertUnmatched(name, schema, written, catalogFilter, listed))
+          register(
+            wh(name).insertUnmatched(name, schema, written, catalogFilter, listed, Some(newKeys))
+          )
         else
           register(
-            wh(name).replaceFiles(name, schema, touched.map(_._1), written, catalogFilter, listed)
+            wh(name).replaceFiles(
+              name,
+              schema,
+              touched.map(_._1),
+              written,
+              catalogFilter,
+              listed,
+              Some(newKeys)
+            )
           )
       finally
         close()
@@ -1558,6 +1581,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             keys,
             clauses
           )
+          // The incoming keys that no row of the table had
+          val newKeys =
+            Option.when(inserted.nonEmpty) {
+              val found = groups.iterator.flatten.map(r => keyIdx.map(r(_)).toIndexedSeq).toSet
+              InsertedKeys(keyNames, keySet.filterNot(found.contains).toSet)
+            }
           val touched = changed.keys.toSeq.sorted
           val written =
             touched.map(g => toBatch(schema, changed(g))) ++
@@ -1589,7 +1618,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               wh(name).changedNothing(name, catalogFilter)
             table
           else if touched.isEmpty then
-            register(wh(name).insertUnmatched(name, schema, written, commitFilter, listed))
+            register(wh(name).insertUnmatched(name, schema, written, commitFilter, listed, newKeys))
           else
             register(
               wh(name).replaceFiles(
@@ -1598,7 +1627,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 touched.map(candidates(_).filePath),
                 written,
                 commitFilter,
-                listed
+                listed,
+                newKeys
               )
             )
         finally

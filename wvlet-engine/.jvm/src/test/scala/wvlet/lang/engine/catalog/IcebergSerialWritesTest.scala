@@ -307,12 +307,6 @@ class IcebergSerialWritesTest extends UniTest:
       write != "save to by workers" &&
       Set("an append", "an insert of the same key", "a delete file of the same row")(change)
   do
-    // Tables without a declared key keep both rows of one key that two keyed writes insert
-    val mayRepeatKey = !declared && change == "an insert of the same key"
-    // They also keep rows that such a write inserts just after the table got another column
-    val mayMissColumn =
-      !declared && change == "a replace with another column" &&
-        write == "keyed incremental change that only inserts"
     test(
       s"${write} beside ${change}${
           if declared then
@@ -361,9 +355,7 @@ class IcebergSerialWritesTest extends UniTest:
         val isRight =
           failure match
             case None =>
-              orders.contains(content) ||
-              mayRepeatKey && Seq("5,50", "5,51").forall(content._2.contains) ||
-              mayMissColumn && content._2 == Seq("1,12,0", "5,50,null")
+              orders.contains(content)
             case Some(StatusCode.COMMIT_CONFLICT) =>
               after.contains(content)
             case e =>
@@ -378,6 +370,66 @@ class IcebergSerialWritesTest extends UniTest:
       bad.result() shouldBe Nil
     }
   end for
+
+  // Runs `write` once for each of its steps, with `other` committing at that step
+  private def atEachStep(
+      write: (IcebergWarehouse, TableWriter) => Any,
+      other: IcebergWarehouse => Any
+  )(check: (Option[StatusCode], Seq[String]) => Unit): Unit =
+    var at   = 1
+    var more = true
+    while more do
+      val root = newTable(declared = false, partitioned = false)
+      var ran  = false
+      val w    = Steps(
+        root,
+        at,
+        { () =>
+          ran = true
+          other(IcebergWarehouse(root))
+        }
+      )
+      val failure = failureOf(write(w, writerOf(w, () => w.step())))
+      if ran then
+        check(failure, contentOf(root)._2)
+      more = ran
+      at += 1
+
+  for
+    write <- Seq("keyed append", "merge that inserts", "keyed incremental change")
+    // Key 2 is in the file that the write puts in place of the one of key 1
+    key <- Seq(2L, 9L)
+  do
+    test(s"${write} never conflicts with an append of key ${key}, which it doesn't write") {
+      atEachStep(writes.toMap.apply(write), _.append("t", schema, batches(key -> 90L))) {
+        (failure, rows) =>
+          failure shouldBe None
+          rows.contains(s"${key},90") shouldBe true
+          rows.contains("5,50") shouldBe true
+      }
+    }
+
+  test("inserts of a NULL key conflict only in an incremental change, which matches NULLs") {
+    def nullKey(v: Long): Seq[Batch] = Seq(
+      Batch(Array(Vec.fromValues(PType.Int64, Seq(null)), Vec.fromValues(PType.Int64, Seq(v))), 1)
+    )
+    def add(w: IcebergWarehouse) = w.append("t", schema, nullKey(1L))
+    var conflicts                = 0
+    atEachStep((_, tw) => tw.applyChanges("t", schema, nullKey(2L), Nil, keys = Seq("k")), add) {
+      (failure, rows) =>
+        rows.count(_.startsWith("null,")) shouldBe 1
+        if failure.contains(StatusCode.COMMIT_CONFLICT) then
+          conflicts += 1
+    }
+    conflicts > 0 shouldBe true
+    atEachStep(
+      { (w, tw) =>
+        w.replace("nulls", schema, nullKey(2L))
+        tw.appendTo("t", scan("nulls"), keys = Seq("k"))
+      },
+      add
+    )((failure, _) => failure shouldBe None)
+  }
 
   test("delete beside an append after another engine renamed the column of a declared key") {
     val root = newTable(declared = true, partitioned = false)

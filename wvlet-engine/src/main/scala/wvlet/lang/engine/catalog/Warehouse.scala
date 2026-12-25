@@ -18,6 +18,12 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 
 /**
+  * The keys of rows that a keyed write inserts because it found no row with them, as values of the
+  * table's `columns`. A key with a NULL is only among them when the write matches NULL to NULL
+  */
+case class InsertedKeys(columns: Seq[String], values: Set[Seq[Any]])
+
+/**
   * Persistent tables that outlive an engine session, which `create table`, `save to`, `append to`,
   * `delete`, and `alter table` write through.
   *
@@ -100,14 +106,16 @@ trait Warehouse:
   /**
     * Adds rows that a keyed write inserts because no row in [[parts]] has their keys, already cast
     * to the table schema. `filter` is implied by those keys; a warehouse that can tell fails when a
-    * concurrent write added rows it may match, as they may have the keys
+    * concurrent write added rows it may match, as they may have the keys. One that reads the files
+    * that others added compares `inserted` instead
     */
   def insertUnmatched(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead] = Nil
+      reads: Seq[TableRead] = Nil,
+      inserted: Option[InsertedKeys] = None
   ): WarehouseTable = append(key, schema, batches)
 
   /**
@@ -133,7 +141,8 @@ trait Warehouse:
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
     * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
     * changes; a warehouse that knows the statistics of its files may let a concurrent write of
-    * files that can't hold such rows commit before it. `reads` are those given to [[parts]]
+    * files that can't hold such rows commit before it. `reads` are those given to [[parts]].
+    * `inserted` are the keys of the rows that a keyed write adds, as for [[insertUnmatched]]
     */
   def replaceFiles(
       key: String,
@@ -141,7 +150,8 @@ trait Warehouse:
       files: Seq[String],
       batches: Seq[Batch],
       filter: Option[ParquetFilter] = None,
-      reads: Seq[TableRead] = Nil
+      reads: Seq[TableRead] = Nil,
+      inserted: Option[InsertedKeys] = None
   ): WarehouseTable
 
   /**
