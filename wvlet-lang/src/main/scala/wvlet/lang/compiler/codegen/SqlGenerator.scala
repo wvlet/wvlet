@@ -4626,6 +4626,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case DBType.Trino if t == DataType.StringType =>
               // Trino has no string type
               "varchar"
+            case DBType.Trino if t == DataType.FloatType =>
+              // Trino's name of a 32-bit float
+              "real"
             case DBType.Trino if t.isInstanceOf[DataType.ArrayType] =>
               s"array(${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)})"
             case _ =>

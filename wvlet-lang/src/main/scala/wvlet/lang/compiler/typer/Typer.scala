@@ -43,6 +43,7 @@ import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.analyzer.TypeClasses
+import wvlet.lang.compiler.analyzer.ValTableTypes
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
@@ -436,30 +437,38 @@ object Typer extends Phase("typer") with LogSupport:
               ExpressionEvaluator.eval(n)(using ctx)
             case other =>
               other.mapChildExpressions(evalNatives)
+        val declared =
+          (v.dataType, v.expr) match
+            case (s: SchemaType, rows: ArrayConstructor) =>
+              ValTableTypes.convert(rows, s) { m =>
+                throw StatusCode
+                  .TYPE_ERROR
+                  .newException(m.message, m.value.sourceLocation(using ctx))
+              }
+            case _ =>
+              v.expr
         // The name in `uuid()` is inlined with its call below
         val calledNames = List.newBuilder[Expression]
-        v.expr
-          .traverseExpressions { case f: FunctionApply =>
-            calledNames += f.base
-          }
+        declared.traverseExpressions { case f: FunctionApply =>
+          calledNames += f.base
+        }
         val called  = calledNames.result()
         val newExpr = evalNatives(
-          v.expr
-            .transformUpExpression {
-              case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
-                FunctionInliner
-                  .findNativeFunction(ctx, id.fullName)
-                  .orElse(
-                    if called.exists(_ eq id) then
-                      None
-                    else
-                      FunctionInliner.inlineBareFunction(id)(using ctx)
-                  )
-                  .getOrElse(id)
-              // ulid_string()
-              case f: FunctionApply if f.args.isEmpty && f.base.isInstanceOf[NativeExpression] =>
-                f.base
-            }
+          declared.transformUpExpression {
+            case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
+              FunctionInliner
+                .findNativeFunction(ctx, id.fullName)
+                .orElse(
+                  if called.exists(_ eq id) then
+                    None
+                  else
+                    FunctionInliner.inlineBareFunction(id)(using ctx)
+                )
+                .getOrElse(id)
+            // ulid_string()
+            case f: FunctionApply if f.args.isEmpty && f.base.isInstanceOf[NativeExpression] =>
+              f.base
+          }
         )
         val typedValDef =
           // The inlined functions may call native ones, too
