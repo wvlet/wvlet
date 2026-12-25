@@ -206,9 +206,10 @@ BAD_ROW = Task(
             shows=["110", "111"]),
     ],
     wvlet=[
-        Run("wvlet build", fails=True, shows=["tests/orders.wv"]),
-        Run(f"""wvlet run --inline "from stg_orders where status not in {STATUSES}\"""",
-            shows=["110", "111"]),
+        # The build prints the command that shows the rows
+        Run("wvlet build", fails=True,
+            shows=["tests/orders.wv", f"""wvlet run "from stg_orders where status not in {STATUSES}\""""]),
+        Run(f"""wvlet run "from stg_orders where status not in {STATUSES}\"""", shows=["110", "111"]),
     ],
 )
 
