@@ -22,6 +22,14 @@ class WvletMainTest extends UniTest:
     capture(WvletMain.main(Array.empty[String])) shouldContain "wvlet "
   }
 
+  test("name the closest command, also of the JVM CLI's own ones, for an unknown command") {
+    def error(args: String*): String =
+      intercept[WvletLangException](WvletMain.main(args.toArray)).getMessage
+    error("biuld") shouldContain "Did you mean `wvlet build`?"
+    error("servre") shouldContain "Did you mean `wvlet server`?"
+    error("flow", "lst") shouldContain "Unknown command: wvlet flow lst."
+  }
+
   test("exit successfully with --version") {
     capture(WvletMain.main("--version")) shouldContain "wvlet version:"
   }

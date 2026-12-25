@@ -23,7 +23,7 @@ object WvletCliMain:
     val realArgs = argv.toArray.drop(2)
     try
       WvletCli.rejectJvmOnlyCommand(realArgs)
-      launcher.execute(WvletCliCommands.withDefaultCommand(realArgs))
+      WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(realArgs))
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
       // --version: the version is already printed

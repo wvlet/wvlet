@@ -70,7 +70,7 @@ object WvletMain:
       WvletREPLMain.main(args)
     else
       try
-        wrap(launcher.execute(args))
+        wrap(WvletCli.execute(launcher, args))
       catch
         // A server's refusal, or a failed task: a stack trace would bury the message
         case e: HttpException =>
