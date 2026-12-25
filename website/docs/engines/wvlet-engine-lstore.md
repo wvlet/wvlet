@@ -689,6 +689,7 @@ call drop_text_index('articles')                             -- the table has no
 - A `where` before `search` changes which rows are scored, so such a search reads the text of the rows instead. Filter after `search` when you can.
 - `tokenizer:` takes the [tokenizers of `search`](../syntax/full-text-search.md#choose-a-tokenizer). A table has one index; another `create_text_index` replaces it.
 - Each write builds the index for the files it adds, after its commit, and [`rewrite_files`](#rewrite-files) for the files it merges. Files that another version of Wvlet or an interrupted write left out are picked up by `build_text_index` or a later write.
+- A table that mirrors an [OLTP table](../connectors/oltp.md) gets the index for new files in the background, shortly after they arrive, and searches read the text of those files until then. Declare its index before the mirror's first copy: `create_text_index` and `drop_text_index` fail on a table that is already mirrored.
 - The index follows the table through column renames, restores, clones, and branches. [Expiry](#retention-and-expiry) deletes its files with the data files, and those of a dropped index after three days.
 - `call check()` reports a damaged index file; `call build_text_index('articles', rebuild: true)` writes all of them again.
 - These calls can't run inside a `transaction` block.

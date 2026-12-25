@@ -2628,8 +2628,11 @@ class LogWarehouse(
     * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
     * added, outside a transaction block (the `log_text_index_build` toggle). It looks from the
     * newest file back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a
-    * segment, so a write to a table of many files asks for few of them. Returns the number of files
-    * built
+    * segment, so a write to a table of many files asks for few of them. It builds from the oldest
+    * of them on, and goes on after a file that fails, so that a build that stops leaves no gap
+    * behind newer files, where the next one wouldn't look. After
+    * [[LogWarehouse.MaxIndexBuildFailures]] failures in a row it stops, as the cause isn't one
+    * file. Fails at the end if a file did. Returns the number of files built
     */
   def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
@@ -2657,7 +2660,26 @@ class LogWarehouse(
               .flatten
           f <- found
         yield (f, settings)
-      todo.foreach((f, s) => kind.build(catalog.database, f, absolute(f.path), s))
+      var failed = Option.empty[Throwable]
+      var inRow  = 0
+      todo
+        .reverseIterator
+        .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
+        .foreach { (f, s) =>
+          try
+            kind.build(catalog.database, f, absolute(f.path), s)
+            inRow = 0
+          catch
+            case NonFatal(e) =>
+              inRow += 1
+              failed match
+                case Some(first) =>
+                  if first ne e then
+                    first.addSuppressed(e)
+                case None =>
+                  failed = Some(e)
+        }
+      failed.foreach(throw _)
       todo.size
 
   /**
@@ -3540,6 +3562,9 @@ end LogWarehouse
 object LogWarehouse:
   /** How many of a table's newest files a write asks at a time whether they have a segment */
   val IndexLookback: Int = 32
+
+  /** How many files in a row may fail before a build of new files' segments stops */
+  val MaxIndexBuildFailures: Int = 3
 
   /** A compaction on an object store starts another file once one has this many bytes */
   private val MaxRewrittenFileBytes: Long = 1L << 30
