@@ -8,7 +8,7 @@ title: The Wvlet Book
 
 Wvlet is a language for asking questions about tables. You name a table, then write one step per line until the table in front of you is the answer. This book teaches the language from the first query, and it is meant to be read from front to back.
 
-Each chapter gives you one *mental model*, a small picture of how a part of Wvlet works. A good model lets you predict what a query does before you run it. That skill matters more than knowing every operator, because you can look up an operator in a minute, but you can't look up why your result has twice as many rows as you expected.
+Each chapter gives you one *mental model*, a small picture of how a part of Wvlet works. A good model lets you predict what a query does before you run it. That skill matters more than knowing every *operator*, which is what Wvlet calls a step such as `where` or `limit`. You can look up an operator in a minute, but you can't look up why your result has twice as many rows as you expected.
 
 ## Who This Book Is For
 
@@ -26,8 +26,6 @@ The book has two kinds of chapters. In a *concept chapter*, you learn one model 
 
 Later chapters are still being written. Until they arrive, the [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
-If you like to learn by doing, start with Chapters 1 and 2. If you prefer to know the rules first, read Chapter 3 before Chapter 2.
-
 This book teaches the common path and leaves out many options. When you need every form of an operator, use the [documentation](../index.md), which is organized for looking things up.
 
 ## Running the Examples
@@ -41,4 +39,4 @@ select r_regionkey, r_name
 
 Try to break the examples too. Misspell a column, delete a line, or swap two lines, and guess what will happen before you click **Run**. A wrong guess shows you where your model needs work.
 
-Some examples are wrong on purpose. The text says so, and shows the error message you get. Error messages in Wvlet usually name what the compiler looked for and what it found instead, so the book spends time on reading them.
+Some examples are wrong on purpose. The text says so, and shows the error message you get. An error message in Wvlet usually names what was missing and what you could use instead, so the book spends time on reading them.

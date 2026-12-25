@@ -6,7 +6,7 @@ title: Getting Started
 
 # Getting Started
 
-Where does a Wvlet query run? In this chapter, you run one query in three places: an interactive shell, a browser, and a file. The answer is the same in all three, and that is this chapter's model: *a query is text*. It isn't tied to the place where you typed it, so you can try a query in one place and keep it in another.
+Where does a Wvlet query run? In this chapter, you run one query in three places: an interactive shell, a browser, and a file. The result is the same in all three, and that is this chapter's model: *a query is text*. It isn't tied to the place where you typed it, so you can try a query in one place and keep it in another.
 
 ## Installing Wvlet
 
@@ -71,15 +71,15 @@ The playground forgets your notebook when you reload the page. For a query you w
 
 ## Running a Query from a File
 
-Wvlet files end with `.wv`. Create a file with these lines:
+Wvlet files end with `.wv`. Create a file with the same query and one more line:
 
 ```wvlet title="nations.wv"
--- The nations of region 1
+-- Five nations from the sample data
 from tpch.tiny.nation
-where n_regionkey = 1
+limit 5
 ```
 
-The first line is a *comment*. Wvlet ignores everything from `--` to the end of the line, so comments are for people. The `where` line keeps the rows whose `n_regionkey` is 1.
+The first line is a *comment*. Wvlet ignores everything from `--` to the end of the line, so comments are for people.
 
 Run the file with `wvlet run` and the `-f` option:
 
@@ -87,7 +87,7 @@ Run the file with `wvlet run` and the `-f` option:
 wvlet run -f nations.wv
 ```
 
-The command prints the five nations of region 1 and exits. The file has no `;`, because the end of the file ends the query.
+The command prints the five nations you saw in the shell and exits. The file has no `;`, because the end of the file ends the query.
 
 For a short query, you can skip the file and pass the text itself:
 
@@ -95,11 +95,11 @@ For a short query, you can skip the file and pass the text itself:
 wvlet run "from tpch.tiny.nation limit 5"
 ```
 
-This is the query you typed in the shell, written on one line. Line breaks don't change what a query means. They are there for the reader.
+This is the query from the file, written on one line and without its comment. Wvlet doesn't need the line break before `limit`. Lines make a query easier to read, and this book puts each step on its own line.
 
 ## Reading an Error Message
 
-You will see many error messages while you learn, so let's cause one now. This query misspells the column name `n_regionkey`:
+You will see many error messages while you learn, so let's cause one now. A `where` line keeps the rows for which a condition is true. This query asks for the nations of region 1, but misspells the column name `n_regionkey`:
 
 ```wvlet
 from tpch.tiny.nation
@@ -114,7 +114,12 @@ Column not found: n_region (available: n_nationkey, n_name, n_regionkey, n_comme
 
 In a terminal, the message sits inside log lines that start with the date and time, and it can appear more than once. Look for the words "Column not found".
 
-The message has two halves. The first names what Wvlet looked for, and the second lists the columns it could have used. Here, the column we wanted is in the list, so the fix is to copy its name.
+The message has two halves. The first names what Wvlet looked for, and the second lists the columns it could have used. Here, the column we wanted is in the list, so the fix is to copy its name:
+
+```wvlet run
+from tpch.tiny.nation
+where n_regionkey = 1
+```
 
 Wvlet found this mistake before it read any rows. It *compiles* a query first, which means that it checks the text and works out the columns of every line, and only then runs it. A misspelled column fails right away, even on a table that takes an hour to read.
 

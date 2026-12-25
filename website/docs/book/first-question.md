@@ -10,7 +10,7 @@ How do you get from a question to a query? In this project, you answer one quest
 
 You won't write the query all at once. You add one line, run the query, look at the result, and then decide on the next line. That is the working model of this chapter: *you grow a query one line at a time and check each step*. Every version runs, so when something looks wrong, the cause is almost always the line you just added.
 
-You will meet several operators here for the first time. Learn what each one does to the table in front of you, and leave the details for later chapters. Follow along in the shell or with the **Run** buttons.
+You will meet several operators here for the first time. Learn what each one does to the table in front of you, and leave the details for later chapters. If you want them now, [Rows and Columns](../syntax/rows-and-columns.md) covers `where`, `select`, `add`, and `order by`, and [Combining Tables](../syntax/joins.md) covers `join`. Follow along in the shell or with the **Run** buttons.
 
 ## Looking at the Data
 
@@ -85,7 +85,7 @@ join tpch.tiny.customer on o_custkey = c_custkey
 count
 ```
 
-The count is still 2,312, so each order matched exactly one customer.
+The count is still 2,312. That is what we expect when each order has exactly one customer. A different number would have been a warning.
 
 ## Asking for a Column Too Early
 
@@ -166,7 +166,7 @@ add (revenue / orders).round(2) as avg_order
 order by revenue desc
 ```
 
-`add` appends a column and keeps the others. The largest average order belongs to `AUTOMOBILE`, not `BUILDING`. So `BUILDING` leads because it has the most orders.
+`add` appends a column and keeps the others. The parentheses make the division happen first, and `round(2)` rounds the result to two decimal places. The largest average order belongs to `AUTOMOBILE`, not `BUILDING`. So `BUILDING` leads because it has the most orders.
 
 We didn't have to rewrite anything to ask the second question. We added a line where the numbers were ready, and everything above it stayed the same.
 
@@ -200,7 +200,7 @@ Then run it:
 wvlet run -f segment_revenue.wv
 ```
 
-To answer the same question for 1996, change one number and run the file again.
+To answer the same question for 1996, change the year in the comment and in the `where` line, and run the file again.
 
 ## Summary
 
@@ -208,6 +208,6 @@ You turned a question into a query by adding one line at a time:
 
 - `limit`, `describe`, and `count` show you the table at the current step. Add them to check, and remove them before you go on.
 - `where` keeps rows, `join` brings in another table's columns, `group by` with `agg` makes one row per group, `add` appends a column, and `order by` sorts.
-- Counting rows before and after a step tells you whether the step lost or repeated any.
+- Count the rows before and after a `join`. If the number changes when you didn't expect it to, the join lost or repeated some rows.
 
 One thing is still unexplained. `where` couldn't use `c_mktsegment` above the `join`, but `add` could use `revenue`, a column that isn't in any table of the database. [Chapter 3](./tables-flow-down.md) gives you the one model that explains both.
