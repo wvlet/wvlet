@@ -642,6 +642,14 @@ class RuntimeBinder(planner: Planner):
       leaves
         .reverseIterator
         .foreach((l, p) => chainBranches.put(l, p :: chainBranches.getOrDefault(l, Nil)))
+      val counts = leaves.map(_._2.schema.fields.size)
+      counts
+        .find(_ != counts.head)
+        .foreach { n =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(SetOperation.columnCountMismatch(r.toSQLOp, counts.head, n))
+        }
       chainSchema = planner.mergeSchemas(leaves.map(_._2.schema))
       try
         body
