@@ -4,6 +4,7 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.SyntaxError
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
@@ -237,7 +238,10 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
   protected def fail(msg: String, offset: Int): Nothing =
     throw StatusCode.SYNTAX_ERROR.newException(msg, sourceFile.sourceLocationAt(offset))
 
-  protected def failUnclosed(what: String, start: Int): Nothing = fail(s"Unclosed ${what}", start)
+  protected def failUnclosed(what: String, start: Int): Nothing =
+    throw StatusCode.newException(
+      SyntaxError(s"Unclosed ${what}", sourceFile.sourceLocationAt(start), label = "opened here")
+    )
 
   /** A comment being typed still is a comment */
   private def failUnclosedComment(what: String, start: Int): Unit =

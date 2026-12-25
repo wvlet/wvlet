@@ -5,6 +5,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | Reference | Owns |
 | --- | --- |
 | [Formal verification](formal-verification.md) | Lean models, conformance fixtures, which code change regenerates which fixture |
+| [Scanners and parsers](parser.md) | Strict parsing, scans of text being typed, the wording and look of syntax errors |
 | [Engine](engine.md) | Runtime IR, optimizer toggles, conformance against DuckDB, golden plans, coverage ratchets, benchmarks |
 | [L-Store format](lstore-format.md) | The on-disk format of L-Store databases, the protocol and features, golden databases |
 | [Engine optimizer](engine-optimizer.md) | Binding and expression identity, what a rewrite must preserve, estimates, shared CTE planning |

@@ -86,7 +86,8 @@ object WvletParser:
 
 end WvletParser
 
-class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends LogSupport:
+class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
+    extends SyntaxErrorReporter[WvletToken]:
 
   given src: SourceFile                  = unit.sourceFile
   given compilationUnit: CompilationUnit = unit
@@ -99,6 +100,49 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       debugScanner = isContextUnit
     )
   )
+
+  override protected def sourceFile: SourceFile = unit.sourceFile
+
+  override protected def isEndOfFile(token: WvletToken): Boolean = token == WvletToken.EOF
+
+  override protected def tokensBefore(offset: Int): IndexedSeq[TokenData[WvletToken]] =
+    val s = WvletScanner(
+      unit.sourceFile,
+      ScannerConfig(skipComments = true, reportErrorToken = true)
+    )
+    Iterator
+      .continually(s.nextToken())
+      .takeWhile(t => t.token != WvletToken.EOF && t.offset < offset)
+      .toIndexedSeq
+
+  override protected def bracketOf(token: WvletToken): Option[Char] =
+    token match
+      case WvletToken.L_PAREN | WvletToken.R_PAREN | WvletToken.L_BRACKET | WvletToken.R_BRACKET |
+          WvletToken.L_BRACE | WvletToken.R_BRACE =>
+        Some(token.str.head)
+      case _ =>
+        None
+
+  override protected def describe(token: WvletToken): String =
+    token match
+      case WvletToken.EOF =>
+        "the end of the query"
+      case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
+        "a name"
+      case WvletToken.INTEGER_LITERAL =>
+        "an integer"
+      case t if t.isStringLiteral =>
+        "text in quotes"
+      case t =>
+        s"'${t.str}'"
+
+  override protected def endsValue(token: WvletToken): Boolean =
+    token.isIdentifier || token.tokenType == TokenType.Literal ||
+      Set(WvletToken.R_PAREN, WvletToken.R_BRACKET, WvletToken.R_BRACE).contains(token)
+
+  override protected def startsClause(token: WvletToken): Boolean =
+    token.isPartialQueryOperator || token.isQueryDelimiter ||
+      WvletToken.queryBlockKeywords.contains(token) || WvletToken.statementHeads.contains(token)
 
   def parse(): LogicalPlan =
     val t    = scanner.lookAhead()
@@ -121,18 +165,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     if t.token == expected then
       if expected == WvletToken.COMMA && lastToken != null && lastToken.token == WvletToken.COMMA
       then
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException("Nothing between two commas. Remove one of them", t.sourceLocation)
+        syntaxError("Nothing between two commas", t.span, hint = "remove one of them")
       lastToken = t
       t
     else
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(
-          s"Expected ${expected}, but found ${t.token} (context: ${code.fileName}:${code.line})",
-          t.sourceLocation
-        )
+      expectedToken(expected, t)
 
   def consumeToken(): TokenData[WvletToken] =
     val t = scanner.nextToken()
@@ -152,25 +189,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   private def spanFrom(startSpan: Span): Span = startSpan.extendTo(lastToken.span)
 
-  private def unexpected(t: TokenData[WvletToken])(using code: SourceCode): Nothing =
-    throw StatusCode
-      .SYNTAX_ERROR
-      .newException(
-        s"Unexpected token: <${t.token}> '${t.str}' (context: WvletParser.scala:${code.line})",
-        t.sourceLocation
-      )
+  private def unexpected(t: TokenData[WvletToken])(using SourceCode): Nothing = unexpectedToken(t)
 
-  private def unexpected(expr: Expression)(using code: SourceCode): Nothing =
-    throw StatusCode
-      .SYNTAX_ERROR
-      .newException(
-        s"Unexpected expression: ${expr} (context: WvletParser.scala:${code.line})",
-        expr.sourceLocationOfCompilationUnit
-      )
+  private inline def node[A <: SyntaxTreeNode](inline x: A): A = x
 
-  private inline def node[A <: SyntaxTreeNode](x: => A): A =
-    // TODO: Use this for tracking parsing contexts with stack
-    x
+  /** Parse a construct that error messages call `name`, as in `in <name>` */
+  private inline def node[A](name: String)(inline x: A): A = reading(name)(x)
 
   def identifier(): QualifiedName = node {
     val t = scanner.lookAhead()
@@ -229,7 +253,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case token if token.isKeyword =>
         UnquotedIdentifier(t.str, spanFrom(t))
       case _ =>
-        unexpected(t)
+        expected("a name", t)
   }
 
   /**
@@ -282,92 +306,93 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * the body starts with a partial query operator (where, select, etc.), it's parsed as a
     * PartialQueryDef. Otherwise, it's parsed as a TopLevelFunctionDef.
     */
-  def defStatement(): LogicalPlan = node {
-    def funName(): NameExpr =
-      val t = scanner.lookAhead()
-      t.token match
-        case id if id.isIdentifier =>
-          identifier()
-        case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
-              .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
-              .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
-          // symbols
-          consume(t.token)
-          UnquotedIdentifier(t.str, spanFrom(t))
-        case _ =>
-          reserved()
+  def defStatement(): LogicalPlan =
+    node("the 'def' definition") {
+      def funName(): NameExpr =
+        val t = scanner.lookAhead()
+        t.token match
+          case id if id.isIdentifier =>
+            identifier()
+          case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
+                .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
+                .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
+            // symbols
+            consume(t.token)
+            UnquotedIdentifier(t.str, spanFrom(t))
+          case _ =>
+            reserved()
 
-    val t                  = consume(WvletToken.DEF)
-    val name               = funName()
-    val args: List[DefArg] =
-      scanner.lookAhead().token match
-        case WvletToken.L_PAREN =>
-          consume(WvletToken.L_PAREN)
-          val args = defArgs()
-          consume(WvletToken.R_PAREN)
-          args
-        case _ =>
-          Nil
+      val t                  = consume(WvletToken.DEF)
+      val name               = funName()
+      val args: List[DefArg] =
+        scanner.lookAhead().token match
+          case WvletToken.L_PAREN =>
+            consume(WvletToken.L_PAREN)
+            val args = defArgs()
+            consume(WvletToken.R_PAREN)
+            args
+          case _ =>
+            Nil
 
-    val defScope: List[DefContext] = context()
+      val defScope: List[DefContext] = context()
 
-    val retType: Option[DataType] =
-      scanner.lookAhead().token match
-        case WvletToken.COLON =>
-          consume(WvletToken.COLON)
-          scanner.lookAhead().token match
-            case WvletToken.L_PAREN =>
-              Some(rowType(name.leafName))
-            case _ =>
-              val id = identifier()
-              val tp = typeArgs(id.fullName)
-              Some(DataType.parse(id.fullName, tp))
-        case _ =>
-          None
-
-    scanner.lookAhead().token match
-      case WvletToken.EQ =>
-        consume(WvletToken.EQ)
-        val bodyToken = scanner.lookAhead()
-        if bodyToken.token.isPartialQueryOperator then
-          // Parse as partial query def
-          val body = partialQueryBody()
-          PartialQueryDef(Name.termName(name.leafName), args, body, spanFrom(t), defScope)
-        else
-          // Parse as regular function def
-          val body: Option[Expression] =
-            bodyToken.token match
-              case WvletToken.NATIVE =>
-                consume(WvletToken.NATIVE)
-                val script =
-                  if scanner.lookAhead().token.isStringLiteral then
-                    Some(scriptPath(stringLiteral().unquotedValue))
-                  else
-                    None
-                Some(
-                  NativeExpression(
-                    name.fullName,
-                    retType,
-                    spanFrom(bodyToken),
-                    hostFunction = unit.isHostFunctions,
-                    script = script
-                  )
-                )
+      val retType: Option[DataType] =
+        scanner.lookAhead().token match
+          case WvletToken.COLON =>
+            consume(WvletToken.COLON)
+            scanner.lookAhead().token match
+              case WvletToken.L_PAREN =>
+                Some(rowType(name.leafName))
               case _ =>
-                Some(expression())
+                val id = identifier()
+                val tp = typeArgs(id.fullName)
+                Some(DataType.parse(id.fullName, tp))
+          case _ =>
+            None
+
+      scanner.lookAhead().token match
+        case WvletToken.EQ =>
+          consume(WvletToken.EQ)
+          val bodyToken = scanner.lookAhead()
+          if bodyToken.token.isPartialQueryOperator then
+            // Parse as partial query def
+            val body = partialQueryBody()
+            PartialQueryDef(Name.termName(name.leafName), args, body, spanFrom(t), defScope)
+          else
+            // Parse as regular function def
+            val body: Option[Expression] =
+              bodyToken.token match
+                case WvletToken.NATIVE =>
+                  consume(WvletToken.NATIVE)
+                  val script =
+                    if scanner.lookAhead().token.isStringLiteral then
+                      Some(scriptPath(stringLiteral().unquotedValue))
+                    else
+                      None
+                  Some(
+                    NativeExpression(
+                      name.fullName,
+                      retType,
+                      spanFrom(bodyToken),
+                      hostFunction = unit.isHostFunctions,
+                      script = script
+                    )
+                  )
+                case _ =>
+                  Some(expression())
+            TopLevelFunctionDef(
+              FunctionDef(Name.termName(name.leafName), args, defScope, retType, body, spanFrom(t)),
+              spanFrom(t)
+            )
+          end if
+        case _ =>
+          // No body - regular function def
           TopLevelFunctionDef(
-            FunctionDef(Name.termName(name.leafName), args, defScope, retType, body, spanFrom(t)),
+            FunctionDef(Name.termName(name.leafName), args, defScope, retType, None, spanFrom(t)),
             spanFrom(t)
           )
-        end if
-      case _ =>
-        // No body - regular function def
-        TopLevelFunctionDef(
-          FunctionDef(Name.termName(name.leafName), args, defScope, retType, None, spanFrom(t)),
-          spanFrom(t)
-        )
-    end match
-  }
+      end match
+    }
 
   /**
     * The path of a script user-defined function (`= native '<path>'`), relative to the folder of
@@ -446,63 +471,64 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     *   - Flow trigger: `flow Name if OtherFlow.failed = { ... }`
     *   - Flow config: `flow Name with { schedule: cron(...) } = { ... }`
     */
-  def flowDef(): FlowDef = node {
-    val t    = consume(WvletToken.FLOW)
-    val name = identifier()
+  def flowDef(): FlowDef =
+    node("the flow definition") {
+      val t    = consume(WvletToken.FLOW)
+      val name = identifier()
 
-    // Parse optional flow dependency or trigger
-    val dependency: Option[FlowDependency] =
-      scanner.lookAhead().token match
-        case WvletToken.DEPENDS =>
-          consume(WvletToken.DEPENDS)
-          consume(WvletToken.ON)
-          val flowName = identifier()
-          Some(DependsOnFlow(flowName, spanFrom(t)))
-        case WvletToken.IF =>
-          consume(WvletToken.IF)
-          val flowName = identifier()
-          consume(WvletToken.DOT)
-          val stateToken = consumeToken()
-          val stateName  = stateToken.str
-          if stateName != "failed" && stateName != "done" then
-            throw StatusCode
-              .SYNTAX_ERROR
-              .newException(
-                s"Expected 'failed' or 'done', but found '${stateName}'",
-                stateToken.sourceLocation
-              )
-          Some(FlowStatePredicate(flowName, stateName, spanFrom(t)))
-        case _ =>
-          None
+      // Parse optional flow dependency or trigger
+      val dependency: Option[FlowDependency] =
+        scanner.lookAhead().token match
+          case WvletToken.DEPENDS =>
+            consume(WvletToken.DEPENDS)
+            consume(WvletToken.ON)
+            val flowName = identifier()
+            Some(DependsOnFlow(flowName, spanFrom(t)))
+          case WvletToken.IF =>
+            consume(WvletToken.IF)
+            val flowName = identifier()
+            consume(WvletToken.DOT)
+            val stateToken = consumeToken()
+            val stateName  = stateToken.str
+            if stateName != "failed" && stateName != "done" then
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"Expected 'failed' or 'done', but found '${stateName}'",
+                  stateToken.sourceLocation
+                )
+            Some(FlowStatePredicate(flowName, stateName, spanFrom(t)))
+          case _ =>
+            None
 
-    // Parse optional parameters
-    val params: List[DefArg] =
-      scanner.lookAhead().token match
-        case WvletToken.L_PAREN =>
-          consume(WvletToken.L_PAREN)
-          val args = defArgs()
-          consume(WvletToken.R_PAREN)
-          args
-        case _ =>
-          Nil
+      // Parse optional parameters
+      val params: List[DefArg] =
+        scanner.lookAhead().token match
+          case WvletToken.L_PAREN =>
+            consume(WvletToken.L_PAREN)
+            val args = defArgs()
+            consume(WvletToken.R_PAREN)
+            args
+          case _ =>
+            Nil
 
-    // Parse optional config block
-    val config = parseConfigBlock()
+      // Parse optional config block
+      val config = parseConfigBlock()
 
-    consume(WvletToken.EQ)
-    consume(WvletToken.L_BRACE)
+      consume(WvletToken.EQ)
+      consume(WvletToken.L_BRACE)
 
-    // Parse stage definitions inside the flow
-    val stages = ListBuffer.empty[StageDef]
-    while scanner.lookAhead().token == WvletToken.STAGE do
-      stages += stageDef()
-      // Skip optional semicolons or newlines between stages
-      while scanner.lookAhead().token == WvletToken.SEMICOLON do
-        consume(WvletToken.SEMICOLON)
+      // Parse stage definitions inside the flow
+      val stages = ListBuffer.empty[StageDef]
+      while scanner.lookAhead().token == WvletToken.STAGE do
+        stages += stageDef()
+        // Skip optional semicolons or newlines between stages
+        while scanner.lookAhead().token == WvletToken.SEMICOLON do
+          consume(WvletToken.SEMICOLON)
 
-    consume(WvletToken.R_BRACE)
-    FlowDef(Name.termName(name.leafName), dependency, params, config, stages.toList, spanFrom(t))
-  }
+      consume(WvletToken.R_BRACE)
+      FlowDef(Name.termName(name.leafName), dependency, params, config, stages.toList, spanFrom(t))
+    }
 
   /**
     * Parse a stage definition: `stage name = from ... | ...`
@@ -511,74 +537,75 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     *   - Stage trigger: `stage name if primary.failed = ...`
     *   - Stage config: `stage name with { retries: 3 } = ...`
     */
-  def stageDef(): StageDef = node {
-    val t    = consume(WvletToken.STAGE)
-    val name = identifier()
+  def stageDef(): StageDef =
+    node("the stage definition") {
+      val t    = consume(WvletToken.STAGE)
+      val name = identifier()
 
-    // Parse optional trigger
-    val trigger = parseStageTrigger()
+      // Parse optional trigger
+      val trigger = parseStageTrigger()
 
-    // Parse optional config block
-    val config = parseConfigBlock()
+      // Parse optional config block
+      val config = parseConfigBlock()
 
-    // Parse optional engine selection: stage <name> in <connector> = ...
-    val engine: Option[NameExpr] =
-      scanner.lookAhead().token match
-        case WvletToken.IN =>
-          consume(WvletToken.IN)
-          Some(identifier())
-        case WvletToken.ON =>
-          val on = scanner.lookAhead()
+      // Parse optional engine selection: stage <name> in <connector> = ...
+      val engine: Option[NameExpr] =
+        scanner.lookAhead().token match
+          case WvletToken.IN =>
+            consume(WvletToken.IN)
+            Some(identifier())
+          case WvletToken.ON =>
+            val on = scanner.lookAhead()
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                s"Use `stage ${name.leafName} in <connector>` to run a stage on a connector",
+                on.sourceLocation
+              )
+          case _ =>
+            None
+
+      consume(WvletToken.EQ)
+
+      // Parse input references (from or merge)
+      val outerCommands = stageCommands
+      stageCommands = Some(Nil)
+      val (inputRefs, body) = parseStageInput()
+      stageCommands
+        .toList
+        .flatten
+        .filterNot(c => body.exists(_ eq c))
+        .foreach { c =>
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
-              s"Use `stage ${name.leafName} in <connector>` to run a stage on a connector",
-              on.sourceLocation
+              s"""A ${FlowShell
+                  .Prefix}"..." command must be the last step of its stage. Read its result in another stage""",
+              unit.sourceLocationAt(c.command.span)
             )
-        case _ =>
-          None
+        }
+      stageCommands = outerCommands
 
-    consume(WvletToken.EQ)
+      // Parse optional depends on clause
+      val dependsOn: List[NameExpr] =
+        if scanner.lookAhead().token == WvletToken.DEPENDS then
+          consume(WvletToken.DEPENDS)
+          consume(WvletToken.ON)
+          parseNameList()
+        else
+          Nil
 
-    // Parse input references (from or merge)
-    val outerCommands = stageCommands
-    stageCommands = Some(Nil)
-    val (inputRefs, body) = parseStageInput()
-    stageCommands
-      .toList
-      .flatten
-      .filterNot(c => body.exists(_ eq c))
-      .foreach { c =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"""A ${FlowShell
-                .Prefix}"..." command must be the last step of its stage. Read its result in another stage""",
-            unit.sourceLocationAt(c.command.span)
-          )
-      }
-    stageCommands = outerCommands
-
-    // Parse optional depends on clause
-    val dependsOn: List[NameExpr] =
-      if scanner.lookAhead().token == WvletToken.DEPENDS then
-        consume(WvletToken.DEPENDS)
-        consume(WvletToken.ON)
-        parseNameList()
-      else
-        Nil
-
-    StageDef(
-      Name.termName(name.leafName),
-      inputRefs,
-      dependsOn,
-      trigger,
-      config,
-      body,
-      spanFrom(t),
-      engine = engine
-    )
-  }
+      StageDef(
+        Name.termName(name.leafName),
+        inputRefs,
+        dependsOn,
+        trigger,
+        config,
+        body,
+        spanFrom(t),
+        engine = engine
+      )
+    }
 
   /**
     * Parse stage input (from, merge, or depends on only)
@@ -691,12 +718,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           if startOffset == scanner.lookAhead().offset &&
             scanner.lookAhead().token != WvletToken.R_BRACE
           then
-            throw StatusCode
-              .SYNTAX_ERROR
-              .newException(
-                s"Unexpected token in config block: ${scanner.lookAhead().token}",
-                la.sourceLocation
-              )
+            expected("an option, such as 'retries: 3'", scanner.lookAhead())
 
         consume(WvletToken.R_BRACE)
         items.toList
@@ -1157,7 +1179,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
         transactionBlock()
       case _ =>
-        unexpected(t)
+        if lastToken == null then
+          expected("a statement, such as 'from t'", t)
+        else
+          unexpected(t)
     end match
   }
   end statement
@@ -1609,44 +1634,46 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * extendDef := 'extend' qualifiedId 'as' identifier '[' type ']' '=' '{' funDef* '}'
     * }}}
     */
-  def extendDef(): ExtendDef = node {
-    val t         = consume(WvletToken.IDENTIFIER) // the `extend` soft keyword
-    val name      = qualifiedId()
-    val _         = consume(WvletToken.AS)
-    val traitName = identifier()
-    val typeArg   =
-      scanner.lookAhead().token match
-        case WvletToken.L_BRACKET =>
-          consume(WvletToken.L_BRACKET)
-          val id = identifier()
-          val tp = typeArgs(id.fullName)
-          consume(WvletToken.R_BRACKET)
-          DataType.parse(id.fullName, tp)
-        case _ =>
+  def extendDef(): ExtendDef =
+    node("'extend'") {
+      val t         = consume(WvletToken.IDENTIFIER) // the `extend` soft keyword
+      val name      = qualifiedId()
+      val _         = consume(WvletToken.AS)
+      val traitName = identifier()
+      val typeArg   =
+        scanner.lookAhead().token match
+          case WvletToken.L_BRACKET =>
+            consume(WvletToken.L_BRACKET)
+            val id = identifier()
+            val tp = typeArgs(id.fullName)
+            consume(WvletToken.R_BRACKET)
+            DataType.parse(id.fullName, tp)
+          case _ =>
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                s"extend ${name.fullName} as ${traitName.fullName} needs a type argument, " +
+                  s"e.g., ${traitName.fullName}[long]",
+                t.sourceLocation
+              )
+      consume(WvletToken.EQ)
+      consume(WvletToken.L_BRACE)
+      val elems = typeElems()
+      consume(WvletToken.R_BRACE)
+      val defs = elems.map {
+        case f: FunctionDef =>
+          f
+        case other =>
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
-              s"extend ${name.fullName} as ${traitName.fullName} needs a type argument, " +
-                s"e.g., ${traitName.fullName}[long]",
+              s"An extend body has def members only, e.g., def ${traitName
+                  .fullName}_... = <column>",
               t.sourceLocation
             )
-    consume(WvletToken.EQ)
-    consume(WvletToken.L_BRACE)
-    val elems = typeElems()
-    consume(WvletToken.R_BRACE)
-    val defs = elems.map {
-      case f: FunctionDef =>
-        f
-      case other =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"An extend body has def members only, e.g., def ${traitName.fullName}_... = <column>",
-            t.sourceLocation
-          )
+      }
+      ExtendDef(name, traitName, typeArg, defs, spanFrom(t))
     }
-    ExtendDef(name, traitName, typeArg, defs, spanFrom(t))
-  }
 
   /**
     * Parse a trait definition — a method interface attached to a type (#2001):
@@ -1658,48 +1685,49 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * rejected, and `in` accepts only single-part dialect scopes, never `<catalog>.<schema>` table
     * bindings. `trait` is a soft keyword, matched only at statement head.
     */
-  def traitDef(): TypeDef = node {
-    val t       = consume(WvletToken.IDENTIFIER) // the `trait` soft keyword
-    val name    = Name.typeName(identifier().leafName)
-    val tp      = typeParams()
-    val scopes  = context()
-    val parents = typeExtends()
-    scopes
-      .find(_.contextType.nameParts.sizeIs > 1)
-      .foreach { c =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"A trait cannot bind to a table location 'in ${c.contextType.fullName}': `in` on " +
-              s"a trait names an engine dialect. Declare stored relations with " +
-              s"'table ${name.name} in ${c.contextType.fullName} = {...}'",
-            t.sourceLocation
-          )
-      }
-    var elems: List[TypeElem] = Nil
-    scanner.lookAhead().token match
-      case WvletToken.EQ =>
-        consume(WvletToken.EQ)
-        consume(WvletToken.L_BRACE)
-        elems = typeElems()
-        consume(WvletToken.R_BRACE)
-      case _ =>
-      // no body
-    elems
-      .collectFirst { case f: FieldDef =>
-        f
-      }
-      .foreach { f =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"A trait body cannot declare columns ('${f.name.name}'): traits carry def members " +
-              s"only. Declare stored relations with 'table ${name.name} = {...}'",
-            t.sourceLocation
-          )
-      }
-    TypeDef(name, tp, scopes, parents, elems, spanFrom(t), isTrait = true)
-  }
+  def traitDef(): TypeDef =
+    node("the trait definition") {
+      val t       = consume(WvletToken.IDENTIFIER) // the `trait` soft keyword
+      val name    = Name.typeName(identifier().leafName)
+      val tp      = typeParams()
+      val scopes  = context()
+      val parents = typeExtends()
+      scopes
+        .find(_.contextType.nameParts.sizeIs > 1)
+        .foreach { c =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"A trait cannot bind to a table location 'in ${c.contextType.fullName}': `in` on " +
+                s"a trait names an engine dialect. Declare stored relations with " +
+                s"'table ${name.name} in ${c.contextType.fullName} = {...}'",
+              t.sourceLocation
+            )
+        }
+      var elems: List[TypeElem] = Nil
+      scanner.lookAhead().token match
+        case WvletToken.EQ =>
+          consume(WvletToken.EQ)
+          consume(WvletToken.L_BRACE)
+          elems = typeElems()
+          consume(WvletToken.R_BRACE)
+        case _ =>
+        // no body
+      elems
+        .collectFirst { case f: FieldDef =>
+          f
+        }
+        .foreach { f =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"A trait body cannot declare columns ('${f.name.name}'): traits carry def members " +
+                s"only. Declare stored relations with 'table ${name.name} = {...}'",
+              t.sourceLocation
+            )
+        }
+      TypeDef(name, tp, scopes, parents, elems, spanFrom(t), isTrait = true)
+    }
 
   /** Parse a trailing `if not exists` modifier */
   private def ifNotExistsModifier(): Boolean =
@@ -1729,175 +1757,180 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * `create table` takes nothing after the name: the shape comes from a `table` declaration in
     * scope, and the action is create-if-missing (idempotent), so no modifier is accepted.
     */
-  def createStatement(): LogicalPlan = node {
-    val t = consume(WvletToken.CREATE)
-    // `create or replace table t` follows SQL's own spelling and semantics (drop-and-recreate)
-    val replace =
-      if scanner.lookAhead().token == WvletToken.OR then
-        consume(WvletToken.OR)
-        val r = identifierSingle()
-        if r.leafName != "replace" then
+  def createStatement(): LogicalPlan =
+    node("'create'") {
+      val t = consume(WvletToken.CREATE)
+      // `create or replace table t` follows SQL's own spelling and semantics (drop-and-recreate)
+      val replace =
+        if scanner.lookAhead().token == WvletToken.OR then
+          consume(WvletToken.OR)
+          val r = identifierSingle()
+          if r.leafName != "replace" then
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                s"Expected 'replace' after 'create or', but found '${r.leafName}'",
+                t.sourceLocation
+              )
+          true
+        else
+          false
+      val kind = identifierSingle()
+      kind.leafName match
+        case "schema" =>
+          if replace then
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException("create or replace is not supported for schemas", t.sourceLocation)
+          val name = qualifiedId()
+          // `in '<uri>'` (#1995): a storage location needs no label — schemas bind to places
+          // the same way `use '<path>' as <alias>` and `table ... in ...` do
+          val location =
+            scanner.lookAhead().token match
+              case WvletToken.IN =>
+                consume(WvletToken.IN)
+                Some(stringLiteral())
+              case _ =>
+                None
+          CreateSchema(
+            name,
+            ifNotExistsModifier(),
+            None,
+            spanFrom(t),
+            location = location,
+            options = saveOptions()
+          )
+        case "database" if !replace =>
+          // create database '<path>' [as <alias>] [if not exists] [with ...]
+          val path        = stringLiteral()
+          val alias       = databaseAlias(path)
+          val ifNotExists = ifNotExistsModifier()
+          val options     = saveOptions()
+          CreateDatabase(path, alias, ifNotExists, spanFrom(t), options)
+        case "workspace" if !replace =>
+          val name = qualifiedId()
+          CreateWorkspace(name, ifNotExistsModifier(), commaOptions(), spanFrom(t))
+        case "snapshot" if !replace =>
+          CreateSnapshot(identifierSingle(), spanFrom(t))
+        case "branch" if !replace =>
+          // create branch <name> [at version N]
+          val name = identifierSingle()
+          val pin  = tablePin()
+          pin.foreach {
+            case _: TablePin.AtVersion =>
+            case p                     =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(s"A branch starts at a version: ${p.wvlet}", t.sourceLocation)
+          }
+          CreateBranch(name, pin, spanFrom(t))
+        case "subscription" if !replace =>
+          // create subscription <name> [on t1, t2] [with max_lag: '3 days']
+          val name   = identifierSingle()
+          val tables =
+            if scanner.lookAhead().token == WvletToken.ON then
+              consume(WvletToken.ON)
+              def rest: List[QualifiedName] =
+                val q = qualifiedId()
+                if scanner.lookAhead().token == WvletToken.COMMA then
+                  consume(WvletToken.COMMA)
+                  q :: rest
+                else
+                  List(q)
+              rest
+            else
+              Nil
+          CreateSubscription(name, tables, saveOptions(), spanFrom(t))
+        case "table" =>
+          val name = qualifiedId()
+          val next = scanner.lookAhead()
+          if !replace && next.token == WvletToken.IDENTIFIER && next.str == "clone" then
+            // create table <name> clone <source> [at version N | at snapshot S]
+            consume(WvletToken.IDENTIFIER)
+            val source = qualifiedId()
+            CloneTable(name, source, tablePin(), spanFrom(t))
+          else
+            // tableElems are filled from the `table` declaration in scope at typing time.
+            // SQL semantics: the bare form fails if the table exists; `if not exists` skips silently
+            val ifNotExists = !replace && ifNotExistsModifier()
+            CreateTable(
+              name,
+              ifNotExists = ifNotExists,
+              tableElems = Nil,
+              span = spanFrom(t),
+              replace = replace
+            )
+        case other =>
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
-              s"Expected 'replace' after 'create or', but found '${r.leafName}'",
+              s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', " +
+                "'snapshot', 'branch', 'workspace', or 'subscription'",
               t.sourceLocation
             )
-        true
-      else
-        false
-    val kind = identifierSingle()
-    kind.leafName match
-      case "schema" =>
-        if replace then
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException("create or replace is not supported for schemas", t.sourceLocation)
-        val name = qualifiedId()
-        // `in '<uri>'` (#1995): a storage location needs no label — schemas bind to places
-        // the same way `use '<path>' as <alias>` and `table ... in ...` do
-        val location =
-          scanner.lookAhead().token match
-            case WvletToken.IN =>
-              consume(WvletToken.IN)
-              Some(stringLiteral())
-            case _ =>
-              None
-        CreateSchema(
-          name,
-          ifNotExistsModifier(),
-          None,
-          spanFrom(t),
-          location = location,
-          options = saveOptions()
-        )
-      case "database" if !replace =>
-        // create database '<path>' [as <alias>] [if not exists] [with ...]
-        val path        = stringLiteral()
-        val alias       = databaseAlias(path)
-        val ifNotExists = ifNotExistsModifier()
-        val options     = saveOptions()
-        CreateDatabase(path, alias, ifNotExists, spanFrom(t), options)
-      case "workspace" if !replace =>
-        val name = qualifiedId()
-        CreateWorkspace(name, ifNotExistsModifier(), commaOptions(), spanFrom(t))
-      case "snapshot" if !replace =>
-        CreateSnapshot(identifierSingle(), spanFrom(t))
-      case "branch" if !replace =>
-        // create branch <name> [at version N]
-        val name = identifierSingle()
-        val pin  = tablePin()
-        pin.foreach {
-          case _: TablePin.AtVersion =>
-          case p                     =>
-            throw StatusCode
-              .SYNTAX_ERROR
-              .newException(s"A branch starts at a version: ${p.wvlet}", t.sourceLocation)
-        }
-        CreateBranch(name, pin, spanFrom(t))
-      case "subscription" if !replace =>
-        // create subscription <name> [on t1, t2] [with max_lag: '3 days']
-        val name   = identifierSingle()
-        val tables =
-          if scanner.lookAhead().token == WvletToken.ON then
-            consume(WvletToken.ON)
-            def rest: List[QualifiedName] =
-              val q = qualifiedId()
-              if scanner.lookAhead().token == WvletToken.COMMA then
-                consume(WvletToken.COMMA)
-                q :: rest
-              else
-                List(q)
-            rest
-          else
-            Nil
-        CreateSubscription(name, tables, saveOptions(), spanFrom(t))
-      case "table" =>
-        val name = qualifiedId()
-        val next = scanner.lookAhead()
-        if !replace && next.token == WvletToken.IDENTIFIER && next.str == "clone" then
-          // create table <name> clone <source> [at version N | at snapshot S]
-          consume(WvletToken.IDENTIFIER)
-          val source = qualifiedId()
-          CloneTable(name, source, tablePin(), spanFrom(t))
-        else
-          // tableElems are filled from the `table` declaration in scope at typing time.
-          // SQL semantics: the bare form fails if the table exists; `if not exists` skips silently
-          val ifNotExists = !replace && ifNotExistsModifier()
-          CreateTable(
-            name,
-            ifNotExists = ifNotExists,
-            tableElems = Nil,
-            span = spanFrom(t),
-            replace = replace
-          )
-      case other =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', " +
-              "'snapshot', 'branch', 'workspace', or 'subscription'",
-            t.sourceLocation
-          )
-    end match
-  }
+      end match
+    }
 
   /**
     * dropStatement := 'drop' ('schema' | 'table') qualifiedId ('if' 'exists')?
     */
-  def dropStatement(): LogicalPlan = node {
-    val t    = consume(WvletToken.DROP)
-    val kind = identifierSingle()
-    kind.leafName match
-      case "schema" =>
-        val name     = qualifiedId()
-        val ifExists = ifExistsModifier()
-        // `with cascade: true` (#1995): the engine modifier rides in an option so the keyword
-        // budget stays flat. Only `cascade` with a boolean value is meaningful here
-        val cascade = saveOptions()
-          .map { opt =>
-            (opt.key.leafName.toLowerCase, opt.value) match
-              case ("cascade", _: TrueLiteral) =>
-                true
-              case ("cascade", _: FalseLiteral) =>
-                false
-              case ("cascade", _) =>
-                throw StatusCode
-                  .SYNTAX_ERROR
-                  .newException("cascade expects a boolean value: cascade: true", t.sourceLocation)
-              case (other, _) =>
-                throw StatusCode
-                  .SYNTAX_ERROR
-                  .newException(
-                    s"Unknown drop schema option '${other}'. Supported: cascade: true|false",
-                    t.sourceLocation
-                  )
-          }
-          .contains(true)
-        DropSchema(name, ifExists, spanFrom(t), cascade = cascade)
-      case "table" =>
-        val name = qualifiedId()
-        DropTable(name, ifExistsModifier(), spanFrom(t))
-      case "view" =>
-        val name = qualifiedId()
-        DropView(name, ifExistsModifier(), spanFrom(t))
-      case "branch" =>
-        DropBranch(identifierSingle(), spanFrom(t))
-      case "workspace" =>
-        val name = qualifiedId()
-        DropWorkspace(name, ifExistsModifier(), spanFrom(t))
-      case "subscription" =>
-        DropSubscription(identifierSingle(), spanFrom(t))
-      case other =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', 'branch', " +
-              "'workspace', or 'subscription'",
-            t.sourceLocation
-          )
-    end match
-  }
+  def dropStatement(): LogicalPlan =
+    node("'drop'") {
+      val t    = consume(WvletToken.DROP)
+      val kind = identifierSingle()
+      kind.leafName match
+        case "schema" =>
+          val name     = qualifiedId()
+          val ifExists = ifExistsModifier()
+          // `with cascade: true` (#1995): the engine modifier rides in an option so the keyword
+          // budget stays flat. Only `cascade` with a boolean value is meaningful here
+          val cascade = saveOptions()
+            .map { opt =>
+              (opt.key.leafName.toLowerCase, opt.value) match
+                case ("cascade", _: TrueLiteral) =>
+                  true
+                case ("cascade", _: FalseLiteral) =>
+                  false
+                case ("cascade", _) =>
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(
+                      "cascade expects a boolean value: cascade: true",
+                      t.sourceLocation
+                    )
+                case (other, _) =>
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(
+                      s"Unknown drop schema option '${other}'. Supported: cascade: true|false",
+                      t.sourceLocation
+                    )
+            }
+            .contains(true)
+          DropSchema(name, ifExists, spanFrom(t), cascade = cascade)
+        case "table" =>
+          val name = qualifiedId()
+          DropTable(name, ifExistsModifier(), spanFrom(t))
+        case "view" =>
+          val name = qualifiedId()
+          DropView(name, ifExistsModifier(), spanFrom(t))
+        case "branch" =>
+          DropBranch(identifierSingle(), spanFrom(t))
+        case "workspace" =>
+          val name = qualifiedId()
+          DropWorkspace(name, ifExistsModifier(), spanFrom(t))
+        case "subscription" =>
+          DropSubscription(identifierSingle(), spanFrom(t))
+        case other =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', 'branch', " +
+                "'workspace', or 'subscription'",
+              t.sourceLocation
+            )
+      end match
+    }
 
   /**
     * Explicit top-level block forms of the save-family flow suffixes, leading with the effect:
@@ -2092,45 +2125,44 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * `grant <privileges> on <kind> <name> to (user|group|org) <name>`, or `revoke ... from ...`.
     * `grant` and `revoke` are soft keywords at the head of a statement
     */
-  def privilegeStatement(): PrivilegeCommand = node {
-    val t                             = consume(WvletToken.IDENTIFIER)
-    val isGrant                       = t.str == "grant"
-    def privileges(): List[Privilege] =
-      val w = consumeToken()
-      val p =
-        if w.str.equalsIgnoreCase("all") then
-          if scanner.lookAhead().str.equalsIgnoreCase("privileges") then
-            consumeToken()
-          Privilege.ownership
+  def privilegeStatement(): PrivilegeCommand =
+    node("the privileges") {
+      val t                             = consume(WvletToken.IDENTIFIER)
+      val isGrant                       = t.str == "grant"
+      def privileges(): List[Privilege] =
+        val w = consumeToken()
+        val p =
+          if w.str.equalsIgnoreCase("all") then
+            if scanner.lookAhead().str.equalsIgnoreCase("privileges") then
+              consumeToken()
+            Privilege.ownership
+          else
+            PrivilegeSyntax.privilege(w.str, w.sourceLocation)
+        if scanner.lookAhead().token == WvletToken.COMMA then
+          consume(WvletToken.COMMA)
+          p :: privileges()
         else
-          PrivilegeSyntax.privilege(w.str, w.sourceLocation)
-      if scanner.lookAhead().token == WvletToken.COMMA then
-        consume(WvletToken.COMMA)
-        p :: privileges()
-      else
-        List(p)
-    val privs = privileges()
-    consumeWord("on")
-    val (kind, name) = securableName()
-    consumeWord(
+          List(p)
+      val privs = privileges()
+      consumeWord("on")
+      val (kind, name) = securableName()
+      consumeWord(
+        if isGrant then
+          "to"
+        else
+          "from"
+      )
+      val grantee = granteeName()
       if isGrant then
-        "to"
+        GrantPrivileges(privs, kind, name, grantee, spanFrom(t))
       else
-        "from"
-    )
-    val grantee = granteeName()
-    if isGrant then
-      GrantPrivileges(privs, kind, name, grantee, spanFrom(t))
-    else
-      RevokePrivileges(privs, kind, name, grantee, spanFrom(t))
-  }
+        RevokePrivileges(privs, kind, name, grantee, spanFrom(t))
+    }
 
   private def consumeWord(word: String): TokenData[WvletToken] =
     val t = consumeToken()
     if !t.str.equalsIgnoreCase(word) then
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(s"Expected '${word}', but found '${t.str}'", t.sourceLocation)
+      expected(s"'${word}'", t)
     t
 
   // <kind> <name>, e.g. schema sales.analytics
@@ -2160,14 +2192,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         identifierSingle().leafName
     PrivilegeSyntax.grantee(k.str, name)
 
-  def showExpr(): LogicalPlan = node {
-    val t    = consume(WvletToken.SHOW)
-    val name = identifier()
-    if name.leafName == "diff" then
-      showDiff(t)
-    else
-      showOf(t, name)
-  }
+  def showExpr(): LogicalPlan =
+    node("'show'") {
+      val t    = consume(WvletToken.SHOW)
+      val name = identifier()
+      if name.leafName == "diff" then
+        showDiff(t)
+      else
+        showOf(t, name)
+    }
 
   private def showOf(t: TokenData[WvletToken], name: QualifiedName): LogicalPlan =
     try
@@ -2232,7 +2265,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case e: IllegalArgumentException =>
         throw StatusCode
           .SYNTAX_ERROR
-          .newException(s"Unknown argument for show: ${name.leafName}", t.sourceLocation)
+          .newException(
+            s"Unknown argument for 'show': ${name.leafName}",
+            name.sourceLocationOfCompilationUnit
+          )
     end try
 
   end showOf
@@ -2243,83 +2279,85 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     ExecuteExpr(expr, spanFrom(t))
   }
 
-  def modelDef(): ModelDef = node {
-    val t      = consume(WvletToken.MODEL)
-    val name   = identifierSingle()
-    val params =
-      scanner.lookAhead().token match
-        case WvletToken.L_PAREN =>
-          consume(WvletToken.L_PAREN)
-          val args = defArgs()
-          consume(WvletToken.R_PAREN)
-          args
-        case _ =>
-          Nil
-    val tpe: Option[NameExpr] =
-      scanner.lookAhead().token match
-        case WvletToken.COLON =>
-          // model type
-          consume(WvletToken.COLON)
-          Some(identifier())
-        case _ =>
-          None
-    // Declarations the model's rows conform to: model m extends a, b = { ... }
-    val parents = typeExtends()
-    // Optional connector the model runs on: model m in <connector> = { ... }
-    val connector: Option[NameExpr] =
-      scanner.lookAhead().token match
-        case WvletToken.IN =>
-          consume(WvletToken.IN)
-          Some(identifier())
-        case _ =>
-          None
-    // Optional materialization config: model m with { materialized: 'table' } = { ... }
-    val config = parseConfigBlock()
-    consume(WvletToken.EQ)
-    consume(WvletToken.L_BRACE)
-    val q: Query =
-      query() match
-        case q: Query =>
-          q
-        case other =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"Expected a query block, but found ${other}",
-              other.sourceLocationOfCompilationUnit
-            )
-    consume(WvletToken.R_BRACE)
-    ModelDef(
-      TableName(name.fullName),
-      params,
-      // resolve the model type from the query if no type is given
-      tpe.map(x => UnresolvedRelationType(x.fullName, Name.typeName(x.leafName))),
-      q,
-      spanFrom(t),
-      config,
-      connector,
-      parents
-    )
-  }
+  def modelDef(): ModelDef =
+    node("the model definition") {
+      val t      = consume(WvletToken.MODEL)
+      val name   = identifierSingle()
+      val params =
+        scanner.lookAhead().token match
+          case WvletToken.L_PAREN =>
+            consume(WvletToken.L_PAREN)
+            val args = defArgs()
+            consume(WvletToken.R_PAREN)
+            args
+          case _ =>
+            Nil
+      val tpe: Option[NameExpr] =
+        scanner.lookAhead().token match
+          case WvletToken.COLON =>
+            // model type
+            consume(WvletToken.COLON)
+            Some(identifier())
+          case _ =>
+            None
+      // Declarations the model's rows conform to: model m extends a, b = { ... }
+      val parents = typeExtends()
+      // Optional connector the model runs on: model m in <connector> = { ... }
+      val connector: Option[NameExpr] =
+        scanner.lookAhead().token match
+          case WvletToken.IN =>
+            consume(WvletToken.IN)
+            Some(identifier())
+          case _ =>
+            None
+      // Optional materialization config: model m with { materialized: 'table' } = { ... }
+      val config = parseConfigBlock()
+      consume(WvletToken.EQ)
+      consume(WvletToken.L_BRACE)
+      val q: Query =
+        query() match
+          case q: Query =>
+            q
+          case other =>
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                s"Expected a query block, but found ${other}",
+                other.sourceLocationOfCompilationUnit
+              )
+      consume(WvletToken.R_BRACE)
+      ModelDef(
+        TableName(name.fullName),
+        params,
+        // resolve the model type from the query if no type is given
+        tpe.map(x => UnresolvedRelationType(x.fullName, Name.typeName(x.leafName))),
+        q,
+        spanFrom(t),
+        config,
+        connector,
+        parents
+      )
+    }
 
   end modelDef
 
-  def importStatement(): Import = node {
-    val d: Import = importRef()
-    val t         = scanner.lookAhead()
-    // Remote module sources were removed (adr/2026-11-25-no-remote-imports.md). Reject a
-    // `from` on the import's own line; a `from` on a later line starts the next query
-    if t.token == WvletToken.FROM &&
-      src.offsetToLine(t.offset) == src.offsetToLine(lastToken.offset)
-    then
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(
-          "import ... from \"...\" is not supported. Modules resolve from the local project folder",
-          t.sourceLocation
-        )
-    d
-  }
+  def importStatement(): Import =
+    node("'import'") {
+      val d: Import = importRef()
+      val t         = scanner.lookAhead()
+      // Remote module sources were removed (adr/2026-11-25-no-remote-imports.md). Reject a
+      // `from` on the import's own line; a `from` on a later line starts the next query
+      if t.token == WvletToken.FROM &&
+        src.offsetToLine(t.offset) == src.offsetToLine(lastToken.offset)
+      then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            "import ... from \"...\" is not supported. Modules resolve from the local project folder",
+            t.sourceLocation
+          )
+      d
+    }
 
   def importRef(): Import = node {
     val i             = consume(WvletToken.IMPORT)
@@ -2339,24 +2377,25 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         Import(qid, None, spanFrom(i))
   }
 
-  def typeDef(): TypeDef = node {
-    val t       = consume(WvletToken.TYPE)
-    val name    = Name.typeName(identifier().leafName)
-    val tp      = typeParams()
-    val scopes  = context()
-    val parents = typeExtends()
+  def typeDef(): TypeDef =
+    node("the type definition") {
+      val t       = consume(WvletToken.TYPE)
+      val name    = Name.typeName(identifier().leafName)
+      val tp      = typeParams()
+      val scopes  = context()
+      val parents = typeExtends()
 
-    var elems: List[TypeElem] = Nil
-    scanner.lookAhead().token match
-      case WvletToken.EQ =>
-        consume(WvletToken.EQ)
-        consume(WvletToken.L_BRACE)
-        elems = typeElems()
-        consume(WvletToken.R_BRACE)
-      case _ =>
-      // no body
-    TypeDef(name, tp, scopes, parents, elems, spanFrom(t))
-  }
+      var elems: List[TypeElem] = Nil
+      scanner.lookAhead().token match
+        case WvletToken.EQ =>
+          consume(WvletToken.EQ)
+          consume(WvletToken.L_BRACE)
+          elems = typeElems()
+          consume(WvletToken.R_BRACE)
+        case _ =>
+        // no body
+      TypeDef(name, tp, scopes, parents, elems, spanFrom(t))
+    }
 
   /** The type parameters where the type `typeName` is used, with no empty brackets (`int[]`) */
   private def typeArgs(typeName: String): List[TypeParameter] =
@@ -2496,7 +2535,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           notNull = notNull
         )
       case _ =>
-        unexpected(t)
+        expected("a field or 'def'", t)
     end match
   }
 
@@ -2539,61 +2578,62 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case _ =>
         NamedType(name, DataType.UnknownType)
 
-  def funDef(): FunctionDef = node {
-    def funName(): NameExpr =
-      val t = scanner.lookAhead()
-      t.token match
-        case id if id.isIdentifier =>
-          identifier()
-        case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
-              .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
-              .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
-          // symbols
-          consume(t.token)
-          UnquotedIdentifier(t.str, spanFrom(t))
-        case _ =>
-          reserved()
+  def funDef(): FunctionDef =
+    node("the 'def' definition") {
+      def funName(): NameExpr =
+        val t = scanner.lookAhead()
+        t.token match
+          case id if id.isIdentifier =>
+            identifier()
+          case WvletToken.PLUS | WvletToken.MINUS | WvletToken.STAR | WvletToken.DIV | WvletToken
+                .MOD | WvletToken.AMP | WvletToken.EQ | WvletToken.NEQ | WvletToken.LT | WvletToken
+                .LTEQ | WvletToken.GT | WvletToken.GTEQ =>
+            // symbols
+            consume(t.token)
+            UnquotedIdentifier(t.str, spanFrom(t))
+          case _ =>
+            reserved()
 
-    val t                  = consume(WvletToken.DEF)
-    val name               = funName()
-    val args: List[DefArg] =
-      scanner.lookAhead().token match
-        case WvletToken.L_PAREN =>
-          consume(WvletToken.L_PAREN)
-          val args      = defArgs()
-          val lastToken = consume(WvletToken.R_PAREN)
-          args
-        case _ =>
-          Nil
+      val t                  = consume(WvletToken.DEF)
+      val name               = funName()
+      val args: List[DefArg] =
+        scanner.lookAhead().token match
+          case WvletToken.L_PAREN =>
+            consume(WvletToken.L_PAREN)
+            val args      = defArgs()
+            val lastToken = consume(WvletToken.R_PAREN)
+            args
+          case _ =>
+            Nil
 
-    val defScope: List[DefContext] = context()
+      val defScope: List[DefContext] = context()
 
-    val retType: Option[DataType] =
-      scanner.lookAhead().token match
-        case WvletToken.COLON =>
-          consume(WvletToken.COLON)
-          val id = identifier()
-          val tp = typeArgs(id.fullName)
-          Some(DataType.parse(id.fullName, tp))
-        case _ =>
-          None
+      val retType: Option[DataType] =
+        scanner.lookAhead().token match
+          case WvletToken.COLON =>
+            consume(WvletToken.COLON)
+            val id = identifier()
+            val tp = typeArgs(id.fullName)
+            Some(DataType.parse(id.fullName, tp))
+          case _ =>
+            None
 
-    val body: Option[Expression] =
-      scanner.lookAhead().token match
-        case WvletToken.EQ =>
-          consume(WvletToken.EQ)
-          val t = scanner.lookAhead()
-          t.token match
-            case WvletToken.NATIVE =>
-              val n = consume(WvletToken.NATIVE)
-              Some(NativeExpression(name.fullName, retType, spanFrom(n)))
-            case _ =>
-              Some(expression())
-        case _ =>
-          None
+      val body: Option[Expression] =
+        scanner.lookAhead().token match
+          case WvletToken.EQ =>
+            consume(WvletToken.EQ)
+            val t = scanner.lookAhead()
+            t.token match
+              case WvletToken.NATIVE =>
+                val n = consume(WvletToken.NATIVE)
+                Some(NativeExpression(name.fullName, retType, spanFrom(n)))
+              case _ =>
+                Some(expression())
+          case _ =>
+            None
 
-    FunctionDef(Name.termName(name.leafName), args, defScope, retType, body, spanFrom(t))
-  }
+      FunctionDef(Name.termName(name.leafName), args, defScope, retType, body, spanFrom(t))
+    }
 
   /**
     * Parse a partial query body: a chain of query operators without a from clause. Uses
@@ -2730,42 +2770,43 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * }}}
     * `until` is a soft keyword: after each iteration, the loop stops once the query returns a row.
     */
-  def forLoop(): ForLoop = node {
-    val t    = consume(WvletToken.FOR)
-    val name = identifierSingle()
-    consume(WvletToken.IN)
-    // `(<query>)` parses as a parenthesized sub-query expression: keep only the sub-query
-    def unwrap(e: Expression): Expression =
-      e match
-        case ParenthesizedExpression(child, _) =>
-          unwrap(child)
-        case other =>
-          other
-    val iterable = unwrap(expression())
-    val until    =
-      scanner.lookAhead() match
-        case t if t.token == WvletToken.IDENTIFIER && t.str == "until" =>
-          consume(WvletToken.IDENTIFIER)
-          unwrap(expression()) match
-            case s: SubQueryExpression =>
-              Some(s)
-            case other =>
-              throw StatusCode
-                .SYNTAX_ERROR
-                .newException(
-                  s"Expected until (<query>) in a for-loop, but found: ${other.pp}",
-                  other.sourceLocationOfCompilationUnit
-                )
-        case _ =>
-          None
-    consume(WvletToken.L_BRACE)
-    statementBlockDepth += 1
-    val body =
-      try statements()
-      finally statementBlockDepth -= 1
-    consume(WvletToken.R_BRACE)
-    ForLoop(Name.termName(name.leafName), iterable, until, body, spanFrom(t))
-  }
+  def forLoop(): ForLoop =
+    node("'for'") {
+      val t    = consume(WvletToken.FOR)
+      val name = identifierSingle()
+      consume(WvletToken.IN)
+      // `(<query>)` parses as a parenthesized sub-query expression: keep only the sub-query
+      def unwrap(e: Expression): Expression =
+        e match
+          case ParenthesizedExpression(child, _) =>
+            unwrap(child)
+          case other =>
+            other
+      val iterable = unwrap(expression())
+      val until    =
+        scanner.lookAhead() match
+          case t if t.token == WvletToken.IDENTIFIER && t.str == "until" =>
+            consume(WvletToken.IDENTIFIER)
+            unwrap(expression()) match
+              case s: SubQueryExpression =>
+                Some(s)
+              case other =>
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    s"Expected until (<query>) in a for-loop, but found: ${other.pp}",
+                    other.sourceLocationOfCompilationUnit
+                  )
+          case _ =>
+            None
+      consume(WvletToken.L_BRACE)
+      statementBlockDepth += 1
+      val body =
+        try statements()
+        finally statementBlockDepth -= 1
+      consume(WvletToken.R_BRACE)
+      ForLoop(Name.termName(name.leafName), iterable, until, body, spanFrom(t))
+    }
 
   // Whether the parser is inside a `transaction { … }` block, which doesn't nest
   private var inTransactionBlock = false
@@ -2777,75 +2818,80 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * }}}
     * `transaction` is a soft keyword, matched only at statement head before `{`.
     */
-  def transactionBlock(): TransactionBlock = node {
-    val t = consume(WvletToken.IDENTIFIER) // the `transaction` soft keyword
-    if inTransactionBlock then
-      throw StatusCode.SYNTAX_ERROR.newException("transaction blocks don't nest", t.sourceLocation)
-    consume(WvletToken.L_BRACE)
-    statementBlockDepth += 1
-    inTransactionBlock = true
-    val body =
-      try
-        statements()
-      finally
-        statementBlockDepth -= 1
-        inTransactionBlock = false
-    consume(WvletToken.R_BRACE)
-    TransactionBlock(body, rollback = false, spanFrom(t))
-  }
+  def transactionBlock(): TransactionBlock =
+    node("the transaction") {
+      val t = consume(WvletToken.IDENTIFIER) // the `transaction` soft keyword
+      if inTransactionBlock then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException("transaction blocks don't nest", t.sourceLocation)
+      consume(WvletToken.L_BRACE)
+      statementBlockDepth += 1
+      inTransactionBlock = true
+      val body =
+        try
+          statements()
+        finally
+          statementBlockDepth -= 1
+          inTransactionBlock = false
+      consume(WvletToken.R_BRACE)
+      TransactionBlock(body, rollback = false, spanFrom(t))
+    }
 
-  def valDef(): ValDef = node {
-    val t    = consume(WvletToken.VAL)
-    val name = identifier()
+  def valDef(): ValDef =
+    node("the 'val' definition") {
+      val t    = consume(WvletToken.VAL)
+      val name = identifier()
 
-    // Check for table column syntax: val t1(id, val) = [...]
-    val tableColumns: Option[List[NamedType]] =
-      scanner.lookAhead().token match
-        case WvletToken.L_PAREN =>
-          consume(WvletToken.L_PAREN)
-          val columns = namedTypes()
-          consume(WvletToken.R_PAREN)
-          Some(columns)
-        case _ =>
-          None
-
-    val valType: Option[DataType] =
-      if tableColumns.isEmpty then
+      // Check for table column syntax: val t1(id, val) = [...]
+      val tableColumns: Option[List[NamedType]] =
         scanner.lookAhead().token match
-          case WvletToken.COLON =>
-            consume(WvletToken.COLON)
-            val typeName = identifier()
-            Some(DataTypeParser.parseWvlet(typeName.fullName))
+          case WvletToken.L_PAREN =>
+            consume(WvletToken.L_PAREN)
+            val columns = namedTypes()
+            consume(WvletToken.R_PAREN)
+            Some(columns)
           case _ =>
             None
-      else
-        None
 
-    consume(WvletToken.EQ)
-    val expr     = expression()
-    val exprType = expr.dataType
+      val valType: Option[DataType] =
+        if tableColumns.isEmpty then
+          scanner.lookAhead().token match
+            case WvletToken.COLON =>
+              consume(WvletToken.COLON)
+              val typeName = identifier()
+              Some(DataTypeParser.parseWvlet(typeName.fullName))
+            case _ =>
+              None
+        else
+          None
 
-    // Create a SchemaType if table columns are specified
-    val resolvedType =
-      tableColumns match
-        case Some(columns) =>
-          DataType.SchemaType(
-            parent = None,
-            typeName = Name.typeName(name.leafName),
-            columnTypes = columns
-          )
-        case None =>
-          valType.getOrElse(exprType)
+      consume(WvletToken.EQ)
+      val expr     = expression()
+      val exprType = expr.dataType
 
-    ValDef(Name.termName(name.leafName), resolvedType, expr, spanFrom(t))
-  }
+      // Create a SchemaType if table columns are specified
+      val resolvedType =
+        tableColumns match
+          case Some(columns) =>
+            DataType.SchemaType(
+              parent = None,
+              typeName = Name.typeName(name.leafName),
+              columnTypes = columns
+            )
+          case None =>
+            valType.getOrElse(exprType)
 
-  def orderExpr(input: Relation): Sort = node {
-    val t = consume(WvletToken.ORDER)
-    consume(WvletToken.BY)
-    val items = sortItems()
-    Sort(input, items, spanFrom(t))
-  }
+      ValDef(Name.termName(name.leafName), resolvedType, expr, spanFrom(t))
+    }
+
+  def orderExpr(input: Relation): Sort =
+    node("'order by'") {
+      val t = consume(WvletToken.ORDER)
+      consume(WvletToken.BY)
+      val items = sortItems()
+      Sort(input, items, spanFrom(t))
+    }
 
   def sortItems(): List[SortItem] =
     def sortOrder(): Option[SortOrdering] =
@@ -3112,7 +3158,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                 Nil
             MergeAction.Insert(assignments)
           case _ =>
-            unexpected(at)
+            expected("'update', 'delete', or 'insert'", at)
       val clause = MergeClause(kind, cond, action, spanFrom(t))
       MergeClause.validate(clause)
       if columns.nonEmpty then
@@ -3203,87 +3249,89 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.WITH =>
         r = withQuery()
       case _ =>
-        unexpected(t)
+        expected("a query, such as 'from t'", t)
     r
   }
 
-  def withQuery(): Relation = node {
-    def alias(): (NameExpr, Option[List[NamedType]]) =
-      val name                             = identifierSingle()
-      val columns: Option[List[NamedType]] =
-        scanner.lookAhead().token match
-          case WvletToken.L_PAREN =>
-            consume(WvletToken.L_PAREN)
-            val cols = namedTypes()
-            consume(WvletToken.R_PAREN)
-            Some(cols)
-          case _ =>
-            None
-      (name, columns)
-    end alias
-
-    def withExpr(): List[AliasedRelation] =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.WITH =>
-          consume(WvletToken.WITH)
-          val (name, columns) = alias()
-          consume(WvletToken.AS)
-
-          // with query
-          val t2       = scanner.lookAhead()
-          val queryDef =
-            t2.token match
-              case WvletToken.L_BRACE =>
-                consume(WvletToken.L_BRACE)
-                val q = queryBody()
-                consume(WvletToken.R_BRACE)
-                AliasedRelation(q, name, columns, spanFrom(t2))
-                // Read next if exists
-              case WvletToken.L_BRACKET =>
-                val v = arrayValue()
-                AliasedRelation(v, name, columns, spanFrom(t2))
-              case other =>
-                unexpected(t2)
-
+  def withQuery(): Relation =
+    node("'with'") {
+      def alias(): (NameExpr, Option[List[NamedType]]) =
+        val name                             = identifierSingle()
+        val columns: Option[List[NamedType]] =
           scanner.lookAhead().token match
-            case WvletToken.WITH =>
-              queryDef :: withExpr()
-            case other =>
-              List(queryDef)
-        case _ =>
-          unexpected(t)
-    end withExpr
+            case WvletToken.L_PAREN =>
+              consume(WvletToken.L_PAREN)
+              val cols = namedTypes()
+              consume(WvletToken.R_PAREN)
+              Some(cols)
+            case _ =>
+              None
+        (name, columns)
+      end alias
 
-    val t              = scanner.lookAhead()
-    val withStatements = withExpr()
-    val withSpan       = spanFrom(t)
-    val child          = queryBody()
+      def withExpr(): List[AliasedRelation] =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.WITH =>
+            consume(WvletToken.WITH)
+            val (name, columns) = alias()
+            consume(WvletToken.AS)
 
-    def injectWithQuery(input: Relation): Relation =
-      input match
-        case t: TestRelation =>
-          t.copy(child = injectWithQuery(t.child))
-        case body =>
-          val w = WithQuery(false, withStatements, body, withSpan)
-          w
-    end injectWithQuery
+            // with query
+            val t2       = scanner.lookAhead()
+            val queryDef =
+              t2.token match
+                case WvletToken.L_BRACE =>
+                  consume(WvletToken.L_BRACE)
+                  val q = queryBody()
+                  consume(WvletToken.R_BRACE)
+                  AliasedRelation(q, name, columns, spanFrom(t2))
+                  // Read next if exists
+                case WvletToken.L_BRACKET =>
+                  val v = arrayValue()
+                  AliasedRelation(v, name, columns, spanFrom(t2))
+                case other =>
+                  unexpected(t2)
 
-    injectWithQuery(child)
-  }
+            scanner.lookAhead().token match
+              case WvletToken.WITH =>
+                queryDef :: withExpr()
+              case other =>
+                List(queryDef)
+          case _ =>
+            unexpected(t)
+      end withExpr
+
+      val t              = scanner.lookAhead()
+      val withStatements = withExpr()
+      val withSpan       = spanFrom(t)
+      val child          = queryBody()
+
+      def injectWithQuery(input: Relation): Relation =
+        input match
+          case t: TestRelation =>
+            t.copy(child = injectWithQuery(t.child))
+          case body =>
+            val w = WithQuery(false, withStatements, body, withSpan)
+            w
+      end injectWithQuery
+
+      injectWithQuery(child)
+    }
 
   def queryBody(): Relation = node {
     queryBlock(querySingle())
   }
 
-  def fromRelation(): Relation = node {
-    scanner.lookAhead().token match
-      case WvletToken.FROM =>
-        consume(WvletToken.FROM)
-        relation()
-      case _ =>
-        relation()
-  }
+  def fromRelation(): Relation =
+    node("'from'") {
+      scanner.lookAhead().token match
+        case WvletToken.FROM =>
+          consume(WvletToken.FROM)
+          relation()
+        case _ =>
+          relation()
+    }
 
   def relation(): Relation = node {
     val r = pinnedRelation(relationPrimary())
@@ -3362,7 +3410,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         join(input)
       case WvletToken.WHERE =>
         consume(WvletToken.WHERE)
-        val cond = booleanExpression()
+        val cond = reading("'where'")(booleanExpression())
         Filter(input, cond, spanFrom(t))
       case WvletToken.ADD =>
         addColumnsExpr(input)
@@ -3518,38 +3566,39 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val joinOn = joinCriteria()
         Join(joinType, input, right, joinOn, isAsOfJoin, spanFrom(t))
       case _ =>
-        unexpected(t)
+        expected("'join'", t)
     end match
   }
 
-  def joinCriteria(): JoinCriteria = node {
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.ON =>
-        consume(WvletToken.ON)
-        val cond = booleanExpression()
-        cond match
-          case i: Identifier =>
-            val joinKeys = List.newBuilder[NameExpr]
-            joinKeys += i
+  def joinCriteria(): JoinCriteria =
+    node("the join condition") {
+      val t = scanner.lookAhead()
+      t.token match
+        case WvletToken.ON =>
+          consume(WvletToken.ON)
+          val cond = booleanExpression()
+          cond match
+            case i: Identifier =>
+              val joinKeys = List.newBuilder[NameExpr]
+              joinKeys += i
 
-            def nextKey: Unit =
-              val la = scanner.lookAhead()
-              la.token match
-                case WvletToken.COMMA =>
-                  consume(WvletToken.COMMA)
-                  val k = identifier()
-                  joinKeys += k
-                  nextKey
-                case other =>
-            // stop the search
-            nextKey
-            JoinUsing(joinKeys.result(), spanFrom(t))
-          case _ =>
-            JoinOn(cond, spanFrom(t))
-      case _ =>
-        NoJoinCriteria
-  }
+              def nextKey: Unit =
+                val la = scanner.lookAhead()
+                la.token match
+                  case WvletToken.COMMA =>
+                    consume(WvletToken.COMMA)
+                    val k = identifier()
+                    joinKeys += k
+                    nextKey
+                  case other =>
+              // stop the search
+              nextKey
+              JoinUsing(joinKeys.result(), spanFrom(t))
+            case _ =>
+              JoinOn(cond, spanFrom(t))
+        case _ =>
+          NoJoinCriteria
+    }
 
   /**
     * Parses an optional `to left` or `to right` direction, used by `add` and `shift`. Returns true
@@ -3568,7 +3617,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             consume(WvletToken.RIGHT)
             false
           case _ =>
-            unexpected(tt)
+            expected("'left' or 'right'", tt)
       case _ =>
         defaultLeft
 
@@ -3576,21 +3625,23 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * Parses `add exprs`, `add to right exprs`, and `add to left exprs`. Columns go to the right by
     * default; `add to left` places them before the input columns.
     */
-  def addColumnsExpr(input: Relation): Relation = node {
-    val t      = consume(WvletToken.ADD)
-    val toLeft = toLeftOrRight(defaultLeft = false)
-    val items  = itemsOf(t)(selectItems())
-    if toLeft then
-      PrependColumnsToRelation(input, items, spanFrom(t))
-    else
-      AddColumnsToRelation(input, items, spanFrom(t))
-  }
+  def addColumnsExpr(input: Relation): Relation =
+    node("'add'") {
+      val t      = consume(WvletToken.ADD)
+      val toLeft = toLeftOrRight(defaultLeft = false)
+      val items  = itemsOf(t)(selectItems())
+      if toLeft then
+        PrependColumnsToRelation(input, items, spanFrom(t))
+      else
+        AddColumnsToRelation(input, items, spanFrom(t))
+    }
 
-  def excludeColumnExpr(input: Relation): ExcludeColumnsFromRelation = node {
-    val t     = consume(WvletToken.EXCLUDE)
-    val items = itemsOf(t)(columnList())
-    ExcludeColumnsFromRelation(input, items, spanFrom(t))
-  }
+  def excludeColumnExpr(input: Relation): ExcludeColumnsFromRelation =
+    node("'exclude'") {
+      val t     = consume(WvletToken.EXCLUDE)
+      val items = itemsOf(t)(columnList())
+      ExcludeColumnsFromRelation(input, items, spanFrom(t))
+    }
 
   /**
     * Items separated by commas; a trailing comma is allowed. An item needs a comma before it, since
@@ -3617,9 +3668,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     if items.isEmpty then
       val end  = lastToken.offset + lastToken.length
       val name = src.getContent.slice(op.offset, end).mkString.stripSuffix(",").trim
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(s"`${name}` needs at least one item after it", op.sourceLocation)
+      syntaxError(s"'${name}' needs at least one item after it", op.span)
     items
 
   private def columnList(): List[Identifier] =
@@ -3687,178 +3736,186 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           RenameColumnsFromRelation(input, items.result(), spanFrom(t))
         end if
       case _ =>
-        unexpected(first)
+        expected("a column name", first)
     end match
   end renameColumnOrStatement
 
-  def renameColumnExpr(relation: Relation): RenameColumnsFromRelation = node {
-    val t     = consume(WvletToken.RENAME)
-    val items = List.newBuilder[Alias]
+  def renameColumnExpr(relation: Relation): RenameColumnsFromRelation =
+    node("'rename'") {
+      val t     = consume(WvletToken.RENAME)
+      val items = List.newBuilder[Alias]
 
-    def item(): Alias =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
-          val name = qualifiedColumn(identifierSingle())
-          consume(WvletToken.AS)
-          val alias = identifierSingle()
-          Alias(alias, name, spanFrom(t))
-        case _ =>
-          unexpected(t)
+      def item(): Alias =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
+            val name = qualifiedColumn(identifierSingle())
+            consume(WvletToken.AS)
+            val alias = identifierSingle()
+            Alias(alias, name, spanFrom(t))
+          case _ =>
+            expected("a column name", t)
 
-    def nextItem(): Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          nextItem()
-        case token if WvletToken.isQueryDelimiter(token) =>
-        // finish
-        case t if t.tokenType == TokenType.Keyword =>
-        // finish
-        case _ =>
-          items += item()
-          nextItem()
+      def nextItem(): Unit =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            nextItem()
+          case token if WvletToken.isQueryDelimiter(token) =>
+          // finish
+          case t if t.tokenType == TokenType.Keyword =>
+          // finish
+          case _ =>
+            items += item()
+            nextItem()
 
-    nextItem()
-    RenameColumnsFromRelation(relation, itemsOf(t)(items.result()), spanFrom(t))
-  }
+      nextItem()
+      RenameColumnsFromRelation(relation, itemsOf(t)(items.result()), spanFrom(t))
+    }
 
-  def shiftColumnsExpr(input: Relation): ShiftColumns = node {
-    val t = consume(WvletToken.SHIFT)
+  def shiftColumnsExpr(input: Relation): ShiftColumns =
+    node("'shift'") {
+      val t = consume(WvletToken.SHIFT)
 
-    val isLeftShift = toLeftOrRight(defaultLeft = true)
+      val isLeftShift = toLeftOrRight(defaultLeft = true)
 
-    val items =
-      itemsOf(t) {
-        commaSeparated(_.tokenType != TokenType.Keyword)(() => qualifiedColumn(identifierSingle()))
-      }
-    ShiftColumns(input, isLeftShift, items, spanFrom(t))
-  }
+      val items =
+        itemsOf(t) {
+          commaSeparated(_.tokenType != TokenType.Keyword)(() =>
+            qualifiedColumn(identifierSingle())
+          )
+        }
+      ShiftColumns(input, isLeftShift, items, spanFrom(t))
+    }
 
-  def groupByExpr(input: Relation): GroupBy = node {
-    val t = consume(WvletToken.GROUP)
-    consume(WvletToken.BY)
-    // With no keys, all rows are one group. SQL's HAVING without GROUP BY is converted to this
-    val items = groupByItemList()
-    GroupBy(input, items, spanFrom(t))
-  }
+  def groupByExpr(input: Relation): GroupBy =
+    node("'group by'") {
+      val t = consume(WvletToken.GROUP)
+      consume(WvletToken.BY)
+      // With no keys, all rows are one group. SQL's HAVING without GROUP BY is converted to this
+      val items = groupByItemList()
+      GroupBy(input, items, spanFrom(t))
+    }
 
-  def aggExpr(input: Relation): Agg = node {
-    def findGroupingKeys(r: Relation): List[GroupingKey] =
-      r match
-        case g: GroupBy =>
-          GroupedRows.keysOf(g.groupingKeys)
-        case f: FilteringRelation =>
-          findGroupingKeys(f.child)
-        case _ =>
-          Nil
-    end findGroupingKeys
+  def aggExpr(input: Relation): Agg =
+    node("'agg'") {
+      def findGroupingKeys(r: Relation): List[GroupingKey] =
+        r match
+          case g: GroupBy =>
+            GroupedRows.keysOf(g.groupingKeys)
+          case f: FilteringRelation =>
+            findGroupingKeys(f.child)
+          case _ =>
+            Nil
+      end findGroupingKeys
 
-    val t            = consume(WvletToken.AGG)
-    val groupingKeys = findGroupingKeys(input)
-      .zipWithIndex
-      .map { case (g, i) =>
-        val key = UnquotedIdentifier(s"_${i + 1}", g.span)
-        SingleColumn(key, key, g.span)
-      }
-    // report _1, _2, agg_expr...
-    val items = itemsOf(t)(selectItems())
-    Agg(input, groupingKeys, items, spanFrom(t))
-  }
+      val t            = consume(WvletToken.AGG)
+      val groupingKeys = findGroupingKeys(input)
+        .zipWithIndex
+        .map { case (g, i) =>
+          val key = UnquotedIdentifier(s"_${i + 1}", g.span)
+          SingleColumn(key, key, g.span)
+        }
+      // report _1, _2, agg_expr...
+      val items = itemsOf(t)(selectItems())
+      Agg(input, groupingKeys, items, spanFrom(t))
+    }
 
   def countExpr(input: Relation): Count = node {
     val t = consume(WvletToken.COUNT)
     Count(input, spanFrom(t))
   }
 
-  def pivotExpr(input: Relation): Pivot = node {
-    def pivotValues: List[Literal] =
-      val values = List.newBuilder[Literal]
+  def pivotExpr(input: Relation): Pivot =
+    node("'pivot'") {
+      def pivotValues: List[Literal] =
+        val values = List.newBuilder[Literal]
 
-      def nextValue: Unit =
+        def nextValue: Unit =
+          val t = scanner.lookAhead()
+          t.token match
+            case WvletToken.COMMA =>
+              consume(WvletToken.COMMA)
+              nextValue
+            case WvletToken.R_PAREN =>
+            // ok
+            case _ =>
+              val e = literal()
+              values += e
+              nextValue
+        end nextValue
+
+        nextValue
+        values.result()
+      end pivotValues
+
+      def pivotKeys: List[PivotKey] =
         val t = scanner.lookAhead()
+        t.token match
+          case id if id.isIdentifier =>
+            val pivotKey = identifierSingle()
+            scanner.lookAhead().token match
+              case WvletToken.IN =>
+                consume(WvletToken.IN)
+                consume(WvletToken.L_PAREN)
+                val values = pivotValues
+                consume(WvletToken.R_PAREN)
+                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys
+              case _ =>
+                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            pivotKeys
+          case _ =>
+            Nil
+      end pivotKeys
+
+      val t = consume(WvletToken.PIVOT)
+      consume(WvletToken.ON)
+      val keys = itemsOf(t)(pivotKeys)
+
+      val groupByItems =
+        scanner.lookAhead().token match
+          case WvletToken.GROUP =>
+            val g = consume(WvletToken.GROUP)
+            consume(WvletToken.BY)
+            itemsOf(g)(groupByItemList())
+          case _ =>
+            Nil
+      Pivot(input, keys, groupByItems, spanFrom(t))
+    }
+
+  def unpivotExpr(input: Relation): Unpivot =
+    node("'unpivot'") {
+      def identifiers(): List[Identifier] =
+        val id = identifierSingle()
+        val t  = scanner.lookAhead()
         t.token match
           case WvletToken.COMMA =>
             consume(WvletToken.COMMA)
-            nextValue
-          case WvletToken.R_PAREN =>
-          // ok
+            id :: identifiers()
           case _ =>
-            val e = literal()
-            values += e
-            nextValue
-      end nextValue
+            List(id)
 
-      nextValue
-      values.result()
-    end pivotValues
+      def unpivotKey(): UnpivotKey =
+        val startSpan = scanner.lookAhead().span
+        // Check if FOR token appears first (optional value column syntax)
+        val (valueColumn, unpivotColumn) =
+          val valueCol =
+            scanner.lookAhead().token match
+              case WvletToken.FOR =>
+                None
+              case _ =>
+                Some(identifierSingle())
+          consume(WvletToken.FOR)
+          val unpivotCol = identifierSingle()
+          (valueCol, unpivotCol)
 
-    def pivotKeys: List[PivotKey] =
-      val t = scanner.lookAhead()
-      t.token match
-        case id if id.isIdentifier =>
-          val pivotKey = identifierSingle()
-          scanner.lookAhead().token match
-            case WvletToken.IN =>
-              consume(WvletToken.IN)
-              consume(WvletToken.L_PAREN)
-              val values = pivotValues
-              consume(WvletToken.R_PAREN)
-              PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys
-            case _ =>
-              PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          pivotKeys
-        case _ =>
-          Nil
-    end pivotKeys
-
-    val t = consume(WvletToken.PIVOT)
-    consume(WvletToken.ON)
-    val keys = itemsOf(t)(pivotKeys)
-
-    val groupByItems =
-      scanner.lookAhead().token match
-        case WvletToken.GROUP =>
-          val g = consume(WvletToken.GROUP)
-          consume(WvletToken.BY)
-          itemsOf(g)(groupByItemList())
-        case _ =>
-          Nil
-    Pivot(input, keys, groupByItems, spanFrom(t))
-  }
-
-  def unpivotExpr(input: Relation): Unpivot = node {
-    def identifiers(): List[Identifier] =
-      val id = identifierSingle()
-      val t  = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          id :: identifiers()
-        case _ =>
-          List(id)
-
-    def unpivotKey(): UnpivotKey =
-      val startSpan = scanner.lookAhead().span
-      // Check if FOR token appears first (optional value column syntax)
-      val (valueColumn, unpivotColumn) =
-        val valueCol =
-          scanner.lookAhead().token match
-            case WvletToken.FOR =>
-              None
-            case _ =>
-              Some(identifierSingle())
-        consume(WvletToken.FOR)
-        val unpivotCol = identifierSingle()
-        (valueCol, unpivotCol)
-
-      consume(WvletToken.IN)
-      consume(WvletToken.L_PAREN)
-      val targetColumns = identifiers()
-      consume(WvletToken.R_PAREN)
+        consume(WvletToken.IN)
+        consume(WvletToken.L_PAREN)
+        val targetColumns = identifiers()
+        consume(WvletToken.R_PAREN)
 //      val includeNulls =
 //        scanner.lookAhead().token match
 //          case WvletToken.WITH =>
@@ -3867,19 +3924,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 //            true
 //          case _ =>
 //            false
-      UnpivotKey(
-        valueColumn,
-        unpivotColumn,
-        targetColumns,
-        // includeNulls,
-        spanFrom(startSpan)
-      )
-    end unpivotKey
+        UnpivotKey(
+          valueColumn,
+          unpivotColumn,
+          targetColumns,
+          // includeNulls,
+          spanFrom(startSpan)
+        )
+      end unpivotKey
 
-    val t   = consume(WvletToken.UNPIVOT)
-    val key = unpivotKey()
-    Unpivot(input, key, spanFrom(t))
-  }
+      val t   = consume(WvletToken.UNPIVOT)
+      val key = unpivotKey()
+      Unpivot(input, key, spanFrom(t))
+    }
 
   def groupByItemList(): List[GroupingKey] =
     commaSeparated(_.canStartSelectItem) { () =>
@@ -3888,25 +3945,26 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
     }
 
-  def selectExpr(input: Relation): Relation = node {
-    val t             = consume(WvletToken.SELECT)
-    def proj: Project =
-      val items = itemsOf(t)(selectItems())
-      Project(input, items, spanFrom(t))
+  def selectExpr(input: Relation): Relation =
+    node("'select'") {
+      val t             = consume(WvletToken.SELECT)
+      def proj: Project =
+        val items = itemsOf(t)(selectItems())
+        Project(input, items, spanFrom(t))
 
-    scanner.lookAhead().token match
-      case WvletToken.DISTINCT =>
-        val t1 = consume(WvletToken.DISTINCT)
-        Distinct(proj, t1.span)
-      case WvletToken.AS =>
-        // select as
-        consume(WvletToken.AS)
-        val alias = identifier()
-        val rel   = SelectAsAlias(input, alias, spanFrom(t))
-        rel
-      case _ =>
-        proj
-  }
+      scanner.lookAhead().token match
+        case WvletToken.DISTINCT =>
+          val t1 = consume(WvletToken.DISTINCT)
+          Distinct(proj, t1.span)
+        case WvletToken.AS =>
+          // select as
+          consume(WvletToken.AS)
+          val alias = identifier()
+          val rel   = SelectAsAlias(input, alias, spanFrom(t))
+          rel
+        case _ =>
+          proj
+    }
 
   def selectItems(): List[Attribute] = commaSeparated(_.canStartSelectItem)(() => selectItem())
 
@@ -3998,7 +4056,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             case Sign.Negative =>
               -l.value
         case _ =>
-          unexpected(t)
+          expected("an integer", t)
 
     def frameBound(n: Long): FrameBound =
       if n == 0 then
@@ -4053,70 +4111,81 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   end window
 
-  def limitExpr(input: Relation): Relation = node {
-    val t = consume(WvletToken.LIMIT)
-    expression() match
-      case n: LongLiteral =>
-        Limit(input, n, spanFrom(t))
-      case e =>
-        // A val, model argument, or def parameter is bound later; GenSQL.expand folds it
-        UnresolvedLimit(input, e, spanFrom(t))
-  }
+  def limitExpr(input: Relation): Relation =
+    node("'limit'") {
+      val t = consume(WvletToken.LIMIT)
+      expression() match
+        case n: LongLiteral =>
+          Limit(input, n, spanFrom(t))
+        case e =>
+          // A val, model argument, or def parameter is bound later; GenSQL.expand folds it
+          UnresolvedLimit(input, e, spanFrom(t))
+    }
 
-  def testExpr(input: Relation): Relation = node {
-    val t    = consume(WvletToken.TEST)
-    val item = expression()
-    TestRelation(input, item, spanFrom(t))
-  }
+  def testExpr(input: Relation): Relation =
+    node("'test'") {
+      val t    = consume(WvletToken.TEST)
+      val item = expression()
+      TestRelation(input, item, spanFrom(t))
+    }
 
-  def sampleExpr(input: Relation): Sample = node {
-    def samplingSize: SamplingSize =
-      val t = scanner.lookAhead()
-      t.token match
+  def sampleExpr(input: Relation): Sample =
+    node("'sample'") {
+      def samplingSize: SamplingSize =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.INTEGER_LITERAL =>
+            val n  = consume(WvletToken.INTEGER_LITERAL)
+            val t2 = scanner.lookAhead()
+            t2.token match
+              case WvletToken.MOD =>
+                consume(WvletToken.MOD)
+                SamplingSize.Percentage(n.str.toDouble)
+              case _ =>
+                SamplingSize.Rows(n.str.toInt)
+          case WvletToken.DOUBLE_LITERAL | WvletToken.FLOAT_LITERAL | WvletToken.DECIMAL_LITERAL =>
+            val n = consume(t.token)
+            consume(WvletToken.MOD)
+            SamplingSize.Percentage(n.str.toDouble)
+          case _ =>
+            expected("a number of rows, or a percentage", t)
+      end samplingSize
+
+      val t  = consume(WvletToken.SAMPLE)
+      val st = scanner.lookAhead()
+      st.token match
+        case WvletToken.IDENTIFIER =>
+          consume(WvletToken.IDENTIFIER)
+          val method: Option[SamplingMethod] = Try(SamplingMethod.valueOf(st.str.toLowerCase))
+            .toOption
+            .orElse {
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"Unknown sampling method '${st.str}'. Use one of ${SamplingMethod
+                      .values
+                      .mkString(", ")}",
+                  st.sourceLocation
+                )
+            }
+          consume(WvletToken.L_PAREN)
+          val size = samplingSize
+          if method.contains(SamplingMethod.rendezvous) then
+            rendezvousSample(input, size, t)
+          else
+            consume(WvletToken.R_PAREN)
+            Sample(input, method, size, spanFrom(t))
         case WvletToken.INTEGER_LITERAL =>
-          val n  = consume(WvletToken.INTEGER_LITERAL)
-          val t2 = scanner.lookAhead()
-          t2.token match
-            case WvletToken.MOD =>
-              consume(WvletToken.MOD)
-              SamplingSize.Percentage(n.str.toDouble)
-            case _ =>
-              SamplingSize.Rows(n.str.toInt)
-        case WvletToken.DOUBLE_LITERAL | WvletToken.FLOAT_LITERAL | WvletToken.DECIMAL_LITERAL =>
-          val n = consume(t.token)
-          consume(WvletToken.MOD)
-          SamplingSize.Percentage(n.str.toDouble)
+          val size = samplingSize
+          Sample(input, None, size, spanFrom(t))
+        case WvletToken.FLOAT_LITERAL | WvletToken.DOUBLE_LITERAL | WvletToken.DECIMAL_LITERAL =>
+          val size = samplingSize
+          // Use system sampling by default for percentage sampling
+          Sample(input, Some(SamplingMethod.system), size, spanFrom(t))
         case _ =>
-          unexpected(t)
-    end samplingSize
-
-    val t  = consume(WvletToken.SAMPLE)
-    val st = scanner.lookAhead()
-    st.token match
-      case WvletToken.IDENTIFIER =>
-        consume(WvletToken.IDENTIFIER)
-        val method: Option[SamplingMethod] = Try(SamplingMethod.valueOf(st.str.toLowerCase))
-          .toOption
-          .orElse {
-            unexpected(st)
-          }
-        consume(WvletToken.L_PAREN)
-        val size = samplingSize
-        if method.contains(SamplingMethod.rendezvous) then
-          rendezvousSample(input, size, t)
-        else
-          consume(WvletToken.R_PAREN)
-          Sample(input, method, size, spanFrom(t))
-      case WvletToken.INTEGER_LITERAL =>
-        val size = samplingSize
-        Sample(input, None, size, spanFrom(t))
-      case WvletToken.FLOAT_LITERAL | WvletToken.DOUBLE_LITERAL | WvletToken.DECIMAL_LITERAL =>
-        val size = samplingSize
-        // Use system sampling by default for percentage sampling
-        Sample(input, Some(SamplingMethod.system), size, spanFrom(t))
-      case _ =>
-        unexpected(st)
-  }
+          expected("a number of rows, a percentage, or a sampling method", st)
+      end match
+    }
 
   /**
     * The rest of `sample rendezvous(p%[, seed = n]) by key, ...` or `sample rendezvous(k[, seed =
@@ -4139,7 +4208,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           consume(WvletToken.COMMA)
           val name = consume(WvletToken.IDENTIFIER)
           if name.str != "seed" then
-            unexpected(name)
+            expected("'seed'", name)
           consume(WvletToken.EQ)
           val negative =
             scanner.lookAhead().token match
@@ -4238,7 +4307,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.L_BRACKET =>
         arrayValue()
       case _ =>
-        unexpected(t)
+        expected("a table, a model, a file, or a query", t)
     end match
   }
 
@@ -4440,7 +4509,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                   NotIn(expr, valueList, spanFrom(t))
             valueExpressionRest(notIn)
           case other =>
-            unexpected(t2)
+            expected("'like', 'in', or 'between'", t2)
       case WvletToken.BETWEEN =>
         consume(WvletToken.BETWEEN)
         val left = additiveExpression()
@@ -4479,7 +4548,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               else
                 TestType.ShouldContain
             case _ =>
-              unexpected(t)
+              expected("'be' or 'contain'", t)
         val isContain = testType == TestType.ShouldContain || testType == TestType.ShouldNotContain
         rowBagAllowed = !isContain && scanner.lookAhead().token == WvletToken.L_BRACE
         val right = booleanExpression()
@@ -4543,7 +4612,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           Exists(SubQueryExpression(q, q.span), spanFrom(t))
         case WvletToken.IF =>
           consume(WvletToken.IF)
-          val cond = booleanExpression()
+          val cond = reading("the 'if' expression")(booleanExpression())
           consume(WvletToken.THEN)
           val thenExpr = expression()
           consume(WvletToken.ELSE)
@@ -4596,7 +4665,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           if !nextExpression then
             // If nextExpression returned false, we encountered an unexpected token
             val t2 = scanner.lookAhead()
-            unexpected(t2)
+            expectedToken(WvletToken.R_PAREN, t2)
           consume(WvletToken.R_PAREN)
           val args = exprs.result()
 
@@ -4623,7 +4692,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           // For count(*), concat(...) expressions
           identifier()
         case _ =>
-          unexpected(t)
+          expected("a value", t)
     primaryExpressionRest(expr)
 
   }
@@ -4664,35 +4733,38 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           nextValue
         case WvletToken.R_BRACKET =>
         // ok
-        case _ =>
+        case WvletToken.L_BRACKET =>
           values += array()
           nextValue
+        case _ =>
+          expected("',' or ']'", t)
 
     nextValue
     consume(WvletToken.R_BRACKET)
     Values(values.result(), EmptyRelationType, spanFrom(t))
   }
 
-  def array(): ArrayConstructor = node {
-    val t        = consume(WvletToken.L_BRACKET)
-    val elements = List.newBuilder[Expression]
+  def array(): ArrayConstructor =
+    node("the list") {
+      val t        = consume(WvletToken.L_BRACKET)
+      val elements = List.newBuilder[Expression]
 
-    def nextElement: Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          nextElement
-        case WvletToken.R_BRACKET =>
-        // ok
-        case _ =>
-          elements += expression()
-          nextElement
+      def nextElement: Unit =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            nextElement
+          case WvletToken.R_BRACKET =>
+          // ok
+          case _ =>
+            elements += expression()
+            nextElement
 
-    nextElement
-    consume(WvletToken.R_BRACKET)
-    ArrayConstructor(elements.result(), spanFrom(t))
-  }
+      nextElement
+      consume(WvletToken.R_BRACKET)
+      ArrayConstructor(elements.result(), spanFrom(t))
+    }
 
   // Whether the next brace may start the rows of a test in any order
   private var rowBagAllowed = false
@@ -4719,61 +4791,63 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     RowBag(rows.result(), spanFrom(lBraceToken))
   }
 
-  def struct(lBraceToken: TokenData[WvletToken]): StructValue = node {
-    val fields = List.newBuilder[StructField]
+  def struct(lBraceToken: TokenData[WvletToken]): StructValue =
+    node("the struct value") {
+      val fields = List.newBuilder[StructField]
 
-    def nextField: Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          nextField
-        case WvletToken.R_BRACE =>
-        // ok
-        case s if s.isStringLiteral =>
-          val name = consumeToken().str
-          consume(WvletToken.COLON)
-          val value = expression()
-          fields += StructField(name, value, spanFrom(t))
-          nextField
-        case s if s.isStringStart =>
-          val name = identifier()
-          consume(WvletToken.COLON)
-          val value = expression()
-          fields += StructField(name.fullName, value, spanFrom(t))
-          nextField
-        case _ =>
-          unexpected(t)
+      def nextField: Unit =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            nextField
+          case WvletToken.R_BRACE =>
+          // ok
+          case s if s.isStringLiteral =>
+            val name = consumeToken().str
+            consume(WvletToken.COLON)
+            val value = expression()
+            fields += StructField(name, value, spanFrom(t))
+            nextField
+          case s if s.isStringStart =>
+            val name = identifier()
+            consume(WvletToken.COLON)
+            val value = expression()
+            fields += StructField(name.fullName, value, spanFrom(t))
+            nextField
+          case _ =>
+            expected("a field name", t)
 
-    nextField
-    consume(WvletToken.R_BRACE)
-    StructValue(fields.result(), spanFrom(lBraceToken))
-  }
+      nextField
+      consume(WvletToken.R_BRACE)
+      StructValue(fields.result(), spanFrom(lBraceToken))
+    }
 
-  def map(): MapValue = node {
-    val entries = List.newBuilder[MapEntry]
+  def map(): MapValue =
+    node("the map value") {
+      val entries = List.newBuilder[MapEntry]
 
-    def nextEntry: Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          nextEntry
-        case WvletToken.R_BRACE =>
-        // ok
-        case _ =>
-          val key = identifier()
-          consume(WvletToken.COLON)
-          val value = expression()
-          entries += MapEntry(key, value, spanFrom(t))
-          nextEntry
+      def nextEntry: Unit =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            nextEntry
+          case WvletToken.R_BRACE =>
+          // ok
+          case _ =>
+            val key = identifier()
+            consume(WvletToken.COLON)
+            val value = expression()
+            entries += MapEntry(key, value, spanFrom(t))
+            nextEntry
 
-    val t = consume(WvletToken.MAP)
-    consume(WvletToken.L_BRACE)
-    nextEntry
-    consume(WvletToken.R_BRACE)
-    MapValue(entries.result(), spanFrom(t))
-  }
+      val t = consume(WvletToken.MAP)
+      consume(WvletToken.L_BRACE)
+      nextEntry
+      consume(WvletToken.R_BRACE)
+      MapValue(entries.result(), spanFrom(t))
+    }
 
   def dataType(): DataType =
     val tpe    = identifier().fullName
@@ -4812,7 +4886,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.DECIMAL_LITERAL =>
           DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
         case WvletToken.EXP_LITERAL =>
-          val value = removeUnderscore(t.str).toDoubleOption.getOrElse(unexpected(t))
+          val value = removeUnderscore(t.str)
+            .toDoubleOption
+            .getOrElse {
+              syntaxError("The exponent of a number has no digits", t.span)
+            }
           DoubleLiteral(value, t.str, spanFrom(t))
         case WvletToken.SINGLE_QUOTE_STRING =>
           SingleQuoteString(t.str, spanFrom(t))
@@ -4821,54 +4899,55 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case WvletToken.TRIPLE_QUOTE_STRING =>
           TripleQuoteString(t.str, spanFrom(t))
         case _ =>
-          unexpected(t)
+          expected("a literal value", t)
 
     literalRest(l)
   }
 
-  def interpolatedString(): InterpolatedString = node {
-    val prefix        = consumeToken()
-    val isTripleQuote =
-      prefix.token match
-        case WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX =>
-          true
-        case WvletToken.STRING_INTERPOLATION_PREFIX =>
-          false
-        case _ =>
-          unexpected(prefix)
-    val prefixNode = ResolvedIdentifier(prefix.str, NoType, prefix.span)
-    val parts      = List.newBuilder[Expression]
+  def interpolatedString(): InterpolatedString =
+    node("the string") {
+      val prefix        = consumeToken()
+      val isTripleQuote =
+        prefix.token match
+          case WvletToken.TRIPLE_QUOTE_INTERPOLATION_PREFIX =>
+            true
+          case WvletToken.STRING_INTERPOLATION_PREFIX =>
+            false
+          case _ =>
+            unexpected(prefix)
+      val prefixNode = ResolvedIdentifier(prefix.str, NoType, prefix.span)
+      val parts      = List.newBuilder[Expression]
 
-    def nextPart(): Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.STRING_PART =>
-          val part = consume(WvletToken.STRING_PART)
-          parts += StringPart(part.str, part.span)
-          nextPart()
-        case WvletToken.DOLLAR =>
-          consume(WvletToken.DOLLAR)
-          consume(WvletToken.L_BRACE)
-          val expr = expression()
-          consume(WvletToken.R_BRACE)
-          parts += expr
-          nextPart()
-        case _ =>
+      def nextPart(): Unit =
+        val t = scanner.lookAhead()
+        t.token match
+          case WvletToken.STRING_PART =>
+            val part = consume(WvletToken.STRING_PART)
+            parts += StringPart(part.str, part.span)
+            nextPart()
+          case WvletToken.DOLLAR =>
+            consume(WvletToken.DOLLAR)
+            consume(WvletToken.L_BRACE)
+            val expr = expression()
+            consume(WvletToken.R_BRACE)
+            parts += expr
+            nextPart()
+          case _ =>
 
-    if scanner.lookAhead().token == WvletToken.STRING_PART then
-      nextPart()
-    else if scanner.lookAhead().token.isStringLiteral then
-      val part = consumeToken()
-      parts += StringPart(part.str, part.span)
+      if scanner.lookAhead().token == WvletToken.STRING_PART then
+        nextPart()
+      else if scanner.lookAhead().token.isStringLiteral then
+        val part = consumeToken()
+        parts += StringPart(part.str, part.span)
 
-    InterpolatedString(
-      prefixNode,
-      parts.result(),
-      DataType.UnknownType,
-      isTripleQuote = isTripleQuote,
-      spanFrom(prefix)
-    )
-  }
+      InterpolatedString(
+        prefixNode,
+        parts.result(),
+        DataType.UnknownType,
+        isTripleQuote = isTripleQuote,
+        spanFrom(prefix)
+      )
+    }
 
   def interpolatedBackquoteString(): BackquoteInterpolatedIdentifier = node {
     val prefix     = consume(WvletToken.BACKQUOTE_INTERPOLATION_PREFIX)
@@ -4910,7 +4989,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case n: NameExpr =>
         n
       case other =>
-        unexpected(other)
+        syntaxError(s"Expected a name, but found ${quoted(other.span)}", other.span)
   }
 
   def primaryExpressionRest(expr: Expression): Expression = node {
@@ -4953,7 +5032,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             val f = FunctionApply(n, args, w, None, None, spanFrom(t))
             primaryExpressionRest(f)
           case _ =>
-            unexpected(expr)
+            syntaxError(s"${quoted(expr.span)} is not the name of a function", expr.span)
       case WvletToken.L_BRACKET =>
         consume(WvletToken.L_BRACKET)
         val index = expression()
@@ -5292,7 +5371,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.TRIPLE_QUOTE_STRING =>
         TripleQuoteString(t.str, t.span)
       case other =>
-        unexpected(t)
+        expected("text in quotes", t)
   }
 
 end WvletParser

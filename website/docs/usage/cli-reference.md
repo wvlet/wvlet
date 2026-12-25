@@ -71,6 +71,19 @@ wvlet compile -f query.wv --target trino
 
 ```
 
+#### Syntax errors
+
+A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write.
+
+```text
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.wv:1:20
+   |
+ 1 | from t select count(a
+   |                    ^ opened here
+   = hint: add ')' after a
+```
+
 ### `wvlet catalog import`
 
 *JVM CLI.* Import database table schemas as Wvlet type definitions, and engine functions as Wvlet
