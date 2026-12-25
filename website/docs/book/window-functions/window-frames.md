@@ -65,7 +65,7 @@ Now day 2 has the previous amount 10. Both queries return three days, and only t
 A window function computes a value for each row from a set of rows, and the result keeps every row:
 
 - `over (partition by ...)` puts the rows with the same key in the window.
-- `over (order by ...)` puts the rows up to the current one in the window. `rows` limits it to nearby rows.
+- `over (order by ...)` puts the rows up to the current one, and the rows tied with it, in the window. `rows` limits it to nearby rows.
 - `lag` and `lead` return a value from the previous or the next row.
 - To keep the top rows of each group, compute `row_number` in an `add` line and filter on the next line.
 - A window contains only rows that the line above returns.

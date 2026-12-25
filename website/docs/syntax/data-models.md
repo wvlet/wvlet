@@ -1,5 +1,5 @@
 ---
-description: "Name and reuse Wvlet queries: val for values and inline tables, with for subqueries, select as for session results, .wv files, data models with parameters, functions and query fragments, and models pinned to a connector."
+description: "Name and reuse Wvlet queries: val for values and inline tables, with for subqueries, select as for queries of a session, .wv files, data models with parameters, functions and query fragments, and models pinned to a connector."
 sidebar_label: Naming and Reusing Queries
 ---
 
@@ -16,7 +16,7 @@ Once a query works, you will want to use its result again: in the next line of t
 | --- | --- | --- |
 | a value or a few rows | `val name = ...` | the rest of the file or session |
 | a subquery | `with name as { ... }` | the query that follows |
-| a query result | `select as name` | the rest of the session |
+| the query you just wrote | `select as name` | the rest of the session |
 | a query | a `.wv` file, read with `from 'file.wv'` | any query in the working folder |
 | a query, with parameters | `model name(params) = { ... }` | every file in the working folder |
 | an expression or a few steps | `def name(params) = ...` | every file in the working folder |
@@ -119,9 +119,9 @@ agg
 
 On the Wvlet engine, a `with` subquery that a query reads several times is computed once.
 
-## Name a result with select as
+## Name a query with select as {#name-a-result-with-select-as}
 
-`select as name` at the end of a query names its result, and later queries in the session read it like a table:
+`select as name` at the end of a query names the query, and later queries in the session read it like a table:
 
 ```wvlet run
 from tpch.tiny.customer
@@ -132,7 +132,7 @@ from domestic_customer
 limit 5
 ```
 
-Unlike SQL views, which are registered in the system catalog, named query results are available only in the current scope, such as the current `wvlet` shell session. To keep a result after the session, save it as a table; see [Managing Tables and Schemas](./table-management.md).
+The name stands for the query, as the name of a [model](#define-a-model) does. The query runs again each time you read the name, so it returns the current rows of its tables, and `random()` returns a new number. Unlike SQL views, which are registered in the system catalog, the name is available only in the current scope, such as the current `wvlet` shell session. To keep the rows of a result, save it as a table; see [Managing Tables and Schemas](./table-management.md).
 
 ## Save a query in a .wv file {#save-a-query-in-a-wv-file}
 

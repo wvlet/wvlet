@@ -207,7 +207,7 @@ Native statements for schemas, tables, and views; see [Managing Tables and Schem
 | --- | --- | --- |
 | `val name = expr` | Name a value | [Naming and Reusing Queries](./data-models.md#name-a-value-or-a-table-with-val) |
 | `val t(a, b) = [[...], ...]` | Name a table of constant rows | [Naming and Reusing Queries](./data-models.md#name-a-value-or-a-table-with-val) |
-| `select as name` | Name a query result for the session | [Naming and Reusing Queries](./data-models.md#name-a-result-with-select-as) |
+| `select as name` | Name a query for the session | [Naming and Reusing Queries](./data-models.md#name-a-result-with-select-as) |
 | `model name(params) = { query }` | Define a reusable query | [Naming and Reusing Queries](./data-models.md#define-a-model) |
 | `def name(params) = expr` | Define a function or query fragment | [Functions and query fragments](./data-models.md#functions-and-query-fragments) |
 | `apply name(args)` | Apply a query fragment | [Functions and query fragments](./data-models.md#functions-and-query-fragments) |

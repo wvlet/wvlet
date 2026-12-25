@@ -57,20 +57,39 @@ The frame is the range of rows, relative to the current row, that the function r
 
 | Syntax | Window frame in SQL |
 | --- | --- |
-| `rows [,0]` | rows between unbounded preceding and current row (default) |
+| `rows [,0]` | rows between unbounded preceding and current row |
 | `rows [-1,1]` | rows between 1 preceding and 1 following |
 | `rows [-1,0]` | rows between 1 preceding and current row |
 | `rows [0,1]` | rows between current row and 1 following |
 | `rows [0,]` | rows between current row and unbounded following |
 
-`rows [,0]` is the default window frame if no frame is specified. The frame then includes all rows from the first row of the partition to the current row, which gives a running total. To specify the frame explicitly, add `rows`:
+Without `rows`, the frame depends on `order by`:
+
+- With `order by`, the frame goes from the first row of the partition to the current row, and includes every row that has the same `order by` value as the current row. In SQL, this is `range between unbounded preceding and current row`.
+- Without `order by`, the frame is the whole partition.
+
+The two running totals differ only when rows have the same `order by` value. Here, `a` and `b` both have 5:
+
+```wvlet run
+val scores(name, score) = [['a', 5], ['b', 5], ['c', 3]]
+from scores
+add
+  score.sum over (order by score desc) as default_total,
+  score.sum over (order by score desc rows [,0]) as rows_total
+order by name
+-- Returns [['a', 5, 10, 5], ['b', 5, 10, 10], ['c', 3, 13, 13]]
+```
+
+With `rows`, the total of a tied row depends on which of the tied rows comes first, and `order by` doesn't decide that. To get the same totals in every run, add a column that breaks the ties, such as `order by score desc, name`.
+
+To add one row at a time, write `rows [,0]`:
 
 ```wvlet run
 from orders
 select o_custkey, o_orderdate,
   o_totalprice.sum() over (
     partition by o_custkey
-    order by o_orderdate
+    order by o_orderdate, o_orderkey
     rows [,0]
   ) as cumulative_amount
 order by o_custkey, o_orderdate
