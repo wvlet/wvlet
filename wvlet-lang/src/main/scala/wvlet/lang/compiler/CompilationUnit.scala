@@ -277,7 +277,7 @@ class CompilationUnitCache:
       onRemoved: CompilationUnit => Unit
   ): List[CompilationUnit] =
     val files =
-      sourceFolders.flatMap(folders.listSourceFiles) ++
+      sourceFolders.flatMap(folders.listWorkFolder) ++
         // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
         // schema-bound table types are available for offline query validation. The regular source
         // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
@@ -335,6 +335,11 @@ object CompilationUnit extends LogSupport:
   def fromPath(path: String): List[CompilationUnit] =
     // List all *.wv and .sql files under the path
     toUnits(SourceIO.listSourceFiles(path))
+
+  /** The source files of a work folder, as a compiler finds them in its source folders */
+  def fromWorkFolder(path: String): List[CompilationUnit] = toUnits(
+    SourceFolders().listWorkFolder(path)
+  )
 
   /**
     * Load all source files of a `catalog/` folder (#1881). Unlike [[fromPath]], every subfolder is

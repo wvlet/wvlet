@@ -96,6 +96,9 @@ object WvletProject extends LogSupport:
     else
       of(workFolder)
 
+  /** Whether `folder` holds a `wvlet.json` */
+  def isRoot(folder: String): Boolean = IO.isFile(manifestPathOf(folder))
+
   /** The project rooted at `folder`, reading its `wvlet.json` if present, without searching up */
   def of(folder: String): WvletProject =
     val path = manifestPathOf(folder)
