@@ -52,5 +52,6 @@
 ↓ Filter((case((#10>lit(0.00:decimal(38,2)))->((#8*lit(1.0000:decimal(5,4)))/#10);Some(lit(0.0:decimal(1,1))))>case((#0>lit(0.00:decimal(38,2)))->((#6*lit(1.0000:decimal(5,4)))/#0);Some(lit(0.0:decimal(1,1))))), keep=2,3,4,5) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Project(#0, #1, #2, #3) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Project(#0, #1, #2, #3) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
+↓ TopRows(#0, #1, #2, #3, limit=100) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Morsel[parallelism=N] -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, limit=100) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]

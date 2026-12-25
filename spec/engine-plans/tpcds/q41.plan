@@ -22,4 +22,5 @@ Scan[item](columns=i_manufact,i_product_name filter=And(Compare(i_manufact_id,Gt
 ↓ Morsel[parallelism=N] -> [i_product_name:string]
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[]) -> [i_product_name:string]
 ↓ Project(#0) -> [i_product_name:string]
+↓ TopRows(#0, limit=100) -> [i_product_name:string]
 ↓ Sort[parallelism=N](#0, limit=100) -> [i_product_name:string]

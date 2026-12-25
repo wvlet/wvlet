@@ -13,4 +13,5 @@ Scan[store_sales](columns=ss_item_sk,ss_customer_sk,ss_ticket_number,ss_quantity
 ↓ PartitionedAgg[parallelism=N](keys=[#0], aggs=[agg:sum(#1)]) -> [ss_customer_sk:long, __final_0:decimal(38,2)]
 ↓ Project(#0, #1) -> [ss_customer_sk:long, agg:sum(#3):decimal(38,2)]
 ↓ Project(#0, #1) -> [ss_customer_sk:long, sumsales:decimal(38,2)]
+↓ TopRows(#1, #0, limit=100) -> [ss_customer_sk:long, sumsales:decimal(38,2)]
 ↓ Sort[parallelism=N](#1, #0, limit=100) -> [ss_customer_sk:long, sumsales:decimal(38,2)]

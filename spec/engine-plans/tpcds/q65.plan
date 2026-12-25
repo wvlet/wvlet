@@ -28,5 +28,6 @@ Scan[item](columns=i_item_sk,i_item_desc,i_current_price,i_wholesale_cost,i_bran
   ↓ Morsel[parallelism=N] -> [s_store_name:string, ss_item_sk:long, revenue:decimal(38,2)]
 ↙ HashJoin[Inner](#0 = #1) -> [i_item_sk:long, i_item_desc:string, i_current_price:decimal(7,2), i_wholesale_cost:decimal(7,2), i_brand:string, s_store_name:string, ss_item_sk:long, revenue:decimal(38,2)]
 ↓ Project(#5, #1, #7, #2, #3, #4) -> [s_store_name:string, i_item_desc:string, revenue:decimal(38,2), i_current_price:decimal(7,2), i_wholesale_cost:decimal(7,2), i_brand:string]
+↓ TopRows(#0, #1, limit=100) -> [s_store_name:string, i_item_desc:string, revenue:decimal(38,2), i_current_price:decimal(7,2), i_wholesale_cost:decimal(7,2), i_brand:string]
 ↓ Morsel[parallelism=N] -> [s_store_name:string, i_item_desc:string, revenue:decimal(38,2), i_current_price:decimal(7,2), i_wholesale_cost:decimal(7,2), i_brand:string]
 ↓ Sort[parallelism=N](#0, #1, limit=100) -> [s_store_name:string, i_item_desc:string, revenue:decimal(38,2), i_current_price:decimal(7,2), i_wholesale_cost:decimal(7,2), i_brand:string]

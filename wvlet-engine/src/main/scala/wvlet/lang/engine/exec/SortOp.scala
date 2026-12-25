@@ -19,6 +19,14 @@ import wvlet.lang.engine.vector.*
 case class SortKey(expr: VExpr, ascending: Boolean, nullsFirst: Boolean) extends Identified:
   def id: ExprId = ExprId.of("sort_key", expr.ptype, (ascending, nullsFirst), Seq(expr))
 
+  def display: String =
+    s"${expr.display}${
+        if ascending then
+          ""
+        else
+          " desc"
+      }"
+
 /**
   * Full sort; with a limit only the top rows are kept. Inputs of at least `minParallelRows` rows
   * are sorted in parallel on `runner`: each of `runner.parallelism` contiguous chunks of the input
@@ -43,16 +51,7 @@ class SortOp(
       "Sort"
 
   override protected def details =
-    s"(${keys
-        .map(k =>
-          s"${k.expr.display}${
-              if k.ascending then
-                ""
-              else
-                " desc"
-            }"
-        )
-        .mkString(", ")}${limit.map(l => s", limit=${l}").getOrElse("")})"
+    s"(${keys.map(_.display).mkString(", ")}${limit.map(l => s", limit=${l}").getOrElse("")})"
 
   protected def nextBatch(): Batch =
     if result == null then

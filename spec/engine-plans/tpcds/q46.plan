@@ -31,5 +31,6 @@ Scan[customer_address](columns=ca_address_sk,ca_city join_filter=ca_address_sk) 
 ↙ HashJoin[Inner](#0 = #4) -> [ca_address_sk:long, ca_city:string, ss_ticket_number:long, bought_city:string, amt:decimal(38,2), profit:decimal(38,2), c_current_addr_sk:long, c_first_name:string, c_last_name:string]
 ↓ Filter((#1!=#3), keep=1,2,3,4,5,7,8) -> [ca_city:string, ss_ticket_number:long, bought_city:string, amt:decimal(38,2), profit:decimal(38,2), c_first_name:string, c_last_name:string]
 ↓ Project(#6, #5, #0, #2, #1, #3, #4) -> [c_last_name:string, c_first_name:string, ca_city:string, bought_city:string, ss_ticket_number:long, amt:decimal(38,2), profit:decimal(38,2)]
+↓ TopRows(#0, #1, #2, #3, #4, limit=100) -> [c_last_name:string, c_first_name:string, ca_city:string, bought_city:string, ss_ticket_number:long, amt:decimal(38,2), profit:decimal(38,2)]
 ↓ Morsel[parallelism=N] -> [c_last_name:string, c_first_name:string, ca_city:string, bought_city:string, ss_ticket_number:long, amt:decimal(38,2), profit:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, #4, limit=100) -> [c_last_name:string, c_first_name:string, ca_city:string, bought_city:string, ss_ticket_number:long, amt:decimal(38,2), profit:decimal(38,2)]

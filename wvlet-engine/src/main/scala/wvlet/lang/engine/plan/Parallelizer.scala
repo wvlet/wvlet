@@ -35,7 +35,9 @@ object Parallelizer:
     * `parallelPartitioning`, partitioned aggregations route their input rows to partitions as
     * tasks. With `adaptivePartials`, the partial aggregates of two-phase aggregations stop grouping
     * when the groups don't reduce the rows ([[PartialAggSkip]]). With `aboveWindows`, the output of
-    * a window is a source of row ranges in the same way ([[WindowSource]])
+    * a window is a source of row ranges in the same way ([[WindowSource]]). With
+    * `topRowsBeforeSort`, a sort with a small limit, or each part below it, reads only the rows
+    * that can be among the first ones ([[TopRowsOp]])
     */
   def apply(
       op: Operator,
@@ -67,6 +69,7 @@ object Parallelizer:
       parallelMergeJoin: Boolean = true,
       boundedMergeOutput: Boolean = true,
       aboveWindows: Boolean = true,
+      topRowsBeforeSort: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -100,6 +103,7 @@ object Parallelizer:
         parallelMergeJoin,
         boundedMergeOutput,
         aboveWindows,
+        topRowsBeforeSort,
         configureJoin
       )
       rewrite(op, runner)
@@ -142,6 +146,7 @@ object Parallelizer:
       boundedMergeOutput: Boolean,
       // Pipelines start at the outputs of windows too
       aboveWindows: Boolean,
+      topRowsBeforeSort: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -329,6 +334,9 @@ object Parallelizer:
         pipeline(m.child, runner).map(_.map(m.copies(m.withChild)))
       case n: NearestOp if n.parallel =>
         pipeline(n.child, runner).map(_.map(n.copies(n.withChild)))
+      case t: TopRowsOp =>
+        // Not work of its own: an aggregation streams into it instead of being held as parts
+        pipeline(t.child, runner).map(_.map(t.copies(t.withChild), work = false))
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
@@ -653,6 +661,8 @@ object Parallelizer:
         m.parallel && startsPipeline(m.child)
       case n: NearestOp =>
         n.parallel && startsPipeline(n.child)
+      case t: TopRowsOp =>
+        startsPipeline(t.child)
       case p: ProjectOp =>
         startsPipeline(p.child)
       case j: HashJoinOp =>
@@ -667,6 +677,24 @@ object Parallelizer:
       case _ =>
         false
 
+  /**
+    * The input of a sort: with a small limit (`top_rows_before_sort`), only the rows that can be
+    * among the first ones, of each part when the input is a pipeline. `nearest` returns few rows
+    * itself. Volatile keys such as `random()` must be computed once per row, by the sort
+    */
+  private def topRows(s: SortOp)(using o: AboveBreakers): Operator =
+    s.child match
+      case _: NearestOp | _: NearestIndexOp =>
+        s.child
+      case child =>
+        s.limit match
+          case Some(k)
+              if o.topRowsBeforeSort && k > 0 && k <= TopRowsOp.MaxLimit &&
+                !s.keys.exists(key => RowFn.callsVolatile(key.expr)) =>
+            TopRowsOp(child, s.keys, k.toInt)
+          case _ =>
+            child
+
   /** Whether the pipeline of `op` starts at a window */
   private def readsWindow(op: Operator): Boolean =
     op match
@@ -680,6 +708,8 @@ object Parallelizer:
         readsWindow(m.child)
       case n: NearestOp =>
         readsWindow(n.child)
+      case t: TopRowsOp =>
+        readsWindow(t.child)
       case p: ProjectOp =>
         readsWindow(p.child)
       case j: HashJoinOp =>
@@ -853,13 +883,15 @@ object Parallelizer:
   end aggregate
 
   /**
-    * The column selections and renames between `op` and the grouped aggregation or window at the
-    * bottom of its pipeline, over `agg` (that operator, rewritten) instead
+    * The column selections, renames, and top rows between `op` and the grouped aggregation or
+    * window at the bottom of its pipeline, over `agg` (that operator, rewritten) instead
     */
   private def rebuildOver(op: Operator, agg: Operator): Operator =
     op match
       case p: ProjectOp =>
         ProjectOp(rebuildOver(p.child, agg), p.exprs, p.schema).withDenseSelected(p.denseSelected)
+      case t: TopRowsOp =>
+        t.withChild(rebuildOver(t.child, agg))
       case _ =>
         agg
 
@@ -1007,7 +1039,9 @@ object Parallelizer:
           case s: PercentageSampleOp =>
             s.withChild(r(s.child))
           case s: SortOp =>
-            SortOp(r(s.child), s.keys, s.limit, runner)
+            SortOp(r(topRows(s)), s.keys, s.limit, runner)
+          case t: TopRowsOp =>
+            t.withChild(r(t.child))
           case s: SearchScoreOp =>
             s.withChild(r(s.child))
           case s: SearchIndexOp =>

@@ -79,5 +79,6 @@
 ↓ Filter((case((#10>lit(0.0:double))->(#8/#10);Some(lit(null:null)))>case((#0>lit(0.0:double))->(#6/#0);Some(lit(null:null)))), keep=2,3,4,5) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Project(#0, #1, #2, #3) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Project(#0, #1, #2, #3) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
+↓ TopRows(#0, #1, #2, #3, limit=100) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Morsel[parallelism=N] -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, limit=100) -> [customer_id:string, customer_first_name:string, customer_last_name:string, customer_preferred_cust_flag:string]

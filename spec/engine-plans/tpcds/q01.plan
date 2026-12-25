@@ -31,5 +31,6 @@ Scan[customer](columns=c_customer_sk,c_customer_id join_filter=c_customer_sk) ->
 ↓ Filter((cast(#1 as double)>#4), keep=2) -> [c_customer_id:string]
 ↓ Project(#0) -> [c_customer_id:string]
 ↓ Project(#0) -> [c_customer_id:string]
+↓ TopRows(#0, limit=100) -> [c_customer_id:string]
 ↓ Morsel[parallelism=N] -> [c_customer_id:string]
 ↓ Sort[parallelism=N](#0, limit=100) -> [c_customer_id:string]
