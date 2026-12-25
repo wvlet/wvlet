@@ -479,7 +479,7 @@ object Binder:
         val msg = e
           .getMessage
           .replace(s" (${e.sourceLocation.locationString})", "")
-          .replace(s"\n  --> ${e.sourceLocation.locationString}", "")
+          .replaceAll("\n  --> .*", "")
         throw e.statusCode.newException(msg, e)
 
   /**
