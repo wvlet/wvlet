@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.RowVersion
 
 import java.util.concurrent.ConcurrentHashMap
@@ -56,7 +58,7 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
   def hasSet(path: String): Boolean = own.contains(path)
 
   /** This pass's sets, where those at `paths` list no file and aren't read */
-  def without(paths: Set[String]): PartitionSetSource =
+  def without(paths: Set[String]): PassPartitionSets =
     val all = this
     new PassPartitionSets(source):
       override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] =
@@ -70,6 +72,22 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
           IndexedSeq.empty
         else
           all.listRoot(set)
+
+  /** This pass's sets, where those `expired` holds list no file */
+  def leavingOut(expired: ExpiredSets): PassPartitionSets =
+    val all = this
+    new PassPartitionSets(source):
+      override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] =
+        if expired.isKnown(e.set.path) then
+          IndexedSeq.empty
+        else
+          try
+            all.listRows(e)
+          catch
+            case _: WvletLangException if expired.contains(e.set.path) =>
+              IndexedSeq.empty
+
+      override def listRoot(set: PartitionSet): IndexedSeq[RootFile] = all.listRoot(set)
 
   override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] = own.getOrElseUpdate(
     e.set.path,
@@ -99,3 +117,60 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
     .commitRow(chunk, txId, seq)
 
 end PassPartitionSets
+
+/**
+  * The partition sets that branch `c` inherits and that expired before its creation finished: a
+  * pass deleted them before it could find the branch, and the creator didn't get to drop the branch
+  * (`LogCatalog.createBranch`). Nobody can read the tables they belong to there. A branch with
+  * recorded floors was finished, so a set it misses is damage, unless it started from such a branch
+  */
+private[lstore] class ExpiredSets(c: LogCatalog):
+  private val seen = ConcurrentHashMap[String, Boolean]()
+
+  private lazy val parent: Option[ExpiredSets] = c
+    .branchInfo
+    .map(b => ExpiredSets(c.onBranch(b.parent)))
+
+  private lazy val unfinished: Boolean = c
+    .branchInfo
+    .exists { b =>
+      !c.retention.branches.contains(b.id) && {
+        val from = c.onBranch(b.parent)
+        try
+          CatalogExpiry.checkAllRetained(from, from.floor, b.forkSeq)
+          false
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+            true
+      }
+    }
+
+  private lazy val inherited: Set[String] =
+    val fork = c.branchInfo.fold(0L)(_.forkSeq)
+    c.relations
+      .partitionSets
+      .entries
+      .flatMap(_._2.filter(_.addedSeq <= fork).map(_.row.set.path))
+      .toSet
+
+  /** Whether the set at `path` was found to be one of them */
+  def isKnown(path: String): Boolean = seen.getOrDefault(path, false)
+
+  /** Whether the set at `path`, which couldn't be read, is one of them */
+  def contains(path: String): Boolean = seen.computeIfAbsent(
+    path,
+    _ =>
+      inherited.contains(path) &&
+        (unfinished && c.database.read(path).isEmpty || parent.exists(_.contains(path)))
+  )
+
+  /** Whether the branch's creation never finished and a read at its fork needs such a set */
+  lazy val isLeftover: Boolean =
+    unfinished && {
+      val paths =
+        c.relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+      val view = c.at(c.branchInfo.fold(0L)(_.forkSeq))
+      view.tables.exists((id, _) => view.liveSets(id).exists(p => paths.get(p).exists(contains)))
+    }
+
+end ExpiredSets

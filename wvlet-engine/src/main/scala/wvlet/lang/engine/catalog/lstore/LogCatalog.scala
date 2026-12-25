@@ -578,12 +578,7 @@ class LogCatalog private (
   // for that log, which a truncation may have written above the horizon
   private def checkForkable(floor: BranchFloor, at: Long): Unit =
     CatalogExpiry.checkAllRetained(this, floor, at)
-    val horizon = logStart(at)
-    val start   =
-      if at < horizon || horizon <= 1 then
-        horizon
-      else
-        LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
+    val start = forkStart(at)
     if at < start then
       throw StatusCode
         .VERSION_EXPIRED
@@ -592,9 +587,34 @@ class LogCatalog private (
             s"${start} has expired"
         )
 
-  // The horizon of the log that a replay up to version `at` reads, of this branch and its parents
+  /** The oldest version a branch may start at, where a replay up to version `at` reads the log */
+  private[lstore] def forkStart(at: Long): Long =
+    val horizon = logStart(at)
+    if at < horizon || horizon <= 1 then
+      horizon
+    else
+      LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
+
+  /**
+    * Whether branch `b`, which can't be opened, is left from a creation that never finished: the
+    * log was truncated past its fork before its creator checked that, and nothing was written to it
+    */
+  private[lstore] def isLeftover(b: LogBranch): Boolean =
+    !retention.branches.contains(b.id) &&
+      database.list(LogBranches.folder(b.name, b.id), limit = 1).isEmpty &&
+      LogBranches.read(database, b.parent).fold(b.parent == LogBranches.Main)(_.id == b.parentId) &&
+      b.forkSeq < onBranch(b.parent).forkStart(b.forkSeq)
+
+  /** The latest version of branch `b`; None when its creation never finished */
+  def headOf(b: LogBranch): Option[Long] = CatalogExpiry
+    .openBranches(this, Seq(b))
+    ._1
+    .find(_.branch == b.name)
+    .map(_.head)
+
+  // The latest horizon of the logs that a replay up to version `at` reads: this branch's and its
+  // parents', also when `at` is after this branch's fork
   private def logStart(at: Long): Long = branchInfo
-    .filter(at <= _.forkSeq)
     .map(b => onBranch(b.parent).logStart(at))
     .getOrElse(0L)
     .max(latest.horizon)

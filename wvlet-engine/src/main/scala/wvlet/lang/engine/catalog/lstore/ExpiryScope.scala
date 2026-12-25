@@ -13,13 +13,27 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry.Ref
 
 import scala.collection.immutable.TreeSet
 import scala.collection.mutable
 
 /** A branch as an expiry pass sees it: its versions up to `head`, retained from `floor` on */
-private[lstore] case class ExpiryBranch(catalog: LogCatalog, floor: BranchFloor, head: Long)
+private[lstore] case class ExpiryBranch(
+    catalog: LogCatalog,
+    floor: BranchFloor,
+    head: Long,
+    expired: ExpiredSets
+)
+
+private[lstore] object ExpiryBranch:
+  def apply(catalog: LogCatalog, floor: BranchFloor, head: Long): ExpiryBranch = ExpiryBranch(
+    catalog,
+    floor,
+    head,
+    ExpiredSets(catalog)
+  )
 
 /**
   * Finds what an expiry pass deletes without reading every partition set
@@ -82,7 +96,17 @@ private[lstore] class ExpiryScope(
         .map(b => CatalogExpiry.referenced(b.catalog, b.head, pass, skipped))
         .reduce(_ ++ _)
       val keep =
-        branches.flatMap(b => CatalogExpiry.kept(b.catalog, b.floor, b.head, Some(source))).toSet
+        branches
+          .flatMap(b =>
+            try
+              CatalogExpiry.kept(b.catalog, b.floor, b.head, Some(source.leavingOut(b.expired)))
+            catch
+              case e: WvletLangException if b.catalog.branchInfo.isDefined =>
+                throw e
+                  .statusCode
+                  .newException(s"Branch ${b.catalog.branch} can't be read: ${e.getMessage}", e)
+          )
+          .toSet
       val (held, gone) = refs
         .filterNot((p, _) => keep.contains(p))
         .partition((p, _) => pinned.contains(p))
@@ -95,6 +119,7 @@ private[lstore] class ExpiryScope(
         result = Some((gone, held.keySet))
       else
         unread = unread.filterNot(s => more.contains(s.path))
+    end while
     result.get
 
   end round

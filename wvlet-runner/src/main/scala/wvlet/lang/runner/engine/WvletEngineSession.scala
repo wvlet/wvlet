@@ -1451,8 +1451,13 @@ class WvletEngineSession private (
         .branches
         .sortBy(_.name)
         .map(b =>
-          Seq[Any](b.name, b.parent, b.forkSeq, main.onBranch(b.name).head, w.branch == b.name) ++
-            usageOf(b.name)
+          Seq[Any](
+            b.name,
+            b.parent,
+            b.forkSeq,
+            main.headOf(b).map(Long.box).orNull,
+            w.branch == b.name
+          ) ++ usageOf(b.name)
         )
     MemTable(name, branchesSchema, Seq(LogSystemTables.batchOf(branchesSchema, rows)), Nil)
 

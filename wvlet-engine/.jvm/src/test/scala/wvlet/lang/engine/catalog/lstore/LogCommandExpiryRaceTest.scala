@@ -279,4 +279,192 @@ class LogCommandExpiryRaceTest extends UniTest:
     open(s).catalog.onBranch("b").floor.floor shouldBe 4L
   }
 
+  // Past the grace period, so a pass also truncates the log
+  private val later = now + 4L * 24 * 3600 * 1000
+
+  // `history`, with a snapshot of version 3, which stays readable below the floor, and later commits
+  private def withSnapshot(): LogStorage =
+    val s = history()
+    val w = open(s)
+    w.catalog.commit(Seq(CatalogOp.CreateSnapshot("s", None, 3)))
+    w.replace("t", schema, row(5))
+    w.replace("u", schema, row(6))
+    w.replace("u", schema, row(7))
+    s
+
+  // Creates branch `b` at version `fork` while a pass that keeps the last three versions truncates
+  // the log, each suspended once as in `race`. `finished` checks the storage when both ended, and
+  // `crashed` when the creator never went on from its call `i`
+  private def raceTruncation(
+      fork: Long
+  )(finished: (LogStorage, Boolean) => Unit, crashed: LogStorage => Unit): Unit =
+    val base                        = withSnapshot()
+    val truncated                   = AtomicInteger()
+    def pass(w: LogWarehouse): Unit =
+      if w.catalog.expire(Some(RetentionPolicy(0, 3, 0)), later).logBatches > 0 then
+        truncated.incrementAndGet()
+    def create(w: LogWarehouse): Unit = w.catalog.createBranch("b", Some(fork))
+    def run(createFirst: Boolean, i: Int, j: Int): (Boolean, Boolean) =
+      val s = copyOf(base)
+      val c =
+        Process(
+          s,
+          if createFirst then
+            i
+          else
+            j
+        )(create)
+      val p =
+        Process(
+          s,
+          if createFirst then
+            j
+          else
+            i
+        )(pass)
+      val (first, second) =
+        if createFirst then
+          (c, p)
+        else
+          (p, c)
+      val stopped = (first.runToStop(), second.runToStop())
+      first.finish()
+      second.finish()
+      p.finish().foreach(e => throw e)
+      val created =
+        c.finish() match
+          case None =>
+            true
+          case Some(e: WvletLangException) if e.statusCode == StatusCode.VERSION_EXPIRED =>
+            false
+          case Some(e) =>
+            throw e
+      finished(s, created)
+      stopped
+    end run
+    TaskRunner.inParallel(TaskRunner.default, 4) { w =>
+      Seq(true, false).foreach { createFirst =>
+        Iterator
+          .from(w + 1, 4)
+          .takeWhile { i =>
+            Iterator.from(1).map(run(createFirst, i, _)).dropWhile(_ == (true, true)).next()._1
+          }
+          .foreach(_ => ())
+      }
+    }
+    Iterator
+      .from(1)
+      .takeWhile { i =>
+        val s       = copyOf(base)
+        val c       = Process(s, i)(create)
+        val stopped = c.runToStop()
+        if stopped then
+          pass(open(s))
+          crashed(s)
+          c.finish()
+        stopped
+      }
+      .foreach(_ => ())
+    truncated.get > 0 shouldBe true
+
+  end raceTruncation
+
+  for fork <- Seq(3L, 7L, 8L, 9L, 10L) do
+    test(s"open a branch created at version ${fork} while the log is truncated") {
+      raceTruncation(fork)(
+        (s, created) =>
+          if created then
+            open(s).catalog.onBranch("b").head shouldBe fork
+            open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
+            open(s).catalog.onBranch("b").head shouldBe fork
+          FullExpiry.missing(s) shouldBe Nil
+        ,
+        s => open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
+      )
+    }
+
+  // A branch left by a creator that crashed after a pass at `at` expired its fork
+  private def leftover(at: Long): MemoryLogStorage =
+    val s = copyOf(history())
+    val w = open(s)
+    w.replace("t", schema, row(5))
+    w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), at)
+    LogBranches.create(s, "b", LogBranches.Main, 3)
+    s
+
+  for (name, at) <- Seq("whose partition sets expired" -> now, "whose log was truncated" -> later)
+  do
+    test(s"expire other tables beside a leftover branch ${name}") {
+      inline = 0
+      try
+        val s = leftover(at)
+        for n <- 1 to 3 do
+          val w = open(s)
+          w.replace("t", schema, row(10 + n))
+          w.replace("u", schema, row(20 + n))
+          val e = w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), at + n)
+          e.files >= 2 shouldBe true
+          e.unusableBranches shouldBe Seq("b")
+          BranchUsage.of(w.catalog, at + n).contains(LogBranches.Main) shouldBe true
+          w.catalog.branches.map(b => (b.name, w.catalog.headOf(b))) shouldBe
+            Seq("b" -> Option.when(at == now)(3L))
+        // Of the files, only the branch's partition sets are reported
+        LogCatalogCheck.run(s).issues.filter(_.path.startsWith("data/")) shouldBe Nil
+        open(s).catalog.dropBranch("b")
+        val w = open(s)
+        w.replace("t", schema, row(30))
+        w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), at + 10).unusableBranches shouldBe Nil
+        FullExpiry.missing(s) shouldBe Nil
+      finally
+        inline = LogWarehouse.DefaultMaxInlineFileBytes
+    }
+
+  test("go on beside a branch made from a leftover one") {
+    inline = 0
+    try
+      val s = leftover(now)
+      val w = open(s)
+      w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now)
+      w.catalog.onBranch("b").createBranch("c")
+      w.replace("t", schema, row(11))
+      val e = w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now + 1)
+      (e.files > 0) shouldBe true
+      e.unusableBranches shouldBe Seq("b")
+    finally
+      inline = LogWarehouse.DefaultMaxInlineFileBytes
+  }
+
+  test("fail and delete no file when a finished branch misses a partition set") {
+    inline = 0
+    try
+      val s = copyOf(history())
+      val w = open(s)
+      w.catalog.createBranch("b", Some(4))
+      w.replace("t", schema, row(5))
+      w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now).unusableBranches shouldBe Nil
+      val b    = open(s).catalog.onBranch("b")
+      val sets = b.relations.partitionSets.entries.map((k, v) => k._2 -> v.last.row.set.path).toMap
+      val t    = b.latest.tableId("t").get
+      b.latest.liveSets(t).flatMap(sets.get).foreach(s.delete)
+      w.replace("t", schema, row(6))
+      val files = s.list("data/", limit = Int.MaxValue)
+      val e     = intercept[WvletLangException](
+        open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), now + 1)
+      )
+      e.getMessage shouldContain "Branch b can't be read"
+      s.list("data/", limit = Int.MaxValue) shouldBe files
+    finally
+      inline = LogWarehouse.DefaultMaxInlineFileBytes
+  }
+
+  test("fail when the log of a branch with recorded floors is gone") {
+    val s = leftover(later)
+    val b = LogBranches.read(s, "b").get
+    RetentionRecord.update(s)(_.copy(branches = Map(b.id -> BranchFloor(3))))
+    val e = intercept[WvletLangException](
+      open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later + 1)
+    )
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+  }
+
 end LogCommandExpiryRaceTest
