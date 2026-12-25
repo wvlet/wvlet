@@ -58,6 +58,8 @@ case class IncrementalModel(
   * @param contextMicros
   *   The time the models' context functions read (`current_date`, `now()`), in epoch microseconds.
   *   None reads the time the build started
+  * @param definitions
+  *   The fingerprint of every model of the build whose definition is known, by target name
   */
 case class IncrementalBuild(
     models: Map[String, IncrementalModel] = Map.empty,
@@ -65,7 +67,8 @@ case class IncrementalBuild(
     fullRebuildFraction: Double = IncrementalBuild.DefaultFullRebuildFraction,
     fullRebuildMinBytes: Long = IncrementalBuild.DefaultFullRebuildMinBytes,
     rebuildDiffMaxBytes: Long = IncrementalBuild.DefaultRebuildDiffMaxBytes,
-    contextMicros: Option[Long] = None
+    contextMicros: Option[Long] = None,
+    definitions: Map[String, String] = Map.empty
 ):
   def isEmpty: Boolean = models.isEmpty
 
@@ -73,6 +76,7 @@ case class IncrementalBuild(
   def modelOf(targetName: String): Option[IncrementalModel] = models.get(targetName)
 
   def withModels(models: Map[String, IncrementalModel]): IncrementalBuild = copy(models = models)
+  def withDefinitions(d: Map[String, String]): IncrementalBuild           = copy(definitions = d)
   def withFullRefresh(fullRefresh: Boolean): IncrementalBuild = copy(fullRefresh = fullRefresh)
   def noFullRefresh(): IncrementalBuild                       = copy(fullRefresh = false)
   def withFullRebuildFraction(f: Double): IncrementalBuild    = copy(fullRebuildFraction = f)
@@ -219,7 +223,7 @@ object IncrementalState:
     * The version of the rules that decide a model's action. A newer version rebuilds every
     * incremental model once
     */
-  val RulesVersion: Int = 1
+  val RulesVersion: Int = 2
 
   val FingerprintKey: String = "wvlet.incremental.fingerprint"
   val RulesKey: String       = "wvlet.incremental.rules"

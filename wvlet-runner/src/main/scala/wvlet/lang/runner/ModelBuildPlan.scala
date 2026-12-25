@@ -49,11 +49,14 @@ import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.StageDef
 import wvlet.lang.compiler.typer.ColumnNotFound
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * The models of a work folder, planned for `wvlet build`. Shared by the JVM build (which runs the
@@ -236,8 +239,8 @@ case class ModelBuildPlan(
     }
 
   /**
-    * The selected `incremental` models, each with the fingerprint of its build statements, and
-    * whether `--full-refresh` rebuilds them
+    * The fingerprint of every selected model whose definition is known, the `incremental` ones
+    * among them, and whether `--full-refresh` rebuilds those
     */
   def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
     given Context = context
@@ -249,7 +252,12 @@ case class ModelBuildPlan(
         val hasReaders = graph.downstreams(m.name).exists(graph.get(_).exists(_.spec.isIncremental))
         m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key, hasReaders)
       }
-    IncrementalBuild(models.toMap, fullRefresh)
+    IncrementalBuild(
+      models.toMap,
+      fullRefresh,
+      definitions =
+        selected.flatMap(m => ModelBuildPlan.definitionOf(m, graph).map(m.targetName -> _)).toMap
+    )
 
   /**
     * The action a build would take for each selected `incremental` model, by model name, without
@@ -396,15 +404,33 @@ end ModelBuildPlan
   */
 case class ModelColumnError(name: String, isTest: Boolean, error: WvletLangException)
 
-object ModelBuildPlan:
+object ModelBuildPlan extends LogSupport:
+
+  /**
+    * The fingerprint of the definition of model `m`, which a build records with its table. None
+    * when it isn't known: the statements of a model that calls a user-defined function don't hold
+    * the function's code, and some models of the wvlet engine have no SQL
+    */
+  def definitionOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): Option[String] =
+    try
+      // Expanded, as a model that takes arguments may call one
+      val query = GenSQL.expand(ModelBuildPlanner.saveStatement(m, graph).inputRelation, ctx)
+      Option.unless(UdfCalls.inPlan(query))(fingerprintOf(m, graph))
+    catch
+      case NonFatal(e) =>
+        debug(s"The definition of ${m.name} isn't known: ${e.getMessage}")
+        None
 
   /** The fingerprint of the statements that build model `m`, which an incremental model records */
   def fingerprintOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): String =
     val key = ModelKeys.keyOf(m.model)
     // A changed key changes how the table is applied: rebuild it
     IncrementalState.fingerprintOf(
-      GenSQL.generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), ctx) ++
-        Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
+      GenSQL
+        .generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), ctx)
+        .map(GenSQL.withoutHeader) ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}") ++
+        // Not in the statements when the query's columns aren't known
+        Option.when(m.spec.isSnapshot)(s"snapshot: ${m.spec.snapshot}")
     )
 
   /** The connector of `profile` that model `m` is built on: its `engine:`, or the default engine */

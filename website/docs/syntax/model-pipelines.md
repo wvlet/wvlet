@@ -121,7 +121,7 @@ Read built table daily_revenue (built 3 min ago)
 ```
 
 - **A model that isn't built** runs from its definition, over the built tables of the models it reads. A query therefore never fails because a model has no table yet.
-- **A model you edited after its build** also runs from its definition, and the line says so: `Ran daily_revenue from the definition changed since the build`. An `incremental` model records its definition. For a `table` model, a changed column or a file saved after the build counts as an edit: the model's own file, a file of a model inlined into it, `wvlet.json`, or a file that defines functions, types, or values.
+- **A model you edited after its build** also runs from its definition, and the line says so: `Ran daily_revenue from the definition changed since the build`. On the wvlet engine, a build records each model's definition, so formatting isn't an edit. Where [the definition isn't known](#preview), a changed column or a file saved after the build counts as an edit: the model's own file, a file of a model inlined into it, `wvlet.json`, or a file that defines functions, types, or values.
 - **Built tables can be older than their sources.** New source rows show up after the next build. When an upstream model was edited, the line says `before stg_orders changed`.
 - **After a failed build** on the wvlet engine, the tables are still those of the last build that passed. To see the new rows that failed a test, pass `--inline`.
 - **To ignore the built tables,** pass `--inline`. Every model then runs from its definition. A run with `--var` does this too, since the tables were built with other values.
@@ -186,11 +186,11 @@ Compared with the last build:
 
 - `+`, `-`, and `~` are columns that the build adds, removes, and retypes. The engine plans the edited queries to find them, with the edited upstream models in place of their tables. It reads the columns of tables and files, not their rows. On DuckDB and Trino, it also tells when the order of the columns changes. The wvlet engine adds new and retyped columns last, whatever their place in the query.
 - Every model and test that reads a missing column is listed, and the command fails as the build would. With `-s`, the models downstream of the selection are listed too, since they stay as they are and may break at their next build.
-- Only [incremental models](#incremental-models) record their definition, so only they can be `definition unchanged`. A changed one may only have moved to another line of its file, or been built by another wvlet version. For the other models, `same columns` doesn't mean that the query is the same: an edited filter doesn't show.
+- On the wvlet engine, a build records the definition of each model with its table, so an edited filter shows as `definition changed` and other models are `definition unchanged`. Formatting, or moving a model in its file, isn't a change. `same columns` means that the definition isn't known, so the query may differ: on DuckDB and Trino, for a table that an earlier version of Wvlet built or something else has written since, for a model that calls a script function, and when the table was last built longer ago than the database keeps old versions (7 days by default).
 - A [snapshot](#snapshots) whose query no longer has the columns of its history fails here too, as in the build.
 - `--sql` also prints the SQL of each model, in build order.
 
-Add `--rows` to compare rows too. It finds what the columns don't show, such as an edited filter:
+Add `--rows` to compare rows too, for example to see what an edited filter does:
 
 ```
 $ wvlet build --dry-run --rows

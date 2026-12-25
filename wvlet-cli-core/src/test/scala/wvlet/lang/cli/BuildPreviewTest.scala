@@ -7,6 +7,8 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.Name
+import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.expr.SingleQuoteString
@@ -237,14 +239,31 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
         checkEdit(shop) {
           shop.write(staging.replace("\n}", "\n  add amount * 2 as doubled\n}"))
         }
-      p.get("stg_orders").map(_.state) shouldBe Some(BuiltModelState.ColumnsChanged)
+      p.get("stg_orders").map(_.state) shouldBe
+        Some(
+          if shop.isDuckDB then
+            BuiltModelState.ColumnsChanged
+          else
+            BuiltModelState.DefinitionChanged
+        )
       changesOf(p, "stg_orders").map(_.takeWhile(_ != ' ')) shouldBe List("+doubled")
       p.get("done_orders").map(_.changedUpstreams) shouldBe Some(List("stg_orders"))
       p.get("customer_totals").map(_.changedUpstreams) shouldBe Some(List("stg_orders"))
       p.get("unrelated").map(_.changedUpstreams) shouldBe Some(Nil)
-      // A table model doesn't record its definition: never said to be unchanged
-      p.get("done_orders").map(_.state) shouldBe Some(BuiltModelState.Unknown)
-      p.toText shouldContain "same columns, downstream of stg_orders"
+      // DuckDB records no definition, so it is never said to be unchanged there
+      p.get("done_orders").map(_.state) shouldBe
+        Some(
+          if shop.isDuckDB then
+            BuiltModelState.Unknown
+          else
+            BuiltModelState.Unchanged
+        )
+      p.toText shouldContain (
+        if shop.isDuckDB then
+          "same columns, downstream of stg_orders"
+        else
+          "definition unchanged, downstream of stg_orders"
+      )
       p.toText shouldContain "+ doubled"
     }
   }
@@ -314,7 +333,7 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       }
     p.get("customer_totals").map(_.state) shouldBe Some(BuiltModelState.DefinitionChanged)
     p.get("unrelated").map(_.state) shouldBe Some(BuiltModelState.Unchanged)
-    p.toText shouldContain "customer_totals (incremental): definition changed or moved in its file"
+    p.toText shouldContain "customer_totals (incremental): definition changed"
     p.toText shouldContain "build: full (definition changed)"
     p.toText shouldContain "unrelated (incremental): definition unchanged"
   }
@@ -387,7 +406,77 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     }
   }
 
-  test("know no definition of an incremental model that was built as a table since") {
+  test("tell which table and snapshot models changed, but not those that only moved") {
+    val history =
+      """
+      |type order_key = {
+      |  order_id: int primary key
+      |}
+      |
+      |model order_history extends order_key with { materialized: 'snapshot' } = {
+      |  from stg_orders
+      |  select order_id, status
+      |}
+      |""".stripMargin
+    val shop = Shop("wvlet")
+    shop.write(staging, marts + history)
+    shop.build()
+    val states                        = models :+ "order_history"
+    def changed(p: ModelBuildPreview) = states.filter(m =>
+      val state = p.get(m).map(_.state)
+      List(Some(BuiltModelState.Unchanged), Some(BuiltModelState.DefinitionChanged)) shouldContain
+        state
+      state.contains(BuiltModelState.DefinitionChanged)
+    )
+    changed(shop.preview()) shouldBe Nil
+    // Other lines and spaces
+    shop.write("-- a comment\n\n" + staging, "\n\n" + (marts + history).replace("where", "  where"))
+    changed(shop.preview()) shouldBe Nil
+    // A filter, which the columns don't show
+    shop.write(
+      staging,
+      marts.replace("status = 'done'", "status = 'open'") +
+        history.replace("from stg_orders", "from stg_orders\n  where order_id < 3")
+    )
+    changed(shop.preview()) shouldBe List("done_orders", "order_history")
+    shop.preview().toText shouldContain "done_orders (table): definition changed"
+    shop.build()
+    changed(shop.preview()) shouldBe Nil
+  }
+
+  test("know no definition of a table that something else wrote") {
+    val shop = Shop("wvlet")
+    shop.write(staging)
+    shop.build()
+    def stateOf(m: String) = shop.preview().get(m).map(_.state)
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unchanged)
+    runOn(
+      shop.dir,
+      "from [[9, 9, 1.0]] as t(order_id, customer_id, amount)\nappend to d.main.done_orders"
+    )
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unknown)
+    shop.preview().toText shouldContain "The same columns don't mean the same query"
+    stateOf("stg_orders") shouldBe Some(BuiltModelState.Unchanged)
+    val withForeignRow = LogWarehouse.openOrCreate(s"${shop.dir}/target/lstore/main").head
+    shop.build()
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unchanged)
+    // The properties come back with the foreign row
+    runOn(shop.dir, s"restore table d.main.done_orders at version ${withForeignRow}")
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unknown)
+    runOn(
+      shop.dir,
+      "drop table d.main.done_orders\n" + "create table d.main.done_orders clone d.main.stg_orders"
+    )
+    stateOf("done_orders").exists(_ == BuiltModelState.Unchanged) shouldBe false
+    shop.build()
+    // Nothing of the log is left to tell which commit set the properties
+    val catalog = LogWarehouse.openOrCreate(s"${shop.dir}/target/lstore/main")
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unchanged)
+    catalog.commit(Seq(CatalogOp.SetHorizon(catalog.head)))
+    stateOf("done_orders") shouldBe Some(BuiltModelState.Unknown)
+  }
+
+  test("know the definition of an incremental model that was built as a table since") {
     val shop = Shop("wvlet")
     shop.write(staging)
     shop.build()
@@ -398,7 +487,7 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     shop.build()
     shop.write(staging)
     val p = shop.preview()
-    p.get("customer_totals").map(_.state) shouldBe Some(BuiltModelState.Unknown)
+    p.get("customer_totals").map(_.state) shouldBe Some(BuiltModelState.DefinitionChanged)
     p.get("unrelated").map(_.state) shouldBe Some(BuiltModelState.Unchanged)
   }
 

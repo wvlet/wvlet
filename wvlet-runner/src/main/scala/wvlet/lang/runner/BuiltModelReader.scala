@@ -51,8 +51,7 @@ private[runner] class BuiltModelReader(
 
   private case class Known(model: BuildModel, table: Option[BuiltTable], state: BuiltModelState)
 
-  // Every model that a build finds, with the file of each. The fingerprint of a model names the
-  // file of the first one, so the standard library's come first here as they do in a build
+  // Every model that a build finds, with the file of each, in the order of a build
   private lazy val definitions: List[(CompilationUnit, ModelDef)] = context
     .global
     .getAllCompilationUnits
@@ -159,12 +158,7 @@ private[runner] class BuiltModelReader(
         m,
         table,
         definedAt(m, g),
-        // A definition that can't be planned any more isn't the one that was built
-        try
-          ModelBuildPlan.fingerprintOf(m, g)(using planContext)
-        catch
-          case NonFatal(_) =>
-            ""
+        ModelBuildPlan.definitionOf(m, g)(using planContext)
       )
       Known(m, table, state)
     }

@@ -159,6 +159,15 @@ object GenSQL extends Phase("generate-sql"):
 
   end generateSQL
 
+  private val HeaderPrefix = "-- wvlet "
+
+  /** `sql` without the comment that names the wvlet version and the statement's source line */
+  def withoutHeader(sql: String): String =
+    if sql.startsWith(HeaderPrefix) then
+      sql.dropWhile(_ != '\n').stripPrefix("\n")
+    else
+      sql
+
   private def withHeader(sql: String, sourceLocation: SourceLocation)(using ctx: Context): String =
     def headerComment: String =
       val header = Seq.newBuilder[String]
@@ -166,7 +175,7 @@ object GenSQL extends Phase("generate-sql"):
       val src =
         if !ctx.compilationUnit.sourceFile.isEmpty then
           header += s"src=${sourceLocation.lineLocationString}"
-      s"""-- wvlet ${header.result().mkString(", ")}"""
+      s"""${HeaderPrefix}${header.result().mkString(", ")}"""
 
     s"${headerComment}\n${sql}"
 
