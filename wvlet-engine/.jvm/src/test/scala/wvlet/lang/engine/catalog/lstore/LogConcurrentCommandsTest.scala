@@ -275,6 +275,24 @@ class LogConcurrentCommandsTest extends UniTest:
       }
     }
 
+    test(s"should not write rows into another table that took the name during ${command}") {
+      interrupted { w =>
+        w.replace("t", schema, batches(1L -> 10L))
+        w.replace("u", schema, batches(5L -> 50L))
+        ()
+      }(addColumn(_, default, inBlock)) { w =>
+        w.rename("t", "old")
+        w.rename("u", "t")
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        contentOf(w.table("t")) shouldBe Seq(5L -> 50L)
+        contentOf(w.table("old")) shouldBe Seq(1L -> 10L)
+      }
+    }
+
     test(s"should keep the column and rows that another command added during ${command}") {
       interrupted(_.replace("t", schema, batches(1L -> 10L)))(addColumn(_, default, inBlock)) { w =>
         val engine = WvletEngine()

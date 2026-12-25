@@ -3394,10 +3394,19 @@ class LogWarehouse(
     Option.when(staged.isEmpty || !touched.contains(canonical(key)))(pinned)
   )
 
-  // Fails when the columns of table `id` changed since `readAt`, whose rows a command writes back
+  // Fails when `key` named another table than `id` at `readAt`, or one with other columns: a command
+  // writes back the rows it read then
   private def checkRead(view: CatalogReader, id: LogId, key: String, readAt: Option[Long]): Unit =
-    if readAt.exists(at => catalog.at(at).schema(id) != view.schema(id)) then
-      throw columnsChanged(key)
+    readAt
+      .map(catalog.at)
+      .foreach { read =>
+        if !lookup(read, key).exists(_._1 == id) then
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"${key} is another table since this write read it: run it again")
+        if read.schema(id) != view.schema(id) then
+          throw columnsChanged(key)
+      }
 
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
