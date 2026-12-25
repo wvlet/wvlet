@@ -627,9 +627,7 @@ class Planner(
     rel.traverse {
       case f: Filter if sharedScanOf(f).isDefined =>
         found = true
-      case t: TableRef if cteNames.contains(t.name.leafName.toLowerCase) =>
-        found = true
-      case t: TableScan if cteNames.contains(t.name.name.toLowerCase) =>
+      case t: Relation if Planner.cteNameOf(t).exists(cteNames) =>
         found = true
     }
     found
@@ -916,14 +914,8 @@ class Planner(
     val names = w.queryDefs.map(_.alias.leafName.toLowerCase).toSet
     // A nested WITH reusing a name adds to the outer counts: at worst, an extra materialization
     names.foreach(n => cteRefCounts.getOrElseUpdate(n, 0))
-    def count(n: String): Unit =
-      if names.contains(n) then
-        cteRefCounts(n) = cteRefCounts(n) + 1
-    w.traverse {
-      case t: TableRef =>
-        count(t.name.leafName.toLowerCase)
-      case t: TableScan =>
-        count(t.name.name.toLowerCase)
+    w.traverse { case t: Relation =>
+      Planner.cteNameOf(t).filter(names).foreach(n => cteRefCounts(n) = cteRefCounts(n) + 1)
     }
     names.foreach(n => sharedScanReads.get(n).foreach(k => cteRefCounts(n) = cteRefCounts(n) + k))
 
@@ -1938,6 +1930,18 @@ private[engine] enum SubqueryConjunct:
   def sub: Relation
 
 object Planner extends PhysicalWalkers:
+  /**
+    * The name by which a table reference may mean a CTE, in lower case. A qualified name, such as
+    * `raw.orders`, is always a table
+    */
+  private[engine] def cteNameOf(r: Relation): Option[String] =
+    r match
+      case t: TableRef if t.name.nameParts.size == 1 =>
+        Some(t.name.leafName.toLowerCase)
+      case t: TableScan if t.name.schema.isEmpty =>
+        Some(t.name.name.toLowerCase)
+      case _ =>
+        None
 
   /** Whether `e` runs a query of its own */
   private[engine] def hasSubquery(e: Expression): Boolean =
