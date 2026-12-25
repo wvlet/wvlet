@@ -25,14 +25,19 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
+import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.compiler.pipeline.SnapshotSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.api.Span
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.AliasedRelation
+import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.model.plan.TableScan
@@ -90,8 +95,10 @@ object ColumnChanges:
   *   history can't take
   * @param failedUpstreams
   *   The models it reads that fail to build, so it isn't built
+  * @param rows
+  *   The row changes, when they were asked for and could be found
   * @param note
-  *   Why its columns can't be compared
+  *   Why its columns or rows can't be compared
   */
 case class ModelPreview(
     model: BuildModel,
@@ -102,6 +109,7 @@ case class ModelPreview(
     changedUpstreams: List[String] = Nil,
     errors: List[String] = Nil,
     failedUpstreams: List[String] = Nil,
+    rows: Option[RowChanges] = None,
     note: Option[String] = None
 ):
   def name: String = model.name
@@ -145,7 +153,7 @@ case class ModelBuildPreview(models: List[ModelPreview], testErrors: List[ModelC
     if testErrors.nonEmpty then
       lines += "Tests that fail:"
       lines ++= testErrors.map(e => s"  ${e.name}: ${columnMessageOf(e.error)}")
-    if models.exists(m => m.selected && isUndecided(m)) then
+    if models.exists(m => m.selected && isUndecided(m) && m.rows.isEmpty) then
       lines +=
         "Only incremental models record their definition. For the others, the same columns don't mean the same query."
     lines.result().mkString("\n")
@@ -203,7 +211,32 @@ object ModelBuildPreview:
       .action
       .filterNot(_ => fails || m.state == BuiltModelState.NotBuilt)
       .map(a => s"build: ${a.describe}")
-    m.errors ++ columns ++ action ++ m.note
+    m.errors ++ columns ++ m.rows.toList.flatMap(rowsOf) ++ action ++ m.note
+
+  private def rowsOf(r: RowChanges): List[String] =
+    val by =
+      if r.key.isEmpty then
+        "as whole rows, as the model has no key"
+      else
+        s"by ${r.key.mkString(", ")}"
+    val differences =
+      if r.isEmpty && r.skipped.isEmpty then
+        "no difference"
+      else if r.isEmpty then
+        "no difference in the compared columns"
+      else
+        List(
+          Option.when(r.key.nonEmpty)(s"${r.changed} changed"),
+          Some(s"${r.added} added"),
+          Some(s"${r.removed} removed")
+        ).flatten.mkString(", ")
+    List(
+      s"rows: ${r.before} -> ${r.after}: ${differences}",
+      s"  compared ${by}; read ${r.reads.mkString(", ")}"
+    ) ++ r.examples.map(e => s"  ${e}") ++
+      Option.when(r.skipped.nonEmpty)(
+        s"  not compared, as the type changed: ${r.skipped.mkString(", ")}"
+      ) ++ r.volatileCall.map(c => s"  the query uses ${c}, so its rows can differ at every run")
 
   private def messageOf(e: Throwable): String = Option(e.getMessage)
     .getOrElse(e.getClass.getSimpleName)
@@ -248,13 +281,15 @@ object ModelBuildPreview:
 
   /**
     * Preview a build of `plan` on `profile`. `actions` gives the actions of its incremental models
-    * ([[ModelBuildPlan.dryRunActions]])
+    * ([[ModelBuildPlan.dryRunActions]]). With `withRows`, also run the query of each built model
+    * and compare its rows with the table's
     */
   def of(
       plan: ModelBuildPlan,
       profile: Profile,
       workEnv: WorkEnv,
-      actions: Map[String, RefreshAction]
+      actions: Map[String, RefreshAction],
+      withRows: Boolean = false
   ): ModelBuildPreview =
     val engines = PreviewEngines(profile, workEnv)
     try
@@ -322,7 +357,7 @@ object ModelBuildPreview:
                     after,
                     engine.keepsColumnOrder && !snapshot
                   )
-                  known.copy(
+                  val compared = known.copy(
                     errors =
                       if snapshot then
                         historyErrorOf(m, before, after, changes).toList
@@ -337,6 +372,12 @@ object ModelBuildPreview:
                         BuiltModelState.ColumnsChanged
                     )
                   )
+                  if !withRows then
+                    compared
+                  else if snapshot then
+                    compared.copy(note = Some("rows: not compared, as its table is a history"))
+                  else
+                    rowsCompared(compared, engine, q, before, after)(using ctx)
                 catch
                   case NonFatal(e) =>
                     known.copy(note = Some(s"can't tell its columns: ${messageOf(e)}"))
@@ -347,6 +388,38 @@ object ModelBuildPreview:
             base.copy(note = Some(s"can't read the last build: ${messageOf(e)}"))
         end try
       end compared
+
+      def rowsCompared(
+          p: ModelPreview,
+          engine: PreviewEngine,
+          q: Relation,
+          before: List[NamedType],
+          after: List[NamedType]
+      )(using Context): ModelPreview =
+        def failed(why: String) = p.copy(note = Some(s"rows: can't be compared: ${why}"))
+        try
+          val target = p.model.targetName
+          engine.withRowsOf(q) { (query, run) =>
+            RowChanges.of(
+              ComparisonSQL.tableOf(target),
+              query,
+              before,
+              after,
+              ModelKeys.keyOf(p.model.model),
+              engine.castsToText
+            )(run)
+          } match
+            case Right(changes) =>
+              val (reads, volatileCall) = RowChanges.readsOf(q)
+              p.copy(rows =
+                Some(changes.copy(reads = (reads :+ target).distinct, volatileCall = volatileCall))
+              )
+            case Left(why) =>
+              failed(why)
+        catch
+          case NonFatal(e) =>
+            failed(messageOf(e))
+      end rowsCompared
 
       plan.selected.foreach(m => previews(m.name) = compared(m))
       val selected = plan.selected.map(_.name).toSet
@@ -454,8 +527,23 @@ private trait PreviewEngine extends AutoCloseable:
   /** What the last incremental build of table `name` recorded, if nothing else wrote it since */
   def recordedState(name: String): Option[IncrementalState]
 
+  /**
+    * Calls `body` with what a `from` clause reads to get the rows of `q`, and with a function that
+    * runs an SQL query and returns its values as text
+    */
+  def withRowsOf[A](q: Relation)(body: (String, PreviewEngine.Run) => A)(using Context): A
+
+  /**
+    * Whether values must be cast to text in SQL, as DuckDB's reader on Node.js and Native returns
+    * only some types
+    */
+  def castsToText: Boolean = false
+
   /** Whether a rebuilt table has its columns in the query's order */
   def keepsColumnOrder: Boolean
+
+private object PreviewEngine:
+  type Run = String => Seq[IndexedSeq[Option[String]]]
 
 private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoCloseable:
   private val engines       = mutable.Map.empty[ConnectorConfig, PreviewEngine]
@@ -494,9 +582,36 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
       session.schemaOf(q).columnTypes
 
     override def recordedState(name: String): Option[IncrementalState] = session.recordedState(name)
+
+    override def withRowsOf[A](q: Relation)(body: (String, PreviewEngine.Run) => A)(using
+        Context
+    ): A =
+      val name = "__wv_preview"
+      session.withQueryAs(name, q) {
+        body(
+          name,
+          sql =>
+            session
+              .execute(RawSQL(SingleQuoteString(sql, Span.NoSpan), Span.NoSpan), Int.MaxValue)
+              .valueRows
+              .map(_.map(v => Option(v).map(textOf)))
+        )
+      }
+
+    private def textOf(v: Any): String =
+      v match
+        case s: Seq[?] =>
+          s.map(textOf).mkString("[", ", ", "]")
+        case m: Map[?, ?] =>
+          m.map((k, x) => s"${textOf(k)}: ${textOf(x)}").mkString("{", ", ", "}")
+        case other =>
+          String.valueOf(other)
+
     // An L-Store table lists its columns by their ids, so new and retyped ones come last
     override def keepsColumnOrder: Boolean = false
     override def close(): Unit             = session.close()
+
+  end InProcess
 
   private class Sql(config: ConnectorConfig) extends PreviewEngine:
     private def run(sql: String) =
@@ -509,7 +624,24 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
       BuildSourceCatalog.SqlTableCatalog(config, () => provider.getConnector(config))
 
     private def columnsOfSQL(sql: String): List[NamedType] =
-      run(s"select * from (\n${sql}\n) as __wv_columns limit 0").columns.toList
+      if config.dbType == DBType.DuckDB then
+        // On Node.js and Native, the types of a result don't tell decimals, dates, and others apart
+        run(s"describe ${sql}")
+          .rows
+          .map(_.values.map(_.getOrElse("")))
+          .map(r => NamedType(Name.termName(r(0)), typeOf(r(1))))
+          .toList
+      else
+        run(s"select * from (\n${sql}\n) as __wv_columns limit 0").columns.toList
+
+    private def typeOf(name: String): DataType =
+      try
+        DataType.parse(name.toLowerCase)
+      catch
+        case NonFatal(_) =>
+          DataType.GenericType(Name.typeName(name.toLowerCase))
+
+    override def castsToText: Boolean = config.dbType == DBType.DuckDB
 
     override def columnsOf(name: String): Option[List[NamedType]] =
       val schema = config
@@ -523,6 +655,13 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
       catalog
         .findTable(TableName.parse(name), schema)
         .map(_ => columnsOfSQL(s"select * from ${name}"))
+
+    override def withRowsOf[A](
+        q: Relation
+    )(body: (String, PreviewEngine.Run) => A)(using Context): A = body(
+      s"(\n${GenSQL.generateSQLFromRelation(q, addHeader = false).sql}\n)",
+      sql => run(sql).rows.map(_.values.toIndexedSeq)
+    )
 
     override def columnsOf(q: Relation)(using Context): List[NamedType] = columnsOfSQL(
       GenSQL.generateSQLFromRelation(q, addHeader = false).sql

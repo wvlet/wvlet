@@ -360,6 +360,12 @@ case class WvletBuildOption(
     @option(prefix = "--sql", description = "With --dry-run, also print the SQL of each model")
     showSQL: Boolean = false,
     @option(
+      prefix = "--rows",
+      description =
+        "With --dry-run, also run each built model's query and compare its rows with the table's"
+    )
+    compareRows: Boolean = false,
+    @option(
       prefix = "--full-refresh",
       description = "Rebuild incremental models fully, even when their sources are unchanged"
     )
@@ -393,6 +399,7 @@ case class WvletBuildOption(
   def withSelect(select: String): WvletBuildOption             = copy(select = Some(select))
   def noSelect(): WvletBuildOption                             = copy(select = None)
   def withDryRun(dryRun: Boolean): WvletBuildOption            = copy(dryRun = dryRun)
+  def withCompareRows(compare: Boolean): WvletBuildOption      = copy(compareRows = compare)
   def withShowSQL(show: Boolean): WvletBuildOption             = copy(showSQL = show)
   def withFullRefresh(fullRefresh: Boolean): WvletBuildOption  = copy(fullRefresh = fullRefresh)
   def withSkipTests(skip: Boolean): WvletBuildOption           = copy(skipTests = skip)

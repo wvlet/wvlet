@@ -137,6 +137,8 @@ trait WvletCliCommands extends LogSupport:
     checkBuildOptions(opt)
     if opt.showSQL && !opt.dryRun then
       throw StatusCode.INVALID_ARGUMENT.newException("--sql needs --dry-run")
+    if opt.compareRows && !opt.dryRun then
+      throw StatusCode.INVALID_ARGUMENT.newException("--rows needs --dry-run")
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
     val plan    = ModelBuildPlan.planOn(
@@ -186,7 +188,7 @@ trait WvletCliCommands extends LogSupport:
       workEnv: WorkEnv
   ): Unit =
     val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
-    val preview = ModelBuildPreview.of(plan, profile, workEnv, actions)
+    val preview = ModelBuildPreview.of(plan, profile, workEnv, actions, opt.compareRows)
     println(preview.toText)
     // The build of the selection would fail
     val selected = plan.selected.map(_.name).toSet
