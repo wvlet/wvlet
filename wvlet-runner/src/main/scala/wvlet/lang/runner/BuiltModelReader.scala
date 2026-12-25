@@ -159,7 +159,12 @@ private[runner] class BuiltModelReader(
         m,
         table,
         definedAt(m, g),
-        ModelBuildPlan.fingerprintOf(m, g)(using planContext)
+        // A definition that can't be planned any more isn't the one that was built
+        try
+          ModelBuildPlan.fingerprintOf(m, g)(using planContext)
+        catch
+          case NonFatal(_) =>
+            ""
       )
       Known(m, table, state)
     }
@@ -216,11 +221,16 @@ private[runner] class BuiltModelReader(
 
   /** One line on the built tables that the statement read, None when it involved none */
   def notice(nowMillis: Long): Option[String] =
-    def ageOf(name: String): String = known(name)
-      .table
-      .flatMap(_.builtAtMillis)
-      .map(t => s"built ${ago(nowMillis - t)}")
-      .getOrElse("build time unknown")
+    def ageOf(name: String): String =
+      val k = known(name)
+      k.table.flatMap(_.builtAtMillis).map(t => ago(nowMillis - t)) match
+        // Builds add to a history, and only the first one wrote it anew
+        case Some(age) if k.model.spec.isSnapshot =>
+          s"history since ${age}"
+        case Some(age) =>
+          s"built ${age}"
+        case None =>
+          "build time unknown"
     def plural(n: Int, s: String): String =
       if n == 1 then
         s

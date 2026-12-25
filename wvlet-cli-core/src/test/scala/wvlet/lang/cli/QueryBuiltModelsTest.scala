@@ -222,6 +222,14 @@ class QueryBuiltModelsTest extends UniTest:
     p.run("from totals").err shouldContain "Read built table totals"
     p.edit("totals.wv", model.replace("amount.sum as total", "(amount * 10).sum as total"))
     p.run("from totals").rows shouldBe List("a,30", "b,30")
+
+    // The table of a reader is there, whatever became of the model it reads
+    p.write("top.wv", "model top with { materialized: 'table' } = {\n  from totals\n  limit 1\n}\n")
+    p.build()
+    p.edit("totals.wv", model.replace("amount.sum", "no_such_column.sum"))
+    val r = p.run("from top")
+    r.rows shouldBe List("a,30")
+    r.err shouldContain "before totals changed"
   }
 
   test("read the history of a snapshot") {
@@ -236,6 +244,9 @@ class QueryBuiltModelsTest extends UniTest:
     p.build()
     p.write("orders.csv", "id,amount\n1,6\n")
     p.build()
+    val r = p.run("from history where valid_to is null select amount")
+    r.rows shouldBe List("6")
+    r.err shouldContain "Read built table history (history since "
     p.run("from history order by amount select amount").rows shouldBe List("5", "6")
   }
 
@@ -308,6 +319,9 @@ class QueryBuiltModelsTest extends UniTest:
         )
       )
     val csv = s"${p.dir}/orders.csv"
+    // The Node.js reader of DuckDB can't decode the type of a sum
+    val largest = totals.replace("amount.sum", "amount.max")
+    p.write("totals.wv", largest)
     p.write("orders.wv", orders().replace("'orders.csv'", s"'${csv}'"))
     val env                                      = WorkEnv(p.dir)
     def query(inline: Boolean): (String, String) =
@@ -334,7 +348,7 @@ class QueryBuiltModelsTest extends UniTest:
     notice shouldContain "Read built table totals (build time unknown)"
     query(inline = true)._1 shouldContain "c"
 
-    p.edit("totals.wv", totals.replace("amount.sum as total", "(amount * 10).sum as total"))
+    p.edit("totals.wv", largest.replace("amount.max", "(amount * 10).max"))
     val (edited, ran) = query(inline = false)
     edited shouldContain "30"
     ran shouldContain "Ran totals"

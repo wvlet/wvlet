@@ -809,7 +809,7 @@ object ModelBuildPlan:
         schema.orElse(project.targetSchema)
       )
       val env = WorkEnv(project.root)
-      if isInProcess && env.hasWvletFiles && SourceIO.existsFile(env.lstoreFolder) then
+      if isInProcess && SourceIO.existsFile(env.lstoreFolder) && env.hasWvletFiles then
         target.withDefaultLStore(SourceIO.absolutePath(env.lstoreFolder), readOnly = true)
       else
         target
