@@ -16,6 +16,7 @@ package bench
 
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.cloud.parquet.*
 import wvlet.uni.cloud.parquet.ColumnVector.*
@@ -188,7 +189,10 @@ object FormatBench extends LogSupport:
 
   private[bench] def formatOf(name: String): FileFormat =
     // MPC1's writer has one thread
-    val parquet                                 = ParquetWriteOptions.default.withParallelism(1)
+    val parquet = ParquetWriteOptions
+      .default
+      .withParallelism(1)
+      .withRowGroupSize(DataFileWriter.MaxRowGroupBytes)
     def options(n: String): ParquetWriteOptions =
       n match
         case RowGroupSuffix(base, mb) =>

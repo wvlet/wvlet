@@ -129,7 +129,7 @@ object IcebergWriter:
       batches: Seq[Batch],
       mode: ParquetWriteMode,
       partitionBy: Seq[String] = Nil,
-      writeOptions: wvlet.uni.cloud.parquet.ParquetWriteOptions = ParquetWriteOptions.default,
+      writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty),
       replacedFiles: Seq[String] = Nil,
       properties: Map[String, String] = Map.empty,
       overwriteSchema: Boolean = true,
@@ -165,6 +165,7 @@ object IcebergWriter:
       .default
       .withMode(mode)
       .withOverwriteSchema(mode == ParquetWriteMode.Overwrite)
+      .withWriteOptions(DataFileWriter.writeOptionsOf(Map.empty))
 
   /**
     * Opens a write that replaces the rows of a table. With `replaced`, it removes only those files,

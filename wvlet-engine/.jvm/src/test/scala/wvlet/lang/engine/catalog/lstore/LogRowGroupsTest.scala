@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -134,6 +135,13 @@ class LogRowGroupsTest extends UniTest:
     groupBytes(64, rows * 2).size shouldBe 1
     // With warehouse_row_group_rows off
     groupBytes(512, rows, Int.MaxValue).size shouldBe 1
+  }
+
+  test("end row groups at the same size in every kind of file") {
+    val max = DataFileWriter.MaxRowGroupBytes
+    DataFileWriter.writeOptionsOf(Map("compression" -> "zstd")).rowGroupSize shouldBe max
+    for replaced <- Seq(None, Some(Nil), Some(Seq("a.parquet"))) do
+      IcebergWriter.openReplace(replaced)(_.writeOptions.rowGroupSize) shouldBe max
   }
 
   test("write rows of any size with any row limit") {
