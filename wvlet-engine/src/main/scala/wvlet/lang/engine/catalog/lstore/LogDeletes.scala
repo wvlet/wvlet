@@ -748,8 +748,11 @@ class DeletedLogTable(
   override def canFilterOn(column: String): Boolean    = fileScans && files.canFilterOn(column)
   override def supportsRowFilter: Boolean              = fileScans && files.supportsRowFilter
   override def canRowFilterOn(column: String): Boolean = fileScans && files.canRowFilterOn(column)
-  override def supportsKeySetRowGroups: Boolean        = fileScans && files.supportsKeySetRowGroups
-  override def noNulls(column: String): Boolean        = fileScans && files.noNulls(column)
+  override def canCompareRealsOn(column: String): Boolean =
+    fileScans && files.canCompareRealsOn(column)
+
+  override def supportsKeySetRowGroups: Boolean = fileScans && files.supportsKeySetRowGroups
+  override def noNulls(column: String): Boolean = fileScans && files.noNulls(column)
 
   private def planned[A](stat: LogTable => Option[A]): Option[A] =
     if fileScans then
@@ -758,8 +761,9 @@ class DeletedLogTable(
       None
 
   /** An upper bound: some of the rows may be deleted */
-  override def estimatedRows: Option[Long]                       = planned(_.estimatedRows)
-  override def columnRange(column: String): Option[(Long, Long)] = planned(_.columnRange(column))
+  override def estimatedRows: Option[Long]                         = planned(_.estimatedRows)
+  override def columnRange(column: String): Option[(Long, Long)]   = planned(_.columnRange(column))
+  override def realRange(column: String): Option[(Double, Double)] = planned(_.realRange(column))
   override def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]] = planned(
     _.partRanges(column)
   )
