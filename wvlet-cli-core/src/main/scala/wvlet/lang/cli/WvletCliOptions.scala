@@ -219,7 +219,12 @@ case class WvletCliRunOption(
       prefix = "--client-tag",
       description = "A tag that the queue rules of the wvlet server can match"
     )
-    clientTag: Option[String] = None
+    clientTag: Option[String] = None,
+    @option(
+      prefix = "--inline",
+      description = "Run every model from its definition instead of reading the tables of wvlet build"
+    )
+    inlinesModels: Boolean = false
 ):
   def withFormat(format: String): WvletCliRunOption      = copy(format = format)
   def withHost(host: String): WvletCliRunOption          = copy(host = Some(host))
@@ -234,6 +239,7 @@ case class WvletCliRunOption(
   def noQueue(): WvletCliRunOption                       = copy(queue = None)
   def withClientTag(tag: String): WvletCliRunOption      = copy(clientTag = Some(tag))
   def noClientTag(): WvletCliRunOption                   = copy(clientTag = None)
+  def withInlinesModels(b: Boolean): WvletCliRunOption   = copy(inlinesModels = b)
   def withTimeout(timeout: String): WvletCliRunOption    = copy(timeout = Some(timeout))
   def noTimeout(): WvletCliRunOption                     = copy(timeout = None)
 
@@ -292,7 +298,12 @@ case class WvletREPLOption(
       prefix = "--timeout",
       description = "Stop each query after this time, e.g. 500ms, 30s, 5m, or 1h"
     )
-    timeout: Option[String] = None
+    timeout: Option[String] = None,
+    @option(
+      prefix = "--inline",
+      description = "Run every model from its definition instead of reading the tables of wvlet build"
+    )
+    inlinesModels: Boolean = false
 ):
   def withProfile(profile: String): WvletREPLOption         = copy(profile = Some(profile))
   def noProfile(): WvletREPLOption                          = copy(profile = None)
@@ -308,6 +319,7 @@ case class WvletREPLOption(
   def noSchema(): WvletREPLOption                           = copy(schema = None)
   def withTimeout(timeout: String): WvletREPLOption         = copy(timeout = Some(timeout))
   def noTimeout(): WvletREPLOption                          = copy(timeout = None)
+  def withInlinesModels(b: Boolean): WvletREPLOption        = copy(inlinesModels = b)
 
   /** `--timeout` in milliseconds */
   def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
@@ -326,6 +338,14 @@ case class WvletREPLOption(
         Profile.defaultProfileFor(DBType.fromString(target)).withEngineOverrides(catalog, schema)
       case None =>
         Profile.getProfile(profile, catalog, schema, Profile.defaultWvletProfile)
+
+  /** [[resolveProfile]] with the tables that `wvlet build` wrote for the project of `-w` */
+  def resolveProjectProfile: Profile = ModelBuildPlan.withBuiltTables(
+    resolveProfile,
+    workFolder,
+    catalog,
+    schema
+  )
 
   /** Commands given with `-c`, then the content of the `-f` file */
   def inputScripts: List[String] =

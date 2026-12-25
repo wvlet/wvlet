@@ -34,6 +34,8 @@ import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
+import wvlet.lang.model.plan.ModelScan
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
@@ -105,6 +107,12 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // Package-level index of the top-level symbols of all compilation units, used for global
   // symbol lookup without scanning every unit (issue #1811)
   val symbolIndex = GlobalSymbolIndex()
+
+  /**
+    * The relation to read in place of a model's query, for a model that `wvlet build` persisted.
+    * None inlines the query. Set only while a statement runs that may read built tables
+    */
+  var builtModelOf: (ModelScan, Symbol) => Option[Relation] = (_, _) => None
 
   // Globally available definitions (Name and Symbols)
   var defs: GlobalDefinitions = scala.compiletime.uninitialized

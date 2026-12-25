@@ -120,7 +120,7 @@ private[runner] object BuildSourceCatalog extends LogSupport:
     * The tables of DuckDB or Trino, each looked up in `information_schema` when a query names it.
     * When the engine can't be reached, no table is found, and planning goes on without its types
     */
-  private class SqlTableCatalog(engine: ConnectorConfig, connector: () => SqlConnector)
+  class SqlTableCatalog(engine: ConnectorConfig, connector: () => SqlConnector)
       extends InMemoryCatalog(engine.catalog.getOrElse(engine.name), Nil, engine.dbType):
 
     private val isDuckDB = engine.dbType == DBType.DuckDB

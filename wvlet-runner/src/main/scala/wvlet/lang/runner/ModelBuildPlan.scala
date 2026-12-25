@@ -226,16 +226,14 @@ case class ModelBuildPlan(
     */
   def incrementalBuild(fullRefresh: Boolean): IncrementalBuild =
     given Context = context
-    val models    = sqlStatementsOf(selected.filter(_.spec.isIncremental)).map {
-      case (m, statements) =>
-        val key = ModelKeys.keyOf(m.model)
-        // A changed key changes how the table is applied: rebuild it
-        val fingerprint = IncrementalState.fingerprintOf(
-          statements ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
-        )
+    val models    = selected
+      .filter(_.spec.isIncremental)
+      .map { m =>
+        val fingerprint = ModelBuildPlan.fingerprintOf(m, graph)
+        val key         = ModelKeys.keyOf(m.model)
         val hasReaders = graph.downstreams(m.name).exists(graph.get(_).exists(_.spec.isIncremental))
         m.targetName -> IncrementalModel(m.name, m.targetName, fingerprint, key, hasReaders)
-    }
+      }
     IncrementalBuild(models.toMap, fullRefresh)
 
   /**
@@ -370,6 +368,15 @@ case class ModelBuildPlan(
 end ModelBuildPlan
 
 object ModelBuildPlan:
+
+  /** The fingerprint of the statements that build model `m`, which an incremental model records */
+  def fingerprintOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): String =
+    val key = ModelKeys.keyOf(m.model)
+    // A changed key changes how the table is applied: rebuild it
+    IncrementalState.fingerprintOf(
+      GenSQL.generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), ctx) ++
+        Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}")
+    )
 
   /** The connector of `profile` that model `m` is built on: its `engine:`, or the default engine */
   def engineOf(profile: Profile, m: BuildModel): ConnectorConfig = m
@@ -726,5 +733,32 @@ object ModelBuildPlan:
   def withBuildStorage(profile: Profile, workFolder: String): Profile = profile.withDefaultLStore(
     SourceIO.absolutePath(WorkEnv(workFolder).lstoreFolder)
   )
+
+  /**
+    * `profile` for queries of the project at `workFolder`, which see the tables that a build with
+    * the same options wrote. The `target` of `wvlet.json` applies below `catalog` and `schema`, and
+    * the default storage of builds is read, but not written, when it exists
+    */
+  def withBuiltTables(
+      profile: Profile,
+      workFolder: String,
+      catalog: Option[String],
+      schema: Option[String]
+  ): Profile =
+    val engine      = profile.defaultEngine
+    val isInProcess = WvletEngineSession.isInProcess(engine)
+    if !isInProcess && engine.dbType != DBType.DuckDB then
+      profile
+    else
+      val project = WvletProject.discover(workFolder)
+      val target  = profile.withEngineOverrides(
+        catalog.orElse(project.targetCatalog),
+        schema.orElse(project.targetSchema)
+      )
+      val env = WorkEnv(project.root)
+      if isInProcess && env.hasWvletFiles && SourceIO.existsFile(env.lstoreFolder) then
+        target.withDefaultLStore(SourceIO.absolutePath(env.lstoreFolder), readOnly = true)
+      else
+        target
 
 end ModelBuildPlan

@@ -177,7 +177,7 @@ class WvletCompiler(
   def run(): Unit = println(execute().toPrettyBox())
 
   /** Run the query and return its result, with every row or only the displayed ones */
-  def execute(allRows: Boolean = false): QueryResult =
+  def execute(allRows: Boolean = false, readsBuiltModels: Boolean = false): QueryResult =
     val compiler  = createCompiler()
     val workEnv   = compiler.compilerOptions.workEnv
     val inputUnit = getInputUnit(forSQL = false)
@@ -195,7 +195,7 @@ class WvletCompiler(
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )
       ) { executor =>
-        executor.setGroupPreview(!allRows)
+        executor.setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext

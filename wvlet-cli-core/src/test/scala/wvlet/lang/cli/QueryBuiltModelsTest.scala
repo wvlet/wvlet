@@ -1,0 +1,302 @@
+package wvlet.lang.cli
+
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.ModelBuildPlan
+import wvlet.lang.runner.ModelBuilder
+import wvlet.lang.runner.PlanScriptRunner
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.uni.io.IO
+import wvlet.uni.test.UniTest
+
+/**
+  * `wvlet run` and the REPL after `wvlet build`, on the JVM, Node.js, and Native. A model reads a
+  * file that changes after the build, so the rows tell whether its table or its query was read
+  */
+class QueryBuiltModelsTest extends UniTest:
+
+  private case class Output(out: String, err: String):
+    def rows: List[String] = out.linesIterator.drop(1).toList
+
+  private class Project(files: (String, String)*):
+    val dir: String = IO.createTempDirectory(prefix = "query-built-models").path
+    files.foreach(write)
+
+    def write(name: String, text: String): Unit =
+      val path = IO.path(s"${dir}/${name}")
+      path.parent.foreach(IO.createDirectoryIfNotExists)
+      IO.writeString(path, text)
+
+    /** Saves a file so that its time is later than that of the build before it */
+    def edit(name: String, text: String): Unit =
+      val builtAt = System.currentTimeMillis()
+      val path    = s"${dir}/${name}"
+      while
+        write(name, text)
+        IO.info(IO.path(path)).lastModified.forall(_.toEpochMilli <= builtAt)
+      do ()
+
+    def build(args: String*): Output = cli("build" +: args*)
+
+    def run(args: String*): Output = cli(("run" +: args) :+ "--format" :+ "csv"*)
+
+    private def cli(args: String*): Output =
+      val out = java.io.ByteArrayOutputStream()
+      val err = java.io.ByteArrayOutputStream()
+      Console.withOut(out)(
+        Console.withErr(err)(WvletCli.launcher.execute((args ++ Seq("-w", dir)).toArray))
+      )
+      Output(out.toString, err.toString)
+
+  end Project
+
+  private def orders(select: String = ""): String =
+    s"""model orders with { materialized: 'table' } = {
+       |  from 'orders.csv'
+       |  ${select}
+       |}
+       |""".stripMargin
+
+  private val totals =
+    """model totals with { materialized: 'table' } = {
+      |  from orders
+      |  group by customer
+      |  agg amount.sum as total
+      |  order by customer
+      |}
+      |""".stripMargin
+
+  private def shop(): Project = Project(
+    "orders.csv" -> "customer,amount\na,1\na,2\nb,3\n",
+    "orders.wv"  -> orders(),
+    "totals.wv"  -> totals
+  )
+
+  test("read the built table, and tell so on stderr only") {
+    val p = shop()
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,3", "b,3")
+    r.err shouldContain "Read built table totals (built "
+    r.err.linesIterator.size shouldBe 1
+
+    val inline = p.run("from totals", "--inline")
+    inline.rows shouldBe List("c,9")
+    inline.err shouldBe ""
+  }
+
+  test("run a model that isn't built from its definition, over built models") {
+    val p = shop()
+    p.build("-s", "orders")
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,3", "b,3")
+    r.err shouldContain "Read built table orders"
+    r.err.contains("totals") shouldBe false
+  }
+
+  test("run every model from its definition before the first build") {
+    val p = shop()
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,3", "b,3")
+    r.err shouldBe ""
+    IO.exists(IO.path(s"${p.dir}/target/lstore")) shouldBe false
+  }
+
+  test("run an edited model from its definition, over the built tables of its upstreams") {
+    val p = shop()
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    p.edit("totals.wv", totals.replace("amount.sum as total", "(amount * 10).sum as total"))
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,30", "b,30")
+    r.err shouldContain "Read built table orders"
+    r.err shouldContain "Ran totals from the definition changed since the build"
+
+    p.build()
+    p.run("from totals").rows shouldBe List("c,90")
+  }
+
+  test("tell which upstream model changed since the build of a table") {
+    val p = shop()
+    p.build()
+    p.edit("orders.wv", orders("where amount > 2"))
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,3", "b,3")
+    r.err shouldContain "before orders changed"
+  }
+
+  test("run a model from its definition when a function or an inlined model it may use changed") {
+    val p = Project(
+      "orders.csv" -> "customer,amount\na,1\n",
+      "orders.wv"  -> "model orders = {\n  from 'orders.csv'\n}\n",
+      "totals.wv"  -> totals
+    )
+    p.build()
+    p.run("from totals").err shouldContain "Read built table totals"
+    p.edit("orders.wv", "model orders = {\n  from 'orders.csv'\n  add 1 as one\n}\n")
+    p.run("from totals").err shouldContain "Ran totals"
+    p.build()
+    p.run("from totals").err shouldContain "Read built table totals"
+    p.edit("defs.wv", "def twice(x: int): int = x * 2\n")
+    p.run("from totals").err shouldContain "Ran totals"
+  }
+
+  test("read built tables in joins, subqueries, and views") {
+    val p = shop()
+    p.write("big.wv", "model big with { materialized: 'view' } = {\n  from totals\n  where total > 2\n}\n")
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    p.run("from big").rows shouldBe List("a,3", "b,3")
+    p.run("from totals as x join totals as y on x.customer = y.customer select x.customer, y.total")
+      .rows
+      .sorted shouldBe List("a,3", "b,3")
+    p.run("from [['a'], ['c']] as t(c) where c in (from totals select customer)").rows shouldBe
+      List("a")
+  }
+
+  test("read a model's table in the schema and by the alias it was built with") {
+    val p = Project(
+      "wvlet.json" -> """{"target": {"schema": "dev"}}""",
+      "orders.csv" -> "customer,amount\na,1\n",
+      "models/orders.wv" -> orders().replace("'table'", "'table', schema: 'marts', alias: 'fct'"),
+      "models/totals.wv" -> totals
+    )
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    p.run("from orders").rows shouldBe List("a,1")
+    p.run("from marts.fct").rows shouldBe List("a,1")
+    p.run("from totals").rows shouldBe List("a,1")
+    p.run("from dev.totals").rows shouldBe List("a,1")
+  }
+
+  test("read an incremental model that a build left as it was, though its file is newer") {
+    val p = shop()
+    // An incremental model follows tables, so that the second build has nothing to do
+    val model = totals.replace("'table'", "'incremental'")
+    p.write("totals.wv", model)
+    p.build()
+    p.edit("totals.wv", model)
+    p.run("from totals").err shouldContain "Read built table totals"
+    p.edit("totals.wv", model.replace("amount.sum as total", "(amount * 10).sum as total"))
+    p.run("from totals").rows shouldBe List("a,30", "b,30")
+  }
+
+  test("read the history of a snapshot") {
+    val p = Project(
+      "orders.csv" -> "id,amount\n1,5\n",
+      "history.wv" ->
+        """type order_key = { id: long primary key }
+          |model history extends order_key with { materialized: 'snapshot' } = {
+          |  from 'orders.csv'
+          |}
+          |""".stripMargin
+    )
+    p.build()
+    p.write("orders.csv", "id,amount\n1,6\n")
+    p.build()
+    p.run("from history order by amount select amount").rows shouldBe List("5", "6")
+  }
+
+  test("keep the build's tables when a query saves a table") {
+    val p = shop()
+    p.build()
+    p.run("from [['z', 1]] as t(customer, total) save to totals")
+    p.run("from totals").rows shouldBe List("a,3", "b,3")
+    intercept[Exception](p.run("delete from totals")).getMessage shouldContain "only reads"
+    intercept[Exception](p.run("drop table totals")).getMessage shouldContain "only reads"
+    p.run("from totals").rows shouldBe List("a,3", "b,3")
+  }
+
+  test("run the models from their definitions with other variables") {
+    val p = Project(
+      "wvlet.json" -> """{"vars": {"n": 1}}""",
+      "m.wv" -> "model m with { materialized: 'table' } = {\n  from [[1], [2]] as t(id)\n  where id = var.n\n}\n"
+    )
+    p.build()
+    p.run("from m").err shouldContain "Read built table m"
+    val r = p.run("from m", "--var", "n=2")
+    r.rows shouldBe List("2")
+    r.err shouldBe ""
+  }
+
+  test("read built tables in the REPL, but not the model that a statement defines again") {
+    val p = shop()
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    val opt    = WvletREPLOption(workFolder = p.dir)
+    val runner = PlanScriptRunner(
+      WorkEnv(p.dir),
+      opt.resolveProjectProfile,
+      interactive = false,
+      readsBuiltModels = true
+    )
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    val err                    = java.io.ByteArrayOutputStream()
+    def run(q: String): String = runner
+      .runStatement(QueryRequest(query = q, isDebugRun = true))
+      .toPrettyBox()
+    try
+      Console.withErr(err) {
+        run("from totals") shouldContain "a"
+        err.toString shouldContain "Read built table totals"
+        run("model totals = {\n  from [['mine']] as t(owner)\n}")
+        run("from totals") shouldContain "mine"
+      }
+    finally
+      runner.close()
+  }
+
+  test("read the tables of a DuckDB file") {
+    val p       = shop()
+    val profile = wvlet
+      .lang
+      .catalog
+      .Profile(
+        "duck",
+        Seq(
+          wvlet
+            .lang
+            .catalog
+            .ConnectorConfig(
+              name = "duckdb",
+              `type` = "duckdb",
+              schema = Some("main"),
+              properties = Map("path" -> s"${p.dir}/shop.duckdb")
+            )
+        )
+      )
+    val csv = s"${p.dir}/orders.csv"
+    p.write("orders.wv", orders().replace("'orders.csv'", s"'${csv}'"))
+    val env                         = WorkEnv(p.dir)
+    def query(inline: Boolean): (String, String) =
+      val err = java.io.ByteArrayOutputStream()
+      val r   = Console.withErr(err)(
+        WvletCli(WvletCliGlobalOption()).runOn(
+          WvletCliCompileOption(workFolder = p.dir).withQuery("from totals"),
+          profile,
+          inline
+        )
+      )
+      (r.toPrettyBox(), err.toString)
+    try
+      val builder = ModelBuilder(profile, env)
+      try builder.build(ModelBuildPlan.planOn(profile, p.dir, env, Nil)).hasError shouldBe false
+      finally builder.close()
+    catch
+      case e: Throwable if e.getMessage != null && e.getMessage.contains("libduckdb") =>
+        skip("libduckdb is not installed")
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    val (built, notice) = query(inline = false)
+    built shouldContain "a"
+    notice shouldContain "Read built table totals (build time unknown)"
+    query(inline = true)._1 shouldContain "c"
+
+    p.edit("totals.wv", totals.replace("amount.sum as total", "(amount * 10).sum as total"))
+    val (edited, ran) = query(inline = false)
+    edited shouldContain "30"
+    ran shouldContain "Ran totals"
+  }
+
+end QueryBuiltModelsTest

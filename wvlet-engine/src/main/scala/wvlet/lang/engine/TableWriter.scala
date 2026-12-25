@@ -234,7 +234,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         // A warehouse table is deleted; dropping a table registered from files unregisters it, and
         // the files are left as they are
         t match
-          case _: WarehouseTable =>
+          case w: WarehouseTable =>
+            writable(w, "drop")
             wh(name).drop(name)
           case _ =>
         catalog.drop(name)
@@ -1796,8 +1797,14 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     source match
       case m: MemTable =>
         m
-      case m: WarehouseTable =>
+      case m: WarehouseTable if persistent(m.name) =>
         m
+      case m: WarehouseTable =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Cannot ${op} table ${m.name}: it is stored in ${m.path}, which this session only reads"
+          )
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED

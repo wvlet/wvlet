@@ -3,7 +3,7 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.cli.terminal.HeadlessTerminal
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.runner.FlowExecutionResult
@@ -36,7 +36,8 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
+      allRows: Boolean,
+      readsBuiltModels: Boolean
   ): QueryResult =
     // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
     // would compile DuckDB SQL and execute it on Trino
@@ -51,11 +52,27 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         WorkEnv(opt.workFolder, logLevel = wvlet.uni.log.LogLevel.WARN),
         // The CLI prints every returned row (for piping); no interactive truncation
         rowLimit = Int.MaxValue
-      ).setGroupPreview(!allRows)
-      val plan = ExecutionPlanner.plan(unit, ctx)
-      executor.execute(plan, ctx)
+      ).setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
+      executor.executeSelectedStatement(
+        unit,
+        QuerySelection.All,
+        unit.resolvedPlan.sourceLocation(using ctx).position,
+        ctx
+      )
     finally
       provider.close()
+
+  /** Run a query on `profile`, from the tables of built models unless it `inlinesModels` */
+  private[cli] def runOn(
+      opt: WvletCliCompileOption,
+      profile: Profile,
+      inlinesModels: Boolean
+  ): QueryResult = runLocally(
+    opt,
+    ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+    allRows = true,
+    readsBuiltModels = !inlinesModels
+  )
 
   /** Run a query on `profile` with every row, for commands that compare query results */
   def runAllRows(opt: WvletCliCompileOption, profile: Profile): QueryResult = runLocally(
@@ -109,10 +126,11 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
     val workEnv = WorkEnv(opt.workFolder, logLevel = logLevel)
     val runner  = PlanScriptRunner(
       workEnv,
-      opt.resolveProfile,
+      opt.resolveProjectProfile,
       interactive = isInteractive,
       // The prompt hides the temp file's name: "(END)" at the end, ":" otherwise
-      pager = text => TextCommand.run(text, "less", "-FXRSn", "-Ps?e(END):\\:.")
+      pager = text => TextCommand.run(text, "less", "-FXRSn", "-Ps?e(END):\\:."),
+      readsBuiltModels = !opt.inlinesModels
     )
     val terminal =
       if isInteractive then

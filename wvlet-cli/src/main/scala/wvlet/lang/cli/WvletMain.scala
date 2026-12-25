@@ -194,8 +194,9 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
-  ): QueryResult = withCompiler(opt, profile)(_.execute(allRows))
+      allRows: Boolean,
+      readsBuiltModels: Boolean
+  ): QueryResult = withCompiler(opt, profile)(_.execute(allRows, readsBuiltModels))
 
   override protected def startREPL(opt: WvletREPLOption): Unit = WvletREPLMain(opts, opt).repl()
 

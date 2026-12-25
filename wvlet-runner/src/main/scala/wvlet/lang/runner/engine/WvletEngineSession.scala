@@ -109,8 +109,10 @@ import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.lang.runner.BuiltTable
 import wvlet.lang.runner.ConsumedRows
 import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.SpooledRows
@@ -310,6 +312,10 @@ class WvletEngineSession private (
         }
     )
 
+  // Whether the tables of the `lstoreSchemas` folder are only read, and what the session saves stays
+  // in memory: queries of a project over what its `wvlet build` wrote
+  private def readsSchemasOnly: Boolean = booleanProperty("lstoreSchemasReadOnly")
+
   private def openWarehouse(): Option[Warehouse] =
     val storages = Seq(
       "warehouse"     -> storageFolder("warehouse"),
@@ -327,6 +333,11 @@ class WvletEngineSession private (
         val w = LogWarehouse(root, schemaName, s3Settings, expiryBytes, expiryFiles)
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
+      case ("lstoreSchemas", root) :: Nil
+          if readsSchemasOnly && !schemaFolder(schemaName).exists(f =>
+            LogWarehouse.exists(s"${root}/${f}", s3 = s3Settings)
+          ) =>
+        None
       case ("lstoreSchemas", root) :: Nil =>
         val w = LogWarehouse(
           schemaDatabasePath(root, schemaName),
@@ -500,7 +511,12 @@ class WvletEngineSession private (
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
         )
       }
-    w.tables.foreach(t => registerUnique(t, Some(s"in the warehouse (${t.path})")))
+    w.tables
+      .foreach { t =>
+        // A table that the profile names itself is the one to read
+        if !readsSchemasOnly || engine.catalog.find(t.name).isEmpty then
+          registerUnique(t, Some(s"in the warehouse (${t.path})"))
+      }
   }
 
   // The hosted catalog that table `key` names, with the schema (a nested namespace has dots) and the
@@ -792,7 +808,20 @@ class WvletEngineSession private (
 
   // Registers the tables that a refresh found changed, and unregisters the dropped ones
   private def refreshed(changes: (Seq[TableSource], Seq[String])): Unit =
-    val (changed, dropped) = changes
+    // A table that this session saved in memory hides the stored one of its name
+    def isHidden(name: String): Boolean =
+      readsSchemasOnly &&
+        engine
+          .catalog
+          .find(name)
+          .exists {
+            case _: WarehouseTable =>
+              false
+            case _ =>
+              true
+          }
+    val changed = changes._1.filterNot(t => isHidden(t.name))
+    val dropped = changes._2.filterNot(isHidden)
     dropped.foreach { name =>
       engine.catalog.drop(name)
       writer.forgetSpec(name)
@@ -1148,6 +1177,8 @@ class WvletEngineSession private (
               .newException(s"Unknown database ${a} in ${key}: attach it with use '<path>' as ${a}")
           )
         )
+      case _ if readsSchemasOnly =>
+        None
       case s :: _ :: Nil if isOtherSchema(s) =>
         schemaDatabase(s, create = true)
       case _ =>
@@ -1179,17 +1210,30 @@ class WvletEngineSession private (
     else
       w
 
-  private def requireLog(key: String, what: String): LogWarehouse = logOf(key).getOrElse(
-    throw StatusCode
-      .NOT_IMPLEMENTED
-      .newException(
-        s"${what} needs an L-Store database" +
-          hostedOf(key).fold(
-            ": set the connector's lstore property, or import one with " +
-              "import database '<path>' [as <alias>]"
-          )((h, _, _) => s", not the ${h.kind} ${h.name}")
-      )
-  )
+  private def requireLog(key: String, what: String, writes: Boolean = true): LogWarehouse =
+    val w = logOf(key).getOrElse(
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${what} needs an L-Store database" +
+            hostedOf(key).fold(
+              ": set the connector's lstore property, or import one with " +
+                "import database '<path>' [as <alias>]"
+            )((h, _, _) => s", not the ${h.kind} ${h.name}")
+        )
+    )
+    if writes then
+      checkMayChange(w, what)
+    w
+
+  private def checkMayChange(w: LogWarehouse, what: String): Unit =
+    if readsSchemasOnly && isSchemaDatabase(w) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${what} would change ${w.root}, which holds the tables of wvlet build and is only read " +
+            s"here. To change it, import it with import database '${w.root}' as <alias>"
+        )
 
   // The relation name of `system.<name>` or `<alias>.system.<name>`
   private def systemRelation(key: String): Option[String] =
@@ -1374,9 +1418,9 @@ class WvletEngineSession private (
     def matches(name: String): Boolean = like.isEmpty || pattern.matcher(name).matches()
     def str(cols: String*): Schema     = Schema(cols.map(n => Field(n, PType.Str)).toIndexedSeq)
     if kind == "versions" then
-      return requireLog(c, s"show versions in ${c}").versionsTable(c, key)
+      return requireLog(c, s"show versions in ${c}", writes = false).versionsTable(c, key)
     if kind == "log" then
-      return requireLog(c, s"show log in ${c}").workspaceLog(c, key)
+      return requireLog(c, s"show log in ${c}", writes = false).workspaceLog(c, key)
     val (schema, rows) =
       kind match
         case "catalogs" =>
@@ -1436,7 +1480,7 @@ class WvletEngineSession private (
 
   // `show branches` / `system.branches`: the branches of the connector's database, main first
   private def branchesTable(name: String): MemTable =
-    val w                               = currentLog("show branches")
+    val w                               = currentLog("show branches", writes = false)
     val main                            = w.catalog.onBranch(LogBranches.Main)
     val usage                           = BranchUsage.of(main)
     def usageOf(name: String): Seq[Any] =
@@ -1675,7 +1719,7 @@ class WvletEngineSession private (
             s"${f.function}(${fullName})"
           case p =>
             s"${fullName} ${p.wvlet}"
-      val w = requireLog(key, what)
+      val w = requireLog(key, what, writes = false)
       AliasedRelation(
         TableRef(DoubleQuotedIdentifier(s"${key}@${pinKey(w, pin)}", span), span),
         NameExpr.fromString(leaf, span),
@@ -1865,6 +1909,8 @@ class WvletEngineSession private (
             )
         )
       )
+    if !name.equalsIgnoreCase("check") then
+      checkMayChange(w, s"call ${name}")
     if !WvletEngineSession.procedures.contains(name.toLowerCase) then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -2353,9 +2399,10 @@ class WvletEngineSession private (
         throw e.statusCode.newException(e.getMessage, p.sourceLocation)
 
   // The L-Store database of the current database, for statements that name no table
-  private def currentLog(what: String): LogWarehouse = requireLog(
+  private def currentLog(what: String, writes: Boolean = true): LogWarehouse = requireLog(
     currentDb.fold("t")(d => s"${d}.main.t"),
-    what
+    what,
+    writes
   )
 
   /**
@@ -3920,6 +3967,28 @@ class WvletEngineSession private (
     val key = tableKey(name)
     logOf(key).flatMap(_.tableState(key)).map(_.properties).getOrElse(Map.empty)
 
+  /** The columns of a registered table */
+  def tableSchema(name: String): Option[SchemaType] = engine
+    .catalog
+    .find(tableKey(name))
+    .map(t => EngineTableRows.schemaOf(t.schema.mapFields(_.noQualifier)))
+
+  /**
+    * The L-Store table `name` as `wvlet build` may have written it. None for another table of that
+    * name, such as one that this session saved in memory
+    */
+  def builtTable(name: String): Option[BuiltTable] =
+    refreshWarehouse()
+    val key = tableKey(name)
+    for
+      case _: WarehouseTable <- engine.catalog.find(key)
+      w                      <- logOf(key)
+      at                     <- w.rowsReplacedAt(key)
+      schema                 <- tableSchema(name)
+    yield
+      val state = IncrementalState.fromProperties(tableProperties(name))
+      BuiltTable(schema, Some(state.map(_.refreshedAtMillis).getOrElse(at)), state.map(_.fingerprint))
+
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined
 
@@ -4216,10 +4285,11 @@ class WvletEngineSession private (
         checkNotAlias(name)
         if hasSchema(name) && !c.ifNotExists then
           throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${name} already exists")
-        if isOtherSchema(name) then
-          schemaDatabase(name, create = true)
-        else
-          warehouse.foreach(_.createSchema(name))
+        if !readsSchemasOnly then
+          if isOtherSchema(name) then
+            schemaDatabase(name, create = true)
+          else
+            warehouse.foreach(_.createSchema(name))
         synchronized(schemas += name.toLowerCase)
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), name),
@@ -4245,6 +4315,7 @@ class WvletEngineSession private (
                 )}); drop it with cascade: true"
             )
         else
+          schemaDatabase(name, create = false).foreach(checkMayChange(_, s"drop schema ${name}"))
           tables.foreach(t => writer.dropTable(t))
           if isOtherSchema(name) then
             dropSchemaDatabase(name)

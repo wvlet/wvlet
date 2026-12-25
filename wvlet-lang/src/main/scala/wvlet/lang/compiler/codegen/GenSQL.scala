@@ -1287,22 +1287,27 @@ object GenSQL extends Phase("generate-sql"):
   private def inlineModel(m: ModelScan)(using ctx: Context): Option[Relation] =
     lookupType(Name.termName(m.name.name), ctx) match
       case Some(sym) =>
-        expandModelScan(m, sym) match
-          case same if same eq m =>
-            // Not a model definition: leave the scan as is
-            None
-          case rel =>
-            // Finally resolve types again. A parameter that stands for a model (from tbl) names
-            // the model only now, so expand the models it reads
-            val typed   = Typer.resolveRelation(rel)
-            var hasScan = false
-            typed.traverse { case _: ModelScan =>
-              hasScan = true
-            }
-            if hasScan then
-              Some(expandAllModels(typed))
-            else
-              Some(typed)
+        ctx
+          .global
+          .builtModelOf(m, sym)
+          .orElse {
+            expandModelScan(m, sym) match
+              case same if same eq m =>
+                // Not a model definition: leave the scan as is
+                None
+              case rel =>
+                // Finally resolve types again. A parameter that stands for a model (from tbl) names
+                // the model only now, so expand the models it reads
+                val typed   = Typer.resolveRelation(rel)
+                var hasScan = false
+                typed.traverse { case _: ModelScan =>
+                  hasScan = true
+                }
+                if hasScan then
+                  Some(expandAllModels(typed))
+                else
+                  Some(typed)
+          }
       case None =>
         warn(s"unknown model: ${m.name}")
         None

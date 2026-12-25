@@ -286,14 +286,19 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
   /**
     * Give every in-process `wvlet` connector (type `wvlet` without a host) that sets no storage
     * (`lstore`, `lstoreSchemas`, or `warehouse`) this `lstoreSchemas` folder, so its tables persist
-    * in one L-Store database per schema there. Connectors with their own storage keep it
+    * in one L-Store database per schema there. Connectors with their own storage keep it. With
+    * `readOnly`, statements read the tables there, and save theirs in memory
     */
-  def withDefaultLStore(lstoreSchemas: String): Profile = copy(connectors =
+  def withDefaultLStore(lstoreSchemas: String, readOnly: Boolean = false): Profile = copy(connectors =
     connectors.map { c =>
       if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty &&
         !Seq("lstore", "lstoreSchemas", "warehouse").exists(c.properties.contains)
       then
-        c.withProperty("lstoreSchemas", lstoreSchemas)
+        val stored = c.withProperty("lstoreSchemas", lstoreSchemas)
+        if readOnly then
+          stored.withProperty("lstoreSchemasReadOnly", true)
+        else
+          stored
       else
         c
     }

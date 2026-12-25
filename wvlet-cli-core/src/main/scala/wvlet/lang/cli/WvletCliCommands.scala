@@ -45,12 +45,14 @@ trait WvletCliCommands extends LogSupport:
   /**
     * Run a query on this machine with the resolved `profile`, which already has the connection
     * flags applied. Remote wvlet servers are handled by [[run]] before this is called. With
+    * `readsBuiltModels`, models that `wvlet build` persisted are read from their tables, and with
     * `allRows`, the result has every row, not only the displayed ones.
     */
   protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,
-      allRows: Boolean
+      allRows: Boolean,
+      readsBuiltModels: Boolean = false
   ): QueryResult
 
   /** Start the interactive REPL, or run its `-c`/`-f` commands */
@@ -376,7 +378,13 @@ trait WvletCliCommands extends LogSupport:
         .INVALID_ARGUMENT
         .newException("--queue and --client-tag need a wvlet server (-t wvlet with --host)")
     else
-      runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
+      runLocally(
+        opt,
+        ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+        allRows = runOpt.format.equalsIgnoreCase("csv"),
+        // Other variables than the build's may give the models other rows
+        readsBuiltModels = !runOpt.inlinesModels && opt.variables.isEmpty
+      )
 
 end WvletCliCommands
 
