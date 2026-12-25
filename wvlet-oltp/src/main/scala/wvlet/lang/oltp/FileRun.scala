@@ -231,6 +231,13 @@ final class FileRun(override val files: Vector[RunFile], override val maxVersion
     .takeWhile(f => until.forall(f.firstKey < _))
     .flatMap(_.scan(from, until, v))
 
+  override def readsToScan(from: Bytes, until: Option[Bytes]): Boolean =
+    // A merge that leaves no entry makes a run without files
+    files.nonEmpty && {
+      val f = files(fileOf(from).max(0))
+      from <= files.last.lastKey && until.forall(f.firstKey < _) && f.readsToScan(from, until)
+    }
+
   override def entries: Iterator[Versioned] = files.iterator.flatMap(_.entries)
 
   private[oltp] def retain(): Unit = holders.incrementAndGet()

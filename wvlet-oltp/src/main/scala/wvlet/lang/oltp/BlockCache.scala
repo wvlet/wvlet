@@ -64,6 +64,10 @@ class BlockCache(val maxBytes: Long = 256L << 20):
       add(Slot(key, b))
       b
 
+  /** The part at `offset` of the run if it is held, without counting as a read of it */
+  def peek(run: Long, offset: Long): Option[BlockRun.Cached] = Option(slots.get(Key(run, offset)))
+    .map(_.block)
+
   private def add(s: Slot): Unit =
     // A block larger than the buffer is read without being kept
     if s.bytes <= maxBytes then

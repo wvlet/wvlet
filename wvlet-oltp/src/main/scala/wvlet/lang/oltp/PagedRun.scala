@@ -116,6 +116,24 @@ abstract class PagedRun(val name: String, cache: BlockCache) extends VersionedSo
       .takeWhile(e => until.forall(e.key < _))
     VersionedSource.newestPerKey(it, v)
 
+  override def readsToScan(from: Bytes, until: Option[Bytes]): Boolean =
+    loaded == null || {
+      val i    = leafOf(from).max(0)
+      val held = root
+        .onlyLeaf
+        .orElse {
+          if i < leafCount then
+            cache.peek(id, root.leaves.ref(i).offset)
+          else
+            None
+        }
+      held match
+        case Some(l: BlockRun.Leaf) if l.refs.size > 0 =>
+          cache.peek(id, l.refs.ref(l.refs.lastAtOrBefore(from).max(0)).offset).isEmpty
+        case _ =>
+          leafCount > 0
+    }
+
   /**
     * Every entry, read in stretches of blocks without the buffer, so that a compaction doesn't push
     * out what reads use
@@ -182,6 +200,9 @@ class RemoteRun(val ref: RunRef, store: ObjectStore, uri: ObjectUri, cache: Bloc
       None
     else
       super.get(key, v)
+
+  override def readsToScan(from: Bytes, until: Option[Bytes]): Boolean =
+    ref.overlaps(from, until) && super.readsToScan(from, until)
 
   override def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[Versioned] =
     if !ref.overlaps(from, until) then
