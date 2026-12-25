@@ -134,8 +134,13 @@ class IcebergConcurrentCommandsTest extends UniTest:
     "a new table of its name" -> { w =>
       w.drop("t")
       w.replace("t", schema, batches(1L -> 12L))
-    }
+    },
+    "a new column" -> (addColumn(_))
   )
+
+  private def addColumn(w: IcebergWarehouse): Unit =
+    val c = TableAlteration.AddColumn(Field("c", PType.Int64))
+    w.alter("t", Seq(c), () => Nil, rewriteFiles = false, Nil)
 
   for
     (command, run)  <- commands
@@ -244,6 +249,39 @@ class IcebergConcurrentCommandsTest extends UniTest:
     val e = intercept[WvletLangException](writerOf(w).appendTo("t", scan("src"), keys = Seq("k")))
     e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
     contentOf(root) shouldBe Seq(Seq(1L, 11L))
+  }
+
+  for (command, run) <- Seq[(String, TableWriter => Any)](
+      "keyed append of other rows" -> (_.appendTo("t", scan("src"), keys = Seq("k"))),
+      "delete" -> (_.delete("t", Filter(scan("t"), TrueLiteral(NoSpan), NoSpan)))
+    )
+  do
+    test(s"should keep the values of a column added before a ${command} lists the files") {
+      val root = newRoot()
+      IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))
+      IcebergWarehouse(root).replace("src", schema, batches(1L -> 11L))
+      val w = AfterQuery(root, o => addColumn(o))
+      val e = intercept[WvletLangException](run(writerOf(w)))
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root) shouldBe Seq(Seq(1L, 10L, null))
+      // Run again, the command sees the column
+      run(writerOf(w))
+      w.table("t").schema.names shouldBe Seq("k", "v", "c")
+    }
+
+  test("should not replace a table that another command made again under a name in another case") {
+    val root = newRoot()
+    IcebergWarehouse(root).replace("T", schema, batches(1L -> 10L))
+    val w = AfterQuery(
+      root,
+      { o =>
+        o.drop("t")
+        o.replace("t", schema, batches(1L -> 12L))
+      }
+    )
+    val e = intercept[WvletLangException](writerOf(w).saveTo("t", scan("t")))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    contentOf(root) shouldBe Seq(Seq(1L, 12L))
   }
 
   test("should not save rows from a listing of the table that is older than the last append") {

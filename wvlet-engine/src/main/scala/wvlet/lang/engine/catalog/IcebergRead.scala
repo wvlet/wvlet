@@ -91,6 +91,11 @@ private[engine] object IcebergRead:
     .filter(s => sameColumns(s.fields, DataFileWriter.parquetSchemaOf(schema).fields))
     .map(_ => ds.files.map(_.path))
 
+  /** Whether `schema`, the columns of a [[ManagedTable]], are those of the table `ds` */
+  def hasColumns(ds: ParquetDataset, schema: Schema): Boolean =
+    ds.schema.fields.map(f => f.name -> ParquetSource.columnPtypeOf(f)) ==
+      schema.fields.map(f => f.name -> f.ptype)
+
   private def sameColumns(a: Seq[ParquetField], b: Seq[ParquetField]): Boolean =
     a.size == b.size &&
       a.zip(b)

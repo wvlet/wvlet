@@ -482,6 +482,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       case _ =>
         replaceWith(name, query, writeEngine, mustBeNew = false)
 
+  // Registers warehouse table `name` as it is now, before a write reads its columns and constraints
+  private def openTarget(name: String): Unit =
+    for
+      case _: WarehouseTable <- catalog.find(name)
+      table <- warehouseOf(name).flatMap(_.writeTo(name))
+    do
+      forgetSpec(name)
+      register(table)
+
   // The versions of warehouse tables that queries on `on` read, recorded as they are planned
   private class Reads(on: WvletEngine):
     private var seen = Vector.empty[TableRead]
@@ -507,6 +516,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   private def replaceWith(name: String, query: Relation, on: WvletEngine, mustBeNew: Boolean)(using
       Context
   ): TableSource =
+    openTarget(name)
     val existing = catalog.find(name)
     existing.foreach(checkNotView(_, "save to"))
     // Only the warehouse's own tables are replaced there; a table registered from files stays
@@ -629,6 +639,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       keys: Seq[String] = Nil,
       writeEngine: WvletEngine = engine
   )(using Context): TableSource =
+    openTarget(name)
     val warehouse =
       if keys.isEmpty then
         workersWriteTo(name, append = true, writeEngine)
@@ -732,6 +743,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * has none). `input` is the delete's input relation: filters over a single table scan
     */
   def delete(name: String, input: Relation)(using Context): TableSource =
+    openTarget(name)
     val table         = writable(catalog.get(name), "delete")
     val (scan, conds) = deleteInput(input)
     table match
@@ -831,6 +843,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       deletes: Seq[(ZSet.Row, Long)],
       keys: Seq[String] = Nil
   ): TableSource =
+    openTarget(name)
     val table =
       writable(catalog.get(name), "apply changes to") match
         case m: WarehouseTable =>
@@ -980,6 +993,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * column with a default or NOT NULL, a narrowing type change) rewrite the table in one snapshot
     */
   def alterTable(name: String, ops: Seq[AlterOp]): TableSource =
+    openTarget(name)
     val table = writable(catalog.get(name), "alter")
     ops.collectFirst { case AlterOp.RenameTable(to) =>
       to
@@ -1425,6 +1439,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       keys: Seq[String],
       clauses: Seq[MergeClause]
   )(using Context): TableSource =
+    openTarget(name)
     val table = writable(
       catalog
         .find(name)

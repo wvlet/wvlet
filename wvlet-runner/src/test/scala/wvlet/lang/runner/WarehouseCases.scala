@@ -69,7 +69,10 @@ abstract class WarehouseCases(property: String) extends UniTest:
     val profile  = profileOf(warehouse, props)
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
     val provider = SqlConnectorProvider(profile)
-    try body { query =>
+    // The executor holds the session
+    val executor = PlanExecutor(provider, profile, workEnv)
+    try
+      body { query =>
         val compiler = Compiler(
           CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
         )
@@ -81,11 +84,12 @@ abstract class WarehouseCases(property: String) extends UniTest:
           .withCompilationUnit(unit)
           .withDebugRun(true)
           .newContext(Symbol.NoSymbol)
-        val executor = PlanExecutor(provider, profile, workEnv)
-        val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
         result.getError.foreach(e => throw e)
       }
-    finally provider.close()
+    finally
+      executor.close()
+      provider.close()
 
   end inSession
 
