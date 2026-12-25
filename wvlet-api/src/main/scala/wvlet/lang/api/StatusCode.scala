@@ -146,25 +146,38 @@ enum StatusCode(statusType: StatusType):
   )
 
   def newException(msg: String, sourceLocation: SourceLocation): WvletLangException =
+    if this == StatusCode.SYNTAX_ERROR then
+      StatusCode.newException(SyntaxError(msg, sourceLocation))
+    else
+      WvletLangException(this, messageAt(msg, sourceLocation), sourceLocation)
+
+  private def messageAt(msg: String, sourceLocation: SourceLocation): String =
     val baseMsg   = s"[${this.name}] ${msg}"
     val locString = s"${sourceLocation.locationString}"
     val column    = sourceLocation.position.map(_.column).getOrElse(1)
     // The line may quote a presigned URL
     val line = UrlRedaction.redact(sourceLocation.codeLineAt)
-    val err  =
-      if locString.isEmpty then
-        baseMsg
-      else if line.isEmpty then
-        s"${baseMsg} (${locString})"
-      else
-        var pos = 0
-        for i <- 0 until column.min(line.length) do
-          if line(i) == '\t' then
-            pos += 4
-          else
-            pos += 1
-        s"${baseMsg}\n${line} (${locString})\n${" " * (pos - 1)}^\n"
+    if locString.isEmpty then
+      baseMsg
+    else if line.isEmpty then
+      s"${baseMsg} (${locString})"
+    else
+      var pos = 0
+      for i <- 0 until column.min(line.length) do
+        if line(i) == '\t' then
+          pos += 4
+        else
+          pos += 1
+      s"${baseMsg}\n${line} (${locString})\n${" " * (pos - 1)}^\n"
 
-    WvletLangException(this, err, sourceLocation)
+  end messageAt
 
 end StatusCode
+
+object StatusCode:
+  def newException(e: SyntaxError): WvletLangException = WvletLangException(
+    SYNTAX_ERROR,
+    s"[${SYNTAX_ERROR.name}] ${e.format}",
+    e.location,
+    syntaxError = Some(e)
+  )

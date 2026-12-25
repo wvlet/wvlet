@@ -51,7 +51,7 @@ class EmptyItemTest extends UniTest:
     test(s"reject `${op}` with no items") {
       for rest <- List("", " ,", "\nwhere a = 1", "\n| limit 1") do
         val e = errorOf(s"from t\n${op}${rest}")
-        e.message shouldContain s"`${op}` needs at least one item after it"
+        e.message shouldContain s"'${op}' needs at least one item after it"
         e.sourceLocation.position.line shouldBe 2
     }
 

@@ -202,8 +202,9 @@ object WvletJS:
               loc.position.line,
               loc.position.column,
               loc.position.line,
-              loc.position.column,
-              e.getMessage,
+              // Editors show the text and mark the range themselves
+              loc.position.column + e.syntaxError.map(_.length).getOrElse(0),
+              e.syntaxError.map(_.summary).getOrElse(e.getMessage),
               e.statusCode.toString
             )
         else

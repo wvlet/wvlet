@@ -1,0 +1,417 @@
+=== unclosed parenthesis of a call
+select count(a from t
+=>
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.sql:1:13
+   |
+ 1 | select count(a from t
+   |             ^ opened here
+   = hint: add ')' after a
+
+=== unclosed parenthesis at the end
+select * from t where (a = 1
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.sql:1:23
+   |
+ 1 | select * from t where (a = 1
+   |                       ^ opened here
+   = hint: add ')' after 1
+
+=== unclosed subquery
+select * from (select a from t
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.sql:1:15
+   |
+ 1 | select * from (select a from t
+   |               ^ opened here
+   = hint: add ')' after t
+
+=== unclosed list
+select * from t where a in (1, 2
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.sql:1:28
+   |
+ 1 | select * from t where a in (1, 2
+   |                            ^ opened here
+   = hint: add ')' after 2
+
+=== extra closing parenthesis
+select a) from t
+=>
+[SYNTAX_ERROR] ')' closes nothing: no bracket is open here
+  --> query.sql:1:9
+   |
+ 1 | select a) from t
+   |         ^
+
+=== wrong closing bracket
+select count(a] from t
+=>
+[SYNTAX_ERROR] Expected ')' after 'a', but found ']'
+  --> query.sql:1:15
+   |
+ 1 | select count(a] from t
+   |               ^ in the select list
+
+=== unclosed single quote
+select * from t where a = 'abc
+=>
+[SYNTAX_ERROR] Unclosed string literal
+  --> query.sql:1:27
+   |
+ 1 | select * from t where a = 'abc
+   |                           ^ opened here
+
+=== unclosed double quote
+select "a from t
+=>
+[SYNTAX_ERROR] Unclosed quoted name
+  --> query.sql:1:8
+   |
+ 1 | select "a from t
+   |        ^ opened here
+
+=== unclosed backquote
+select `a from t
+=>
+[SYNTAX_ERROR] Unclosed quoted name
+  --> query.sql:1:8
+   |
+ 1 | select `a from t
+   |        ^ opened here
+
+=== unclosed comment
+select 1 /* a note
+=>
+[SYNTAX_ERROR] Unclosed comment
+  --> query.sql:1:10
+   |
+ 1 | select 1 /* a note
+   |          ^ opened here
+
+=== number with a trailing separator
+select 1_
+=>
+[SYNTAX_ERROR] A number can't end with '_'
+  --> query.sql:1:9
+   |
+ 1 | select 1_
+   |         ^
+
+=== curly quotes
+select * from t where a = ‘abc’
+=>
+[SYNTAX_ERROR] Unexpected character '‘' (U+2018)
+  --> query.sql:1:27
+   |
+ 1 | select * from t where a = ‘abc’
+   |                           ^
+
+=== name with an accent
+select café from t
+=>
+[SYNTAX_ERROR] A name with 'é' must be in backquotes
+  --> query.sql:1:11
+   |
+ 1 | select café from t
+   |           ^
+
+=== two commas
+select a, , b from t
+=>
+[SYNTAX_ERROR] Expected a value after ',', but found ','
+  --> query.sql:1:11
+   |
+ 1 | select a, , b from t
+   |           ^ in the select list
+
+=== select with no columns
+select from t
+=>
+[SYNTAX_ERROR] Expected a column or '*' after 'select', but found 'from'
+  --> query.sql:1:8
+   |
+ 1 | select from t
+   |        ^^^^
+
+=== from with no table
+select a from
+=>
+[SYNTAX_ERROR] Expected a table, a function, or a subquery after 'from', but the query ends here
+  --> query.sql:1:14
+   |
+ 1 | select a from
+   |              ^ in 'FROM'
+
+=== from before where
+select a from where b = 1
+=>
+[SYNTAX_ERROR] Expected a table, a function, or a subquery after 'from', but found 'where'
+  --> query.sql:1:15
+   |
+ 1 | select a from where b = 1
+   |               ^^^^^ in 'FROM'
+
+=== where with no condition
+select a from t where
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but the query ends here
+  --> query.sql:1:22
+   |
+ 1 | select a from t where
+   |                      ^ in 'WHERE'
+
+=== where before group by
+select a from t where group by a
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but found 'group'
+  --> query.sql:1:23
+   |
+ 1 | select a from t where group by a
+   |                       ^^^^^ in 'WHERE'
+
+=== double equals
+select * from t where a == 1
+=>
+[SYNTAX_ERROR] Unexpected '==' after 'a'
+  --> query.sql:1:25
+   |
+ 1 | select * from t where a == 1
+   |                         ^^
+
+=== logical and of a programming language
+select * from t where a = 1 && b = 2
+=>
+[SYNTAX_ERROR] Unexpected '&&' after '1'
+  --> query.sql:1:29
+   |
+ 1 | select * from t where a = 1 && b = 2
+   |                             ^^
+
+=== group without by
+select a from t group a
+=>
+[SYNTAX_ERROR] Expected 'BY' after 'group', but found 'a'
+  --> query.sql:1:23
+   |
+ 1 | select a from t group a
+   |                       ^
+
+=== order without by
+select a from t order a
+=>
+[SYNTAX_ERROR] Expected 'BY' after 'order', but found 'a'
+  --> query.sql:1:23
+   |
+ 1 | select a from t order a
+   |                       ^
+
+=== order with no key
+select a from t order by
+=>
+[SYNTAX_ERROR] Expected a value after 'by', but the query ends here
+  --> query.sql:1:25
+   |
+ 1 | select a from t order by
+   |                         ^ in 'ORDER BY'
+
+=== limit with a name
+select a from t limit ten
+=>
+[SYNTAX_ERROR] Expected an integer after 'limit', but found 'ten'
+  --> query.sql:1:23
+   |
+ 1 | select a from t limit ten
+   |                       ^^^
+
+=== join with no condition
+select * from t join u
+=>
+[SYNTAX_ERROR] JOIN needs ON or USING
+  --> query.sql:1:23
+   |
+ 1 | select * from t join u
+   |                       ^
+
+=== join with no table
+select * from t join
+=>
+[SYNTAX_ERROR] Expected a table, a function, or a subquery after 'join', but the query ends here
+  --> query.sql:1:21
+   |
+ 1 | select * from t join
+   |                     ^ in 'FROM'
+
+=== join with no condition after on
+select * from t join u on
+=>
+[SYNTAX_ERROR] Expected a value after 'on', but the query ends here
+  --> query.sql:1:26
+   |
+ 1 | select * from t join u on
+   |                          ^ in the join condition
+
+=== misspelled where
+select * from t as x wher a = 1
+=>
+[SYNTAX_ERROR] Unexpected 'wher' after 'x'
+  --> query.sql:1:22
+   |
+ 1 | select * from t as x wher a = 1
+   |                      ^^^^
+
+=== is with a value
+select * from t where a is 1
+=>
+[SYNTAX_ERROR] Expected 'NULL', 'NOT', 'TRUE', 'FALSE', 'UNKNOWN', or 'DISTINCT FROM' after 'is', but found '1'
+  --> query.sql:1:28
+   |
+ 1 | select * from t where a is 1
+   |                            ^ in 'WHERE'
+
+=== not without an operator
+select * from t where a not 1
+=>
+[SYNTAX_ERROR] Expected 'LIKE', 'IN', or 'BETWEEN' after 'not', but found '1'
+  --> query.sql:1:29
+   |
+ 1 | select * from t where a not 1
+   |                             ^ in 'WHERE'
+
+=== between without and
+select * from t where a between 1 or 2
+=>
+[SYNTAX_ERROR] Expected 'AND' after '1', but found 'or'
+  --> query.sql:1:35
+   |
+ 1 | select * from t where a between 1 or 2
+   |                                   ^^ in 'WHERE'
+
+=== case without end
+select case when a then b from t
+=>
+[SYNTAX_ERROR] Expected 'END' after 'b', but found 'from'
+  --> query.sql:1:27
+   |
+ 1 | select case when a then b from t
+   |                           ^^^^ in the select list
+
+=== cast without as
+select cast(a int) from t
+=>
+[SYNTAX_ERROR] Expected 'AS' after 'a', but found 'int'
+  --> query.sql:1:15
+   |
+ 1 | select cast(a int) from t
+   |               ^^^ in the select list
+
+=== insert without into
+insert t values (1)
+=>
+[SYNTAX_ERROR] Unexpected '1' after '('
+  --> query.sql:1:18
+   |
+ 1 | insert t values (1)
+   |                  ^
+
+=== update without set
+update t a = 1
+=>
+[SYNTAX_ERROR] Expected 'SET' after 't', but found 'a'
+  --> query.sql:1:10
+   |
+ 1 | update t a = 1
+   |          ^
+
+=== delete without from
+delete t
+=>
+[SYNTAX_ERROR] Expected 'FROM' after 'delete', but found 't'
+  --> query.sql:1:8
+   |
+ 1 | delete t
+   |        ^
+
+=== create with no kind
+create
+=>
+[SYNTAX_ERROR] Expected a name after 'create', but the query ends here
+  --> query.sql:1:7
+   |
+ 1 | create
+   |       ^
+
+=== word that starts no statement
+foo
+=>
+[SYNTAX_ERROR] Expected a statement, such as 'SELECT', but found 'foo'
+  --> query.sql:1:1
+   |
+ 1 | foo
+   | ^^^
+
+=== misspelled select
+slect a from t
+=>
+[SYNTAX_ERROR] Expected a statement, such as 'SELECT', but found 'slect'
+  --> query.sql:1:1
+   |
+ 1 | slect a from t
+   | ^^^^^
+
+=== with and no query
+with a as (select 1)
+=>
+[SYNTAX_ERROR] The query ends too early after ')'
+  --> query.sql:1:21
+   |
+ 1 | with a as (select 1)
+   |                     ^
+
+=== reserved word as a table
+select * from select
+=>
+[SYNTAX_ERROR] Expected a column or '*' after 'select', but the query ends here
+  --> query.sql:1:21
+   |
+ 1 | select * from select
+   |                     ^ in 'FROM'
+
+=== describe an unknown thing
+describe everything of t
+=>
+[SYNTAX_ERROR] DESCRIBE takes INPUT or OUTPUT, but found 'everything'
+  --> query.sql:1:10
+   |
+ 1 | describe everything of t
+   |          ^^^^^^^^^^
+
+=== literal called as a function
+select 1(2)
+=>
+[SYNTAX_ERROR] '1' is not the name of a function
+  --> query.sql:1:8
+   |
+ 1 | select 1(2)
+   |        ^
+
+=== limit within a window
+select sum(a) over (partition by a order by b limit 1) from t
+=>
+[SYNTAX_ERROR] Expected ')' after 'b', but found 'limit'
+  --> query.sql:1:47
+   |
+ 1 | select sum(a) over (partition by a order by b limit 1) from t
+   |                                               ^^^^^ in the select list
+
+=== no value before the end within parentheses
+select count(a +
+=>
+[SYNTAX_ERROR] Expected a value after '+', but the query ends here
+  --> query.sql:1:17
+   |
+ 1 | select count(a +
+   |                 ^ in the select list

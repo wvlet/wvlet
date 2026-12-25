@@ -131,8 +131,8 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
       "SELECT sum(x) OVER (w PARTITION BY x) FROM t WINDOW w AS (PARTITION BY id)" ->
         "PARTITION BY is given twice",
       "SELECT sum(x) OVER (w) FROM t WINDOW w AS (ROWS UNBOUNDED PRECEDING)" -> "has a frame",
-      "SELECT sum(x) OVER w FROM t WINDOW w (ORDER BY id)"                   -> "Expected AS",
-      "SELECT sum(x) OVER w FROM t WINDOW w AS w"                            -> "Unexpected token",
+      "SELECT sum(x) OVER w FROM t WINDOW w (ORDER BY id)"                   -> "Expected 'AS'",
+      "SELECT sum(x) OVER w FROM t WINDOW w AS w"                            -> "Expected '('",
       "SELECT id FROM t QUALIFY row_number() OVER w = 1 WINDOW w AS ()"      -> "is not defined",
       "SELECT sum(x) OVER (GROUPS ROWS UNBOUNDED PRECEDING) FROM t WINDOW GROUPS AS (ORDER BY id)" ->
         "Invalid window name",

@@ -145,4 +145,25 @@ describe('WvletJS.setWorkspacePath', () => {
     );
     expect(diagnostics.length).toBeGreaterThan(0);
   });
+
+  it('marks the text of a syntax error', () => {
+    const src = 'from sales.orders\nselect count(status\nwhere status = 1\n';
+    const missing: LspDiagnostic[] = JSON.parse(WvletJS.analyzeDiagnostics(src));
+    expect(missing).toEqual([
+      {
+        line: 2,
+        column: 13,
+        endLine: 2,
+        endColumn: 14,
+        message: "Missing ')' to close the arguments of count\nhint: add ')' after status",
+        severity: 'error',
+        statusCode: 'SYNTAX_ERROR',
+      },
+    ]);
+
+    const unexpected: LspDiagnostic[] = JSON.parse(
+      WvletJS.analyzeDiagnostics('from sales.orders group status\n')
+    );
+    expect([unexpected[0].column, unexpected[0].endColumn]).toEqual([25, 31]);
+  });
 });

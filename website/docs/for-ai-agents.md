@@ -218,6 +218,7 @@ Engines:
 
 ## How do I keep queries correct?
 
+- A syntax error starts with `[SYNTAX_ERROR]`, followed by `  --> file:line:column`, the source line with the mistake marked by `^`, and sometimes `= hint:` with the text to write. Fix that place first and compile again.
 - Put `test` assertions after a query in a `.wv` file, for example `test _.size should be 10` or `test _.columns should contain 'user_id'`. `test _.rows should be {[2], [1]}` ignores the order of rows, and `should be exactly` also compares types. `test _.error should contain 'text'` expects the query to fail. See [Test Syntax](./syntax/test-syntax.md).
 - Compile before running against a remote engine: `wvlet compile -f query.wv --target trino`.
 - Build long queries incrementally: run the first lines, check the output, then append the next operator.
