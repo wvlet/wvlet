@@ -38,6 +38,23 @@ wvlet [global options] <command> [command options]
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
 | `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
+### Faster `run`, `build`, and `init` {#native-commands}
+
+The Homebrew `wvlet` and the release packages for a platform include a native binary, which starts at once instead of starting a Java runtime. `wvlet run`, `wvlet build`, and `wvlet init` use it by themselves when your project needs nothing that only the Java runtime has. They run on the Java runtime, as every other command does, when one of these applies:
+
+- The profile connects to Trino, DuckDB, Snowflake, or another system, or reads a remote location such as `s3://`.
+- `wvlet run` is given statements that write, such as `save to`.
+- The project uses script functions, the GPU plugin, `--run-store`, or a model with an `engine` or a `timeout`.
+- The tables and files of the project are larger than 256 MB. The Java runtime builds independent models in parallel.
+- `JAVA_OPTS` or `JVM_OPTS` is set.
+- The binary can't start: on Linux it needs glibc 2.35 or later and libcurl.
+
+The results are the same either way. To see which one runs, set `WVLET_NATIVE=debug`; to always use the Java runtime, set `WVLET_NATIVE=off`:
+
+```bash
+WVLET_NATIVE=debug wvlet build
+```
+
 ## Commands
 
 ### `wvlet compile`
@@ -384,7 +401,7 @@ The folder must be new or empty, apart from a `.git` folder. `wvlet init .` fill
 
 ### `wvlet build`
 
-Build materialized models in dependency order. The npm and Native `wvlet` build one model at a time; see [Model Pipelines](../syntax/model-pipelines.md) for what only the JVM CLI does.
+Build materialized models in dependency order. The npm `wvlet` and the [native binary](#native-commands) build one model at a time; see [Model Pipelines](../syntax/model-pipelines.md) for what only the JVM CLI does.
 
 ```bash
 wvlet build [options]

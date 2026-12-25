@@ -53,6 +53,44 @@ object Launchers:
             .replace(launcherClasspath, launcherClasspathFix)
             .replace(launcherJavaVersion, launcherJavaVersionFix)
         )
+      if name == "wvlet" then
+        useBundledNative(script)
   }
+
+  // The commands that NativeCommandRule may give to the native binary of the per-platform packages.
+  // The binary itself says whether it can run a command line, before either CLI starts to work: it
+  // exits with 0 and prints nothing. A missing library, or a warning about one, leaves it to the JVM
+  private val nativeSnippet =
+    """# Run build, run, and init on the bundled native binary when it can. WVLET_NATIVE=off never does,
+      |# and WVLET_NATIVE=debug prints the choice. JVM settings need the JVM
+      |WVLET_NATIVE_BIN="$PROG_HOME/runtime/bin/wvlet-native"
+      |case "${1:-}" in
+      |  build|run|init)
+      |    if [ "${WVLET_NATIVE:-}" = off ] ; then
+      |      WVLET_JVM_REASON="WVLET_NATIVE is off"
+      |    elif [ -n "${JAVA_OPTS:-}${JVM_OPTS:-}" ] ; then
+      |      WVLET_JVM_REASON="JAVA_OPTS or JVM_OPTS is set"
+      |    elif [ ! -x "$WVLET_NATIVE_BIN" ] ; then
+      |      WVLET_JVM_REASON="this package has no native binary"
+      |    elif WVLET_JVM_REASON=$("$WVLET_NATIVE_BIN" native-check "$@" 2>&1 </dev/null) &&
+      |        [ -z "$WVLET_JVM_REASON" ] ; then
+      |      if [ "${WVLET_NATIVE:-}" = debug ] ; then echo "wvlet: running natively" >&2 ; fi
+      |      exec "$WVLET_NATIVE_BIN" "$@"
+      |    fi
+      |    if [ "${WVLET_NATIVE:-}" = debug ] ; then
+      |      echo "wvlet: running on the JVM: ${WVLET_JVM_REASON:-the native binary does not start}" >&2
+      |    fi
+      |    ;;
+      |esac
+      |
+      |""".stripMargin
+
+  /** Adds the choice before the launcher looks for Java */
+  private def useBundledNative(launcher: File): Unit =
+    val text   = IO.read(launcher)
+    val marker = "\ncygwin=false\n"
+    if !text.contains(nativeSnippet) then
+      require(text.contains(marker), s"sbt-pack launcher layout changed: ${launcher}")
+      IO.write(launcher, text.replace(marker, s"\n${nativeSnippet}${marker.drop(1)}"))
 
 end Launchers

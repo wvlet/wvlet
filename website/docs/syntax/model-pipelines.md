@@ -808,7 +808,7 @@ Separate several selectors with commas. A selector that names no model (for exam
 
 ### JVM, npm, and Native CLIs
 
-On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model and data test, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences:
+On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model and data test, as [When a build fails](#when-a-build-fails) describes. The npm and Native `wvlet` build the same models into the same `target/lstore`, and print the same result, with these differences. Where the Homebrew `wvlet` [runs natively](../usage/cli-reference.md#native-commands), it uses the JVM for a project with a `timeout`, `--run-store`, another `engine:`, or a connector to another system:
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.

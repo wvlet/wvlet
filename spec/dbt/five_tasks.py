@@ -298,9 +298,9 @@ class Tool:
     def steps(self, task):
         return task.dbt if self.command == "dbt" else task.wvlet
 
-    def sh(self, folder, line):
+    def sh(self, folder, line, env={}):
         start = time.perf_counter()
-        p = subprocess.run(line, shell=True, cwd=folder, env=self.env, text=True,
+        p = subprocess.run(line, shell=True, cwd=folder, env={**self.env, **env}, text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         seconds = time.perf_counter() - start
         return p.returncode, re.sub(r"\x1b\[[0-9;]*m", "", p.stdout), seconds
@@ -366,11 +366,17 @@ class StrictDbt(Dbt):
 class Wvlet(Tool):
     command = "wvlet"
 
+    def __init__(self, name, bin_dir, work):
+        super().__init__(name, bin_dir, work)
+        # The timed commands run as a user starts them: JAVA_OPTS would keep them from the native
+        # binary. They run in a project and name no profile, so they keep nothing in the home folder
+        self.home_options = {"JAVA_OPTS": self.env.pop("JAVA_OPTS")}
+
     def script(self, folder, statements):
         """Run statements from a folder without models, and return the output"""
         path = Path(tempfile.mkstemp(suffix=".wv", dir=self.work)[1])
         path.write_text("\n;\n".join(statements))
-        return self.sh(self.work / "home", f"wvlet run --format csv -f '{path}'")[:2]
+        return self.sh(self.work / "home", f"wvlet run --format csv -f '{path}'", self.home_options)[:2]
 
     def load(self, folder):
         statements = [f"create database '{folder}/target/lstore/raw' as raw"]
@@ -500,7 +506,9 @@ def main():
 def measure(tools, only_slips, args, launcher):
     wvlet = tools[-1].sh(tools[-1].work, "wvlet --version")[1].strip()
     aot = (launcher.parent.parent / "runtime" / "wvlet.aot").exists()
-    print(f"{wvlet} ({'with' if aot else 'WITHOUT'} the AOT cache of a release), "
+    native = (launcher.parent.parent / "runtime" / "bin" / "wvlet-native").exists()
+    print(f"{wvlet} ({'with' if aot else 'WITHOUT'} the AOT cache, "
+          f"{'with' if native else 'WITHOUT'} the native binary of a release), "
           f"dbt-core {version('dbt-core')}, dbt-duckdb {version('dbt-duckdb')}"
           f"{', ' + DBT_V2 if args.dbt_v2 else ''}\n{platform.system()} {platform.machine()}, "
           f"{os.cpu_count()} cores, load {os.getloadavg()[0]:.1f}, rounds: {args.rounds}\n")

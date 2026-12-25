@@ -75,8 +75,9 @@ jobs:
           --clobber --repo="$GITHUB_REPOSITORY"
   platform_packages:
     # wvlet-cli-(version)-(os)-(arch).tar.gz: the CLI plus a jlink'd Java runtime, so that
-    # Homebrew needs no openjdk formula. Each runtime is linked and smoke-tested on its own
-    # platform. See design/releasing.md.
+    # Homebrew needs no openjdk formula, and the native binary that runs the modeling commands.
+    # Each is linked and smoke-tested on its own platform. packaging.yml does the same without
+    # publishing. See design/releasing.md.
     name: Package wvlet-cli for ${{ matrix.platform }}
     needs: release
     strategy:
@@ -85,19 +86,26 @@ jobs:
         include:
           - platform: macos-arm64
             runner: macos-15
+          # The native binary needs at least the glibc of the runner that links it
           - platform: linux-x64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - platform: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The native binary takes its version from the tag, as the package does
+          fetch-depth: 0
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - uses: ./.github/actions/native-cli
+        id: native
       - name: Build and upload wvlet-cli-(version)-${{ matrix.platform }}.tar.gz
         run: |
           VERSION=${GITHUB_REF_NAME#v}
@@ -105,7 +113,8 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" \
             --pattern "wvlet-cli-${VERSION}.tar.gz" --dir target/release
           .github/scripts/add-jlink-runtime.sh "target/release/wvlet-cli-${VERSION}.tar.gz" \
-            "target/release/wvlet-cli-${VERSION}-${{ matrix.platform }}.tar.gz"
+            "target/release/wvlet-cli-${VERSION}-${{ matrix.platform }}.tar.gz" \
+            "${{ steps.native.outputs.path }}"
           gh release upload "$GITHUB_REF_NAME" \
             "target/release/wvlet-cli-${VERSION}-${{ matrix.platform }}.tar.gz" \
             --clobber --repo="$GITHUB_REPOSITORY"
