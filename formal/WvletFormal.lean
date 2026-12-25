@@ -84,6 +84,7 @@ import WvletFormal.LogCatalog.MergeBase
 import WvletFormal.LogCatalog.Merge
 import WvletFormal.LogCatalog.Subscriptions
 import WvletFormal.LogCatalog.IndexSegments
+import WvletFormal.LogCatalog.VectorSegments
 import WvletFormal.LogCatalog.Traces
 import WvletFormal.LogRoots.Truncation
 import WvletFormal.Federation.Split

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexSettings
 import wvlet.uni.json.JSON
@@ -69,6 +70,9 @@ trait TableIndex:
 
   /** The name in segment names, in the property, and in the calls */
   def kind: String
+
+  /** What builds this index for the files that a write adds */
+  def buildToggle: Optimization
 
   /** The table property that declares an index of this kind, as JSON */
   final def property: String = s"index.${kind}"
@@ -132,4 +136,4 @@ end TableIndex
 
 object TableIndex:
   /** Every kind that this build knows */
-  val all: Seq[TableIndex] = Seq(TextIndexes)
+  val all: Seq[TableIndex] = Seq(TextIndexes, VectorIndexes)

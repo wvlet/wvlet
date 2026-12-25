@@ -42,29 +42,11 @@ import scala.util.Random
   * file, is there as long as the file is, and goes after it
   */
 class TextIndexesTest extends UniTest:
+  import TableIndexHistory.*
+
   private val schema = Schema(
     IndexedSeq(Field("id", PType.Int64), Field("title", PType.Str), Field("body", PType.Str))
   )
-
-  private def newWarehouse(): LogWarehouse = LogWarehouse(
-    s"target/engine-lstore-index/${System.nanoTime()}-${Random.nextInt(1000000)}"
-  )
-
-  private def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(
-    Batch(
-      schema
-        .fields
-        .indices
-        .map(i => Vec.fromValues(schema.fields(i).ptype, rows.map(_(i))))
-        .toArray,
-      rows.size
-    )
-  )
-
-  private def indexFiles(w: LogWarehouse): Seq[String] = w
-    .catalog
-    .database
-    .list(IndexFiles.Folder, limit = Int.MaxValue)
 
   // The words of each column of a data file by its column id, read without L-Store. The texts are
   // lower-case words with spaces between them
@@ -136,11 +118,6 @@ class TextIndexesTest extends UniTest:
 
   end checkFiles
 
-  // Every live data file of a table on the current branch
-  private def liveFiles(w: LogWarehouse, table: String): Seq[String] =
-    val v = w.catalog.latest
-    v.files(v.tableId(table).get).map(_._2.file.path)
-
   private val words = IndexedSeq.tabulate(30)(i => s"w${i}")
 
   private def rowsOf(op: Operator): Seq[Seq[Any]] = op
@@ -180,102 +157,22 @@ class TextIndexesTest extends UniTest:
         found
       }
 
-  private class History(seed: Int):
-    val random      = Random(seed)
-    val w           = newWarehouse()
-    private var ids = 0L
-    var tables      = Set("t")
+  private class TextHistory(seed: Int) extends TableIndexHistory(TextIndexes, schema, seed):
+    protected def isIndexable(f: Field): Boolean   = f.ptype == PType.Str
+    protected def addedColumn(name: String): Field = Field(name, PType.Str)
 
-    private def text(): String =
+    protected def value(f: Field): Any =
       if random.nextInt(6) == 0 then
         null
       else
         Seq.fill(random.nextInt(6))(words(random.nextInt(words.size))).mkString(" ")
 
-    // Rows for the columns that the table has now
-    private def rows(table: String, n: Int): (Schema, Seq[Batch]) =
-      val s = Schema(w.table(table).schema.fields.map(f => Field(f.name, f.ptype)))
-      s ->
-        batch(
-          s,
-          Seq.fill(n) {
-            ids += 1
-            s.fields
-              .map(f =>
-                if f.ptype == PType.Int64 then
-                  random.nextLong(ids) + 1
-                else
-                  text()
-              )
-          }
-        )
-
-    w.replace("t", schema, batch(schema, Seq(Seq(1L, "w1 w2", null))))
-    w.refresh()
-
-    def step(n: Int): Unit =
-      val table   = tables.toSeq.sorted.apply(random.nextInt(tables.size))
-      val current = w.table(table).schema
-      val texts   = current.fields.filter(_.ptype == PType.Str).map(_.name)
-      random.nextInt(15) match
-        case 0 | 1 | 2 =>
-          val (s, b) = rows(table, 1 + random.nextInt(40))
-          w.append(table, s, b)
-        case 3 | 4 =>
-          val (s, b) = rows(table, 1 + random.nextInt(5))
-          val keys   = b.map(_.select(Array(s.names.indexOf("id"))))
-          w.upsertByKey(table, s, Seq("id"), keys, b)
-        case 5 =>
-          val (s, b) = rows(table, 5)
-          w.replace(table, s, b)
-        case 6 =>
-          w.rewriteFiles(table)
-        case 7 =>
-          val v = w.catalog.latest
-          val c = v.change(v.tableId(table).get).map(_.lastFileChangeSeq).getOrElse(v.seq)
-          try
-            w.restoreTable(table, Some(c - 1 - random.nextInt(3)), None)
-          catch
-            // The table didn't exist yet, or the version has expired
-            case e: WvletLangException =>
-              Set(
-                StatusCode.VERSION_EXPIRED,
-                StatusCode.TABLE_NOT_FOUND,
-                StatusCode.INVALID_ARGUMENT
-              ).contains(e.statusCode) shouldBe true
-        case 8 if tables.size < 3 =>
-          val name = s"c${n}"
-          w.cloneTable(name, table, None)
-          tables += name
-        case 9 =>
-          val change =
-            if random.nextBoolean() then
-              TableAlteration.RenameColumn(texts.head, s"r${n}")
-            else if texts.size > 1 then
-              TableAlteration.DropColumn(texts(random.nextInt(texts.size)))
-            else
-              TableAlteration.AddColumn(Field(s"a${n}", PType.Str))
-          w.alter(table, Seq(change), () => Nil, rewriteFiles = false)
-        case 10 | 11 =>
-          w.createTextIndex(
-            table,
-            random.shuffle(texts).take(1 + random.nextInt(texts.size)),
-            // The words of the texts are their own stems
-            TextAnalyzer.all(random.nextInt(2))
-          )
-        case 12 =>
-          w.dropIndex(TextIndexes, table)
-        case 13 =>
-          val id = w.catalog.latest.tableId(table).get
-          val v  = w.catalog.latest
-          if TextIndexes.of(v.table(id).get.properties, v.schema(id)).isDefined then
-            w.buildIndex(TextIndexes, table, rebuild = random.nextInt(3) == 0)
-        case _ =>
-          w.buildNewIndex(TextIndexes, table)
-      end match
-      w.refresh()
-
-    end step
+    protected def create(table: String, columns: Seq[String]): Unit = w.createTextIndex(
+      table,
+      random.shuffle(columns).take(1 + random.nextInt(columns.size)),
+      // The words of the texts are their own stems
+      TextAnalyzer.all(random.nextInt(2))
+    )
 
     private def query(): String =
       def word() = words(random.nextInt(words.size))
@@ -324,80 +221,18 @@ class TextIndexesTest extends UniTest:
         }
         .getOrElse(0)
 
-    /** The live files of all branches */
-    def live: Set[String] = (w.catalog.branches.map(_.name) :+ "main")
-      .flatMap { b =>
-        val v = w.catalog.onBranch(b).latest
-        v.tables.flatMap((id, _) => v.files(id)).map(_._2.file.path)
-      }
-      .toSet
-
-  end History
+  end TextHistory
 
   test("should keep every index file right over random histories") {
     val searched = java.util.concurrent.atomic.AtomicInteger()
-    val total    = java.util.concurrent.atomic.AtomicInteger()
-    val seeds    = TextIndexesTest.seeds
-    TaskRunner.inParallel(TaskRunner.default, seeds.size) { i =>
-      val seed  = seeds(i)
-      var built = 0
-      val h     = History(seed)
-      val w     = h.w
-      for n <- 1 to 40 do
-        val at = s"seed ${seed}, step ${n}"
-        if n == 20 then
-          w.catalog.createBranch("dev")
-        if n > 20 && h.random.nextInt(6) == 0 then
-          w.useBranch(
-            if w.branch == "main" then
-              "dev"
-            else
-              "main"
-          )
-          w.refresh()
-          h.tables = w.catalog.latest.tables.map(_._2.name).toSet
-        h.step(n)
-        val before = checkFiles(w, at)
+    val seeds    = TableIndexHistory.seeds
+    val built    =
+      TableIndexHistory.replay(seeds)(TextHistory(_)) { (h, at) =>
+        val files = checkFiles(h.w, at)
         searched.addAndGet(h.searches())
-        if h.random.nextInt(8) == 0 then
-          val soon = h.random.nextBoolean()
-          val now  =
-            System.currentTimeMillis() + (
-              if soon then
-                1000L
-              else
-                2 * LogStorage.GraceMillis
-            )
-          w.catalog.expire(Some(RetentionPolicy(0, 1 + h.random.nextInt(2), 0)), now)
-          w.refresh()
-          val storage = w.catalog.database
-          val after   = indexFiles(w).flatMap(IndexFiles.parse(_).map(_._1)).toSet
-          (at, after.filter(storage.info(_).isEmpty)) shouldBe (at, Set.empty)
-          // Declarations only matter after the grace period
-          if soon then
-            (at, (before & h.live) -- after) shouldBe (at, Set.empty)
-        built += before.size
-        val v = w.catalog.latest
-        h.tables
-          .foreach { t =>
-            val id = v.tableId(t).get
-            TextIndexes
-              .of(v.table(id).get.properties, v.schema(id))
-              .foreach { settings =>
-                if h.random.nextInt(4) == 0 then
-                  w.buildIndex(TextIndexes, t)
-                  val named = indexFiles(w).toSet
-                  liveFiles(w, t)
-                    .flatMap(IndexFiles.pathOf(_, settings))
-                    .filterNot(named.contains) shouldBe Nil
-                  w.buildIndex(TextIndexes, t).built shouldBe 0
-              }
-          }
-      end for
-      w.checkNow().issues shouldBe Nil
-      total.addAndGet(built)
-    }
-    (total.get > 50 * seeds.size) shouldBe true
+        files
+      }
+    (built > 50 * seeds.size) shouldBe true
     (searched.get > 20 * seeds.size) shouldBe true
   }
 
@@ -703,12 +538,3 @@ class TextIndexesTest extends UniTest:
   }
 
 end TextIndexesTest
-
-object TextIndexesTest:
-  /** The histories a run replays: 16, or those of `LSTORE_INDEX_SEEDS`, such as `0-499` */
-  def seeds: IndexedSeq[Int] =
-    sys.env.get("LSTORE_INDEX_SEEDS").map(_.split("-").map(_.toInt)) match
-      case Some(bounds) =>
-        bounds.head to bounds.last
-      case None =>
-        0 until 16

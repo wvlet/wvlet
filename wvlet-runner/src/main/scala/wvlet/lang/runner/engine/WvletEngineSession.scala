@@ -78,12 +78,13 @@ import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.StagedMerges
-import wvlet.lang.engine.catalog.lstore.TextIndexes
+import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.LogMerges
@@ -1906,7 +1907,40 @@ class WvletEngineSession private (
         val tokenizer = args.get("tokenizer").map(TextAnalyzer.of).getOrElse(TextAnalyzer.default)
         val built     = w.createTextIndex(w.keyOfArg(args("table")), columns, tokenizer)
         List(db, name, "ok", built.toJSON)
-      case "build_text_index" =>
+      case "create_vector_index" =>
+        val args   = tableArgs(c, Set("column", "metric"))
+        val column = args
+          .get("column")
+          .filter(_.nonEmpty)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                "create_vector_index needs column: 'c', the column of vectors to index",
+                loc
+              )
+          )
+        val metric =
+          args.get("metric") match
+            case None =>
+              VectorMetric.Cosine
+            case Some(name) =>
+              VectorMetric
+                .of(name)
+                .getOrElse(
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(
+                      s"Unknown metric ${name}: use one of ${VectorMetric
+                          .values
+                          .map(_.name)
+                          .mkString(", ")}",
+                      loc
+                    )
+                )
+        val built = w.createVectorIndex(w.keyOfArg(args("table")), column, metric)
+        List(db, name, "ok", built.toJSON)
+      case "build_text_index" | "build_vector_index" =>
         val args    = tableArgs(c, Set("rebuild"))
         val rebuild =
           args.get("rebuild").map(_.toLowerCase) match
@@ -1917,14 +1951,16 @@ class WvletEngineSession private (
             case Some(other) =>
               throw StatusCode
                 .INVALID_ARGUMENT
-                .newException(
-                  s"Argument rebuild of build_text_index must be true or false: ${other}",
-                  loc
-                )
-        List(db, name, "ok", w.buildIndex(TextIndexes, w.keyOfArg(args("table")), rebuild).toJSON)
-      case "drop_text_index" =>
+                .newException(s"Argument rebuild of ${name} must be true or false: ${other}", loc)
+        List(
+          db,
+          name,
+          "ok",
+          w.buildIndex(indexKind(name), w.keyOfArg(args("table")), rebuild).toJSON
+        )
+      case "drop_text_index" | "drop_vector_index" =>
         val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropIndex(TextIndexes, w.keyOfArg(table))
+        val dropped = w.dropIndex(indexKind(name), w.keyOfArg(table))
         List(
           db,
           name,
@@ -2063,6 +2099,10 @@ class WvletEngineSession private (
     JSON.JSONObject(obj).toJSON
 
   end setRetention
+
+  // The kind of index in the name of a procedure, such as `build_text_index`
+  private def indexKind(procedure: String): TableIndex =
+    TableIndex.all.find(k => procedure.endsWith(s"_${k.kind}_index")).get
 
   // The arguments of `call <procedure>('<table>'[, name: value...])`, keyed by name, with the
   // table under "table"
@@ -4399,6 +4439,9 @@ object WvletEngineSession:
     "create_text_index",
     "build_text_index",
     "drop_text_index",
+    "create_vector_index",
+    "build_vector_index",
+    "drop_vector_index",
     "export_iceberg",
     "drop_iceberg_export"
   )

@@ -18,6 +18,7 @@ import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogStorage
@@ -37,6 +38,8 @@ object TextIndexes extends TableIndex:
   type Settings = TextIndexSettings
 
   val kind: String = IndexFiles.TextKind
+
+  def buildToggle: Optimization = Optimization.LogTextIndexBuild
 
   def encode(settings: TextIndexSettings): String =
     JSON

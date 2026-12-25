@@ -897,6 +897,12 @@ enum Optimization(val name: String):
   case LogTextIndexBuild extends Optimization("log_text_index_build")
 
   /**
+    * A write to an L-Store table with a vector index builds the index for the files it adds. Off,
+    * only `call build_vector_index(...)` builds it, and searches scan the other files
+    */
+  case LogVectorIndexBuild extends Optimization("log_vector_index_build")
+
+  /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
     * (Parquet `field_id`). Off, every column change rewrites all the table's files

@@ -23,7 +23,6 @@ import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TableRewrite
 import wvlet.lang.engine.incremental.ZSet
-import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.Schema
@@ -465,18 +464,15 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   // The mirrored tables that declare an index whose segments are built after cuts
   private def indexedTables(w: LogWarehouse): Seq[MirrorTable] =
-    val view    = w.catalog.latest
-    val indexed = config
+    val view  = w.catalog.latest
+    val kinds = TableIndex.all.filter(k => optimizer.isEnabled(k.buildToggle))
+    config
       .tables
       .filter(t =>
         view
           .tableNamed(t.name)
-          .exists((_, row) => TableIndex.all.exists(_.declared(row.properties).isDefined))
+          .exists((_, row) => kinds.exists(_.declared(row.properties).isDefined))
       )
-    if indexed.nonEmpty && optimizer.isEnabled(Optimization.LogTextIndexBuild) then
-      indexed
-    else
-      Nil
 
   /**
     * Builds the index segments that the mirrored tables' files lack. A failure only warns: a file
