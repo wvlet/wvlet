@@ -81,6 +81,8 @@ apply nearest(embedding, [0.1, 0.2, 0.3], 10, exact = true)   -- compare all row
 
 `effort` is a number above 0 and up to 1, by default 0.1. With `inner_product`, vectors of very different lengths need more effort than the other metrics.
 
+A table written by an older version of Wvlet answers indexed searches more slowly. Rewrite it once, for example into a new table with `save to`, and create the index on the new table.
+
 `explain` shows `NearestIndex(..., approximate, ...)` when a search uses the index, with the number of files it searches through the index and the number it scans. A search compares all rows when:
 
 - the table has no index for the column and metric, or `exact = true` is set
