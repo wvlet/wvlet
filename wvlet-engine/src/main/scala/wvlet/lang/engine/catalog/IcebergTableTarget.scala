@@ -176,8 +176,8 @@ class IcebergTableTarget(
       val replaced = warehouse.replacedFiles(key, schema)
       // Checks again first, as the files to replace were listed after the first check
       warehouse
-        .replaceOf(key, own, Nil)
-        .commit(IcebergReplace.MaxCommits)(s => commitTo(replaced, Some(s)))
+        .checkedCommitOf(key, own, Nil)
+        .commit(IcebergCheckedCommit.MaxCommits)(s => commitTo(replaced, Some(s)))
 
   end commitNow
 

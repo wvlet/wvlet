@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.DataFileWriter
-import wvlet.lang.engine.catalog.IcebergReplace
+import wvlet.lang.engine.catalog.IcebergCheckedCommit
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.TableRead
@@ -294,7 +294,7 @@ private[hosted] class IcebergRestTarget(
       own.check()
       val replaced = own.replacedFiles(p.schema)
       // Checks again first, as the files to replace were listed after the first check
-      own.commit(IcebergReplace.MaxCommits) { checked =>
+      own.commit(IcebergCheckedCommit.MaxCommits) { checked =>
         val now = open(
           p.schema,
           e => conflict(s"doesn't take the rows anymore (${e.getMessage})"),

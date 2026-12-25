@@ -16,7 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
-import wvlet.lang.engine.catalog.IcebergReplace
+import wvlet.lang.engine.catalog.IcebergCheckedCommit
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.exec.QueryToken
@@ -255,7 +255,7 @@ private[hosted] class IcebergRestWriter(
       requests.change(s"write table ${full}")(
         own.explaining {
           val replaced = own.replacedFiles(columns)
-          own.commit(IcebergReplace.MaxRewrites)(write(replaced, _))
+          own.commit(IcebergCheckedCommit.MaxRewrites)(write(replaced, _))
         }
       )
     )
