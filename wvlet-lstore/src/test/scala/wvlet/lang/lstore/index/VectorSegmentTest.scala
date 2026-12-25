@@ -228,6 +228,13 @@ class VectorSegmentTest extends UniTest:
     apart(VectorMetric.InnerProduct) shouldBe (Seq(1, 4, 5, 6, 7), Nil)
   }
 
+  test("should know the length of vectors that are all zeros") {
+    val rows  = IndexedSeq(null, Array(0.0, 0.0, 0.0), Array(0.0, 0.0), Array(0.0, 0.0, 0.0))
+    val chunk = segmentOf(rows, settingsOf(VectorMetric.Cosine)).chunks.head
+    (chunk.dimension, chunk.clusterCount) shouldBe (3, 0)
+    (chunk.exactRows.toSeq, chunk.lastRows.toSeq) shouldBe (Seq(2), Seq(1, 3))
+  }
+
   test("should not search for a query that can't be ranked") {
     val m = VectorMetric.Cosine
     VectorQuery.of(Array(0.0, 0.0), m) shouldBe None

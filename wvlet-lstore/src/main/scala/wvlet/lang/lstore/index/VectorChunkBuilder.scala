@@ -154,11 +154,7 @@ class VectorChunkBuilder(settings: VectorIndexSettings, parallel: (Int, Int => U
       headBytes.length,
       CRC32.compute(headBytes),
       rows,
-      if blocks.isEmpty then
-        0
-      else
-        dimension
-      ,
+      dimension,
       blocks.length
     )
     EncodedChunk(

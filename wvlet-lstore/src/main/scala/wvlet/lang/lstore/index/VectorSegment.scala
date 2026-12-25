@@ -28,7 +28,7 @@ import java.util.Arrays
   * @param headBytes
   *   the size of the part that says where the others are, whose CRC32 is `headChecksum`
   * @param dimension
-  *   the length of the vectors in its clusters, 0 without clusters
+  *   the length of the vectors in its clusters and of its last rows, 0 when it has neither
   */
 case class VectorChunkInfo(
     offset: Long,
@@ -222,8 +222,7 @@ object VectorSegment:
               int(clusters)
             )
             if c.dimension > MaxDimension || c.rows > maxRows(c.dimension) || c.clusters > c.rows ||
-              (c.dimension == 0) !=
-                (c.clusters == 0)
+              c.dimension == 0 && c.clusters > 0
             then
               throw malformed
             c

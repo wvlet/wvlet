@@ -150,18 +150,8 @@ class VectorIndexesTest extends UniTest:
     val (last, clustered) = others.partition(r =>
       metric == VectorMetric.Cosine && rows(r).get.forall(_ == 0.0)
     )
-    val found =
-      if chunk.dimension == 0 then
-        // Without a vector that a cluster can hold, any row with a value is ranked exactly or last
-        (at, (chunk.exactRows ++ chunk.lastRows).sorted.toSeq, Nil, Nil)
-      else
-        (at, chunk.exactRows.toSeq, chunk.lastRows.toSeq, ranked.sorted)
-    val wanted =
-      if chunk.dimension == 0 then
-        (at, rows.indices.filter(rows(_).isDefined), Nil, Nil)
-      else
-        (at, exact, last, clustered)
-    found shouldBe wanted
+    (at, chunk.exactRows.toSeq, chunk.lastRows.toSeq, ranked.sorted) shouldBe
+      (at, exact, last, clustered)
 
   end checkChunk
 
