@@ -52,7 +52,8 @@ object ParquetLogFiles extends LogFileFormat:
 
   override def table(version: LogTableVersion): LogTable = ParquetLogTable(version)
 
-  override def part(name: String, file: DataFile): LogPart = ParquetLogPart(name, file)
+  override def part(name: String, file: DataFile, columns: => Seq[LogColumn]): LogPart =
+    ParquetLogPart(name, file, columns)
 
   override def olderPart(
       name: String,
@@ -199,10 +200,20 @@ private class ParquetLogTable(val version: LogTableVersion)
 
 end ParquetLogTable
 
-private class ParquetLogPart(name: String, val file: DataFile)
+private class ParquetLogPart(name: String, val file: DataFile, columns: => Seq[LogColumn])
     extends ParquetSource(name, file.path)
     with LogPart:
   override def isOlder: Boolean = false
+
+  // In the table's order, which the file's fields may not have
+  override protected def readSchema: Schema =
+    val inFile = super.readSchema
+    val ids    = parquetSchema.fields.map(_.fieldId)
+    val order  = columns.map(c => ids.indexOf(Some(LogTable.fieldIdOf(c.id)))).toIndexedSeq
+    if order.size != inFile.size || order.contains(-1) || order == inFile.fields.indices then
+      inFile
+    else
+      Schema(order.map(inFile.fields))
 
   /** Its row groups */
   override def fileParts(spec: ScanSpec): Option[IndexedSeq[LogFilePart]] =

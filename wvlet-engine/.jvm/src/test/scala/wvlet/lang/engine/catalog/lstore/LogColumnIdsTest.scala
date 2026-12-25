@@ -221,23 +221,23 @@ class LogColumnIdsTest extends UniTest:
     w.table("t").asInstanceOf[LogTable].mapsColumns shouldBe false
   }
 
-  test("read files whose fields are in another order than the table's columns") {
+  // Table `t` of (a, b, c), whose second file has its fields in the order c, a, b, as builds before
+  // 2026-12-25 wrote a table replaced with other columns
+  private def withMovedFile(): LogWarehouse =
     val root = newRoot()
     val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
     val s    = schemaOf(a, b, c)
     w.replace("t", s, batchOf(s, Seq(1L, 10, "x")))
-    // As builds before 2026-12-25 wrote a table replaced with other columns
-    val moved   = schemaOf(c, a, b)
-    val storage = w.catalog.database
-    val tx      = w.catalog.begin()
-    val id      = w.catalog.latest.tableId("t").get
-    val file    =
+    val moved = schemaOf(c, a, b)
+    val tx    = w.catalog.begin()
+    val id    = w.catalog.latest.tableId("t").get
+    val file  =
       DatabaseSink.writeFile(
-        storage,
+        w.catalog.database,
         s"data/${id}/moved.parquet",
         moved,
         IndexedSeq(2, 0, 1),
-        batchOf(moved, Seq("y", 2L, 20)).iterator
+        batchOf(moved, Seq("y", 2L, 20), Seq("z", 3L, 30)).iterator
       )(_ => true)
     tx.append(
       CatalogOp.AddFiles(
@@ -248,9 +248,40 @@ class LogColumnIdsTest extends UniTest:
     )
     tx.commit()
     w.refresh()
-    rowsOf(w.table("t")) shouldBe Seq(Seq(1L, 10, "x"), Seq(2L, 20, "y"))
+    w
+
+  private val movedRows = Seq(Seq(1L, 10, "x"), Seq(2L, 20, "y"), Seq(3L, 30, "z"))
+
+  test("read files whose fields are in another order than the table's columns") {
+    val w = withMovedFile()
+    rowsOf(w.table("t")) shouldBe movedRows
     rowsOf(w.table("t"), ScanSpec(columns = Some(Seq("c", "b")))) shouldBe
-      Seq(Seq("x", 10), Seq("y", 20))
+      Seq(Seq("x", 10), Seq("y", 20), Seq("z", 30))
+  }
+
+  test("read the parts of a table in its column order, whatever order their files have") {
+    val w        = withMovedFile()
+    val (ps, cl) = w.parts("t", w.table("t").schema)
+    try
+      ps.flatMap(rowsOf(_)).sortBy(r => String.valueOf(r.head)) shouldBe movedRows
+      ps.foreach(_.schema.names shouldBe w.table("t").schema.names)
+    finally
+      cl()
+  }
+
+  test("merge files whose fields are in another order, with and without deleted rows") {
+    val plain = withMovedFile()
+    plain.rewriteFiles("t").filesMerged shouldBe 2
+    plain.refresh()
+    rowsOf(plain.table("t")) shouldBe movedRows
+    val w   = withMovedFile()
+    val key = schemaOf(a)
+    w.upsertByKey("t", w.table("t").schema, Seq("a"), batchOf(key, Seq(3L)), Nil)
+    w.refresh()
+    rowsOf(w.table("t")) shouldBe movedRows.take(2)
+    w.rewriteFiles("t")
+    w.refresh()
+    rowsOf(w.table("t")) shouldBe movedRows.take(2)
   }
 
   test("refuse a data file without field ids") {
