@@ -304,12 +304,17 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
     root.put(shared(path), bytes)
 
   override def delete(path: String): Unit =
-    if isLog(path) && ownSeq(path).exists(_ > forkSeq) then
-      root.delete(own(path))
-    else if ownSeq(path).isDefined then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"Log and root files can't be deleted: ${path}")
-    root.delete(shared(path))
+    ownSeq(path) match
+      case Some(seq) if seq > forkSeq =>
+        root.delete(own(path))
+      case Some(_) if isLog(path) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Log files of the parent can't be deleted: ${path}")
+      case Some(_) =>
+        // Where a root up to the fork is put
+        parent.delete(path)
+      case None =>
+        root.delete(shared(path))
 
 end BranchLogStorage
