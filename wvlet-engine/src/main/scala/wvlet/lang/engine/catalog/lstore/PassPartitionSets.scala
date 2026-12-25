@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.RowVersion
 
 import java.util.concurrent.ConcurrentHashMap
@@ -56,7 +58,7 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
   def hasSet(path: String): Boolean = own.contains(path)
 
   /** This pass's sets, where those at `paths` list no file and aren't read */
-  def without(paths: Set[String]): PartitionSetSource =
+  def without(paths: Set[String]): PassPartitionSets =
     val all = this
     new PassPartitionSets(source):
       override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] =
@@ -70,6 +72,19 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
           IndexedSeq.empty
         else
           all.listRoot(set)
+
+  /** This pass's sets, where those `expired` holds list no file */
+  def leavingOut(expired: ExpiredSets): PassPartitionSets =
+    val all = this
+    new PassPartitionSets(source):
+      override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] =
+        try
+          all.listRows(e)
+        catch
+          case _: WvletLangException if expired.contains(e.set.path) =>
+            IndexedSeq.empty
+
+      override def listRoot(set: PartitionSet): IndexedSeq[RootFile] = all.listRoot(set)
 
   override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] = own.getOrElseUpdate(
     e.set.path,
@@ -99,3 +114,46 @@ private[lstore] class PassPartitionSets(source: PartitionSetSource) extends Part
     .commitRow(chunk, txId, seq)
 
 end PassPartitionSets
+
+/**
+  * The partition sets that branch `c` inherits and that expired before its creation finished: a
+  * pass deleted them before it could find the branch, and the creator didn't get to drop the branch
+  * (`LogCatalog.createBranch`). Nobody can read the tables they belong to there
+  */
+private[lstore] class ExpiredSets(c: LogCatalog):
+  private val seen = ConcurrentHashMap[String, Boolean]()
+
+  // A missing set of a fork that the parent retains is damage, which has to fail
+  private lazy val forkExpired: Boolean = c
+    .branchInfo
+    .exists { b =>
+      val parent = c.onBranch(b.parent)
+      try
+        CatalogExpiry.checkAllRetained(parent, parent.floor, b.forkSeq)
+        false
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+          true
+    }
+
+  private lazy val inherited: Set[String] =
+    val fork = c.branchInfo.fold(0L)(_.forkSeq)
+    c.relations
+      .partitionSets
+      .entries
+      .flatMap(_._2.filter(_.addedSeq <= fork).map(_.row.set.path))
+      .toSet
+
+  /** Whether the set at `path`, which couldn't be read, is one of them */
+  def contains(path: String): Boolean = seen.computeIfAbsent(
+    path,
+    _ => forkExpired && inherited.contains(path) && c.database.read(path).isEmpty
+  )
+
+  /** Whether [[contains]] held for a set */
+  def found: Boolean = seen.containsValue(true)
+
+  /** Whether the branch inherits such a set */
+  def nonEmpty: Boolean = found || forkExpired && inherited.exists(contains)
+
+end ExpiredSets

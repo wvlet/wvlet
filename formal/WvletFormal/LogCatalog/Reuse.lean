@@ -19,6 +19,10 @@ what the versions of the pins and of the commits it found read.
 - `new_branch_floor`: a pass that finds a branch with no recorded floors yet gives it at least its
   parent's floor, up to the fork, so it retains only versions that the parent's passes kept, and the
   fork. `new_branch_policy_loses`: the policy's floor alone retains versions that are gone.
+- `truncation_sees`: a new branch replays the log, so its creator also checks the horizon and the
+  roots after it put the branch. A truncation lists the branches again once its horizon and roots
+  are there, and before it deletes a batch: it finds each branch whose creator's check missed them.
+  `truncation_list_first_loses`: with the listing before the horizon, it may miss one.
 -/
 import WvletFormal.LogCatalog.Expiry
 
@@ -109,5 +113,27 @@ theorem new_branch_floor (parent fork policy v : Nat) (hf : max policy (min pare
 theorem new_branch_policy_loses : ∃ parent fork policy v : Nat,
     policy ≤ v ∧ v ≤ fork ∧ ¬(parent ≤ v ∨ v = fork) :=
   ⟨2, 3, 0, 1, by decide, by decide, by decide⟩
+
+/-- A truncation: the first version a branch may start at once its horizon and roots are there, and
+the times they are there and it lists the branches. -/
+structure Truncation where
+  start : Nat
+  ready : Nat
+  list : Nat
+
+/-- A branch at `fork`, put at `pin`, whose creator checked at `check` and found no truncation past
+the fork, is listed by every truncation that would delete the batches it replays. -/
+theorem truncation_sees (pin check fork : Nat) (t : Truncation) (hc : pin < check)
+    (ho : t.ready < t.list) (hok : t.ready ≤ check → t.start ≤ fork) (hf : fork < t.start) :
+    pin ≤ t.list := by
+  rcases Nat.lt_or_ge check t.ready with h | h
+  · omega
+  · have := hok h
+    omega
+
+theorem truncation_list_first_loses : ∃ (pin check fork : Nat) (t : Truncation),
+    pin < check ∧ t.list < t.ready ∧ (t.ready ≤ check → t.start ≤ fork) ∧ fork < t.start ∧
+      ¬ pin ≤ t.list :=
+  ⟨2, 3, 1, ⟨2, 4, 1⟩, by decide, by decide, by decide, by decide, by decide⟩
 
 end Wvlet.LogCatalog.Reuse

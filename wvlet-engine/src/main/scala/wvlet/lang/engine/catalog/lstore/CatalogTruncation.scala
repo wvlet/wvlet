@@ -13,12 +13,14 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.SetHorizon
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.RowVersion
+import wvlet.uni.log.LogSupport
 
 /**
   * Log truncation (`design/lstore-format.md`, Log truncation): per branch, commits a horizon at or
@@ -27,7 +29,7 @@ import wvlet.lang.lstore.RowVersion
   * horizon that are older than the grace period. `log/<horizon>` and later batches stay, so the log
   * is never empty and its oldest batch shows where it starts.
   */
-object CatalogTruncation:
+object CatalogTruncation extends LogSupport:
 
   /**
     * Truncates the log of every branch of the database of `c` at time `now`; returns the batches
@@ -44,12 +46,13 @@ object CatalogTruncation:
     val branches = LogBranches.list(c.database, LogCatalog.parallelCalls)
     val catalogs = CatalogExpiry.branchesOf(c, branches)
     val byName   = catalogs.map(b => b.branch -> b).toMap
+    val ids      = branches.map(_.id).toSet
     catalogs
       .map { b =>
         val readers = descendants(b.branch, branches).flatMap((d, cap) =>
           byName.get(d.name).map(_ -> cap)
         )
-        truncateBranch(b, readers, record, now - graceMillis, checks)
+        truncateBranch(b, readers, ids, record, now - graceMillis, checks)
       }
       .sum
 
@@ -94,6 +97,7 @@ object CatalogTruncation:
   private def truncateBranch(
       b: LogCatalog,
       readers: Seq[(LogCatalog, Long)],
+      known: Set[String],
       record: RetentionRecord,
       cutoff: Long,
       checks: Option[SetChecks]
@@ -123,8 +127,12 @@ object CatalogTruncation:
     // The roots that stand in for the batches, None when one is missing
     lazy val roots =
       rootFrom(b, horizon, checks).toSeq ++
-        readers.flatMap((r, _) => rootFrom(r, horizon - 1, checks))
-    if gone.isEmpty || roots.size <= readers.size then
+        readers.flatMap((r, _) => readerRoot(r, horizon - 1, checks))
+    // A branch created since the listing may need the batches. The creator of one that this listing
+    // misses finds the horizon and the roots, which are there by now, when it checks its fork
+    def isRead = descendants(b.branch, LogBranches.list(b.database, LogCatalog.parallelCalls))
+      .exists((r, cap) => !known.contains(r.id) && cap < b.forkStart(cap))
+    if gone.isEmpty || roots.size <= readers.size || isRead then
       0
     else
       if roots.exists(_.columnar) then
@@ -135,6 +143,16 @@ object CatalogTruncation:
       gone.size
 
   end truncateBranch
+
+  // `rootFrom` of a branch that reads the log. One left by a creation that never finished may have
+  // lost the partition sets a root needs, and then keeps the batches
+  private def readerRoot(r: LogCatalog, seq: Long, checks: Option[SetChecks]): Option[CatalogRoot] =
+    try
+      rootFrom(r, seq, checks)
+    catch
+      case e: WvletLangException if ExpiredSets(r).nonEmpty =>
+        warn(s"Unusable branch ${r.branch} keeps the log it starts from: ${e.getMessage}")
+        None
 
   // The latest valid root of branch `b`, when at or above `seq`, writing one at its head if not
   private def rootFrom(b: LogCatalog, seq: Long, checks: Option[SetChecks]): Option[CatalogRoot] =
