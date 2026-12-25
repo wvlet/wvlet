@@ -35,3 +35,5 @@ A query says what the result is, and an engine computes it:
 - A federated query reads tables from more than one engine.
 
 [Run Wvlet Anywhere](../../engines/index.md) covers all the engines and their setup.
+
+The queries in this chapter used operators that you already know. In [Chapter 17](../advanced-features/index.md), you meet operators for less common questions.
