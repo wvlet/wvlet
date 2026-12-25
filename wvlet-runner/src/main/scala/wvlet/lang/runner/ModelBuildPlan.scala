@@ -556,7 +556,9 @@ object ModelBuildPlan extends LogSupport:
     * building: a file that fails to compile is left out
     */
   private[runner] def definitionsOn(options: CompilerOptions, sources: Catalog): ModelBuildPlan =
-    val compiler = Compiler(options.withTypeRemoteFiles(false).withFailOnTypeErrors(false))
+    val compiler = Compiler(
+      options.withTypeRemoteFiles(false).withFailOnTypeErrors(false).withLogDiagnostics(false)
+    )
     setSourceCatalog(compiler, sources)
     val compiled = compiler.compile()
     of(

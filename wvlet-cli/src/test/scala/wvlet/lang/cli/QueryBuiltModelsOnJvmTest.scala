@@ -1,6 +1,12 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.SharedAppendLogHandler
+import wvlet.lang.compiler.typer.Typer
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
+import wvlet.uni.log.FileLogHandlerConfig
+import wvlet.uni.log.LogFormatter.BareFormatter
+import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 
 /**
@@ -14,6 +20,20 @@ class QueryBuiltModelsOnJvmTest extends UniTest:
     val err = java.io.ByteArrayOutputStream()
     Console.withOut(out)(Console.withErr(err)(body))
     (out.toString, err.toString)
+
+  private def linesLoggedByTyper(body: => Unit): List[String] =
+    val file    = FileSystem.createTempDirectory("typer-log") / "out.log"
+    val handler = SharedAppendLogHandler(
+      FileLogHandlerConfig(file).withFormatter(BareFormatter).noRotation
+    )
+    val logger = Logger(Typer.getClass.getName.stripSuffix("$"))
+    logger.addHandler(handler)
+    try
+      body
+      FileSystem.readString(file).linesIterator.toList
+    finally
+      logger.clearHandlers
+      handler.close()
 
   test("read the built table of a model that reads another model's table by its schema") {
     val dir = IO.createTempDirectory(prefix = "built-models-jvm").path
@@ -54,6 +74,10 @@ class QueryBuiltModelsOnJvmTest extends UniTest:
     run(typed)._1.linesIterator.toList shouldBe List("label", "1a", "3b")
     // Also after the REPL planned the models without them
     repl("from table_labels", typed)._1.split("3b").size shouldBe 3
+
+    // Planning the models as a build does tells nothing twice
+    write("wrong_column.wv", "model wrong_column = {\n  from 'orders.csv'\n  select no_such\n}\n")
+    linesLoggedByTyper(run("from table_labels")).count(_.contains("in wrong_column.wv")) shouldBe 1
 
     kinds.foreach(kind => write(s"${kind}.wv", labels(kind, "label.upper as label")))
     for
