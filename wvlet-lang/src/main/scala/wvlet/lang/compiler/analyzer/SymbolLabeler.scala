@@ -121,12 +121,19 @@ object SymbolLabeler extends Phase("symbol-labeler"):
                 RelationRefResolver.refineSchemaFromRows(s, arr.values)
               case _ =>
                 v.dataType
+          val expr =
+            (v.dataType, v.expr) match
+              case (s: SchemaType, rows: ArrayConstructor) =>
+                // The Typer reports the values that can't be converted
+                ValTableTypes.convert(rows, s)(_ => ())
+              case _ =>
+                v.expr
           sym.symbolInfo = ValSymbolInfo(
             ctx.owner,
             sym,
             v.name,
             declaredType,
-            v.expr,
+            expr,
             ctx.compilationUnit
           )
           v.symbol = sym

@@ -74,6 +74,8 @@ where active = true
 -- Returns [[1, "Alice", true]]
 ```
 
+Each value is converted to the type of its column, so `'10'` in an `int` column becomes `10`. A value that can't be converted without a loss, such as `'ten'` or `1.5` in an `int` column, is a compile error. `decimal` alone means `decimal[18,3]`. Values of other types, such as `json`, stay as written.
+
 A `val` is visible in the statements after it, so a [`for` loop](./statements.md#for-loops) can iterate over a `val` that holds an array.
 
 ## Name a subquery with with {#name-a-subquery-with-with}
