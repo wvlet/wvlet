@@ -249,7 +249,7 @@ object DataFileWriter extends LogSupport:
     }
 
   // Writes the non-empty batches and closes the writer, aborting it on an error
-  private def writeBatches(
+  private[catalog] def writeBatches(
       writer: ParquetBatchWriter,
       pschema: ParquetSchema,
       schema: Schema,
