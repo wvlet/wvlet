@@ -878,11 +878,11 @@ object CatalogExpiry extends LogSupport:
         // The versions an unreadable changeset names aren't known, so nothing expires until the
         // changeset commits or is discarded here, after the grace period
         e.copy(orphans = CatalogOrphans.remove(c, now, CatalogOrphans.DefaultGraceMillis))
-      case Some(held) =>
+      case Some((held, read)) =>
         // Before the log is truncated, which may leave only this record of them
         last
-          .filter(_.held != held)
-          .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held)))
+          .filter(r => r.held != held || !read.subsetOf(r.branches))
+          .foreach(r => PassRecord.write(c.database, r.withHeld(r.held ++ held).withBranches(read)))
         val checks          = SetChecks(c.database, last.fold(Map.empty)(_.sets), sets)
         val batches         = CatalogTruncation.truncate(c, record, now, checks = Some(checks))
         val (orphans, done) = CatalogOrphans.removeSince(
@@ -894,7 +894,11 @@ object CatalogExpiry extends LogSupport:
         )
         PassRecord.write(
           c.database,
-          done.withFullMillis(last.fold(now)(_.fullMillis)).withSets(checks.result).withHeld(held)
+          done
+            .withFullMillis(last.fold(now)(_.fullMillis))
+            .withSets(checks.result)
+            .withHeld(held)
+            .withBranches(read)
         )
         e.copy(logBatches = batches, orphans = orphans)
 
@@ -906,7 +910,7 @@ object CatalogExpiry extends LogSupport:
       now: Long,
       sets: PassPartitionSets,
       last: Option[PassRecord]
-  ): (Expiry, RetentionRecord, Option[Set[String]]) =
+  ): (Expiry, RetentionRecord, Option[(Set[String], Set[String])]) =
     val storage          = c.database
     val (listed, latest) = both(
       LogBranches.list(storage, LogCatalog.parallelCalls),
@@ -956,7 +960,10 @@ object CatalogExpiry extends LogSupport:
     val held_ =
       IcebergExport.exportedPaths(storage, current.map(b => IcebergExport.scopeOf(b.catalog))) ++
         reusedPaths(current, reused.getOrElse(Nil), sets)
-    val scope = ExpiryScope(current, sets, readAbsorbed = last.forall(!_.held.subsetOf(held_)))
+    // Files that only an export or a dropped branch still named when the last pass ended
+    val ids              = current.map(_.catalog.branchId).toSet
+    val isSettled        = last.exists(r => r.held.subsetOf(held_) && r.branches.subsetOf(ids))
+    val scope            = ExpiryScope(current, sets, readAbsorbed = !isSettled)
     val (unread, pinned) =
       if reused.isDefined then
         scope.gone(held_)
@@ -996,7 +1003,7 @@ object CatalogExpiry extends LogSupport:
     (
       Expiry(now_.floor, tables, goneSets.size, unusableBranches = unusable),
       record,
-      reused.map(_ => held)
+      reused.map(_ => (held, ids))
     )
 
   end expireFiles

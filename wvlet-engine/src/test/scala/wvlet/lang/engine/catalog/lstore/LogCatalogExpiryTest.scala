@@ -485,6 +485,8 @@ class LogCatalogExpiryTest extends UniTest:
 
   // Counts the reads of partition sets
   private class CountingStorage extends MemoryLogStorage:
+    def exists(path: String): Boolean = super.read(path).isDefined
+
     val reads = scala.collection.mutable.ArrayBuffer.empty[String]
 
     override def read(path: String): Option[Array[Byte]] =
@@ -547,6 +549,43 @@ class LogCatalogExpiryTest extends UniTest:
       1
     storage.reads.size shouldBe 1
     storage.list("data/").contains("data/3") shouldBe false
+  }
+
+  // Drops `t3` of [[checkedTables]] and runs a pass past its drop
+  private def dropT3(c: LogCatalog): LogId =
+    val t = c.latest.tableId("t3").get
+    committed(c.commit(Seq(DropTable(t))))
+    committed(c.commit(Seq(CreateTable("later", cols))))
+    c.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 7 * day)
+    t
+
+  test("should not read the partition sets of a dropped table again once its files are gone") {
+    val storage = CountingStorage()
+    val t       = dropT3(checkedTables(storage))
+    storage.exists("data/3") shouldBe false
+    val c = LogCatalog.open(storage)
+    c.relations.tables.versions(t) shouldBe Nil
+    c.relations.root.get.tables.contains(t) shouldBe true
+    storage.reads.clear()
+    committed(c.commit(Seq(DropTable(c.latest.tableId("t4").get))))
+    c.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 8 * day)
+      .files shouldBe 1
+    storage.exists("data/4") shouldBe false
+    storage.reads.toSeq.distinct.size shouldBe 1
+  }
+
+  test("should delete the files of a dropped table with the last branch that reads it") {
+    val storage = CountingStorage()
+    val c       = checkedTables(storage)
+    c.createBranch("b")
+    dropT3(c)
+    storage.exists("data/3") shouldBe true
+    c.dropBranch("b")
+    LogCatalog
+      .open(storage)
+      .expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 8 * day)
+      .files shouldBe 1
+    storage.exists("data/3") shouldBe false
   }
 
   test("should check every partition set again 30 days after the last full check") {
