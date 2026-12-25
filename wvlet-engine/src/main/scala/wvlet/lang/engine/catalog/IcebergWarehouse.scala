@@ -283,6 +283,9 @@ class IcebergWarehouse(
   private def writeAfter[A](key: String, reads: Seq[IcebergRead])(write: => A): A =
     IcebergRead.writeAfter(checkUnchanged(key, reads))(write)
 
+  /** The listing that a write of table `key` starts from, which only new deletes conflict with */
+  override def readNow(key: String): Option[TableRead] = IcebergRead.listingOf(pathOf(key))
+
   /** The files that a replace of table `key`, made from its rows, removes */
   private[catalog] def replacedFiles(key: String, schema: Schema): Option[Seq[String]] =
     val ds = ParquetSource.openDataset(pathOf(key))
@@ -404,16 +407,25 @@ class IcebergWarehouse(
       reads: Seq[TableRead]
   ): ManagedTable =
     if files.nonEmpty then
-      val own = readsOf(key, reads)
-      writeAfter(key, own) {
+      val own      = readsOf(key, reads)
+      val path     = pathOf(key)
+      val listings = reads.collect {
+        case l: IcebergListing if l.path == path =>
+          l
+      }
+      def check(): Unit =
+        checkUnchanged(key, own)
+        // A file that got deletes is still there to replace, and its new copy would lack them
+        IcebergRead.checkNoDeletesSince(key, path, listings)
+      IcebergRead.writeAfter(check()) {
         try
           IcebergWriter.write(
-            pathOf(key),
+            path,
             schema,
             batches,
             ParquetWriteMode.Overwrite,
             replacedFiles = files,
-            beforeCommit = () => checkUnchanged(key, own)
+            beforeCommit = () => check()
           )
         catch
           case e: WvletLangException if !IcebergWriter.mayHaveLanded(e) && !hasFiles(key, files) =>

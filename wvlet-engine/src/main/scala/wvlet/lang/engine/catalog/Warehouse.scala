@@ -146,7 +146,7 @@ trait Warehouse:
 
   /**
     * The version of table `key` that a statement starting now reads, to give to [[parts]] and to
-    * the write of what it found. None for a warehouse that detects no conflicts
+    * the write of what it found. None for a warehouse that detects no conflicts, or no such table
     */
   def readNow(key: String): Option[TableRead] = None
 
