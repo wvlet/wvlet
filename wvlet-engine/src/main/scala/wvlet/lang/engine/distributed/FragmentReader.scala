@@ -311,7 +311,7 @@ private[distributed] class FragmentReader(
         seq(IcebergColumnMetrics(int(), long(), long(), opt(long()), opt(blob()), opt(blob())))
       )
     }
-    WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum, d)
+    WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum, d, opt(blob()))
   }
 
   private def database(): ObjectDatabase = ObjectDatabase(str(), storeAccess())

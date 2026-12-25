@@ -133,6 +133,10 @@ class ClusterWireTest extends UniTest:
       )
     )
     roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(ofTable) shouldBe ofTable
+    val withFooter = files.map(_.copy(footer = Some(Array[Byte](1, 2))))
+    roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(withFooter)
+      .flatMap(_.footer)
+      .map(_.toSeq) shouldBe Seq(Seq[Byte](1, 2))
 
     val metrics = IcebergColumnMetrics(3, 100L, 10L, Some(2L), Some(Array[Byte](-1, 0)), None)
     val file    = IcebergDataFile(files.head.path, 10L, 1L << 33, Seq(4L, 90L), Seq(metrics))

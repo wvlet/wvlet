@@ -16,7 +16,8 @@ only and a restore names a path again without writing it: `content` is a functio
   deletion keep the segments sound, so no order of builds, writes, and deletions makes a read wrong.
 - `collect_gone`: a pass that lists the segments before the data files deletes only segments of
   files that no read finds any more. `data_first_loses`: in the other order it may delete the
-  segment of a live file.
+  segment of a live file. `collect_gone_shared`: the same holds for a footer index, which many data
+  files share.
 -/
 namespace Wvlet.LogCatalog.IndexSegments
 
@@ -124,6 +125,16 @@ theorem collect_gone (l : Life) (read built segsListed dataListed : Nat) (hb : B
   have := hb.1.1
   have := hb.2
   omega
+
+/-- A footer index is shared by the files that one attempt added to a table, all put before it. When
+none of them is listed after the index was, no read finds one of them any more. -/
+theorem collect_gone_shared (files : List Life) (built indexListed dataListed : Nat)
+    (hb : ∀ l ∈ files, l.written ≤ built) (h1 : built ≤ indexListed)
+    (h2 : indexListed ≤ dataListed) (hm : ∀ l ∈ files, ¬ l.present dataListed) :
+    ∀ l ∈ files, ∀ t, dataListed ≤ t → ¬ l.present t := by
+  intro l hl t ht hp
+  have hw := hb l hl
+  exact hm l hl ⟨by omega, fun d hd => Nat.lt_of_le_of_lt ht (hp.2 d hd)⟩
 
 theorem data_first_loses : ∃ (l : Life) (read built segsListed dataListed : Nat),
     Built l read built ∧ built ≤ segsListed ∧ dataListed ≤ segsListed ∧

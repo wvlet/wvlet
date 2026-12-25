@@ -15,6 +15,11 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ParquetFooterReader
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.index.IndexFiles
+import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetSchema
@@ -57,6 +62,17 @@ class FooterIndex private (
 
   private lazy val byPath: Map[String, (Int, Int)] =
     filesOf.zipWithIndex.flatMap((t, g) => t.paths.zipWithIndex.map((p, i) => p -> (g, i))).toMap
+
+  /** All that it holds. Their column chunks are decoded each time they are read */
+  private[lstore] def footers: Seq[IndexedFooter] = files.map { (path, size) =>
+    val (g, _) = byPath(path)
+    IndexedFooter(
+      path,
+      size,
+      ArraySeq.unsafeWrapArray(groups(g).base),
+      footer(path, size).get.rowGroups
+    )
+  }
 
   /** The data files whose footers it holds, with their sizes */
   def files: Seq[(String, Long)] = filesOf.flatMap(t => t.paths.zip(t.sizes))
@@ -160,9 +176,15 @@ class FooterIndex private (
 
 end FooterIndex
 
-object FooterIndex:
+object FooterIndex extends LogSupport:
   /** The version of the format, which is also in the names of the files */
   val FormatVersion: Int = 1
+
+  /**
+    * The smallest data file whose footer is worth keeping: a smaller one is read whole in one
+    * request, with its footer
+    */
+  val MinFileBytes: Long = 1L << 20
 
   /** What the first request reads: all of a small index */
   val FirstRead: Int = 64 * 1024
@@ -170,6 +192,7 @@ object FooterIndex:
   // Blocks this close are read in one request
   private val MaxGap  = 256 * 1024
   private val MaxRead = 64 * 1024 * 1024
+  private val Kind    = "footers-"
   private val Magic   = "WVFI".getBytes("US-ASCII")
 
   private case class Block(offset: Long, bytes: Int, crc: Int):
@@ -189,6 +212,33 @@ object FooterIndex:
 
     def metadata: FileMetaData = opened._1
     def schema: ParquetSchema  = opened._2
+
+  // `<folder>/<attempt id>` of the data file `data/<folder>/<attempt id>-<n>.parquet`
+  private[lstore] def attemptOf(dataPath: String): Option[String] =
+    dataPath.split('/') match
+      case Array("data", folder, name) if name.contains('-') && name.endsWith(".parquet") =>
+        Some(s"${folder}/${name.takeWhile(_ != '-')}")
+      case _ =>
+        None
+
+  /**
+    * The index that holds the footer of the data file at `dataPath` if there is one: that of the
+    * files which its transaction added to its table. None for a file whose name writers don't give
+    */
+  def pathOf(dataPath: String): Option[String] = attemptOf(dataPath).map(pathOfAttempt)
+
+  private[lstore] def pathOfAttempt(attempt: String): String =
+    s"${IndexFiles.Folder}${attempt}.${Kind}${FormatVersion}"
+
+  /**
+    * `<folder>/<attempt id>` ([[attemptOf]]) of the footer index of any version at `path`; None for
+    * another file
+    */
+  private[lstore] def attemptOfIndex(path: String): Option[String] =
+    val dot = path.lastIndexOf('.')
+    Option.when(path.startsWith(IndexFiles.Folder) && path.startsWith(Kind, dot + 1))(
+      path.substring(IndexFiles.Folder.length, dot)
+    )
 
   private def corrupted(name: String, why: String) = StatusCode
     .CORRUPTED_LOG_RECORD
@@ -219,6 +269,51 @@ object FooterIndex:
           )
       )
       .map(s => IndexedFooter(path, size, ArraySeq.unsafeWrapArray(s.base), s.rowGroups))
+
+  /** The smallest data file whose footer a write to a database keeps, if it keeps any */
+  private[engine] def minFileBytes(
+      onObjectStore: Boolean,
+      options: => OptimizerOptions = OptimizerOptions.fromSystem()
+  ): Option[Long] =
+    Option.when(onObjectStore && options.isEnabled(Optimization.LogFooterIndex))(MinFileBytes)
+
+  /**
+    * Put the indexes of the data files that a transaction added, from the index of each one's
+    * footer (`WrittenFile.footer`). An index is never replaced, so that a reader's ranges are all
+    * of one file. Readers do without them, so a failure is only logged
+    */
+  private[lstore] def put(storage: LogStorage, footers: Seq[Array[Byte]]): Unit =
+    try
+      val indexes =
+        footers
+          .flatMap(ofBytes("a new file", _).footers)
+          .groupBy(f => pathOf(f.path))
+          .collect { case (Some(path), fs) =>
+            path -> fs
+          }
+          .toIndexedSeq
+      LogCatalog.parallelCalls(indexes.size)(i =>
+        storage.putIfAbsent(indexes(i)._1, encode(indexes(i)._2))
+      )
+    catch
+      case NonFatal(e) =>
+        warn(s"Couldn't keep the footers of new data files: ${e.getMessage}")
+
+  /** The index at `path` of a database; None when there is none */
+  def read(storage: LogStorage, path: String): Option[FooterIndex] =
+    open(path)((offset, length) => storage.readRange(path, offset, length))
+
+  /** The index whose file is `bytes` */
+  def ofBytes(name: String, bytes: Array[Byte]): FooterIndex =
+    open(name) { (offset, length) =>
+      val from = math.min(offset, bytes.length).toInt
+      Some(
+        java
+          .util
+          .Arrays
+          .copyOfRange(bytes, from, math.min(from.toLong + length, bytes.length).toInt)
+      )
+    }.get
 
   /** The bytes of an index of `footers` */
   def encode(footers: Seq[IndexedFooter]): Array[Byte] =
