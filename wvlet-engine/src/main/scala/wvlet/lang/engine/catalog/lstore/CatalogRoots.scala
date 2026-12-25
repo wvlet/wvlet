@@ -102,6 +102,11 @@ case class CatalogRoot(
   /** Every segment the root names */
   def segments: Seq[SegmentRef] = state.segments ++ indexes
 
+  /** Every file the root names: its partition sets and segments */
+  def filePaths: Set[String] = partitionSetPaths ++ segments.map(_.path)
+
+end CatalogRoot
+
 /** Writes, reads, and builds roots of the catalog */
 object CatalogRoots extends LogSupport:
   /** The format of the root payload this build writes; it reads roots of formats 1 and 2 too */

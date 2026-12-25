@@ -194,7 +194,7 @@ object CatalogOrphans extends LogSupport:
     )
     named ++= exported
     // The roots this process adopted, which its reads use
-    live.flatMap(_.root).foreach(r => named ++= setsOf(r))
+    live.flatMap(_.root).foreach(r => named ++= r.filePaths)
 
     val record   = RetentionRecord.latestOf(storage, records.map(_._1))._2
     val allRoots = mainRoots ++ ownRoots(branchFiles, branches)
@@ -206,7 +206,7 @@ object CatalogOrphans extends LogSupport:
         .foldLeft(Option(Set.empty[String])) { (acc, path) =>
           acc.flatMap { s =>
             try
-              storage.read(path).map(b => s ++ setsOf(CatalogRoots.decode(b))).orElse(Some(s))
+              storage.read(path).map(b => s ++ CatalogRoots.decode(b).filePaths).orElse(Some(s))
             catch
               case NonFatal(e) =>
                 warn(s"Keeping every root partition set: ${path} can't be read: ${e.getMessage}")
@@ -406,9 +406,6 @@ object CatalogOrphans extends LogSupport:
       .filter(_.index.exists(_.last.seq < first))
       .map(_.set.path)
     own.toSet ++ inRoot
-
-  // The partition sets and segments a root names
-  private def setsOf(r: CatalogRoot): Set[String] = r.partitionSetPaths ++ r.segments.map(_.path)
 
   // A workspace object an open transaction uploaded: `workspaces/.../<tx_id>-<k>`
   private def isStagedObject(path: String, openTx: Set[String]): Boolean = openTx.contains(
