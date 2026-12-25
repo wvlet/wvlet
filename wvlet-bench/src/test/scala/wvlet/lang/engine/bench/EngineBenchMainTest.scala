@@ -187,6 +187,11 @@ class EngineBenchMainTest extends UniTest:
       lineitem.columnNames.take(4).map(n => s"${n}_1")
     val nulls = shape("nulls-90").column("l_comment").rowsOf.count(_ == null)
     (nulls > 400 && nulls < 500) shouldBe true
+    // A file names its columns even when all of their values are null
+    val sparse = FormatBenchData.slice(shape("nulls-99"), 0, 5)
+    val mpc1   = java.io.ByteArrayOutputStream()
+    FormatBench.writeRows(FormatBench.formatOf("mpc1-gzip"), sparse, mpc1, FormatBench.Timer())
+    FormatBench.verify(FormatBench.formatOf("mpc1-gzip"), mpc1.toByteArray, sparse)
     // Each run checks the files' values and the sums of its reads
     Seq("unsorted" -> 14, "nested" -> 7, "nulls-30" -> 14, "wide-20" -> 14).foreach { (data, ops) =>
       val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-data-test")

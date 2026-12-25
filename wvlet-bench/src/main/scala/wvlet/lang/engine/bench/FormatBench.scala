@@ -298,14 +298,15 @@ object FormatBench extends LogSupport:
     override def write(b: Int): Unit                             = count += 1
     override def write(b: Array[Byte], off: Int, len: Int): Unit = count += len
 
-  // Rows leave out their nulls, as schemaless rows do
+  // Rows leave out their nulls, as schemaless rows do. The first has them, so that a file also
+  // names the columns that are null in all of its rows
   private def mpc1Rows(b: ColumnBatch): Array[Seq[(Value, Value)]] =
     val names = b.columns.map(c => StringValue(c.name): Value)
     Array.tabulate(b.numRows)(i =>
       b.columns
         .indices
         .collect {
-          case c if !b.columns(c).isNull(i) =>
+          case c if i == 0 || !b.columns(c).isNull(i) =>
             names(c) -> msgpackValue(b.columns(c), i)
         }
     )
@@ -638,11 +639,13 @@ object FormatBench extends LogSupport:
   /** Run the benchmark; `environment` holds the command lines for the env file */
   def run(o: FormatBenchOption, environment: Seq[String]): Unit =
     val dataDir = Option(o.dataDir).filter(_.nonEmpty).getOrElse(EngineBench.prepareData(o.sf))
-    val rows    = load(s"${dataDir}/lineitem.parquet", o.rows)
-    if rows.numRows < o.rows then
-      warn(s"lineitem has only ${rows.numRows} rows, fewer than --rows ${o.rows}")
-    val source = shapeOf(o.data)(rows)
-    val out    = File(o.outDir)
+    // Only the made rows stay in memory
+    val (source, loaded) =
+      val rows = load(s"${dataDir}/lineitem.parquet", o.rows)
+      (shapeOf(o.data)(rows), rows.numRows)
+    if loaded < o.rows then
+      warn(s"lineitem has only ${loaded} rows, fewer than --rows ${o.rows}")
+    val out = File(o.outDir)
     out.mkdirs()
     val summary = Seq.newBuilder[String]
     val runs    = Seq.newBuilder[String]
@@ -661,8 +664,9 @@ object FormatBench extends LogSupport:
       environment ++ EngineBench.machineLines ++
         Seq(
           s"versions: ${uniVersion}, wvlet ${BuildInfo.version}",
-          s"data: ${o.data}, ${source.numRows} rows of ${source.columns.size} columns from ${rows
-              .numRows} rows of ${dataDir}/lineitem.parquet; " +
+          s"data: ${o.data}, ${source.numRows} rows of ${source
+              .columns
+              .size} columns from ${loaded} rows of ${dataDir}/lineitem.parquet; " +
             "decimals as doubles, dates as 64-bit days",
           s"rounds: ${o.warmup} untimed, ${o.runs} timed; range of ${o
               .select} of the rows; reads on ${o
