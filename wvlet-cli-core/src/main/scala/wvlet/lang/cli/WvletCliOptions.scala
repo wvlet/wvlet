@@ -191,7 +191,8 @@ case class WvletCliCompileOption(
     (file, query) match
       case (Some(f), None) =>
         val path = s"${workFolder}/${f}".stripPrefix("./")
-        if !FileSystem.isFile(path) then
+        // Not isFile, which is false for a pipe such as /dev/stdin
+        if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
           throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
         CompilationUnit.fromFile(path)
       case (None, Some(q)) =>

@@ -75,6 +75,9 @@ private[runner] class BuildRunRecorder(
   /** Whether `wvlet flow session cancel` asked for the end of the build */
   def isCancelRequested: Boolean = files.isCancelRequested(runId)
 
+  /** Record that a cancel request kept the step from running */
+  def cancelled(step: String): Unit = update(step)(_.copy(state = StageState.Cancelled.stateName))
+
   def started(step: String): Unit =
     update(step)(
       _.copy(
@@ -104,6 +107,8 @@ private[runner] class BuildRunRecorder(
         state =
           if succeeded then
             FlowRunRecord.STATE_SUCCESS
+          else if record.stages.exists(_.state == StageState.Cancelled.stateName) then
+            FlowRunRecord.STATE_CANCELLED
           else
             FlowRunRecord.STATE_FAILED
         ,
@@ -112,7 +117,11 @@ private[runner] class BuildRunRecorder(
       )
       save()
     }
-    files.clearCancelRequest(runId)
+    try
+      files.clearCancelRequest(runId)
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to remove the cancel request of the build ${runId}: ${e.getMessage}")
 
   override def close(): Unit = heartbeat.close()
 

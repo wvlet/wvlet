@@ -99,6 +99,9 @@ private[vector] object TimeZoneFile:
       case _ =>
         None
 
+  /** A zone whose offset never changes */
+  def fixed(offset: Int): TimeZoneFile = TimeZoneFile(Array.empty, Array.empty, offset, None)
+
 end TimeZoneFile
 
 /**
@@ -131,15 +134,23 @@ private[vector] case class TimeZoneRule(
           standard
 
 private[vector] object TimeZoneRule:
+  /** The day of a year on which the clock changes */
+  enum Day:
+    /** Weekday `weekday` (0: Sunday) of week `week` of a month; week 5 is the last one */
+    case OfMonth(month: Int, week: Int, weekday: Int)
+
+    /** Counts from 1, and never counts February 29 */
+    case Julian(n: Int)
+
+    /** Counts from 0, with February 29 */
+    case ZeroBased(n: Int)
+
   /** A change on a day of the year at `seconds` after its midnight, by the clock before it */
-  case class Change(day: String, seconds: Int):
+  case class Change(day: Day, seconds: Int):
     def localSecond(year: Int): Long =
-      val firstDay = ValueOps.daysFromCivil(year, 1, 1)
-      val isLeap   = ValueOps.daysFromCivil(year + 1, 1, 1) - firstDay == 366
-      val date     =
+      val date =
         day match
-          case MonthDay(m, week, weekday) =>
-            val month = m.toInt
+          case Day.OfMonth(month, week, weekday) =>
             val start = ValueOps.daysFromCivil(year, month, 1)
             val next  =
               if month == 12 then
@@ -147,23 +158,23 @@ private[vector] object TimeZoneRule:
               else
                 ValueOps.daysFromCivil(year, month + 1, 1)
             // 1970-01-01 was a Thursday
-            val shift = Math.floorMod(weekday.toInt - (start + 4), 7)
-            val found = start + shift + (week.toInt - 1) * 7
-            // Week 5 is the last one of the month
+            val shift = Math.floorMod(weekday - (start + 4), 7)
+            val found = start + shift + (week - 1) * 7
             if found >= next then
               found - 7
             else
               found
-          case JulianDay(n) =>
-            // Counts from 1 and never counts February 29
-            firstDay + n.toInt - 1 + (
-              if isLeap && n.toInt >= 60 then
+          case Day.Julian(n) =>
+            val firstDay = ValueOps.daysFromCivil(year, 1, 1)
+            val isLeap   = ValueOps.daysFromCivil(year + 1, 1, 1) - firstDay == 366
+            firstDay + n - 1 + (
+              if isLeap && n >= 60 then
                 1
               else
                 0
             )
-          case n =>
-            firstDay + n.toInt
+          case Day.ZeroBased(n) =>
+            ValueOps.daysFromCivil(year, 1, 1) + n
       date * 86400L + seconds
 
     end localSecond
@@ -185,13 +196,22 @@ private[vector] object TimeZoneRule:
     else
       seconds
 
+  private def dayOf(text: String): Day =
+    text match
+      case MonthDay(month, week, weekday) =>
+        Day.OfMonth(month.toInt, week.toInt, weekday.toInt)
+      case JulianDay(n) =>
+        Day.Julian(n.toInt)
+      case n =>
+        Day.ZeroBased(n.toInt)
+
   def parse(text: String): Option[TimeZoneRule] =
     text match
       case Rule(std, dst, startDay, startTime, endDay, endTime) =>
         // POSIX counts offsets west of UTC
         val standard                          = -secondsOf(std)
         def change(day: String, time: String) = Change(
-          day,
+          dayOf(day),
           Option(time).map(secondsOf).getOrElse(2 * 3600)
         )
         Some(

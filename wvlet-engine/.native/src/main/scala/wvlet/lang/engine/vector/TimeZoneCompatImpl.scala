@@ -21,12 +21,12 @@ import java.util.concurrent.ConcurrentHashMap
 trait TimeZoneCompatImpl extends TimeZoneCompat:
   private val zones = ConcurrentHashMap[String, TimeZoneFile]()
 
-  def zoneOffsetSeconds(zone: String, epochSecond: Long): Int =
-    TimeZoneFile.offsetOfName(zone) match
-      case Some(offset) =>
-        offset
-      case None =>
-        zones.computeIfAbsent(zone, readZone).offsetAt(epochSecond)
+  def zoneOffsetSeconds(zone: String, epochSecond: Long): Int = zones
+    .computeIfAbsent(
+      zone,
+      z => TimeZoneFile.offsetOfName(z).map(TimeZoneFile.fixed).getOrElse(readZone(z))
+    )
+    .offsetAt(epochSecond)
 
   private def readZone(zone: String): TimeZoneFile =
     val file = s"/usr/share/zoneinfo/${zone}"

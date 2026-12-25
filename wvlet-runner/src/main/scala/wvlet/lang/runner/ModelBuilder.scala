@@ -304,8 +304,12 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
     def step(name: String, after: List[String])(body: => StageResult): StageResult =
       val r =
         if after.exists(failed.contains) then
-          StageResult(name, StageState.Skipped, attempts = 0)
+          val skipped = StageResult(name, StageState.Skipped, attempts = 0)
+          recorder.foreach(_.finished(skipped))
+          skipped
         else if recorder.exists(_.isCancelRequested) then
+          recorder.foreach(_.cancelled(name))
+          // Failed, so that the build publishes nothing and exits with an error
           StageResult(
             name,
             StageState.Failed,
@@ -314,8 +318,9 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
           )
         else
           recorder.foreach(_.started(name))
-          body
-      recorder.foreach(_.finished(r))
+          val done = body
+          recorder.foreach(_.finished(done))
+          done
       if r.state != StageState.Success then
         failed += name
       r
