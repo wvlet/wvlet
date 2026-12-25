@@ -160,6 +160,7 @@ class OptimizerOptionsTest extends UniTest:
         "warehouse_row_group_rows",
         "lstore_delete_file_scans",
         "lstore_merged_delete_keys",
+        "lstore_hidden_rows",
         "lstore_follow_roots",
         "lstore_lazy_workspace_chunks",
         "scan_row_filters",

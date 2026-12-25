@@ -45,6 +45,8 @@ catalog adds:
   scan's filter, though they describe the hidden rows too: no visible row matches. `filter_first`:
   the filter may run before the delete files hide rows. `visible_length_le`: row counts are upper
   bounds, so no exact count may come from them.
+- `remembered_rows`: `lstore_hidden_rows` remembers which rows of a data file one set of delete files
+  hides, by position. A later scan of any columns that drops those positions returns the visible rows.
 -/
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.Oltp.Mirror
@@ -305,6 +307,21 @@ theorem filter_first {K V : Type} [DecidableEq K] (dels : List (DelFile K)) (f :
 theorem visible_length_le {K V : Type} [DecidableEq K] (dels : List (DelFile K))
     (f : DataFile K V) : (visible dels f).length ≤ f.rows.length :=
   List.length_filter_le _ _
+
+/-- Whether the delete files hide each row of a data file, by its position. -/
+def hiddenAt {K V : Type} [DecidableEq K] (dels : List (DelFile K)) (f : DataFile K V) : List Bool :=
+  f.rows.map fun r => deleted dels f.since r.1
+
+/-- Dropping the positions in `hiddenAt` from any columns `g` of the rows leaves the visible ones. -/
+theorem remembered_rows {K V A : Type} [DecidableEq K] (dels : List (DelFile K)) (f : DataFile K V)
+    (g : K × V → A) :
+    (((f.rows.map g).zip (hiddenAt dels f)).filter (fun x => !x.2)).map (·.1) =
+      (visible dels f).map g := by
+  simp only [hiddenAt, visible]
+  induction f.rows with
+  | nil => rfl
+  | cons r rs ih =>
+    cases h : deleted dels f.since r.1 <;> simp [h, ih]
 
 /-! ### The changes of a transaction on a table with delete files (`changes`, phase 2) -/
 

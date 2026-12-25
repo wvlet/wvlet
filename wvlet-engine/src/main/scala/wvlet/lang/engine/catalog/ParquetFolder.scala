@@ -545,7 +545,8 @@ private[catalog] final class ParquetFolder(
           selected.flatMap(_._3.map(_._2)),
           bytes.result(),
           buckets = buckets.result(),
-          remote = isRemote
+          remote = isRemote,
+          groups = selected.flatMap(_._3.map(_._1))
         )
       )
     end if
@@ -615,7 +616,8 @@ private[catalog] final class ParquetFolder(
                 a.zip(b).map(_ ++ _)
               ),
           bucketOf.fold(IndexedSeq.empty)(b => kept.flatMap((i, groups) => groups.map(_ => b(i)))),
-          remote = isRemote
+          remote = isRemote,
+          groups = holders.flatMap(_.groups.map(_._1))
         )
       )
 

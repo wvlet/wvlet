@@ -286,7 +286,8 @@ end TableSource
   * empty otherwise. `bytes` holds the estimated bytes reading each part holds at once (a Parquet
   * row group's decode, [[ScanDecodeBudget.rowGroupBytes]]) when the source knows them, and is empty
   * otherwise. `remote` tells that reading a part waits for requests to another host. Without
-  * `exactRows`, a part may return fewer rows than `rows` says
+  * `exactRows`, a part may return fewer rows than `rows` says. `groups` holds the number of each
+  * part's row group in its file, for parts that are row groups of the files `buckets` tells
   */
 case class ScanSplits(
     parts: IndexedSeq[() => Iterator[Batch]],
@@ -296,7 +297,8 @@ case class ScanSplits(
     ranges: String => Option[IndexedSeq[Option[ColumnPartRange]]] = _ => None,
     buckets: IndexedSeq[Int] = IndexedSeq.empty,
     remote: Boolean = false,
-    exactRows: Boolean = true
+    exactRows: Boolean = true,
+    groups: IndexedSeq[Int] = IndexedSeq.empty
 )
 
 object ScanSplits:

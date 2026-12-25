@@ -598,6 +598,79 @@ class LogDeleteFilesTest extends UniTest:
     merged.exists(_._1 == 9L) shouldBe false
   }
 
+  test("read no key columns once the hidden rows of a file are known") {
+    val w = largeAndSmall()
+    // Upserted again, and a delete file that hides no row of the large file
+    w.upsertByKey("t", schema, Seq("id"), keys(7, 8, 299999), rows((7, 100)))
+    w.refresh()
+    val t   = deleted(w)
+    def off = t.planned(true, true, true, hiddenRows = false)
+    def rowsOf(t: DeletedLogTable, spec: ScanSpec): (Seq[Any], Long) =
+      val s = t.scanSplits(spec).get
+      try (
+        s.parts
+          .flatMap(_())
+          .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i)))),
+        s.bytes.sum
+      )
+      finally s.close()
+    val specs = Seq(
+      ScanSpec(columns = Some(Seq("v"))),
+      ScanSpec(columns = Some(Nil)),
+      ScanSpec(),
+      ScanSpec(columns = Some(Seq("v")), filter = Some(ParquetFilter.col("id") >= 100000L))
+    )
+    val expected = specs.map(rowsOf(off, _))
+    val cache    = t.parts.flatMap(_.remembered).head._1
+    cache.bytes shouldBe 0L
+    // A filtered scan finds those of some row groups, so the next one reads the keys again
+    rowsOf(t, specs.last) shouldBe expected.last
+    (cache.bytes > 0L) shouldBe true
+    rowsOf(t, specs.head)._1 shouldBe expected.head._1
+    specs
+      .zip(expected)
+      .foreach { case (spec, (rows, bytes)) =>
+        val (found, read) = rowsOf(t, spec)
+        found shouldBe rows
+        // Without the keys, unless the query reads them
+        (read < bytes) shouldBe spec.columns.isDefined
+      }
+    // A row filter leaves rows out before their positions count
+    val exact = ParquetFilter.col("id").isIn(Set(7L, 150000L, 299999L))
+    val spec  = ScanSpec(filter = Some(exact), rowFilter = Some(exact))
+    viaSplits(t, spec)._1 shouldBe Seq((7L, 100L), (150000L, 2L))
+    // Another delete file hides more rows of the same data files
+    def live = w.table("t").asInstanceOf[DeletedLogTable]
+    val all  = (1 to 2).map(_ => rowsOf(live, ScanSpec())._1.size)
+    all shouldBe Seq.fill(2)(expected(2)._1.size)
+    w.upsertByKey("t", schema, Seq("id"), keys(150001), rows())
+    w.refresh()
+    (1 to 2).foreach(_ => rowsOf(live, ScanSpec())._1.size shouldBe all.head - 1)
+  }
+
+  test("remember the hidden rows of the files read last, up to a size") {
+    def hidden(n: Int, at: Int*): HiddenRows = HiddenRows.of(Array.tabulate(n)(!at.contains(_)))
+    def ids(n: Int)                          = keys((0L until n.toLong)*).head
+    hidden(130, 0, 64, 129).visible(ids(130)).size shouldBe 127
+    val all = ids(3)
+    (hidden(3).visible(all) eq all) shouldBe true
+    hidden(3, 0, 1, 2).visible(all).size shouldBe 0
+    intercept[Exception](hidden(3).visible(ids(4)))
+    // Each file takes 138 bytes for its key, and 144 for its row group
+    val cache             = HiddenRowCache(maxBytes = 600)
+    def key(i: Int)       = HiddenRowCache.Key(s"f${i}", Seq("d"))
+    def put(i: Int): Unit = cache.put(key(i), 0, hidden(640, 1))
+    put(1)
+    put(2)
+    cache.get(key(1), Seq(0)).isDefined shouldBe true
+    cache.get(key(1), Seq(0, 1)) shouldBe None
+    put(3)
+    (1 to 3).map(i => cache.contains(key(i))) shouldBe Seq(true, false, true)
+    cache.bytes shouldBe 564L
+    put(3)
+    cache.bytes shouldBe 564L
+  }
+
   test("scan an altered table with delete files by row group") {
     val w = largeAndSmall()
     w.alter("t", Seq(TableAlteration.AddColumn(Field("w", PType.Str))), () => Nil, false)
@@ -646,6 +719,7 @@ class LogDeleteFilesTest extends UniTest:
       "",
       "lstore_delete_file_scans",
       "lstore_merged_delete_keys",
+      "lstore_hidden_rows",
       "log_catalog_pruning",
       "scan_row_filters"
     ).foreach { off =>
