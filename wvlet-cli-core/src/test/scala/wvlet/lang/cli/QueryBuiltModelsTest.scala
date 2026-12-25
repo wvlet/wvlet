@@ -141,8 +141,44 @@ class QueryBuiltModelsTest extends UniTest:
     p.run("from totals").err shouldContain "Ran totals"
     p.build()
     p.run("from totals").err shouldContain "Read built table totals"
+    // No model uses this function
     p.edit("defs.wv", "def twice(x: int): int = x * 2\n")
+    p.run("from totals").err shouldContain "Read built table totals"
+    p.edit("totals.wv", totals.replace("amount.sum as total", "twice(amount).sum as total"))
+    p.build()
+    p.run("from totals").err shouldContain "Read built table totals"
+    p.edit("defs.wv", "def twice(x: int): int = x + x\n")
     p.run("from totals").err shouldContain "Ran totals"
+  }
+
+  test("keep reading an upstream table when only the file of its reader changed") {
+    val p = shop()
+    // A key is a type, which other files may use too
+    val keyed =
+      "type customer_key = { customer: string primary key }\n" +
+        totals.replace("model totals", "model totals extends customer_key")
+    p.write("totals.wv", keyed)
+    p.build()
+    p.edit("totals.wv", keyed.replace("amount.sum as total", "(amount * 10).sum as total"))
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,30", "b,30")
+    r.err shouldContain "Read built table orders"
+    r.err shouldContain "Ran totals from the definition"
+  }
+
+  test("find source tables as the build does, also when a query imports their database itself") {
+    val p = shop()
+    p.write(
+      "raw_orders.wv",
+      "model raw_orders with { materialized: 'table', schema: 'raw' } = {\n  from 'orders.csv'\n}\n"
+    )
+    p.build()
+    IO.deleteIfExists(IO.path(s"${p.dir}/raw_orders.wv"))
+    p.write("big.wv", "model big = {\n  from raw.raw_orders\n  where amount > 2\n}\n")
+    p.run("from big").rows shouldBe List("b,3")
+    p.run("import 'target/lstore/raw' as raw; from big").rows shouldBe List("b,3")
+    p.run("import 'target/lstore/raw' as raw; from raw.raw_orders where amount = 1").rows shouldBe
+      List("a,1")
   }
 
   test("read built tables in joins, subqueries, and views") {
@@ -208,7 +244,7 @@ class QueryBuiltModelsTest extends UniTest:
     p.build()
     p.run("from [['z', 1]] as t(customer, total) save to totals")
     p.run("from totals").rows shouldBe List("a,3", "b,3")
-    intercept[Exception](p.run("delete from totals")).getMessage shouldContain "only reads"
+    intercept[Exception](p.run("from totals delete")).getMessage shouldContain "only reads"
     intercept[Exception](p.run("drop table totals")).getMessage shouldContain "only reads"
     p.run("from totals").rows shouldBe List("a,3", "b,3")
   }

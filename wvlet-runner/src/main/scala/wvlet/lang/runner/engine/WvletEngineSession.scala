@@ -296,6 +296,9 @@ class WvletEngineSession private (
   // The L-Store databases of the schemas other than the connector's, by lower-case schema name
   private val schemaDatabases = mutable.LinkedHashMap.empty[String, LogWarehouse]
 
+  // Schemas of a folder that is only read whose name a statement gave to a database it imported
+  private val replacedSchemas = mutable.Set.empty[String]
+
   /**
     * The persistent tables: Iceberg tables in the folder of the connector's `warehouse` property,
     * an L-Store database in the folder of its `lstore` property, or the database of the connector's
@@ -423,7 +426,8 @@ class WvletEngineSession private (
 
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
-    schemaDatabaseRoot.isDefined && !schema.equalsIgnoreCase(schemaName) &&
+    schemaDatabaseRoot.isDefined && !synchronized(replacedSchemas(schema.toLowerCase)) &&
+      !schema.equalsIgnoreCase(schemaName) &&
       !schema.equalsIgnoreCase(WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
   // Opens the databases of the schemas that the `lstoreSchemas` folder holds
@@ -1771,6 +1775,14 @@ class WvletEngineSession private (
 
   private def checkAlias(alias: String): Unit =
     val name = alias.toLowerCase
+    if readsSchemasOnly then
+      schemaDatabase(name, create = false).foreach { w =>
+        w.tables.foreach(t => engine.catalog.drop(t.name))
+        synchronized {
+          schemaDatabases.remove(name)
+          replacedSchemas += name
+        }
+      }
     if name == catalogName.toLowerCase || name == "system" || name == "tpch" || name == "tpcds" then
       throw StatusCode
         .INVALID_ARGUMENT

@@ -51,15 +51,21 @@ private[runner] class BuiltModelReader(
 
   private case class Known(model: BuildModel, table: Option[BuiltTable], state: BuiltModelState)
 
-  // The models of the project's files, with the file of each
-  private lazy val definitions: List[(CompilationUnit, ModelDef)] = projectUnits.flatMap { u =>
-    val models = List.newBuilder[ModelDef]
-    u.resolvedPlan
-      .traverse { case m: ModelDef =>
-        models += m
-      }
-    models.result().map(u -> _)
-  }
+  // Every model that a build finds, with the file of each. The fingerprint of a model names the
+  // file of the first one, so the standard library's come first here as they do in a build
+  private lazy val definitions: List[(CompilationUnit, ModelDef)] = context
+    .global
+    .getAllCompilationUnits
+    .filterNot(u => u.sourceFile.isInMemory && !u.isPreset || u.isFailed)
+    .sortBy(u => (!u.isPreset, u.sourceFile.relativeFilePath))
+    .flatMap { u =>
+      val models = List.newBuilder[ModelDef]
+      u.resolvedPlan
+        .traverse { case m: ModelDef =>
+          models += m
+        }
+      models.result().map(u -> _)
+    }
 
   private lazy val projectUnits: List[CompilationUnit] = context
     .global
@@ -91,37 +97,42 @@ private[runner] class BuiltModelReader(
           debug(s"Not reading built models: ${e.getMessage}")
           None
 
-  // Functions, types, and values that any model may use. The running file is new by nature
-  private lazy val sharedDefinitionsAt: Long =
-    val files = projectUnits
-      .filter(u => !(u.sourceFile eq context.compilationUnit.sourceFile) && definesShared(u))
+  private lazy val manifestSavedAt: Long = context
+    .global
+    .compilerOptions
+    .sourceFolders
+    .headOption
+    .flatMap(WvletProject.rootOf)
+    .map(root => SourceIO.lastUpdatedAt(WvletProject.manifestPathOf(root)))
+    .getOrElse(0L)
+
+  // The files that define types, functions, or values, with the names of those
+  private lazy val sharedNames: List[(CompilationUnit, Set[String])] = projectUnits
+    .map(u => u -> sharedNamesOf(u))
+    .filter(_._2.nonEmpty)
+
+  private val wordsOfUnit = mutable.Map.empty[CompilationUnit, Set[String]]
+  private def wordsOf(u: CompilationUnit): Set[String] = wordsOfUnit.getOrElseUpdate(
+    u,
+    BuiltModelReader.wordsOf(u.sourceFile.getContentAsString)
+  )
+
+  // `units` with the files that define what they use. A name counts wherever the text has it, so
+  // this may take in too many files, but misses none
+  private def withDefinitionsUsed(units: List[CompilationUnit]): Set[CompilationUnit] =
+    val found                           = mutable.LinkedHashSet.empty[CompilationUnit]
+    def visit(u: CompilationUnit): Unit =
+      if found.add(u) then
+        sharedNames
+          .filter((_, names) => names.exists(n => BuiltModelReader.wordsOf(n).subsetOf(wordsOf(u))))
+          .foreach((s, _) => visit(s))
+    units.foreach(visit)
+    found.toSet
+
+  private def definedAt(m: BuildModel, g: ModelGraph): Long =
+    withDefinitionsUsed((m.model :: g.inlinedInto(m.model)).flatMap(d => unitOf.get(d.name.name)))
       .map(_.sourceFile.lastUpdatedAt)
-    val manifest = context
-      .global
-      .compilerOptions
-      .sourceFolders
-      .headOption
-      .flatMap(WvletProject.rootOf)
-      .map(root => SourceIO.lastUpdatedAt(WvletProject.manifestPathOf(root)))
-    (files ++ manifest).maxOption.getOrElse(0L)
-
-  private def definesShared(u: CompilationUnit): Boolean =
-    u.resolvedPlan match
-      case p: PackageDef =>
-        p.statements
-          .exists {
-            case _: ModelDef | _: Query | _: FlowDef | _: Import =>
-              false
-            case _ =>
-              true
-          }
-      case _ =>
-        false
-
-  private def definedAt(m: BuildModel, g: ModelGraph): Long = (m.model :: g.inlinedInto(m.model))
-    .flatMap(d => unitOf.get(d.name.name))
-    .map(_.sourceFile.lastUpdatedAt)
-    .foldLeft(sharedDefinitionsAt)(_ max _)
+      .foldLeft(manifestSavedAt)(_ max _)
 
   private val known = mutable.LinkedHashMap.empty[String, Known]
   // The models whose tables the statement read, and those that ran from a changed definition
@@ -245,6 +256,45 @@ private[runner] class BuiltModelReader(
 end BuiltModelReader
 
 private[runner] object BuiltModelReader:
+  private def wordsOf(text: String): Set[String] =
+    text
+      .map(c =>
+        if c == '_' || c.isLetterOrDigit then
+          c
+        else
+          ' '
+      )
+      .split(" ")
+      .filter(_.nonEmpty)
+      .toSet
+
+  // The names that other files can use, other than those of models. Typing drops some definitions
+  private def sharedNamesOf(u: CompilationUnit): Set[String] =
+    u.unresolvedPlan match
+      case p: PackageDef =>
+        p.statements
+          .flatMap {
+            case t: TypeDef =>
+              t.name.name ::
+                t.elems
+                  .collect { case f: FunctionDef =>
+                    f.name.name
+                  }
+            case f: TopLevelFunctionDef =>
+              List(f.functionDef.name.name)
+            case v: ValDef =>
+              List(v.name.name)
+            case q: PartialQueryDef =>
+              List(q.name.name)
+            case e: ExtendDef =>
+              e.name.leafName :: e.defs.map(_.name.name)
+            case _ =>
+              Nil
+          }
+          .toSet
+      case _ =>
+        Set.empty
+
   /** A duration as a person tells it: `3 min ago` */
   def ago(millis: Long): String =
     val seconds = (millis / 1000).max(0L)
@@ -256,3 +306,5 @@ private[runner] object BuiltModelReader:
       s"${seconds / 3600} h ago"
     else
       s"${seconds / 86400} days ago"
+
+end BuiltModelReader
