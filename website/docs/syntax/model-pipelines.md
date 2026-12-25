@@ -244,7 +244,7 @@ When the window moves, for example on the next day, the build deletes the rows t
 
 ### When a model rebuilds
 
-Right and full joins, window functions without `partition by`, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation. A model also rebuilds:
+Right and full joins, window functions without `partition by` or over the result of another window function, `with` clauses, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation. A model also rebuilds:
 
 - When an upstream `table` model was rebuilt in the same build. An upstream incremental model that has to rebuild passes on only the rows that differ from its previous result, so the models reading it still refresh incrementally, unless its table is large (over 32 MiB), its definition changed, or the build uses `--full-refresh`.
 - When a refresh would read more than half as much data as a rebuild (`too many changes`).
@@ -502,7 +502,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Rows deleted from a source leave the model too, which dbt needs a hook or `--full-refresh` for. Right and full joins, and models with a `with` clause, are rebuilt for now: make each CTE a model of its own to refresh them incrementally. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
