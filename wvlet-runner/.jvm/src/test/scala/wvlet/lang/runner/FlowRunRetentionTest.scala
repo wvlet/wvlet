@@ -95,6 +95,21 @@ class FlowRunRetentionTest extends UniTest:
     store.list().map(_.runId) shouldBe List("ttlrun2")
   }
 
+  test("keep the latest run that was not skipped, which dependent flows read") {
+    val store = newStore()
+    store.save(terminalRun("exec1", "F", startedAt = 1000L, finishedAt = 1000L))
+    store.save(terminalRun("exec2", "F", startedAt = 2000L, finishedAt = 2000L))
+    List("skip3" -> 3000L, "skip4" -> 4000L).foreach { (id, at) =>
+      store.save(
+        terminalRun(id, "F", startedAt = at, finishedAt = at).copy(state =
+          FlowRunRecord.STATE_SKIPPED
+        )
+      )
+    }
+    FlowRunRetention.sweep(store, connector, keepRunsOf = _ => Some(1))
+    store.list().map(_.runId) shouldBe List("skip4", "exec2")
+  }
+
   test("finalize stale running records and keep live ones") {
     val store = newStore()
     val now   = 100_000L

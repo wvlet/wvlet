@@ -69,6 +69,15 @@ trait FlowRunStore extends AutoCloseable:
   def latestRunOf(flowName: String, project: Option[String] = None): Option[FlowRunRecord] = list()
     .find(r => r.flowName == flowName && r.project == project)
 
+  /** Like [[latestRunOf]], without the runs that were skipped and the run `except` */
+  def latestExecutedRunOf(
+      flowName: String,
+      project: Option[String] = None,
+      except: Option[String] = None
+  ): Option[FlowRunRecord] = list().find(r =>
+    r.flowName == flowName && r.project == project && FlowRunStore.isExecuted(r, except)
+  )
+
   /**
     * Atomically [[start]] the given (running) record if fewer than `concurrencyLimit` other runs of
     * the same flow of the same project are currently in the running state. The record is saved only
@@ -127,6 +136,9 @@ object FlowRunStore:
         Claimed
       else
         RunLost
+
+  private[runner] def isExecuted(r: FlowRunRecord, except: Option[String]): Boolean =
+    r.state != FlowRunRecord.STATE_SKIPPED && !except.contains(r.runId)
 
   /** Whether [[FlowRunStore.start]] may write `record` over `stored` */
   private[runner] def mayStart(

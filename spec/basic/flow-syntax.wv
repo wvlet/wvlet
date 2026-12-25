@@ -45,8 +45,8 @@ flow ConditionalRouteFlow = {
 -- Flow with wait and activate
 flow JourneyFlow = {
   stage entry = from users | select name, email
-  stage delayed = from entry | wait('7 days')
-  stage send = from delayed | activate('email', template: 'welcome_v1')
+  stage delayed = from entry | wait(7d)
+  stage send = from delayed | activate('email', template = 'welcome_v1')
   stage done = from send | end()
 }
 ;

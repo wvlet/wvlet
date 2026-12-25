@@ -274,7 +274,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                       ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))
                     ),
               itemStore = Some(itemStore),
-              typeStage = loaded.typeStage
+              typeStage = loaded.typeStage,
+              rerunsOnSameUpstream = true
             )
             val it = runTimes.iterator
             while !failed && it.hasNext do

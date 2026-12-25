@@ -61,7 +61,7 @@ A [flow](flow.md) runs `stage` steps as a directed acyclic graph. Each stage is 
 ```wvlet
 flow daily_report with {
   schedule: cron('0 2 * * *')
-  on_failure: activate('webhook', url: 'https://alerts.example.com/wvlet')
+  on_failure: activate('webhook', url = 'https://alerts.example.com/wvlet')
 } = {
   stage extract with { retries: 3 } = from raw_events | where event_date = run_date
   stage load = from extract | group by country | agg _.count as events append to daily_summary

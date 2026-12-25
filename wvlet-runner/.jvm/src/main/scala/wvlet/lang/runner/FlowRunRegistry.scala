@@ -109,6 +109,15 @@ case class FlowRunRecord(
 ):
   def isTerminal: Boolean = state != FlowRunRecord.STATE_RUNNING
 
+  /**
+    * When the first stage started whose rows the run uses: after a wait for a run slot, and before
+    * the last resume for a stage that it kept
+    */
+  def firstReadAtMillis: Long = stages
+    .flatMap(_.startedAtMillis)
+    .minOption
+    .getOrElse(startedAtMillis)
+
   /** True when the record claims to be running but its liveness lease has expired */
   def isStaleAt(nowMillis: Long): Boolean =
     !isTerminal && leaseExpiresAtMillis.exists(_ < nowMillis)

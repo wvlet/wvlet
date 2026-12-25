@@ -8,7 +8,11 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.expr.DurationLiteral
+import wvlet.lang.model.expr.FunctionArg
+import wvlet.lang.model.expr.StringLiteral
+import wvlet.lang.model.plan.FlowActivate
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.FlowWait
 import wvlet.uni.test.UniTest
 
 /** Mistakes in flow definitions are errors at their place in the source */
@@ -55,6 +59,40 @@ class FlowCheckTest extends UniTest:
       )
     )
     compile(withFlowSetting("schedule: '0 2 * * *'"))
+  }
+
+  test("accept both spellings of activation parameters and wait durations") {
+    def stages(send: String, wait: String): String =
+      s"""flow F = {
+         |  stage a = from [[1]] as t(id) | ${wait}
+         |  stage b = from a | activate('file', ${send})
+         |}""".stripMargin
+    def paramsOf(wv: String): List[(String, String)] =
+      val params = List.newBuilder[(String, String)]
+      compile(wv)
+        ._1
+        .head
+        .traverse { case a: FlowActivate =>
+          a.params
+            .foreach { case p: FunctionArg =>
+              params += p.name.get.name -> p.value.asInstanceOf[StringLiteral].unquotedValue
+            }
+        }
+      params.result()
+    val expected = List("path" -> "x.csv", "format" -> "csv")
+    paramsOf(stages("path = 'x.csv', format = 'csv'", "wait(7d)")) shouldBe expected
+    paramsOf(stages("path: 'x.csv', format: 'csv'", "wait('7 days')")) shouldBe expected
+
+    val delays = List.newBuilder[Long]
+    List("10ms", "30s", "7d").foreach { d =>
+      compile(stages("path = 'x.csv'", s"wait(${d})"))
+        ._1
+        .head
+        .traverse { case w: FlowWait =>
+          delays += w.duration.asInstanceOf[DurationLiteral].toMillis
+        }
+    }
+    delays.result() shouldBe List(10L, 30_000L, 7 * 86_400_000L)
   }
 
   test("read 1d as a duration of a day") {

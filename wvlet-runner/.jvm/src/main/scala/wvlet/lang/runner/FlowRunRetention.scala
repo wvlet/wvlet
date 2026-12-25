@@ -30,8 +30,9 @@ import scala.util.control.NonFatal
   *      to retention like any other terminal run.
   *   1. *Delete* terminal records beyond the retention policy — a per-flow `keep_runs: N` cap (the
   *      N most recent terminal runs are kept) and/or an age TTL — dropping their run-scoped tables.
-  *      The most recent terminal run of each flow is always kept, because cross-flow dependencies
-  *      (`depends on X`, `if X.failed`) read it through `latestRunOf`.
+  *      The most recent terminal run of each flow is always kept, and so is the most recent one
+  *      that wasn't skipped, because cross-flow dependencies read them through `latestRunOf` (`if
+  *      X.failed`) and `latestExecutedRunOf` (`depends on X`).
   *
   * Only runs of work folders are swept; runs of deployed projects are left to the server.
   */
@@ -69,8 +70,9 @@ object FlowRunRetention extends LogSupport:
     terminal
       .groupBy(_.flowName)
       .foreach { (flowName, runs) =>
-        val newestFirst = runs.sortBy(_.startedAtMillis)(using Ordering[Long].reverse)
-        val keep        = keepRunsOf(flowName)
+        val newestFirst    = runs.sortBy(_.startedAtMillis)(using Ordering[Long].reverse)
+        val keep           = keepRunsOf(flowName)
+        val latestExecuted = newestFirst.find(_.state != FlowRunRecord.STATE_SKIPPED).map(_.runId)
         // Rank 1 (the latest terminal run) is never deleted
         newestFirst
           .zipWithIndex
@@ -81,7 +83,7 @@ object FlowRunRetention extends LogSupport:
             val expired = ttlMillis.exists(ttl =>
               r.finishedAtMillis.getOrElse(r.startedAtMillis) < nowMillis - ttl
             )
-            if overCap || expired then
+            if (overCap || expired) && !latestExecuted.contains(r.runId) then
               try
                 FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
                 store.delete(r.runId)

@@ -41,7 +41,7 @@ case class ActivationSpec(target: String, params: Map[String, String] = Map.empt
 object ActivationSpec:
   /**
     * Extract an activation spec from an `activate('target', name: value, ...)` expression used as a
-    * flow config value (e.g. `on_failure: activate('webhook', url: '...')`)
+    * flow config value (e.g. `on_failure: activate('webhook', url = '...')`)
     */
   def fromExpression(e: Expression): Option[ActivationSpec] =
     e match

@@ -861,7 +861,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         Nil
 
   /**
-    * Parse a config value, which can be a duration literal (e.g., 5m, 30s) or a regular expression.
+    * Parse a config value or the delay of `wait`, which can be a duration literal (e.g., 5m, 30s)
+    * or a regular expression.
     *
     * Duration literals are recognized when an integer is immediately followed by a duration suffix
     * (ms, s, m, h, d). For other expressions, use the general expression parser.
@@ -873,7 +874,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.ACTIVATE =>
-        // An activation hook value, e.g. `on_failure: activate('webhook', url: '...')`,
+        // An activation hook value, e.g. `on_failure: activate('webhook', url = '...')`,
         // represented as a regular function-apply expression on the `activate` name
         val at = consume(WvletToken.ACTIVATE)
         consume(WvletToken.L_PAREN)
@@ -1093,15 +1094,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   }
 
   /**
-    * Parse a flow wait expression: a time-based delay `wait('7 days')` or an event sensor `wait
-    * until <condition>` (`until` is a soft keyword)
+    * Parse a flow wait expression: a time-based delay `wait(7d)` or an event sensor `wait until
+    * <condition>` (`until` is a soft keyword)
     */
   def flowWaitExpr(input: Relation): UnaryFlowOp = node {
     val t = consume(WvletToken.WAIT)
     scanner.lookAhead().token match
       case WvletToken.L_PAREN =>
         consume(WvletToken.L_PAREN)
-        val duration = expression()
+        val duration = configValue()
         consume(WvletToken.R_PAREN)
         FlowWait(input, duration, spanFrom(t))
       case _ =>
@@ -1110,7 +1111,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
-              s"Expected wait('<duration>') or wait until <condition>, but found: ${id.leafName}",
+              s"Expected wait(<duration>) or wait until <condition>, but found: ${id.leafName}",
               id.sourceLocationOfCompilationUnit
             )
         val condition = expression()

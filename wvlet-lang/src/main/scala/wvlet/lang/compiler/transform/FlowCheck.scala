@@ -34,7 +34,7 @@ object FlowCheck:
   )
 
   private val activation = Setting(
-    "an activation, such as activate('webhook', url: '...')",
+    "an activation, such as activate('webhook', url = '...')",
     isCallOf("activate")
   )
 
