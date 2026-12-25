@@ -36,6 +36,7 @@ wvlet [global options] <command> [command options]
 | `-p, --profile <name>` | Use a connection profile from `~/.wvlet/profiles.json` |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
 ## Commands
 
@@ -56,6 +57,7 @@ wvlet compile [options] [query]
 | `--catalog <name>` | Use specific catalog |
 | `--schema <name>` | Use specific schema |
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 
 **Examples:**
 
@@ -385,6 +387,7 @@ wvlet build [options]
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
 | `--dry-run` | Print the build order, SQL, and data tests without running anything |
 | `--skip-tests` | Build without running the models' [data tests](../syntax/model-pipelines.md#data-tests) |
+| `--var <name>=<value>` | Set a [variable](../syntax/model-pipelines.md#variables) of `wvlet.json` for this command. Repeat it for more |
 | `-p, --profile <name>` | Profile to use |
 | `-t, --target <engine>` | Engine to use without a profile: `wvlet` (default), `duckdb`, ... |
 | `--catalog <name>`, `--schema <name>` | Context catalog and schema; override `target` of `wvlet.json` |

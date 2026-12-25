@@ -397,7 +397,8 @@ object ModelBuildPlan:
       workFolder: String,
       workEnv: WorkEnv,
       selectors: List[String],
-      runsTests: Boolean = true
+      runsTests: Boolean = true,
+      variables: Map[String, String] = Map.empty
   ): ModelBuildPlan =
     val engine = profile.defaultEngine
     BuildSourceCatalog.withCatalogOf(profile, workEnv) { sources =>
@@ -412,7 +413,8 @@ object ModelBuildPlan:
         sources = sources,
         defaultSchema = engine.schema,
         defaultEngine = Some(engine.name),
-        runsTests = runsTests
+        runsTests = runsTests,
+        variables = variables
       )
     }
 
@@ -420,7 +422,7 @@ object ModelBuildPlan:
     * Compile the work folder and plan a build of the selected models. `sources` types the tables
     * that they read, and without it, the wvlet engine types the data files they read when it runs
     * `inProcess`, rather than on a remote server, with its `binaryAsString`. The plan has the data
-    * tests of the models when it `runsTests`
+    * tests of the models when it `runsTests`. `variables` replace the project's defaults
     */
   def plan(
       workFolder: String,
@@ -433,7 +435,8 @@ object ModelBuildPlan:
       sources: Option[Catalog] = None,
       defaultSchema: Option[String] = None,
       defaultEngine: Option[String] = None,
-      runsTests: Boolean = true
+      runsTests: Boolean = true,
+      variables: Map[String, String] = Map.empty
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
@@ -442,7 +445,7 @@ object ModelBuildPlan:
         workEnv = workEnv,
         schema = defaultSchema,
         dbType = dbType
-      ).withSchemaFiles(schemaFiles).withCompileTestQueries(runsTests)
+      ).withSchemaFiles(schemaFiles).withCompileTestQueries(runsTests).withVariableValues(variables)
     )
     val typesFiles = inProcess && dbType == DBType.Wvlet
     sources match

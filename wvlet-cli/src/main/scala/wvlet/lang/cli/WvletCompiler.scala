@@ -65,7 +65,8 @@ class WvletCompiler(
       schema = currentProfile.defaultEngine.schema,
       dbType = dbType,
       failOnTypeErrors = compilerOption.strict,
-      schemaFiles = currentProfile.schemaFiles
+      schemaFiles = currentProfile.schemaFiles,
+      variableValues = compilerOption.variableValues
     )
 
     val compiler =

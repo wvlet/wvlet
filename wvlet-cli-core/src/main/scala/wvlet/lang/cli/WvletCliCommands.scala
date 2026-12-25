@@ -135,7 +135,8 @@ trait WvletCliCommands extends LogSupport:
       opt.root,
       workEnv,
       opt.selectors,
-      runsTests = !opt.skipTests
+      runsTests = !opt.skipTests,
+      variables = opt.variableValues
     )
     if plan.graph.inlinedViews.nonEmpty then
       println(
@@ -359,6 +360,10 @@ trait WvletCliCommands extends LogSupport:
     if engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined then
       // The server compiles and runs the ORIGINAL wvlet text with its own profile, catalogs, and
       // credentials: no local engine or compilation involved
+      if opt.variables.nonEmpty then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--var needs a query compiled here, not on a wvlet server")
       WvletCliCommands.runOnRemoteServer(
         opt,
         engine,

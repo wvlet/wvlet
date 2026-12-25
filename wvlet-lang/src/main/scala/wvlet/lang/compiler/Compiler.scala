@@ -30,6 +30,7 @@ import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.transform.ResolveVariables
 import wvlet.lang.compiler.transform.HiveRewriteFunctions
 import wvlet.lang.compiler.transform.HiveRewriteUnnest
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
@@ -63,7 +64,8 @@ object Compiler extends LogSupport:
     * Phases for text-based analysis of the source code
     */
   def analysisPhases: List[Phase] = List(
-    ParserPhase, // Parse *.wv files and create untyped plans
+    ParserPhase,        // Parse *.wv files and create untyped plans
+    ResolveVariables(), // Replace var.<name> with the values of the project's variables
     PreprocessLocalExpr, // Preprocess local expressions (e.g., backquote strings and native expressions)
     SymbolLabeler, // Assign unique Symbol to each LogicalPlan and Expression nodes, a and assign a lazy DataType
     RemoveUnusedQueries(), // Exclude unused compilation units (e.g., out of scope queries) from the following phases
@@ -118,7 +120,11 @@ case class CompilerOptions(
     // Files in the source folders that define a connector's tables, which aren't queries
     schemaFiles: Seq[String] = Nil,
     // Whether to compile the units that have only queries when a query has a `test`
-    compileTestQueries: Boolean = false
+    compileTestQueries: Boolean = false,
+    // The folder whose wvlet.json declares the variables. The first source folder by default
+    projectFolder: Option[String] = None,
+    // The values that replace the defaults of the project's variables, as text
+    variableValues: Map[String, String] = Map.empty
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -134,6 +140,15 @@ case class CompilerOptions(
 
   /** Don't compile these files, from `Profile.schemaFiles` */
   def withSchemaFiles(schemaFiles: Seq[String]): CompilerOptions = copy(schemaFiles = schemaFiles)
+
+  /** Read the variables of the project in `folder`, for a host without source folders */
+  def withProjectFolder(folder: String): CompilerOptions = copy(projectFolder = Some(folder))
+  def noProjectFolder(): CompilerOptions                 = copy(projectFolder = None)
+
+  /** Replace the defaults of the project's variables, from [[ProjectVariables.parseOverrides]] */
+  def withVariableValues(values: Map[String, String]): CompilerOptions = copy(variableValues =
+    values
+  )
 
   /** Set to true in a host that runs the data tests of a project, not only its definitions */
   def withCompileTestQueries(compileTestQueries: Boolean): CompilerOptions = copy(
@@ -314,7 +329,9 @@ class Compiler(
 
     // reload if necessary
     var refinedUnits = units.map { unit =>
-      if unit.needsRecompile || unit.isTypedWithRemoteFiles then
+      if unit.needsRecompile || unit.isTypedWithRemoteFiles ||
+        unit.compiledVariables.exists(_ != globalContext.projectVariables)
+      then
         trace(s"Reloading ${unit.sourceFile.fileName} for recompilation")
         unit.reload()
       else
@@ -413,7 +430,13 @@ case class CompileResult(
       val fresh = Compiler(
         compiler
           .compilerOptions
-          .copy(sourceFolders = Nil)
+          .copy(
+            sourceFolders = Nil,
+            projectFolder = compiler
+              .compilerOptions
+              .projectFolder
+              .orElse(compiler.compilerOptions.sourceFolders.headOption)
+          )
           .withTypeRemoteFiles(true)
           .withCompileTestQueries(false)
       )

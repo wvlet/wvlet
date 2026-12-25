@@ -65,6 +65,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
         .withOtherEngines(false)
+        .copy(projectFolder = sourceFolder)
     )
     c.setDefaultCatalog(session.catalog)
     c.setDefaultSchema("main")
