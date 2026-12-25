@@ -14,8 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.compiler.pipeline.BuildModel
-import wvlet.lang.compiler.pipeline.IncrementalModel
-import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.BuiltDefinition
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -28,10 +27,7 @@ enum BuiltModelState:
   /** The table records the same definition */
   case Unchanged
 
-  /**
-    * The table records another definition. The record includes the line of the model in its file
-    * and the wvlet version, so a model that only moved, or an upgrade, gives this too
-    */
+  /** The table records another definition */
   case DefinitionChanged
 
   /** The definition isn't recorded, but its columns aren't those of the table */
@@ -45,25 +41,22 @@ enum BuiltModelState:
 
 object BuiltModelState:
   /**
-    * The state of an incremental model from what the build that last wrote its table recorded, or
-    * None without that record ([[WvletEngineSession.recordedState]])
+    * The state of a model whose definition has `fingerprint`, from what the build that last wrote
+    * its table recorded ([[WvletEngineSession.recordedDefinition]]), or None when either isn't
+    * known
     */
   def ofRecorded(
-      model: IncrementalModel,
-      recorded: Option[IncrementalState]
-  ): Option[BuiltModelState] = ofRecorded(model.fingerprint, recorded)
-
-  private def ofRecorded(
-      fingerprint: => String,
-      recorded: Option[IncrementalState]
-  ): Option[BuiltModelState] = recorded
-    .filter(_.rules == IncrementalState.RulesVersion)
-    .map(r =>
-      if r.fingerprint == fingerprint then
+      fingerprint: => Option[String],
+      recorded: Option[BuiltDefinition]
+  ): Option[BuiltModelState] =
+    for
+      last <- recorded
+      now  <- fingerprint
+    yield
+      if last.fingerprint == now then
         Unchanged
       else
         DefinitionChanged
-    )
 
   /**
     * The state of `model`, whose table is `table`. What the table recorded decides. Without a
@@ -72,13 +65,13 @@ object BuiltModelState:
     * @param definedAtMillis
     *   When the files that define the model were last saved
     * @param fingerprint
-    *   The fingerprint of the current definition
+    *   The fingerprint of the current definition ([[ModelBuildPlan.definitionOf]])
     */
   def of(
       model: BuildModel,
       table: Option[BuiltTable],
       definedAtMillis: => Long,
-      fingerprint: => String
+      fingerprint: => Option[String]
   ): BuiltModelState =
     table match
       case None =>
@@ -114,13 +107,13 @@ end BuiltModelState
   * @param builtAtMillis
   *   When a build wrote it, where its storage tells
   * @param recorded
-  *   What the build of an `incremental` model recorded
+  *   The definition that the build recorded
   * @param builtBeforeMillis
   *   A time that no build is later than, for a storage that doesn't tell `builtAtMillis`
   */
 case class BuiltTable(
     schema: SchemaType,
     builtAtMillis: Option[Long] = None,
-    recorded: Option[IncrementalState] = None,
+    recorded: Option[BuiltDefinition] = None,
     builtBeforeMillis: Option[Long] = None
 )

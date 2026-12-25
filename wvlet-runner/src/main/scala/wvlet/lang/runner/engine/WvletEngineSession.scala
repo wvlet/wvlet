@@ -100,6 +100,7 @@ import wvlet.lang.compiler.pipeline.KeyedDelta
 import wvlet.lang.compiler.pipeline.IncrementalModel
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.BuiltDefinition
 import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.compiler.pipeline.SnapshotSQL
@@ -3051,13 +3052,29 @@ class WvletEngineSession private (
         saveIncremental(s, synchronized(incrementalBuild))
       case s: SaveSnapshot =>
         saveSnapshot(GenSQL.bindSaveTarget(s).asInstanceOf[SaveSnapshot])
+        recordDefinition(s.targetName)
       case s: SaveTo if building =>
         saveStatement(save)
         synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
           WvletEngineSession.BuildChange.Rebuilt
         )
+        recordDefinition(s.targetName)
       case _ =>
         saveStatement(save)
+
+  // Stages the definition of a model with the files that the open build wrote to its L-Store table.
+  // Without new files, as for a snapshot whose source is unchanged, it stays as recorded
+  private def recordDefinition(targetName: String): Unit =
+    val key = tableKey(targetName)
+    for
+      fingerprint <- synchronized(Option.when(building)(incrementalBuild)).flatMap(
+        _.definitions.get(targetName)
+      )
+      w <- logOf(key)
+      t <- w.tableState(key)
+      if w.transactionBase.exists(t.lastFileChange > _)
+    do
+      w.setProperties(key, BuiltDefinition(fingerprint, buildStartedAt).properties)
 
   // The engine whose query writes a table or folder: with a cluster, its tasks write the files
   private def writeEngine(using Context): WvletEngine =
@@ -4010,6 +4027,23 @@ class WvletEngineSession private (
       if r.table == tableVersionOf(t)
     yield r
 
+  /**
+    * The definition that the last build of L-Store table `name` recorded. None when something else
+    * has written the table since, when the history that tells this has expired, or without a record
+    */
+  def recordedDefinition(name: String): Option[BuiltDefinition] = recordedState(name)
+    .filter(_.rules == IncrementalState.RulesVersion)
+    .map(s => BuiltDefinition(s.fingerprint, s.refreshedAtMillis))
+    .orElse {
+      val key = tableKey(name)
+      for
+        w <- logOf(key)
+        t <- w.tableState(key)
+        d <- BuiltDefinition.fromProperties(t.properties)
+        if w.isSetWithLastFiles(key, BuiltDefinition.BuiltAtKey)
+      yield d
+    }
+
   /** The columns of a registered table */
   def tableSchema(name: String): Option[SchemaType] = engine
     .catalog
@@ -4028,8 +4062,8 @@ class WvletEngineSession private (
       w      <- logOf(key)
       schema <- tableSchema(name)
     yield
-      val recorded = recordedState(name)
-      val at       = recorded.map(_.refreshedAtMillis).orElse(w.rowsReplacedAt(key))
+      val recorded = recordedDefinition(name)
+      val at       = recorded.map(_.builtAtMillis).orElse(w.rowsReplacedAt(key))
       // The commit that wrote it may have expired: it is older than those kept
       BuiltTable(
         schema,

@@ -23,7 +23,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
-import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.BuiltDefinition
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.pipeline.RefreshAction
@@ -155,7 +155,7 @@ case class ModelBuildPreview(models: List[ModelPreview], testErrors: List[ModelC
       lines ++= testErrors.map(e => s"  ${e.name}: ${columnMessageOf(e.error)}")
     if models.exists(m => m.selected && isUndecided(m) && m.rows.isEmpty) then
       lines +=
-        "Only incremental models record their definition. For the others, the same columns don't mean the same query."
+        "The same columns don't mean the same query: the definition that these tables were built with isn't known."
     lines.result().mkString("\n")
 
 end ModelBuildPreview
@@ -174,7 +174,7 @@ object ModelBuildPreview:
       case BuiltModelState.NotBuilt =>
         List("not built yet")
       case BuiltModelState.DefinitionChanged =>
-        List("definition changed or moved in its file")
+        List("definition changed")
       case BuiltModelState.Unchanged =>
         List("definition unchanged")
       case BuiltModelState.ColumnsChanged =>
@@ -294,7 +294,7 @@ object ModelBuildPreview:
     val engines = PreviewEngines(profile, workEnv)
     try
       val graph       = plan.graph
-      val incremental = plan.incrementalBuild(fullRefresh = false)
+      val definitions = plan.incrementalBuild(fullRefresh = false).definitions
       val errors      = plan
         .columnErrors
         .filterNot(_.isTest)
@@ -336,9 +336,10 @@ object ModelBuildPreview:
             case None =>
               base.copy(state = BuiltModelState.NotBuilt)
             case Some(before) =>
-              val recorded = incremental
-                .modelOf(m.targetName)
-                .flatMap(BuiltModelState.ofRecorded(_, engine.recordedState(m.targetName)))
+              val recorded = BuiltModelState.ofRecorded(
+                definitions.get(m.targetName),
+                engine.recordedDefinition(m.targetName)
+              )
               // The table is there, so its state is known even when the query can't be planned
               val known = base.copy(state = recorded.getOrElse(BuiltModelState.Unknown))
               if base.errors.nonEmpty || base.failedUpstreams.nonEmpty then
@@ -524,8 +525,8 @@ private trait PreviewEngine extends AutoCloseable:
   def columnsOf(name: String): Option[List[NamedType]]
   def columnsOf(q: Relation)(using Context): List[NamedType]
 
-  /** What the last incremental build of table `name` recorded, if nothing else wrote it since */
-  def recordedState(name: String): Option[IncrementalState]
+  /** The definition that the last build of table `name` recorded, if nothing else wrote it since */
+  def recordedDefinition(name: String): Option[BuiltDefinition]
 
   /**
     * Calls `body` with what a `from` clause reads to get the rows of `q`, and with a function that
@@ -581,7 +582,8 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
     override def columnsOf(q: Relation)(using Context): List[NamedType] =
       session.schemaOf(q).columnTypes
 
-    override def recordedState(name: String): Option[IncrementalState] = session.recordedState(name)
+    override def recordedDefinition(name: String): Option[BuiltDefinition] = session
+      .recordedDefinition(name)
 
     override def withRowsOf[A](q: Relation)(body: (String, PreviewEngine.Run) => A)(using
         Context
@@ -667,9 +669,10 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
       GenSQL.generateSQLFromRelation(q, addHeader = false).sql
     )
 
-    override def recordedState(name: String): Option[IncrementalState] = None
-    override def keepsColumnOrder: Boolean                             = true
-    override def close(): Unit                                         = ()
+    // Only L-Store tables have properties
+    override def recordedDefinition(name: String): Option[BuiltDefinition] = None
+    override def keepsColumnOrder: Boolean                                 = true
+    override def close(): Unit                                             = ()
 
   end Sql
 

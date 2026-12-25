@@ -3330,6 +3330,31 @@ class LogWarehouse(
     else
       lookup(catalog.at(seq), key).map(_._2.properties)
 
+  /**
+    * Whether the write that last changed the files of table `key` also set `property` to its
+    * current value, and the table's columns are still those of that write. A restore, a clone, and
+    * a merge bring files and properties of several writes, so they don't count. False when the log
+    * no longer tells, as the version before that write has expired
+    */
+  def isSetWithLastFiles(key: String, property: String): Boolean =
+    val now = catalog.latest
+    lookup(now, key).exists { (id, row) =>
+      val seq     = now.change(id).map(_.lastFileChangeSeq).getOrElse(id.seq)
+      val value   = row.properties.get(property)
+      def isWrite =
+        now.commitsAt(seq) match
+          case Seq(c) =>
+            !c.kind.split(",").exists(LogWarehouse.CombiningOperations.contains)
+          case _ =>
+            false
+      value.isDefined && seq > 0 && seq - 1 >= now.horizon && isWrite &&
+      catalog
+        .at(seq)
+        .table(id)
+        .exists(t => t.schemaVersion == row.schemaVersion && t.properties.get(property) == value) &&
+      catalog.at(seq - 1).table(id).flatMap(_.properties.get(property)) != value
+    }
+
   /** The bytes of the data files of table `key` that the next statement reads */
   def tableBytes(key: String): Long = bytesIn(current, key)
 
@@ -4241,6 +4266,9 @@ object LogWarehouse:
           Base
         case other =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown side of a merge: ${other}")
+
+  // The operations that give a table the files and properties of several earlier writes
+  private val CombiningOperations = Set("restore_table", "clone_table", "merge_from")
 
   /**
     * The catalog state of a table
