@@ -187,24 +187,43 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     else
       lastToken.offset
 
-  // A semicolon, or a keyword that starts a statement, on a line that is not indented more than the
-  // first line of the text. Other lines may belong to the statement with the error
-  override protected def startsStatement(t: TokenData[WvletToken]): Boolean =
-    t.token == WvletToken.SEMICOLON || {
-      val startsOne =
-        if t.token.isIdentifier then
-          WvletParser.statementHeadSoftKeywords.contains(t.str)
-        else
-          WvletToken.statementStarts.contains(t.token)
-      startsOne && {
-        val indent = src.offsetToColumn(t.offset) - 1
-        indent <= textIndent &&
-        src.getContent.slice(t.offset - indent, t.offset).forall(_.isWhitespace)
-      }
+  // A keyword that starts a statement, on a line that is not indented more than the first line of
+  // the text, or a semicolon outside of braces. Others may belong to the statement with the error
+  override protected def statementStarts: IndexedSeq[TokenData[WvletToken]] =
+    val tokens     = tokensPastOpenQuotes
+    val textIndent = tokens.headOption.map(t => src.offsetToColumn(t.offset) - 1).getOrElse(0)
+    var braces     = 0
+
+    def startsLine(t: TokenData[WvletToken]): Boolean =
+      val indent = src.offsetToColumn(t.offset) - 1
+      indent <= textIndent &&
+      src.getContent.slice(t.offset - indent, t.offset).forall(_.isWhitespace)
+
+    tokens.filter { t =>
+      t.token match
+        case WvletToken.L_BRACE =>
+          braces += 1
+          false
+        case WvletToken.R_BRACE =>
+          braces = (braces - 1).max(0)
+          false
+        case WvletToken.SEMICOLON =>
+          braces == 0
+        case token =>
+          val isStart = (
+            WvletToken.statementStarts.contains(token) ||
+              (token.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str))
+          ) && startsLine(t)
+          if isStart then
+            // A brace before it was not closed
+            braces = 0
+          isStart
     }
 
+  end statementStarts
+
   // An unclosed quote takes the rest of the text. The lines after it are probably not in quotes
-  override protected def tokensToResumeAt: IndexedSeq[TokenData[WvletToken]] =
+  private def tokensPastOpenQuotes: IndexedSeq[TokenData[WvletToken]] =
     val text                                                    = src.getContent
     def tokensFrom(start: Int): Iterator[TokenData[WvletToken]] =
       val s = WvletScanner(
@@ -225,11 +244,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             Iterator(t)
         }
     tokensFrom(0).toIndexedSeq
-
-  private lazy val textIndent: Int = tokensBefore(Int.MaxValue)
-    .headOption
-    .map(t => src.offsetToColumn(t.offset) - 1)
-    .getOrElse(0)
 
   override protected def resumeAt(t: TokenData[WvletToken]): Unit =
     skippedComments = scanner.getCommentTokens() ::: skippedComments

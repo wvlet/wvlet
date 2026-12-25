@@ -148,8 +148,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     else
       lastToken.offset
 
-  override protected def startsStatement(t: TokenData[SqlToken]): Boolean =
-    t.token == SqlToken.SEMICOLON
+  // The semicolons, except for those within a transaction, which is one statement
+  override protected def statementStarts: IndexedSeq[TokenData[SqlToken]] =
+    var inTransaction = false
+    var isFirst       = true
+    tokensBefore(Int.MaxValue).filter { t =>
+      if isFirst then
+        if isWord(t, "begin") then
+          inTransaction = true
+        else if isWord(t, "commit") || isWord(t, "rollback") then
+          inTransaction = false
+      isFirst = t.token == SqlToken.SEMICOLON
+      isFirst && !inTransaction
+    }
 
   // After the semicolon, which ends the statement with the error
   override protected def resumeAt(t: TokenData[SqlToken]): Unit =

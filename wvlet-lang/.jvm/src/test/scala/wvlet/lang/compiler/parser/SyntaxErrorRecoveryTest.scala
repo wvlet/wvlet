@@ -66,6 +66,16 @@ class SyntaxErrorRecoveryTest extends UniTest:
     linesOf(intact("model a = {\n  form t\n  where a\n  | from x\n}\n")) shouldBe List(2)
   }
 
+  test("don't go on within a transaction") {
+    val wv = intact("transaction {\n  from t where;\n  from u;\n}\nfrom v")
+    linesOf(wv).size shouldBe 1
+    statementsOf(wv.plan).size shouldBe 1
+
+    val sql = intact("begin; selec 1; select 2; commit; select 3", sql = true)
+    linesOf(sql).size shouldBe 1
+    statementsOf(sql.plan).size shouldBe 1
+  }
+
   test("read indented text") {
     val p = intact("    from t group a\n    from u\n      where a =\n    limit 1\n    from v")
     linesOf(p) shouldBe List(1, 4)

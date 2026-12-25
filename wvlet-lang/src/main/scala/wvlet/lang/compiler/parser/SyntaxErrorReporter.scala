@@ -199,19 +199,14 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       syntaxError(msg, t.span, innermost)
   end failAt
 
-  /** Whether reading can go on at `t` after an error in a statement before it */
-  protected def startsStatement(t: TokenData[Token]): Boolean
+  /** The tokens at which reading can go on after an error in a statement before them */
+  protected def statementStarts: IndexedSeq[TokenData[Token]]
 
   /** Read on from `t`, forgetting the statement that failed */
   protected def resumeAt(t: TokenData[Token]): Unit
 
-  /** The tokens to look for the start of a statement in */
-  protected def tokensToResumeAt: IndexedSeq[TokenData[Token]] = tokensBefore(Int.MaxValue)
-
-  // Where a statement may start. Found once, after the first error
-  private lazy val safePoints: IndexedSeq[TokenData[Token]] = tokensToResumeAt.filter(
-    startsStatement
-  )
+  // Found once, after the first error
+  private lazy val safePoints: IndexedSeq[TokenData[Token]] = statementStarts
 
   /**
     * Read statements with `readNext` until it returns false. After an error, go on at the next safe

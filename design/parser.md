@@ -10,7 +10,7 @@
 ## Reading on after an error
 
 - `ParserPhase.parseIntact` returns the statements without a syntax error, and every error. It is for editors only, as its plan lacks statements: the outline, completion, hover, definition, and diagnostics use it, the ones that compile through `CompilationUnit.ofEditor`. Both entry points run the same code, so their first error is the same.
-- After an error, a Wvlet text is read on from the next semicolon, or the next keyword that starts a statement (`WvletToken.statementStarts`) on a line that isn't indented more than the first line of the text. SQL is read on after the next semicolon. A keyword that also continues a query, such as `select` or `save`, is not a place to go on.
+- After an error, a Wvlet text is read on from the next semicolon outside of braces, or the next keyword that starts a statement (`WvletToken.statementStarts`) on a line that isn't indented more than the first line of the text. SQL is read on after the next semicolon outside of a transaction. A keyword that also continues a query, such as `select` or `save`, is not a place to go on.
 - A parser field that a failed statement may leave changed is reset in `resumeAt`.
 - Next to a syntax error, editors show no type errors: a name may be unknown only because its definition is broken.
 

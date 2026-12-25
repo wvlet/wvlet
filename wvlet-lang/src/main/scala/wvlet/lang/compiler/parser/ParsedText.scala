@@ -27,8 +27,8 @@ case class ParsedText(plan: LogicalPlan, errors: List[Throwable]):
     errors match
       case Nil =>
         plan
-      case (first: WvletLangException) :: (others @ _ :: _) =>
-        val messages = (first :: others).map(_.getMessage.stripTrailing)
+      case (first: WvletLangException) :: (_ :: _) =>
+        val messages = syntaxErrors.map(_.getMessage.stripTrailing)
         throw first.copy(message = messages.mkString("\n\n"), cause = first)
       case first :: _ =>
         throw first
