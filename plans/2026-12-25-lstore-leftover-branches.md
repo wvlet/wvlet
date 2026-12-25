@@ -14,7 +14,7 @@
 ## Design
 
 - Lane: Express. A bug fix with a clear diagnosis and no change in the stored format.
-- A branch that can't be opened is left out only when the log is truncated past its fork and nothing was ever stored in its own folder.
+- A branch that can't be opened is left out only when the log is truncated past its fork, no floors are recorded for it, and nothing was ever stored in its own folder.
 - A branch that opens but inherits expired partition sets keeps everything else it reads. A missing set counts as expired only when the parent no longer retains the fork and no floors are recorded for the branch. Passes record none for such a branch, so a finished one is told apart.
 - Any other branch that can't be read still fails the pass, so damage is never taken for a leftover.
 - Passes name such branches in a warning and in `call expire()`.

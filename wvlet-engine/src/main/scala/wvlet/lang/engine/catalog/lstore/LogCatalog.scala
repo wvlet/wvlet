@@ -600,7 +600,8 @@ class LogCatalog private (
     * log was truncated past its fork before its creator checked that, and nothing was written to it
     */
   private[lstore] def isLeftover(b: LogBranch): Boolean =
-    database.list(LogBranches.folder(b.name, b.id), limit = 1).isEmpty &&
+    !retention.branches.contains(b.id) &&
+      database.list(LogBranches.folder(b.name, b.id), limit = 1).isEmpty &&
       LogBranches.read(database, b.parent).fold(b.parent == LogBranches.Main)(_.id == b.parentId) &&
       b.forkSeq < onBranch(b.parent).forkStart(b.forkSeq)
 

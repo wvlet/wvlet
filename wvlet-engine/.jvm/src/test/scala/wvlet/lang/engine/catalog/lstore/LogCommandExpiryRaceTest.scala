@@ -408,6 +408,8 @@ class LogCommandExpiryRaceTest extends UniTest:
           BranchUsage.of(w.catalog, at + n).contains(LogBranches.Main) shouldBe true
           w.catalog.branches.map(b => (b.name, w.catalog.headOf(b))) shouldBe
             Seq("b" -> Option.when(at == now)(3L))
+        // Of the files, only the branch's partition sets are reported
+        LogCatalogCheck.run(s).issues.filter(_.path.startsWith("data/")) shouldBe Nil
         open(s).catalog.dropBranch("b")
         val w = open(s)
         w.replace("t", schema, row(30))
@@ -453,6 +455,16 @@ class LogCommandExpiryRaceTest extends UniTest:
       s.list("data/", limit = Int.MaxValue) shouldBe files
     finally
       inline = LogWarehouse.DefaultMaxInlineFileBytes
+  }
+
+  test("fail when the log of a branch with recorded floors is gone") {
+    val s = leftover(later)
+    val b = LogBranches.read(s, "b").get
+    RetentionRecord.update(s)(_.copy(branches = Map(b.id -> BranchFloor(3))))
+    val e = intercept[WvletLangException](
+      open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later + 1)
+    )
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
 end LogCommandExpiryRaceTest

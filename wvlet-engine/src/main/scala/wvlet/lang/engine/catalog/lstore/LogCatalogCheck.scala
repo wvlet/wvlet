@@ -355,11 +355,14 @@ object LogCatalogCheck:
     if records == 0 then
       _ => false
     else
-      val kept = replays.map { replay =>
+      val listed = replays.flatten.flatMap(_.branchInfo).map(b => b.id -> b).toMap
+      val kept   = replays.map { replay =>
         try
           replay.map { c =>
-            val sets = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
-            CatalogExpiry.kept(c, retention.floorOf(c.branchId), c.head, Some(sets))
+            val sets  = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
+            val floor =
+              c.branchInfo.fold(retention.floorOf(c.branchId))(retention.floorOf(_, listed))
+            CatalogExpiry.kept(c, floor, c.head, Some(sets))
           }
         catch
           // A branch that can't be replayed is reported by checkBranch
