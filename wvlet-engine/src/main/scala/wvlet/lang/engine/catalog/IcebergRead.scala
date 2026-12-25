@@ -59,22 +59,13 @@ private[engine] object IcebergRead:
   private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json(?:\.gz)?""".r
 
   /** The state of the table at the local `path`, from its newest metadata file */
-  def stateOf(path: String): Option[IcebergState] = newestMetadata(path).map(_.state)
+  def stateOf(path: String): Option[IcebergState] = metadataOf(path).map(_.state)
 
   /** The listing of the table at the local `path` that starts now */
-  def listingOf(path: String): Option[IcebergListing] = newestMetadata(path).map(m =>
-    IcebergListing(path, m.state, m.deleteFiles)
-  )
+  def listingOf(path: String): Option[IcebergListing] = metadataOf(path).map(_.listing(path))
 
-  /** Fail if a commit after one of `listings` may have deleted rows of the files that it listed */
-  def checkNoDeletesSince(name: String, path: String, listings: Seq[IcebergListing]): Unit =
-    if listings.nonEmpty then
-      val now = newestMetadata(path)
-      if listings.exists(l => !now.exists(_.keepsRowsOf(l))) then
-        throw changedMeanwhile(name)
-
-  // A metadata file, with its content unless that can't be read
-  private class Metadata(file: String, content: Option[JSONObject]):
+  /** The metadata file `file` of a table, with its content unless that can't be read */
+  private[catalog] class Metadata(val file: String, content: Option[JSONObject]):
     private def long(o: JSONObject, key: String): Option[Long] = o
       .get(key)
       .collect { case JSONLong(v) =>
@@ -123,8 +114,11 @@ private[engine] object IcebergRead:
       .flatMap(string(_, key))
       .flatMap(_.toLongOption)
 
-    /** The delete files of the current snapshot, if its summary tells */
-    def deleteFiles: Option[Long] = state
+    /** The listing of the table at `path` in this state */
+    def listing(path: String): IcebergListing = IcebergListing(path, state, deleteFiles)
+
+    // The delete files of the current snapshot, if its summary tells
+    private def deleteFiles: Option[Long] = state
       .snapshotId
       .flatMap(snapshots.get)
       .flatMap(count(_, "total-delete-files"))
@@ -152,9 +146,12 @@ private[engine] object IcebergRead:
       // Without its content, a metadata file has no snapshot id either
       l.state.snapshotId.isDefined && onlyAdded(state.snapshotId)
 
+    def keepsRowsOf(before: Metadata): Boolean = keepsRowsOf(before.listing(file))
+
   end Metadata
 
-  private def newestMetadata(path: String): Option[Metadata] =
+  /** The newest metadata file of the table at the local `path` */
+  private[catalog] def metadataOf(path: String): Option[Metadata] =
     val folder = s"${path.stripSuffix("/")}/metadata"
     val files  =
       if SourceIO.isDirectory(folder) then
@@ -187,7 +184,7 @@ private[engine] object IcebergRead:
         Metadata(file, content)
       }
 
-  end newestMetadata
+  end metadataOf
 
   /** The read of the Iceberg table in the local folder `path`, or None if there is none */
   def ofFolder(path: String): Option[IcebergRead] = stateOf(path).map(state =>
@@ -217,6 +214,20 @@ private[engine] object IcebergRead:
       val now = stateOf(path)
       if reads.exists(_.state != now) then
         throw changedMeanwhile(name)
+
+  /**
+    * The replace of files of the table shown as `name`, whose metadata `load` gives, by rows made
+    * from it at `reads`. Its files were listed at `listings`
+    */
+  def replaceOf(name: String, reads: Seq[IcebergRead], listings: Seq[IcebergListing])(
+      load: => Option[Metadata]
+  ): IcebergReplace = IcebergReplace(
+    () => changedMeanwhile(name),
+    () => load,
+    now => reads.forall(_.state == now.map(_.state)),
+    hasReads = reads.nonEmpty,
+    listings
+  )
 
   def changedMeanwhile(name: String): WvletLangException = StatusCode
     .COMMIT_CONFLICT

@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.IcebergRead
+import wvlet.lang.engine.catalog.IcebergReplace
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.Schema
@@ -40,21 +41,37 @@ private[hosted] class IcebergRestReads(
       r
   }
 
-  /** Fail if the table has another metadata file than the one that the query read */
-  def check(): Unit =
-    if own.nonEmpty then
-      val now =
-        try
-          requests.explained(s"load table ${name}")(client.loadTable(id)).metadataLocation
-        catch
-          case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
-            None
-      if own.exists(r => !now.contains(r.metadata)) then
-        throw StatusCode
-          .COMMIT_CONFLICT
-          .newException(
-            s"Another command changed table ${name} after this one read it: run this one again"
-          )
+  private val replace = IcebergReplace(
+    () => IcebergRead.changedMeanwhile(name),
+    () => load(),
+    now => own.forall(r => now.exists(_.file == r.metadata)),
+    hasReads = own.nonEmpty
+  )
+
+  private def load(): Option[IcebergRead.Metadata] =
+    try
+      val t = requests.explained(s"load table ${name}")(client.loadTable(id))
+      t.metadataLocation.map(IcebergRead.Metadata(_, Some(t.metadata)))
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+        None
+
+  /**
+    * Fail if the table has another metadata file than the one that the query read. During
+    * [[commit]], after a race, only a change that the write may undo fails
+    */
+  def check(): Unit = replace.checkReads()
+
+  /**
+    * Commits the write with `run`, given the snapshot that a replace of [[replacedFiles]] must
+    * find: up to `tries` times, as [[IcebergReplace.commit]] does. None for a write that isn't made
+    * from the table's rows
+    */
+  def commit[A](tries: Int)(run: Option[Option[Long]] => A): A =
+    if own.isEmpty then
+      run(None)
+    else
+      replace.commit(tries)(s => run(Some(s)))
 
   /** The snapshot that a commit replacing every row must find, when it is made from the rows */
   def snapshot: Option[Option[Long]] = own.headOption.map(_.snapshotId)

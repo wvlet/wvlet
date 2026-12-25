@@ -32,6 +32,7 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
@@ -165,15 +166,25 @@ class IcebergConcurrentCommandsTest extends UniTest:
       contentOf(root) shouldBe after
     }
 
-  /** Appends a row right after the last check of a replace, when only its commit can notice it */
-  private class AfterCheck(root: String) extends IcebergWarehouse(root):
-    private var checks = 0
+  /**
+    * Runs `other` with the number of each check of a write, right after it read the table's state
+    */
+  private class AfterEachCheck(root: String, other: Int => Unit) extends IcebergWarehouse(root):
+    var checks = 0
 
-    override private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit =
-      super.checkUnchanged(key, reads)
+    override private[catalog] def metadataOf(key: String): Option[IcebergRead.Metadata] =
+      val m = super.metadataOf(key)
       checks += 1
-      if checks == 2 then
+      other(checks)
+      m
+
+  /** Appends a row right after the last check of a replace, when only its commit can notice it */
+  private def AfterCheck(root: String): IcebergWarehouse = AfterEachCheck(
+    root,
+    n =>
+      if n == 2 then
         IcebergWarehouse(root).append("t", schema, batches(2L -> 20L))
+  )
 
   for
     onWorkers <- Seq(false, true)
@@ -475,6 +486,184 @@ class IcebergConcurrentCommandsTest extends UniTest:
     }
 
   end for
+
+  // Partitioned, so that a write can't commit files that are already written
+  private def partitionedTable(): String =
+    val root = rewrittenTable()
+    IcebergWriter.create(
+      IcebergWarehouse(root).pathOf("t"),
+      schema,
+      batches(1L         -> 10L, 2L -> 10L, 3L -> 10L, 4L -> 10L),
+      Map("partition_by" -> "v")
+    )
+    IcebergWarehouse(root).replace("src", schema, batches(1L -> 10L))
+    root
+
+  // A replace that keeps the columns, of the rows of `t` without that of key 1
+  private def replaceOnWorkers(w: IcebergWarehouse): Unit =
+    val reads  = w.table("t").read.toSeq
+    val rows   = w.table("t").scan(ScanSpec()).toSeq
+    val id     = "01TESTREADS"
+    val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+    target.prepare()
+    try
+      val files = target.sink(schema, IndexedSeq(0, 1)).write(s"${id}-0-0-", schema, rows.iterator)
+      target.publish(target.version(), files) match
+        case PublishResult.Refused(e) =>
+          throw e
+        case PublishResult.Committed =>
+        case r                       =>
+          fail(s"Unexpected ${r}")
+    finally
+      target.close()
+
+  private val replacesOfItself: Seq[(String, IcebergWarehouse => Any)] = Seq(
+    "save to of the same table" -> (w => writerOf(w).saveTo("t", scan("t"))),
+    "save to by workers"        -> (replaceOnWorkers(_))
+  )
+
+  // The commits between two checks, and between the last one and the commit
+  for
+    (command, run) <-
+      rewrites.map((name, f) => name -> ((w: IcebergWarehouse) => f(writerOf(w)))) ++
+        replacesOfItself
+    partitioned <- Seq(false, true)
+    // Workers don't write partitioned tables
+    if !partitioned || !command.contains("workers")
+    check <- 1 to 3
+  do
+    val at =
+      s"after check ${check} of a ${command}${
+          if partitioned then
+            " of a partitioned table"
+          else
+            ""
+        }"
+    def table() =
+      if partitioned then
+        partitionedTable()
+      else
+        rewrittenTable()
+
+    test(s"should keep a delete that another engine commits ${at}") {
+      val root  = table()
+      var after = Option.empty[Seq[Seq[Any]]]
+      val w     = AfterEachCheck(
+        root,
+        n =>
+          if n == check then
+            deleteByFile(root, 3)
+            after = Some(contentOf(root))
+      )
+      try
+        run(w)
+        // It had committed before the delete, or has one check less
+        after.foreach(_ => fail("The write should conflict"))
+      catch
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          contentOf(root) shouldBe after.get
+          run(IcebergWarehouse(root))
+          keysOf(root).contains(3L) shouldBe false
+      keysOf(root).contains(4L) shouldBe true
+    }
+
+    // The new version of the row would be beside the old one, which the write brings back
+    test(s"should not repeat a key that another engine updates ${at}") {
+      val root = table()
+      var hit  = false
+      val w    = AfterEachCheck(
+        root,
+        n =>
+          if n == check then
+            hit = true
+            Iceberg.updateRows(IcebergWarehouse(root).pathOf("t"), ParquetFilter.col("k") === 3L)(
+              (r: Map[String, Any]) => r.updated("v", 33L)
+            ) shouldBe 1L
+      )
+      try
+        run(w)
+        hit shouldBe false
+      catch
+        case e: WvletLangException =>
+          e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root).filter(_.head == 3L).size shouldBe 1
+    }
+  end for
+
+  // One append per check, the last one of which lands before the commit is tried
+  for
+    (command, run) <- rewrites.map((name, f) => name -> ((w: IcebergWarehouse) => f(writerOf(w))))
+    partitioned    <- Seq(false, true)
+  do
+    test(
+      s"should commit a ${command} beside an append after each of its first checks${
+          if partitioned then
+            ", on a partitioned table"
+          else
+            ""
+        }"
+    ) {
+      val root =
+        if partitioned then
+          partitionedTable()
+        else
+          rewrittenTable()
+      val w = AfterEachCheck(
+        root,
+        n =>
+          if n <= 3 then
+            IcebergWarehouse(root).append("t", schema, batches((100L + n) -> 10L))
+      )
+      run(w)
+      w.checks > 3 shouldBe true
+      val ks = keysOf(root)
+      Seq(2L, 3L, 4L, 101L, 102L, 103L).foreach(k => ks.count(_ == k) shouldBe 1)
+    }
+
+  test("should give up on a delete after appends before each try, and leave no files") {
+    val root          = rewrittenTable()
+    def files(): Long =
+      Files
+        .list(Path.of(IcebergWarehouse(root).pathOf("t"), "data"))
+        .iterator
+        .asScala
+        .count(_.toString.endsWith(".parquet"))
+        .toLong
+    val before = files()
+    val w      = AfterEachCheck(
+      root,
+      n => IcebergWarehouse(root).append("t", schema, batches((100L + n) -> 10L))
+    )
+    val e = intercept[WvletLangException](rewrites.head._2(writerOf(w)))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    // The appends', and none of the delete
+    files() shouldBe before + w.checks
+    keysOf(root).contains(1L) shouldBe true
+    w.checks <= IcebergReplace.MaxCommits + 2 shouldBe true
+  }
+
+  test("should try only a commit again that a newer snapshot stopped") {
+    val root                                     = rewrittenTable()
+    val w                                        = IcebergWarehouse(root)
+    def replace()                                = w.replaceOf("t", Nil, Nil)
+    def tries(e: Option[Long] => Throwable): Int =
+      var n = 0
+      intercept[ParquetException] {
+        replace().commit(3) { s =>
+          n += 1
+          throw e(s)
+        }
+      }
+      n
+    tries(s => new IcebergSnapshotConflict("t", s, Some(1L))) shouldBe 3
+    // It may have landed
+    tries(s => IcebergCommitUncertain("t", new IcebergSnapshotConflict("t", s, Some(1L)))) shouldBe
+      1
+    tries(_ => ParquetException("a file is gone")) shouldBe 1
+    // Of the whole table, at the snapshot that was read
+    tries(_ => new IcebergSnapshotConflict("t", Some(-5L), Some(1L))) shouldBe 1
+  }
 
   // Compresses the newest metadata file, as some engines write them
   private def compressMetadata(root: String, nameOf: String => String): Unit =

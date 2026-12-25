@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergReplace
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.exec.QueryToken
@@ -215,9 +216,9 @@ private[hosted] class IcebergRestWriter(
     val before = files.flatMap(_.load(schema, table)).flatMap(IcebergRestFiles.uuidOf)
     if files.isEmpty then
       current(schema, table)
-    val full          = s"${name}.${schema}.${table}"
-    val own           = IcebergRestReads(full, client, idOf(schema, table), requests, reads)
-    def write(): Unit =
+    val full = s"${name}.${schema}.${table}"
+    val own  = IcebergRestReads(full, client, idOf(schema, table), requests, reads)
+    def write(replaced: Option[Seq[String]], checked: Option[Option[Long]]): Unit =
       val pschema                                       = DataFileWriter.parquetSchemaOf(columns)
       def writerOf(options: ParquetDatasetWriteOptions) = client.newDatasetBatchWriter(
         idOf(schema, table),
@@ -226,7 +227,7 @@ private[hosted] class IcebergRestWriter(
       )
       val writer =
         if mode == ParquetWriteMode.Overwrite then
-          IcebergWriter.openReplace(own.replacedFiles(columns), own.snapshot)(writerOf)
+          IcebergWriter.openReplace(replaced, own.snapshot, checked)(writerOf)
         else
           writerOf(IcebergWriter.optionsOf(mode))
       // The writer creates a missing table, in a folder that nobody checked. It looked the table
@@ -250,7 +251,14 @@ private[hosted] class IcebergRestWriter(
       )
     end write
     own.check()
-    inSchema(schema)(requests.change(s"write table ${full}")(own.explaining(write())))
+    inSchema(schema)(
+      requests.change(s"write table ${full}")(
+        own.explaining {
+          val replaced = own.replacedFiles(columns)
+          own.commit(IcebergReplace.MaxRewrites)(write(replaced, _))
+        }
+      )
+    )
 
   end writeBatches
 

@@ -18,6 +18,9 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.iceberg.Iceberg
+import wvlet.uni.cloud.iceberg.IcebergDataFile
+import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetBatchWriter
@@ -27,6 +30,11 @@ import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.util.ULID
+
+import scala.util.control.NonFatal
 
 /**
   * Writes engine batches to a local Apache Iceberg table through uni's dataset writer: Parquet data
@@ -118,7 +126,7 @@ object IcebergWriter:
         // `save to t`
         Map(TableWriter.SpecProperty -> ""),
         IcebergRead.snapshotOf(reads),
-        beforeCommit = () => IcebergRead.checkUnchanged(path, path, reads),
+        IcebergRead.replaceOf(path, reads, Nil)(IcebergRead.metadataOf(path)),
         partitionBy,
         writeOptions
       )
@@ -145,10 +153,9 @@ object IcebergWriter:
     ParquetSource.folderAppends.incrementAndGet()
 
   /**
-    * Commit `batches` to the Iceberg table at `path` with uni's `mode`. With `replacedFiles`
-    * (Overwrite only), the commit removes just those data files, as [[ParquetSource.dataFiles]]
-    * lists them; `properties` are table properties the commit sets. Without `overwriteSchema`, an
-    * overwrite keeps the columns that `schema` lacks
+    * Commit `batches` to the Iceberg table at `path` with uni's `mode`. `properties` are table
+    * properties the commit sets. Without `overwriteSchema`, an overwrite keeps the columns that
+    * `schema` lacks
     */
   private[engine] def write(
       path: String,
@@ -157,7 +164,6 @@ object IcebergWriter:
       mode: ParquetWriteMode,
       partitionBy: Seq[String] = Nil,
       writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty),
-      replacedFiles: Seq[String] = Nil,
       properties: Map[String, String] = Map.empty,
       overwriteSchema: Boolean = true,
       beforeCommit: () => Unit = () => ()
@@ -168,10 +174,8 @@ object IcebergWriter:
       .withPartitionBy(partitionBy*)
       .withWriteOptions(writeOptions)
       .withTableProperties(properties)
-    if !overwriteSchema || replacedFiles.nonEmpty then
+    if !overwriteSchema then
       options = options.withOverwriteSchema(false)
-    if replacedFiles.nonEmpty then
-      options = options.withReplacedFiles(replacedFiles)
     try
       commit(
         Parquet.newDatasetBatchWriter(path, pschema, options),
@@ -199,11 +203,13 @@ object IcebergWriter:
     * so that rows which another writer adds before the commit stay. A commit can't replace no
     * files, so a table without any is appended to. A table that uni can only replace as a whole,
     * such as one with a partition spec that it can't write, is replaced so. With `snapshot`, the
-    * one that the rows were made from, replacing the whole table fails when it has another by then
+    * one that the rows were made from, replacing the whole table fails when it has another by then.
+    * Replacing only files fails unless it has `checked`, the one that an [[IcebergReplace]] gave
     */
   private[catalog] def openReplace[A](
       replaced: Option[Seq[String]],
-      snapshot: Option[Option[Long]] = None
+      snapshot: Option[Option[Long]] = None,
+      checked: Option[Option[Long]] = None
   )(open: ParquetDatasetWriteOptions => A): A =
     val overwrite = optionsOf(ParquetWriteMode.Overwrite)
     val whole     = snapshot.fold(overwrite)(overwrite.withExpectedSnapshot)
@@ -213,16 +219,26 @@ object IcebergWriter:
           if files.isEmpty then
             optionsOf(ParquetWriteMode.Append)
           else
-            overwrite.withOverwriteSchema(false).withReplacedFiles(files)
+            checked.fold(replacing(files))(replacing(files).withExpectedSnapshot)
         try
           open(options)
         catch
-          case _: ParquetException =>
+          case e: ParquetException if !e.isInstanceOf[IcebergSnapshotConflict] =>
             open(whole)
       case None =>
         open(whole)
 
-  /** Replaces the rows of the table at `path`, as [[openReplace]] does, or creates the table */
+  end openReplace
+
+  /** Options of a write that replaces only `files`, as [[ParquetSource.dataFiles]] lists them */
+  private def replacing(files: Seq[String]): ParquetDatasetWriteOptions = optionsOf(
+    ParquetWriteMode.Overwrite
+  ).withOverwriteSchema(false).withReplacedFiles(files)
+
+  /**
+    * Replaces the rows of the table at `path`, as [[openReplace]] does, or creates the table.
+    * `replace` checks the table before the commit
+    */
   private[catalog] def replace(
       path: String,
       schema: Schema,
@@ -230,28 +246,129 @@ object IcebergWriter:
       replaced: Option[Seq[String]],
       properties: Map[String, String],
       snapshot: Option[Option[Long]],
-      beforeCommit: () => Unit,
+      replace: IcebergReplace,
       partitionBy: Seq[String] = Nil,
       writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty)
   ): Unit =
-    val pschema = DataFileWriter.parquetSchemaOf(schema)
-    try
+    val pschema                                      = DataFileWriter.parquetSchemaOf(schema)
+    def withAll(options: ParquetDatasetWriteOptions) = options
+      .withTableFormat(ParquetTableFormat.Iceberg)
+      .withPartitionBy(partitionBy*)
+      .withWriteOptions(writeOptions)
+      .withTableProperties(properties)
+    def rewrite(checked: Option[Option[Long]]): Unit =
       val writer =
-        openReplace(replaced, snapshot)(options =>
-          Parquet.newDatasetBatchWriter(
-            path,
-            pschema,
-            options
-              .withTableFormat(ParquetTableFormat.Iceberg)
-              .withPartitionBy(partitionBy*)
-              .withWriteOptions(writeOptions)
-              .withTableProperties(properties)
-          )
+        openReplace(replaced, snapshot, checked)(options =>
+          Parquet.newDatasetBatchWriter(path, pschema, withAll(options))
         )
-      commit(writer, pschema, schema, batches, beforeCommit)
+      commit(writer, pschema, schema, batches, () => replace.checkReads())
+    try
+      replaced.filter(_.nonEmpty) match
+        case None =>
+          rewrite(None)
+        case Some(files) =>
+          if !commitOnce(path, schema, batches, withAll(replacing(files)), replace) then
+            replace.commit(IcebergReplace.MaxRewrites)(s => rewrite(Some(s)))
     catch
       case e: ParquetException =>
         throw failed(path, e)
+
+  end replace
+
+  /**
+    * Replaces only the data files `files` of the table at `path`, whose columns are `schema`, with
+    * `batches`
+    */
+  private[catalog] def replaceFiles(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      files: Seq[String],
+      replace: IcebergReplace
+  ): Unit =
+    val options = replacing(files).withTableFormat(ParquetTableFormat.Iceberg)
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    try
+      if !commitOnce(path, schema, batches, options, replace) then
+        replace.commit(IcebergReplace.MaxRewrites) { s =>
+          val writer = Parquet.newDatasetBatchWriter(path, pschema, options.withExpectedSnapshot(s))
+          commit(writer, pschema, schema, batches, () => replace.check())
+        }
+    catch
+      case e: ParquetException =>
+        throw failed(path, e)
+
+  end replaceFiles
+
+  /**
+    * Writes `batches` to one data file, then commits it with `options` as `replace` allows, so that
+    * a try after a race writes no rows again. False, writing nothing, when uni can't commit a file
+    * to the table, such as a partitioned one
+    */
+  private def commitOnce(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      options: ParquetDatasetWriteOptions,
+      replace: IcebergReplace
+  ): Boolean =
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    def open(options: ParquetDatasetWriteOptions): IcebergFileCommit = Iceberg.newFileCommit(
+      path,
+      pschema,
+      options
+    )
+    val planned =
+      try
+        val c = open(options)
+        c.close()
+        Some(c)
+      catch
+        case _: ParquetException =>
+          None
+    planned.foreach { first =>
+      val name                         = s"data/part-${ULID.newULIDString}.parquet"
+      val file                         = s"${first.root}${name}"
+      def takeBack(e: Throwable): Unit =
+        try
+          FileSystem.deleteIfExists(IOPath.parse(file))
+        catch
+          case NonFatal(s) =>
+            e.addSuppressed(s)
+      val rows  = batches.filter(_.size > 0)
+      val added =
+        if rows.isEmpty then
+          Nil
+        else
+          try
+            FileSystem.createDirectoryIfNotExists(IOPath.parse(s"${first.root}data"))
+            val w = Parquet.newBatchWriter(file, first.schema, options.writeOptions)
+            Seq(
+              IcebergDataFile.of(name, DataFileWriter.writeBatches(w, first.schema, schema, rows))
+            )
+          catch
+            case e: Throwable =>
+              takeBack(e)
+              throw e
+      try
+        replace.commit(IcebergReplace.MaxCommits) { snapshot =>
+          val c = open(options.withExpectedSnapshot(snapshot))
+          try
+            if c.schema != first.schema then
+              throw IcebergRead.changedMeanwhile(path)
+            c.commit(added)
+          finally
+            c.close()
+        }
+      catch
+        // The file must stay when the commit may have landed, as after an interrupt
+        case NonFatal(e) if !mayHaveLanded(e) =>
+          takeBack(e)
+          throw e
+    }
+    planned.isDefined
+
+  end commitOnce
 
   /**
     * Whether the commit that failed with `e` may be in the table anyway. uni's errors for that are

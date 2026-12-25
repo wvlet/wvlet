@@ -274,9 +274,23 @@ class IcebergWarehouse(
     }
     (named ++ IcebergRead.of(path, reads)).distinct
 
+  /** The newest metadata of table `key`, for the checks around its writes */
+  private[catalog] def metadataOf(key: String): Option[IcebergRead.Metadata] = IcebergRead
+    .metadataOf(pathOf(key))
+
   /** Fail unless table `key` is still as `reads`, its [[readsOf]], found it */
-  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = IcebergRead
-    .checkUnchanged(key, pathOf(key), reads)
+  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = replaceOf(
+    key,
+    reads,
+    Nil
+  ).checkReads()
+
+  /** The replace of files of table `key`, listed at `listings`, by rows made at `reads` */
+  private[catalog] def replaceOf(
+      key: String,
+      reads: Seq[IcebergRead],
+      listings: Seq[IcebergListing]
+  ): IcebergReplace = IcebergRead.replaceOf(key, reads, listings)(metadataOf(key))
 
   private def changedMeanwhile(key: String): WvletLangException = IcebergRead.changedMeanwhile(key)
 
@@ -335,7 +349,7 @@ class IcebergWarehouse(
         replaced,
         properties,
         IcebergRead.snapshotOf(own),
-        beforeCommit = () => checkUnchanged(key, own)
+        replaceOf(key, own, Nil)
       )
     }
     committed(key)
@@ -414,20 +428,11 @@ class IcebergWarehouse(
         case l: IcebergListing if l.path == path =>
           l
       }
-      def check(): Unit =
-        checkUnchanged(key, own)
-        // A file that got deletes is still there to replace, and its new copy would lack them
-        IcebergRead.checkNoDeletesSince(key, path, listings)
-      IcebergRead.writeAfter(check()) {
+      // A file that got deletes is still there to replace, and its new copy would lack them
+      val replace = replaceOf(key, own, listings)
+      IcebergRead.writeAfter(replace.check()) {
         try
-          IcebergWriter.write(
-            path,
-            schema,
-            batches,
-            ParquetWriteMode.Overwrite,
-            replacedFiles = files,
-            beforeCommit = () => check()
-          )
+          IcebergWriter.replaceFiles(path, schema, batches, files, replace)
         catch
           case e: WvletLangException if !IcebergWriter.mayHaveLanded(e) && !hasFiles(key, files) =>
             throw changedMeanwhile(key)

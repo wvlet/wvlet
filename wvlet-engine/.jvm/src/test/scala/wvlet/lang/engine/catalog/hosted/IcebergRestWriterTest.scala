@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
@@ -27,6 +28,7 @@ import wvlet.uni.cloud.iceberg.IcebergRestConfig
 import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.iceberg.IcebergTableId
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.uni.cloud.parquet.ParquetWriteMode
@@ -175,6 +177,48 @@ class IcebergRestWriterTest extends UniTest:
       fails(StatusCode.COMMIT_CONFLICT)(c.writer.replace("sales", "t", ids, batch, reads))
       idsOf(c) shouldBe Seq(1L, 2L)
       c.columns("sales", "t").get.names shouldBe columns.names
+    }
+  }
+
+  private def client[A](body: IcebergRestCatalog => A): A =
+    val c = IcebergRestCatalog(IcebergRestConfig().withUri(fake.uri).withVendedCredentials)
+    try body(c)
+    finally c.close()
+
+  private def readsOf(c: HostedCatalog): Seq[TableRead] =
+    c.find("sales", "t", "lake.sales.t")
+      .collect { case t: HostedTable =>
+        t.read
+      }
+      .toSeq
+
+  // As an engine that deletes merge-on-read does: a delete file, and the data file stays
+  test("should keep a delete that another engine commits just before a save of a table to itself") {
+    fresh()
+    withCatalog() { c =>
+      c.writer.replace("sales", "t", columns, rows(1L -> "a", 2L -> "b"))
+      val reads = readsOf(c)
+      fake.beforeCommit =
+        () =>
+          client(
+            _.deleteRows(IcebergTableId.of("sales", "t"), ParquetFilter.col("id") === 2L)
+          ) shouldBe 1L
+      fails(StatusCode.COMMIT_CONFLICT)(
+        c.writer.replace("sales", "t", columns, rows(1L -> "a", 2L -> "b"), reads)
+      )
+      idsOf(c) shouldBe Seq(1L)
+    }
+  }
+
+  test("should keep rows appended just before a save of a table to itself") {
+    fresh()
+    withCatalog() { c =>
+      c.writer.replace("sales", "t", columns, rows(1L -> "a"))
+      val reads = readsOf(c)
+      fake.beforeCommit =
+        () => withCatalog()(_.writer.append("sales", "t", columns, rows(2L -> "b")))
+      c.writer.replace("sales", "t", columns, rows(3L -> "c"), reads)
+      idsOf(c) shouldBe Seq(2L, 3L)
     }
   }
 
