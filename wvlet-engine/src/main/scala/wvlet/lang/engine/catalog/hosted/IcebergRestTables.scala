@@ -151,7 +151,7 @@ private[engine] class IcebergRestTables(
           throw unsupported(full, "its files are not in an object store")
     if loc.scheme != "s3" then
       throw unsupported(full, s"tables on ${loc.scheme}:// are not supported yet")
-    ParquetSource(as, location, s3 = settingsOf(t, full, location))
+    HostedTable(as, location, settingsOf(t, full, location), HostedRead(full, location))
 
   private def settingsOf(t: IcebergLoadedTable, full: String, location: String): S3Settings =
     val sent   = settings ++ t.storageConfigFor(location)

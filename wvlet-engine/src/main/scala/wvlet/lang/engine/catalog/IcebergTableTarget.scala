@@ -34,14 +34,16 @@ import scala.util.control.NonFatal
 
 /**
   * An Iceberg table that the tasks of a query write files to, committed as one snapshot
-  * (`design/distributed.md`, Iceberg tables)
+  * (`design/distributed.md`, Iceberg tables). `reads` gives, once the query ran, its reads of this
+  * table, which a replace must not commit after a change since
   */
 class IcebergTableTarget(
     warehouse: IcebergWarehouse,
     key: String,
     writeId: String,
     append: Boolean,
-    properties: Map[String, String] = Map.empty
+    properties: Map[String, String] = Map.empty,
+    reads: () => Seq[IcebergRead] = () => Nil
 ) extends TableTarget
     with LogSupport:
   import IcebergTableTarget.*
@@ -80,17 +82,22 @@ class IcebergTableTarget(
       iceberg = Some(IcebergSink(path, marker, fieldIds(planned.get._2)))
     )
 
-  private def open(schema: Schema): IcebergFileCommit =
-    val mode =
+  // With `replaced`, a replace removes only those files
+  private def open(
+      schema: Schema,
+      replaced: Option[Seq[String]] = None,
+      hasRows: Boolean = false
+  ): IcebergFileCommit =
+    val options =
       if append then
-        ParquetWriteMode.Append
+        IcebergWriter.optionsOf(ParquetWriteMode.Append)
       else
-        ParquetWriteMode.Overwrite
+        IcebergWriter.replaceOptions(replaced, hasRows)
     try
       Iceberg.newFileCommit(
         path,
         DataFileWriter.parquetSchemaOf(schema),
-        IcebergWriter.optionsOf(mode).withTableProperties(properties)
+        options.withTableProperties(properties)
       )
     catch
       case e: ParquetException =>
@@ -104,7 +111,7 @@ class IcebergTableTarget(
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
     try
       if sending.isEmpty then
-        sending = Some(commitNow())
+        sending = Some(commitNow(files.exists(_.rows > 0)))
       // Sending again never commits twice
       sending.get.commit(files.flatMap(_.iceberg))
       PublishResult.Committed
@@ -112,13 +119,20 @@ class IcebergTableTarget(
       case e: IcebergCommitUncertain =>
         PublishResult.Unknown(e.getMessage)
       case e: ParquetException =>
-        PublishResult.Refused(IcebergWriter.failed(path, e))
+        PublishResult.Refused(
+          try
+            warehouse.checkUnchanged(key, reads())
+            IcebergWriter.failed(path, e)
+          catch
+            case c: WvletLangException =>
+              c
+        )
       case e: WvletLangException =>
         PublishResult.Refused(e)
 
   // The commit to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
-  private def commitNow(): IcebergFileCommit =
+  private def commitNow(hasRows: Boolean): IcebergFileCommit =
     val (schema, first) = planned.get
     // Dropping a table deletes the files of this write too, even if there is a new one by now
     if !FileSystem.exists(pathOf(marker)) then
@@ -126,16 +140,36 @@ class IcebergTableTarget(
     if !existed then
       first
     else
+      val own = reads()
+      warehouse.checkUnchanged(key, own)
       val now =
         try
-          open(schema)
+          open(
+            schema,
+            if own.isEmpty then
+              None
+            else
+              warehouse.replacedFiles(key, schema)
+            ,
+            hasRows
+          )
         catch
           case e: WvletLangException =>
             throw conflict(s"doesn't take the rows anymore (${e.getMessage})")
       if now.schema != first.schema then
         now.close()
         throw conflict("was replaced or its columns changed")
+      try
+        // The files to replace were listed after the first check
+        warehouse.checkUnchanged(key, own)
+      catch
+        case e: WvletLangException =>
+          now.close()
+          throw e
       now
+    end if
+
+  end commitNow
 
   private def conflict(what: String): WvletLangException = StatusCode
     .COMMIT_CONFLICT

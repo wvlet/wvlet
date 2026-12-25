@@ -1,0 +1,312 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.TableWriter.ColumnSpec
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.distributed.PublishResult
+import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+
+/**
+  * A command whose query reads the Iceberg table that it writes, while another writer commits
+  * between the query and the commit: the other writer's rows stay, or the command fails
+  */
+class IcebergConcurrentCommandsTest extends UniTest:
+  private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
+
+  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+
+  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
+    Batch(
+      Array(
+        Vec.fromValues(PType.Int64, rows.map(_._1)),
+        Vec.fromValues(PType.Int64, rows.map(_._2))
+      ),
+      rows.size
+    )
+  )
+
+  private def newRoot(): String = Files.createTempDirectory("wvlet-iceberg-race").toString
+
+  private def contentOf(root: String): Seq[Seq[Any]] = IcebergWarehouse(root)
+    .table("t")
+    .scan(ScanSpec())
+    .flatMap(b => (0 until b.size).map(b.row(_).toSeq))
+    .toSeq
+    .sortBy(_.mkString(","))
+
+  /** Runs `other` once, after the query of a command and before the warehouse writes its rows */
+  private class AfterQuery(root: String, other: IcebergWarehouse => Unit)
+      extends IcebergWarehouse(root):
+    private var pending                 = true
+    protected def interruptOnce(): Unit =
+      if pending then
+        pending = false
+        other(IcebergWarehouse(root))
+
+    override def replace(
+        key: String,
+        schema: Schema,
+        batches: Seq[Batch],
+        properties: Map[String, String],
+        reads: Seq[TableRead]
+    ): ManagedTable =
+      interruptOnce()
+      super.replace(key, schema, batches, properties, reads)
+
+    override def parts(
+        key: String,
+        schema: Schema,
+        filter: Option[wvlet.uni.cloud.parquet.ParquetFilter],
+        reads: Seq[TableRead]
+    ): (Seq[DataFilePart], () => Unit) =
+      interruptOnce()
+      super.parts(key, schema, filter, reads)
+
+  end AfterQuery
+
+  private def writerOf(w: IcebergWarehouse): TableWriter =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    TableWriter(engine, _ => Some(w))
+
+  private def scan(name: String): Relation =
+    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
+
+  private def onlyKeys: Relation = Project(
+    scan("t"),
+    List(SingleColumn(NameExpr.EmptyName, UnquotedIdentifier("k", NoSpan), NoSpan)),
+    NoSpan
+  )
+
+  private val commands: Seq[(String, TableWriter => Any)] = Seq(
+    "save to"                    -> (_.saveTo("t", scan("t"))),
+    "save to with other columns" -> (_.saveTo("t", onlyKeys)),
+    "keyed append"               -> (_.appendTo("t", scan("t"), keys = Seq("k"))),
+    "merge"                      -> (
+      _.mergeInto(
+        "t",
+        "t",
+        scan("t"),
+        Seq("k"),
+        Seq(MergeClause(MergeKind.Matched, None, MergeAction.Update(Nil), NoSpan))
+      )
+    ),
+    "alter table that rewrites the rows" ->
+      (_.alterTable("t", Seq(AlterOp.AddColumn(ColumnSpec("x", PType.Int64, 7L), false))))
+  )
+
+  private val others: Seq[(String, IcebergWarehouse => Any)] = Seq(
+    "an append"               -> (_.append("t", schema, batches(2L -> 20L))),
+    "a replace"               -> (_.replace("t", schema, batches(1L -> 11L))),
+    "a new table of its name" -> { w =>
+      w.drop("t")
+      w.replace("t", schema, batches(1L -> 12L))
+    }
+  )
+
+  for
+    (command, run)  <- commands
+    (change, other) <- others
+  do
+    test(s"should keep the rows of ${change} during a ${command} of the same table") {
+      val root = newRoot()
+      IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))
+      var after = Seq.empty[Seq[Any]]
+      val w     = AfterQuery(
+        root,
+        { o =>
+          other(o)
+          after = contentOf(root)
+        }
+      )
+      val e = intercept[WvletLangException](run(writerOf(w)))
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root) shouldBe after
+    }
+
+  /** Appends a row right after the last check of a replace, when only its commit can notice it */
+  private class AfterCheck(root: String) extends IcebergWarehouse(root):
+    private var checks = 0
+
+    override private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit =
+      super.checkUnchanged(key, reads)
+      checks += 1
+      if checks == 2 then
+        IcebergWarehouse(root).append("t", schema, batches(2L -> 20L))
+
+  for
+    onWorkers <- Seq(false, true)
+    before    <- Seq(Seq(1L -> 10L), Nil)
+  do
+    test(
+      s"should keep a row appended just before the commit of a replace, with ${before
+          .size} rows read${
+          if onWorkers then
+            ", by workers"
+          else
+            ""
+        }"
+    ) {
+      val root = newRoot()
+      IcebergWarehouse(root).replace("t", schema, batches(before*))
+      val w     = AfterCheck(root)
+      val reads = w.table("t").read.toSeq
+      if onWorkers then
+        val id     = "01TESTREADS"
+        val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+        target.prepare()
+        val files = target
+          .sink(schema, IndexedSeq(0, 1))
+          .write(s"${id}-0-0-", schema, batches(3L -> 30L).iterator)
+        target.publish(target.version(), files) shouldBe PublishResult.Committed
+        target.close()
+      else
+        w.replace("t", schema, batches(3L -> 30L), Map.empty, reads)
+      contentOf(root) shouldBe Seq(Seq(2L, 20L), Seq(3L, 30L))
+    }
+
+  end for
+
+  for (change, other) <- others do
+    test(s"should refuse the files of workers after ${change} of the table that they read") {
+      val root = newRoot()
+      val w    = IcebergWarehouse(root)
+      w.replace("t", schema, batches(1L -> 10L))
+      val reads  = w.table("t").read.toSeq
+      val id     = "01TESTREADS"
+      val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+      target.prepare()
+      val files = target
+        .sink(schema, IndexedSeq(0, 1))
+        .write(s"${id}-0-0-", schema, batches(3L -> 30L).iterator)
+      other(IcebergWarehouse(root))
+      val after = contentOf(root)
+      target.publish(target.version(), files) match
+        case PublishResult.Refused(e) =>
+          e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        case r =>
+          fail(s"Unexpected ${r}")
+      target.close()
+      contentOf(root) shouldBe after
+    }
+
+  test("should conflict when another command rewrote a file that a keyed append changes") {
+    val root  = newRoot()
+    val other = IcebergWarehouse(root)
+    other.replace("t", schema, batches(1L -> 10L))
+    val w =
+      new IcebergWarehouse(root):
+        override def replaceFiles(
+            key: String,
+            schema: Schema,
+            files: Seq[String],
+            batches: Seq[Batch],
+            filter: Option[wvlet.uni.cloud.parquet.ParquetFilter],
+            reads: Seq[TableRead]
+        ): ManagedTable =
+          other.replace("t", schema, IcebergConcurrentCommandsTest.this.batches(1L -> 11L))
+          super.replaceFiles(key, schema, files, batches, filter, reads)
+    other.replace("src", schema, batches(1L -> 12L))
+    val e = intercept[WvletLangException](writerOf(w).appendTo("t", scan("src"), keys = Seq("k")))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    contentOf(root) shouldBe Seq(Seq(1L, 11L))
+  }
+
+  test("should not save rows from a listing of the table that is older than the last append") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, batches(1L -> 10L))
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    // The registered table keeps the listing of this scan for a while
+    engine.execute(scan("t")).numRows shouldBe 1
+    IcebergWarehouse(root).append("t", schema, batches(2L -> 20L))
+    TableWriter(engine, _ => Some(w)).saveTo("t", scan("t"))
+    contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
+  }
+
+  test("should tell whether a table keeps its columns, for every type that the engine writes") {
+    val types = Seq(
+      PType.Bool,
+      PType.Int32,
+      PType.Int64,
+      PType.Float64,
+      PType.Str,
+      PType.BinaryT,
+      PType.Date,
+      PType.Timestamp,
+      PType.TimestampTz,
+      PType.TimeT,
+      PType.Decimal(12, 2),
+      PType.Decimal(38, 10),
+      PType.ListT(PType.Int32),
+      PType.MapT(PType.Str, PType.Int64),
+      PType.StructT(List("a" -> PType.Str, "b" -> PType.ListT(PType.Float64)))
+    )
+    val w = IcebergWarehouse(newRoot())
+    types.foreach { t =>
+      val s = Schema(IndexedSeq(Field("c", t), Field("d", PType.Int64)))
+      w.replace("t", s, Nil)
+      (t, w.replacedFiles("t", s)) shouldBe (t, Some(Nil))
+      Seq(s.fields.reverse, s.fields.take(1), s.fields :+ Field("e", PType.Int64)).foreach(fs =>
+        w.replacedFiles("t", Schema(fs)) shouldBe None
+      )
+    }
+  }
+
+  test("should replace a table that the query didn't read, whatever it holds") {
+    val root = newRoot()
+    IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))
+    IcebergWarehouse(root).replace("u", schema, batches(5L -> 50L))
+    val w = AfterQuery(root, _.append("t", schema, batches(2L -> 20L)))
+    writerOf(w).saveTo("t", scan("u"))
+    contentOf(root) shouldBe Seq(Seq(5L, 50L))
+  }
+
+  test("should save a table to itself again and again, also with other columns or no rows") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, Nil)
+    val writer = writerOf(w)
+    writer.saveTo("t", scan("t"))
+    contentOf(root) shouldBe Nil
+    w.append("t", schema, batches(1L -> 10L, 2L -> 20L))
+    (1 to 2).foreach { _ =>
+      writer.saveTo("t", scan("t"))
+      contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
+    }
+    writer.saveTo("t", onlyKeys)
+    contentOf(root) shouldBe Seq(Seq(1L), Seq(2L))
+    w.table("t").schema.names shouldBe Seq("k")
+  }
+
+end IcebergConcurrentCommandsTest

@@ -132,7 +132,8 @@ object IcebergWriter:
       writeOptions: wvlet.uni.cloud.parquet.ParquetWriteOptions = ParquetWriteOptions.default,
       replacedFiles: Seq[String] = Nil,
       properties: Map[String, String] = Map.empty,
-      overwriteSchema: Boolean = true
+      overwriteSchema: Boolean = true,
+      beforeCommit: () => Unit = () => ()
   ): Unit =
     val pschema = DataFileWriter.parquetSchemaOf(schema)
     var options = optionsOf(mode)
@@ -145,7 +146,13 @@ object IcebergWriter:
     if replacedFiles.nonEmpty then
       options = options.withReplacedFiles(replacedFiles)
     try
-      commit(Parquet.newDatasetBatchWriter(path, pschema, options), pschema, schema, batches)
+      commit(
+        Parquet.newDatasetBatchWriter(path, pschema, options),
+        pschema,
+        schema,
+        batches,
+        beforeCommit
+      )
     catch
       case e: ParquetException =>
         throw failed(path, e)
@@ -158,6 +165,23 @@ object IcebergWriter:
       .default
       .withMode(mode)
       .withOverwriteSchema(mode == ParquetWriteMode.Overwrite)
+
+  /**
+    * Options of a write that replaces the rows of a table. With `replaced`, it removes only those
+    * files, so that rows which another writer adds before the commit stay. A commit can't replace
+    * no files, so for a table without any, rows are appended
+    */
+  private[catalog] def replaceOptions(
+      replaced: Option[Seq[String]],
+      hasRows: Boolean
+  ): ParquetDatasetWriteOptions =
+    replaced match
+      case Some(files) if files.nonEmpty =>
+        optionsOf(ParquetWriteMode.Overwrite).withOverwriteSchema(false).withReplacedFiles(files)
+      case Some(_) if hasRows =>
+        optionsOf(ParquetWriteMode.Append)
+      case _ =>
+        optionsOf(ParquetWriteMode.Overwrite)
 
   private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
     .NOT_IMPLEMENTED
