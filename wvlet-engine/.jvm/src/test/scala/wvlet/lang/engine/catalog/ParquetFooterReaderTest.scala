@@ -28,20 +28,9 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Random
 import scala.util.Try
 
-class ParquetFooterReaderTest extends UniTest:
-
-  private def parquetFiles(root: String): Seq[Path] =
-    val s = Files.walk(Paths.get(root))
-    try
-      s.iterator()
-        .asScala
-        .filter(p => p.toString.endsWith(".parquet") && Files.isRegularFile(p))
-        .toVector
-        .sorted
-    finally s.close()
-
-  // Arrays compare by reference
-  private def text(m: FileMetaData): String =
+/** What a footer holds, as text: its arrays compare by reference */
+object FooterText:
+  def text(m: FileMetaData): String =
     def hex(b: Option[Array[Byte]]): String    = b.map(_.toVector.mkString(",")).toString
     def stats(s: Option[Statistics]): Seq[Any] = s
       .toSeq
@@ -62,6 +51,21 @@ class ParquetFooterReaderTest extends UniTest:
             .toVector}"
       }
     s"${m.copy(rowGroups = Vector.empty)}\n${groups.mkString("\n")}"
+
+end FooterText
+
+class ParquetFooterReaderTest extends UniTest:
+  import FooterText.text
+
+  private def parquetFiles(root: String): Seq[Path] =
+    val s = Files.walk(Paths.get(root))
+    try
+      s.iterator()
+        .asScala
+        .filter(p => p.toString.endsWith(".parquet") && Files.isRegularFile(p))
+        .toVector
+        .sorted
+    finally s.close()
 
   // The footer's bytes with the 8 bytes of its length and the magic after it
   private def footerOf(file: Array[Byte]): (Int, Int) =

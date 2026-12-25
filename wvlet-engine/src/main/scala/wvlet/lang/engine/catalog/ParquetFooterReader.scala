@@ -136,6 +136,59 @@ private[engine] object ParquetFooterReader:
         None
 
   /**
+    * A footer in two parts: its row groups, and `base`, a Parquet file of the rest without rows
+    * ([[open]] reads it), which files of one schema and writer share
+    */
+  private[catalog] case class Split(base: Array[Byte], rowGroups: IndexedSeq[RowGroupMeta])
+
+  /**
+    * The parts of the footer `bytes` of a file of `size` bytes; None when it holds something that
+    * they can't give back
+    */
+  private[catalog] def split(bytes: Array[Byte], size: Long): Option[Split] = decode(
+    bytes,
+    0,
+    bytes.length
+  ).filter(m => chunksAreWithin(m, size) && m.numRows == m.rowGroups.map(_.numRows).sum)
+    .flatMap { m =>
+      val r         = Reader(bytes, 0, bytes.length)
+      var rowsStart = -1
+      var rowsEnd   = -1
+      var listStart = -1
+      var listEnd   = -1
+      r.struct { (id, tpe) =>
+        val start = r.pos
+        r.skip(tpe, 0)
+        if id == 3 then
+          rowsStart = start
+          rowsEnd = r.pos
+        else if id == 4 then
+          listStart = start
+          listEnd = r.pos
+      }
+      Option.when(rowsStart >= 0 && rowsEnd <= listStart) {
+        val rest = java.io.ByteArrayOutputStream(bytes.length - (listEnd - listStart) + 2)
+        rest.write(bytes, 0, rowsStart)
+        // Zero rows
+        rest.write(0)
+        rest.write(bytes, rowsEnd, listStart - rowsEnd)
+        // An empty list of structs
+        rest.write(TStruct)
+        rest.write(bytes, listEnd, bytes.length - listEnd)
+        Split(fileOf(rest.toByteArray), m.rowGroups)
+      }
+    }
+
+  /** A Parquet file of only `footer` */
+  private def fileOf(footer: Array[Byte]): Array[Byte] =
+    val file = java.io.ByteArrayOutputStream(footer.length + 12)
+    file.write(Magic, 0, 4)
+    file.write(footer, 0, footer.length)
+    (0 until 4).foreach(i => file.write(footer.length >>> (8 * i)))
+    file.write(Magic, 0, 4)
+    file.toByteArray
+
+  /**
     * True for DECIMALs stored as bytes by Arrow C++ before 4.0.0, whose bounds can exclude values
     * of the column (PARQUET-1655). uni drops these bounds
     */
@@ -161,16 +214,12 @@ private[engine] object ParquetFooterReader:
       listStart: Int,
       listEnd: Int
   ): FileMetaData =
-    val restLen = len - (listEnd - listStart) + 1
-    val file    = java.io.ByteArrayOutputStream(restLen + 12)
-    file.write(Magic, 0, 4)
-    file.write(bytes, off, listStart - off)
+    val rest = java.io.ByteArrayOutputStream(len - (listEnd - listStart) + 1)
+    rest.write(bytes, off, listStart - off)
     // An empty list of structs
-    file.write(TStruct)
-    file.write(bytes, listEnd, off + len - listEnd)
-    (0 until 4).foreach(i => file.write(restLen >>> (8 * i)))
-    file.write(Magic, 0, 4)
-    val f = Parquet.open(ByteSource.ofBytes(file.toByteArray))
+    rest.write(TStruct)
+    rest.write(bytes, listEnd, off + len - listEnd)
+    val f = Parquet.open(ByteSource.ofBytes(fileOf(rest.toByteArray)))
     try f.metadata
     finally f.close()
 
