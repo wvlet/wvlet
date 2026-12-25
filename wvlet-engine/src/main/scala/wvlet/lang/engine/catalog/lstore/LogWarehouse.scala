@@ -2527,7 +2527,14 @@ class LogWarehouse(
     * it for the table's files (`call create_text_index(...)`)
     */
   def createTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): IndexBuild =
-    createIndex(TextIndexes, key, columns) { (table, column) =>
+    createIndex(TextIndexes, key)(declareTextIndex(key, columns, analyzer))
+
+  /**
+    * Declares a text index as [[createTextIndex]] does, without building it, so it can be staged in
+    * a transaction block. Writes nothing when the table already declares it
+    */
+  def declareTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): Unit =
+    declareIndex(TextIndexes, key, columns) { (table, column) =>
       if LogWarehouse.ptypeOf(column.dataType) != PType.Str then
         throw StatusCode
           .INVALID_ARGUMENT
@@ -2543,24 +2550,32 @@ class LogWarehouse(
     * create_vector_index(...)`)
     */
   def createVectorIndex(key: String, column: String, metric: VectorMetric): IndexBuild =
-    createIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
-      LogWarehouse.ptypeOf(column.dataType) match
-        case PType.ListT(e) if e.isNumeric =>
-          ()
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"A vector index needs a column of lists of numbers, but ${column.name} of " +
-                s"${table} is ${column.dataType}"
-            )
-    }(ids => VectorIndexSettings(ids.head, metric))
+    createIndex(VectorIndexes, key) {
+      declareIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
+        LogWarehouse.ptypeOf(column.dataType) match
+          case PType.ListT(e) if e.isNumeric =>
+            ()
+          case _ =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"A vector index needs a column of lists of numbers, but ${column.name} of " +
+                  s"${table} is ${column.dataType}"
+              )
+      }(ids => VectorIndexSettings(ids.head, metric))
+    }
 
-  // Declares the index with the settings of the columns' ids, and builds it
-  private def createIndex(kind: TableIndex, key: String, columns: Seq[String])(
-      checkColumn: (String, ColumnRow) => Unit
-  )(settingsOf: Seq[Int] => kind.Settings): IndexBuild =
+  // Declares the index with `declare`, and builds it
+  private def createIndex(kind: TableIndex, key: String)(declare: => Unit): IndexBuild =
     outsideBlock(s"create_${kind.kind}_index")
+    declare
+    declarationChanged(key)
+    buildIndex(kind, key)
+
+  // Declares the index with the settings of the columns' ids
+  private def declareIndex(kind: TableIndex, key: String, columns: Seq[String])(
+      checkColumn: (String, ColumnRow) => Unit
+  )(settingsOf: Seq[Int] => kind.Settings): Unit =
     commit(key) { (tx, view) =>
       val (id, row) = require(view, key)
       val ids       = columns.map { name =>
@@ -2579,12 +2594,33 @@ class LogWarehouse(
         throw StatusCode.INVALID_ARGUMENT.newException(s"A ${kind.kind} index needs a column")
       val settings = settingsOf(ids)
       if !kind.declared(row.properties).contains(settings) then
-        tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> kind.encode(settings)))))
+        stageDeclaration(tx, kind, id, row, kind.encode(settings))
     }
-    declarationChanged(key)
-    buildIndex(kind, key)
+    touch(key)
 
-  end createIndex
+  end declareIndex
+
+  private def stageDeclaration(
+      tx: StagedChanges,
+      kind: TableIndex,
+      id: LogId,
+      row: TableRow,
+      declaration: String
+  ): Unit =
+    // In a block, the commit rule of mirrors decides: a cut may declare an index
+    if !inTransaction && isInMirrorConfig(kind, row) then
+      throw StatusCode
+        .COMMIT_CONFLICT
+        .newException(
+          s"Table ${row
+              .name} is mirrored from an OLTP source, and only its subscriber writes it: " +
+            s"set its ${kind.kind} index in the mirror's configuration"
+        )
+    tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> declaration))))
+
+  // Whether the configuration of the table's mirror is what declares its index of `kind`
+  private def isInMirrorConfig(kind: TableIndex, row: TableRow): Boolean =
+    (kind eq TextIndexes) && OltpMirror.mirrorOf(row.properties).isDefined
 
   /**
     * Takes back the declaration of table `key`'s index of `kind` (`call drop_<kind>_index(...)`);
@@ -2592,12 +2628,20 @@ class LogWarehouse(
     */
   def dropIndex(kind: TableIndex, key: String): Boolean =
     outsideBlock(s"drop_${kind.kind}_index")
-    val has = require(catalog.latest, key)._2.properties.get(kind.property).exists(_.nonEmpty)
+    val dropped = undeclareIndex(kind, key)
+    if dropped then
+      declarationChanged(key)
+    dropped
+
+  /** Takes back a declaration as [[dropIndex]] does, also in a transaction block */
+  def undeclareIndex(kind: TableIndex, key: String): Boolean =
+    val has = require(current, key)._2.properties.get(kind.property).exists(_.nonEmpty)
     if has then
       commit(key) { (tx, view) =>
-        tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), Map(kind.property -> ""))))
+        val (id, row) = require(view, key)
+        stageDeclaration(tx, kind, id, row, "")
       }
-      declarationChanged(key)
+      touch(key)
     has
 
   /**
@@ -2614,8 +2658,12 @@ class LogWarehouse(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            s"Table ${row.name} has no ${kind.kind} index: declare one with " +
-              s"create_${kind.kind}_index"
+            s"Table ${row.name} has no ${kind.kind} index: " + (
+              if isInMirrorConfig(kind, row) then
+                "its mirror's configuration declares one, with the next changes the mirror copies"
+              else
+                s"declare one with create_${kind.kind}_index"
+            )
           )
       )
     val files = view.files(id).map(_._2.file)

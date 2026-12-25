@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TableRewrite
+import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
@@ -49,7 +50,9 @@ import scala.util.control.NonFatal
   * The mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the
   * next cut reads.
   *
-  * The files a cut adds get their text index segments after it, on the same thread as the
+  * A cut also declares the tables' configured text indexes ([[MirrorTable.textIndex]]), in its own
+  * commit: the commit rule accepts a property only with a newer version. The files a cut adds, and
+  * all files after a new declaration, get their index segments after it, on the same thread as the
   * compactions ([[buildIndexes]]); until then, searches scan them.
   *
   * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
@@ -250,6 +253,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                       upsert(t, c)
                   )
                 warehouse.setProperties(t.name, properties(to))
+                declareIndex(t)
               case None =>
                 seed(t, to)
           }
@@ -333,6 +337,17 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       try tx.scanPrefix(t.prefix).map((k, v) => t.decodeRow(t.primaryKey(k), v))
       finally tx.rollback()
     warehouse.replace(t.name, t.schema, batches(t, rows), properties(to))
+    declareIndex(t)
+
+  // Stages the table's configured text index in the open cut, if the table declares another
+  private def declareIndex(t: MirrorTable): Unit = t
+    .textIndex
+    .foreach { i =>
+      if i.columns.isEmpty then
+        warehouse.undeclareIndex(TextIndexes, t.name)
+      else
+        warehouse.declareTextIndex(t.name, i.columns, i.tokenizer)
+    }
 
   // A merge-on-read cut: a delete file of every changed key and a file of the new rows of those
   // that still exist, which reads no data file (`Mirror.morCut`)

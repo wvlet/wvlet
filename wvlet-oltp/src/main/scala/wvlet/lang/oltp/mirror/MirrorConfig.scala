@@ -13,8 +13,27 @@
  */
 package wvlet.lang.oltp.mirror
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.Bytes
+
+/**
+  * The text index of a mirrored table, which full-text searches of the table use.
+  *
+  * @param columns
+  *   the string columns to index; none removes the table's index ([[MirrorTextIndex.none]])
+  * @param tokenizer
+  *   how texts are cut into terms
+  */
+case class MirrorTextIndex(columns: Seq[String], tokenizer: TextAnalyzer = TextAnalyzer.default):
+  def withColumns(c: Seq[String]): MirrorTextIndex    = copy(columns = c)
+  def withTokenizer(t: TextAnalyzer): MirrorTextIndex = copy(tokenizer = t)
+
+object MirrorTextIndex:
+  /** The setting that removes the index a table has */
+  val none: MirrorTextIndex = MirrorTextIndex(Nil)
 
 /**
   * An OLTP table mirrored into L-Store: the rows under key `prefix`, as L-Store table `name`.
@@ -31,6 +50,10 @@ import wvlet.lang.oltp.Bytes
   *   the key column's value of a primary key
   * @param decodeRow
   *   the row's values in schema order, from its primary key and its OLTP value
+  * @param textIndex
+  *   the table's text index. A new or changed one is declared by the next cut that lands, so it
+  *   waits while the store has nothing new. None keeps the index the table has, if any;
+  *   [[MirrorTextIndex.none]] removes it
   */
 case class MirrorTable(
     name: String,
@@ -38,13 +61,33 @@ case class MirrorTable(
     schema: Schema,
     keyColumn: String,
     decodeKey: Bytes => Any,
-    decodeRow: (Bytes, Bytes) => IndexedSeq[Any]
+    decodeRow: (Bytes, Bytes) => IndexedSeq[Any],
+    textIndex: Option[MirrorTextIndex] = None
 ):
   /** The key column's index in [[schema]] */
   val keyIndex: Int =
     val i = schema.fields.indexWhere(_.name.equalsIgnoreCase(keyColumn))
     require(i >= 0, s"Key column ${keyColumn} is not a column of ${name}")
     i
+
+  textIndex
+    .toSeq
+    .flatMap(_.columns)
+    .foreach { c =>
+      schema.fields.find(_.name.equalsIgnoreCase(c)) match
+        case None =>
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(s"Text index column ${c} is not a column of mirrored table ${name}")
+        case Some(f) if f.ptype != PType.Str =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"A text index needs string columns, but ${f.name} of mirrored table ${name} is " +
+                f.ptype
+            )
+        case _ =>
+    }
 
   /** Whether OLTP key `key` is a row of this table */
   def holds(key: Bytes): Boolean = key.startsWith(prefix)
@@ -58,6 +101,10 @@ case class MirrorTable(
   def withKeyColumn(c: String): MirrorTable                            = copy(keyColumn = c)
   def withDecodeKey(f: Bytes => Any): MirrorTable                      = copy(decodeKey = f)
   def withDecodeRow(f: (Bytes, Bytes) => IndexedSeq[Any]): MirrorTable = copy(decodeRow = f)
+  def withTextIndex(i: MirrorTextIndex): MirrorTable                   = copy(textIndex = Some(i))
+  def noTextIndex(): MirrorTable                                       = copy(textIndex = None)
+
+end MirrorTable
 
 /**
   * Settings of a [[MirrorSubscriber]].

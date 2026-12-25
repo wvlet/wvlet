@@ -18,6 +18,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.CatalogCodec
+import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.exec.*
@@ -319,11 +321,195 @@ class MirrorTextIndexTest extends UniTest:
         w.createTextIndex("docs", Seq("body"), TextAnalyzer.all.last)
       )
       e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
-      e.getMessage shouldContain "only its subscriber writes it"
-      intercept[WvletLangException](w.dropIndex(TextIndexes, "docs")).statusCode shouldBe
-        StatusCode.COMMIT_CONFLICT
+      e.getMessage shouldContain "set its text index in the mirror's configuration"
+      val d = intercept[WvletLangException](w.dropIndex(TextIndexes, "docs"))
+      d.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      d.getMessage shouldContain "set its text index in the mirror's configuration"
+      // The commit rule itself refuses it, whoever sets the property
+      intercept[WvletLangException](w.setProperties("docs", Map(TextIndexes.property -> "")))
+        .getMessage shouldContain "only its subscriber writes it"
       // Building the declared one is no commit
       w.buildIndex(TextIndexes, "docs", rebuild = true).built shouldBe 1
+    }
+  }
+
+  private val bodyIndex = MirrorTextIndex(Seq("body"))
+
+  private def withIndex(i: MirrorTextIndex): MirrorConfig = config.withTables(
+    Seq(docs.withTextIndex(i))
+  )
+
+  private def propertiesOf(w: LogWarehouse): Map[String, String] =
+    w.catalog.latest.tableNamed("docs").get._2.properties
+
+  private def declared(w: LogWarehouse): Option[TextIndexSettings] = TextIndexes.declared(
+    propertiesOf(w)
+  )
+
+  /** How many operations of the commits after `from` write the index property */
+  private def declarationsSince(w: LogWarehouse, from: Long): Int = w
+    .catalog
+    .batches(from + 1, w.catalog.head)
+    .flatMap(_._2.transactions)
+    .flatMap(_.operations.map(CatalogCodec.decode))
+    .count {
+      case CatalogOp.SetProperties(_, props) =>
+        props.contains(TextIndexes.property)
+      case _ =>
+        false
+    }
+
+  // Runs one subscriber after another over a store and a warehouse without the table
+  private def withStore(name: String)(body: (OltpStore, LogWarehouse) => Unit): Unit =
+    val store = OltpStore.inMemory()
+    try body(store, newWarehouse(name))
+    finally store.close()
+
+  private def subscribed[A](store: OltpStore, w: LogWarehouse, c: MirrorConfig)(
+      body: MirrorSubscriber => A
+  ): A =
+    val sub = MirrorSubscriber(store, w, c)
+    try
+      val r = body(sub)
+      sub.awaitCompaction()
+      r
+    finally
+      sub.close()
+
+  test("should declare the configured index with the first copy") {
+    withStore("text-config-first") { (store, w) =>
+      commit(store, (0L until 20L).map(k => k -> Some(k)))
+      subscribed(store, w, withIndex(bodyIndex)) { sub =>
+        sub.cut() shouldBe Some(1L)
+        w.catalog.head shouldBe 1L
+        sub.awaitCompaction()
+        lacking(w) shouldBe Nil
+        w.refresh()
+        checkSearch(w.table("docs"), "w3", None) shouldBe true
+        // An unchanged setting is not written again
+        val from = w.catalog.head
+        commit(store, Seq(2L -> Some(21L)))
+        sub.cut() shouldBe Some(2L)
+        commit(store, Nil)
+        sub.cut() shouldBe Some(3L)
+        commit(store, Seq(4L -> None))
+        sub.reseed(4L) shouldBe true
+        declarationsSince(w, 0) shouldBe 1
+        declarationsSince(w, from) shouldBe 0
+      }
+    }
+  }
+
+  test("should declare the configured index on a table already mirrored, with its next cut") {
+    for
+      cow        <- Seq(false, true)
+      background <- Seq(false, true)
+    do
+      withStore("text-config-later") { (store, w) =>
+        val base = config
+          .withCopyOnWrite(cow)
+          .withBackgroundCompaction(background)
+          .withMaxCatchUpVersions(2)
+        subscribed(store, w, base) { sub =>
+          (1L to 4L).foreach { v =>
+            commit(store, (0L until 10L).map(k => (v * 20 + k * 2) -> Some(k)))
+            sub.cut() shouldBe Some(v)
+          }
+        }
+        declared(w) shouldBe None
+        subscribed(store, w, base.withTables(Seq(docs.withTextIndex(bodyIndex)))) { sub =>
+          // Nothing new to copy: the setting waits
+          sub.cut() shouldBe None
+          declared(w) shouldBe None
+          intercept[WvletLangException](w.buildIndex(TextIndexes, "docs")).getMessage shouldContain
+            "with the next changes the mirror copies"
+          // A catch-up in three commits, whose first one declares it
+          (5L to 10L).foreach(v => commit(store, Seq(v * 20 -> Some(v), 22L -> Some(v))))
+          val head = w.catalog.head
+          sub.cut() shouldBe Some(10L)
+          w.catalog.head shouldBe head + 3
+          declarationsSince(w, head) shouldBe 1
+          declared(w).map(_.analyzer) shouldBe Some(TextAnalyzer.default)
+          sub.awaitCompaction()
+          // The files from before the declaration have segments too
+          lacking(w) shouldBe Nil
+          w.refresh()
+          checkSearch(w.table("docs"), "w3 OR w5", None) shouldBe true
+        }
+      }
+  }
+
+  test("should declare the configured index with a cut that changes other rows only") {
+    withStore("text-config-other") { (store, w) =>
+      commit(store, Seq(2L -> Some(2L)))
+      subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
+      commit(store, Nil)
+      subscribed(store, w, withIndex(bodyIndex))(_.cut()) shouldBe Some(2L)
+      lacking(w) shouldBe Nil
+    }
+  }
+
+  test("should declare the configured index with a full replace of the table") {
+    withStore("text-config-replace") { (store, w) =>
+      commit(store, Seq(2L -> Some(2L)))
+      subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
+      commit(store, Seq(4L -> Some(4L)))
+      subscribed(store, w, withIndex(bodyIndex))(_.reseed(2L)) shouldBe true
+      declared(w).isDefined shouldBe true
+    }
+  }
+
+  test("should change, keep, and remove an index as configured") {
+    withStore("text-config-change") { (store, w) =>
+      val porter                     = TextAnalyzer.of("words+porter")
+      var v                          = 0L
+      def cut(c: MirrorConfig): Unit =
+        v += 1
+        commit(store, Seq(v * 2 -> Some(v)))
+        subscribed(store, w, c)(_.cut()) shouldBe Some(v)
+      cut(withIndex(bodyIndex))
+      declared(w).map(_.analyzer) shouldBe Some(TextAnalyzer.default)
+      cut(withIndex(bodyIndex.withTokenizer(porter)))
+      declared(w).map(_.analyzer) shouldBe Some(porter)
+      lacking(w) shouldBe Nil
+      // Without the setting, the index stays
+      cut(config)
+      declared(w).map(_.analyzer) shouldBe Some(porter)
+      lacking(w) shouldBe Nil
+      val from = w.catalog.head
+      cut(withIndex(MirrorTextIndex.none))
+      cut(withIndex(MirrorTextIndex.none))
+      declared(w) shouldBe None
+      declarationsSince(w, from) shouldBe 1
+      // And back
+      cut(withIndex(bodyIndex))
+      lacking(w) shouldBe Nil
+    }
+  }
+
+  test("should refuse an index of unknown and non-text columns before a commit") {
+    val unknown = intercept[WvletLangException](docs.withTextIndex(MirrorTextIndex(Seq("title"))))
+    unknown.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+    unknown.getMessage shouldContain "title"
+    unknown.getMessage shouldContain "docs"
+    val number = intercept[WvletLangException](docs.withTextIndex(MirrorTextIndex(Seq("k"))))
+    number.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    number.getMessage shouldContain "k of mirrored table docs"
+    // The table in L-Store may have other columns than the configuration says
+    withStore("text-config-columns") { (store, w) =>
+      commit(store, Seq(2L -> Some(2L)))
+      subscribed(store, w, config)(_.cut()) shouldBe Some(1L)
+      commit(store, Nil)
+      val head  = w.catalog.head
+      val wider = docs
+        .withSchema(Schema(schema.fields :+ Field("title", PType.Str)))
+        .withTextIndex(MirrorTextIndex(Seq("title")))
+      val e = intercept[WvletLangException](
+        subscribed(store, w, config.withTables(Seq(wider)))(_.cut())
+      )
+      e.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+      e.getMessage shouldContain "Table docs has no column title"
+      w.catalog.head shouldBe head
     }
   }
 
