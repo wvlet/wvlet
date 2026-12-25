@@ -2250,11 +2250,15 @@ class LogWarehouse(
     else
       catalog.compact()
 
-  // Several processes that write in small commits see the same batches: whoever comes after the
-  // first adopts its root instead of writing another
+  // Several writers of small commits see the same batches: whoever comes after the first adopts its
+  // root, or finds it adopted by another thread, instead of writing one more
   private def isCompactionDue(c: LogCatalog): Boolean =
     def tooManyBatches = c.tailBatches > compactionBatches
-    c.inlineBytes > compactionBytes || tooManyBatches && !(c.followRoot() && !tooManyBatches)
+    c.inlineBytes > compactionBytes ||
+    tooManyBatches && {
+      c.followRoot()
+      tooManyBatches
+    }
 
   /**
     * Compacts branch catalog `c` as [[compactIfDue]] does, after a committed write by a client

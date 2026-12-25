@@ -547,8 +547,13 @@ class LogCatalog private (
   end followRootIfDue
 
   /** Adopts the latest root when another process wrote it after the one adopted here */
-  private[lstore] def followRoot(): Boolean =
-    maxRootSeq == Long.MaxValue && compactLock.synchronized(adoptHinted())
+  private[lstore] def followRoot(): Unit =
+    if maxRootSeq == Long.MaxValue then
+      compactLock.synchronized {
+        // The root may be at a version that this catalog hasn't applied yet
+        head
+        adoptHinted()
+      }
 
   // Adopts the root `roots/latest` names when it is newer than the adopted one. Call under
   // `compactLock`

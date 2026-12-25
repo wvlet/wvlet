@@ -22,8 +22,12 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
   * Writes through the engine compact an L-Store catalog once its inline rows pass the warehouse's
@@ -140,6 +144,45 @@ class LogCatalogRootsTest extends UniTest:
     roots.size <= 60 / 11 + 1 shouldBe true
     written.map(_.seq).distinct.sorted shouldBe roots.sorted
     ids(small(a.root, 10).table("t")) shouldBe (0L to 60L)
+  }
+
+  test("write one root for the same batches when another thread is writing it") {
+    // The put of the first root waits until the other thread has committed and asks for one too
+    val inner    = MemoryLogStorage()
+    val building = CountDownLatch(1)
+    val go       = CountDownLatch(1)
+    val storage  = InterruptedStorage(inner)
+    val c        = LogCatalog.create(storage)
+    val w        = new LogWarehouse("memory", c, compactionBatches = 10)
+    c.commit(Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("id", "long")))))
+    val t                 = c.latest.tableId("t").get
+    def add(i: Int): Unit = c.commit(
+      Seq(CatalogOp.AddFiles(t, 1, Seq(DataFile(s"data/${i}", 1, 1))))
+    )
+    (1 to 10).foreach(add)
+    storage.arm(4) {
+      building.countDown()
+      go.await(30, TimeUnit.SECONDS)
+    }
+    val first = Thread { () =>
+      w.compactIfDue()
+      ()
+    }
+    first.start()
+    building.await(30, TimeUnit.SECONDS) shouldBe true
+    add(11)
+    val second = Thread { () =>
+      w.sibling().compactIfDue()
+      ()
+    }
+    second.start()
+    // Blocked on the first one's lock, so it decided before that root was there
+    while second.getState != Thread.State.BLOCKED do
+      Thread.sleep(1)
+    go.countDown()
+    first.join()
+    second.join()
+    LogRootCodec.seqs(inner).size shouldBe 1
   }
 
   test("count only a branch's own commits, so that a short-lived branch writes no root") {
