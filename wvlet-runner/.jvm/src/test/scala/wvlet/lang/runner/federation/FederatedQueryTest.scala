@@ -140,6 +140,12 @@ class FederatedQueryTest extends UniTest:
   test("should list the tables and schemas of another connector") {
     for in <- Seq("east", "east.main") do
       run(s"show tables in ${in}\ntest _.rows should be [['items'], ['orders'], ['rates']]")
+    // Not from the catalog's cache
+    provider.getDBConnector(east).execute("create table made_later as select 1 as x")
+    try run(
+        "show tables in east\nwhere name = 'made_later'\ntest _.rows should be [['made_later']]"
+      )
+    finally provider.getDBConnector(east).execute("drop table made_later")
     run("show tables in east\nwhere name like 'ord%'\ntest _.rows should be [['orders']]")
     run("show schemas in west\nwhere name = 'main'\ntest _.rows should be [['west', 'main']]")
   }

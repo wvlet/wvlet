@@ -36,7 +36,6 @@ import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.TypedExpression
 import wvlet.lang.model.expr.WindowApply
 import wvlet.lang.compiler.transform.ExpressionEvaluator
-import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
@@ -1282,7 +1281,7 @@ object Typer extends Phase("typer") with LogSupport:
     case ref: TableRef if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableRef(ref)
     case s: Show if s.inExpr.nonEmpty =>
-      AccessCheck.listConnector(s).getOrElse(s)
+      RelationRefResolver.resolveConnectorShow(s).getOrElse(s)
     case ref: TableFunctionCall if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableFunctionCall(ref)
     case m: ModelScan if !m.resolved =>

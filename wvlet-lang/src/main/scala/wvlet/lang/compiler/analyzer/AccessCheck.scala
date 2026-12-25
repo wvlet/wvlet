@@ -25,9 +25,7 @@ import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.ConnectorCatalogEntry
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.model.DataType
@@ -202,7 +200,7 @@ object AccessCheck extends Phase("access-check"):
     PinnedCopyPrefix
   )
 
-  private def isStatementTable(name: String): Boolean =
+  private[analyzer] def isStatementTable(name: String): Boolean =
     val n = name.toLowerCase
     statementTablePrefixes.exists(n.startsWith)
 
@@ -976,33 +974,6 @@ object AccessCheck extends Phase("access-check"):
       case Some(n) =>
         ctx.connectorCatalog(n).map(_.catalog).orElse(ctx.catalog.builtInCatalog(n))
 
-  /**
-    * `show tables in <connector>[.<schema>]` and `show schemas in <connector>` as the names in the
-    * catalog of another connector of the profile, which the active engine can't list. None when the
-    * first name is not such a connector
-    */
-  def listConnector(s: Show)(using ctx: Context): Option[Relation] =
-    val parts =
-      if s.inExpr.isEmpty then
-        Nil
-      else
-        s.inExpr.nameParts
-    def entry: Option[ConnectorCatalogEntry] = parts
-      .headOption
-      .filterNot(_.equalsIgnoreCase(ctx.catalog.catalogName))
-      .flatMap(ctx.connectorCatalog)
-      .filter(e => e.site == CatalogSite.Connector && e.catalog.dbType != DBType.Wvlet)
-    (s.showType, parts) match
-      case (ShowType.tables, _ :: rest) if rest.size <= 1 =>
-        entry.map { e =>
-          val tables = e.catalog.listTableNames(rest.headOption.getOrElse(e.defaultSchema))
-          listing(s, tables.filterNot(isStatementTable).sorted.map(List(_)))
-        }
-      case (ShowType.schemas, c :: Nil) =>
-        entry.map(e => listing(s, e.catalog.listSchemaNames.sorted.map(List(c, _))))
-      case _ =>
-        None
-
   private def visibleTables(s: Show)(using ctx: Context): Seq[String] =
     val (catalog, schema) =
       (
@@ -1050,7 +1021,7 @@ object AccessCheck extends Phase("access-check"):
     names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
 
   // A relation of the given string rows with the columns `show` returns, filtered by its pattern
-  private def listing(s: Show, rows: Seq[List[String]]): Relation =
+  private[analyzer] def listing(s: Show, rows: Seq[List[String]]): Relation =
     val schema = s.relationType
     val kept   =
       s.likePattern match
