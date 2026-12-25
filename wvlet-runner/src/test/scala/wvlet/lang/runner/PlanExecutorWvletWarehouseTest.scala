@@ -332,6 +332,57 @@ class PlanExecutorWvletWarehouseTest extends WarehouseCases("warehouse"):
     )
   }
 
+  for (statement, columns, rows) <- Seq(
+      ("from t\nsave to t", "'id', 'name', 'extra'", "[1, 'a', 10], [2, 'b', 20]"),
+      ("from t\nselect *\nsave to t", "'id', 'name', 'extra'", "[1, 'a', 10], [2, 'b', 20]"),
+      ("from t\nwhere id = 1\ndelete", "'id', 'name', 'extra'", "[2, 'b', 20]"),
+      (
+        "append to t on id { from [[1, 'z']] as s(id, name) }",
+        "'id', 'name', 'extra'",
+        "[1, 'z', 10], [2, 'b', 20]"
+      ),
+      (
+        "append to t on id when matched then update name = 'z' { from [[1]] as s(id) }",
+        "'id', 'name', 'extra'",
+        "[1, 'z', 10], [2, 'b', 20]"
+      ),
+      (
+        "append to t { from [[3, 'c']] as s(id, name) }",
+        "'id', 'name', 'extra'",
+        "[1, 'a', 10], [2, 'b', 20], [3, 'c', null]"
+      ),
+      (
+        "reshape t { add more: int }",
+        "'id', 'name', 'extra', 'more'",
+        "[1, 'a', 10, null], [2, 'b', 20, null]"
+      )
+    )
+  do
+    test(s"keep a column that another session added: ${statement.replace('\n', ' ')}") {
+      val w = newWarehouse()
+      run(w, "from [[1, 'a'], [2, 'b']] as t(id, name)\nsave to t")
+      inSession(w) { q =>
+        q("from t\ntest _.columns should be ['id', 'name']")
+        run(
+          w,
+          """reshape t { add extra: int }
+            |append to t on id {
+            |  from [[1, 'a', 10], [2, 'b', 20]] as s(id, name, extra)
+            |}""".stripMargin
+        )
+        q(statement)
+      }
+      run(
+        w,
+        s"""from t
+           |order by id
+           |test _.columns should be [${columns}]
+           |test _.rows should be [${rows}]""".stripMargin
+      )
+    }
+
+  end for
+
   test("append without the constraints another session dropped") {
     val w = newWarehouse()
     run(

@@ -130,6 +130,11 @@ object LogBranches:
         )
     storage.delete(metadataPath(name))
 
+  /** Removes `branch`, which can't be opened, also when other branches start from it */
+  def discard(storage: LogStorage, branch: LogBranch): Unit =
+    if read(storage, branch.name).exists(_.id == branch.id) then
+      storage.delete(metadataPath(branch.name))
+
   private def require(storage: LogStorage, name: String): LogBranch = read(storage, name).getOrElse(
     throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}")
   )
@@ -148,12 +153,19 @@ object LogBranches:
       val branch = lookup(name).getOrElse(
         throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}")
       )
-      val parent = storage(root, branch.parent, lookup)
-      if branch.parent != Main && !lookup(branch.parent).exists(_.id == branch.parentId) then
+      if !hasParent(branch, lookup) then
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(s"The parent ${branch.parent} of branch ${name} was dropped")
+      val parent = storage(root, branch.parent, lookup)
       BranchLogStorage(root, folder(name, branch.id), branch.forkSeq, parent)
+
+  /**
+    * Whether the branch that `branch` starts from is still there. Ids are never used again, so a
+    * branch without its parent can't be opened any more
+    */
+  def hasParent(branch: LogBranch, lookup: String => Option[LogBranch]): Boolean =
+    branch.parent == Main || lookup(branch.parent).exists(_.id == branch.parentId)
 
   private def encode(b: LogBranch): Array[Byte] =
     val json =
