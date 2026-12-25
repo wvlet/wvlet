@@ -11,6 +11,7 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
@@ -30,7 +31,10 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
 
   private def engine = profile.defaultEngine
 
-  private def createCompiler(parseOnly: Boolean = false): Compiler =
+  private def createCompiler(
+      parseOnly: Boolean = false,
+      engineSession: Option[WvletEngineSession] = None
+  ): Compiler =
     val options = CompilerOptions(
       sourceFolders = List(opt.workFolder),
       workEnv = WorkEnv(opt.workFolder),
@@ -45,14 +49,21 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       Compiler.parseOnly(options)
     else
       val compiler = Compiler(options)
-      if WvletEngineSession.isInProcess(engine) then
-        WvletEngineSession.typeFilesWithEngine(
-          compiler,
-          opt.workFolder,
-          WvletEngineSession.readsBinaryAsString(engine)
-        )
-        WvletEngineSession.registerHostedCatalogs(compiler, engine)
+      engineSession match
+        case Some(session) =>
+          ModelBuildPlan.setSourceCatalog(compiler, session.catalog)
+          session.registerHostedCatalogs(compiler)
+        case None if WvletEngineSession.isInProcess(engine) =>
+          WvletEngineSession.typeFilesWithEngine(
+            compiler,
+            opt.workFolder,
+            WvletEngineSession.readsBinaryAsString(engine)
+          )
+          WvletEngineSession.registerHostedCatalogs(compiler, engine)
+        case None =>
       compiler
+
+  end createCompiler
 
   private def getInputUnit(forSQL: Boolean): CompilationUnit =
     (opt.file, opt.query) match
@@ -84,11 +95,13 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
 
   /**
     * Compile for execution: unlike [[generateSQL]], the debug path stays enabled so `test` and
-    * `debug` statements are planned and evaluated by the runner.
+    * `debug` statements are planned and evaluated by the runner. The source tables of
+    * `engineSession`, the session that runs the query, type the query and the models it reads, as
+    * they do in a build.
     */
-  def compileForRun: (CompilationUnit, Context) =
+  def compileForRun(engineSession: Option[WvletEngineSession]): (CompilationUnit, Context) =
     val inputUnit     = getInputUnit(forSQL = false)
-    val compiler      = createCompiler()
+    val compiler      = createCompiler(engineSession = engineSession)
     val compileResult = compiler.compileSingleUnit(inputUnit)
     compileResult.reportAllErrors
     val ctx = compileResult

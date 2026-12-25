@@ -517,11 +517,7 @@ object ModelBuildPlan extends LogSupport:
     val typesFiles = inProcess && dbType == DBType.Wvlet
     sources match
       case Some(catalog) =>
-        // The units are parsed before the typer looks up the first table
-        lazy val targets = targetsOf(compiler)
-        compiler.setDefaultCatalog(
-          BuildSourceCatalog(catalog, t => targets.contains(relationOf(t, compiler)))
-        )
+        setSourceCatalog(compiler, catalog)
       case None if typesFiles =>
         WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
       case None =>
@@ -628,6 +624,18 @@ object ModelBuildPlan extends LogSupport:
     t.schema.getOrElse(compiler.getDefaultSchema).toLowerCase,
     t.name.toLowerCase
   )
+
+  /**
+    * Let `compiler` type the source tables of its models with the default engine's `catalog`, as a
+    * build does: the tables that the models persist to stay unknown. The definition of a model is
+    * the same only when it is compiled with the same types
+    */
+  private[lang] def setSourceCatalog(compiler: Compiler, catalog: Catalog): Unit =
+    // The units are parsed before the typer looks up the first table
+    lazy val targets = targetsOf(compiler)
+    compiler.setDefaultCatalog(
+      BuildSourceCatalog(catalog, t => targets.contains(relationOf(t, compiler)))
+    )
 
   /** The relations that the models of the parsed units persist to on the default engine */
   private def targetsOf(compiler: Compiler): Set[(String, String, String)] =
