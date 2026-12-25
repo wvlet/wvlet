@@ -900,7 +900,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     else
       if deletes.nonEmpty then
         val pending        = RowDeletes(deletes.map((r, n) => cast(r) -> n))
-        val (parts, close) = wh(name).parts(name, schema)
+        val listed         = wh(name).readNow(name).toSeq
+        val (parts, close) = wh(name).parts(name, schema, reads = listed)
         try
           val touched =
             parts
@@ -925,11 +926,13 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 name,
                 schema,
                 touched.map(_._1),
-                Seq(ZSet.batchOf(schema, touched.flatMap(_._2)))
+                Seq(ZSet.batchOf(schema, touched.flatMap(_._2))),
+                reads = listed
               )
             )
         finally
           close()
+        end try
       end if
       val added = inserts
         .filter(_.size > 0)
@@ -984,7 +987,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     if deletes.isEmpty && added.isEmpty then
       catalog.get(name)
     else
-      val (parts, close) = wh(name).parts(name, schema, keyFilter)
+      val listed         = wh(name).readNow(name).toSeq
+      val (parts, close) = wh(name).parts(name, schema, keyFilter, listed)
       try
         val touched = parts.flatMap { part =>
           val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
@@ -995,7 +999,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if added.isEmpty then
             catalog.get(name)
           else
-            register(wh(name).insertUnmatched(name, schema, written(added), keyFilter))
+            register(wh(name).insertUnmatched(name, schema, written(added), keyFilter, listed))
         else
           register(
             wh(name).replaceFiles(
@@ -1003,7 +1007,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               schema,
               touched.map(_._1),
               ZSet.batchOf(schema, touched.flatMap(_._2)) +: written(added),
-              keyFilter
+              keyFilter,
+              listed
             )
           )
       finally

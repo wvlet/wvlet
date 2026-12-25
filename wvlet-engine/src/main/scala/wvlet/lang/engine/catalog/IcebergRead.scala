@@ -23,6 +23,7 @@ import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
 
+import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
 /** The Iceberg table at `path` as a query read it; no state when there was no table */
@@ -38,12 +39,119 @@ private[engine] case class IcebergState(
   def hasColumnsOf(other: IcebergState): Boolean =
     table == other.table && schemaId == other.schemaId
 
+/**
+  * The Iceberg table at `path` as a write that replaces some of its files listed them, with the
+  * number of delete files it had, if known. Unlike an [[IcebergRead]], it conflicts only with a
+  * commit that may delete rows of files that stay in the table
+  */
+private[engine] case class IcebergListing(
+    path: String,
+    state: IcebergState,
+    deleteFiles: Option[Long]
+) extends TableRead
+
 private[engine] object IcebergRead:
-  // `v3.metadata.json`, `v3.gz.metadata.json`, or `00003-<uuid>.metadata.json`
-  private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json""".r
+  // `v3.metadata.json`, `00003-<uuid>.metadata.json`, or compressed: `v3.gz.metadata.json`, and
+  // `v3.metadata.json.gz` of older writers
+  private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json(?:\.gz)?""".r
 
   /** The state of the table at the local `path`, from its newest metadata file */
-  def stateOf(path: String): Option[IcebergState] =
+  def stateOf(path: String): Option[IcebergState] = newestMetadata(path).map(_.state)
+
+  /** The listing of the table at the local `path` that starts now */
+  def listingOf(path: String): Option[IcebergListing] = newestMetadata(path).map(m =>
+    IcebergListing(path, m.state, m.deleteFiles)
+  )
+
+  /** Fail if a commit after one of `listings` may have deleted rows of the files that it listed */
+  def checkNoDeletesSince(name: String, path: String, listings: Seq[IcebergListing]): Unit =
+    if listings.nonEmpty then
+      val now = newestMetadata(path)
+      if listings.exists(l => !now.exists(_.keepsRowsOf(l))) then
+        throw changedMeanwhile(name)
+
+  // A metadata file, with its content unless that can't be read
+  private class Metadata(file: String, content: Option[JSONObject]):
+    private def long(o: JSONObject, key: String): Option[Long] = o
+      .get(key)
+      .collect { case JSONLong(v) =>
+        v
+      }
+
+    private def string(o: JSONObject, key: String): Option[String] = o
+      .get(key)
+      .collect { case JSONString(v) =>
+        v
+      }
+
+    val state: IcebergState =
+      content match
+        case Some(m) =>
+          IcebergState(
+            string(m, "table-uuid").getOrElse(file),
+            long(m, "current-schema-id"),
+            long(m, "current-snapshot-id")
+          )
+        case None =>
+          // Not readable, or deleted since: any later metadata file is another state
+          IcebergState(file, None, None)
+
+    private lazy val snapshots: Map[Long, JSONObject] =
+      content
+        .flatMap(_.get("snapshots"))
+        .toSeq
+        .collect { case JSONArray(ss) =>
+          ss
+        }
+        .flatten
+        .collect { case s: JSONObject =>
+          s
+        }
+        .flatMap(s => long(s, "snapshot-id").map(_ -> s))
+        .toMap
+
+    private def summaryOf(snapshot: JSONObject): Option[JSONObject] = snapshot
+      .get("summary")
+      .collect { case s: JSONObject =>
+        s
+      }
+
+    private def count(snapshot: JSONObject, key: String): Option[Long] = summaryOf(snapshot)
+      .flatMap(string(_, key))
+      .flatMap(_.toLongOption)
+
+    /** The delete files of the current snapshot, if its summary tells */
+    def deleteFiles: Option[Long] = state
+      .snapshotId
+      .flatMap(snapshots.get)
+      .flatMap(count(_, "total-delete-files"))
+
+    // Counts are optional in a summary, so one without any may hide deletes
+    private def addsNoDeletes(snapshot: JSONObject): Boolean =
+      summaryOf(snapshot).flatMap(string(_, "operation")).contains("append") ||
+        count(snapshot, "total-delete-files").isDefined &&
+        count(snapshot, "added-delete-files").forall(_ == 0)
+
+    /** Whether each file of `l` that is still in the table has the rows it had then */
+    def keepsRowsOf(l: IcebergListing): Boolean =
+      @tailrec
+      def onlyAdded(id: Option[Long]): Boolean =
+        id == l.state.snapshotId || {
+          id.flatMap(snapshots.get) match
+            case Some(s) if addsNoDeletes(s) =>
+              onlyAdded(long(s, "parent-snapshot-id"))
+            case _ =>
+              false
+        }
+      state == l.state ||
+      // Also when the snapshots in between have expired
+      l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
+      // Without its content, a metadata file has no snapshot id either
+      l.state.snapshotId.isDefined && onlyAdded(state.snapshotId)
+
+  end Metadata
+
+  private def newestMetadata(path: String): Option[Metadata] =
     val folder = s"${path.stripSuffix("/")}/metadata"
     val files  =
       if SourceIO.isDirectory(folder) then
@@ -60,33 +168,23 @@ private[engine] object IcebergRead:
       }
       .maxByOption(_._1)
       .map { (_, file) =>
-        try
-          JSON.parse(SourceIO.readAsString(file)) match
-            case m: JSONObject =>
-              def long(key: String): Option[Long] = m
-                .get(key)
-                .collect { case JSONLong(v) =>
-                  v
-                }
-              val uuid = m
-                .get("table-uuid")
-                .collect { case JSONString(v) =>
-                  v
-                }
-              IcebergState(
-                uuid.getOrElse(file),
-                long("current-schema-id"),
-                long("current-snapshot-id")
-              )
-            case _ =>
-              IcebergState(file, None, None)
-        catch
-          // Compressed, or deleted since: any later metadata file is another state
-          case NonFatal(_) =>
-            IcebergState(file, None, None)
+        val content =
+          try
+            val text =
+              if file.endsWith(".gz") || file.endsWith(".gz.metadata.json") then
+                SourceIO.readGzipAsString(file)
+              else
+                SourceIO.readAsString(file)
+            Some(JSON.parse(text)).collect { case m: JSONObject =>
+              m
+            }
+          catch
+            case NonFatal(_) =>
+              None
+        Metadata(file, content)
       }
 
-  end stateOf
+  end newestMetadata
 
   /** The read of the Iceberg table in the local folder `path`, or None if there is none */
   def ofFolder(path: String): Option[IcebergRead] = stateOf(path).map(state =>

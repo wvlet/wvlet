@@ -30,12 +30,15 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.GZIPOutputStream
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -88,7 +91,7 @@ class IcebergConcurrentCommandsTest extends UniTest:
     override def parts(
         key: String,
         schema: Schema,
-        filter: Option[wvlet.uni.cloud.parquet.ParquetFilter],
+        filter: Option[ParquetFilter],
         reads: Seq[TableRead]
     ): (Seq[DataFilePart], () => Unit) =
       interruptOnce()
@@ -240,7 +243,7 @@ class IcebergConcurrentCommandsTest extends UniTest:
             schema: Schema,
             files: Seq[String],
             batches: Seq[Batch],
-            filter: Option[wvlet.uni.cloud.parquet.ParquetFilter],
+            filter: Option[ParquetFilter],
             reads: Seq[TableRead]
         ): ManagedTable =
           other.replace("t", schema, IcebergConcurrentCommandsTest.this.batches(1L -> 11L))
@@ -325,6 +328,178 @@ class IcebergConcurrentCommandsTest extends UniTest:
     engine.catalog.register(src)
     TableWriter(engine, _ => Some(w)).appendTo("t", scan("src"))
     contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
+  }
+
+  /** Runs `other` once, after a command read the files it rewrites and before it replaces them */
+  private class BeforeReplace(root: String, keep: Option[Int], other: () => Unit)
+      extends IcebergWarehouse(root, keepSnapshots = keep):
+    override def replaceFiles(
+        key: String,
+        schema: Schema,
+        files: Seq[String],
+        batches: Seq[Batch],
+        filter: Option[ParquetFilter],
+        reads: Seq[TableRead]
+    ): ManagedTable =
+      other()
+      super.replaceFiles(key, schema, files, batches, filter, reads)
+
+  // Each changes the row of key 1
+  private val rewrites: Seq[(String, TableWriter => Any)] = Seq(
+    "delete" -> (
+      _.delete(
+        "t",
+        Filter(
+          scan("t"),
+          Eq(UnquotedIdentifier("k", NoSpan), LongLiteral(1, "1", NoSpan), NoSpan),
+          NoSpan
+        )
+      )
+    ),
+    "keyed append" -> (_.appendTo("t", scan("src"), keys = Seq("k"))),
+    "merge"        -> (
+      _.mergeInto(
+        "t",
+        "t",
+        scan("src"),
+        Seq("k"),
+        Seq(MergeClause(MergeKind.Matched, None, MergeAction.Update(Nil), NoSpan))
+      )
+    ),
+    "change of an incremental model" ->
+      (_.applyChanges("t", schema, Nil, Seq(IndexedSeq(1L, 10L) -> 1L))),
+    "keyed change of an incremental model" ->
+      (_.applyChanges("t", schema, Nil, Seq(IndexedSeq(1L, 10L) -> 1L), keys = Seq("k")))
+  )
+
+  // As an engine that deletes merge-on-read does: a delete file, and the data file stays
+  private def deleteByFile(root: String, k: Long): Unit =
+    Iceberg.deleteRows(IcebergWarehouse(root).pathOf("t"), ParquetFilter.col("k") === k) shouldBe 1L
+
+  private def keysOf(root: String): Seq[Any] = contentOf(root).map(_.head)
+
+  // Rows 1 to 4 in one file, and the row that changes key 1
+  private def rewrittenTable(): String =
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, batches(1L -> 10L, 2L -> 20L, 3L -> 30L, 4L -> 40L))
+    w.replace("src", schema, batches(1L -> 11L))
+    root
+
+  for
+    (command, run) <- rewrites
+    deletedBefore  <- Seq(false, true)
+  do
+    val table =
+      if deletedBefore then
+        "a table with delete files"
+      else
+        "a table"
+    test(
+      s"should not bring back rows of ${table} that another engine deletes during a ${command}"
+    ) {
+      val root = rewrittenTable()
+      if deletedBefore then
+        deleteByFile(root, 2)
+      var after = Seq.empty[Seq[Any]]
+      val w     = BeforeReplace(
+        root,
+        None,
+        { () =>
+          deleteByFile(root, 3)
+          after = contentOf(root)
+        }
+      )
+      val e = intercept[WvletLangException](run(writerOf(w)))
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root) shouldBe after
+      // Run again, the command keeps the delete
+      run(writerOf(IcebergWarehouse(root)))
+      keysOf(root).contains(3L) shouldBe false
+      keysOf(root).contains(4L) shouldBe true
+    }
+
+    test(s"should commit a ${command} of ${table} beside an append") {
+      val root = rewrittenTable()
+      if deletedBefore then
+        deleteByFile(root, 2)
+      val w = BeforeReplace(
+        root,
+        None,
+        () => IcebergWarehouse(root).append("t", schema, batches(9L -> 90L))
+      )
+      run(writerOf(w))
+      keysOf(root).contains(9L) shouldBe true
+      keysOf(root).contains(2L) shouldBe !deletedBefore
+    }
+
+  end for
+
+  // Compresses the newest metadata file, as some engines write them
+  private def compressMetadata(root: String, nameOf: String => String): Unit =
+    val folder = Path.of(IcebergWarehouse(root).pathOf("t"), "metadata")
+    val names  = Files.list(folder).iterator.asScala.map(_.getFileName.toString).toSeq
+    val newest =
+      names
+        .collect {
+          case s"v${v}.metadata.json" if v.forall(_.isDigit) =>
+            v.toInt
+        }
+        .max
+    val plain = folder.resolve(s"v${newest}.metadata.json")
+    val out   = GZIPOutputStream(Files.newOutputStream(folder.resolve(nameOf(s"v${newest}"))))
+    try out.write(Files.readAllBytes(plain))
+    finally out.close()
+    Files.delete(plain)
+
+  for
+    nameOf  <- Seq[String => String](v => s"${v}.gz.metadata.json", v => s"${v}.metadata.json.gz")
+    deletes <- Seq(true, false)
+  do
+    val change =
+      if deletes then
+        "deletes"
+      else
+        "appends"
+    test(s"should see the ${change} of another engine in metadata files like ${nameOf("v3")}") {
+      val root = rewrittenTable()
+      deleteByFile(root, 2)
+      compressMetadata(root, nameOf)
+      val w = BeforeReplace(
+        root,
+        None,
+        { () =>
+          if deletes then
+            deleteByFile(root, 3)
+          else
+            IcebergWarehouse(root).append("t", schema, batches(9L -> 90L))
+          compressMetadata(root, nameOf)
+        }
+      )
+      def run() = rewrites.head._2(writerOf(w))
+      if deletes then
+        intercept[WvletLangException](run()).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        keysOf(root) shouldBe Seq(1L, 4L)
+      else
+        run()
+        keysOf(root) shouldBe Seq(3L, 4L, 9L)
+    }
+
+  end for
+
+  test("should commit a delete beside appends that expired the snapshot it read") {
+    val root = rewrittenTable()
+    val w    = BeforeReplace(
+      root,
+      Some(1),
+      { () =>
+        val other = IcebergWarehouse(root, keepSnapshots = Some(1))
+        other.append("t", schema, batches(8L -> 80L))
+        other.append("t", schema, batches(9L -> 90L))
+      }
+    )
+    rewrites.head._2(writerOf(w))
+    keysOf(root) shouldBe Seq(2L, 3L, 4L, 8L, 9L)
   }
 
   /** Runs `query` with `other` committing once a scan of `src`, which it joins, starts */
