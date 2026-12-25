@@ -62,6 +62,18 @@ object ModelKeys:
     else
       declaredColumns(m)(using definingContext(m)).filter(_.primaryKey).map(_.columnName.leafName)
 
+  /** The constraints that the declarations a model extends put on its columns */
+  case class Constraints(key: List[String], unique: List[String], notNull: List[String])
+
+  def constraintsOf(m: ModelDef)(using ctx: Context): Constraints =
+    val columns =
+      if m.parents.isEmpty then
+        Nil
+      else
+        declaredColumns(m)(using definingContext(m))
+    def names(f: ColumnDef => Boolean) = columns.filter(f).map(_.columnName.leafName)
+    Constraints(names(_.primaryKey), names(_.unique), names(_.notNull))
+
   private def definingContext(m: ModelDef)(using ctx: Context): Context =
     m.symbol.symbolInfo match
       case i: ModelSymbolInfo if !i.compilationUnit.isEmpty =>

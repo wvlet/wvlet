@@ -30,7 +30,8 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
    (`target/compiled/...`) and `wvlet run -w <folder> "from <name>"` on the same data. Sort both
    before comparing.
 7. Build: `wvlet build -w <folder>`. The wvlet engine stores no views, so it inlines `view` models
-   into the models that read them; build with `-t duckdb` to create real views.
+   into the models that read them; build with `-t duckdb` to create real views. The build also runs
+   `tests/` on the built rows and fails when a test does.
 
 ## Mappings
 

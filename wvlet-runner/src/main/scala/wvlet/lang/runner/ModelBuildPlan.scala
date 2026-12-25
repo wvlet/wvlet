@@ -41,6 +41,13 @@ import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.pipeline.ModelOrder
 import wvlet.lang.compiler.pipeline.ModelGraph
+import wvlet.lang.compiler.pipeline.ModelTest
+import wvlet.lang.compiler.pipeline.ModelTests
+import wvlet.lang.api.Span
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.StageDef
 import wvlet.lang.compiler.typer.ColumnNotFound
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
@@ -64,6 +71,8 @@ import scala.collection.mutable
   *   The compilation unit that defines each model
   * @param typesFiles
   *   Whether the in-process engine types the files that the models read
+  * @param tests
+  *   The data tests to run on the built rows
   */
 case class ModelBuildPlan(
     unit: CompilationUnit,
@@ -72,8 +81,96 @@ case class ModelBuildPlan(
     selected: List[BuildModel],
     flow: FlowDef,
     unitOf: Map[String, CompilationUnit],
-    typesFiles: Boolean
+    typesFiles: Boolean,
+    tests: List[ModelTest] = Nil
 ):
+  private lazy val gates: Map[String, List[ModelTest]] = ModelTests.gates(tests, graph, selected)
+
+  /** The tests that must pass before a model is built */
+  def gatesOf(m: BuildModel): List[ModelTest] = gates.getOrElse(m.name, Nil)
+
+  /**
+    * The selected models in build order, each followed by the tests that have all their models by
+    * then. The models that wait for a test come after it
+    */
+  lazy val steps: List[BuildModel | ModelTest] =
+    val order          = selected.map(_.name).zipWithIndex.toMap
+    val (first, later) = tests
+      .map(t => t -> t.upstreams.flatMap(m => order.get(m.name)).maxOption)
+      .partition(_._2.isEmpty)
+    first.map(_._1) ++
+      selected.flatMap(m =>
+        m ::
+          later.collect {
+            case (t, i) if i.contains(order(m.name)) =>
+              t
+          }
+      )
+
+  /** [[flow]] with a stage per test, which the models built on the tested rows wait for */
+  def flowWithTests: FlowDef =
+    def refs(names: List[String]) = names.map(UnquotedIdentifier(_, Span.NoSpan))
+    val models                    = flow.stages.map(s => s.name.name -> s).toMap
+    val names                     = selected.map(_.name).toSet
+    flow.copy(stages =
+      steps.map {
+        case m: BuildModel =>
+          val stage = models(m.name)
+          stage.copy(dependsOn = stage.dependsOn ++ refs(gatesOf(m).map(_.name)))
+        case t: ModelTest =>
+          StageDef(
+            name = Name.termName(t.name),
+            inputRefs = Nil,
+            dependsOn = refs(t.upstreams.map(_.name).filter(names.contains)),
+            trigger = None,
+            config = Nil,
+            body = Some(t.statement),
+            span = t.statement.span,
+            engine = t.engine.map(UnquotedIdentifier(_, Span.NoSpan))
+          )
+      }
+    )
+
+  /**
+    * The plan without the tests that can't run, with a warning for each: those reading a model that
+    * is neither selected nor built, or models of several engines
+    */
+  def withRunnableTests(workEnv: WorkEnv)(isBuilt: BuildModel => Boolean): ModelBuildPlan =
+    val names                                = selected.map(_.name).toSet
+    val built                                = mutable.Map.empty[String, Boolean]
+    def reason(t: ModelTest): Option[String] =
+      if t.engines.size > 1 then
+        Some("it reads models of several engines")
+      else
+        t.upstreams
+          .find(m => !names.contains(m.name) && !built.getOrElseUpdate(m.name, isBuilt(m)))
+          .map(m => s"model ${m.name} is not built yet")
+    copy(tests =
+      tests.filter { t =>
+        val skipped = reason(t)
+        skipped.foreach(r => workEnv.warn(s"Skipped test ${t.name}: ${r}"))
+        skipped.isEmpty
+      }
+    )
+
+  /** The build result, telling the tests from the models */
+  def withTestResults(result: FlowExecutionResult, run: ModelTestRun): FlowExecutionResult =
+    val names = tests.map(_.name).toSet
+    result.copy(stageResults =
+      result
+        .stageResults
+        .map {
+          case r if names.contains(r.name) =>
+            r.copy(
+              isTest = true,
+              table = None,
+              action = run.warningOf(r.name).map(m => s"warning: ${m}")
+            )
+          case r =>
+            r
+        }
+    )
+
   def context: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
 
   /**
@@ -249,7 +346,8 @@ object ModelBuildPlan:
       profile: Profile,
       workFolder: String,
       workEnv: WorkEnv,
-      selectors: List[String]
+      selectors: List[String],
+      runsTests: Boolean = true
   ): ModelBuildPlan =
     val engine = profile.defaultEngine
     BuildSourceCatalog.withCatalogOf(profile, workEnv) { sources =>
@@ -262,14 +360,16 @@ object ModelBuildPlan:
         binaryAsString = WvletEngineSession.readsBinaryAsString(engine),
         schemaFiles = profile.schemaFiles,
         sources = sources,
-        defaultSchema = engine.schema
+        defaultSchema = engine.schema,
+        runsTests = runsTests
       )
     }
 
   /**
     * Compile the work folder and plan a build of the selected models. `sources` types the tables
     * that they read, and without it, the wvlet engine types the data files they read when it runs
-    * `inProcess`, rather than on a remote server, with its `binaryAsString`
+    * `inProcess`, rather than on a remote server, with its `binaryAsString`. The plan has the data
+    * tests of the models when it `runsTests`
     */
   def plan(
       workFolder: String,
@@ -280,7 +380,8 @@ object ModelBuildPlan:
       binaryAsString: Boolean = false,
       schemaFiles: Seq[String] = Nil,
       sources: Option[Catalog] = None,
-      defaultSchema: Option[String] = None
+      defaultSchema: Option[String] = None,
+      runsTests: Boolean = true
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
@@ -289,7 +390,7 @@ object ModelBuildPlan:
         workEnv = workEnv,
         schema = defaultSchema,
         dbType = dbType
-      ).withSchemaFiles(schemaFiles)
+      ).withSchemaFiles(schemaFiles).withCompileTestQueries(runsTests)
     )
     val typesFiles = inProcess && dbType == DBType.Wvlet
     sources match
@@ -310,9 +411,48 @@ object ModelBuildPlan:
         throw e
       case _ =>
         throw compileResult.failureException
-    of(compileResult, selectors, typesFiles)
+    val planned = of(compileResult, selectors, typesFiles)
+    if runsTests then
+      planned.copy(tests = testsOf(planned, workFolder))
+    else
+      planned
 
   end plan
+
+  /** The data tests to run with the selected models of a plan */
+  private def testsOf(plan: ModelBuildPlan, workFolder: String): List[ModelTest] =
+    given Context                                         = plan.context
+    val graph                                             = plan.graph
+    def place(unit: CompilationUnit)(r: Relation): String =
+      val file = unit.sourceFile.relativeFilePath.stripPrefix(s"${workFolder}/").stripPrefix("./")
+      s"${file}:${unit.sourceFile.offsetToLine(r.span.start) + 1}"
+    val queries = ModelTests.select(
+      plan
+        .compileResult
+        .units
+        .filterNot(_.isPreset)
+        .flatMap(u => ModelTests.of(u, graph)(place(u))),
+      graph,
+      plan.selected
+    )
+    queries.foreach(t => checkColumns(t.unit, t.statement.span, s"test ${t.name}"))
+    val constraints = plan
+      .selected
+      .map(_.model)
+      .flatMap(m => m :: graph.inlinedInto(m))
+      .distinctBy(_.name.name)
+      .flatMap(ModelTests.constraintsOf)
+    val constraintTests =
+      if constraints.isEmpty then
+        Nil
+      else
+        val unit   = CompilationUnit(ModelTests.constraintSource(constraints))
+        val result = plan.compileResult.compiler.compileSingleUnit(unit)
+        result.reportAllErrors
+        ModelTests.constraintTests(constraints, unit, graph)
+    constraintTests ++ queries
+
+  end testsOf
 
   /** The catalog, schema, and name of a relation on the default engine, as engines match them */
   private def relationOf(t: TableName, compiler: Compiler): (String, String, String) = (
@@ -356,21 +496,21 @@ object ModelBuildPlan:
       .map(_.model)
       .flatMap(m => m :: graph.inlinedInto(m))
       .distinctBy(_.name.name)
-    inlined.foreach { m =>
-      unitOf
-        .get(m.name.name)
-        .foreach { unit =>
-          unit
-            .typerErrors
-            .collectFirst {
-              case e: ColumnNotFound if m.span.start <= e.span.start && e.span.start < m.span.end =>
-                val ctx = summon[Context].withCompilationUnit(unit)
-                throw StatusCode
-                  .COLUMN_NOT_FOUND
-                  .newException(s"model ${m.name.name}: ${e.message}", e.sourceLocation(using ctx))
-            }
-        }
-    }
+    inlined.foreach(m =>
+      unitOf.get(m.name.name).foreach(checkColumns(_, m.span, s"model ${m.name.name}"))
+    )
+
+  /** Fail when the part `span` of a unit, called `name`, reads a column that its input lacks */
+  private def checkColumns(unit: CompilationUnit, span: Span, name: String)(using Context): Unit =
+    unit
+      .typerErrors
+      .collectFirst {
+        case e: ColumnNotFound if span.start <= e.span.start && e.span.start < span.end =>
+          val ctx = summon[Context].withCompilationUnit(unit)
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(s"${name}: ${e.message}", e.sourceLocation(using ctx))
+      }
 
   /** Plan a build of the selected models of a compiled work folder */
   private def of(

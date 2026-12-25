@@ -83,6 +83,9 @@ private[runner] trait FlowStageEngine:
       using Context
   ): Unit
 
+  /** At most `rowLimit` rows of the query, with the count of all */
+  def query(query: Relation, rowLimit: Int)(using Context): TableRows
+
   /** Whether the query returns at least one row */
   def hasRows(query: Relation)(using Context): Boolean
 
@@ -277,6 +280,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         // A count could scan the whole table on other engines (e.g. Trino, Hive)
         None
 
+  override def query(query: Relation, rowLimit: Int)(using ctx: Context): TableRows =
+    val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
+    SqlTableRows.query(db, sql, rowLimit)(using ctx.queryProgressMonitor)
+
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val poll = s"""select 1 from (\n${sql}\n) as "__wv_sensor" limit 1"""
@@ -406,6 +413,10 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       rows: List[List[Any]]
   )(using Context): Unit = locked(
     session.scratch(session.replaceTableWithRows(table, columns, rows))
+  )
+
+  override def query(query: Relation, rowLimit: Int)(using Context): TableRows = locked(
+    session.execute(query, rowLimit)
   )
 
   override def hasRows(query: Relation)(using Context): Boolean = locked(
