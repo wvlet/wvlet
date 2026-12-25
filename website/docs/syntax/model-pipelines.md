@@ -650,8 +650,8 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
-| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends, and `test` queries for the others |
-| Test `severity` | [`test_severity: 'warn'`](#data-tests) on the model |
+| Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests), which `wvlet import dbt` writes |
+| Test `severity` | [`test_severity: 'warn'`](#data-tests), set per model |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()`, `env_var()` | Flow parameters. Model variables are planned |
