@@ -18,4 +18,5 @@
 ↓ HashAgg(keys=[], aggs=[agg:sum(#0)]) -> [__final_0:decimal(38,2)]
 ↓ Project(#0) -> [agg:sum(#50):decimal(38,2)]
 ↓ Project(#0) -> [Excess Discount Amount:decimal(38,2)]
+↓ TopRows(#0, limit=100) -> [Excess Discount Amount:decimal(38,2)]
 ↓ Sort[parallelism=N](#0, limit=100) -> [Excess Discount Amount:decimal(38,2)]

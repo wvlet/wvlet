@@ -46,5 +46,6 @@
 ↙ HashJoin[Inner](#0 = #1) -> [r_reason_sk_rep:long, agg:avg(#21):double, agg:avg(#57):double, agg:avg(#55):double, r_reason_desc:string, r_reason_sk_rep:long]
 ↓ Project(#4, #1, #2, #3) -> [r_reason_desc:string, agg:avg(#21):double, agg:avg(#57):double, agg:avg(#55):double]
 ↓ Project(substring(#0,lit(1:long),lit(20:long)), #1, #2, #3) -> [SUBSTRING(r_reason_desc, 1, 20):string, avg1:double, avg2:double, avg(wr_fee):double]
+↓ TopRows(#0, #1, #2, #3, limit=100) -> [SUBSTRING(r_reason_desc, 1, 20):string, avg1:double, avg2:double, avg(wr_fee):double]
 ↓ Morsel[parallelism=N] -> [SUBSTRING(r_reason_desc, 1, 20):string, avg1:double, avg2:double, avg(wr_fee):double]
 ↓ Sort[parallelism=N](#0, #1, #2, #3, limit=100) -> [SUBSTRING(r_reason_desc, 1, 20):string, avg1:double, avg2:double, avg(wr_fee):double]

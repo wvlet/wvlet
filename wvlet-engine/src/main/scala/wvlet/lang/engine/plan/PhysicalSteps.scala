@@ -266,6 +266,7 @@ trait PhysicalSteps:
           parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
           boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
           aboveWindows = enabled(Optimization.ParallelAboveWindows),
+          topRowsBeforeSort = enabled(Optimization.TopRowsBeforeSort),
           configureJoin = configureJoin
         )
       else

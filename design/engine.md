@@ -136,6 +136,12 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 - It lowers to two operators that share a `SearchStatisticsSum`. `SearchMatchOp` indexes each batch in memory (`ScannedPostings`), adds the batch's statistics, and passes on the matching rows with a hidden last column, `__search_hits`: the row's length and phrase frequencies packed in a string. `SearchScoreOp` reads them all, as only then the statistics are complete, and replaces the hits with scores. Rows keep the input's order.
 - With `parallel_search` (no TPC plan has one), `SearchMatchOp` joins the morsel pipeline of its scan. With `search_top_k`, a sort with a limit whose first key is the score, descending, has `SearchScoreOp` drop the rows below the k-th best score, also through projections; ties stay, and the sort finishes.
 
+### Physical: sorts with a limit
+
+- With `top_rows_before_sort`, `Parallelizer` puts a `TopRowsOp` below a `SortOp` whose limit is at most a batch (4,096 rows), unless its input is `nearest` or a key is volatile (`order by random()`), since keys are computed again for the rows it keeps. It keeps the best rows it has read, and once it has as many as the limit, gathers only rows that sort before the last of them. It joins the morsel pipeline of its input, so the sort holds at most the limit's rows of each part instead of the whole input. It isn't work of its own: an aggregation without other work above it streams into one `TopRowsOp`, so that a spilled one is never held as a whole.
+- Ties keep the order of the input: `TopRowsOp` keeps the first of equal rows and returns its rows in input order, parts are read in order, and the sort is stable.
+- The limit has to reach the sort: `order by x limit 10` does, while a `select` between the two leaves a full sort.
+
 ### Physical: vector search
 
 - `nearest(column, query, k)` binds to `RuntimePlan.Nearest`, which holds the metric, the query vector, and k, evaluated when binding (`NearestSpec`): a subquery runs then, once, so the index, the tasks, and a cluster see a constant. No filter or limit moves below it, as the result depends on every row of the input.

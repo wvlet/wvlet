@@ -29,5 +29,6 @@
 ↙ Scan[Aggregate]() -> [ca_state:string, agg:count_star():long]
 ↓ Filter((#1>=lit(10:long))) -> [ca_state:string, agg:count_star():long]
 ↓ Project(#0, #1) -> [state:string, cnt:long]
+↓ TopRows(#1, #0, limit=100) -> [state:string, cnt:long]
 ↓ Morsel[parallelism=N] -> [state:string, cnt:long]
 ↓ Sort[parallelism=N](#1, #0, limit=100) -> [state:string, cnt:long]

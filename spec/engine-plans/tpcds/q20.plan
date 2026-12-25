@@ -14,5 +14,6 @@
   ↓ Window[parallelism=N](win:sum(#5) over(#3;;None)) -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), agg:sum(#23):decimal(38,2), __wv_win0:decimal(38,2)]
 ↙ Scan[Window]() -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), agg:sum(#23):decimal(38,2), __wv_win0:decimal(38,2)]
 ↓ Project(#0, #1, #2, #3, #4, #5, ((#5*lit(100.0000:decimal(7,4)))/#6)) -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), itemrevenue:decimal(38,2), revenueratio:double]
+↓ TopRows(#2, #3, #0, #1, #6, limit=100) -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), itemrevenue:decimal(38,2), revenueratio:double]
 ↓ Morsel[parallelism=N] -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), itemrevenue:decimal(38,2), revenueratio:double]
 ↓ Sort[parallelism=N](#2, #3, #0, #1, #6, limit=100) -> [i_item_id:string, i_item_desc:string, i_category:string, i_class:string, i_current_price:decimal(7,2), itemrevenue:decimal(38,2), revenueratio:double]
