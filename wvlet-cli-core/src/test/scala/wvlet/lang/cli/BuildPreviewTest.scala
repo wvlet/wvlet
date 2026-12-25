@@ -469,9 +469,14 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     )
     stateOf("done_orders").exists(_ == BuiltModelState.Unchanged) shouldBe false
     shop.build()
-    // Nothing of the log is left to tell which commit set the properties
+    // The table's own version tells it, also when nothing of the log is left
     val catalog = LogWarehouse.openOrCreate(s"${shop.dir}/target/lstore/main")
+    catalog.commit(Seq(CatalogOp.SetHorizon(catalog.head)))
     stateOf("done_orders") shouldBe Some(BuiltModelState.Unchanged)
+    runOn(
+      shop.dir,
+      "from [[9, 9, 1.0]] as t(order_id, customer_id, amount)\nappend to d.main.done_orders"
+    )
     catalog.commit(Seq(CatalogOp.SetHorizon(catalog.head)))
     stateOf("done_orders") shouldBe Some(BuiltModelState.Unknown)
   }

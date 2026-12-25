@@ -3074,7 +3074,10 @@ class WvletEngineSession private (
       t <- w.tableState(key)
       if w.transactionBase.exists(t.lastFileChange > _)
     do
-      w.setProperties(key, BuiltDefinition(fingerprint, buildStartedAt).properties)
+      w.setProperties(
+        key,
+        BuiltDefinition(fingerprint, buildStartedAt, tableVersionOf(t)).properties
+      )
 
   // The engine whose query writes a table or folder: with a cluster, its tasks write the files
   private def writeEngine(using Context): WvletEngine =
@@ -4029,18 +4032,20 @@ class WvletEngineSession private (
 
   /**
     * The definition that the last build of L-Store table `name` recorded. None when something else
-    * has written the table since, when the history that tells this has expired, or without a record
+    * has written the table since, or without a record of this version
     */
   def recordedDefinition(name: String): Option[BuiltDefinition] = recordedState(name)
     .filter(_.rules == IncrementalState.RulesVersion)
-    .map(s => BuiltDefinition(s.fingerprint, s.refreshedAtMillis))
+    .map(s => BuiltDefinition(s.fingerprint, s.refreshedAtMillis, s.table))
     .orElse {
       val key = tableKey(name)
       for
         w <- logOf(key)
         t <- w.tableState(key)
         d <- BuiltDefinition.fromProperties(t.properties)
-        if w.isSetWithLastFiles(key, BuiltDefinition.BuiltAtKey)
+        // A commit of something else during the build moved the version that the build recorded, and
+        // then the log tells, while it keeps the version before the build's
+        if d.table == tableVersionOf(t) || w.isSetWithLastFiles(key, BuiltDefinition.BuiltAtKey)
       yield d
     }
 
