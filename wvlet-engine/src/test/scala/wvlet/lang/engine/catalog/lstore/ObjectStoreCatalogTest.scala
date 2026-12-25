@@ -91,9 +91,9 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
 
     listings.clear()
     c.expire(Some(RetentionPolicy(0, 1)), later).files shouldBe 4
-    // Truncation and garbage collection list the branches once, and expiry twice: before it records
-    // the floors, and after, for the branches created since
-    listings.count(_ == "branches/") shouldBe 4
+    // Garbage collection lists the branches once. Expiry lists them twice, before it records the
+    // floors and after, for the branches created since, and truncation does so around its horizons
+    listings.count(_ == "branches/") shouldBe 5
     // Expiry finds the latest record by `retention/latest`; garbage collection lists them once
     listings.count(_ == "retention/") shouldBe 1
   }
@@ -139,7 +139,7 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
     requests.clear()
     c.expire(Some(RetentionPolicy(0, 1)), later)
     // Once per listing: a branch may be dropped and created again under its name between two
-    count("get", _.endsWith("/branch.json")) shouldBe 8
+    count("get", _.endsWith("/branch.json")) shouldBe 10
     count("list", isRootListing) shouldBe 1
   }
 

@@ -47,14 +47,39 @@ object CatalogTruncation extends LogSupport:
     val catalogs = CatalogExpiry.branchesOf(c, branches)
     val byName   = catalogs.map(b => b.branch -> b).toMap
     val ids      = branches.map(_.id).toSet
-    catalogs
-      .map { b =>
-        val readers = descendants(b.branch, branches).flatMap((d, cap) =>
-          byName.get(d.name).map(_ -> cap)
+    val prepared = catalogs.flatMap { b =>
+      val readers = descendants(b.branch, branches).flatMap((d, cap) =>
+        byName.get(d.name).map(_ -> cap)
+      )
+      prepare(b, readers, record, now - graceMillis, checks)
+    }
+    if prepared.isEmpty then
+      0
+    else
+      // A branch created since the listing may need the batches. The creator of one that this
+      // listing misses finds the horizons and the roots, which are there by now, when it checks its
+      // fork (`truncation_sees`)
+      val current = LogBranches.list(c.database, LogCatalog.parallelCalls)
+      prepared
+        .filterNot(t =>
+          descendants(t.branch.branch, current).exists((r, cap) =>
+            !ids.contains(r.id) && cap < t.branch.forkStart(cap)
+          )
         )
-        truncateBranch(b, readers, ids, record, now - graceMillis, checks)
-      }
-      .sum
+        .map(delete)
+        .sum
+    end if
+
+  end truncate
+
+  // Batches of `branch` to delete, whose `roots`, its own and one per reader, are in storage
+  private case class Prepared(
+      branch: LogCatalog,
+      readers: Seq[LogCatalog],
+      horizon: Long,
+      roots: Seq[CatalogRoot],
+      batches: Seq[String]
+  )
 
   /**
     * The branches that read the log of `branch`, each with the last version of it they read: the
@@ -94,14 +119,15 @@ object CatalogTruncation extends LogSupport:
     val caps = floors(b) ++ readers.flatMap((r, cap) => (cap +: floors(r)) ++ pins(r, cap))
     (caps :+ head).min.max(0L)
 
-  private def truncateBranch(
+  // Commits the horizon of `b` and makes sure of the roots that stand in for the batches below it;
+  // None when no batch may go
+  private def prepare(
       b: LogCatalog,
       readers: Seq[(LogCatalog, Long)],
-      known: Set[String],
       record: RetentionRecord,
       cutoff: Long,
       checks: Option[SetChecks]
-  ): Int =
+  ): Option[Prepared] =
     val head   = b.head
     val h      = horizonFor(b, readers, record, head)
     val branch = b.branchInfo
@@ -124,25 +150,23 @@ object CatalogTruncation extends LogSupport:
       b.commit(Seq(SetHorizon(h)), author = "wvlet-expire")
     val horizon = b.latest.horizon
     val gone    = deletable(horizon)
-    // The roots that stand in for the batches, None when one is missing
-    lazy val roots =
-      rootFrom(b, horizon, checks).toSeq ++
-        readers.flatMap((r, _) => readerRoot(r, horizon - 1, checks))
-    // A branch created since the listing may need the batches. The creator of one that this listing
-    // misses finds the horizon and the roots, which are there by now, when it checks its fork
-    def isRead = descendants(b.branch, LogBranches.list(b.database, LogCatalog.parallelCalls))
-      .exists((r, cap) => !known.contains(r.id) && cap < b.forkStart(cap))
-    if gone.isEmpty || roots.size <= readers.size || isRead then
-      0
+    if gone.isEmpty then
+      None
     else
-      if roots.exists(_.columnar) then
-        b.requireColumnarRoots()
-      // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
-      (b +: readers.map(_._1)).foreach(r => LogTruncationMarks.put(r.storage, horizon))
-      b.database.deleteAll(gone)
-      gone.size
+      val roots =
+        rootFrom(b, horizon, checks).toSeq ++
+          readers.flatMap((r, _) => readerRoot(r, horizon - 1, checks))
+      Option.when(roots.size > readers.size)(Prepared(b, readers.map(_._1), horizon, roots, gone))
 
-  end truncateBranch
+  end prepare
+
+  private def delete(t: Prepared): Int =
+    if t.roots.exists(_.columnar) then
+      t.branch.requireColumnarRoots()
+    // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
+    (t.branch +: t.readers).foreach(r => LogTruncationMarks.put(r.storage, t.horizon))
+    t.branch.database.deleteAll(t.batches)
+    t.batches.size
 
   // `rootFrom` of a branch that reads the log. One left by a creation that never finished may have
   // lost the partition sets a root needs, and then keeps the batches
