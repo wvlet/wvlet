@@ -52,10 +52,14 @@ class KeywordTable[Token](tokens: Iterable[(String, Token)]):
         index = slots(slot)
       index
 
+  /** Whether a token is written as these characters */
   def contains(chars: Array[Char], start: Int, length: Int): Boolean =
     indexOf(chars, start, length) >= 0
 
+  /** The token at an index that indexOf returned */
   def tokenAt(index: Int): Token = values(index)
+
+  /** The text of that token, the same string for each call */
   def textAt(index: Int): String = keys(index)
 
   private def isAt(key: String, chars: Array[Char], start: Int, length: Int): Boolean =
