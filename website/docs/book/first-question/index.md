@@ -1,18 +1,18 @@
 ---
 description: "Find which market segment brought in the most revenue in 1995 by building a Wvlet query one line at a time and checking each result."
-sidebar_label: "2. Project: Answering a First Question"
-title: "Project: Answering a First Question"
+sidebar_label: "2. Answering a First Question"
+title: "Answering a First Question"
 ---
 
-# Project: Answering a First Question
+# Answering a First Question
 
 How do you write a query that answers a question? In this project, you find out which market segment brought in the most revenue in 1995.
 
 You write the query one line at a time. *Add a line, run the query, and check the result before you add the next line.* Every version of the query runs, so if a result looks wrong, check the line you added last.
 
-This chapter uses several operators for the first time, and explains each one in a sentence or two. For the details, see [Rows and Columns](../syntax/rows-and-columns.md) for `where`, `select`, `add`, and `order by`, and [Combining Tables](../syntax/joins.md) for `join`. You can run every step in the shell or with the **Run** buttons.
+This chapter uses several operators for the first time, and explains each one in a sentence or two. For the details, see [Rows and Columns](../../syntax/rows-and-columns.md) for `where`, `select`, `add`, and `order by`, and [Combining Tables](../../syntax/joins.md) for `join`. You can run every step in the shell or with the **Run** buttons.
 
-## Look at the Data First
+## Looking at the Data
 
 Revenue comes from orders, so start with the `orders` table. Look at three of its rows:
 
@@ -32,7 +32,7 @@ describe
 
 The result has one row for each column of `orders`. The type of `o_orderdate` is `date`, so you can get the year from it.
 
-## Keep the Orders of 1995
+## Filtering the Orders
 
 The question is about 1995, so remove the orders of the other years:
 
@@ -54,7 +54,7 @@ count
 
 The result is 2,312 orders. Remember this number, because you compare it with the row count after the `join`. `limit 3`, `describe`, and `count` only check the query, so remove them before you add the next line.
 
-## Join Each Order to Its Customer
+## Joining the Customers
 
 The market segment is in the `customer` table. Look at three of its rows:
 
@@ -87,9 +87,9 @@ count
 
 The result is 2,312 again, as expected when each order has exactly one customer. If the number had changed, the join would have repeated or dropped some orders.
 
-## A Line Can't Use a Column Before the Join Adds It
+## Placing a Condition
 
-Suppose you want the orders of only one segment. This query fails, because the segment condition is above the `join`:
+A line can't use a column before the join adds it. Suppose you want the orders of only one segment. This query fails, because the segment condition is above the `join`:
 
 ```wvlet
 from tpch.tiny.orders
@@ -114,9 +114,9 @@ where c_mktsegment = 'BUILDING'
 count
 ```
 
-The query now returns 525, the number of orders in the `BUILDING` segment. [Chapter 3](./each-line-returns-a-table.md) explains which columns a line can use. The question is about all the segments, so remove the last two lines.
+The query now returns 525, the number of orders in the `BUILDING` segment. [Chapter 3](../table-flow/index.md) explains which columns a line can use. The question is about all the segments, so remove the last two lines.
 
-## Add Up the Revenue of Each Segment
+## Adding Up the Revenue
 
 Each order now has a price and a segment. Group the orders by segment and add up their prices. This step needs two lines, because `group by` and `agg` work together:
 
@@ -133,11 +133,11 @@ The result has five rows, one for each segment. The two new lines do this work:
 - `group by c_mktsegment` puts the orders of each segment into one group.
 - `agg` computes values from each group. `o_totalprice.sum` adds up the prices. `_.count` counts the rows, where `_` stands for the rows of the group.
 
-`as` names each new column. [Grouping and Aggregation](../syntax/aggregation.md) explains groups in detail.
+`as` names each new column. [Grouping and Aggregation](../../syntax/aggregation.md) explains groups in detail.
 
 Check this step too. The numbers in the `orders` column add up to 2,312, so the groups contain every order.
 
-## Sort the Segments by Revenue
+## Sorting the Segments
 
 Put the largest revenue first:
 
@@ -152,7 +152,7 @@ order by revenue desc
 
 `order by` sorts the rows, and `desc` puts the largest value first. The answer is in the first row. `BUILDING` brought in the most revenue in 1995, about 73.7 million.
 
-## Compare the Average Order of Each Segment
+## Comparing the Average Order
 
 `BUILDING` could be first because it has more orders or because its orders are larger. To find out, divide the revenue by the number of orders. Put the new line above `order by`:
 
@@ -170,7 +170,7 @@ order by revenue desc
 
 You added one line to answer this question. The other lines didn't change.
 
-## Check Any Line in the Shell
+## Checking a Line in the Shell
 
 The shell can show the rows or the columns at any line, so you don't have to add and remove `limit` and `describe`. Type a query with several lines and move the cursor to one of them. Then press one of these key sequences:
 
@@ -179,7 +179,7 @@ The shell can show the rows or the columns at any line, so you don't have to add
 
 The lines below the cursor don't run, and your query stays at the prompt, so you can continue to edit it.
 
-## Save the Query in a File
+## Saving the Query
 
 Save the finished query so that you can run it again:
 
@@ -210,4 +210,4 @@ You answered a question by building a query one line at a time:
 - `where` keeps rows, `join` adds another table's columns, and `group by` with `agg` returns one row per group. `add` appends a column, and `order by` sorts the rows.
 - Count the rows before and after a `join`. An unexpected change means that the join repeated or dropped rows.
 
-`where` couldn't use `c_mktsegment` above the `join`. `add` could use `revenue`, although no table in the database has that column. [Chapter 3](./each-line-returns-a-table.md) explains both with one rule.
+`where` couldn't use `c_mktsegment` above the `join`. `add` could use `revenue`, although no table in the database has that column. [Chapter 3](../table-flow/index.md) explains both with one rule.
