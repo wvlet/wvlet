@@ -1570,19 +1570,24 @@ object Typer extends Phase("typer") with LogSupport:
     * fixpoint. This scan keeps simple queries to a single typing pass
     */
   private def needsFunctionResolution(r: Relation): Boolean =
-    var needs = false
-    r.traverseExpressions {
+    var needs                                        = false
+    val findCalls: PartialFunction[Expression, Unit] =
       case _: FunctionApply =>
         needs = true
       case _: DotRef =>
         needs = true
       case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
         needs = true
-    }
+    r.traverseExpressions(findCalls)
     if !needs then
-      r.traverse { case p: AggSelect =>
-        if p.selectItems.exists(_.nameExpr.isGroupingKeyIndex) then
-          needs = true
+      // Of a query inside an expression, the traversal above visits only the last operator
+      r.traverse {
+        case p if !needs =>
+          p match
+            case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
+              needs = true
+            case _ =>
+              p.childExpressions.foreach(_.traverseExpressions(findCalls))
       }
     needs
 

@@ -1,0 +1,60 @@
+-- Methods of the standard library in a query inside an expression, where the outer query calls none
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n not in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['cat']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where (x, n) in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select x, n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where (x, n) not in (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select x, n)
+select x
+test _.rows should be [['cat']]
+;
+
+-- A scalar subquery
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n = (from [['bee', 2], ['cat', 3]] as u(x, n) where x.like('b%') select n)
+select x
+test _.rows should be [['bee']]
+;
+
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where exists { from [['bee', 2], ['cat', 3]] as u(y, m) where y.like('b%') and m = n }
+select x
+test _.rows should be [['bee']]
+;
+
+-- Two levels deep, with chained methods
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (
+  from [['bee', 2], ['cat', 3]] as u(x, n)
+  where n in (from [['bee', 2], ['cat', 3]] as v(x, n) where x.trim.like('b%') select n)
+  select n
+)
+select x
+test _.rows should be [['bee']]
+;
+
+-- Aggregations by method below the last operator
+from [['bee', 2], ['cat', 3]] as t(x, n)
+where n in (
+  from [['bee', 1], ['bee', 1], ['cat', 1]] as u(x, n)
+  group by x
+  agg n.sum as total
+  where total = 2
+  select total
+)
+select x
+test _.rows should be [['bee']]
