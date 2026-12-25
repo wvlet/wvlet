@@ -13,6 +13,7 @@ import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.PlanScriptRunner
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.cli.TerminalIO
 import wvlet.uni.cli.launcher.Launcher
 
@@ -39,19 +40,25 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
       allRows: Boolean,
       readsBuiltModels: Boolean
   ): QueryResult =
-    // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
-    // would compile DuckDB SQL and execute it on Trino
-    val (unit, ctx) = WvletCliCompiler(opt, profile).compileForRun
-    val provider    = SqlConnectorProvider(profile)
+    val engine        = profile.defaultEngine
+    val engineSession =
+      Option.when(WvletEngineSession.isInProcess(engine))(
+        WvletEngineSession(engine, opt.workFolder)
+      )
+    val provider = SqlConnectorProvider(profile)
     try
-      val executor = PlanExecutor(
+      // Compile with the EFFECTIVE engine's dialect: without this, `-p trino-profile` (no -t)
+      // would compile DuckDB SQL and execute it on Trino
+      val (unit, ctx) = WvletCliCompiler(opt, profile).compileForRun(engineSession)
+      val executor    = PlanExecutor(
         provider,
         profile,
         // WARN keeps per-statement "Executing SQL" progress logs out of the CLI output;
         // query results and test outcomes are printed separately
         WorkEnv(opt.workFolder, logLevel = wvlet.uni.log.LogLevel.WARN),
         // The CLI prints every returned row (for piping); no interactive truncation
-        rowLimit = Int.MaxValue
+        rowLimit = Int.MaxValue,
+        initialEngineSessions = engineSession.map(engine -> _).toMap
       ).setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
       executor.executeSelectedStatement(
         unit,
@@ -60,7 +67,10 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         ctx
       )
     finally
+      engineSession.foreach(_.close())
       provider.close()
+
+  end runLocally
 
   /** Run a query on `profile`, from the tables of built models unless it `inlinesModels` */
   private[cli] def runOn(

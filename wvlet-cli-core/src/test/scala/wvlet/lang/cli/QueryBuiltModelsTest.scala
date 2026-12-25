@@ -185,6 +185,54 @@ class QueryBuiltModelsTest extends UniTest:
       List("a,1")
   }
 
+  test("read a built table whose query needs the types of its source table") {
+    val p = shop()
+    p.write(
+      "raw_orders.wv",
+      "model raw_orders with { materialized: 'table', schema: 'raw' } = {\n  from 'orders.csv'\n}\n"
+    )
+    p.build()
+    IO.deleteIfExists(IO.path(s"${p.dir}/raw_orders.wv"))
+    p.write(
+      "names.wv",
+      """model names with { materialized: 'view' } = {
+        |  from raw.raw_orders
+        |  select customer.upper as name, amount
+        |}
+        |""".stripMargin
+    )
+    for kind <- List("table", "incremental") do
+      p.write(
+        s"${kind}_names.wv",
+        s"model ${kind}_names with { materialized: '${kind}' } = {\n  from names\n  select name.lower as name\n}\n"
+      )
+    p.build()
+    for kind <- List("table", "incremental") do
+      val r = p.run(s"from ${kind}_names")
+      r.rows shouldBe List("a", "a", "b")
+      r.err shouldContain s"Read built table ${kind}_names (built "
+      r.err.contains("Ran ") shouldBe false
+  }
+
+  test("read the built table of a model that reads another model's table by its schema") {
+    val p = shop()
+    p.write("orders.wv", orders().replace("'table'", "'table', schema: 'marts'"))
+    p.write(
+      "labels.wv",
+      """model labels with { materialized: 'table' } = {
+        |  from marts.orders
+        |  add amount::string + customer as label
+        |  select label
+        |}
+        |""".stripMargin
+    )
+    p.build()
+    val r = p.run("from labels")
+    r.rows shouldBe List("1a", "2a", "3b")
+    r.err shouldContain "Read built table labels (built "
+    p.run("from marts.orders where amount > 2").rows shouldBe List("b,3")
+  }
+
   test("read built tables in joins, subqueries, and views") {
     val p = shop()
     p.write(
