@@ -551,3 +551,23 @@ select [1 2] from t
  1 | select [1 2] from t
    |           ^ in the select list
    = hint: add ',' after 1
+
+=== no comma between column names
+select * from (values (1, 2)) as t(a b)
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'a', but found 'b'
+  --> query.sql:1:38
+   |
+ 1 | select * from (values (1, 2)) as t(a b)
+   |                                      ^ in 'FROM'
+   = hint: add ',' after a
+
+=== no comma between lambda parameters
+select reduce(xs, 0, (s x) -> s + x) from t
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 's', but found 'x'
+  --> query.sql:1:25
+   |
+ 1 | select reduce(xs, 0, (s x) -> s + x) from t
+   |                         ^ in the select list
+   = hint: add ',' after s

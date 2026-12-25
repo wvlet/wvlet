@@ -119,15 +119,18 @@ object KnownMistakes:
   def isConnective(word: String): Boolean = connectives.contains(word.toLowerCase)
 
   // `a =-1` is read as one symbol
-  private def minusHint(symbol: String): Option[String] = Some(symbol.stripSuffix("-"))
-    .filter(o => o != symbol && Set("=", "!=", "<>", "<=", ">", ">=", "+", "*", "/").contains(o))
+  private def minusHint(symbol: String, operators: Map[String, String]): Option[String] = Some(
+    symbol.stripSuffix("-")
+  ).filter(_ != symbol)
+    .map(o => operators.getOrElse(o, o))
+    .filter(Set("=", "!=", "<>", "<=", ">", ">=", "+", "*", "/").contains)
     .map(o => s"write '${o} -', with a space")
 
   /** What to write in SQL instead of `symbol`, an operator of another language */
   def sqlOperatorHint(symbol: String): Option[String] = operators
     .get(symbol)
     .map(o => s"write '${o.toUpperCase}'")
-    .orElse(minusHint(symbol))
+    .orElse(minusHint(symbol, operators))
 
   /** What to write in Wvlet instead of `symbol`, an operator of another language or SQL */
   def wvletOperatorHint(symbol: String): Option[String] = wvletOperators
@@ -138,7 +141,7 @@ object KnownMistakes:
       case o =>
         s"write '${o}'"
     }
-    .orElse(minusHint(symbol))
+    .orElse(minusHint(symbol, wvletOperators))
 
   /** The keyword of Wvlet that `word`, at the start of a statement or after one, misspells */
   def wvletWordFor(word: String, startsStatement: Boolean): Option[String] = closest(
