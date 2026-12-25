@@ -621,7 +621,7 @@ class LogDeleteFilesTest extends UniTest:
       ScanSpec(columns = Some(Seq("v")), filter = Some(ParquetFilter.col("id") >= 100000L))
     )
     val expected = specs.map(rowsOf(off, _))
-    val cache    = t.parts.flatMap(_.remembered).head._1
+    val cache    = t.parts.flatMap(_.hiddenRowCache).head
     cache.bytes shouldBe 0L
     // A filtered scan finds those of some row groups, so the next one reads the keys again
     rowsOf(t, specs.last) shouldBe expected.last
@@ -656,9 +656,9 @@ class LogDeleteFilesTest extends UniTest:
     (hidden(3).visible(all) eq all) shouldBe true
     hidden(3, 0, 1, 2).visible(all).size shouldBe 0
     intercept[Exception](hidden(3).visible(ids(4)))
-    // Each file takes 138 bytes for its key, and 144 for its row group
+    // Each file takes 131 bytes for its key, and 144 for its row group
     val cache             = HiddenRowCache(maxBytes = 600)
-    def key(i: Int)       = HiddenRowCache.Key(s"f${i}", Seq("d"))
+    def key(i: Int)       = HiddenRowCache.Key(s"f${i}", "d")
     def put(i: Int): Unit = cache.put(key(i), 0, hidden(640, 1))
     put(1)
     put(2)
@@ -666,9 +666,9 @@ class LogDeleteFilesTest extends UniTest:
     cache.get(key(1), Seq(0, 1)) shouldBe None
     put(3)
     (1 to 3).map(i => cache.contains(key(i))) shouldBe Seq(true, false, true)
-    cache.bytes shouldBe 564L
+    cache.bytes shouldBe 550L
     put(3)
-    cache.bytes shouldBe 564L
+    cache.bytes shouldBe 550L
   }
 
   test("scan an altered table with delete files by row group") {

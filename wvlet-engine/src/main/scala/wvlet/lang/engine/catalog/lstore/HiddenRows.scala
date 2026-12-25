@@ -16,6 +16,9 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.Batch
 
+import wvlet.lang.engine.expr.Encoding
+
+import java.nio.charset.StandardCharsets
 import scala.collection.mutable
 
 /** The rows of one row group that delete files hide, as a bit per row; no bits when none is */
@@ -88,6 +91,8 @@ class HiddenRowCache(maxBytes: Long = HiddenRowCache.MaxBytes):
   /** About how many bytes it holds */
   def bytes: Long = synchronized(held)
 
+  def isEmpty: Boolean = synchronized(files.isEmpty)
+
   /** Whether it holds some row group of the file */
   def contains(key: Key): Boolean = synchronized(files.contains(key))
 
@@ -122,7 +127,15 @@ object HiddenRowCache:
   /** Room for the hidden rows of about 500 million rows */
   val MaxBytes: Long = 64L * 1024 * 1024
 
-  /** A data file, and the names of the delete files that apply to it, which files share */
-  case class Key(path: String, deletes: Seq[String]):
+  /** A data file, and a digest of the names of the delete files that apply to it */
+  case class Key(path: String, deletes: String):
     /** About how many bytes it takes */
-    def bytes: Long = 128L + path.length + deletes.size * 8L
+    def bytes: Long = 128L + path.length + deletes.length
+
+  object Key:
+    def of(path: String, deletes: Seq[String]): Key = Key(
+      path,
+      Encoding.sha256(
+        deletes.sorted.map(d => s"${d.length}:${d}").mkString.getBytes(StandardCharsets.UTF_8)
+      )
+    )

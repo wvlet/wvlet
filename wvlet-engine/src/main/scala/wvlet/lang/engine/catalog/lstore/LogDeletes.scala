@@ -208,9 +208,13 @@ class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[Lo
         .map((cols, ds) => cols.map(_.name) -> keysOf(ds))
     )
 
-  /** What the hidden rows of the data file at `path` are remembered by, and where */
-  def remembered(path: String): (HiddenRowCache, HiddenRowCache.Key) =
-    (cache.hiddenRows, HiddenRowCache.Key(path, files.map(cache.nameOf(_).intern()).sorted))
+  /** Where the rows that delete files hide are remembered */
+  def hiddenRows: HiddenRowCache = cache.hiddenRows
+
+  /** What the hidden rows of the data file at `path` are remembered by */
+  def hiddenRowsKey(path: String): HiddenRowCache.Key = HiddenRowCache
+    .Key
+    .of(path, files.map(cache.nameOf))
 
   /**
     * Reads the delete files into the cache, from the `start`-th on, so that scans of one data
@@ -371,10 +375,18 @@ class DeletedLogPart(val base: LogPart, val applied: () => RowFilter) extends Wa
       seen.fold(hide)(s => keep(SeenRows(filter, s)))
 
   /** Where the rows that its delete files hide are remembered; None when none applies to it */
-  private[lstore] lazy val remembered: Option[(HiddenRowCache, HiddenRowCache.Key)] =
+  private[lstore] def hiddenRowCache: Option[HiddenRowCache] =
     applied match
       case d: FileDeletes if d.files.nonEmpty =>
-        Some(d.remembered(base.filePath))
+        Some(d.hiddenRows)
+      case _ =>
+        None
+
+  /** What they are remembered by, made on first use since it names every delete file */
+  private[lstore] lazy val hiddenRowsKey: Option[HiddenRowCache.Key] =
+    applied match
+      case d: FileDeletes =>
+        Some(d.hiddenRowsKey(base.filePath))
       case _ =>
         None
 
@@ -622,7 +634,7 @@ class DeletedLogTable(
               .map { hide =>
                 val seen =
                   if remembers then
-                    parts(i).remembered.map((cache, key) => remember(cache, key, splits, k))
+                    parts(i).hiddenRowCache.map(remember(_, parts(i), splits, k))
                   else
                     None
                 // Read when the part runs: its first batch reads the delete files
@@ -661,13 +673,13 @@ class DeletedLogTable(
   /** What puts the rows kept of part `k`, a whole row group, into `cache` */
   private def remember(
       cache: HiddenRowCache,
-      key: HiddenRowCache.Key,
+      part: DeletedLogPart,
       splits: ScanSplits,
       k: Int
   ): Array[Boolean] => Unit =
     kept =>
       if splits.groups.nonEmpty && kept.length == splits.rows(k) then
-        cache.put(key, splits.groups(k), HiddenRows.of(kept))
+        part.hiddenRowsKey.foreach(cache.put(_, splits.groups(k), HiddenRows.of(kept)))
 
   /**
     * The hidden rows of the files for which earlier scans found those of every row group that
@@ -679,7 +691,17 @@ class DeletedLogTable(
       records: mutable.ListBuffer[() => Unit]
   ): (Map[Int, Map[Int, HiddenRows]], Option[ScanSplits]) =
     val held =
-      parts.indices.flatMap(i => parts(i).remembered.filter(_.contains(_)).map(i -> _)).toMap
+      parts
+        .indices
+        .flatMap { i =>
+          for
+            cache <- parts(i).hiddenRowCache
+            if !cache.isEmpty
+            key <- parts(i).hiddenRowsKey
+            if cache.contains(key)
+          yield i -> (cache, key)
+        }
+        .toMap
     if held.isEmpty then
       (Map.empty, None)
     else
