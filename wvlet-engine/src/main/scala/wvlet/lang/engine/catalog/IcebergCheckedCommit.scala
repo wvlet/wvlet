@@ -33,8 +33,8 @@ import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
   * @param newKeys
   *   the declared unique keys of the added rows
   * @param onlyAdds
-  *   whether the write replaces no files and its rows weren't made from the table's, so that rows
-  *   which others delete don't matter
+  *   whether the write replaces no files. Then rows that others delete matter only when its rows
+  *   were made from the table's
   */
 private[catalog] class IcebergCheckedCommit(
     conflict: () => WvletLangException,
@@ -58,7 +58,14 @@ private[catalog] class IcebergCheckedCommit(
     val isOk =
       if raced then
         now.exists(m =>
-          last.forall(l => m.state.hasColumnsOf(l.state) && (onlyAdds || m.keepsRowsOf(l)))
+          last.forall(l =>
+            m.state.hasColumnsOf(l.state) && {
+              if hasReads then
+                m.onlyAddsTo(l)
+              else
+                onlyAdds || m.keepsRowsOf(l)
+            }
+          )
         )
       else
         isUnchanged(now)

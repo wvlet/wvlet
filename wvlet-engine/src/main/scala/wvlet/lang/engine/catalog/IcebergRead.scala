@@ -131,30 +131,43 @@ private[engine] object IcebergRead:
       .flatMap(snapshots.get)
       .flatMap(count(_, "total-delete-files"))
 
+    private def isAppend(snapshot: JSONObject): Boolean = summaryOf(snapshot)
+      .flatMap(string(_, "operation"))
+      .contains("append")
+
+    // Whether `p` holds for every snapshot of this state after `since`, as far as they are known
+    @tailrec
+    private def allSince(since: Option[Long], id: Option[Long] = state.snapshotId)(
+        p: JSONObject => Boolean
+    ): Boolean =
+      id == since || {
+        id.flatMap(snapshots.get) match
+          case Some(s) if p(s) =>
+            allSince(since, long(s, "parent-snapshot-id"))(p)
+          case _ =>
+            false
+      }
+
     // Counts are optional in a summary, so one without any may hide deletes
     private def addsNoDeletes(snapshot: JSONObject): Boolean =
-      summaryOf(snapshot).flatMap(string(_, "operation")).contains("append") ||
+      isAppend(snapshot) ||
         count(snapshot, "total-delete-files").isDefined &&
         count(snapshot, "added-delete-files").forall(_ == 0)
 
     /** Whether each file of `l` that is still in the table has the rows it had then */
     def keepsRowsOf(l: IcebergListing): Boolean =
-      @tailrec
-      def onlyAdded(id: Option[Long]): Boolean =
-        id == l.state.snapshotId || {
-          id.flatMap(snapshots.get) match
-            case Some(s) if addsNoDeletes(s) =>
-              onlyAdded(long(s, "parent-snapshot-id"))
-            case _ =>
-              false
-        }
       state == l.state ||
-      // Also when the snapshots in between have expired
-      l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
-      // Without its content, a metadata file has no snapshot id either
-      l.state.snapshotId.isDefined && onlyAdded(state.snapshotId)
+        // Also when the snapshots in between have expired
+        l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
+        // Without its content, a metadata file has no snapshot id either
+        l.state.snapshotId.isDefined && allSince(l.state.snapshotId)(addsNoDeletes)
 
     def keepsRowsOf(before: Metadata): Boolean = keepsRowsOf(before.listing(file))
+
+    /** Whether others have only added rows to the table since `before` */
+    def onlyAddsTo(before: Metadata): Boolean =
+      state == before.state ||
+        before.state.snapshotId.isDefined && allSince(before.state.snapshotId)(isAppend)
 
   end Metadata
 

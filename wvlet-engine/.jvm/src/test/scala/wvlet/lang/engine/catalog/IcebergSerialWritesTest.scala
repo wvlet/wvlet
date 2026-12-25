@@ -297,6 +297,10 @@ class IcebergSerialWritesTest extends UniTest:
   do
     // Tables without a declared key keep both rows of one key that two keyed writes insert
     val mayRepeatKey = !declared && change == "an insert of the same key"
+    // They also keep rows that such a write inserts just after the table got another column
+    val mayMissColumn =
+      !declared && change == "a replace with another column" &&
+        write == "keyed incremental change that only inserts"
     test(
       s"${write} beside ${change}${
           if declared then
@@ -341,7 +345,8 @@ class IcebergSerialWritesTest extends UniTest:
           failure match
             case None =>
               orders.contains(content) ||
-              mayRepeatKey && Seq("5,50", "5,51").forall(content._2.contains)
+              mayRepeatKey && Seq("5,50", "5,51").forall(content._2.contains) ||
+              mayMissColumn && content._2 == Seq("1,12,0", "5,50,null")
             case Some(StatusCode.COMMIT_CONFLICT) =>
               after.contains(content)
             case e =>

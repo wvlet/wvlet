@@ -298,8 +298,7 @@ object IcebergWriter:
       since: IcebergState
   )(load: => Option[IcebergRead.Metadata]): Unit =
     val keys  = IcebergNewKeys(path, schema, batches, Nil, since)
-    val check =
-      IcebergRead.checkedCommitOf(name, reads, Nil, Some(keys), onlyAdds = reads.isEmpty)(load)
+    val check = IcebergRead.checkedCommitOf(name, reads, Nil, Some(keys), onlyAdds = true)(load)
     IcebergRead.writeAfter(check.check())(
       commitChecked(path, schema, batches, optionsOf(ParquetWriteMode.Append), check)
     )
