@@ -98,6 +98,14 @@ object AccessCheck extends Phase("access-check"):
 
   end run
 
+  /**
+    * Check a statement that was typed again as it runs. Its tables have names that the check of the
+    * script didn't see, as their database was unknown then. A no-op without a policy
+    */
+  def checkAtRun(statement: LogicalPlan)(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkStatements(statement)
+
   // Whether the plan, in any expression, has a `sql"..."` interpolation (not a stdlib call, since
   // this runs on the plan as parsed)
   private def hasRawSQL(p: LogicalPlan): Boolean =

@@ -680,6 +680,12 @@ object Typer extends Phase("typer") with LogSupport:
   def resolveRelation(r: Relation)(using ctx: Context): Relation = resolveRelation(r, Map.empty)
 
   /**
+    * Type a statement again when it runs, with the tables that the catalog has by then: those of a
+    * database that an earlier statement opened weren't known when the script compiled
+    */
+  def retype(statement: LogicalPlan)(using Context): LogicalPlan = typePlan(statement)
+
+  /**
     * Inline the function and method calls of an expression that reads no columns, as a query does,
     * and type it
     */

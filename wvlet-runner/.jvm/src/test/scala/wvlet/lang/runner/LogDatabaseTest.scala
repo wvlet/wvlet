@@ -26,6 +26,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -41,7 +42,12 @@ class LogDatabaseTest extends UniTest:
 
   // Runs a whole script in a new session of a connector whose tables live in L-Store database
   // `w`. The script compiles before it runs, without the session's catalog
-  private def run(w: String, query: String, others: List[ConnectorConfig] = Nil): Unit =
+  private def run(
+      w: String,
+      query: String,
+      others: List[ConnectorConfig] = Nil,
+      onCli: Boolean = false
+  ): QueryResult =
     val config = ConnectorConfig(
       name = "wvlet",
       `type` = "wvlet",
@@ -61,12 +67,22 @@ class LogDatabaseTest extends UniTest:
       .withCompilationUnit(unit)
       .withDebugRun(true)
       .newContext(Symbol.NoSymbol)
-    val provider = SqlConnectorProvider(profile)
-    try PlanExecutor(provider, profile, workEnv)
-        .execute(ExecutionPlanner.plan(unit, ctx), ctx)
-        .getError
-        .foreach(e => throw e)
-    finally provider.close()
+    val provider = ConnectorProvider(workEnv)
+    // The JVM command line runs scripts on QueryExecutor, and the other clients on PlanExecutor
+    val executor =
+      if onCli then
+        QueryExecutor(provider, profile, workEnv)
+      else
+        PlanExecutor(SqlConnectorProvider(profile), profile, workEnv)
+    try
+      val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
+      result.getError.foreach(e => throw e)
+      result
+    finally
+      executor.close()
+      provider.close()
+
+  end run
 
   // Each query of an embedded engine compiles against the session's catalog, after the earlier
   // statements ran, so attached tables and pinned reads are typed at compile time
@@ -86,6 +102,57 @@ class LogDatabaseTest extends UniTest:
     e.query("from [[1, 'x']] as t(id, label)\nsave to dev.main.labels")
     e.query("from [[3, 'c']] as t(id, name)\nappend to prod.main.orders")
     (prod, dev)
+
+  test("call methods on the columns of a database that the script opens") {
+    val fx = newWarehouse()
+    withEngine { e =>
+      e.query(s"create database '${fx}' as fx")
+      e.query(
+        "from [['apple', 1, '2026-01-05':date], ['bee', 2, '2025-03-01':date]] as t(x, n, d)\n" +
+          "save to fx.main.t"
+      )
+    }
+    def script(open: String, query: String, onCli: Boolean): QueryResult = run(
+      newWarehouse(),
+      s"${open}\n\n${query}",
+      onCli = onCli
+    )
+    val opens = Seq(
+      s"create database '${fx}' as fx if not exists\nuse fx",
+      s"import database '${fx}' as fx\nuse fx"
+    )
+    val queries = Seq(
+      "from t where x.like('a%')\nselect x, n\ntest _.rows should be [['apple', 1]]",
+      "from t where x.in('bee', 'c')\nselect n\ntest _.rows should be [[2]]",
+      "from t select d.extract('year') as y\norder by y\ntest _.rows should be [[2025], [2026]]",
+      "from t group by x.substring(1, 1) as c\nagg n.sum as s\norder by c\ntest _.rows should be [['a', 1], ['b', 2]]"
+    )
+    val more = Seq(
+      "from t where x.like('a%')\nselect n\nsave to u\n\nfrom u\ntest _.rows should be [[1]]",
+      "model m = {\n  from t where x.like('b%') select n\n}\n\nfrom m\ntest _.rows should be [[2]]",
+      "model m = {\n  from t\n}\n\nfrom m\nwhere x.like('b%')\nselect n\ntest _.rows should be [[2]]",
+      "model m = {\n  from t\n}\n\nfrom m\nwhere x.like('b%')\nselect n\nsave to u\n\nfrom u\ntest _.rows should be [[2]]",
+      "from t as a\njoin t as b on a.n = b.n\nwhere a.x.like('b%')\nselect b.n\ntest _.rows should be [[2]]"
+    )
+    for onCli <- Seq(true, false) do
+      for
+        o <- opens
+        q <- queries ++ more
+      do
+        script(o, q, onCli)
+      // Without a test, the last query takes the path that shows its rows
+      script(opens.head, "from t where x.like('a%')\nselect n", onCli).toPrettyBox() shouldContain
+        "│   1 │"
+      script(opens.head, "explain from t where x.like('a%')", onCli)
+      // The default database of the connector isn't open either when the script compiles
+      queries.foreach(q => run(fx, q, onCli = onCli))
+      def fails(query: String): WvletLangException = intercept[WvletLangException](
+        script(opens.head, query, onCli)
+      )
+      fails("from t where x.no_such('a')").statusCode shouldBe StatusCode.FUNCTION_NOT_FOUND
+      fails("from t where n.like('a%')").getMessage shouldContain "like"
+      fails("from w where x.like('a%')").statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+  }
 
   test("join tables of two databases") {
     withEngine { e =>
