@@ -51,8 +51,9 @@ private[engine] case class IcebergListing(
 ) extends TableRead
 
 private[engine] object IcebergRead:
-  // `v3.metadata.json`, `v3.gz.metadata.json`, or `00003-<uuid>.metadata.json`
-  private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json""".r
+  // `v3.metadata.json`, `00003-<uuid>.metadata.json`, or compressed: `v3.gz.metadata.json`, and
+  // `v3.metadata.json.gz` of older writers
+  private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json(?:\.gz)?""".r
 
   /** The state of the table at the local `path`, from its newest metadata file */
   def stateOf(path: String): Option[IcebergState] = newestMetadata(path).map(_.state)
@@ -92,7 +93,7 @@ private[engine] object IcebergRead:
             long(m, "current-snapshot-id")
           )
         case None =>
-          // Compressed, or deleted since: any later metadata file is another state
+          // Not readable, or deleted since: any later metadata file is another state
           IcebergState(file, None, None)
 
     private lazy val snapshots: Map[Long, JSONObject] =
@@ -144,7 +145,9 @@ private[engine] object IcebergRead:
         }
       state == l.state ||
       // Also when the snapshots in between have expired
-      l.deleteFiles.contains(0L) && deleteFiles.contains(0L) || onlyAdded(state.snapshotId)
+      l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
+      // Without its content, a metadata file has no snapshot id either
+      l.state.snapshotId.isDefined && onlyAdded(state.snapshotId)
 
   end Metadata
 
@@ -167,7 +170,12 @@ private[engine] object IcebergRead:
       .map { (_, file) =>
         val content =
           try
-            Some(JSON.parse(SourceIO.readAsString(file))).collect { case m: JSONObject =>
+            val text =
+              if file.endsWith(".gz") || file.endsWith(".gz.metadata.json") then
+                SourceIO.readGzipAsString(file)
+              else
+                SourceIO.readAsString(file)
+            Some(JSON.parse(text)).collect { case m: JSONObject =>
               m
             }
           catch

@@ -38,6 +38,7 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.GZIPOutputStream
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -430,6 +431,58 @@ class IcebergConcurrentCommandsTest extends UniTest:
       run(writerOf(w))
       keysOf(root).contains(9L) shouldBe true
       keysOf(root).contains(2L) shouldBe !deletedBefore
+    }
+
+  end for
+
+  // Compresses the newest metadata file, as some engines write them
+  private def compressMetadata(root: String, nameOf: String => String): Unit =
+    val folder = Path.of(IcebergWarehouse(root).pathOf("t"), "metadata")
+    val names  = Files.list(folder).iterator.asScala.map(_.getFileName.toString).toSeq
+    val newest =
+      names
+        .collect {
+          case s"v${v}.metadata.json" if v.forall(_.isDigit) =>
+            v.toInt
+        }
+        .max
+    val plain = folder.resolve(s"v${newest}.metadata.json")
+    val out   = GZIPOutputStream(Files.newOutputStream(folder.resolve(nameOf(s"v${newest}"))))
+    try out.write(Files.readAllBytes(plain))
+    finally out.close()
+    Files.delete(plain)
+
+  for
+    nameOf  <- Seq[String => String](v => s"${v}.gz.metadata.json", v => s"${v}.metadata.json.gz")
+    deletes <- Seq(true, false)
+  do
+    val change =
+      if deletes then
+        "deletes"
+      else
+        "appends"
+    test(s"should see the ${change} of another engine in metadata files like ${nameOf("v3")}") {
+      val root = rewrittenTable()
+      deleteByFile(root, 2)
+      compressMetadata(root, nameOf)
+      val w = BeforeReplace(
+        root,
+        None,
+        { () =>
+          if deletes then
+            deleteByFile(root, 3)
+          else
+            IcebergWarehouse(root).append("t", schema, batches(9L -> 90L))
+          compressMetadata(root, nameOf)
+        }
+      )
+      def run() = rewrites.head._2(writerOf(w))
+      if deletes then
+        intercept[WvletLangException](run()).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        keysOf(root) shouldBe Seq(1L, 4L)
+      else
+        run()
+        keysOf(root) shouldBe Seq(3L, 4L, 9L)
     }
 
   end for
