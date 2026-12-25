@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.IncrementalSources
@@ -22,6 +23,9 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
+
+import scala.util.Try
+import scala.util.control.NonFatal
 
 /**
   * Binds a val to one value for the whole run. A read of a val is replaced by its expression, so
@@ -62,7 +66,18 @@ object ValEvaluator extends LogSupport:
   private def evaluate(v: ValDef, parts: List[Expression], query: Relation => QueryResult)(using
       ctx: Context
   ): List[Expression] =
-    val columns = valuesOf(v, parts, query)
+    val columns =
+      try
+        valuesOf(v, parts, query)
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
+          // DuckDB's readers on Scala.js and Native decode only numbers, booleans, and strings
+          debug(e)
+          try
+            valuesFromText(v, parts, query)
+          catch
+            case NonFatal(_) =>
+              throw e
     // A SQL engine returns an array as text to show. As JSON, its elements can be told apart
     val arrays = columns
       .zip(parts)
@@ -75,7 +90,9 @@ object ValEvaluator extends LogSupport:
       if arrays.isEmpty then
         Iterator.empty
       else
-        valuesOf(v, arrays.map(_._2), query).iterator.map((json, _) => parseArray(json))
+        valuesOf(v, arrays.map(_._2), query)
+          .iterator
+          .map((json, _) => Option(json).map(parseArray).orNull)
     columns
       .zip(parts)
       .map { case ((value, dataType), part) =>
@@ -94,6 +111,50 @@ object ValEvaluator extends LogSupport:
       }
 
   end evaluate
+
+  /**
+    * The values as text, with the types that the engine names. A value without a literal is null.
+    * An array is an empty text, since it is read as JSON later
+    */
+  private def valuesFromText(v: ValDef, parts: List[Expression], query: Relation => QueryResult)(
+      using ctx: Context
+  ): List[(Any, DataType)] =
+    val types = valuesOf(
+      v,
+      parts.map { p =>
+        FunctionApply(
+          NameExpr.fromString("typeof", p.span),
+          List(FunctionArg(None, p, false, Nil, p.span)),
+          None,
+          None,
+          None,
+          p.span
+        )
+      },
+      query
+    ).map((name, _) => Try(DataType.parse(name.toString)).getOrElse(DataType.AnyType))
+    def isText(t: DataType): Boolean = hasLiterals(t) && !t.isInstanceOf[DataType.ArrayType]
+    val textParts                    = parts
+      .zip(types)
+      .collect {
+        case (part, t) if isText(t) =>
+          Cast(part, DataType.StringType, false, part.span)
+      }
+    val texts =
+      if textParts.isEmpty then
+        Iterator.empty
+      else
+        valuesOf(v, textParts, query).iterator.map(_._1)
+    types.map {
+      case t if isText(t) =>
+        (texts.next(), t)
+      case a: DataType.ArrayType if hasLiterals(a) =>
+        ("", a)
+      case t =>
+        (null, t)
+    }
+
+  end valuesFromText
 
   /** The values and types of the expressions, computed by one query */
   private def valuesOf(v: ValDef, exprs: List[Expression], query: Relation => QueryResult)(using
