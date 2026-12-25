@@ -120,7 +120,7 @@ object CatalogStateHash:
       LongValue(p.schemaVersion),
       // Inline rows keep the writer's column order, partition sets sort by column id
       CatalogCodec.stats(p.file.stats.sortBy(_.columnId))
-    )
+    ) ++ p.file.format.map(StringValue(_))
   )
 
   private def fnv1a(bytes: Array[Byte]): Long =

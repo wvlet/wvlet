@@ -83,6 +83,43 @@ case class TableRewrite(
     )
   )
 
+/** The result of `call add_files(...)`; `skipped` files were in the table already */
+case class AddedFiles(
+    table: String,
+    version: Option[Long],
+    files: Int,
+    rows: Long,
+    bytes: Long,
+    skipped: Int
+):
+  def toJSON: String =
+    JSON
+      .JSONObject(
+        Seq(
+          "table"         -> JSON.JSONString(table),
+          "version"       -> version.map(JSON.JSONLong(_)).getOrElse(JSON.JSONNull()),
+          "files_added"   -> JSON.JSONLong(files),
+          "rows_added"    -> JSON.JSONLong(rows),
+          "bytes_added"   -> JSON.JSONLong(bytes),
+          "files_skipped" -> JSON.JSONLong(skipped)
+        )
+      )
+      .toJSON
+
+/** The result of `call remove_files(...)` */
+case class RemovedFiles(table: String, version: Option[Long], files: Int, rows: Long):
+  def toJSON: String =
+    JSON
+      .JSONObject(
+        Seq(
+          "table"         -> JSON.JSONString(table),
+          "version"       -> version.map(JSON.JSONLong(_)).getOrElse(JSON.JSONNull()),
+          "files_removed" -> JSON.JSONLong(files),
+          "rows_removed"  -> JSON.JSONLong(rows)
+        )
+      )
+      .toJSON
+
 /** The result of `call rewrite_files()` */
 case class FileRewriteResult(tables: Seq[TableRewrite]):
   /**
@@ -99,9 +136,10 @@ case class FileRewriteResult(tables: Seq[TableRewrite]):
 object FileRewrite:
   /**
     * The groups of small live files a rewrite merges, in file id order: consecutive small files up
-    * to `targetBytes` each, and only groups of two or more. A tiered rewrite walks from the newest
-    * file and starts a new group at an older file more than twice the group so far; when that
-    * leaves nothing to merge, it groups as an untiered one does
+    * to `targetBytes` each, and only groups of two or more or with a file outside the database,
+    * which becomes Parquet. A tiered rewrite walks from the newest file and starts a new group at
+    * an older file more than twice the group so far; when that leaves nothing to merge, it groups
+    * as an untiered one does
     */
   def groups(
       files: Seq[(FileId, PartitionRow)],
@@ -157,7 +195,16 @@ object FileRewrite:
       files: Seq[(FileId, PartitionRow)],
       options: RewriteOptions
   ): Seq[Seq[(FileId, PartitionRow)]] =
-    val small = files.filter(_._2.file.bytes < options.smallBytes).sortBy(_._1)
+    // An asked-for rewrite turns every file outside the database into Parquet, whatever its size;
+    // the automatic one leaves them where they are
+    val small = files
+      .filter((_, p) =>
+        if p.file.isExternal then
+          !options.tiered
+        else
+          p.file.bytes < options.smallBytes
+      )
+      .sortBy(_._1)
     val tiers =
       if options.tiered then
         tiered(small, options.targetBytes)
@@ -210,7 +257,7 @@ object FileRewrite:
     }
     if group.nonEmpty then
       out += group
-    out.result().filter(_.size >= 2)
+    out.result().filter(g => g.size >= 2 || g.exists(_._2.file.isExternal))
 
   /**
     * The delete files that, after a rewrite of `rewritten` into files dated from `dated`, hide no

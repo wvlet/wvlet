@@ -49,6 +49,16 @@ object PartitionSets:
   /** The column of each data file's CRC32, null when unknown */
   val ChecksumColumn = "checksum"
 
+  /** The column of each data file's format, null for Parquet; absent when every file is Parquet */
+  val FormatColumn = "format"
+
+  // The format column of a set of `files`, with each one's value for it
+  private def formatOf(files: Seq[DataFile]): (Seq[Field], DataFile => Seq[Any]) =
+    if files.exists(_.format.isDefined) then
+      (Seq(Field(FormatColumn, PType.Str)), f => Seq(f.format.orNull))
+    else
+      (Nil, _ => Nil)
+
   /** The type of the statistics of a column of type `t`; None for a type without statistics */
   def statsType(t: PType): Option[PType] =
     t match
@@ -100,8 +110,9 @@ object PartitionSets:
       files: Seq[DataFile],
       rowGroupSize: Option[Long] = None
   ): Array[Byte] =
-    val s    = schema(columns)
-    val rows = files.map { f =>
+    val (formatField, format) = formatOf(files)
+    val s                     = Schema(schema(columns).fields ++ formatField)
+    val rows                  = files.map { f =>
       val stats = columns.flatMap { (id, t) =>
         statsType(t)
           .toSeq
@@ -113,7 +124,8 @@ object PartitionSets:
                 Seq(null, null, null)
           }
       }
-      Seq(f.path, f.rows, f.bytes, schemaVersion.toLong, f.checksum.getOrElse(null)) ++ stats
+      Seq(f.path, f.rows, f.bytes, schemaVersion.toLong, f.checksum.getOrElse(null)) ++ stats ++
+        format(f)
     }
     write(s, Map(TableKey -> table, VersionKey -> schemaVersion.toString), rows, rowGroupSize)
   end encode
@@ -182,8 +194,9 @@ object PartitionSets:
         id -> t
       }
     val added = (IdColumns :+ SinceColumn :+ RemovedColumn).map(Field(_, PType.Int64))
-    val s     = Schema((schema(columns).fields ++ added).toIndexedSeq)
-    val rows  = files.map { case RootFile(f, p, removed) =>
+    val (formatField, format) = formatOf(files.map(_.row.file))
+    val s    = Schema((schema(columns).fields ++ added ++ formatField).toIndexedSeq)
+    val rows = files.map { case RootFile(f, p, removed) =>
       val stats = columns.flatMap { (id, st) =>
         p.file.stats.find(_.columnId == id) match
           case Some(c) =>
@@ -208,7 +221,7 @@ object PartitionSets:
             null
           else
             removed
-        )
+        ) ++ format(p.file)
     }
     write(s, Map(TableKey -> table, VersionKey -> RootVersion), rows, rowGroupSize)
 
@@ -405,8 +418,9 @@ object PartitionSets:
   private def scan[K](pf: ParquetFile, predicate: Seq[ColumnRange], stats: Boolean = true)(
       f: (ColumnBatch, Int, Int, Seq[Int]) => (K, PartitionRow)
   ): IndexedSeq[(K, PartitionRow)] = pf.synchronized:
-    val names = pf.schema.fields.map(_.name).toSet
-    val ids   =
+    val names     = pf.schema.fields.map(_.name).toSet
+    val hasFormat = names.contains(FormatColumn)
+    val ids       =
       names
         .toSeq
         .flatMap(n =>
@@ -433,7 +447,16 @@ object PartitionSets:
     pf.selectRowGroups(options)
       .flatMap { g =>
         val b = pf.readRowGroup(g, options)
-        (0 until b.numRows).map(i => f(b, i, (offsets(g) + i).toInt, columns))
+        (0 until b.numRows).map { i =>
+          val r = f(b, i, (offsets(g) + i).toInt, columns)
+          if hasFormat && !b.column(FormatColumn).isNull(i) then
+            val name = CatalogCodec.dataFileFormat(
+              String.valueOf(b.column(FormatColumn).getValue(i))
+            )
+            r.copy(_2 = r._2.copy(file = r._2.file.copy(format = Some(name))))
+          else
+            r
+        }
       }
       .filter((_, p) => CatalogSemantics.mayMatch(p.file, predicate))
 

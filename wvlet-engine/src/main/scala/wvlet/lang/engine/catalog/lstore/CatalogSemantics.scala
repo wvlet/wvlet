@@ -764,6 +764,16 @@ object CatalogSemantics:
       val (f, t) = (from.toLowerCase, to.toLowerCase)
       f == t || widenings.contains(f -> t)
 
+  /**
+    * Why data file `f` can't be in the catalog: a Parquet file must be in the catalog's folder, and
+    * a file of another format outside it
+    */
+  def checkDataFile(f: DataFile): Option[String] =
+    if f.isExternal then
+      ExternalFiles.checkPath(f.path)
+    else
+      checkFilePath(f.path)
+
   /** Why a data file path can't be in the catalog: it must stay inside the catalog's folder */
   def checkFilePath(path: String): Option[String] =
     val segments = path.split("/", -1)
@@ -1135,7 +1145,7 @@ object CatalogSemantics:
               (),
               s"table ${id} has no schema version ${version}"
             )
-            _ <- files.iterator.flatMap(f => checkFilePath(f.path)).nextOption().toLeft(())
+            _ <- files.iterator.flatMap(checkDataFile).nextOption().toLeft(())
             _ <- Either.cond(
               files.forall(f => f.rows >= 0 && f.bytes >= 0),
               (),
@@ -1259,6 +1269,7 @@ object CatalogSemantics:
                 .map(k => s"column ${k} isn't in schema version ${version}")
                 .toLeft(())
             _ <- checkFilePath(file.path).toLeft(())
+            _ <- Either.cond(!file.isExternal, (), "a delete file must be Parquet")
             _ <- Either.cond(file.rows >= 0 && file.bytes >= 0, (), "a file has a negative size")
             // Files added at this seq date their rows from it, so a delete file at the same seq
             // can't hide them: no transaction of the batch adds data files before it

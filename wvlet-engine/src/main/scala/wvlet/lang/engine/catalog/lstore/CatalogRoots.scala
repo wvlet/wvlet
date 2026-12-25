@@ -793,7 +793,7 @@ object CatalogRoots extends LogSupport:
             files.map(_.row.file.bytes).sum,
             files.map(f => f.row.sinceOf(f.id)).min,
             files.count(f =>
-              f.row.file.bytes < RewriteOptions.DefaultSmallBytes &&
+              !f.row.file.isExternal && f.row.file.bytes < RewriteOptions.DefaultSmallBytes &&
                 !absorbedIds.contains(f.id.opId)
             ),
             Option.when(!live)(files.map(_.removed).min),

@@ -555,6 +555,11 @@ object AccessCheck extends Phase("access-check"):
           true
         case c: CallTool =>
           c.qualifier match
+            // One names files that this process then reads for every reader of the table, and the
+            // other takes rows out of it
+            case Some(_)
+                if Set("add_files", "remove_files").contains(c.toolName.fullName.toLowerCase) =>
+              requireAdmin(s"call ${c.toolName.fullName}", c.span)
             case Some(q) =>
               require(SecurableObject.connection(q.fullName), Privilege.usage, c.span)
             case None =>

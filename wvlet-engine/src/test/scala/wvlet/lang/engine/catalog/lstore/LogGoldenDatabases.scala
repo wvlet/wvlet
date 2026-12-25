@@ -17,7 +17,9 @@ import wvlet.lang.api.search.PostingsCursor
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.expr.Encoding
@@ -30,8 +32,11 @@ import wvlet.lang.lstore.index.VectorSegment
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.util.ULID
 
 import java.math.BigDecimal as JBigDecimal
@@ -60,7 +65,8 @@ object LogGoldenDatabases:
     "1.0-nested-truncated",
     "1.0-text-index",
     "1.0-vector-index",
-    "1.0-footer-index"
+    "1.0-footer-index",
+    "1.0-mpc1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -80,6 +86,46 @@ object LogGoldenDatabases:
       .list("", limit = Int.MaxValue)
       .filterNot(p => p.contains(IcebergExport.Folder) && p.contains("/metadata/"))
       .foreach(p => dst.put(p, src.read(p).get))
+
+  // The files outside the databases, on a store of this process, as an absolute local path would
+  // differ between machines. `spec/lstore/<release>/external/` holds the ones of a release
+  private val ExternalRoot                     = "s3://lstore-golden-external"
+  private lazy val external: MemoryObjectStore =
+    val store = MemoryObjectStore()
+    ObjectDatabases.register(ExternalRoot, store, StoreAccess())
+    store
+
+  private def putExternal(name: String, bytes: Array[Byte]): String =
+    val path = s"${ExternalRoot}/${name}"
+    external.put(ObjectUri.parse(path), bytes, "application/octet-stream")
+    path
+
+  /** Makes the files that database `release` reads outside itself readable */
+  def loadExternal(release: String): Unit =
+    val dir = folder(release) / "external"
+    if FileSystem.isDirectory(dir) then
+      FileSystem
+        .list(dir, ListOptions())
+        .foreach(f => putExternal(f.fileName, FileSystem.readBytes(f)))
+
+  /** Writes the files that the current golden database reads outside itself into `dir` */
+  def saveExternal(dir: IOPath): Unit =
+    FileSystem.createDirectoryIfNotExists(dir)
+    mpc1Files.foreach((name, bytes) => FileSystem.writeBytes(dir / name, bytes))
+
+  // Uncompressed, so that every platform writes the same bytes
+  private def mpc1Files: Seq[(String, Array[Byte])] = Seq(
+    "a.mpc1" ->
+      Mpc1TestFiles.bytes(
+        Seq("id", "name", "score", "flag", "n"),
+        Seq(Seq(3L, "three", 3.5, true, 30L), Seq(4L, null, 4L, false, null)),
+        gzip = false
+      ),
+    // Without some of the columns
+    "b.mpc1" ->
+      Mpc1TestFiles.bytes(Seq("name", "id"), Seq(Seq("five", 5L), Seq("東京", 6L)), gzip = false),
+    "c.mpc1" -> Mpc1TestFiles.bytes(Seq("id", "label"), Seq(Seq(7L, "seven")), gzip = false)
+  )
 
   private def batch(schema: Schema, rows: Seq[Seq[Any]]): Seq[Batch] = Seq(
     Batch(
@@ -125,7 +171,10 @@ object LogGoldenDatabases:
     * save, a rename, an added list of structs, and an append. Then a table with a text index
     * (`indexes/<table>/`), whose last file has no segment. Then a table with a vector index, by two
     * metrics one after the other. Then a table whose transactions keep footer indexes, one of them
-    * with several files, a delete file among them
+    * with several files, a delete file among them. Then a table with MPC1 files outside the
+    * database, which adds a reader feature: one next to a Parquet file, one listed by a partition
+    * set, a rename and a widened column, one added after them, an upsert whose delete file applies
+    * to them, a clone, a file taken out, a root, and a rewrite of the clone to Parquet
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -958,6 +1007,58 @@ object LogGoldenDatabases:
     f.append("footers", footers, footerRows(6L to 7L))
     f.endTransaction(publish = true)
     f.refresh()
+
+    val outside = mpc1Files.map((name, bytes) => putExternal(name, bytes))
+    val mixed   = Schema(
+      IndexedSeq(
+        Field("id", PType.Int64),
+        Field("name", PType.Str),
+        Field("score", PType.Float64),
+        Field("flag", PType.Bool),
+        Field("n", PType.Int32)
+      )
+    )
+    m.replace(
+      "mixed",
+      mixed,
+      batch(mixed, Seq(Seq(1L, "one", 1.5, true, 10), Seq(2L, "two", null, null, null)))
+    )
+    m.refresh()
+    m.addFiles("mixed", outside(0))
+    m.refresh()
+    val inSets = new LogWarehouse(root, m.catalog, maxInlineFileBytes = 1)
+    inSets.addFiles("mixed", outside(1))
+    m.refresh()
+    m.alter(
+      "mixed",
+      Seq(
+        TableAlteration.RenameColumn("name", "label"),
+        TableAlteration.WidenColumn("n", PType.Int64)
+      ),
+      () => Nil,
+      rewriteFiles = false
+    )
+    m.refresh()
+    m.addFiles("mixed", outside(2))
+    m.refresh()
+    val relabeled = Schema(
+      mixed.fields.updated(1, Field("label", PType.Str)).updated(4, Field("n", PType.Int64))
+    )
+    m.upsertByKey(
+      "mixed",
+      relabeled,
+      Seq("id"),
+      batch(Schema(IndexedSeq(relabeled(0))), Seq(Seq(4L), Seq(5L))),
+      batch(relabeled, Seq(Seq(5L, "again", 0.5, true, 1L << 40)))
+    )
+    m.refresh()
+    m.cloneTable("mixed_copy", "mixed", None)
+    m.refresh()
+    m.removeFiles("mixed", outside(2))
+    m.refresh()
+    m.compactNow()
+    m.rewriteFiles("mixed_copy")
+    m.refresh()
 
   end write
 

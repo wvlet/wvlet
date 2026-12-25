@@ -1886,6 +1886,23 @@ class WvletEngineSession private (
         )
       case "rewrite_files" =>
         List(db, name, "ok", rewriteFiles(w, c))
+      case "add_files" =>
+        val args = tableArgs(c, Set("files", "ignore_extra_columns", "add_again"))
+        List(
+          db,
+          name,
+          "ok",
+          w.addFiles(
+              w.keyOfArg(args("table")),
+              filesArg(c, args),
+              flagArg(c, args, "ignore_extra_columns"),
+              flagArg(c, args, "add_again")
+            )
+            .toJSON
+        )
+      case "remove_files" =>
+        val args = tableArgs(c, Set("files"))
+        List(db, name, "ok", w.removeFiles(w.keyOfArg(args("table")), filesArg(c, args)).toJSON)
       case "repack" =>
         outsideTransaction("call repack")
         val ws = tableArgs(c, Set.empty)("table")
@@ -1942,16 +1959,7 @@ class WvletEngineSession private (
         List(db, name, "ok", built.toJSON)
       case "build_text_index" | "build_vector_index" =>
         val args    = tableArgs(c, Set("rebuild"))
-        val rebuild =
-          args.get("rebuild").map(_.toLowerCase) match
-            case None | Some("false") =>
-              false
-            case Some("true") =>
-              true
-            case Some(other) =>
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"Argument rebuild of ${name} must be true or false: ${other}", loc)
+        val rebuild = flagArg(c, args, "rebuild")
         List(
           db,
           name,
@@ -2103,6 +2111,38 @@ class WvletEngineSession private (
   // The kind of index in the name of a procedure, such as `build_text_index`
   private def indexKind(procedure: String): TableIndex =
     TableIndex.all.find(k => procedure.endsWith(s"_${k.kind}_index")).get
+
+  // The path that argument `files` of a procedure names, from the session's folder when relative
+  private def filesArg(c: CallTool, args: Map[String, String])(using Context): String = resolvePath(
+    args
+      .get("files")
+      .filter(_.nonEmpty)
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"${c.toolName.fullName} needs files: '<path of a file, folder, or folder/*.mpc1>'",
+            c.sourceLocation
+          )
+      )
+  )
+
+  // An argument that is true or false, false when left out
+  private def flagArg(c: CallTool, args: Map[String, String], name: String)(using
+      Context
+  ): Boolean =
+    args.get(name).map(_.toLowerCase) match
+      case None | Some("false") =>
+        false
+      case Some("true") =>
+        true
+      case Some(other) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Argument ${name} of ${c.toolName.fullName} must be true or false: ${other}",
+            c.sourceLocation
+          )
 
   // The arguments of `call <procedure>('<table>'[, name: value...])`, keyed by name, with the
   // table under "table"
@@ -4430,6 +4470,8 @@ object WvletEngineSession:
   val procedures: Seq[String] = Seq(
     "compact_catalog",
     "rewrite_files",
+    "add_files",
+    "remove_files",
     "repack",
     "check",
     "expire",

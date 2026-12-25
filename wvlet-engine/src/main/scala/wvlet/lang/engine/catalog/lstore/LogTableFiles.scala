@@ -27,9 +27,14 @@ case class LogDeleteFile(file: DataFile, keyColumns: Seq[LogColumn])
 /**
   * A data file (at an absolute path) of a table version. `older` tells that it was written at a
   * schema version with other columns, so it is read by column id. `deletes` are the delete files
-  * that apply to it
+  * that apply to it. `written` are the columns it was added with ([[LogPart.written]])
   */
-case class LogDataFile(file: DataFile, older: Boolean, deletes: Seq[LogDeleteFile] = Nil)
+case class LogDataFile(
+    file: DataFile,
+    older: Boolean,
+    deletes: Seq[LogDeleteFile] = Nil,
+    written: Seq[LogColumn] = Nil
+)
 
 /**
   * The files of one version of an L-Store table as values, from which another process reads exactly
@@ -61,7 +66,7 @@ case class LogTableFiles(
     if deletable then
       val cache = DeleteKeyCache()
       val parts = files.map { f =>
-        val base = LogTableFiles.part(name, location, f.file, f.older, columns)
+        val base = LogTableFiles.part(name, location, f.file, f.older, columns, f.written)
         DeletedLogPart(base, FileDeletes(location, cache, () => f.deletes))
       }
       DeletedLogTable(
@@ -95,7 +100,8 @@ case class LogTableFiles(
           catalogStats,
           olderFiles = files.filter(_.older).map(_.file.path).toSet,
           tableFiles = Some(tableFiles),
-          parallelOpen = parallelFooters
+          parallelOpen = parallelFooters,
+          written = files.filter(_.written.nonEmpty).map(f => f.file.path -> f.written).toMap
         )
       )
     end if
@@ -110,15 +116,21 @@ object LogTableFiles:
     columns.map(c => Field(c.name, c.ptype)).toIndexedSeq
   )
 
-  /** The source of data file `file`, by column id when it is `older` than the table's columns */
+  /**
+    * The source of data file `file`, by column id when it is `older` than the table's columns, or
+    * by the names in `written` when it is outside the database
+    */
   def part(
       name: String,
       location: String,
       file: DataFile,
       older: Boolean,
-      columns: => Seq[LogColumn]
+      columns: => Seq[LogColumn],
+      written: Seq[LogColumn] = Nil
   ): LogPart =
-    if older then
+    if file.isExternal then
+      Mpc1LogPart(name, location, file, columns, written)
+    else if older then
       LogFileFormat.default.olderPart(name, location, file, columns)
     else
       LogFileFormat.default.part(name, file)

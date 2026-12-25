@@ -122,6 +122,16 @@ object CatalogCodec:
       types.exists(NestedTypeNames.isNested)
     }
 
+  /** Whether `op` adds a file of MPC1 by its own entry, not in a partition set */
+  def addsMpc1File(op: LogOperation): Boolean =
+    op.tag == OpTag.AddFiles && (
+      decode(op) match
+        case AddFiles(_, _, files) =>
+          files.exists(_.format.contains(DataFile.Mpc1))
+        case _ =>
+          false
+    )
+
   /** Whether `op` changes a workspace's entries */
   def changesPaths(op: LogOperation): Boolean =
     op.tag == OpTag.PutFiles || op.tag == OpTag.DeleteFiles
@@ -587,8 +597,14 @@ object CatalogCodec:
       LongValue(f.bytes),
       stats(f.stats),
       optLong(f.checksum)
-    )
+    ) ++ f.format.map(StringValue(_))
   )
+
+  /** The format an entry names, which this build must read */
+  private[lstore] def dataFileFormat(name: String): String =
+    if name != DataFile.Mpc1 then
+      unsupported(s"data file format ${name}")
+    name
 
   private[lstore] def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
     s.map(c => ArrayValue(Seq(LongValue(c.columnId), c.min, c.max, LongValue(c.nulls))))
@@ -607,6 +623,8 @@ object CatalogCodec:
             Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats), checksum)
           ) =>
         DataFile(path, rows, bytes, toStats(stats), toOptLong(checksum))
+      case ArrayValue(fields :+ StringValue(format)) if fields.size == 5 =>
+        toDataFile(ArrayValue(fields)).copy(format = Some(dataFileFormat(format)))
       case other =>
         unsupported(s"data file ${other}")
 

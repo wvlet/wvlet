@@ -250,7 +250,7 @@ object WvletCatalogCompactCommand:
         path.stripSuffix("/"),
         options
       ) // fails with the usual "No L-Store database" error
-    LogCatalogCheck.run(storage)
+    LogCatalogCheck.run(storage, path.stripSuffix("/"))
 
 end WvletCatalogCompactCommand
 

@@ -130,7 +130,8 @@ end CatalogCheck
   * an issue
   */
 object LogCatalogCheck:
-  def run(database: LogStorage): CatalogCheck =
+  /** `location` is the database's folder, by which files outside it are read */
+  def run(database: LogStorage, location: String = ""): CatalogCheck =
     val issues   = Seq.newBuilder[CheckIssue]
     val files    = mutable.LinkedHashMap.empty[String, DataFile]
     val sets     = mutable.LinkedHashMap.empty[String, (PartitionSet, Int)]
@@ -182,8 +183,8 @@ object LogCatalogCheck:
     files
       .values
       .foreach(f =>
-        checkDataFile(database, f)
-          .filterNot(i => i.detail == "is missing" && expired(f.path))
+        checkDataFile(database, f, location)
+          .filterNot(i => (f.isExternal || i.detail == "is missing") && expired(f.path))
           .foreach(issues += _)
       )
     checkWorkspaces(database, retention._2, replays, issues)
@@ -372,7 +373,30 @@ object LogCatalogCheck:
     * Why data file `f`'s bytes in `database` don't match its entry, if they don't. Reads the file
     * in chunks, and not at all when its stored size already differs
     */
-  def checkDataFile(database: LogStorage, f: DataFile): Option[CheckIssue] =
+  def checkDataFile(database: LogStorage, f: DataFile, location: String = ""): Option[CheckIssue] =
+    if f.isExternal then
+      checkExternalFile(f, location)
+    else
+      checkOwnFile(database, f)
+
+  // A file outside the database, whose entry always has its size and checksum
+  private def checkExternalFile(f: DataFile, location: String): Option[CheckIssue] =
+    try
+      ExternalFiles.reading(f, location) { source =>
+        val (crc, _) = LogFiles.checksumOf(ExternalFiles.chunks(source))
+        Option.when(f.checksum.exists(_ != crc))(
+          CheckIssue(
+            "data_file",
+            f.path,
+            "fails the checksum of its entry: it was replaced after it was added"
+          )
+        )
+      }
+    catch
+      case NonFatal(e) =>
+        Some(CheckIssue("data_file", f.path, e.getMessage))
+
+  private def checkOwnFile(database: LogStorage, f: DataFile): Option[CheckIssue] =
     def issue(detail: String) = Some(CheckIssue("data_file", f.path, detail))
     def sizeIssue(size: Long) =
       if f.bytes > 0 && size != f.bytes then
@@ -408,7 +432,7 @@ object LogCatalogCheck:
                 issue(s"can't be read: ${e.getMessage}")
       }
 
-  end checkDataFile
+  end checkOwnFile
 
   // The highest horizon a truncation marked in the log of branch `name` or of its parents
   private def horizonOf(database: LogStorage, name: String): Long =
