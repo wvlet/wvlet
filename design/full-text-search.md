@@ -42,7 +42,7 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - The rows come in the order of the scan, so that a limit cuts ties the same way.
 - With a limit on a sort by score, `SearchMatcher.nextAtLeast` passes over blocks whose bound is below the k-th best score so far. It keeps ties. The bound of an unknown block is that of an endless frequency and an empty row.
 - The other columns are read last, only from the row groups that have a returned row.
-- To return few rows of a row group, `ParquetLogPart.fewRows` reads the integer column with the widest range, filters by the values it has in those rows, and picks them out, so that the reader skips the other pages and strings. The Parquet reader takes no row numbers. Without an integer column, or with NULL in it for a returned row, the row group is decoded whole.
+- `LogFilePart.read` takes the rows to return. That of a Parquet file passes their positions in the file to the reader (`ParquetReadOptions.withRowPositions`), which decodes, and from a local file reads, only the pages that hold them. A list column is still decoded for the whole row group.
 - In a distributed query, search runs as before, by scanning.
 - `TextIndexesTest` compares every search with the scan, bit by bit and in order, over its random histories.
 
