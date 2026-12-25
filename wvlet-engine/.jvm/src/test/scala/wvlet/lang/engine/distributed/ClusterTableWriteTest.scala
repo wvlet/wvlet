@@ -403,6 +403,42 @@ class ClusterTableWriteTest extends UniTest:
     }
   }
 
+  test("should refuse to save a table read by the query after another writer changed it") {
+    withSession { s =>
+      val other = new LogWarehouse(s.w.root, LogWarehouse.openOrCreate(s.w.root))
+      s.save(copy)
+      val schema = s.w.table("t").schema
+      val row    = Seq(
+        Batch(
+          Array(
+            Vec.fromValues(PType.Int64, Seq(-1L)),
+            Vec.fromValues(PType.Int64, Seq(0L)),
+            Vec.fromValues(PType.Str, Seq("x"))
+          ),
+          1
+        )
+      )
+      during(s)(other.append("t", schema, row))
+      failure(s.save("from t where id < 100")).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      s.cluster.stats.resultRows.get() shouldBe 0L
+      ids(other) shouldBe (-1L until Rows.toLong)
+
+      // A save that doesn't read the table replaces whatever is there
+      during(s)(other.append("t", schema, row))
+      s.save(s"${copy}\nwhere id < 10")
+      ids(other) shouldBe (0L until 10L)
+    }
+  }
+
+  test("should not replace a table made while an append to a new name ran") {
+    withSession { s =>
+      val other = new LogWarehouse(s.w.root, LogWarehouse.openOrCreate(s.w.root))
+      during(s)(other.replace("t", longSchema, longs(7)))
+      failure(s.append(copy)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      ids(other) shouldBe Seq(7L)
+    }
+  }
+
   test("should refuse to replace a table that another writer creates or changes at the commit") {
     val w = newWarehouse()
     // Created while the query ran

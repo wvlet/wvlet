@@ -33,6 +33,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
@@ -62,7 +63,8 @@ class EmptyLogTable(
     val path: String,
     schema: Schema,
     keys: Seq[Seq[String]],
-    val properties: Map[String, String]
+    val properties: Map[String, String],
+    override val read: Option[TableRead] = None
 ) extends MemTable(name, schema, Nil, keys)
     with WarehouseTable:
   override def hasNoFiles: Boolean = true
@@ -331,8 +333,10 @@ class LogWarehouse(
     val rows    = only.getOrElse(view.files(id))
     val files   = withPaths(rows)
     val deletes = deletesOf(view, id, name)
+    // A table under another key is one at a version that the query names, or a part of one
+    val read = Option.when(key.isEmpty && only.isEmpty)(readOf(view, id, row))
     if files.isEmpty then
-      EmptyLogTable(name, location(id), schema, keys, row.properties)
+      EmptyLogTable(name, location(id), schema, keys, row.properties, read)
     else if deletes.isDefined then
       val parts = partsOf(view, id, name, rows)
       DeletedLogTable(
@@ -342,7 +346,8 @@ class LogWarehouse(
         keys,
         row.properties,
         rows.zip(parts).map((fp, part) => DeletedLogPart(part, deletes.get(fp))).toIndexedSeq,
-        columns
+        columns,
+        read = read
       )
     else
       LogTable(
@@ -355,11 +360,16 @@ class LogWarehouse(
           row.properties,
           query = Option.when(only.isEmpty)(p => withPaths(view.files(id, p))),
           olderFiles = olderFiles(view, id, rows),
-          written = writtenColumns(view, id, rows)
+          written = writtenColumns(view, id, rows),
+          read = read
         )
       )
 
   end tableAt
+
+  // A table's name in the database, whatever its key in the engine is
+  private def nameIn(view: CatalogReader, row: TableRow): String =
+    row.schema.flatMap(view.schemaName).fold(row.name)(s => s"${s}.${row.name}")
 
   private def columnsOf(view: CatalogReader, id: LogId): Seq[LogColumn] = view
     .schema(id)
@@ -3205,6 +3215,19 @@ class LogWarehouse(
   }
 
   /**
+    * Starts a transaction block as [[beginTransaction]] does, and pins the version its changeset is
+    * based on, so that statements read what their writes are checked against. Returns what
+    * [[refresh]] does
+    */
+  def beginRefreshed(): (Seq[WarehouseTable], Seq[String]) = synchronized {
+    checkNoTransaction()
+    val tx      = catalog.begin()
+    val changes = refreshTo(tx.base)
+    start(tx)
+    changes
+  }
+
+  /**
     * Starts a transaction block as [[beginTransaction]] does, whose changes commit under
     * `requestId`, a ULID or UUIDv7 that every attempt of the same work passes, with `metadata`
     * about them. At most one attempt commits while the request is remembered
@@ -3372,41 +3395,54 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      properties: Map[String, String]
-  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false)
+      properties: Map[String, String],
+      reads: Seq[TableRead]
+  ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false, reads = reads)
 
-  override def rewrite(
+  override def createWith(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       properties: Map[String, String]
   ): WarehouseTable =
-    val readAt = registeredAt(key)
-    committed(key) { (tx, view) =>
-      checkRead(view, require(view, key)._1, key, readAt)
-      val s = stageTable(tx, view, key, schema, properties)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), readAt)
+    try
+      write(key, schema, batches, properties, mustBeNew = true)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_ALREADY_EXISTS =>
+        throw madeMeanwhile(key)
+
+  private def madeMeanwhile(key: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"Another command made table ${key} meanwhile: run this one again")
+
+  /**
+    * The version since which table `key` must not have changed, for a write of rows made from the
+    * table versions `reads`: the oldest one of this table, or None when there is none. Fails when
+    * the rows were read from another table of this name, or with other columns than in `view`
+    */
+  private def readAt(view: CatalogReader, key: String, reads: Seq[TableRead]): Option[Long] =
+    val now         = lookup(view, key)
+    val (schema, t) = partsOf(key)
+    val name        = (schema.toSeq :+ t).mkString(".")
+    val own         = reads.collect {
+      case r: LogTableRead
+          if r.database == catalog.protocol.id && r.branch == catalog.branch &&
+            (now.exists(_._1 == r.table) || r.name.equalsIgnoreCase(name)) =>
+        r
     }
-
-  // The version the registered table `key` reads: None for one the open block changed, which reads
-  // the staged changes. A block may have begun on a later version than the other tables read
-  private def registeredAt(key: String): Option[Long] = synchronized(
-    Option.when(staged.isEmpty || !touched.contains(canonical(key)))(pinned)
-  )
-
-  // Fails when `key` named another table than `id` at `readAt`, or one with other columns: a command
-  // writes back the rows it read then
-  private def checkRead(view: CatalogReader, id: LogId, key: String, readAt: Option[Long]): Unit =
-    readAt
-      .map(catalog.at)
-      .foreach { read =>
-        if !lookup(read, key).exists(_._1 == id) then
+    own.foreach { r =>
+      now match
+        case Some((id, row)) if id == r.table =>
+          if row.schemaVersion != r.schemaVersion then
+            throw columnsChanged(key)
+        case _ =>
           throw StatusCode
             .COMMIT_CONFLICT
-            .newException(s"${key} is another table since this write read it: run it again")
-        if read.schema(id) != view.schema(id) then
-          throw columnsChanged(key)
-      }
+            .newException(
+              s"Table ${key} was dropped, renamed, or replaced since this write read it: run it again"
+            )
+    }
+    own.map(_.seq).minOption
 
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
@@ -3415,11 +3451,13 @@ class LogWarehouse(
       batches: Seq[Batch],
       properties: Map[String, String],
       mustBeNew: Boolean,
-      reserved: Boolean = false
+      reserved: Boolean = false,
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable =
     committed(key) { (tx, view) =>
-      val s = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
-      stageRows(tx, s, writeFiles(tx, s.table, schema, batches))
+      val since = readAt(view, key, reads)
+      val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
+      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), since)
     }
 
   // A table as a write stages it before its files: `created`, or else to be replaced
@@ -3470,24 +3508,26 @@ class LogWarehouse(
       tx: StagedChanges,
       s: StagedTable,
       files: Seq[DataFile],
-      readAt: Option[Long] = None
+      since: Option[Long]
   ): Unit =
     if !s.created then
       tx.replace(
         s.table,
         filesOp(tx, s.table, s.version, files),
-        since = readAt.fold(tx.base)(_.min(tx.base))
+        since = since.fold(tx.base)(_.min(tx.base))
       )
     else if files.nonEmpty then
       tx.append(filesOp(tx, s.table, s.version, files))
 
   /**
     * The write `w` of files that other processes put into the database, staged in `tx`: up to the
-    * table's columns, which gives where the files go
+    * table's columns, which gives where the files go. `reads` are the table versions its rows were
+    * made from
     */
   private[lstore] def stageWrite(
       tx: StagedChanges,
-      w: LogTableWrite
+      w: LogTableWrite,
+      reads: Seq[TableRead] = Nil
   ): (LogTableLayout, Seq[DataFile] => Unit) =
     val view         = catalog.at(tx.base)
     val (t, addRows) =
@@ -3500,8 +3540,11 @@ class LogWarehouse(
             tx.append(filesOp(tx, t, row.schemaVersion, fs))
         (t, add)
       else
+        if w.mustBeNew && lookup(view, w.key).nonEmpty then
+          throw madeMeanwhile(w.key)
+        val since                        = readAt(view, w.key, reads)
         val s                            = stageTable(tx, view, w.key, w.schema, w.properties)
-        def add(fs: Seq[DataFile]): Unit = stageRows(tx, s, fs)
+        def add(fs: Seq[DataFile]): Unit = stageRows(tx, s, fs, since)
         (s.table, add)
     val columns = tx.overlay.schema(tx.overlayId(t))
     val layout  = LogTableLayout(
@@ -3528,8 +3571,10 @@ class LogWarehouse(
       key: String,
       writeId: String,
       append: Boolean,
-      properties: Map[String, String]
-  ): TableTarget = LogTableTarget(this, key, writeId, append, properties)
+      properties: Map[String, String],
+      mustBeNew: Boolean,
+      reads: () => Seq[TableRead]
+  ): TableTarget = LogTableTarget(this, key, writeId, append, properties, mustBeNew, reads)
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
@@ -3579,11 +3624,13 @@ class LogWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): WarehouseTable =
-    val base = listedBase(key)
+    val listed = listedBase(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
+      val base      = readAt(view, key, reads).fold(listed)(_.min(tx.base))
       checkColumns(view, id, key, schema)
       val t     = tx.ref(id)
       val files = writeFiles(tx, t, schema, batches)
@@ -3605,7 +3652,21 @@ class LogWarehouse(
       )
     }
 
-  // The version the parts of table `key` were listed at: the block's base inside a transaction
+  override def readNow(key: String): Option[TableRead] =
+    val view: CatalogReader = synchronized(staged).fold(catalog.latest)(_.overlay)
+    lookup(view, key).map((id, row) => readOf(view, id, row))
+
+  private def readOf(view: CatalogReader, id: LogId, row: TableRow): LogTableRead = LogTableRead(
+    catalog.protocol.id,
+    catalog.branch,
+    id,
+    nameIn(view, row),
+    view.seq,
+    row.schemaVersion
+  )
+
+  // The version the parts of table `key` were last listed at, for a write that gives no `reads`:
+  // the block's base inside a transaction
   private def listedBase(key: String): Long = synchronized(
     staged.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base)
   )
@@ -3665,15 +3726,17 @@ class LogWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)
     else
-      val open = synchronized(staged)
-      val base = listedBase(key)
+      val open      = synchronized(staged)
+      val listedSeq = listedBase(key)
       committed(key) { (tx, view) =>
         val (id, row) = require(view, key)
+        val base      = readAt(view, key, reads).fold(listedSeq)(_.min(tx.base))
         val t         = tx.ref(id)
         // Inside a transaction block, the parts were listed from the staged changes
         val listedView: CatalogReader = open.fold(catalog.at(base))(_ => view)
@@ -3718,16 +3781,36 @@ class LogWarehouse(
   override def parts(
       key: String,
       schema: Schema,
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): (Seq[WarehousePart], () => Unit) =
+    val open                = synchronized(staged)
+    val base: CatalogView   = open.fold(catalog.latest)(tx => catalog.at(tx.base))
+    val now: CatalogReader  = open.fold(base)(_.overlay)
     val view: CatalogReader =
-      synchronized(staged) match
-        case Some(tx) =>
-          tx.overlay
+      // The version read, when the table changed after it. The write looks its files up there. In a
+      // block, it looks them up in the staged tables, so only a change of the rows matters
+      readAt(now, key, reads).filter(seq =>
+        base
+          .change(require(now, key)._1)
+          .exists(c =>
+            if open.isEmpty then
+              c.lastChangeSeq > seq
+            else
+              c.lastFileChangeSeq > seq
+          )
+      ) match
         case None =>
-          val latest = catalog.latest
-          synchronized(listedAt(key.toLowerCase) = latest.seq)
-          latest
+          now
+        // Files of a version below the horizon may be gone
+        case Some(seq) if open.isEmpty && seq >= base.horizon =>
+          catalog.at(seq)
+        case _ =>
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"Table ${key} changed since this write read it: run it again")
+    if open.isEmpty then
+      synchronized(listedAt(key.toLowerCase) = view.seq)
     val (id, _) = require(view, key)
     checkColumns(view, id, key, schema)
     val files = view.files(id, rangesOf(filter, view, id))
@@ -3737,6 +3820,8 @@ class LogWarehouse(
         (parts, () => ())
       case Some(applied) =>
         (files.zip(parts).map((fp, part) => DeletedLogPart(part, applied(fp))), () => ())
+
+  end parts
 
   // One part per data file of `files`, read with the table's columns
   private def partsOf(
@@ -3813,15 +3898,16 @@ class LogWarehouse(
       key: String,
       changes: Seq[TableAlteration],
       rows: () => Seq[Batch],
-      rewriteFiles: Boolean
+      rewriteFiles: Boolean,
+      reads: Seq[TableRead]
   ): WarehouseTable =
     val properties = changes.collect { case TableAlteration.SetProperty(k, v) =>
       k -> v
     }
     val columnChanges = changes.filterNot(_.isInstanceOf[TableAlteration.SetProperty])
-    val readAt        = registeredAt(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
+      val since     = readAt(view, key, reads)
       val t         = tx.ref(id)
       if columnChanges.nonEmpty then
         var cols = view.schema(id).map((i, c) => SchemaColumn(Some(i), c.name, c.dataType)).toVector
@@ -3858,13 +3944,12 @@ class LogWarehouse(
         // to read older files by, so those tables keep rewriting
         val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
-          checkRead(view, id, key, readAt)
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
           val files  = writeFiles(tx, t, schema, rows())
           tx.replace(
             t,
             filesOp(tx, t, row.schemaVersion + 1, files),
-            since = readAt.fold(tx.base)(_.min(tx.base))
+            since = since.fold(tx.base)(_.min(tx.base))
           )
       end if
       if properties.nonEmpty then
@@ -3904,10 +3989,17 @@ class LogWarehouse(
     * transaction block, and those dropped. Inside a block, the registered tables stay as staged.
     */
   override def refresh(): (Seq[WarehouseTable], Seq[String]) = synchronized {
-    val head = catalog.head
     if staged.isEmpty then
+      val head = catalog.head
       followRoot()
-    if staged.isDefined || (head <= pinned && touched.isEmpty && ahead.isEmpty) then
+      refreshTo(head)
+    else
+      (Nil, Nil)
+  }
+
+  // Pins version `head`, returning the tables to register again and those to drop
+  private def refreshTo(head: Long): (Seq[WarehouseTable], Seq[String]) =
+    if head <= pinned && touched.isEmpty && ahead.isEmpty then
       (Nil, Nil)
     else
       val before = catalog.at(pinned)
@@ -3933,7 +4025,8 @@ class LogWarehouse(
       touched = Set.empty
       ahead = Set.empty
       (changed, dropped)
-  }
+
+  end refreshTo
 
   // The root adopted stays when the newer one can't be read
   private def followRoot(): Unit =

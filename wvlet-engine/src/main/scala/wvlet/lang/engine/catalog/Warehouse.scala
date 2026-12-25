@@ -54,8 +54,24 @@ trait Warehouse:
       replace: Boolean
   ): WarehouseTable
 
-  /** Replaces every row (creating the table when there is none) */
+  /**
+    * Replaces every row (creating the table when there is none). `reads` are the table versions
+    * that `batches` were made from: a warehouse that detects conflicts fails if they include one of
+    * this table, and the table changed since
+    */
   def replace(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String] = Map.empty,
+      reads: Seq[TableRead] = Nil
+  ): WarehouseTable
+
+  /**
+    * A new table with the rows `batches`. It fails with `COMMIT_CONFLICT` if another writer made
+    * the table first
+    */
+  def createWith(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
@@ -65,14 +81,15 @@ trait Warehouse:
   /**
     * Replaces the rows of table `key` with `batches`, made from the rows of its registered table
     * with other columns. A warehouse that detects conflicts fails if the table changed since those
-    * were read
+    * were read, at `reads`
     */
   def rewrite(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      properties: Map[String, String]
-  ): WarehouseTable = replace(key, schema, batches, properties)
+      properties: Map[String, String],
+      reads: Seq[TableRead]
+  ): WarehouseTable = replace(key, schema, batches, properties, reads)
 
   /** Removes every row, keeping the columns */
   def removeRows(key: String, schema: Schema): WarehouseTable = replace(key, schema, Nil)
@@ -89,7 +106,8 @@ trait Warehouse:
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable = append(key, schema, batches)
 
   /**
@@ -103,37 +121,49 @@ trait Warehouse:
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
     * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
     * changes; a warehouse that knows the statistics of its files may let a concurrent write of
-    * files that can't hold such rows commit before it
+    * files that can't hold such rows commit before it. `reads` are those given to [[parts]]
     */
   def replaceFiles(
       key: String,
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter] = None
+      filter: Option[ParquetFilter] = None,
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable
+
+  /**
+    * The version of table `key` that a statement starting now reads, to give to [[parts]] and to
+    * the write of what it found. None for a warehouse that detects no conflicts
+    */
+  def readNow(key: String): Option[TableRead] = None
 
   /**
     * The table's data files as parts that read with the table's schema, and a function that closes
     * them. With `filter`, a warehouse may leave out files whose statistics show they hold no row it
-    * keeps
+    * keeps. `reads` are the table versions that the statement's rows were made from: a warehouse
+    * that detects conflicts lists this table's files at the one it was read at, so that a write of
+    * them fails if a change since then may matter to it
     */
   def parts(
       key: String,
       schema: Schema,
-      filter: Option[ParquetFilter] = None
+      filter: Option[ParquetFilter] = None,
+      reads: Seq[TableRead] = Nil
   ): (Seq[WarehousePart], () => Unit)
 
   /**
     * Schema changes that keep each column's values, and table properties. `rows` gives the table's
     * rows in the altered shape, for a warehouse that rewrites the data on a column change; without
-    * `rewriteFiles`, a warehouse that reads its files by column id commits only the new schema
+    * `rewriteFiles`, a warehouse that reads its files by column id commits only the new schema.
+    * `reads` is the version of the table that the changes were made for
     */
   def alter(
       key: String,
       changes: Seq[TableAlteration],
       rows: () => Seq[Batch],
-      rewriteFiles: Boolean = true
+      rewriteFiles: Boolean = true,
+      reads: Seq[TableRead] = Nil
   ): WarehouseTable
 
   /** Moves table `key` to `to`, both keys of this warehouse */
@@ -150,13 +180,17 @@ trait Warehouse:
 
   /**
     * The target of the write `writeId` to table `key`, for a write that [[whyNotOnWorkers]] allows.
-    * Without `append`, it replaces the table and sets `properties`, or creates it
+    * Without `append`, it replaces the table and sets `properties`, or creates it. With
+    * `mustBeNew`, it only creates it. `reads` gives, once the query ran, the table versions it
+    * read, as in [[replace]]
     */
   def writeTarget(
       key: String,
       writeId: String,
       append: Boolean,
-      properties: Map[String, String]
+      properties: Map[String, String],
+      mustBeNew: Boolean = false,
+      reads: () => Seq[TableRead] = () => Nil
   ): TableTarget
 
   /**
@@ -172,8 +206,17 @@ object Warehouse:
   /** A warehouse of Apache Iceberg tables in the folder `root` */
   def apply(root: String): Warehouse = IcebergWarehouse(root)
 
+/** The version of a warehouse table that a query read, as the warehouse that made it knows it */
+trait TableRead
+
 /** A table of a [[Warehouse]] */
 trait WarehouseTable extends TableSource:
+  /**
+    * The version this table reads, for a write of rows made from it to detect later changes. None
+    * for a table at a version that the query names, and for a warehouse that detects none
+    */
+  def read: Option[TableRead] = None
+
   /** Where the table is stored, for messages */
   def path: String
 

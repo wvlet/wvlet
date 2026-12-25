@@ -59,7 +59,8 @@ class Planner(
     sources: SourceResolver,
     private[engine] val options: OptimizerOptions = OptimizerOptions(),
     private[plan] val accelerator: Option[PlanAccelerator] = None,
-    private[plan] val taskRunner: TaskRunner = TaskRunner.default
+    private[plan] val taskRunner: TaskRunner = TaskRunner.default,
+    tableListener: TableSource => Unit = _ => ()
 )(using ctx: Context)
     extends LogSupport
     with PhysicalSteps
@@ -1014,6 +1015,7 @@ class Planner(
           .getOrElse {
             throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
           }
+        tableListener(found)
         val table =
           found match
             case p: ParquetSource if p.isRemote =>
@@ -1936,6 +1938,15 @@ private[engine] enum SubqueryConjunct:
   def sub: Relation
 
 object Planner extends PhysicalWalkers:
+
+  /** Whether `e` runs a query of its own */
+  private[engine] def hasSubquery(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions {
+      case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
+        found = true
+    }
+    found
 
   /**
     * An aggregation input `rest` filtered by `target in (sub)`, whose subquery aggregates the rows

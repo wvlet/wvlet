@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
@@ -223,8 +224,17 @@ class IcebergWarehouse(
       key: String,
       writeId: String,
       append: Boolean,
-      properties: Map[String, String]
-  ): TableTarget = IcebergTableTarget(this, key, writeId, append, properties)
+      properties: Map[String, String],
+      mustBeNew: Boolean,
+      reads: () => Seq[TableRead]
+  ): TableTarget =
+    if mustBeNew && exists(key) then
+      throw madeMeanwhile(key)
+    IcebergTableTarget(this, key, writeId, append, properties)
+
+  private def madeMeanwhile(key: String): WvletLangException = StatusCode
+    .COMMIT_CONFLICT
+    .newException(s"Another command made table ${key} meanwhile: run this one again")
 
   /** A new table with no rows, or (with `replace`) a snapshot that empties an existing one */
   override def create(
@@ -247,7 +257,8 @@ class IcebergWarehouse(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
-      properties: Map[String, String]
+      properties: Map[String, String],
+      reads: Seq[TableRead]
   ): ManagedTable =
     requireSchemaOf(key)
     IcebergWriter.write(
@@ -255,6 +266,24 @@ class IcebergWarehouse(
       schema,
       batches,
       ParquetWriteMode.Overwrite,
+      properties = properties
+    )
+    committed(key)
+
+  override def createWith(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String]
+  ): ManagedTable =
+    requireSchemaOf(key)
+    if exists(key) then
+      throw madeMeanwhile(key)
+    IcebergWriter.write(
+      pathOf(key),
+      schema,
+      batches,
+      ParquetWriteMode.ErrorIfExists,
       properties = properties
     )
     committed(key)
@@ -284,7 +313,8 @@ class IcebergWarehouse(
       schema: Schema,
       files: Seq[String],
       batches: Seq[Batch],
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): ManagedTable =
     if files.nonEmpty then
       IcebergWriter.write(
@@ -305,7 +335,8 @@ class IcebergWarehouse(
   override def parts(
       key: String,
       schema: Schema,
-      filter: Option[ParquetFilter]
+      filter: Option[ParquetFilter],
+      reads: Seq[TableRead]
   ): (Seq[DataFilePart], () => Unit) =
     val ds = ParquetSource.openDataset(pathOf(key))
     (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
@@ -315,7 +346,8 @@ class IcebergWarehouse(
       key: String,
       changes: Seq[TableAlteration],
       rows: () => Seq[Batch],
-      rewriteFiles: Boolean
+      rewriteFiles: Boolean,
+      reads: Seq[TableRead]
   ): ManagedTable =
     if changes.nonEmpty then
       try

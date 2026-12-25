@@ -390,7 +390,7 @@ class WvletEngineSession private (
                       expiryFiles = expiryFiles
                     )
                   if building || inTransaction then
-                    w.beginTransaction()
+                    w.beginRefreshed()
                   schemaDatabases(name) = w
                   catalog.createSchema(
                     Catalog.TableSchema(Some(catalogName), name),
@@ -778,16 +778,18 @@ class WvletEngineSession private (
 
   // Registers the warehouse tables that other writers changed since the last statement
   private def refreshWarehouse(): Unit = (warehouse.toSeq ++ schemaDatabaseList ++ attached.values)
-    .foreach { w =>
-      val (changed, dropped) = w.refresh()
-      dropped.foreach { name =>
-        engine.catalog.drop(name)
-        writer.forgetSpec(name)
-      }
-      changed.foreach { t =>
-        writer.forgetSpec(t.name)
-        register(t)
-      }
+    .foreach(w => refreshed(w.refresh()))
+
+  // Registers the tables that a refresh found changed, and unregisters the dropped ones
+  private def refreshed(changes: (Seq[TableSource], Seq[String])): Unit =
+    val (changed, dropped) = changes
+    dropped.foreach { name =>
+      engine.catalog.drop(name)
+      writer.forgetSpec(name)
+    }
+    changed.foreach { t =>
+      writer.forgetSpec(t.name)
+      register(t)
     }
 
   // Report engine-internal binding errors as user errors with a status code
@@ -2731,7 +2733,7 @@ class WvletEngineSession private (
     buildChanges.clear()
     val logs = logWarehouses
     try
-      logs.foreach(_.beginTransaction())
+      logs.foreach(w => refreshed(w.beginRefreshed()))
     catch
       case e: Throwable =>
         building = false
