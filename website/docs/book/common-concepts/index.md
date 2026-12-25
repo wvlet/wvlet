@@ -12,6 +12,9 @@ A value can also be missing. The section on null values explains what an express
 
 This chapter has these sections:
 
+- [Filtering and Sorting Rows](./filtering-and-sorting.md) covers `where`, `order by`, and `limit`.
 - [Adding, Renaming, and Removing Columns](./changing-columns.md) covers `add`, `rename`, `exclude`, `shift`, and `select`.
 - [Data Types](./data-types.md) explains where a type comes from, which functions it has, and how to convert a value.
 - [Null Values](./null-values.md) explains what a missing value does to a calculation or a condition.
+- [Conditions with `if` and `case`](./conditions.md) chooses a value for each row.
+- [Comments](./comments.md) explains a query to the people who read it.

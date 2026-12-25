@@ -58,17 +58,3 @@ Choose a name by who needs it.
 | An expression or a few lines | `def` | Every file in the folder |
 
 Start with a `with`, because its name can't affect other queries. When a second query needs the same steps, move them into a model.
-
-## Summary
-
-A name stands for the text that you wrote, and reading a model runs its query:
-
-- `val` names a value or a small table that you write out.
-- `with` names a step for the query that follows it.
-- `model` names a query for every file in the folder, and it can have parameters.
-- A model holds no rows, so its result is always up to date, and each read does the work again.
-- `def` names an expression, or lines that you use with `apply`.
-
-[Naming and Reusing Queries](../../syntax/data-models.md) covers more forms, such as reading a `.wv` file with `from`.
-
-The parameters in this chapter had types. In [Chapter 10](../types-and-traits/index.md), you give types to the columns of a table too.

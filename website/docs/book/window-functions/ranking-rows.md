@@ -24,7 +24,7 @@ add row_number() over (
 ) as position
 ```
 
-The largest sale of each shop has the number 1. Two sales with the same amount would still get different numbers, in either order. Keep those rows with a `where` on the next line:
+The largest sale of each shop has the number 1. Two sales with the same amount would still get different numbers, in either order. To keep only the largest sale of each shop, add a `where` on the next line:
 
 ```wvlet run
 val sales(shop, item, amount) = [

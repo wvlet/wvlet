@@ -1,6 +1,6 @@
 ---
 description: "Change the columns of a table with add, rename, exclude, shift, and select, and know which columns stay."
-sidebar_label: "4.1 Adding, Renaming, and Removing Columns"
+sidebar_label: "4.2 Adding, Renaming, and Removing Columns"
 title: "Adding, Renaming, and Removing Columns"
 ---
 
