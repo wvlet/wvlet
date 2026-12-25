@@ -9,7 +9,12 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
  */
 const sidebars: SidebarsConfig = {
   // The Wvlet Book teaches the language in chapter order. It is separate from the reference docs.
-  bookSidebar: ['book/index', 'book/getting-started', 'book/first-question', 'book/tables-flow-down'],
+  bookSidebar: [
+    'book/index',
+    'book/getting-started',
+    'book/first-question',
+    'book/each-line-returns-a-table',
+  ],
   tutorialSidebar: [
     {
       type: 'category',

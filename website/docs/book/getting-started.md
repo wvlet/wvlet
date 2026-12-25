@@ -1,14 +1,14 @@
 ---
-description: "Install wvlet and run the same query in the interactive shell, in your browser, and from a .wv file, then read your first error message."
+description: "Install Wvlet, run the same query in the shell, in your browser, and from a .wv file, and read your first error message."
 sidebar_label: 1. Getting Started
 title: Getting Started
 ---
 
 # Getting Started
 
-Where does a Wvlet query run? In this chapter, you run one query in three places: an interactive shell, a browser, and a file. The result is the same in all three, and that is this chapter's model: *a query is text*. It isn't tied to the place where you typed it, so you can try a query in one place and keep it in another.
+Where does a Wvlet query run? In this chapter, you run one query in an interactive shell, in a browser, and from a file. All three return the same rows, because *a query is text* and the same engine runs it in each place. You can try a query in the shell and save it in a file later.
 
-## Installing Wvlet
+## Install Wvlet
 
 On an Apple silicon Mac or on Linux, install Wvlet with [Homebrew](https://brew.sh/):
 
@@ -28,50 +28,52 @@ npm install -g @wvlet/cli
 wvlet version
 ```
 
-If you see a line that starts with `wvlet` and a version number, you're ready.
+The command prints `wvlet` and a version number.
 
-There is no database to set up. The `wvlet` command contains its own query engine, and the engine comes with sample tables. If you can't install anything on your computer, you can still follow the book with the **Run** buttons.
+You don't need a database. The `wvlet` command contains a query engine, and the engine has sample tables. If you can't install software on your computer, use the **Run** buttons instead.
 
-## Running a Query in the Shell
+## Run a Query in the Shell
 
-Start the shell by typing `wvlet` with no arguments:
+Start the shell:
 
 ```bash
 wvlet
 ```
 
-The shell prints the prompt `wv>` and waits. Type this query, put a `;` at the end, and press Enter:
+The shell prints the prompt `wv>`. Type this query and end it with `;`. Then press Enter:
 
 ```wvlet run
 from tpch.tiny.nation
 limit 5
 ```
 
-You get a table of five nations. Let's look at the query first. `from` reads a table, and `limit 5` keeps five of its rows. The name `tpch.tiny.nation` has three parts: the table `nation`, in the schema `tiny`, in the catalog `tpch`. A *schema* is a group of tables, and a *catalog* is a group of schemas.
+The shell prints five nations. `from` reads a table, and `limit 5` keeps five of its rows. The name `tpch.tiny.nation` means the table `nation` in the schema `tiny` of the catalog `tpch`. A *schema* is a group of tables, and a *catalog* is a group of schemas.
 
-Now look at the result. Under each column name is the column's type: `n_name` holds `string` values, and `n_nationkey` holds `long` values, which are whole numbers. The last line counts the rows.
+Under each column name is the column's type. `n_name` holds `string` values, and `n_nationkey` holds `long` values, which are whole numbers. The last line of the result is the number of rows.
 
-The shell needs the `;` because a query can have many lines. Until it sees one, it assumes that you have more to type, and starts the next line with `│`. If you press Enter and nothing happens, you probably forgot the `;`.
+A query can have many lines, so the shell waits for the `;` before it runs the query. Until then, each new line starts with `│`. If you press Enter and the shell prints no result, check that the query ends with `;`.
 
-The sample tables come from [TPC-H](https://www.tpc.org/tpch/), a well-known benchmark for databases. They describe a company that sells parts to customers around the world. To see all of them, ask for the list:
+The sample tables come from [TPC-H](https://www.tpc.org/tpch/), a benchmark for databases. They describe a company that sells parts to customers. List the tables:
 
 ```wvlet run
 show tables in tpch.tiny
 ```
 
-To leave the shell, type `exit`.
+The result has one row for each of the eight tables.
 
-## Running a Query in Your Browser
+To leave the shell, type `exit` and press Enter.
 
-The [playground](pathname:///playground/) is a web page with the same engine inside. Open it, start a new notebook with **+ New**, and type the query from the last section. The result appears under the query as soon as you stop typing.
+## Run the Same Query in Your Browser
 
-The **Run** buttons in this book use that engine too. The engine runs inside the page, so there is no server or database behind them.
+The [playground](pathname:///playground/) is a web page that runs the same engine. Open it. To start a notebook, click **+ New**. Then type the query from the last section. The same five nations appear below the query when you stop typing.
 
-The playground forgets your notebook when you reload the page. For a query you want to keep, use a file.
+The **Run** buttons in this book use that engine too. It runs inside the page, so your query doesn't need a server or a database.
 
-## Running a Query from a File
+The playground doesn't save your notebook, so a page reload discards it. To keep a query, save it in a file.
 
-Wvlet files end with `.wv`. Create a file with the same query and one more line:
+## Save the Query in a File
+
+Wvlet files end with `.wv`. Create this file, which has the same query and a comment:
 
 ```wvlet title="nations.wv"
 -- Five nations from the sample data
@@ -79,7 +81,7 @@ from tpch.tiny.nation
 limit 5
 ```
 
-The first line is a *comment*. Wvlet ignores everything from `--` to the end of the line, so comments are for people.
+The first line is a *comment*. Wvlet ignores the text from `--` to the end of the line.
 
 Run the file with `wvlet run` and the `-f` option:
 
@@ -87,49 +89,49 @@ Run the file with `wvlet run` and the `-f` option:
 wvlet run -f nations.wv
 ```
 
-The command prints the five nations you saw in the shell and exits. The file has no `;`, because the end of the file ends the query.
+The command prints the same five nations and exits. The file doesn't need a `;`, because the query ends where the file ends.
 
-For a short query, you can skip the file and pass the text itself:
+You can also run a short query without a file:
 
 ```bash
 wvlet run "from tpch.tiny.nation limit 5"
 ```
 
-This is the query from the file, written on one line and without its comment. Wvlet doesn't need the line break before `limit`. Lines make a query easier to read, and this book puts each step on its own line.
+The command prints the five nations again. The query can be on one line, because Wvlet doesn't need the line break before `limit`. This book puts each step on its own line so that you can read and change one step at a time.
 
-## Reading an Error Message
+## An Error Message Lists the Columns You Can Use
 
-You will see many error messages while you learn, so let's cause one now. A `where` line keeps the rows for which a condition is true. This query asks for the nations of region 1, but misspells the column name `n_regionkey`:
+The next query should return the nations of region 1. Its `where` line keeps the rows for which a condition is true. The column name `n_regionkey` is misspelled:
 
 ```wvlet
 from tpch.tiny.nation
 where n_region = 1
 ```
 
-It returns no table. Instead, Wvlet reports the problem:
+Wvlet prints an error and no table:
 
 ```bash
 Column not found: n_region (available: n_nationkey, n_name, n_regionkey, n_comment)
 ```
 
-In a terminal, the message sits inside log lines that start with the date and time, and it can appear more than once. Look for the words "Column not found".
+In a terminal, the message is part of log lines that start with the date and time, and it can appear more than once. Look for the words "Column not found".
 
-The message has two halves. The first names what Wvlet looked for, and the second lists the columns it could have used. Here, the column we wanted is in the list, so the fix is to copy its name:
+The message names the missing column first. The list in parentheses has the columns that the line can use. The right name is in the list, so copy it into the query:
 
 ```wvlet run
 from tpch.tiny.nation
 where n_regionkey = 1
 ```
 
-Wvlet found this mistake before it read any rows. It *compiles* a query first, which means that it checks the text and works out the columns of every line, and only then runs it. A misspelled column fails right away, even on a table that takes an hour to read.
+The query now returns five nations. Wvlet *compiles* each query first, which means that it checks the column names of every line before it reads any rows. A misspelled column fails at once, even on a large table.
 
 ## Summary
 
-A query is text, and the same text runs in the shell, in a browser, and from a file:
+The same query text runs in the shell, in a browser, and from a file:
 
 - `wvlet` starts the shell, where a query ends with `;`.
 - The playground and the **Run** buttons run queries in your browser.
 - `wvlet run -f` runs a `.wv` file, and `wvlet run "..."` runs the text you give it.
-- Wvlet compiles a query before running it, and a "Column not found" error lists the columns you can use.
+- Wvlet compiles a query before it reads any rows. A "Column not found" error lists the columns you can use.
 
-So far, your queries have had one or two lines. In [Chapter 2](./first-question.md), you grow one to seven lines, and answer a real question with it.
+In [Chapter 2](./first-question.md), you write a query of seven lines to answer a question about sales data.
