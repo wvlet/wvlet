@@ -10,6 +10,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.parser.TokenData
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.analyzer.GroupedRows
@@ -190,20 +191,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         name
 
   private def code(n: SyntaxTreeNode)(d: Doc): Doc =
-    val dd =
-      if n.comments.isEmpty then
-        d
-      else
-        lines(n.comments.reverse.map(c => text(c.str))) / d
-
     // Wvlet has no block comments, so a `--` comment printed inline would swallow any code
-    // rendered after it on the same line (e.g. the rest of an expression). Print trailing
-    // comments on their own line before the node instead, each followed by a hard line break
+    // rendered after it on the same line (e.g. the rest of an expression). Print comments,
+    // trailing ones too, on their own line before the node, each followed by a hard line break
     // that enclosing groups cannot collapse back onto one line
-    if n.postComments.isEmpty then
-      dd
-    else
-      concat(n.postComments.reverse.map(c => text(c.str) + linebreak)) + dd
+    def ownLines(comments: List[TokenData[?]]): Doc = concat(
+      comments.reverse.map(c => text(c.str) + linebreak)
+    )
+    ownLines(n.postComments) + ownLines(n.comments) + d
 
   /**
     * Flatten a Doc tree replacing VList (newlines) with explicit pipe operators. This is used for
