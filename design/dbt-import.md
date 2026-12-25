@@ -33,12 +33,14 @@
 [`spec/dbt/five_tasks.py`](../spec/dbt/five_tasks.py) compares how five tasks go in Wvlet and dbt on the shop project: start, add a model, rename a column, find the rows behind a failed test, and backfill. It is a measurement to find where Wvlet loses, not a gate, and doesn't run in CI. It needs `uv`:
 
 ```bash
-uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --rounds 5
+uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --dbt-v2 --rounds 5
 ```
 
 - Each task is a list of edits and commands. The script counts them, times the commands, and fails when a command or the final rows aren't as expected. A second table shows what a user meets after an easy mistake.
 - Write both sides as an experienced user of that tool would, and give dbt its shortest correct way. When Wvlet gets a better command, change its steps, not the task.
 - Measure a package with the Java runtime of a release, made by [`add-jlink-runtime.sh`](../.github/scripts/add-jlink-runtime.sh): without its AOT cache, `wvlet` starts slower than users see.
 - The tables hold a few rows, so the times are those of starting, planning, and testing, not of queries.
-- The raw tables are where Wvlet looks without a profile (`target/lstore/raw`). Elsewhere it needs a profile, as dbt does. dbt is v1, as in `regen-shop-expected.sh`; the numbers say nothing about dbt v2.
+- The raw tables are where Wvlet looks without a profile (`target/lstore/raw`). Elsewhere it needs a profile, as dbt does.
+- dbt v1 is pinned as in `regen-shop-expected.sh`. `--dbt-v2` adds dbt v2, which new installations get. Name the version with every result, since the two differ. The `dbt` package of v2 is not open source: the option downloads its pinned version from PyPI under the [dbt Product Licensing Agreement](https://www.getdbt.com/dbt-product-license-agreement) into the script's temporary folder, with its home and caches, and turns its usage statistics off.
+- Both versions make the same edits and commands, so a step must work in both. The slips also run v2 with `static_analysis: strict`, its setting that checks columns.
 - The numbers are internal, not for public claims.
