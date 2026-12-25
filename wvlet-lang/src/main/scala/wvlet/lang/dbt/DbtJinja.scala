@@ -635,34 +635,46 @@ object DbtJinja:
   /** Called for each `{% if %}` whose condition calls `is_incremental()` */
   type IsIncrementalHook = Int => Unit
 
-  /** Render parsed nodes in an environment */
-  def render(nodes: List[Node], env: Env, onIsIncremental: IsIncrementalHook = _ => ()): String =
+  /**
+    * Render parsed nodes in an environment
+    *
+    * @param onOutput
+    *   Gives the text of an `{{ expression }}` of `nodes` itself, from the expression and its
+    *   value. Macros render without it, since their text can be compared or changed
+    */
+  def render(
+      nodes: List[Node],
+      env: Env,
+      onIsIncremental: IsIncrementalHook = _ => (),
+      onOutput: (Expr, Any) => String = (_, v) => str(v)
+  ): String =
     val out = StringBuilder()
-    renderTo(nodes, env, out, onIsIncremental)
+    renderTo(nodes, env, out, onIsIncremental, onOutput)
     out.result()
 
   private def renderTo(
       nodes: List[Node],
       env: Env,
       out: StringBuilder,
-      hook: IsIncrementalHook
+      hook: IsIncrementalHook,
+      onOutput: (Expr, Any) => String
   ): Unit = nodes.foreach {
     case Text(t) =>
       out ++= t
     case Output(e, line) =>
-      out ++= str(eval(e, env, line))
+      out ++= onOutput(e, eval(e, env, line))
     case If(branches, orElse, line) =>
       if branches.exists(b => callsIsIncremental(b._1)) then
         hook(line)
       branches.find(b => truthy(eval(b._1, env, line))) match
         case Some((_, body)) =>
-          renderTo(body, env, out, hook)
+          renderTo(body, env, out, hook, onOutput)
         case None =>
-          renderTo(orElse, env, out, hook)
+          renderTo(orElse, env, out, hook, onOutput)
     case For(targets, iter, body, orElse, line) =>
       val items = iterate(eval(iter, env, line), line)
       if items.isEmpty then
-        renderTo(orElse, env, out, hook)
+        renderTo(orElse, env, out, hook, onOutput)
       else
         items
           .zipWithIndex
@@ -681,7 +693,7 @@ object DbtJinja:
                 "revindex0" -> (items.size - i - 1).toLong
               )
             )
-            renderTo(body, scope, out, hook)
+            renderTo(body, scope, out, hook, onOutput)
           }
     case SetVar(targets, e, line) =>
       bindTargets(env, targets, eval(e, env, line), line)

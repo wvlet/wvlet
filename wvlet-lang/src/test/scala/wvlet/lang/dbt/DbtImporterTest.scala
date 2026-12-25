@@ -1,5 +1,9 @@
 package wvlet.lang.dbt
 
+import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.VariableValue
+import wvlet.lang.compiler.WvletProject
+import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 import scala.collection.immutable.ListMap
@@ -36,7 +40,7 @@ class DbtImporterTest extends UniTest:
     stg shouldContain "from raw_orders"
     val big = r.files("models/big_orders.wv")
     big shouldContain "model big_orders with { materialized: 'table' } = {"
-    big shouldContain "amount >= 10"
+    big shouldContain "amount >= var.min_amount"
     val seed = r.files("seeds/raw_orders.wv")
     seed shouldContain "model raw_orders with { materialized: 'table' } = {"
     seed shouldContain "[1, '10'::double, '2024-01-01'::date, null]"
@@ -525,6 +529,139 @@ class DbtImporterTest extends UniTest:
     r.files("tests/countries.wv") shouldContain
       "model countries_code_unique with { test_severity: 'warn' } = {\n  from countries"
     r.files("tests/warn.wv") shouldContain "model warn with { test_severity: 'warn' } = {"
+  }
+
+  test("should read dbt variables that are whole values as project variables") {
+    val project =
+      """name: shop
+        |vars:
+        |  start_date: '2026-01-01'
+        |  min_amount: 10
+        |  quote: "it's"
+        |  active: true
+        |  rate: 1.5
+        |  days: 7
+        |  statuses: [paid, sent]
+        |  shop:
+        |    region: eu
+        |""".stripMargin
+    val r = convert(
+      "dbt_project.yml" -> project,
+      "models/a.sql"    -> """select *, '{{ var('region') }}' as region from raw.orders
+          |where ordered_on >= '{{ var("start_date") }}' and amount > {{ var('min_amount') }}
+          |  and active = {{ var('active') }} and note <> 'x'""".stripMargin,
+      "models/b.sql" ->
+        """select 'eu-{{ var('region') }}' as code, amount * {{ var('rate') }} as amount
+          |from raw.orders where status in ('{{ var('statuses') | join("', '") }}')
+          |limit {{ var('days') }}""".stripMargin,
+      "models/c.sql" ->
+        "select 1 as id {% if var('active') %}, {{ var('days') }} as days{% endif %}, {{ var('none', 5) }} as n",
+      "tests/t.sql" -> "select * from {{ ref('a') }} where amount < {{ var('min_amount') }}"
+    )
+    r.todos shouldBe Nil
+    val a = r.files("models/a.wv")
+    for code <- List(
+        "var.region as region",
+        "ordered_on >= var.start_date",
+        "amount > var.min_amount",
+        "active = var.active"
+      )
+    do
+      a shouldContain code
+    val b = r.files("models/b.wv")
+    b shouldNotContain "var."
+    b shouldContain "'eu-eu'"
+    b shouldContain "limit 7"
+    r.files("models/c.wv") shouldContain "var.days as days"
+    r.files("tests/t.wv") shouldContain "amount < var.min_amount"
+    // Only the variables that the output reads
+    r.files("wvlet.json") shouldBe """{
+        |  "vars": {
+        |    "active": true,
+        |    "days": 7,
+        |    "min_amount": 10,
+        |    "region": "eu",
+        |    "start_date": "2026-01-01"
+        |  }
+        |}
+        |""".stripMargin
+    notesOf(r) shouldBe
+      List(
+        "models/b.wv: the value of var() is written into the query, so `--var` doesn't change it there: region, rate, statuses, days",
+        "models/c.wv: the value of var() is written into the query, so `--var` doesn't change it there: active, none"
+      )
+  }
+
+  test("should write the values of dbt variables where a project variable means something else") {
+    def converted(sql: String): DbtImportResult = convert(
+      "dbt_project.yml" -> """name: shop
+          |vars:
+          |  n: 2
+          |  pair: "paid', 'sent"
+          |  escaped: "it''s"
+          |  plain: "say \"hi\""
+          |""".stripMargin,
+      "models/a.sql" -> sql
+    )
+    for (sql, code) <- List(
+        "select id from raw.t where status in ('{{ var(\"pair\") }}')"     -> "'sent'",
+        "select id from raw.t where name = '{{ var('escaped') }}'"         -> "it",
+        "select count(*) as \"Orders > {{ var('n') }} EUR\" from raw.t"    -> "Orders > 2 EUR",
+        "select id from raw.t where note = 'a\nb = {{ var('n') }}'"        -> "b = 2",
+        "select id, x from raw.t order by 1, {{ var('n') }}"               -> "2",
+        "select x, y, count(*) as c from raw.t group by 1, {{ var('n') }}" -> "count"
+      )
+    do
+      val r = converted(sql)
+      r.todos shouldBe Nil
+      r.files("models/a.wv") shouldContain code
+      r.files("models/a.wv") shouldNotContain "var."
+      r.files.contains("wvlet.json") shouldBe false
+      notesOf(r).size shouldBe 1
+    val quoted = converted("select id from raw.t where name = '{{ var('plain') }}'")
+    quoted.files("models/a.wv") shouldContain "name = var.plain"
+    quoted.files("wvlet.json") shouldContain "\"plain\": \"say \\\"hi\\\"\""
+  }
+
+  test("should not declare the variables of tests that aren't converted") {
+    val r = convert(
+      "dbt_project.yml" -> "name: shop\nvars:\n  n: 2\n",
+      "models/a.sql"    -> "select 1 as id",
+      "tests/off.sql"   ->
+        "{{ config(enabled=false) }}\nselect * from {{ ref('a') }} where id > {{ var('n') }}",
+      "tests/w.sql" ->
+        "{{ config(where='id > 0') }}\nselect * from {{ ref('a') }} where id > {{ var('n') }}"
+    )
+    r.files.contains("wvlet.json") shouldBe false
+  }
+
+  test("should keep the settings of a wvlet.json when a project is converted again") {
+    val dir  = IO.createTempDirectory(prefix = "dbt-import").path
+    val file = s"${dir}/${WvletProject.ManifestFileName}"
+    SourceIO.writeString(file, """{ "name": "mine", "vars": { "n": 5, "own": "x" } }""")
+    val r = convert(
+      "dbt_project.yml" -> "name: shop\nvars:\n  n: 2\n  m: 3\n",
+      "models/a.sql"    -> "select id from raw.t where id > {{ var('n') }} and id < {{ var('m') }}"
+    )
+    DbtImporter.write(r, dir, force = true)
+    val manifest = WvletProject.readManifest(file)
+    manifest.name shouldBe Some("mine")
+    manifest.variables.values shouldBe
+      List(
+        "n"   -> VariableValue.Integer(5),
+        "own" -> VariableValue.Text("x"),
+        "m"   -> VariableValue.Integer(3)
+      )
+  }
+
+  test("should write the values of dbt variables when var is the name of a table") {
+    val r = convert(
+      "dbt_project.yml" -> "name: shop\nvars:\n  days: 7\n",
+      "models/a.sql"    -> "select var.id, {{ var('days') }} as days from raw.variants var"
+    )
+    r.todos shouldBe Nil
+    r.files("models/a.wv") shouldContain "7 as days"
+    r.files.contains("wvlet.json") shouldBe false
   }
 
   test("should write tests that read no model as models, which a build tests") {

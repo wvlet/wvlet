@@ -13,12 +13,14 @@
  */
 package wvlet.lang.compiler.transform
 
+import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.model.expr.DotRef
+import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.ParenthesizedExpression
 import wvlet.lang.model.expr.SortItem
@@ -48,6 +50,28 @@ class ResolveVariables extends Phase("resolve-variables"):
   private def resolve(plan: LogicalPlan, variables: ProjectVariables)(using
       ctx: Context
   ): LogicalPlan =
+    ResolveVariables.replace(plan) { (name, span) =>
+      variables
+        .get(name)
+        .map(_.toLiteral(span))
+        .getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown variable: var.${name}. ${variables.describe}",
+              ctx.sourceLocationAt(span)
+            )
+        )
+    }
+
+end ResolveVariables
+
+object ResolveVariables:
+  /** The name before the dot in a reference to a variable */
+  val Qualifier: String = "var"
+
+  /** Replace each `var.<name>` of a parsed plan with `value(name, span)` */
+  def replace(plan: LogicalPlan)(value: (String, Span) => Expression): LogicalPlan =
     // The names of tables, whose schema can be called var
     val tables                   = List.newBuilder[DotRef]
     def tableNames(a: Any): Unit =
@@ -73,25 +97,14 @@ class ResolveVariables extends Phase("resolve-variables"):
     def isIn(refs: List[DotRef], d: DotRef): Boolean = refs.exists(_ eq d)
     plan.transformUpExpressions {
       case d @ DotRef(q: Identifier, name: Identifier, _, _)
-          if q.fullName == ResolveVariables.Qualifier && !isIn(names, d) =>
-        variables.get(name.leafName).map(_.toLiteral(d.span)) match
-          case Some(value) if isIn(keyRefs, d) =>
-            ParenthesizedExpression(value, d.span)
-          case Some(value) =>
-            value
-          case None =>
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"Unknown variable: var.${name.leafName}. ${variables.describe}",
-                ctx.sourceLocationAt(d.span)
-              )
+          if q.fullName == Qualifier && !isIn(names, d) =>
+        val v = value(name.leafName, d.span)
+        if isIn(keyRefs, d) then
+          ParenthesizedExpression(v, d.span)
+        else
+          v
     }
 
-  end resolve
+  end replace
 
 end ResolveVariables
-
-object ResolveVariables:
-  /** The name before the dot in a reference to a variable */
-  val Qualifier: String = "var"
