@@ -52,10 +52,11 @@ import scala.util.control.NonFatal
   * The mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the
   * next cut reads.
   *
-  * A cut also declares the tables' configured text indexes ([[MirrorTable.textIndex]]), in its own
-  * commit: the commit rule accepts a property only with a newer version. The files a cut adds, and
-  * all files after a new declaration, get their index segments after it, on the same thread as the
-  * compactions ([[buildIndexes]]); until then, searches scan them.
+  * A cut also declares the tables' configured indexes ([[MirrorTable.textIndex]],
+  * [[MirrorTable.vectorIndexes]]), in its own commit: the commit rule accepts a property only with
+  * a newer version. The files a cut adds, and all files after a new declaration, get their index
+  * segments after it, on the same thread as the compactions ([[buildIndexes]]); until then,
+  * searches scan them.
   *
   * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
   * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
@@ -306,7 +307,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                     upsert(t, c)
                 )
               warehouse.setProperties(t.name, properties(to))
-              declareIndex(t)
+              declareIndexes(t)
             case None =>
               seed(t, to)
         }
@@ -374,7 +375,11 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                     c -> column.name
                 }
                 .toMap
-            if t.textIndex.isEmpty then
+            // A setting wins over what the old table declares
+            val configured =
+              t.textIndex.map(_ => TextIndexes).toSet[TableIndex] ++
+                t.vectorIndexes.map(_ => VectorIndexes)
+            if !configured.contains(TextIndexes) then
               TextIndexes
                 .declared(row.properties)
                 .foreach { i =>
@@ -382,14 +387,15 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                   if columns.nonEmpty then
                     warehouse.declareTextIndex(t.name, columns, i.analyzer)
                 }
-            VectorIndexes
-              .declared(row.properties)
-              .foreach(i =>
-                names.get(i.columnId).foreach(warehouse.declareVectorIndex(t.name, _, i.metric))
-              )
+            if !configured.contains(VectorIndexes) then
+              VectorIndexes
+                .declared(row.properties)
+                .foreach(i =>
+                  names.get(i.columnId).foreach(warehouse.declareVectorIndex(t.name, _, i.metric))
+                )
             TableIndex
               .all
-              .filter(_.isUnknown(row.properties))
+              .filter(k => !configured.contains(k) && k.isUnknown(row.properties))
               .foreach(k =>
                 warn(s"The new table ${t.name} has no ${k.kind} index: this build doesn't know it")
               )
@@ -488,17 +494,24 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       try tx.scanPrefix(t.prefix).map((k, v) => t.decodeRow(t.primaryKey(k), v))
       finally tx.rollback()
     warehouse.replace(t.name, t.schema, batches(t, rows), properties(to))
-    declareIndex(t)
+    declareIndexes(t)
 
-  // Stages the table's configured text index in the open cut, if the table declares another
-  private def declareIndex(t: MirrorTable): Unit = t
-    .textIndex
-    .foreach { i =>
-      if i.columns.isEmpty then
-        warehouse.undeclareIndex(TextIndexes, t.name)
-      else
-        warehouse.declareTextIndex(t.name, i.columns, i.tokenizer)
-    }
+  // Stages the table's configured indexes in the open cut, where the table declares others
+  private def declareIndexes(t: MirrorTable): Unit =
+    t.textIndex
+      .foreach { i =>
+        if i.columns.isEmpty then
+          warehouse.undeclareIndex(TextIndexes, t.name)
+        else
+          warehouse.declareTextIndex(t.name, i.columns, i.tokenizer)
+      }
+    t.vectorIndexes
+      .foreach { is =>
+        if is.isEmpty then
+          warehouse.undeclareIndex(VectorIndexes, t.name)
+        else
+          is.foreach(i => warehouse.declareVectorIndex(t.name, i.column, i.metric))
+      }
 
   // A merge-on-read cut: a delete file of every changed key and a file of the new rows of those
   // that still exist, which reads no data file (`Mirror.morCut`)
