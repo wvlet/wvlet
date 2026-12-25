@@ -43,6 +43,9 @@ trait VersionedSource:
   /** Per key in [from, until), the newest entry at or below version `v`, tombstones included */
   def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[Versioned]
 
+  /** Whether the first entry of a [[scan]] takes a read of a file or an object */
+  def readsToScan(from: Bytes, until: Option[Bytes]): Boolean = false
+
   /** Every entry in (key, newest version first) order */
   def entries: Iterator[Versioned]
 

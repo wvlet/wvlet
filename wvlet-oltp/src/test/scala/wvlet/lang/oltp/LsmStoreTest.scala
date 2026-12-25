@@ -171,6 +171,21 @@ class LsmStoreTest extends UniTest:
     intercept[WvletLangException](lsm.get(Bytes("a"), 4)).getMessage shouldContain "closed"
   }
 
+  test("should scan after a merge that leaves no row") {
+    val lsm = LsmStore.open(OltpTestDirs.newDir("no-rows"))
+    Seq(put(1, "a" -> Some("a1")), put(2, "a" -> None)).foreach { r =>
+      lsm.apply(Seq(r))
+      lsm.freezeIfAbove(0)
+      lsm.flushOldest()
+    }
+    lsm.compact(2)
+    lsm.current.runs.map(_.size) shouldBe Vector(0L)
+    lsm.scan(Bytes.empty, None, 2).toList shouldBe Nil
+    lsm.apply(Seq(put(3, "b" -> Some("b3"))))
+    lsm.scan(Bytes.empty, None, 3).map(_._1.utf8).toList shouldBe List("b")
+    lsm.close()
+  }
+
   test("should change nothing when a compaction is stopped") {
     val dir = OltpTestDirs.newDir("stopped")
     val lsm = LsmStore.open(dir, maxFileBytes = 1)

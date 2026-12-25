@@ -466,7 +466,7 @@ object LsmStore:
     if until.exists(_ <= from) then
       Iterator.empty
     else
-      mergeNewest(sources.map(_.scan(from, until, v))).collect {
+      mergeNewest(ScanOpener.open(sources, from, until, v)).collect {
         case Versioned(k, _, Some(value)) =>
           k -> value
       }
