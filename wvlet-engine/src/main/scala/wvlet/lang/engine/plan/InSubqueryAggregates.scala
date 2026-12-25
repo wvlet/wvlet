@@ -156,9 +156,9 @@ private[engine] object InSubqueryAggregates extends LogSupport:
         leafOf(b.child, cteNames).map(_.copy(node = b))
       case a: AliasedRelation if a.columnNames.isEmpty =>
         leafOf(a.child, cteNames).map(_.copy(node = a, alias = Some(a.alias.leafName)))
-      case t: TableRef if !cteNames.contains(t.name.leafName.toLowerCase) =>
+      case t: TableRef if !Planner.cteNameOf(t).exists(cteNames) =>
         Some(Leaf(t, t.name.leafName, t.name.fullName, None))
-      case t: TableScan if !cteNames.contains(t.name.name.toLowerCase) =>
+      case t: TableScan if !Planner.cteNameOf(t).exists(cteNames) =>
         Some(Leaf(t, t.name.name, t.name.fullName, None))
       case _ =>
         None

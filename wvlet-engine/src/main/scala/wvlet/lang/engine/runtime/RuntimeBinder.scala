@@ -190,9 +190,9 @@ class RuntimeBinder(planner: Planner):
       case a: AliasedRelation =>
         aliased(a)
       case t: TableScan =>
-        table(t.name.name, t.name.fullName)
+        table(t, t.name.name, t.name.fullName)
       case t: TableRef =>
-        table(t.name.leafName, t.name.fullName)
+        table(t, t.name.leafName, t.name.fullName)
       case f: FileScan =>
         val source = planner.fileSource(f.filePath)
         checkColumns(f, source)
@@ -687,8 +687,8 @@ class RuntimeBinder(planner: Planner):
   // The CTEs whose bodies are being bound, to find one that reads itself
   private var openCTEs: List[AliasedRelation] = Nil
 
-  private def table(name: String, fullName: String): RuntimePlan =
-    planner.cteDef(name) match
+  private def table(ref: Relation, name: String, fullName: String): RuntimePlan =
+    Planner.cteNameOf(ref).flatMap(planner.cteDef) match
       case Some(d) if openCTEs.exists(_ eq d) =>
         throw StatusCode
           .NOT_IMPLEMENTED
