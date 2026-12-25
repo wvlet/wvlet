@@ -65,6 +65,56 @@ class KnownMistakesTest extends UniTest:
     )
   }
 
+  test("suggest commas and spaces that make the query compile") {
+    suggests(sql = false)(
+      ("select [1 2] as a", "add ',' after 1", "select [1, 2] as a"),
+      ("from [[1] [2]] as t(a)", "add ',' after ]", "from [[1], [2]] as t(a)"),
+      (s"${t} where a in (1 2)", "add ',' after 1", s"${t} where a in (1, 2)"),
+      ("select {a: 1 b: 2} as s", "add ',' after 1", "select {a: 1, b: 2} as s"),
+      ("select map {a: 1 b: 2} as m", "add ',' after 1", "select map {a: 1, b: 2} as m"),
+      ("from [[1, 2]] as t(a b)", "add ',' after a", t),
+      (s"${t} select a::decimal[15 2]", "add ',' after 15", s"${t} select a::decimal[15, 2]"),
+      (s"${t} where a =-1", "write '= -'", s"${t} where a = -1"),
+      (s"${t} where a <>-1", "write '!= -'", s"${t} where a != -1")
+    )
+    suggests(sql = true)(
+      ("select [1 2] as a", "add ',' after 1", "select [1, 2] as a"),
+      ("select map {1: 2 3: 4} as m", "add ',' after 2", "select map {1: 2, 3: 4} as m"),
+      (
+        "select * from (values (1, 2)) as t(a b)",
+        "add ',' after a",
+        "select * from (values (1, 2)) as t(a, b)"
+      ),
+      (
+        "with t(a b) as (select 1, 2) select * from t",
+        "add ',' after a",
+        "with t(a, b) as (select 1, 2) select * from t"
+      ),
+      (
+        "select reduce(xs, 0, (s x) -> s + x) from (values ([1])) as t(xs)",
+        "add ',' after s",
+        "select reduce(xs, 0, (s, x) -> s + x) from (values ([1])) as t(xs)"
+      ),
+      ("select cast(1 as foo(1 2)) as a", "add ',' after 1", "select cast(1 as foo(1, 2)) as a"),
+      ("select 'a' || 'b' as c", "write 'concat(a, b)'", "select concat('a', 'b') as c")
+    )
+  }
+
+  test("accept symbols in quotes as names, and commas at the ends of lists") {
+    for q <- List(
+        s"${t} rename a as `==` select `==`",
+        s"${t} rename a as `||` where `||` = 1",
+        s"${t} select a, b,",
+        "select [1, 2,] as a",
+        "select [1,\n 2] as a"
+      )
+    do
+      (q, errorOf(q, sql = false)) shouldBe (q, "")
+    errorOf("select cast('a' as varchar2(10 byte)) as a", sql = true) shouldBe ""
+    val sql = "select \"==\" from (values (1)) as t(\"==\")"
+    errorOf(sql, sql = true) shouldBe ""
+  }
+
   test("suggest forms of SQL that compile") {
     val v = "from (values (1, 2)) as t(a, b)"
     suggests(sql = true)(

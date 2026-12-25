@@ -101,6 +101,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   override protected def keywordLike(word: String, startsStatement: Boolean): Option[String] =
     KnownMistakes.sqlWordFor(word, startsStatement)
 
+  override protected def languageHint(
+      before: IndexedSeq[TokenData[SqlToken]],
+      t: TokenData[SqlToken],
+      expectation: String
+  ): Option[Fix] =
+    if t.token == SqlToken.UNKNOWN_SYMBOL && t.str == "||" then
+      Some(Fix("'||' is not supported", t.span, "write 'concat(a, b)' to join text"))
+    else
+      None
+
   override protected def endsValue(token: SqlToken): Boolean =
     token.isIdentifier || token.tokenType == TokenType.Literal ||
       Set(SqlToken.R_PAREN, SqlToken.R_BRACKET, SqlToken.R_BRACE).contains(token)
@@ -2987,7 +2997,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     var more  = scanner.lookAhead().token != end
     while more do
       items += item
-      more = consumeIfExist(SqlToken.COMMA) && scanner.lookAhead().token != end
+      val hasComma = consumeIfExist(SqlToken.COMMA)
+      val next     = scanner.lookAhead()
+      more = next.token != end
+      if more && !hasComma then
+        missingComma(end, next)
     items.result()
 
   /** Continues `(q1)` of `(q1) UNION (q2)` as the first operand of a set operation */
@@ -3043,7 +3057,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case SqlToken.COMMA =>
               consume(SqlToken.COMMA)
               val value = expression()
-              consumeIfExist(SqlToken.COMMA)
+              val next  = scanner.lookAhead()
+              next.token match
+                case SqlToken.COMMA =>
+                  consume(SqlToken.COMMA)
+                case SqlToken.R_PAREN | SqlToken.NULL | SqlToken.ABSENT | SqlToken.WITH | SqlToken
+                      .WITHOUT =>
+                case _ =>
+                  missingComma(SqlToken.R_PAREN, next)
               parseParams(JsonParam(key, value, spanFrom(key.span)) :: acc)
             case other =>
               expected("','", t2)
@@ -3815,6 +3836,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     exprs += expr
                     expr match
                       case i: Identifier =>
+                        endOfItem(SqlToken.R_PAREN)
                         nextIdentifier
                       case _ =>
                         false
@@ -3995,12 +4017,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(SqlToken.COLON)
             val value = expression()
             entries += MapEntry(key, value, spanFrom(t))
+            endOfItem(SqlToken.R_BRACE)
             nextEntry
 
       consume(SqlToken.L_BRACE)
       nextEntry
       consume(SqlToken.R_BRACE)
       MapValue(entries.result(), spanFrom(t))
+    end parseMapLiteral
 
     def parseMapFunction(): FunctionApply =
       consume(SqlToken.L_PAREN)
@@ -4855,6 +4879,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end join
 
+  /** After an item of a list, go to the next one or the end of the list */
+  private def endOfItem(closing: SqlToken): Unit =
+    val t = scanner.lookAhead()
+    if t.token != SqlToken.COMMA && t.token != closing then
+      missingComma(closing, t)
+
   def namedTypes(): List[NamedType] =
     val t = scanner.lookAhead()
     t.token match
@@ -4865,6 +4895,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         namedTypes()
       case _ =>
         val e = namedType()
+        endOfItem(SqlToken.R_PAREN)
         e :: namedTypes()
 
   def namedType(): NamedType =
@@ -5044,8 +5075,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case Some(p) =>
               params += p
               // If the next token is a comma, consume it and continue
-              if scanner.lookAhead().token == SqlToken.COMMA then
+              val next = scanner.lookAhead()
+              if next.token == SqlToken.COMMA then
                 consume(SqlToken.COMMA)
+              else if next.token == SqlToken.INTEGER_LITERAL then
+                missingComma(SqlToken.R_PAREN, next)
             case None =>
               done = true
 

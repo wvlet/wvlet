@@ -2550,6 +2550,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       throw StatusCode.SYNTAX_ERROR.newException(msg, t.sourceLocation)
     params
 
+  /** After an item of a list, go to the next one or the end of the list */
+  private def endOfItem(closing: WvletToken): Unit =
+    val t = scanner.lookAhead()
+    if t.token != WvletToken.COMMA && t.token != closing then
+      missingComma(closing, t)
+
   def typeParams(): List[TypeParameter] =
     scanner.lookAhead().token match
       case WvletToken.L_BRACKET =>
@@ -2567,6 +2573,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               // e.g., decimal[15, 2]
               val i = consume(WvletToken.INTEGER_LITERAL)
               params += IntConstant(i.str.toInt)
+              endOfItem(WvletToken.R_BRACKET)
               nextParam
             case _ =>
               val name = identifier()
@@ -2578,6 +2585,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   case _ =>
                     None
               params += UnresolvedTypeParameter(name.fullName, tpe)
+              endOfItem(WvletToken.R_BRACKET)
               nextParam
         nextParam
         consume(WvletToken.R_BRACKET)
@@ -2703,6 +2711,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         namedTypes()
       case _ =>
         val e = namedType()
+        endOfItem(WvletToken.R_PAREN)
         e :: namedTypes()
 
   def namedType(): NamedType =
@@ -2824,6 +2833,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         defArgs()
       case _ =>
         val e = defArg()
+        endOfItem(WvletToken.R_PAREN)
         e :: defArgs()
 
   def defArg(): DefArg = node {
@@ -3987,6 +3997,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case _ =>
               val e = literal()
               values += e
+              endOfItem(WvletToken.R_PAREN)
               nextValue
         end nextValue
 
@@ -4860,6 +4871,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           rest()
         case _ =>
           val e = valueExpression()
+          endOfItem(WvletToken.R_PAREN)
           e :: rest()
 
     consume(WvletToken.L_PAREN)
@@ -4879,6 +4891,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         // ok
         case WvletToken.L_BRACKET =>
           values += array()
+          endOfItem(WvletToken.R_BRACKET)
           nextValue
         case _ =>
           expected("',' or ']'", t)
@@ -4903,6 +4916,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           // ok
           case _ =>
             elements += expression()
+            endOfItem(WvletToken.R_BRACKET)
             nextElement
 
       nextElement
@@ -4952,12 +4966,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(WvletToken.COLON)
             val value = expression()
             fields += StructField(name, value, spanFrom(t))
+            endOfItem(WvletToken.R_BRACE)
             nextField
           case s if s.isStringStart =>
             val name = identifier()
             consume(WvletToken.COLON)
             val value = expression()
             fields += StructField(name.fullName, value, spanFrom(t))
+            endOfItem(WvletToken.R_BRACE)
             nextField
           case _ =>
             expected("a field name", t)
@@ -4984,6 +5000,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(WvletToken.COLON)
             val value = expression()
             entries += MapEntry(key, value, spanFrom(t))
+            endOfItem(WvletToken.R_BRACE)
             nextEntry
 
       val t = consume(WvletToken.MAP)

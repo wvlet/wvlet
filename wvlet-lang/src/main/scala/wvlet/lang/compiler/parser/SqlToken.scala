@@ -46,6 +46,9 @@ enum SqlToken(val tokenType: TokenType, val str: String):
   case TRUE  extends SqlToken(Keyword, "true")
   case FALSE extends SqlToken(Keyword, "false")
 
+  // Operator characters that are no operator, such as `==`
+  case UNKNOWN_SYMBOL extends SqlToken(Control, "<unknown symbol>")
+
   // Identifiers
   case IDENTIFIER extends SqlToken(Identifier, "<identifier>")
   // Identifier wrapped in double quotes "...."
@@ -514,6 +517,7 @@ object SqlToken:
     override def eofToken: SqlToken   = SqlToken.EOF
 
     override def identifier: SqlToken                       = SqlToken.IDENTIFIER
+    override def unknownSymbol: SqlToken                    = SqlToken.UNKNOWN_SYMBOL
     override val keywordsAndSymbols: KeywordTable[SqlToken] = KeywordTable(
       allKeywordsAndSymbols.flatMap { t =>
         if t.isKeyword then

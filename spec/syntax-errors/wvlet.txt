@@ -826,3 +826,162 @@ from t where a > 1 && b = 2
  1 | from t where a > 1 && b = 2
    |                    ^^
    = hint: write 'and'
+
+=== double equals as a column
+from t select ==
+=>
+[SYNTAX_ERROR] There is no operator '=='
+  --> query.wv:1:15
+   |
+ 1 | from t select ==
+   |               ^^
+   = hint: write '='
+
+=== logical and as a column
+from t select a, &&
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:18
+   |
+ 1 | from t select a, &&
+   |                  ^^
+   = hint: write 'and'
+
+=== logical or as an alias
+from t select a as ||
+=>
+[SYNTAX_ERROR] There is no operator '||'
+  --> query.wv:1:20
+   |
+ 1 | from t select a as ||
+   |                    ^^
+   = hint: write 'or' for conditions, or '+' to join text
+
+=== not equal in SQL as a table
+from <>
+=>
+[SYNTAX_ERROR] There is no operator '<>'
+  --> query.wv:1:6
+   |
+ 1 | from <>
+   |      ^^
+   = hint: write '!='
+
+=== an operator that no language has
+from t where a =!= 1
+=>
+[SYNTAX_ERROR] Unexpected '=!=' after 'a'
+  --> query.wv:1:16
+   |
+ 1 | from t where a =!= 1
+   |                ^^^
+
+=== no space before a minus
+from t where a =-1
+=>
+[SYNTAX_ERROR] There is no operator '=-'
+  --> query.wv:1:16
+   |
+ 1 | from t where a =-1
+   |                ^^
+   = hint: write '= -', with a space
+
+=== no comma in a list
+from t select [1 2]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after '1', but found '2'
+  --> query.wv:1:18
+   |
+ 1 | from t select [1 2]
+   |                  ^ in the list
+   = hint: add ',' after 1
+
+=== no comma between rows
+from [[1] [2]]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after ']', but found '['
+  --> query.wv:1:11
+   |
+ 1 | from [[1] [2]]
+   |           ^ in 'from'
+   = hint: add ',' after ]
+
+=== no comma in an in list
+from t where a in ('x' 'y')
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'x', but found 'y'
+  --> query.wv:1:24
+   |
+ 1 | from t where a in ('x' 'y')
+   |                        ^^^ in 'where'
+   = hint: add ',' after 'x'
+
+=== no comma in a struct
+from t select {a: 1 b: 2}
+=>
+[SYNTAX_ERROR] Expected ',' or '}' after '1', but found 'b'
+  --> query.wv:1:21
+   |
+ 1 | from t select {a: 1 b: 2}
+   |                     ^ in the struct value
+   = hint: add ',' after 1
+
+=== no comma in a map
+from t select map {a: 1 b: 2}
+=>
+[SYNTAX_ERROR] Expected ',' or '}' after '1', but found 'b'
+  --> query.wv:1:25
+   |
+ 1 | from t select map {a: 1 b: 2}
+   |                         ^ in the map value
+   = hint: add ',' after 1
+
+=== no comma between arguments of a definition
+def f(a: int b: int): int = a
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'int', but found 'b'
+  --> query.wv:1:14
+   |
+ 1 | def f(a: int b: int): int = a
+   |              ^ in the 'def' definition
+   = hint: add ',' after int
+
+=== no comma between column names
+from [[1, 2]] as t(a b)
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'a', but found 'b'
+  --> query.wv:1:22
+   |
+ 1 | from [[1, 2]] as t(a b)
+   |                      ^ in 'from'
+   = hint: add ',' after a
+
+=== no comma between type parameters
+from t select a::decimal[15 2]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after '15', but found '2'
+  --> query.wv:1:29
+   |
+ 1 | from t select a::decimal[15 2]
+   |                             ^ in 'select'
+   = hint: add ',' after 15
+
+=== no comma between pivot values
+from t pivot on a in ('x' 'y')
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'x', but found 'y'
+  --> query.wv:1:27
+   |
+ 1 | from t pivot on a in ('x' 'y')
+   |                           ^^^ in 'pivot'
+   = hint: add ',' after 'x'
+
+=== unclosed list before the next operator
+from t where a in (1, 2 limit 1
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.wv:1:19
+   |
+ 1 | from t where a in (1, 2 limit 1
+   |                   ^ opened here
+   = hint: add ')' after 2

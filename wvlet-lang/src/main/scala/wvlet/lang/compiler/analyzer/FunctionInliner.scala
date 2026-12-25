@@ -1355,16 +1355,11 @@ object FunctionInliner extends ContextLogSupport:
           if partialQueryName.name.equalsIgnoreCase("union") then
             ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
           else
-            KnownMistakes
-              .wvletOperatorHint(partialQueryName.name)
-              .map(h => s". There is no such operator: ${h}")
-              .getOrElse {
-                val similar = KnownMistakes
-                  .wvletWordFor(partialQueryName.name, startsStatement = false)
-                  .map(w => s". Did you mean '${w}'?")
-                  .getOrElse("")
-                s"${aliasHint(p)}${similar}"
-              }
+            val similar = KnownMistakes
+              .wvletWordFor(partialQueryName.name, startsStatement = false)
+              .map(w => s". Did you mean '${w}'?")
+              .getOrElse("")
+            s"${aliasHint(p)}${similar}"
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
