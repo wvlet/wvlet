@@ -234,7 +234,7 @@ private[lstore] class ExpiryScope(
     val restored = byFamily.flatMap((k, gs) =>
       gs.filter(g => readded(g.table, g.file)).map(_.file).maxOption.map(k -> _)
     )
-    // Roots list them for good, so only those that this pass would delete count
+    // Roots list them for good, also after a pass deleted them
     val stray         = stored(forgotten.filter(g => readded(g.table, g.file)))
     val oldestStray   = stray.map(_.file).minOption
     val restoredStray = stray.map(_.file).maxOption
@@ -275,12 +275,15 @@ private[lstore] class ExpiryScope(
 
   end mayName
 
+  // Whether storage held each path when this pass first looked
+  private val inStorage = mutable.Map.empty[String, Boolean]
+
   private def stored(files: Seq[GoneFile]): Seq[GoneFile] =
-    if files.isEmpty then
-      Nil
-    else
-      val found = CatalogExpiry.present(branches.head.catalog.database, files.map(_.path))
-      files.filter(g => found.contains(g.path))
+    val paths = files.map(_.path).filterNot(inStorage.contains).distinct
+    if paths.nonEmpty then
+      val found = CatalogExpiry.present(branches.head.catalog.database, paths)
+      paths.foreach(p => inStorage(p) = found.contains(p))
+    files.filter(g => inStorage(g.path))
 
   // The oldest ancestor of each table over all branches, which its clones share. A parent is older
   private def families(relations: Seq[CatalogRelations]): Map[LogId, LogId] =
