@@ -78,7 +78,7 @@ trait DbtShopParity:
     val dir    = IO.createTempDirectory(prefix = "dbt-shop-import").resolve("shop")
     val result = DbtImporter.importProject(s"${spec}/dbt")
     result.todos.map(_.file).filter(_.startsWith("models/")) shouldBe
-      List("models/customer_history.wv", "models/stg_customers.wv")
+      List("models/stg_customers.wv")
     DbtImporter.write(result, dir.path, force = false)
     copy(
       IOPath.parse(s"${spec}/wvlet/models/staging/stg_customers.wv"),

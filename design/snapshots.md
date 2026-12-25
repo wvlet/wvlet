@@ -18,4 +18,5 @@
 ## Gates
 
 - `./sbt "cli/testOnly *SnapshotBuildTest"` builds three days of a changing source on both engines, with the flow executor and the sequential builder, and compares the tables with those of dbt in `spec/snapshots/expected/`.
-- The expected rows come from dbt-duckdb. Regenerate them with `spec/snapshots/regen-expected.sh` after changing `spec/snapshots/source/`, and never edit them by hand.
+- It also builds the models that `wvlet import dbt` makes of the dbt project in `spec/snapshots/dbt/`.
+- The expected rows come from dbt-duckdb running that project. Regenerate them with `spec/snapshots/regen-expected.sh` after changing the project or `spec/snapshots/source/`, and never edit them by hand.

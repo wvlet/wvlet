@@ -30,7 +30,7 @@
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wvlet repl --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
-| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
+| `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), snapshots (`snapshots/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
 | `wvlet build [-s sel] [--dry-run] [--full-refresh] [--skip-tests]` | Build materialized models in dependency order and run their data tests on the built rows; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |

@@ -382,7 +382,7 @@ object GenSQL extends Phase("generate-sql"):
         Some(names)
 
   /** The output column names of a query, with the stars over known columns expanded */
-  private[codegen] def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
+  private[compiler] def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
     r match
       case j: Join =>
         joinColumnNamesOf(j)

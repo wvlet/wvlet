@@ -107,7 +107,7 @@ class DbtImporterTest extends UniTest:
     a shouldContain s"-- Guide: wvlet skill show ${DbtImporter.skillGuide}"
     // The model itself is commented out, so nothing runs a wrong query
     a.linesIterator.exists(_.startsWith("model ")) shouldBe false
-    r.files("models/c.wv") shouldContain "no model or seed named missing"
+    r.files("models/c.wv") shouldContain "no model, seed, or snapshot named missing"
     r.files(DbtImporter.reportFile) shouldContain "`models/a.wv`"
   }
 
@@ -231,14 +231,18 @@ class DbtImporterTest extends UniTest:
     .notes
     .map(n => s"${n.file}: ${n.message}")
 
-  test("should keep a snapshot as a TODO of its own") {
+  private val rawSources =
+    "models/sources.yml" -> """sources:
+      |  - name: raw
+      |    tables: [{name: customers}, {name: orders}]
+      |""".stripMargin
+
+  test("should convert snapshots, and the models that read them") {
     val r = convert(
-      "models/sources.yml" -> """sources:
-          |  - name: raw
-          |    tables: [{name: customers}]
-          |""".stripMargin,
-      "snapshots/customers_snapshot.sql" -> """{% snapshot customers_snapshot %}
-          |{{ config(unique_key='id', strategy='timestamp', updated_at='updated_at') }}
+      rawSources,
+      "snapshots/customers_snapshot.sql" ->
+        """{% snapshot customers_snapshot %}
+          |{{ config(target_schema='history', unique_key='id', strategy='timestamp', updated_at='updated_at') }}
           |select * from {{ source('raw', 'customers') }}
           |{% endsnapshot %}
           |""".stripMargin,
@@ -248,31 +252,175 @@ class DbtImporterTest extends UniTest:
           |    columns:
           |      - name: id
           |        data_tests: [not_null]
+          |      - name: dbt_valid_from
+          |        data_tests: [not_null]
           |  - name: orders_snapshot
           |    relation: source('raw', 'orders')
           |    config:
-          |      unique_key: id
+          |      unique_key: [id, line]
           |      strategy: check
           |      check_cols: [status, amount]
+          |      hard_deletes: invalidate
+          |      tags: [daily]
           |""".stripMargin,
-      "models/history.sql" -> "select * from {{ ref('customers_snapshot') }}"
+      "models/history.sql" ->
+        "select id, dbt_valid_from, 'dbt_valid_to' as label from {{ ref('customers_snapshot') }}",
+      "models/latest.sql" -> "select max(DBT_VALID_FROM) as t from {{ ref('history') }}",
+      "models/other.sql"  -> "select dbt_valid_from from {{ source('raw', 'orders') }}",
+      "tests/no_gap.sql"  ->
+        "select * from {{ ref('customers_snapshot') }} where dbt_valid_to < dbt_valid_from"
     )
-    r.todos.map(t => t.file -> t.source) shouldBe
-      List(
-        "models/history.wv"               -> "models/history.sql",
-        "snapshots/customers_snapshot.wv" -> "snapshots/customers_snapshot.sql",
-        "snapshots/orders_snapshot.wv"    -> "snapshots/snapshots.yml",
-        "tests/customers_snapshot.wv"     -> "snapshots/snapshots.yml"
-      )
-    r.todos.head.message shouldContain "`ref('customers_snapshot')` of a snapshot"
-    r.files("models/history.wv") shouldContain "-- Reads: customers_snapshot"
-    val fromSql = r.files("snapshots/customers_snapshot.wv")
-    fromSql shouldContain "-- Reads: raw.customers"
-    fromSql shouldContain "-- {{ config(unique_key='id', strategy='timestamp'"
-    r.files("snapshots/orders_snapshot.wv") shouldContain "--   check_cols: [status, amount]"
+    r.todos shouldBe Nil
+    r.files("snapshots/customers_snapshot.wv") shouldBe
+      """-- Converted from dbt snapshot snapshots/customers_snapshot.sql by wvlet import dbt
+        |type customers_snapshot_key = {
+        |  id: any primary key
+        |}
+        |
+        |model customers_snapshot extends customers_snapshot_key with { materialized: 'snapshot', schema: 'history', updated_at: updated_at, deleted_rows: 'ignore' } = {
+        |  from raw.customers
+        |  select *
+        |}
+        |""".stripMargin
+    r.files("snapshots/orders_snapshot.wv") shouldContain
+      "with { materialized: 'snapshot', compare: [status, amount] } = {"
+    r.files("snapshots/orders_snapshot.wv") shouldContain "  line: any primary key"
+    r.files("models/history.wv") shouldContain "valid_from"
+    r.files("models/history.wv") shouldNotContain "dbt_valid_from,"
+    r.files("models/history.wv") shouldContain "'dbt_valid_to'"
+    r.files("models/latest.wv") shouldNotContain "DBT_VALID_FROM"
+    // A column of a source that no snapshot of this project makes
+    r.files("models/other.wv") shouldContain "dbt_valid_from"
+    r.files("tests/no_gap.wv") shouldContain "valid_to < valid_from"
+    r.files("tests/customers_snapshot.wv") shouldContain "where valid_from is null"
     notesOf(r) shouldContain
       "snapshots/customers_snapshot.wv: customers_snapshot: properties not converted: description"
-    r.files(DbtImporter.reportFile) shouldContain "| Snapshots | 0 | 2 |"
+    notesOf(r) shouldContain "snapshots/orders_snapshot.wv: configs not converted: tags"
+    notesOf(r) shouldContain
+      "models/history.wv: dbt_valid_from and dbt_valid_to are now valid_from and valid_to"
+    r.models shouldBe 3
+    r.summary("out") shouldContain "3 models, 0 seeds, 2 snapshots, 3 data tests"
+    r.files(DbtImporter.reportFile) shouldContain "| Snapshots | 2 | 0 |"
+    r.files(DbtImporter.reportFile) shouldContain "Snapshots start with an empty history"
+  }
+
+  test("should keep a snapshot without a counterpart as a TODO of its own") {
+    def snapshot(config: String) =
+      s"{% snapshot s %}\n{{ config(${config}) }}\nselect * from {{ source('raw', 'orders') }}\n{% endsnapshot %}"
+    val key = "unique_key='id'"
+    val ts  = s"${key}, strategy='timestamp', updated_at='updated_at'"
+    for (config, message) <- List(
+        "strategy='check', check_cols='all'"                      -> "column names in unique_key",
+        "strategy='check', check_cols='all', unique_key='a || b'" -> "column names in unique_key",
+        s"${key}, strategy='timestamp', updated_at='a::date'"     -> "a column name in updated_at",
+        s"${key}, strategy='check'"                               -> "in check_cols",
+        s"${key}, strategy='mine'"                           -> "strategy mine is not supported",
+        s"${ts}, hard_deletes='new_record'"                  -> "hard_deletes: new_record",
+        s"${ts}, dbt_valid_to_current=\"date '9999-12-31'\"" -> "dbt_valid_to_current"
+      )
+    do
+      val r = convert(rawSources, "snapshots/s.sql" -> snapshot(config))
+      r.todos.map(_.file) shouldBe List("snapshots/s.wv")
+      r.todos.head.message shouldContain message
+      r.files("snapshots/s.wv") shouldContain "-- Reads: raw.orders"
+      r.files(DbtImporter.reportFile) shouldContain "| Snapshots | 0 | 1 |"
+    val r = convert(
+      rawSources,
+      "snapshots/s.sql"  -> snapshot("strategy='mine'"),
+      "snapshots/ok.sql" -> snapshot(ts).replace("snapshot s ", "snapshot ok "),
+      "models/a.sql"     -> "select * from {{ ref('s') }}",
+      "models/b.sql"     -> "select dbt_scd_id from {{ ref('ok') }}"
+    )
+    r.todos.map(t => t.file -> t.message).drop(1) shouldBe
+      List(
+        "models/a.wv" -> "line 1: `ref('s')` of a snapshot that isn't converted is not supported",
+        "models/b.wv" -> "a Wvlet snapshot has no column dbt_scd_id"
+      )
+  }
+
+  private def timestampSnapshot(name: String, from: String = "source('raw', 'customers')") =
+    s"snapshots/${name}.sql" -> s"""{% snapshot ${name} %}
+         |{{ config(unique_key='id', strategy='timestamp', updated_at='updated_at') }}
+         |select * from {{ ${from} }}
+         |{% endsnapshot %}""".stripMargin
+
+  test("should find the readers of a snapshot behind macros, comments, and stars") {
+    val r = convert(
+      rawSources,
+      timestampSnapshot("snap"),
+      "macros/current.sql"  -> "{% macro history() %}{{ ref('snap') }}{% endmacro %}",
+      "models/by_macro.sql" -> "select id from {{ history() }} where dbt_valid_to is null",
+      "models/comment.sql"  ->
+        "select id, -- the customer's id\n dbt_valid_from from {{ ref('snap') }} where id <> 'x'",
+      "models/collision.sql" ->
+        "select *, coalesce(dbt_valid_to, now()) as valid_to from {{ ref('snap') }}",
+      "models/listed.sql" -> "select id, dbt_valid_from as valid_from from {{ ref('snap') }}",
+      "models/child.sql"  -> "select 1 as id, now() as since",
+      "models/schema.yml" -> """models:
+          |  - name: child
+          |    columns:
+          |      - name: since
+          |        data_tests:
+          |          - relationships: {to: ref('snap'), field: dbt_valid_from}
+          |snapshots:
+          |  - name: snap
+          |    columns:
+          |      - name: dbt_scd_id
+          |        data_tests: [unique]
+          |""".stripMargin
+    )
+    r.files("models/by_macro.wv") shouldContain "where valid_to is null"
+    r.files("models/comment.wv") shouldNotContain "dbt_valid_from"
+    r.files("models/listed.wv") shouldContain "valid_from"
+    r.files("tests/child.wv") shouldContain "child.since = parent.valid_from"
+    r.todos.map(t => t.file -> t.message) shouldBe
+      List(
+        "models/collision.wv" ->
+          "the query has a column valid_from or valid_to, which the snapshot it reads now has. List the columns instead of *",
+        "tests/snap.wv" -> "unique(dbt_scd_id) on snap: a Wvlet snapshot has no column dbt_scd_id"
+      )
+  }
+
+  test("should read the configs of a snapshot as dbt does") {
+    val r = DbtImporter.convert(
+      ListMap(
+        "dbt_project.yml" -> """name: shop
+          |snapshots:
+          |  shop:
+          |    +target_schema: history
+          |    +alias:
+          |    jinja:
+          |      +target_schema: "{{ target.schema }}_history"
+          |""".stripMargin,
+        rawSources,
+        // Reads a snapshot that comes later
+        timestampSnapshot("a", "ref('b')"),
+        timestampSnapshot("b"),
+        "snapshots/c.sql" -> s"{# ${timestampSnapshot("old")._2} #}\n${timestampSnapshot("c")._2}",
+        "snapshots/jinja/d.sql" -> timestampSnapshot("d")._2,
+        "snapshots/e.sql"       -> "{% snapshot e %}select 1 as id{% endsnapshot %}",
+        "snapshots/on.sql"      ->
+          timestampSnapshot("on")._2.replace("config(", "config(enabled=true, "),
+        "snapshots/s.yml" -> """snapshots:
+          |  - name: on
+          |    config: {enabled: false}
+          |  - name: e
+          |    config: {unique_key: id, strategy: mine, tags: [daily]}
+          |""".stripMargin
+      )
+    )
+    r.files("snapshots/a.wv") shouldContain "from b"
+    r.files("snapshots/a.wv") shouldContain "schema: 'history', updated_at"
+    r.files.contains("snapshots/old.wv") shouldBe false
+    r.files("snapshots/c.wv") shouldContain "model c extends c_key"
+    r.files("snapshots/on.wv") shouldContain "materialized: 'snapshot'"
+    r.todos.map(t => t.file -> t.message) shouldBe
+      List(
+        "snapshots/d.wv" -> "Jinja in the config target_schema of a YAML file is not supported",
+        "snapshots/e.wv" -> "the snapshot strategy mine is not supported"
+      )
+    notesOf(r) shouldContain
+      "snapshots/e.wv: configs from other files: target_schema: history, unique_key: id, strategy: mine, tags: [daily]"
   }
 
   test("should note the properties of sources and models that aren't converted") {
@@ -339,7 +487,6 @@ class DbtImporterTest extends UniTest:
     notesOf(r) shouldBe
       List(
         "dbt_project.yml: not converted: on-run-end",
-        "dbt_project.yml: not converted: snapshots",
         "packages.yml: packages are not converted: dbt-labs/dbt_utils",
         "analyses/adhoc.sql: analyses are not converted"
       )

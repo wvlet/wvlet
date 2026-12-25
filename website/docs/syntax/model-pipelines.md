@@ -526,7 +526,7 @@ The folder holds:
 - `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
 - `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
 - `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
-- `snapshots/<name>.wv`: each dbt snapshot as a `TODO(dbt)` comment with its original code, to rewrite as a [`snapshot` model](#snapshots).
+- `snapshots/<name>.wv`: each dbt snapshot as a [`snapshot` model](#snapshots). The `timestamp` strategy becomes `updated_at:`, the `check` strategy `compare:`, and `deleted_rows: 'ignore'` keeps dbt's default for deleted rows. Models that read a snapshot get `valid_from` and `valid_to` in place of `dbt_valid_from` and `dbt_valid_to`. A model that reads another `dbt_` column of a snapshot, such as `dbt_scd_id`, stays a TODO. See [Keep the history of dbt snapshots](#dbt-snapshot-history).
 - `dbt-import-report.md`: what needs a manual fix, what changed meaning, and what was left out, such as descriptions, tags, hooks, source freshness, exposures, and packages.
 
 For example, this dbt model:
@@ -573,6 +573,19 @@ wvlet build -w jaffle_wv               # view models are inlined; -t duckdb crea
 The build also runs the converted [data tests](#data-tests) in `tests/` on the built rows. The import refuses to write into a folder that isn't empty; `--force` overwrites the files it writes.
 
 Wvlet doesn't add a text-template layer like Jinja. Templates would lose compile-time type checking, and with it the ability to compile one model to several SQL engines. [Feature parity with dbt](#feature-parity-with-dbt) maps each dbt feature to its Wvlet counterpart.
+
+### Keep the history of dbt snapshots {#dbt-snapshot-history}
+
+A converted snapshot starts with an empty history. To continue the one that dbt recorded, copy its table before the first build, with the names of Wvlet's validity columns:
+
+```wvlet
+from dbt_history.customers_snapshot
+rename dbt_valid_from as valid_from, dbt_valid_to as valid_to
+exclude dbt_scd_id, dbt_updated_at
+save to customers_snapshot
+```
+
+Save it under the model's name, with its `schema` when it has one. The copy must have the columns and types of the model's query, and `timestamp` columns without a time zone, in UTC, for the validity. Otherwise the build says what differs and changes nothing.
 
 ## Reference
 
