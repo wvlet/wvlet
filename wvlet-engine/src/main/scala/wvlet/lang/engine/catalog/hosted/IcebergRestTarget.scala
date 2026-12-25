@@ -33,6 +33,7 @@ import wvlet.uni.cloud.iceberg.IcebergFileCommit
 import wvlet.uni.cloud.iceberg.IcebergLoadedTable
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.json.JSON.*
@@ -197,20 +198,22 @@ private[hosted] class IcebergRestTarget(
   private def open(
       schema: Schema,
       rejected: ParquetException => Exception = identity,
-      replaced: Option[Seq[String]] = None,
-      hasRows: Boolean = false
+      replaced: Option[Seq[String]] = None
   ): IcebergFileCommit =
-    val options =
-      if append then
-        IcebergWriter.optionsOf(ParquetWriteMode.Append)
-      else if ifNotExists then
-        IcebergWriter.optionsOf(ParquetWriteMode.ErrorIfExists)
-      else
-        IcebergWriter.replaceOptions(replaced, hasRows)
+    def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = client.newFileCommit(
+      id,
+      DataFileWriter.parquetSchemaOf(schema),
+      options
+    )
     IcebergRestWriter.inSchema(id.namespace.toString)(
       requests.explained(s"write table ${name}")(
         try
-          client.newFileCommit(id, DataFileWriter.parquetSchemaOf(schema), options)
+          if append then
+            commitWith(IcebergWriter.optionsOf(ParquetWriteMode.Append))
+          else if ifNotExists then
+            commitWith(IcebergWriter.optionsOf(ParquetWriteMode.ErrorIfExists))
+          else
+            IcebergWriter.openReplace(replaced)(commitWith)
         catch
           case e: ParquetException =>
             throw rejected(e)
@@ -239,7 +242,7 @@ private[hosted] class IcebergRestTarget(
     try
       creating {
         if sending.isEmpty then
-          sending = Some(commitNow(written.exists(_.rows > 0)))
+          sending = Some(commitNow())
         own.explaining {
           requests.explained(s"write table ${name}") {
             try
@@ -258,7 +261,7 @@ private[hosted] class IcebergRestTarget(
 
   // The commit to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
-  private def commitNow(hasRows: Boolean): IcebergFileCommit =
+  private def commitNow(): IcebergFileCommit =
     val p = planned.get
     if !p.existed then
       p.commit
@@ -271,8 +274,7 @@ private[hosted] class IcebergRestTarget(
       val now = open(
         p.schema,
         e => conflict(s"doesn't take the rows anymore (${e.getMessage})"),
-        own.replacedFiles(p.schema),
-        hasRows
+        own.replacedFiles(p.schema)
       )
       if now.schema != p.commit.schema || now.root != p.commit.root then
         now.close()

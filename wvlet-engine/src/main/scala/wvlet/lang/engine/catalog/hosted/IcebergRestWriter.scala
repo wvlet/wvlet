@@ -25,6 +25,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.util.ULID
 
@@ -217,36 +218,39 @@ private[hosted] class IcebergRestWriter(
     val full          = s"${name}.${schema}.${table}"
     val own           = IcebergRestReads(full, client, idOf(schema, table), requests, reads)
     def write(): Unit =
-      requests.change(s"write table ${full}") {
-        val pschema = DataFileWriter.parquetSchemaOf(columns)
-        val options =
-          if mode == ParquetWriteMode.Overwrite then
-            IcebergWriter.replaceOptions(own.replacedFiles(columns), batches.exists(_.size > 0))
-          else
-            IcebergWriter.optionsOf(mode)
-        val writer = client.newDatasetBatchWriter(idOf(schema, table), pschema, options)
-        // The writer creates a missing table, in a folder that nobody checked. It looked the table
-        // up when it opened, so it has the checked one if that is there before and after
-        files.foreach { f =>
-          if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
-            writer.abort()
-            throw StatusCode
-              .COMMIT_CONFLICT
-              .newException(s"Cannot write table ${full}: it was dropped or replaced meanwhile")
-        }
-        IcebergWriter.commit(
-          writer,
-          pschema,
-          columns,
-          batches,
-          beforeCommit =
-            () =>
-              own.check()
-              QueryToken.check()
-        )
+      val pschema                                       = DataFileWriter.parquetSchemaOf(columns)
+      def writerOf(options: ParquetDatasetWriteOptions) = client.newDatasetBatchWriter(
+        idOf(schema, table),
+        pschema,
+        options
+      )
+      val writer =
+        if mode == ParquetWriteMode.Overwrite then
+          IcebergWriter.openReplace(own.replacedFiles(columns))(writerOf)
+        else
+          writerOf(IcebergWriter.optionsOf(mode))
+      // The writer creates a missing table, in a folder that nobody checked. It looked the table
+      // up when it opened, so it has the checked one if that is there before and after
+      files.foreach { f =>
+        if before.isEmpty || f.load(schema, table).flatMap(IcebergRestFiles.uuidOf) != before then
+          writer.abort()
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"Cannot write table ${full}: it was dropped or replaced meanwhile")
       }
+      IcebergWriter.commit(
+        writer,
+        pschema,
+        columns,
+        batches,
+        beforeCommit =
+          () =>
+            own.check()
+            QueryToken.check()
+      )
+    end write
     own.check()
-    inSchema(schema)(own.explaining(write()))
+    inSchema(schema)(requests.change(s"write table ${full}")(own.explaining(write())))
 
   end writeBatches
 

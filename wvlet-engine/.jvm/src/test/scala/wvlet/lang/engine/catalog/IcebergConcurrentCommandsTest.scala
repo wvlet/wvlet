@@ -30,9 +30,13 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
+import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
 
 /**
   * A command whose query reads the Iceberg table that it writes, while another writer commits
@@ -166,10 +170,11 @@ class IcebergConcurrentCommandsTest extends UniTest:
   for
     onWorkers <- Seq(false, true)
     before    <- Seq(Seq(1L -> 10L), Nil)
+    after     <- Seq(Seq(3L -> 30L), Nil)
   do
     test(
       s"should keep a row appended just before the commit of a replace, with ${before
-          .size} rows read${
+          .size} rows read and ${after.size} written${
           if onWorkers then
             ", by workers"
           else
@@ -186,12 +191,12 @@ class IcebergConcurrentCommandsTest extends UniTest:
         target.prepare()
         val files = target
           .sink(schema, IndexedSeq(0, 1))
-          .write(s"${id}-0-0-", schema, batches(3L -> 30L).iterator)
+          .write(s"${id}-0-0-", schema, batches(after*).iterator)
         target.publish(target.version(), files) shouldBe PublishResult.Committed
         target.close()
       else
-        w.replace("t", schema, batches(3L -> 30L), Map.empty, reads)
-      contentOf(root) shouldBe Seq(Seq(2L, 20L), Seq(3L, 30L))
+        w.replace("t", schema, batches(after*), Map.empty, reads)
+      contentOf(root) shouldBe Seq(Seq(2L, 20L)) ++ after.map((k, v) => Seq(k, v))
     }
 
   end for
@@ -281,6 +286,35 @@ class IcebergConcurrentCommandsTest extends UniTest:
         w.replacedFiles("t", Schema(fs)) shouldBe None
       )
     }
+  }
+
+  test("should tell a commit that may have landed from one that didn't") {
+    val plain   = ParquetException("a file is gone")
+    val unclear = IcebergCommitUncertain("t", java.io.IOException("lost"))
+    IcebergWriter.mayHaveLanded(IcebergWriter.failed("t", plain)) shouldBe false
+    IcebergWriter.mayHaveLanded(IcebergWriter.failed("t", unclear)) shouldBe true
+  }
+
+  test("should save a table to itself when uni can't write its partition spec") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, batches(1L -> 10L))
+    val newest = Files
+      .list(Path.of(w.pathOf("t"), "metadata"))
+      .toList
+      .asScala
+      .filter(_.toString.endsWith(".metadata.json"))
+      .maxBy(_.getFileName.toString)
+    val json = Files.readString(newest)
+    val spec = """"fields":[{"name":"p","transform":"void","source-id":1,"field-id":1000}]"""
+    val at   = json.indexOf("\"partition-specs\"")
+    Files.writeString(
+      newest,
+      json.take(at) + json.drop(at).replaceFirst(""""fields":\s*\[\]""", spec)
+    )
+    Files.readString(newest) shouldContain "void"
+    w.replace("t", schema, batches(3L -> 30L), Map.empty, w.table("t").read.toSeq)
+    contentOf(root) shouldBe Seq(Seq(3L, 30L))
   }
 
   test("should replace a table that the query didn't read, whatever it holds") {

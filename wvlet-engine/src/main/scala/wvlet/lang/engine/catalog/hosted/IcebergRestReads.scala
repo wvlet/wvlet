@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.IcebergRead
+import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.Schema
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
@@ -69,13 +70,20 @@ private[hosted] class IcebergRestReads(
         finally ds.close()
       }
 
-  /** An error of the commit that comes from a change of the table is a conflict */
+  /**
+    * An error of the commit that comes from a change of the table is a conflict, unless the change
+    * may be this commit
+    */
   def explaining[A](write: => A): A =
     try
       write
     catch
-      case NonFatal(e) =>
-        check()
+      case NonFatal(e) if !IcebergWriter.mayHaveLanded(e) =>
+        try
+          check()
+        catch
+          case c: WvletLangException if c.statusCode != StatusCode.COMMIT_CONFLICT =>
+            e.addSuppressed(c)
         throw e
 
 end IcebergRestReads

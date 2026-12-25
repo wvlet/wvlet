@@ -24,6 +24,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
+import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.io.FileSystem
@@ -83,22 +84,17 @@ class IcebergTableTarget(
     )
 
   // With `replaced`, a replace removes only those files
-  private def open(
-      schema: Schema,
-      replaced: Option[Seq[String]] = None,
-      hasRows: Boolean = false
-  ): IcebergFileCommit =
-    val options =
-      if append then
-        IcebergWriter.optionsOf(ParquetWriteMode.Append)
-      else
-        IcebergWriter.replaceOptions(replaced, hasRows)
+  private def open(schema: Schema, replaced: Option[Seq[String]] = None): IcebergFileCommit =
+    def commitWith(options: ParquetDatasetWriteOptions): IcebergFileCommit = Iceberg.newFileCommit(
+      path,
+      DataFileWriter.parquetSchemaOf(schema),
+      options.withTableProperties(properties)
+    )
     try
-      Iceberg.newFileCommit(
-        path,
-        DataFileWriter.parquetSchemaOf(schema),
-        options.withTableProperties(properties)
-      )
+      if append then
+        commitWith(IcebergWriter.optionsOf(ParquetWriteMode.Append))
+      else
+        IcebergWriter.openReplace(replaced)(commitWith)
     catch
       case e: ParquetException =>
         throw IcebergWriter.failed(path, e)
@@ -111,7 +107,7 @@ class IcebergTableTarget(
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
     try
       if sending.isEmpty then
-        sending = Some(commitNow(files.exists(_.rows > 0)))
+        sending = Some(commitNow())
       // Sending again never commits twice
       sending.get.commit(files.flatMap(_.iceberg))
       PublishResult.Committed
@@ -132,7 +128,7 @@ class IcebergTableTarget(
 
   // The commit to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
-  private def commitNow(hasRows: Boolean): IcebergFileCommit =
+  private def commitNow(): IcebergFileCommit =
     val (schema, first) = planned.get
     // Dropping a table deletes the files of this write too, even if there is a new one by now
     if !FileSystem.exists(pathOf(marker)) then
@@ -150,8 +146,6 @@ class IcebergTableTarget(
               None
             else
               warehouse.replacedFiles(key, schema)
-            ,
-            hasRows
           )
         catch
           case e: WvletLangException =>

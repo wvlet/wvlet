@@ -43,11 +43,17 @@ class ManagedTable(name: String, path: String)
     with WarehouseTable:
   override def reopened: ManagedTable = ManagedTable(name, path)
 
-  // Each scan reads the table as it is then, so this must be taken before the first one. The table
-  // is listed again, as a scan of an older listing would read less than this state has
+  @volatile
+  private var lastRead: Option[IcebergRead] = None
+
+  // Each scan reads the table as it is then, so this must be taken before the first one. A changed
+  // table is listed again, as a scan of an older listing would read less than this state has
   override def read: Option[TableRead] =
-    ParquetSource.folderAppends.incrementAndGet()
-    Some(IcebergRead(path, IcebergRead.stateOf(path)))
+    val now = Some(IcebergRead(path, IcebergRead.stateOf(path)))
+    if lastRead != now then
+      ParquetSource.folderAppends.incrementAndGet()
+      lastRead = now
+    now
 
   /** The table properties */
   lazy val properties: Map[String, String] =
@@ -272,14 +278,15 @@ class IcebergWarehouse(
 
   /**
     * Runs a write of rows made from `reads` of table `key`, which checks them right before its
-    * commit. An error that comes from a change of the table is a conflict
+    * commit. An error that comes from a change of the table is a conflict, unless the change may be
+    * this commit
     */
   private def writeAfter[A](key: String, reads: Seq[IcebergRead])(write: => A): A =
     checkUnchanged(key, reads)
     try
       write
     catch
-      case NonFatal(e) =>
+      case NonFatal(e) if !IcebergWriter.mayHaveLanded(e) =>
         checkUnchanged(key, reads)
         throw e
 
@@ -320,22 +327,17 @@ class IcebergWarehouse(
     requireSchemaOf(key)
     val own = readsOf(key, reads)
     writeAfter(key, own) {
-      val options = IcebergWriter.replaceOptions(
+      val replaced =
         if own.isEmpty || !exists(key) then
           None
         else
           replacedFiles(key, schema)
-        ,
-        hasRows = batches.exists(_.size > 0)
-      )
-      IcebergWriter.write(
+      IcebergWriter.replace(
         pathOf(key),
         schema,
         batches,
-        options.mode,
-        replacedFiles = options.replacedFiles,
-        properties = properties,
-        overwriteSchema = options.overwriteSchema,
+        replaced,
+        properties,
         beforeCommit = () => checkUnchanged(key, own)
       )
     }
@@ -421,7 +423,7 @@ class IcebergWarehouse(
             beforeCommit = () => checkUnchanged(key, own)
           )
         catch
-          case e: WvletLangException if !hasFiles(key, files) =>
+          case e: WvletLangException if !IcebergWriter.mayHaveLanded(e) && !hasFiles(key, files) =>
             throw changedMeanwhile(key)
       }
       committed(key)

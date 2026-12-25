@@ -167,21 +167,68 @@ object IcebergWriter:
       .withOverwriteSchema(mode == ParquetWriteMode.Overwrite)
 
   /**
-    * Options of a write that replaces the rows of a table. With `replaced`, it removes only those
-    * files, so that rows which another writer adds before the commit stay. A commit can't replace
-    * no files, so for a table without any, rows are appended
+    * Opens a write that replaces the rows of a table. With `replaced`, it removes only those files,
+    * so that rows which another writer adds before the commit stay. A commit can't replace no
+    * files, so a table without any is appended to. A table that uni can only replace as a whole,
+    * such as one with a partition spec that it can't write, is replaced so
     */
-  private[catalog] def replaceOptions(
-      replaced: Option[Seq[String]],
-      hasRows: Boolean
-  ): ParquetDatasetWriteOptions =
+  private[catalog] def openReplace[A](replaced: Option[Seq[String]])(
+      open: ParquetDatasetWriteOptions => A
+  ): A =
+    val whole = optionsOf(ParquetWriteMode.Overwrite)
     replaced match
-      case Some(files) if files.nonEmpty =>
-        optionsOf(ParquetWriteMode.Overwrite).withOverwriteSchema(false).withReplacedFiles(files)
-      case Some(_) if hasRows =>
-        optionsOf(ParquetWriteMode.Append)
+      case Some(files) =>
+        val options =
+          if files.isEmpty then
+            optionsOf(ParquetWriteMode.Append)
+          else
+            whole.withOverwriteSchema(false).withReplacedFiles(files)
+        try
+          open(options)
+        catch
+          case _: ParquetException =>
+            open(whole)
+      case None =>
+        open(whole)
+
+  /** Replaces the rows of the table at `path`, as [[openReplace]] does, or creates the table */
+  private[catalog] def replace(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      replaced: Option[Seq[String]],
+      properties: Map[String, String],
+      beforeCommit: () => Unit
+  ): Unit =
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    try
+      val writer =
+        openReplace(replaced)(options =>
+          Parquet.newDatasetBatchWriter(
+            path,
+            pschema,
+            options.withTableFormat(ParquetTableFormat.Iceberg).withTableProperties(properties)
+          )
+        )
+      commit(writer, pschema, schema, batches, beforeCommit)
+    catch
+      case e: ParquetException =>
+        throw failed(path, e)
+
+  /**
+    * Whether the commit that failed with `e` may be in the table anyway. uni's errors for that are
+    * subclasses of its plain error
+    */
+  private[catalog] def mayHaveLanded(e: Throwable): Boolean = Iterator
+    .iterate(e)(_.getCause)
+    .takeWhile(_ != null)
+    .take(20)
+    .exists {
+      case p: ParquetException =>
+        p.getClass != classOf[ParquetException]
       case _ =>
-        optionsOf(ParquetWriteMode.Overwrite)
+        false
+    }
 
   private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
     .NOT_IMPLEMENTED

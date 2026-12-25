@@ -120,6 +120,27 @@ class IcebergRestWriterTest extends UniTest:
     }
   }
 
+  test("should not call a save of a table to itself a conflict when its outcome stays unknown") {
+    fresh()
+    withCatalog() { c =>
+      c.writer.replace("sales", "t", columns, rows(1L -> "a"))
+      val reads =
+        c.find("sales", "t", "lake.sales.t")
+          .collect { case t: HostedTable =>
+            t.read
+          }
+          .toSeq
+      reads.size shouldBe 1
+      fake.commitStatus = Some(504)
+      fake.afterCommit = () => fake.errors = Map("/tables/t" -> (503, "down"))
+      fails(StatusCode.QUERY_EXECUTION_FAILURE)(
+        c.writer.replace("sales", "t", columns, rows(2L -> "b"), reads)
+      ) shouldContain "may or may not have landed"
+      fake.errors = Map.empty
+      idsOf(c) shouldBe Seq(2L)
+    }
+  }
+
   test("should give a replaced table the columns of the new rows") {
     fresh()
     withCatalog() { c =>
