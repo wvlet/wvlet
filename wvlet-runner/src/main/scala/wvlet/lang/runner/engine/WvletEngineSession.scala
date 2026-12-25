@@ -1949,25 +1949,8 @@ class WvletEngineSession private (
                 loc
               )
           )
-        val metric =
-          args.get("metric") match
-            case None =>
-              VectorMetric.Cosine
-            case Some(name) =>
-              VectorMetric
-                .of(name)
-                .getOrElse(
-                  throw StatusCode
-                    .INVALID_ARGUMENT
-                    .newException(
-                      s"Unknown metric ${name}: use one of ${VectorMetric
-                          .values
-                          .map(_.name)
-                          .mkString(", ")}",
-                      loc
-                    )
-                )
-        val built = w.createVectorIndex(w.keyOfArg(args("table")), column, metric)
+        val metric = metricArg(c, args).getOrElse(VectorMetric.Cosine)
+        val built  = w.createVectorIndex(w.keyOfArg(args("table")), column, metric)
         List(db, name, "ok", built.toJSON)
       case "build_text_index" | "build_vector_index" =>
         val args    = tableArgs(c, Set("rebuild"))
@@ -1979,8 +1962,21 @@ class WvletEngineSession private (
           w.buildIndex(indexKind(name), w.keyOfArg(args("table")), rebuild).toJSON
         )
       case "drop_text_index" | "drop_vector_index" =>
-        val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropIndex(indexKind(name), w.keyOfArg(table))
+        val isVector = name == "drop_vector_index"
+        val args     = tableArgs(
+          c,
+          if isVector then
+            Set("column", "metric")
+          else
+            Set.empty
+        )
+        val table   = args("table")
+        val key     = w.keyOfArg(table)
+        val dropped =
+          if isVector then
+            w.dropVectorIndex(key, args.get("column"), metricArg(c, args))
+          else
+            w.dropIndex(indexKind(name), key)
         List(
           db,
           name,
@@ -2119,6 +2115,27 @@ class WvletEngineSession private (
     JSON.JSONObject(obj).toJSON
 
   end setRetention
+
+  // The metric of a vector index, if the call names one
+  private def metricArg(c: CallTool, args: Map[String, String])(using
+      Context
+  ): Option[VectorMetric] = args
+    .get("metric")
+    .map(name =>
+      VectorMetric
+        .of(name)
+        .getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown metric ${name}: use one of ${VectorMetric
+                  .values
+                  .map(_.name)
+                  .mkString(", ")}",
+              c.sourceLocation
+            )
+        )
+    )
 
   // The kind of index in the name of a procedure, such as `build_text_index`
   private def indexKind(procedure: String): TableIndex =

@@ -388,16 +388,19 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                     warehouse.declareTextIndex(t.name, columns, i.analyzer)
                 }
             if !configured.contains(VectorIndexes) then
-              VectorIndexes
-                .declared(row.properties)
-                .foreach(i =>
-                  names.get(i.columnId).foreach(warehouse.declareVectorIndex(t.name, _, i.metric))
-                )
+              warehouse.declareVectorIndexes(
+                t.name,
+                VectorIndexes
+                  .declared(row.properties)
+                  .flatMap(i => names.get(i.columnId).map(_ -> i.metric))
+              )
             TableIndex
               .all
               .filter(k => !configured.contains(k) && k.isUnknown(row.properties))
               .foreach(k =>
-                warn(s"The new table ${t.name} has no ${k.kind} index: this build doesn't know it")
+                warn(
+                  s"The new table ${t.name} lacks a ${k.kind} index that this build doesn't know"
+                )
               )
           }
         }
@@ -506,12 +509,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
           warehouse.declareTextIndex(t.name, i.columns, i.tokenizer)
       }
     t.vectorIndexes
-      .foreach { is =>
-        if is.isEmpty then
-          warehouse.undeclareIndex(VectorIndexes, t.name)
-        else
-          is.foreach(i => warehouse.declareVectorIndex(t.name, i.column, i.metric))
-      }
+      .foreach(is => warehouse.declareVectorIndexes(t.name, is.map(i => i.column -> i.metric)))
 
   // A merge-on-read cut: a delete file of every changed key and a file of the new rows of those
   // that still exist, which reads no data file (`Mirror.morCut`)
@@ -650,7 +648,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       .filter(t =>
         view
           .tableNamed(t.name)
-          .exists((_, row) => kinds.exists(_.declared(row.properties).isDefined))
+          .exists((_, row) => kinds.exists(_.declared(row.properties).nonEmpty))
       )
 
   /**

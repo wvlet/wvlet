@@ -30,13 +30,18 @@ import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -889,6 +894,35 @@ class LogConcurrentCommandsTest extends UniTest:
           (1L -> 10L) +: kept
       )
     }
+  }
+
+  test("should check each attempt of a request by its own condition") {
+    val c       = LogWarehouse(TableIndexHistory.newWarehouse().root).catalog
+    val request = ULID.newULIDString
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    def commit(id: String)(guard: => Option[String]): Future[CommitResult] =
+      val result = CompletableFuture[CommitResult]()
+      Thread
+        .ofVirtual()
+        .start(() => result.complete(c.commitGuarded(c.transaction(Nil, txId = id))(_ => guard)))
+      result
+    // Holds the committer, so that both attempts wait for it at the same time
+    val first =
+      commit(ULID.newULIDString) {
+        started.countDown()
+        release.await()
+        None
+      }
+    started.await()
+    val stale = commit(request)(Some("stale"))
+    Thread.sleep(100)
+    val fresh = commit(request)(None)
+    Thread.sleep(100)
+    release.countDown()
+    first.get().isInstanceOf[CommitResult.Committed] shouldBe true
+    stale.get() shouldBe CommitResult.Conflict("stale")
+    fresh.get().isInstanceOf[CommitResult.Committed] shouldBe true
   }
 
 end LogConcurrentCommandsTest

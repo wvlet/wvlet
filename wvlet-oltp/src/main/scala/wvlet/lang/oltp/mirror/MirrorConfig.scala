@@ -72,7 +72,7 @@ object MirrorVectorIndex:
   *   waits while the store has nothing new. None keeps the index the table has, if any;
   *   [[MirrorTextIndex.none]] removes it
   * @param vectorIndexes
-  *   all vector indexes of the table, at most one for now. They are declared, kept, and removed
+  *   all vector indexes of the table. They are declared, kept, and removed
   *   ([[MirrorVectorIndex.none]]) as `textIndex` is
   */
 case class MirrorTable(
@@ -95,11 +95,6 @@ case class MirrorTable(
     .toSeq
     .flatMap(_.columns)
     .foreach(checkIndexColumn("text", "string columns", _)(_ == PType.Str))
-
-  if vectorIndexes.exists(_.size > 1) then
-    throw StatusCode
-      .NOT_IMPLEMENTED
-      .newException(s"Mirrored table ${name} can have one vector index only")
 
   vectorIndexes
     .toSeq

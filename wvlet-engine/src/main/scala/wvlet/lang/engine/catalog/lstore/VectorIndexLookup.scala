@@ -42,9 +42,7 @@ object VectorIndexLookup extends SegmentLookup[VectorSegment, VectorIndexSetting
     filesOf(source) { (properties, table) =>
       VectorIndexes
         .declared(properties)
-        .filter(s =>
-          s.metric == metric && table.exists(c => c.name == column && c.id == s.columnId)
-        )
+        .find(s => s.metric == metric && table.exists(c => c.name == column && c.id == s.columnId))
     }
 
 end VectorIndexLookup

@@ -59,6 +59,7 @@ class StagedChanges private (
   private var ops                = Vector.empty[CatalogOp]
   private var conditions         = Vector.empty[CatalogCondition]
   private var recorded           = Map.empty[String, Long]
+  private var unchanged          = Map.empty[(LogId, String), Option[String]]
   private var closed             = false
   private var footers            = Vector.empty[Array[Byte]]
   private var minFooterBytes     = FooterIndex.MinBytes
@@ -328,6 +329,22 @@ class StagedChanges private (
     persist(ops, conditions)
 
   /**
+    * Makes the commit a conflict if another one changes this property of a table after the base,
+    * for a value made from the one there. Not kept for [[StagedChanges.resume]]
+    */
+  def requireUnchanged(table: LogId, property: String): Unit =
+    if !table.isRelative && !unchanged.contains((table, property)) then
+      unchanged += (table, property) -> propertyIn(catalog.at(base), table, property)
+
+  private def propertyIn(state: CatalogReader, table: LogId, property: String): Option[String] =
+    state.table(table).flatMap(_.properties.get(property))
+
+  private def changedProperty(state: CatalogReader): Option[String] = unchanged.collectFirst {
+    case ((t, p), before) if propertyIn(state, t, p) != before =>
+      s"another commit changed ${p} of the table after version ${base}; run it again"
+  }
+
+  /**
     * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
     * returns Conflict. The changeset commits at most once: if it is already in the log, as after a
     * crash between the commit and removing its staged file, this returns its version. When another
@@ -344,7 +361,7 @@ class StagedChanges private (
         checkNotDiscarded()
         FooterIndex.put(catalog.database, footers, minFooterBytes)
         footers = Vector.empty
-        catalog.commitAll(Seq(toTransaction)).head match
+        catalog.commitGuarded(toTransaction)(changedProperty) match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
           case u: CommitResult.Unknown =>

@@ -44,6 +44,9 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
   /** Declares an index on some of the columns that it can cover */
   protected def create(table: String, columns: Seq[String]): Unit
 
+  /** Drops some or all indexes of a table that may have none */
+  protected def drop(table: String): Unit = w.dropIndex(kind, table)
+
   val random      = Random(seed)
   val w           = newWarehouse()
   private var ids = 0L
@@ -130,11 +133,11 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
       case 10 | 11 =>
         create(table, columns)
       case 12 =>
-        w.dropIndex(kind, table)
+        drop(table)
       case 13 =>
         val id = w.catalog.latest.tableId(table).get
         val v  = w.catalog.latest
-        if kind.of(v.table(id).get.properties, v.schema(id)).isDefined then
+        if kind.of(v.table(id).get.properties, v.schema(id)).nonEmpty then
           w.buildIndex(kind, table, rebuild = random.nextInt(3) == 0)
       case _ =>
         w.buildNewIndex(kind, table)
@@ -150,6 +153,19 @@ abstract class TableIndexHistory(val kind: TableIndex, schema: Schema, seed: Int
       v.tables.flatMap((id, _) => v.files(id)).map(_._2.file.path)
     }
     .toSet
+
+  /** The segments there are of the declared indexes of the live files of all branches */
+  def declaredSegments: Set[String] = (w.catalog.branches.map(_.name) :+ "main")
+    .flatMap { b =>
+      val v = w.catalog.onBranch(b).latest
+      v.tables
+        .flatMap { (id, row) =>
+          val settings = kind.declared(row.properties)
+          v.files(id).flatMap((_, f) => settings.flatMap(IndexFiles.pathOf(f.file.path, _)))
+        }
+    }
+    .toSet
+    .intersect(TableIndexHistory.indexFiles(w).toSet)
 
 end TableIndexHistory
 
@@ -240,11 +256,13 @@ object TableIndexHistory extends Assertions:
               else
                 2 * LogStorage.GraceMillis
             )
+          val declared = h.declaredSegments
           w.catalog.expire(Some(RetentionPolicy(0, 1 + h.random.nextInt(2), 0)), now)
           w.refresh()
           val storage = w.catalog.database
           val after   = indexFiles(w).flatMap(IndexFiles.parse(_).map(_._1)).toSet
           (at, after.filter(storage.info(_).isEmpty)) shouldBe (at, Set.empty)
+          (at, declared -- indexFiles(w)) shouldBe (at, Set.empty)
           // Declarations only matter after the grace period
           if soon then
             (at, (before & h.live) -- after) shouldBe (at, Set.empty)

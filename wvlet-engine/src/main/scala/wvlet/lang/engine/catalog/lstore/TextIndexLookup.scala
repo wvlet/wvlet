@@ -45,7 +45,7 @@ object TextIndexLookup extends SegmentLookup[TextSegment, TextIndexSettings]:
       TextIndexes
         .declared(properties)
         .filter(_.analyzer == analyzer)
-        .filter { settings =>
+        .find { settings =>
           fields =
             columns
               .map(c => table.find(_.name == c).fold(-1)(t => settings.columnIds.indexOf(t.id)))
