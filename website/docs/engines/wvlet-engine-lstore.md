@@ -42,8 +42,9 @@ To skip `create database` and `use` in every script, set `lstore` to the folder 
   "profiles": [
     {
       "name": "local",
-      "type": "wvlet",
-      "properties": { "lstore": "data/mydb" }
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "properties": { "lstore": "data/mydb" } }
+      ]
     }
   ]
 }
