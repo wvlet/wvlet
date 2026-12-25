@@ -121,12 +121,15 @@ engine-bench upserts --sf 10 --percents 10 --db s3://bench/upserts --s3-endpoint
 engine-bench formats
 # larger files only, more rounds
 engine-bench formats --rows 6000000 --rows-per-file 1000000 --runs 10
+# small files with nulls
+engine-bench formats --data nulls-30 --rows 100000 --rows-per-file 100,1000,10000
 # row group sizes, read on 1 and 8 threads
 engine-bench formats --formats parquet-snappy-4mb,parquet-snappy-32mb,parquet-snappy --ops 'read all,range' --threads 1,8
 ```
 
 - MPC1 compresses with gzip and Parquet with Snappy by default, so `--formats` also has Parquet with gzip and both formats without compression: compare those pairs to see the format's own effect. A Parquet format with `-<n>mb`, such as `parquet-snappy-4mb`, has row groups of `n` MB of encoded data instead of Uni's default of 128 MB.
 - MPC1 has no decimal or date type. Both formats store decimals as doubles and dates as 64-bit days.
+- `--data` names other rows, all made from `lineitem`: `unsorted` (shuffled), `nulls-<n>` (`n` percent of the values of every column but the key), `wide-<n>` (`n` columns, repeating those of `lineitem`), and `nested` (a row per order, with a list of its part keys and a list of structs of its items). Uni has typed MPC1 readers for flat columns only, so nested ones are read as MessagePack values.
 - Before the timed rounds, the files of every format must return the source's values, and every timed read must return the same checksum, or the command fails.
 - The range reads select `--select` of the rows (default 0.01) by a range of `l_orderkey`, which the rows are sorted by: reading the columns whole, skipping row groups by their statistics, and with the filter in the Parquet reader. MPC1 has no statistics, so it has only the first.
 - Reads take files that are in the OS page cache, or with `--s3-path s3://<bucket>/<folder>` files on S3, which the command uploads there first and deletes at the end. `--s3-endpoint` names another S3 server, and credentials come from the AWS environment. Writes always go to a stream that only counts bytes.

@@ -56,6 +56,13 @@ case class FormatBenchOption(
     )
     rowsPerFile: String = "10000,100000,1000000",
     @option(
+      prefix = "--data",
+      description =
+        "The rows: lineitem, unsorted, nested (a row per order with lists of its items), " +
+          "nulls-<n> (n percent of the values), or wide-<n> (n columns) (default lineitem)"
+    )
+    data: String = "lineitem",
+    @option(
       prefix = "--formats",
       description =
         "Comma-separated formats: mpc1-gzip, mpc1-none, parquet-gzip, parquet-snappy, " +
@@ -142,6 +149,7 @@ case class FormatBenchOption(
     check(runs >= 1 && warmup >= 0, "--runs must be at least 1, and --warmup at least 0")
     check(select > 0 && select <= 1, s"--select must be in (0, 1]: ${select}")
     check(fileFormats.nonEmpty, "--formats is empty")
+    FormatBenchData.shapeOf(data)
     check(threadCounts.nonEmpty && threadCounts.forall(_ >= 1), "--threads must be positive")
     check(s3Path.forall(_.startsWith("s3://")), s"--s3-path must start with s3://: ${s3Path}")
     check(s3Endpoint.isEmpty || s3Path.nonEmpty, "--s3-endpoint needs --s3-path")
@@ -165,6 +173,7 @@ object FormatBench extends LogSupport:
     case ParquetFormat(n: String, options: ParquetWriteOptions) extends FileFormat(n)
 
   import FileFormat.*
+  import FormatBenchData.*
 
   val defaultFormats: Seq[String] = Seq(
     "mpc1-gzip",
@@ -209,7 +218,7 @@ object FormatBench extends LogSupport:
   end formatOf
 
   private val WriteRows     = "write from rows"
-  private val Key           = "l_orderkey"
+  private val ReadAll       = "read all"
   private val SelectColumns = Seq("l_extendedprice", "l_shipdate")
 
   /** The columns of the column reads, by what they stand for */
@@ -220,176 +229,10 @@ object FormatBench extends LogSupport:
     "read date (l_shipdate)"                -> Seq("l_shipdate"),
     "read string of 7 values (l_shipmode)"  -> Seq("l_shipmode"),
     "read mostly unique string (l_comment)" -> Seq("l_comment"),
-    "read 4 columns" -> Seq("l_quantity", "l_extendedprice", "l_discount", "l_shipdate")
+    "read 4 columns"        -> Seq("l_quantity", "l_extendedprice", "l_discount", "l_shipdate"),
+    "read lists of longs"   -> Seq("partkeys"),
+    "read lists of structs" -> Seq("items")
   )
-
-  /** Reads up to `limit` rows of a lineitem file into columns of the types both formats have */
-  private[bench] def load(path: String, limit: Int): ColumnBatch =
-    val in = Parquet.open(path)
-    try
-      val n      = math.min(limit.toLong, in.numRows).toInt
-      val fields = in.schema.fields
-      val schema = fields
-        .foldLeft(ParquetSchema.builder("lineitem")) { (b, f) =>
-          val tpe =
-            f match
-              case p: ParquetField.Primitive if isDecimal(p) =>
-                ParquetType.DOUBLE
-              case p: ParquetField.Primitive if p.physicalType.toString.startsWith("INT") =>
-                ParquetType.INT64
-              case _ =>
-                ParquetType.STRING
-          b.optional(f.name, tpe)
-        }
-        .build()
-      val longs   = fields.map(_ => new Array[Long](0)).toArray
-      val doubles = fields.map(_ => new Array[Double](0)).toArray
-      val offsets = fields.map(_ => new Array[Int](0)).toArray
-      val bytes   = fields.map(_ => ByteArrayOutputStream()).toArray
-      var row     = 0
-      val batches = in.readBatches()
-      while row < n && batches.hasNext do
-        val b    = batches.next()
-        val take = math.min(b.numRows, n - row)
-        b.columns
-          .zipWithIndex
-          .foreach { (v, c) =>
-            if v.hasNulls then
-              throw BenchFailed(s"${path}: ${v.name} has nulls, which this benchmark doesn't use")
-            def longValues(get: Int => Long): Unit =
-              if isDecimal(v.field) then
-                if doubles(c).isEmpty then
-                  doubles(c) = new Array[Double](n)
-                val scale = math.pow(10, decimalScale(v.field))
-                (0 until take).foreach(i => doubles(c)(row + i) = get(i) / scale)
-              else
-                if longs(c).isEmpty then
-                  longs(c) = new Array[Long](n)
-                (0 until take).foreach(i => longs(c)(row + i) = get(i))
-            v match
-              case x: LongColumn =>
-                longValues(i => x.values(i))
-              case x: IntColumn =>
-                longValues(i => x.values(i).toLong)
-              case x: BinaryColumn =>
-                if offsets(c).isEmpty then
-                  offsets(c) = new Array[Int](n + 1)
-                (0 until take).foreach { i =>
-                  bytes(c).write(x.data, x.offsets(i), x.length(i))
-                  offsets(c)(row + i + 1) = bytes(c).size()
-                }
-              case other =>
-                throw BenchFailed(s"${path}: ${v.name} has an unexpected type: ${other.getClass}")
-          }
-        row += take
-      end while
-      ColumnBatch(
-        n,
-        schema
-          .fields
-          .zipWithIndex
-          .map { (f, c) =>
-            if longs(c).nonEmpty then
-              LongColumn(f, longs(c), null)
-            else if doubles(c).nonEmpty then
-              DoubleColumn(f, doubles(c), null)
-            else
-              BinaryColumn(f, offsets(c), bytes(c).toByteArray, null)
-          }
-      )
-    finally
-      in.close()
-
-    end try
-
-  end load
-
-  private def isDecimal(f: ParquetField): Boolean = f
-    .logicalType
-    .exists {
-      case _: LogicalType.Decimal =>
-        true
-      case _ =>
-        false
-    }
-
-  private def decimalScale(f: ParquetField): Int = f
-    .logicalType
-    .collect { case d: LogicalType.Decimal =>
-      d.scale
-    }
-    .getOrElse(0)
-
-  /** The rows from `from` until `until` */
-  private def slice(b: ColumnBatch, from: Int, until: Int): ColumnBatch = ColumnBatch(
-    until - from,
-    b.columns
-      .map {
-        case x: LongColumn =>
-          LongColumn(x.field, x.values.slice(from, until), null)
-        case x: DoubleColumn =>
-          DoubleColumn(x.field, x.values.slice(from, until), null)
-        case x: BinaryColumn =>
-          val start = x.offsets(from)
-          BinaryColumn(
-            x.field,
-            x.offsets.slice(from, until + 1).map(_ - start),
-            x.data.slice(start, x.offsets(until)),
-            null
-          )
-        case other =>
-          throw BenchFailed(s"Unexpected column: ${other.name}")
-      }
-  )
-
-  /** A checksum that depends on every row, and adds up over batches and files */
-  private def sum(v: ColumnVector): Long =
-    var s = 0L
-    var i = 0
-    v match
-      case x: LongColumn =>
-        val a = x.values
-        while i < a.length do
-          s += a(i)
-          i += 1
-      case x: DoubleColumn =>
-        val a = x.values
-        while i < a.length do
-          s += java.lang.Double.doubleToRawLongBits(a(i))
-          i += 1
-      case x: BinaryColumn =>
-        val n = x.size
-        while i < n do
-          val from = x.offsets(i)
-          val to   = x.offsets(i + 1)
-          if to > from then
-            s += (to - from) * 31L + x.data(from) * 7L + x.data(to - 1)
-          i += 1
-      case other =>
-        throw BenchFailed(s"Unexpected column: ${other.name}")
-    s
-
-  /** [[sum]] over the rows whose key is in the range */
-  private def sumInRange(keys: LongColumn, values: Seq[ColumnVector], lo: Long, hi: Long): Long =
-    val k = keys.values
-    var s = 0L
-    values.foreach { v =>
-      var i = 0
-      v match
-        case x: LongColumn =>
-          while i < k.length do
-            if k(i) >= lo && k(i) <= hi then
-              s += x.values(i)
-            i += 1
-        case x: DoubleColumn =>
-          while i < k.length do
-            if k(i) >= lo && k(i) <= hi then
-              s += java.lang.Double.doubleToRawLongBits(x.values(i))
-            i += 1
-        case other =>
-          throw BenchFailed(s"Unexpected column: ${other.name}")
-    }
-    s
 
   private def readMpc1(f: MPC1File, source: ColumnVector): ColumnVector =
     source match
@@ -397,47 +240,24 @@ object FormatBench extends LogSupport:
         f.readLongs(source.name)
       case _: DoubleColumn =>
         f.readDoubles(source.name)
-      case _ =>
+      case _: BinaryColumn =>
         f.readStrings(source.name)
+      case other =>
+        throw BenchFailed(s"MPC1 has no typed reader for ${other.name}")
 
-  /** Fail unless `read` holds the rows of `source` from `from` on */
-  private def requireEqual(
-      format: String,
-      read: ColumnVector,
-      source: ColumnVector,
-      from: Int
-  ): Unit =
-    val same =
-      !read.hasNulls && from + read.size <= source.size && (
-        (read, source) match
-          case (a: LongColumn, b: LongColumn) =>
-            (0 until a.size).forall(i => a.values(i) == b.values(from + i))
-          case (a: DoubleColumn, b: DoubleColumn) =>
-            (0 until a.size).forall(i => a.values(i).equals(b.values(from + i)))
-          case (a: BinaryColumn, b: BinaryColumn) =>
-            (0 until a.size).forall(i =>
-              java
-                .util
-                .Arrays
-                .equals(
-                  a.data,
-                  a.offsets(i),
-                  a.offsets(i + 1),
-                  b.data,
-                  b.offsets(from + i),
-                  b.offsets(from + i + 1)
-                )
-            )
-          case _ =>
-            false
-      )
-    if !same then
-      throw BenchFailed(s"${format}: ${source.name} doesn't read back as the source's values")
-
-  end requireEqual
+  // uni reads nested MPC1 columns only as MessagePack values
+  private def sumMpc1(f: MPC1File, source: ColumnVector): Long =
+    source match
+      case _: ListColumn | _: StructColumn =>
+        sum(f.readColumn(source.name))
+      case _ =>
+        sum(readMpc1(f, source))
 
   /** Fail unless a file of `format` holds exactly the rows of `source` */
   private[bench] def verify(format: FileFormat, file: Array[Byte], source: ColumnBatch): Unit =
+    def requireSame(name: String, same: Boolean): Unit =
+      if !same then
+        throw BenchFailed(s"${format.name}: ${name} doesn't read back as the source's values")
     def requireRows(name: String, n: Int): Unit =
       if n != source.numRows then
         throw BenchFailed(s"${format.name}: ${name} has ${n} rows, not ${source.numRows}")
@@ -446,10 +266,18 @@ object FormatBench extends LogSupport:
         val f = MPC1.open(file)
         source
           .columns
-          .foreach { c =>
-            val v = readMpc1(f, c)
-            requireRows(c.name, v.size)
-            requireEqual(format.name, v, c, 0)
+          .foreach {
+            case c @ (_: ListColumn | _: StructColumn) =>
+              val read = f.readColumn(c.name)
+              requireSame(
+                c.name,
+                (0 until c.size).forall(i => read.hasNext && read.next() == msgpackValue(c, i)) &&
+                  !read.hasNext
+              )
+            case c =>
+              val v = readMpc1(f, c)
+              requireRows(c.name, v.size)
+              requireSame(c.name, sameRows(v, c, 0))
           }
       case _: ParquetFormat =>
         var row = 0
@@ -457,10 +285,12 @@ object FormatBench extends LogSupport:
           .open(file)
           .readBatches()
           .foreach { b =>
-            source.columns.foreach(c => requireEqual(format.name, b.column(c.name), c, row))
+            source.columns.foreach(c => requireSame(c.name, sameRows(b.column(c.name), c, row)))
             row += b.numRows
           }
         requireRows("the file", row)
+
+  end verify
 
   /** Counts the bytes written, so that a timed write has no disk in it */
   private class CountingStream extends OutputStream:
@@ -468,51 +298,22 @@ object FormatBench extends LogSupport:
     override def write(b: Int): Unit                             = count += 1
     override def write(b: Array[Byte], off: Int, len: Int): Unit = count += len
 
+  // Rows leave out their nulls, as schemaless rows do
   private def mpc1Rows(b: ColumnBatch): Array[Seq[(Value, Value)]] =
     val names = b.columns.map(c => StringValue(c.name): Value)
     Array.tabulate(b.numRows)(i =>
       b.columns
         .indices
-        .map { c =>
-          val v: Value =
-            b.columns(c) match
-              case x: LongColumn =>
-                LongValue(x.values(i))
-              case x: DoubleColumn =>
-                DoubleValue(x.values(i))
-              case x =>
-                StringValue(x.asInstanceOf[BinaryColumn].getString(i))
-          names(c) -> v
+        .collect {
+          case c if !b.columns(c).isNull(i) =>
+            names(c) -> msgpackValue(b.columns(c), i)
         }
     )
 
   private def parquetRows(b: ColumnBatch): Array[Map[String, Any]] =
     Array.tabulate(b.numRows)(i =>
-      b.columns
-        .map { c =>
-          val v: Any =
-            c match
-              case x: BinaryColumn =>
-                x.getString(i)
-              case x =>
-                x.getValue(i)
-          c.name -> v
-        }
-        .toMap
+      b.columns.filterNot(_.isNull(i)).map(c => c.name -> recordValue(c, i)).toMap
     )
-
-  private def schemaOf(b: ColumnBatch): ParquetSchema = b
-    .columns
-    .foldLeft(ParquetSchema.builder("lineitem")) { (s, c) =>
-      c match
-        case _: LongColumn =>
-          s.optional(c.name, ParquetType.INT64)
-        case _: DoubleColumn =>
-          s.optional(c.name, ParquetType.DOUBLE)
-        case _ =>
-          s.optional(c.name, ParquetType.STRING)
-    }
-    .build()
 
   /** Writes rows built outside the timer, the only input MPC1's writer takes */
   private[bench] def writeRows(
@@ -645,7 +446,7 @@ object FormatBench extends LogSupport:
     def isRead: Boolean = expected.isDefined
 
   private def ops(source: ColumnBatch, select: Double): Seq[Op] =
-    val keys   = source.column(Key).asInstanceOf[LongColumn].values
+    val keys   = source.column(Key).asInstanceOf[LongColumn].values.sorted
     val count  = math.max(1, (keys.length * select).toInt)
     val from   = (keys.length - count) / 2
     val lo     = keys(from)
@@ -677,7 +478,7 @@ object FormatBench extends LogSupport:
         d =>
           d.format match
             case _: Mpc1File =>
-              eachTask(d, MPC1.open(_: ByteSource))(f => cols.map(c => () => sum(readMpc1(f, c))))
+              eachTask(d, MPC1.open(_: ByteSource))(f => cols.map(c => () => sumMpc1(f, c)))
             case _: ParquetFormat =>
               eachRowGroup(d, ParquetReadOptions.default.withColumns(columns*))(
                 _.columns.map(sum).sum
@@ -699,39 +500,16 @@ object FormatBench extends LogSupport:
       }
     )
 
-    val selected = SelectColumns.map(source.column)
-    val inRange  = sumInRange(source.column(Key).asInstanceOf[LongColumn], selected, lo, hi)
-    val withKey  = ParquetReadOptions.default.withColumns((Key +: SelectColumns)*)
-    def matching(b: ColumnBatch): Long = sumInRange(
-      b.column(Key).asInstanceOf[LongColumn],
-      SelectColumns.map(b.column),
-      lo,
-      hi
-    )
-
-    Seq(
-      Op(
-        WriteRows,
-        None,
-        d =>
-          (timer, _) =>
-            val out = CountingStream()
-            d.chunks.foreach(b => writeRows(d.format, b, out, timer))
-            out.count
-      ),
-      Op(
-        "write from columns",
-        None,
-        { case Dataset(ParquetFormat(_, options), _, chunks) =>
-          (timer, _) =>
-            val out = CountingStream()
-            timer.time(chunks.foreach(b => writeColumns(b, options, out)))
-            out.count
-        }
-      ),
-      read("read all 16 columns", source.columnNames),
-      readByColumn("read all 16 columns with a task per column", source.columnNames)
-    ) ++ columnReads.map(read(_, _)) ++
+    def ranges: Seq[Op] =
+      val selected = SelectColumns.map(source.column)
+      val inRange  = sumInRange(source.column(Key).asInstanceOf[LongColumn], selected, lo, hi)
+      val withKey  = ParquetReadOptions.default.withColumns((Key +: SelectColumns)*)
+      def matching(b: ColumnBatch): Long = sumInRange(
+        b.column(Key).asInstanceOf[LongColumn],
+        SelectColumns.map(b.column),
+        lo,
+        hi
+      )
       Seq(
         Op(
           "range without statistics",
@@ -762,6 +540,35 @@ object FormatBench extends LogSupport:
           }
         )
       )
+    end ranges
+
+    val width                            = source.columns.size
+    def has(names: Seq[String]): Boolean = names.forall(source.columnNames.contains)
+    val rangeReads                       = Option.when(has(SelectColumns))(ranges).toSeq.flatten
+
+    Seq(
+      Op(
+        WriteRows,
+        None,
+        d =>
+          (timer, _) =>
+            val out = CountingStream()
+            d.chunks.foreach(b => writeRows(d.format, b, out, timer))
+            out.count
+      ),
+      Op(
+        "write from columns",
+        None,
+        { case Dataset(ParquetFormat(_, options), _, chunks) =>
+          (timer, _) =>
+            val out = CountingStream()
+            timer.time(chunks.foreach(b => writeColumns(b, options, out)))
+            out.count
+        }
+      ),
+      read(s"${ReadAll} ${width} columns", source.columnNames),
+      readByColumn(s"${ReadAll} ${width} columns with a task per column", source.columnNames)
+    ) ++ columnReads.filter((_, names) => has(names)).map(read(_, _)) ++ rangeReads
 
   end ops
 
@@ -813,7 +620,7 @@ object FormatBench extends LogSupport:
             val f = Parquet.open(p.open())
             try (
               f.numRowGroups,
-              f.rowGroups.flatMap(_.columns.map(c => c.path.mkString(".") -> c.totalCompressedSize))
+              f.rowGroups.flatMap(_.columns.map(c => c.path.head -> c.totalCompressedSize))
             )
             finally f.close()
       }
@@ -831,10 +638,11 @@ object FormatBench extends LogSupport:
   /** Run the benchmark; `environment` holds the command lines for the env file */
   def run(o: FormatBenchOption, environment: Seq[String]): Unit =
     val dataDir = Option(o.dataDir).filter(_.nonEmpty).getOrElse(EngineBench.prepareData(o.sf))
-    val source  = load(s"${dataDir}/lineitem.parquet", o.rows)
-    if source.numRows < o.rows then
-      warn(s"lineitem has only ${source.numRows} rows, fewer than --rows ${o.rows}")
-    val out = File(o.outDir)
+    val rows    = load(s"${dataDir}/lineitem.parquet", o.rows)
+    if rows.numRows < o.rows then
+      warn(s"lineitem has only ${rows.numRows} rows, fewer than --rows ${o.rows}")
+    val source = shapeOf(o.data)(rows)
+    val out    = File(o.outDir)
     out.mkdirs()
     val summary = Seq.newBuilder[String]
     val runs    = Seq.newBuilder[String]
@@ -853,8 +661,9 @@ object FormatBench extends LogSupport:
       environment ++ EngineBench.machineLines ++
         Seq(
           s"versions: ${uniVersion}, wvlet ${BuildInfo.version}",
-          s"data: ${source.numRows} rows of ${dataDir}/lineitem.parquet; decimals as doubles, " +
-            "dates as 64-bit days, no nulls",
+          s"data: ${o.data}, ${source.numRows} rows of ${source.columns.size} columns from ${rows
+              .numRows} rows of ${dataDir}/lineitem.parquet; " +
+            "decimals as doubles, dates as 64-bit days",
           s"rounds: ${o.warmup} untimed, ${o.runs} timed; range of ${o
               .select} of the rows; reads on ${o
               .threadCounts
@@ -953,8 +762,8 @@ object FormatBench extends LogSupport:
                 )
               )
           info(
-            s"${source.numRows} rows, ${perFile} per file, medians of ${o.runs} rounds:\n${table
-                .mkString("\n")}"
+            s"${o.data}, ${source.numRows} rows, ${perFile} per file, medians of ${o
+                .runs} rounds:\n${table.mkString("\n")}"
           )
         finally
           workers.foreach(_.close())
