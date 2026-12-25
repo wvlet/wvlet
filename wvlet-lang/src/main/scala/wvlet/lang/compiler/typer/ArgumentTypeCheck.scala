@@ -70,9 +70,9 @@ private[compiler] object ArgumentTypeCheck:
     * that tell their type by themselves have one: `d1 - d2` of two dates would read as a date
     */
   private def typeOf(e: Expression, input: RelationType)(using ctx: Context): DataType =
-    e match
-      case _: Literal | _: Cast =>
-        e.dataType
+    valueOf(e) match
+      case v @ (_: Literal | _: Cast) =>
+        v.dataType
       case p: ParenthesizedExpression =>
         typeOf(p.child, input)
       case a: ArrayConstructor =>

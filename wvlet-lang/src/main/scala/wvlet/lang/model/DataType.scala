@@ -306,6 +306,18 @@ object DataType extends LogSupport:
     def toSQLAttributeName: String   = name.toSQLAttributeName
     def toWvletAttributeName: String = name.toWvletAttributeName
 
+  /** `t` as a Wvlet query declares it. Unlike `wvExpr`, it keeps the time zone of a timestamp */
+  def declarationOf(t: DataType): String =
+    t match
+      case TimestampType(TimestampField.TIMESTAMP, true, None) =>
+        "timestamptz"
+      case VarArgType(elem) =>
+        s"${declarationOf(elem)}*"
+      case other if other.typeParams.nonEmpty =>
+        s"${other.typeName}[${other.typeParams.map(declarationOf).mkString(",")}]"
+      case other =>
+        other.wvExpr
+
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t
     .typeParams

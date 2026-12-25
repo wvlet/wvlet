@@ -269,6 +269,15 @@ object FlowParams:
             l.dataType.isNumeric
           case DataType.BooleanType =>
             l.isInstanceOf[BooleanLiteral]
+          case _: DataType.ArrayType =>
+            // Such as '[0.1, 0.2]'
+            l.isInstanceOf[StringLiteral]
+          case _ =>
+            true
+      case a: ArrayConstructor =>
+        declared match
+          case DataType.ArrayType(elem) =>
+            a.values.forall(typeCompatible(elem, _))
           case _ =>
             true
       case _ =>

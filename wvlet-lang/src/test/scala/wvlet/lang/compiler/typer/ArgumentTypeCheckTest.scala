@@ -34,6 +34,7 @@ class ArgumentTypeCheckTest extends UniTest:
       |def below(x: double) = where id < x
       |def anything(v: any) = where id = v
       |def close_to(v: array[double]) = where id > v[1]
+      |def outer_close(x: string) = where id > 0 | close_to([x])
       |def in_grid(g: array[array[int]]) = where id > g[1][1]
       |model v(q: array[double]) = { from [[q]] as t(q) }
       |model bare(q: array) = { from [[q]] as t(q) }
@@ -67,6 +68,8 @@ class ArgumentTypeCheckTest extends UniTest:
       s"${rows}apply in_range(hi = 'A', 1)" -> "parameter 'hi' of 'in_range' is int, got string",
       s"${rows}apply outer_least('A')"      -> "parameter 'n' of 'at_least' is int, got string",
       s"${rows}apply close_to(['a', 'b'])"  ->
+        "parameter 'v' of 'close_to' is array[double], got array[string]",
+      s"${rows}apply outer_close('A')" ->
         "parameter 'v' of 'close_to' is array[double], got array[string]",
       s"${rows}apply close_to(1)" -> "parameter 'v' of 'close_to' is array[double], got int",
       s"${rows}apply close_to([0.1, 'a'])" ->

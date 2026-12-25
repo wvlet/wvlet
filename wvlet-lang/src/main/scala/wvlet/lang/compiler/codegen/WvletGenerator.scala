@@ -1143,14 +1143,6 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case other =>
         unsupportedNode(s"relation ${other.nodeName}", other.span)
 
-  /** A parameter's type as it is written: `array[double]`, `string*` */
-  private def paramType(t: DataType): String =
-    t match
-      case DataType.VarArgType(elem) =>
-        s"${elem.wvExpr}*"
-      case other =>
-        other.wvExpr
-
   private def unsupportedNode(nodeType: String, span: Span): Doc =
     val loc = ctx.sourceLocationAt(span)
     val msg = s"Unsupported ${nodeType} (${loc})"
@@ -1900,7 +1892,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl((expr(s.key) + ":"), expr(s.value))
         case d: DefArg =>
           wl(
-            d.name.name + ":" + paramType(d.givenDataType),
+            d.name.name + ":" + DataType.declarationOf(d.givenDataType),
             d.defaultValue.map(x => wl("=", expr(x)))
           )
         case f: FieldDef =>

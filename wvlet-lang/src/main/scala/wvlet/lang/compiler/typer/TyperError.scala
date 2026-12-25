@@ -141,7 +141,7 @@ case class ArgumentTypeMismatch(
       location
 
   def message: String =
-    val (declared, found) = (expected.wvExpr, actual.wvExpr)
+    val (declared, found) = (DataType.declarationOf(expected), DataType.declarationOf(actual))
     s"Type mismatch: parameter '${param}' of '${target}' is ${declared}, got ${found}"
 
 /**

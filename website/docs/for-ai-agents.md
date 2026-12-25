@@ -100,7 +100,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `join` / `left join` | Join another relation | `join customers on orders.customer_id = customers.id` |
 | `concat` | Union all rows of another query | `concat { from archived_orders }` |
 | `with` | Name a subquery | `with paid as { from orders where status = 'paid' }` |
-| `model` | Define a reusable query | `model paid_orders = { from orders where status = 'paid' }` |
+| `model` | Define a reusable query, with parameters of types such as `int` or `array[double]` if needed | `model paid_orders = { from orders where status = 'paid' }`, `model near(q: array[double], k: int) = { from docs apply nearest(embedding, q, k) }` |
 | `model ... with { materialized: ... }` | Persist a model as a `table`, `incremental` table, `snapshot` (row history), or `view` with `wvlet build` | `model daily with { materialized: 'table' } = { from orders ... }` |
 | `val` | Define a value, computed once per run (`val t = current_timestamp`), or an inline table, whose values are converted to declared column types or fail to compile | `val t(id: int, name: string) = [[1, 'a'], [2, 'b']]` |
 | `save to` / `append to` | Write a table, a file, or an Iceberg folder | `save to daily`, `save to 'out.parquet'`, `save to 'out/' with format: 'parquet'` (a folder), `save to 'lake/t' with format: 'iceberg'` |
