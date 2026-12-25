@@ -61,6 +61,11 @@ class ScanState[Token](var token: Token, startFrom: Int = 0):
   def isAfterLineEnd: Boolean = lineOffset >= 0
 end ScanState
 
+/**
+  * @param reportErrorToken
+  *   Return an ERROR token for text that is not a valid token, and go on after it, instead of
+  *   throwing. For text being typed, as in the REPL and editors
+  */
 case class ScannerConfig(
     startFrom: Int = 0,
     skipComments: Boolean = false,
@@ -97,8 +102,10 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   // Is the current token the first one after a newline?
 
-  protected val tokenBuffer                           = TokenBuffer()
-  protected var currentRegion: Region                 = Indented(0, null)
+  protected val tokenBuffer           = TokenBuffer()
+  protected var currentRegion: Region = Indented(0, null)
+  // The region that the last fetched token was read in, for scanning it again
+  protected var tokenRegion: Region                   = currentRegion
   protected var commentBuffer: List[TokenData[Token]] = Nil
 
   // The last read character
@@ -139,22 +146,21 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     * Consume and return the next token
     */
   def nextToken(): TokenData[Token] =
-    val lastToken = current.token
-    try
-      getNextToken(lastToken)
+    readToken()
+    val t = current.toTokenData(lastCharOffset)
+    if config.debugScanner then
+      debug(s"${currentRegion} $t")
+    t
 
-      val t = current.toTokenData(lastCharOffset)
-      if config.debugScanner then
-        debug(s"${currentRegion} $t")
-      t
+  private def readToken(): Unit =
+    try
+      getNextToken(current.token)
     catch
-      case e: WvletLangException
-          if e.statusCode == StatusCode.UNEXPECTED_TOKEN && config.reportErrorToken =>
+      case e: WvletLangException if config.reportErrorToken =>
         current.token = tokenTypeInfo.errorToken
+        current.str = ""
+        tokenBuffer.clear()
         currentRegion = Indented(0, null)
-        val t = current.toTokenData(lastCharOffset)
-        nextChar()
-        t
 
   /**
     * Return the current token
@@ -203,12 +209,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       ch = buf(index)
 
   private def fetchLineEnd(): Unit =
-    // Handle CR LF as a single LF
-    if ch == CR then
-      if charOffset < length && buf(offset) == LF then
-        current.offset += 1
-        ch = LF
-
     // Found a new line. Update the line start offset
     if ch == LF || ch == FF then
       lineStartOffset = charOffset
@@ -228,23 +228,69 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def checkNoTrailingNumberSeparator(): Unit =
     if tokenBuffer.nonEmpty && isNumberSeparator(tokenBuffer.last) then
-      reportError("trailing number separator", offset)
+      fail("A number can't end with '_'", lastCharOffset - 1)
 
-  protected def reportError(
-      msg: String,
-      offset: Int,
-      code: StatusCode = StatusCode.UNEXPECTED_TOKEN
-  ): Unit =
-    if config.reportErrorToken then
-      throw code.newException(msg)
-    else
-      val loc = sourceFile.sourceLocationAt(offset)
-      error(s"[${code.name}] ${msg} at ${loc}")
+  /**
+    * Report text that is not a valid token. At least one character must have been read since the
+    * token's start, or be at the end, so that a scan that goes on after an ERROR token ends
+    */
+  protected def fail(msg: String, offset: Int): Nothing =
+    throw StatusCode.SYNTAX_ERROR.newException(msg, sourceFile.sourceLocationAt(offset))
 
-  protected def consume(expectedChar: Char): Unit =
-    if ch != expectedChar then
-      reportError(s"expected '${expectedChar}', but found '${ch}'", offset)
+  protected def failUnclosed(what: String, start: Int): Nothing = fail(s"Unclosed ${what}", start)
+
+  /**
+    * Read a character that starts no other token: a symbol, or a single letter outside of ASCII,
+    * which is a name
+    */
+  protected def getSymbol(): Unit =
+    val start = charOffset - 1
+    val c     = ch
+    putChar(c)
     nextChar()
+    if tokenTypeInfo.findToken(c.toString).isEmpty then
+      if !Character.isLetter(c) then
+        val codePoint =
+          if Character.isSurrogatePair(c, ch) then
+            val pair = Character.toCodePoint(c, ch)
+            nextChar()
+            pair
+          else
+            c.toInt
+        failUnexpectedCharacter(codePoint, start)
+      else if isNameChar(ch) || start > 0 && isNameChar(buf(start - 1)) then
+        fail(s"A name with '${c}' must be in backquotes", start)
+    finishNamedToken()
+
+  private def isNameChar(c: Char): Boolean = c == '_' || c == '$' || Character.isLetterOrDigit(c)
+
+  private def failUnexpectedCharacter(codePoint: Int, start: Int): Nothing =
+    val hex  = codePoint.toHexString.toUpperCase
+    val code = s"U+${"0" * (4 - hex.length)}${hex}"
+    // Spaces, controls, and invisible characters can only be told by their code
+    val isVisible =
+      Character.getType(codePoint) match
+        case Character.CONTROL | Character.FORMAT | Character.SPACE_SEPARATOR | Character
+              .LINE_SEPARATOR | Character.PARAGRAPH_SEPARATOR | Character.SURROGATE | Character
+              .UNASSIGNED | Character.PRIVATE_USE | Character.NON_SPACING_MARK =>
+          false
+        case _ =>
+          true
+    val name =
+      if isVisible then
+        s"'${String(Character.toChars(codePoint))}' (${code})"
+      else
+        code
+    fail(s"Unexpected character ${name}", start)
+
+  /** Read the end of the input, or fail at a SU character within it */
+  protected def getEndOfFile(eof: Token): Unit =
+    if !isAtEnd then
+      val start = charOffset - 1
+      nextChar()
+      failUnexpectedCharacter(SU, start)
+    current.token = eof
+    current.str = ""
 
   protected def shiftTokenHistory(): Unit =
     next.copyFrom(current)
@@ -276,7 +322,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def peekAhead(): Unit =
     prev.copyFrom(current)
-    getNextToken(current.token)
+    readToken()
 
   /**
     * Set the token string and clear the buffer
@@ -485,6 +531,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     pushComment()
 
   protected def getDocComment(): Unit =
+    val start = offset
     @tailrec
     def readToTripleHyphen(): Unit =
       putChar(ch)
@@ -502,7 +549,9 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
             readToTripleHyphen()
         else
           readToTripleHyphen()
-      else if ch != SU then
+      else if ch == SU && isAtEnd then
+        failUnclosed("doc comment", start)
+      else
         readToTripleHyphen()
 
     readToTripleHyphen()
@@ -513,7 +562,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def getSingleQuoteString(): Unit =
     val start = offset
-    consume('\'')
+    nextChar()
 
     @scala.annotation.tailrec
     def readStringContent(): Unit =
@@ -530,7 +579,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
               current.str = flushTokenString()
         case SU if isAtEnd =>
           failUnclosed("string literal", start)
-          consume('\'')
         case _ =>
           putChar(ch)
           nextChar()
@@ -556,19 +604,24 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def getBackQuoteString(): Unit =
     // Regular backquote string
-    consume('`')
-    while ch != '`' && !(ch == SU && isAtEnd) do
+    val start = offset
+    nextChar()
+    while ch != '`' do
+      if ch == SU && isAtEnd then
+        failUnclosed("quoted name", start)
       putChar(ch)
       nextChar()
-    consume('`')
+    nextChar()
     current.token = tokenTypeInfo.backQuotedIdentifier
     current.str = flushTokenString()
 
   protected def getStringLiteral(): Unit =
-    while ch != '"' && !(ch == SU && isAtEnd) do
+    while ch != '"' do
+      if ch == SU && isAtEnd then
+        failUnclosed("string literal", offset)
       putChar(ch)
       nextChar()
-    consume('"')
+    nextChar()
     current.token = tokenTypeInfo.doubleQuoteString
     current.str = flushTokenString()
 
@@ -581,11 +634,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       else
         getRawStringLiteral(resultingToken)
     else if ch == SU && isAtEnd then
-      reportError(
-        "Unclosed multi-line string literal",
-        offset,
-        StatusCode.UNCLOSED_MULTILINE_LITERAL
-      )
+      failUnclosed("multi-line string literal", offset)
     else
       putChar(ch)
       nextRawChar()
@@ -614,7 +663,9 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     @tailrec
     def readToCommentEnd(afterStar: Boolean): Unit =
       if ch == SU && isAtEnd then
-        failUnclosed("comment", start)
+        // A comment being typed still is one
+        if !config.reportErrorToken then
+          failUnclosed("comment", start)
       else
         val c = ch
         putChar(c)
@@ -627,13 +678,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     current.str = flushTokenString()
     pushComment()
 
-  /** Fails at `start`, unless the text is being typed, as in the REPL (`reportErrorToken`) */
-  protected def failUnclosed(what: String, start: Int): Unit =
-    if !config.reportErrorToken then
-      throw StatusCode
-        .SYNTAX_ERROR
-        .newException(s"Unclosed ${what}", sourceFile.sourceLocationAt(start))
-
 end ScannerBase
 
 object Scanner:
@@ -645,8 +689,9 @@ object Scanner:
   case class InString(multiline: Boolean, keepsDollarEscape: Boolean, start: Int, outer: Region)
       extends Region
 
-  case class InBackquoteString(outer: Region) extends Region
-  case class InBraces(outer: Region)          extends Region
+  // Inside an interpolated name that opens at `start`
+  case class InBackquoteString(start: Int, outer: Region) extends Region
+  case class InBraces(outer: Region)                      extends Region
   // Between a string part and the ${ of the hole after it
   case class BeforeHole(outer: Region) extends Region
 

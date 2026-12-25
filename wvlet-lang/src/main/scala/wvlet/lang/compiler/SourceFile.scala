@@ -156,7 +156,7 @@ class SourceFile(val file: VirtualFile):
       val start = lineIndexes(lineIndex)
       val end   = lineIndexes(lineIndex + 1) - 1
       if start <= end then
-        content.slice(start, end).mkString
+        content.slice(start, end).mkString.stripSuffix("\r")
       else
         ""
 
