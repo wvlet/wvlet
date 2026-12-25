@@ -1,7 +1,3 @@
-type customer_key = {
-  customer_id: int primary key
-}
-
 model customers_snapshot extends customer_key with {
   materialized: 'snapshot',
   updated_at: updated_at

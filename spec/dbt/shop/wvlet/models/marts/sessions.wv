@@ -1,4 +1,4 @@
-model event_sessions with { materialized: 'incremental' } = {
+model event_sessions extends event_key with { materialized: 'incremental' } = {
   from stg_events
   add lag(occurred_at) over (partition by customer_id order by occurred_at, event_id) as previous_at
   add if previous_at is null or occurred_at > previous_at + '30 minutes':duration then 1 else 0 as starts_session

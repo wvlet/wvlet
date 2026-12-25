@@ -1,7 +1,7 @@
 ---
 One row per customer, with a cleaned email address
 ---
-model stg_customers with { materialized: 'view' } = {
+model stg_customers extends customer_key with { materialized: 'view' } = {
   from raw.customers
   select
     id as customer_id,

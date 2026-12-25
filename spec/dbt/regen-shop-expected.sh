@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate shop/expected/day<n>/*.csv: apply the changes of each day in shop/days to raw tables,
-# run `dbt build` after each, and dump every model. Needs uv (https://docs.astral.sh/uv/). CI only
+# run `dbt build` after each, and dump every model and the results of the data tests. Needs uv (https://docs.astral.sh/uv/). CI only
 # reads the CSV files.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,7 +27,7 @@ VIRTUAL_ENV="$work/venv" uv pip install -q dbt-core==1.12.8 dbt-duckdb==1.12.0 d
 export DBT_SEND_ANONYMOUS_USAGE_STATS=false DO_NOT_TRACK=1
 
 cat > "$work/shop.py" <<'PY'
-import os, sys, duckdb
+import json, os, sys, duckdb
 
 MODELS = ["stg_customers", "stg_orders", "stg_payments", "stg_events", "fct_orders",
           "dim_customers", "event_sessions", "sessions", "revenue_by_country",
@@ -80,6 +80,18 @@ def dump(db, full_db, out):
         con.execute(f"copy ({query}) to '{out}/{model}.csv' (header)")
 
 
+
+def tests(run_results, day, out):
+    with open(run_results) as f:
+        results = json.load(f)["results"]
+    rows = sorted((r["unique_id"].split(".")[2], r["status"], r["failures"])
+                  for r in results if r["unique_id"].startswith("test."))
+    with open(out, "a") as f:
+        if day == "1":
+            f.write("day,test,status,failures\n")
+        f.writelines(f"{day},{name},{status},{failures}\n" for name, status, failures in rows)
+
+
 globals()[sys.argv[1]](*sys.argv[2:])
 PY
 
@@ -91,7 +103,11 @@ for day in 1 2 3; do
     refresh=$([ "$target" = full ] && echo --full-refresh || true)
     # shellcheck disable=SC2086
     (cd "$work/project" && "$work/venv/bin/dbt" build --profiles-dir "$work" --target "$target" $refresh)
+    if [ "$target" = dev ]; then
+      "$work/venv/bin/python" "$work/shop.py" tests "$work/project/target/run_results.json" "$day" "$work/tests.csv"
+    fi
   done
   "$work/venv/bin/python" "$work/shop.py" dump "$work/shop.duckdb" "$work/full.duckdb" "$here/shop/expected/day$day"
 done
+cp "$work/tests.csv" "$here/shop/expected/tests.csv"
 echo "Wrote $here/shop/expected"

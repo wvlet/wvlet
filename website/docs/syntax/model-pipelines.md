@@ -145,6 +145,26 @@ flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
 - `-s` runs the tests that name a selected model. A test that also reads a model that has never been built is skipped with a warning.
 - A test that reads several models runs after all of them, and stops only the models that are downstream of all of them.
 - `with { test_severity: 'warn' }` on a model turns its failed tests into warnings: the build goes on and succeeds. A query on several models only warns when all of them have it.
+- To make a single query warn, or to test a source table, write the query as the body of a model of its own, with the `test` line at its end. A full build tests such a model even when no other model reads it, and stores no table for it:
+
+  ```wvlet
+  model orders_without_customer with { test_severity: 'warn' } = {
+    from stg_orders as o
+    left join stg_customers as c on o.customer_id = c.customer_id
+    where c.customer_id is null
+    select o.order_id, o.customer_id
+    test _.size should be 0
+  }
+
+  model duplicated_raw_orders = {
+    from raw.orders
+    group by order_id
+    agg _.count as orders
+    where orders > 1
+    test _.size should be 0
+  }
+  ```
+
 - `wvlet build --skip-tests` builds without running the tests, and `--dry-run` lists them.
 
 On the wvlet engine, a failed test leaves the tables of the last successful build in place, because a build [publishes its tables together at the end](#when-a-build-fails). On DuckDB, Trino, and other SQL engines each model is written when it is built, so the tables that fail a test stay there until the next build.
@@ -525,7 +545,7 @@ The folder holds:
 
 - `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
 - `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
-- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
+- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`. A test with `severity: warn`, or of a source, is written as [a model of its own](#data-tests).
 - `snapshots/<name>.wv`: each dbt snapshot as a [`snapshot` model](#snapshots). The `timestamp` strategy becomes `updated_at:`, the `check` strategy `compare:`, and `deleted_rows: 'ignore'` keeps dbt's default for deleted rows. Models that read a snapshot get `valid_from` and `valid_to` in place of `dbt_valid_from` and `dbt_valid_to`. A model that reads another `dbt_` column of a snapshot, such as `dbt_scd_id`, stays a TODO. See [Keep the history of dbt snapshots](#dbt-snapshot-history).
 - `dbt-import-report.md`: what needs a manual fix, what changed meaning, and what was left out, such as descriptions, tags, hooks, source freshness, exposures, and packages.
 
@@ -664,7 +684,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Snapshots (SCD2) | [`materialized: 'snapshot'`](#snapshots) on a model with a key: `updated_at:` is the timestamp strategy, `compare:` the check strategy, and `deleted_rows:` is `hard_deletes`, with `invalidate` as the default. On the wvlet engine and DuckDB |
 | Singular data tests | [`test` queries](#data-tests) on the built rows, run by `wvlet build` |
 | Generic tests (unique, not_null, relationships, accepted_values) | [`primary key`, `unique`, and `not null`](#data-tests) on a declaration that the model extends. Relationships and accepted values are [`test` queries](#data-tests), which `wvlet import dbt` writes |
-| Test `severity` | [`test_severity: 'warn'`](#data-tests), set per model |
+| Test `severity` | [`test_severity: 'warn'`](#data-tests) on a model, or on a small model that holds a single test |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()`, `env_var()` | Flow parameters. Model variables are planned |

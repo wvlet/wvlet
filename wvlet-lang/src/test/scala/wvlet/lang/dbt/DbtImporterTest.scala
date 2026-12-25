@@ -519,11 +519,35 @@ class DbtImporterTest extends UniTest:
     notesOf(r) shouldBe
       List(
         "seeds/countries.wv: configs not converted: quote_columns",
-        "tests/countries.wv: countries: unique(code) has severity warn, but a failing Wvlet test fails the run",
         "tests/countries.wv: countries: unique(code): configs not converted: store_failures",
-        "tests/off.wv: the test is disabled (enabled: false), so it isn't converted",
-        "tests/warn.wv: warn has severity warn, but a failing Wvlet test fails the run"
+        "tests/off.wv: the test is disabled (enabled: false), so it isn't converted"
       )
+    r.files("tests/countries.wv") shouldContain
+      "model countries_code_unique with { test_severity: 'warn' } = {\n  from countries"
+    r.files("tests/warn.wv") shouldContain "model warn with { test_severity: 'warn' } = {"
+  }
+
+  test("should write tests that read no model as models, which a build tests") {
+    val r = convert(
+      "models/m.sql"          -> "select * from {{ source('raw', 'events') }}",
+      "models/raw_events.sql" -> "select 1 as id",
+      "models/sources.yml"    -> """sources:
+          |  - name: raw
+          |    tables:
+          |      - name: events
+          |        columns:
+          |          - name: id
+          |            data_tests: [not_null, not_null]
+          |""".stripMargin,
+      "tests/m.sql" -> "select * from {{ source('raw', 'events') }} where id < 0"
+    )
+    r.todos shouldBe Nil
+    val events = r.files("tests/raw_events.wv")
+    events shouldContain
+      "model raw_events_id_not_null = {\n  from raw.events\n  where id is null\n  test _.size should be 0\n}"
+    // Names of models and other tests stay free
+    events shouldContain "model raw_events_id_not_null_2 = {"
+    r.files("tests/m.wv") shouldContain "model m_2 = {"
   }
 
   test("should convert names that are Wvlet keywords") {

@@ -1,4 +1,4 @@
-model revenue_by_country with { materialized: 'incremental' } = {
+model revenue_by_country extends country_key with { materialized: 'incremental' } = {
   from fct_orders
   left join stg_customers on fct_orders.customer_id = stg_customers.customer_id
   where status in ('completed', 'shipped')

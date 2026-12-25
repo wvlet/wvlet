@@ -1,4 +1,4 @@
-model stg_payments with { materialized: 'view' } = {
+model stg_payments extends payment_key with { materialized: 'view' } = {
   from raw.payments
   select
     id as payment_id,
