@@ -15,7 +15,7 @@ a2,2026-01-05,Rome,80
 a3,2026-01-06,Oslo,200
 ```
 
-Then define three models. The first one reads the file, and the other two read the first one:
+Then define three models. The last one, `orders`, reads the file, and the other two read `orders`:
 
 ```wvlet title="models.wv"
 model city_totals with { materialized: 'table' } = {

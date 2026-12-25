@@ -36,8 +36,13 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 12](./writing-tests/index.md), you learn how to test a query and its data.
 - In [Chapter 13](./sales-report/index.md), a project, you turn two files into a tested report.
 - In [Chapter 14](./pipelines/index.md), you learn how a build saves models as tables, and how it processes only the changes.
+- In [Chapter 15](./flows/index.md), you learn how a flow runs steps on a schedule, and what it does when a step fails.
+- In [Chapter 16](./other-engines/index.md), you learn how to run the same query on another engine.
+- In [Chapter 17](./advanced-features/index.md), you learn how to search texts, count overlapping intervals, follow links between rows, and call your own code.
+- In [Chapter 18](./final-project/index.md), the final project, you use models, tests, a build, and a flow to make a daily report from raw files.
+- The [Appendix](./appendix/index.md) lists keywords and operators, and shows the Wvlet form of SQL clauses.
 
-The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
+The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
 This book covers the common uses of each operator. For the other options, see the [documentation](../index.md).
 

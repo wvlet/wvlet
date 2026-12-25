@@ -37,9 +37,12 @@ const sidebars: SidebarsConfig = {
       label: '4. Common Query Concepts',
       link: {type: 'doc', id: 'book/common-concepts/index'},
       items: [
+        'book/common-concepts/filtering-and-sorting',
         'book/common-concepts/changing-columns',
         'book/common-concepts/data-types',
         'book/common-concepts/null-values',
+        'book/common-concepts/conditions',
+        'book/common-concepts/comments',
       ],
     },
     {
@@ -49,6 +52,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'book/aggregation/group-by-and-agg',
         'book/aggregation/filtering-groups',
+        'book/aggregation/pivot',
       ],
     },
     {
@@ -78,6 +82,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'book/arrays-and-structs/arrays-and-unnest',
         'book/arrays-and-structs/structs',
+        'book/arrays-and-structs/lambdas',
       ],
     },
     {
@@ -88,6 +93,7 @@ const sidebars: SidebarsConfig = {
         'book/naming-queries/val-and-with',
         'book/naming-queries/models',
         'book/naming-queries/functions',
+        'book/naming-queries/project-files',
       ],
     },
     {
@@ -140,6 +146,59 @@ const sidebars: SidebarsConfig = {
         'book/pipelines/saved-models',
         'book/pipelines/wvlet-build',
         'book/pipelines/incremental-models',
+      ],
+    },
+    {
+      type: 'category',
+      label: '15. Running Flows',
+      link: {type: 'doc', id: 'book/flows/index'},
+      items: [
+        'book/flows/stages',
+        'book/flows/handling-failures',
+        'book/flows/schedules',
+      ],
+    },
+    {
+      type: 'category',
+      label: '16. Using Other Engines',
+      link: {type: 'doc', id: 'book/other-engines/index'},
+      items: [
+        'book/other-engines/connectors',
+        'book/other-engines/queries-across-databases',
+      ],
+    },
+    {
+      type: 'category',
+      label: '17. Advanced Features',
+      link: {type: 'doc', id: 'book/advanced-features/index'},
+      items: [
+        'book/advanced-features/text-and-vector-search',
+        'book/advanced-features/intervals',
+        'book/advanced-features/graphs',
+        'book/advanced-features/user-defined-functions',
+      ],
+    },
+    {
+      type: 'category',
+      label: '18. Final Project: A Daily Report',
+      link: {type: 'doc', id: 'book/final-project/index'},
+      items: [
+        'book/final-project/raw-files',
+        'book/final-project/order-lines',
+        'book/final-project/daily-report',
+        'book/final-project/building-tables',
+        'book/final-project/nightly-flow',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Appendix',
+      link: {type: 'doc', id: 'book/appendix/index'},
+      items: [
+        'book/appendix/keywords',
+        'book/appendix/operators',
+        'book/appendix/coming-from-sql',
+        'book/appendix/editors-and-tools',
       ],
     },
   ],

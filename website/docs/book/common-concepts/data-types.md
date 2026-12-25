@@ -1,6 +1,6 @@
 ---
 description: "Learn where the type of a Wvlet value comes from, which functions a type has, and how to convert a value."
-sidebar_label: "4.2 Data Types"
+sidebar_label: "4.3 Data Types"
 title: "Data Types"
 ---
 
@@ -109,4 +109,4 @@ Not every value can be converted. `'abc'::int` fails with this error when the qu
 Could not convert 'abc' to long
 ```
 
-The query stops at the first value that it can't convert, so you find out about the wrong value. To get a null for such a value instead, use `try_cast('abc' as int)`.
+The query stops at the first value that it can't convert, so you find out about the wrong value. To get a null for such a value instead, use `try_cast('abc' as int)`. This function has its own form, with `as` and the type in the parentheses.

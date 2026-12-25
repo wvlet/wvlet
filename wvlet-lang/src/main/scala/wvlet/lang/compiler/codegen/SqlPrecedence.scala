@@ -57,6 +57,8 @@ private[codegen] object SqlPrecedence:
           Unary
       case l: LongLiteral if l.value < 0 =>
         Unary
+      case d: DoubleLiteral if d.value < 0 =>
+        Unary
       case _: Collate =>
         // COLLATE takes a name, so a postfix operator after it needs parentheses
         Unary

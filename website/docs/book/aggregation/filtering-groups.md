@@ -51,17 +51,3 @@ where total > 35
 ```
 
 With all five sales, each shop has a total of 40. The first `where` removes the `pad` sale, so the total of `west` is 35, and the second `where` removes `west`.
-
-## Summary
-
-`group by` returns one row for each value of the key, and that row holds the rows of its group. `agg` computes values from those rows:
-
-- `_` stands for the rows of a group, and `_.count` counts them.
-- An aggregate function such as `sum` takes many values and returns one.
-- After `agg`, only the keys and the new columns are left. Filter rows above the `group by`, and filter groups below the `agg`.
-- Two keys make one group for each combination that is in the data.
-- `sum`, `avg`, `max`, and `count` skip nulls.
-
-[Grouping and Aggregation](../../syntax/aggregation.md) covers more ways to use a group, and `pivot`, which turns the values of a column into columns.
-
-`agg` returns fewer rows than it takes. In [Chapter 6](../window-functions/index.md), you compute the same totals and keep every row.

@@ -12,3 +12,4 @@ This chapter has these sections:
 
 - [Arrays and `unnest`](./arrays-and-unnest.md) stores a list in one value and turns its elements into rows.
 - [Structs](./structs.md) stores values with names, and reads an array of structs as a table.
+- [Lambdas](./lambdas.md) works on the elements of an array without making rows.

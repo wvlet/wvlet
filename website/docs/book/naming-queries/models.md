@@ -120,4 +120,4 @@ This has two consequences:
 
 An unused model costs nothing, because its query doesn't run. For the same reason, a mistake in its query, such as a table that doesn't exist, can stay unnoticed until something reads the model.
 
-A `with` holds no saved result either, but it runs less often. A query that reads the same `with` name twice runs its steps once on the Wvlet engine. With `with dice as { ... }`, the two rows above have the same number.
+A `with` is different. If a query reads the same `with` name twice, the Wvlet engine runs its steps once and uses the rows for both reads. With `with dice as { ... }`, the two rows above have the same number.

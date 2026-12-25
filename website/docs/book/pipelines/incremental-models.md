@@ -51,7 +51,7 @@ wvlet build
   stage daily_totals: success (attempts: 1), incremental (1 change)
 ```
 
-The word after the comma says how the build updated the table:
+The word after the comma says how the build updated the table. A line without such a word is a model with `materialized: 'table'`, which every build computes again.
 
 - `full` means that it computed the whole table. A file doesn't record what changed in it, so the build reads all of `orders.csv` and compares the result with the saved table.
 - `incremental (1 change)` means that it changed only the rows that differ. One order was new, so `daily_totals` got one new row, and the build didn't add up the other days again.
@@ -68,3 +68,5 @@ You don't write how to update the table. The rule for an incremental model is th
 - When a model fails, the build skips the models that read it, and no table changes.
 
 [Model Pipelines](../../syntax/model-pipelines.md) covers the other options, such as building only some of the models or saving to another place.
+
+A build runs when you type the command. In [Chapter 15](../flows/index.md), you run steps on a schedule, and decide what happens when one fails.

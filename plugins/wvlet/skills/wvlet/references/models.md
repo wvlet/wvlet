@@ -77,6 +77,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   and queries with `test` that name a model, in any project file such as `tests/orders.wv`. A
   failure skips the downstream models, fails the build, and publishes no L-Store table.
   `test_severity: 'warn'` in `with { }` only warns; `--skip-tests` skips them.
+- Variables: `"vars": {"min_amount": 10, "start": "2026-01-01"}` in `wvlet.json` declares typed
+  defaults. Read them as `var.min_amount` or `var.start.to_date`, and set them for one command with
+  `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.

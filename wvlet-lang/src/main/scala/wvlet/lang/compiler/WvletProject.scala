@@ -28,17 +28,21 @@ case class ProjectTarget(catalog: Option[String] = None, schema: Option[String] 
   *   The default catalog and schema of `wvlet build` and flows
   * @param runAs
   *   The principal the project's flows run as on a server (unused locally)
+  * @param variables
+  *   The variables that queries read as `var.<name>`, with their defaults
   */
 case class ProjectManifest(
     name: Option[String] = None,
     target: ProjectTarget = ProjectTarget(),
-    runAs: Option[String] = None
+    runAs: Option[String] = None,
+    variables: ProjectVariables = ProjectVariables.empty
 ):
-  def withName(name: String): ProjectManifest            = copy(name = Some(name))
-  def noName(): ProjectManifest                          = copy(name = None)
-  def withTarget(target: ProjectTarget): ProjectManifest = copy(target = target)
-  def withRunAs(runAs: String): ProjectManifest          = copy(runAs = Some(runAs))
-  def noRunAs(): ProjectManifest                         = copy(runAs = None)
+  def withName(name: String): ProjectManifest                     = copy(name = Some(name))
+  def noName(): ProjectManifest                                   = copy(name = None)
+  def withTarget(target: ProjectTarget): ProjectManifest          = copy(target = target)
+  def withRunAs(runAs: String): ProjectManifest                   = copy(runAs = Some(runAs))
+  def noRunAs(): ProjectManifest                                  = copy(runAs = None)
+  def withVariables(variables: ProjectVariables): ProjectManifest = copy(variables = variables)
 
 /**
   * A folder of `.wv` files: its root and, when the root holds a `wvlet.json`, its manifest. A
@@ -59,7 +63,7 @@ object WvletProject extends LogSupport:
   /** The file name marking a project's root */
   val ManifestFileName: String = "wvlet.json"
 
-  private val knownKeys       = Set("name", "target", "runAs")
+  private val knownKeys       = Set("name", "target", "runAs", "vars")
   private val knownTargetKeys = Set("catalog", "schema")
   private val namePattern     = "[A-Za-z_][A-Za-z0-9_]*".r
 
@@ -106,6 +110,13 @@ object WvletProject extends LogSupport:
       WvletProject(folder, Some(readManifest(path)))
     else
       WvletProject(folder)
+
+  /** The root of the project that [[discover]] finds, without reading its `wvlet.json` */
+  def rootOf(workFolder: String): Option[String] =
+    if workFolder == "." then
+      findManifestFolder(IO.currentDirectory.normalize).map(_.path)
+    else
+      Option.when(isRoot(workFolder))(workFolder)
 
   private def findManifestFolder(start: IOPath): Option[IOPath] = Iterator
     .iterate(Option(start))(_.flatMap(_.parent))
@@ -168,10 +179,35 @@ object WvletProject extends LogSupport:
               )
             case Some(_) =>
               fail("target must be an object with catalog and schema")
+        val variables =
+          obj.get("vars") match
+            case None | Some(_: JSONNull) =>
+              Nil
+            case Some(vars: JSONObject) =>
+              vars
+                .v
+                .map { (variable, default) =>
+                  if !namePattern.matches(variable) then
+                    fail(
+                      s"variable '${variable}' must start with a letter or _ and contain only letters, digits, and _"
+                    )
+                  variable ->
+                    VariableValue
+                      .of(default)
+                      .getOrElse(
+                        fail(
+                          s"the default of vars.${variable} must be a string, a number, or a boolean"
+                        )
+                      )
+                }
+                .toList
+            case Some(_) =>
+              fail("vars must be an object with the default value of each variable")
         ProjectManifest(
           name = name,
           target = target,
-          runAs = obj.get("runAs").flatMap(stringOf("runAs", _))
+          runAs = obj.get("runAs").flatMap(stringOf("runAs", _)),
+          variables = ProjectVariables(variables)
         )
       case _ =>
         fail("the manifest must be a JSON object")
