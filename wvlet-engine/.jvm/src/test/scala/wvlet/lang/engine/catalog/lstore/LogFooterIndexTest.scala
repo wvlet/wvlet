@@ -243,6 +243,18 @@ class LogFooterIndexTest extends UniTest:
     data.exists(_.startsWith("head")) shouldBe false
   }
 
+  test("should scan a table with delete files with no request for a size") {
+    val w = newWarehouse(footerBytes = None)
+    w.replace("t", schema, longs(0L until 3L * Rows))
+    w.upsertByKey("t", schema, Seq("id"), longs(Seq(5L, 7L)), longs(Seq(5L)))
+    val (sum, asked) = sumOf(w, "id")
+    sum shouldBe sumOfRows - 7
+    dataFiles(w).size shouldBe 3
+    // All three are small enough to be read whole
+    asked.size shouldBe 3
+    asked.forall(_.startsWith("get data/")) shouldBe true
+  }
+
   test("should scan again with no request for a footer") {
     val w = newWideTable()
     // Without the index, the footers come from the files once per process
