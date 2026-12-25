@@ -424,6 +424,33 @@ class LogCatalogExpiryTest extends UniTest:
     paths(c.latest, "t") shouldBe Seq("data/1")
   }
 
+  test("should keep a file that a clone had added again when the log forgot the clone") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t      = c.latest.tableId("t").get
+    val shared = file(storage, "data/1")
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(shared)))))
+    val at = committed(c.commit(Seq(CloneTable("u", t, c.head))))
+    val u  = c.latest.tableId("u").get
+    committed(c.commit(Seq(RetireAll(u), AddFiles(u, 1, Seq(file(storage, "data/2"))))))
+    committed(
+      c.commit(Seq(RestoreTable(u, "u", at, None), RetireAll(u), AddFiles(u, 1, Seq(shared))))
+    )
+    committed(c.commit(Seq(DropTable(u))))
+    committed(c.commit(Seq(CreateTable("v", cols))))
+    // Past the grace period, so that the horizon passes the drop
+    c.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 6 * day)
+    committed(c.commit(Seq(CreateTable("w", cols))))
+    c.compact()
+
+    val reopened = LogCatalog.open(storage)
+    reopened.relations.tables.versions(u) shouldBe Nil
+    reopened.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 1000)
+    storage.list("data/") shouldBe Seq("data/1")
+    paths(reopened.latest, "t") shouldBe Seq("data/1")
+  }
+
   // Counts the reads of partition sets
   private class CountingStorage extends MemoryLogStorage:
     val reads = scala.collection.mutable.ArrayBuffer.empty[String]

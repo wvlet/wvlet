@@ -29,7 +29,9 @@ private[lstore] case class ExpiryBranch(catalog: LogCatalog, floor: BranchFloor,
   * that retires all of its files. So before a file goes, the sets that may name its path again are
   * read too: those another branch lists the file in, and those of its table's clones and ancestors
   * that hold files such a transaction added after it, or, when one added the file itself, older
-  * files.
+  * files. A root forgets a dropped table once the horizon passes its drop, and with it whose clone
+  * the table was, but keeps listing its files: one that a restore added may be any table's
+  * (`forgotten_restored`).
   *
   * A partition set a root absorbed may also name files a root under a horizon left out. They were
   * deleted before the horizon passed them, unless an Iceberg export held them: with `readAbsorbed`,
@@ -190,7 +192,7 @@ private[lstore] class ExpiryScope(
           .relations
           .foreachFile(source = source)((t, f, v) =>
             if gone.contains(v.row.file.path) then
-              files += GoneFile(i, t, f, true)
+              files += GoneFile(i, t, f, v.row.file.path, true)
           )
         b.catalog
           .relations
@@ -203,7 +205,7 @@ private[lstore] class ExpiryScope(
                   .listRows(v.row)
                   .foreach((n, r) =>
                     if gone.contains(r.file.path) then
-                      files += GoneFile(i, t, fileOf(p, n), false)
+                      files += GoneFile(i, t, fileOf(p, n), r.file.path, false)
                   )
               )
           }
@@ -224,11 +226,18 @@ private[lstore] class ExpiryScope(
     def readded(t: LogId, f: FileId) = marks
       .getOrElse(t, Set.empty)
       .exists(m => m.seq == f.seq && m.tx == f.tx && m.ord < f.op)
-    val byFamily = files.groupBy(g => family(g.table))
+    val (known, forgotten) = files.partition(g =>
+      relations.exists(_.tables.versions(g.table).nonEmpty)
+    )
+    val byFamily = known.groupBy(g => family(g.table))
     val oldest   = byFamily.map((k, gs) => k -> gs.map(_.file).min)
     val restored = byFamily.flatMap((k, gs) =>
       gs.filter(g => readded(g.table, g.file)).map(_.file).maxOption.map(k -> _)
     )
+    // Roots list them for good, so only those that this pass would delete count
+    val stray         = stored(forgotten.filter(g => readded(g.table, g.file)))
+    val oldestStray   = stray.map(_.file).minOption
+    val restoredStray = stray.map(_.file).maxOption
     // A branch lists a file in one place besides a partition set the root absorbed
     val byTable = files.groupBy(_.table)
     val unseen  = mutable.Map.empty[(Int, LogId), TreeSet[FileId]]
@@ -246,8 +255,8 @@ private[lstore] class ExpiryScope(
           .rangeFrom(s.first)
           .headOption
           .exists(fileOrder.lteq(_, s.last))
-        def later = oldest
-          .get(family(s.table))
+        def later = (oldest.get(family(s.table)) ++ oldestStray)
+          .minOption
           .exists(f =>
             marks
               .getOrElse(s.table, Set.empty)
@@ -256,13 +265,22 @@ private[lstore] class ExpiryScope(
                   opOrder.lteq(s.first.opId, LogId(m.seq, m.tx, Int.MaxValue))
               )
           )
-        def earlier = restored.get(family(s.table)).exists(fileOrder.lt(s.first, _))
+        def earlier = (restored.get(family(s.table)) ++ restoredStray).exists(
+          fileOrder.lt(s.first, _)
+        )
         sameFile || later || earlier
       }
       .map(_.path)
       .toSet
 
   end mayName
+
+  private def stored(files: Seq[GoneFile]): Seq[GoneFile] =
+    if files.isEmpty then
+      Nil
+    else
+      val found = CatalogExpiry.present(branches.head.catalog.database, files.map(_.path))
+      files.filter(g => found.contains(g.path))
 
   // The oldest ancestor of each table over all branches, which its clones share. A parent is older
   private def families(relations: Seq[CatalogRelations]): Map[LogId, LogId] =
@@ -290,7 +308,13 @@ private[lstore] object ExpiryScope:
   private case class ListedSet(branch: Int, table: LogId, first: FileId, last: FileId, path: String)
 
   /** A file to delete. `listed`: read from a row or a root's set, not from the table's own set */
-  private case class GoneFile(branch: Int, table: LogId, file: FileId, listed: Boolean)
+  private case class GoneFile(
+      branch: Int,
+      table: LogId,
+      file: FileId,
+      path: String,
+      listed: Boolean
+  )
 
   private def fileOf(set: LogId, n: Int): FileId = FileId(set.seq, set.tx, set.ord, n)
 

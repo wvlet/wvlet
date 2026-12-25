@@ -230,6 +230,32 @@ class LogExpiryModelTest extends UniTest:
 
     end next
 
+    /**
+      * Clones a table, adds its files to the clone again by a restore, and drops the clone, which
+      * the roots forget before the files
+      */
+    def dropRestoredClone(c: LogCatalog, draws: Random): Unit =
+      val v = c.latest
+      draws
+        .shuffle(v.tables.toSeq)
+        .find((t, _) => v.files(t).nonEmpty)
+        .foreach { (t, row) =>
+          val name = nextName()
+          c.commit(Seq(CloneTable(name, t, v.seq)))
+          val at    = c.head
+          val id    = c.latest.tableId(name).get
+          val files = c.latest.files(id).map(_._2.file)
+          c.commit(Seq(RetireAll(id)))
+          c.commit(
+            Seq(
+              RestoreTable(id, name, at, None),
+              RetireAll(id),
+              AddFiles(id, row.schemaVersion, files)
+            )
+          )
+          c.commit(Seq(DropTable(id)))
+        }
+
   end History
 
   private def onEach(main: LogCatalog, h: History): LogCatalog =
@@ -279,13 +305,16 @@ class LogExpiryModelTest extends UniTest:
       val storage = PassStorage()
       LogCatalog.create(storage)
       // The writers take turns in one thread, so the wait of contended committers has no use
-      val main = LogCatalog.open(storage, backoff = CommitBackoff.none)
+      var main  = LogCatalog.open(storage, backoff = CommitBackoff.none)
+      val draws = Random(seed)
       (1 to 60).foreach { step =>
         if h.rnd.nextInt(5) == 0 then
           administer(main, h, step)
         else
           val c = onEach(main, h)
           h.next(c).stage(c)()
+        if draws.nextInt(20) == 0 then
+          h.dropRestoredClone(onEach(main, h), draws)
         if h.rnd.nextInt(8) == 0 then
           val policy = RetentionPolicy(
             0,
@@ -351,6 +380,9 @@ class LogExpiryModelTest extends UniTest:
             val committed = commitHere()
             (at, below && committed) shouldBe (at, false)
           (at, FullExpiry.missing(storage)) shouldBe (at, Nil)
+          // Another process knows only what the latest root and the log after it hold
+          if draws.nextBoolean() then
+            main = LogCatalog.open(storage, backoff = CommitBackoff.none)
         end if
       }
     }

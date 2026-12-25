@@ -190,4 +190,22 @@ class LogCatalogRestoreTest extends UniTest:
     ids(restore(w, "orders", None, Some("latest"))) shouldBe Seq(3L)
   }
 
+  test("should restore a snapshot's version of a table whose later versions expired") {
+    val root =
+      s"target/engine-lstore-restore/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    // Every file in a partition set. Another process has none of them in memory
+    def open() = new LogWarehouse(root, LogWarehouse.openOrCreate(root), maxInlineFileBytes = 0)
+    val w      = open()
+    w.setRetention(None, Some(0.0), Some(1), Some(0.0))
+    w.replace("t", schema, rows(1))
+    val v1 = w.createSnapshot("s")
+    w.replace("t", schema, rows(2))
+    w.drop("t")
+    expire(w)
+    dataFiles(w) shouldBe 1
+    ids(restore(open(), "t", Some(v1), None)) shouldBe Seq(1L)
+    expire(open())
+    ids(open().table("t")) shouldBe Seq(1L)
+  }
+
 end LogCatalogRestoreTest

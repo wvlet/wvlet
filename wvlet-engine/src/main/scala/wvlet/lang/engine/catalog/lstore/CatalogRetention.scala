@@ -678,7 +678,7 @@ object CatalogExpiry:
   end kept
 
   // The paths among `paths` that storage holds, listing each folder once
-  private def present(storage: LogStorage, paths: Iterable[String]): Set[String] =
+  private[lstore] def present(storage: LogStorage, paths: Iterable[String]): Set[String] =
     paths
       .map(p => p.substring(0, p.lastIndexOf('/') + 1))
       .toSeq

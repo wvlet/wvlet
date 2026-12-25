@@ -1068,8 +1068,7 @@ class LogWarehouse(
   end restoreTable
 
   private def sameFiles(id: LogId, a: CatalogReader, b: CatalogReader): Boolean =
-    a.files(id).map(_._1) == b.files(id).map(_._1) &&
-      a.deleteFiles(id).map(_._1) == b.deleteFiles(id).map(_._1)
+    a.liveFileIds(id) == b.liveFileIds(id)
 
   // The tables and workspaces of the current branch dropped under the name `key` names, by drop
   private def droppedNamed(key: String): Seq[CatalogExpiry.Dropped] =
