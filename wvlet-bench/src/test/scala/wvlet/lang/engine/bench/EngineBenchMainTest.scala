@@ -119,6 +119,7 @@ class EngineBenchMainTest extends UniTest:
     intercept[WvletLangException](FormatBenchOption(select = 0).validate())
     intercept[WvletLangException](FormatBenchOption(formats = "parquet-snappy-0mb").validate())
     intercept[WvletLangException](FormatBenchOption(formats = "mpc1-gzip-4mb").validate())
+    intercept[WvletLangException](FormatBenchOption(formats = "parquet-snappy-4mb-8mb").validate())
     intercept[WvletLangException](FormatBenchOption(threads = "0").validate())
     intercept[WvletLangException](FormatBenchOption(s3Path = Some("/data")).validate())
     intercept[WvletLangException](FormatBenchOption(s3Endpoint = Some("http://h:1")).validate())
@@ -159,6 +160,10 @@ class EngineBenchMainTest extends UniTest:
       outDir = out.toString
     )
     opts.validate()
+    intercept[WvletLangException](FormatBench.run(opts.copy(ops = "read-all"), Nil))
+    val names = Seq("read all", "read all by column", "range")
+    opts.copy(ops = "read all").selected(names) shouldBe Set("read all")
+    opts.copy(ops = "read,range").selected(names) shouldBe names.toSet
     FormatBench.run(opts, Nil)
     BenchJvms.readTsv(out.resolve("formats.tsv").toFile).rows.size shouldBe 2 * 5
     val sizes  = Files.readAllLines(out.resolve("formats.sizes.tsv")).asScala.map(_.split("\t"))
