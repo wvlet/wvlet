@@ -290,9 +290,9 @@ object DataFileWriter extends LogSupport:
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
     * with the Parquet `field_id`s as [[parquetBytes]] takes them. A row group ends at about
-    * `rowGroupRows` rows, if not at uni's size limit before, or at [[LongListRowGroupBytes]] with
-    * long lists: scans read row groups in parallel, so a file of one large row group is read by one
-    * thread. Returns the closed writer, which knows the file's statistics
+    * `rowGroupRows` rows, if not at [[MaxRowGroupBytes]] before, or at [[LongListRowGroupBytes]]
+    * with long lists: scans read row groups in parallel, so a file of one large row group is read
+    * by one thread. Returns the closed writer, which knows the file's statistics
     */
   def writeParquet(
       out: java.io.OutputStream,
@@ -374,6 +374,12 @@ object DataFileWriter extends LogSupport:
       val open = n % pageValues
       (n - open) * writtenSize + open * openSize
 
+  /**
+    * The most bytes of a row group. uni's own default is smaller, which would cut the row groups
+    * for object stores far below [[ObjectStoreRowGroupRows]]
+    */
+  val MaxRowGroupBytes: Long = 128L << 20
+
   /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
   val RowGroupRows: Int = 1 << 17
 
@@ -381,8 +387,9 @@ object DataFileWriter extends LogSupport:
   val ObjectStoreRowGroupRows: Int = 1 << 20
 
   /**
-    * The bytes of a row group with long lists. A Parquet reader decodes the lists of a whole row
-    * group to return one of its rows, as an indexed vector search does for each candidate
+    * The bytes of a row group with long lists. To return one of its rows, as an indexed vector
+    * search does for each candidate, a Parquet reader goes through the pages before it, or decodes
+    * the lists of the whole row group
     */
   val LongListRowGroupBytes: Long = 8L << 20
 
@@ -403,11 +410,12 @@ object DataFileWriter extends LogSupport:
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =
+    val options = ParquetWriteOptions.default.withRowGroupSize(MaxRowGroupBytes)
     opts.get("compression").map(_.toString.toLowerCase) match
       case None =>
-        ParquetWriteOptions.default
+        options
       case Some(c) =>
-        ParquetWriteOptions.default.withCompression(compressionOf(c))
+        options.withCompression(compressionOf(c))
 
   /** The Parquet schema of a data file: every column, and every level inside it, optional */
   private[engine] def parquetSchemaOf(schema: Schema): ParquetSchema = schema

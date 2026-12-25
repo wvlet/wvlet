@@ -42,7 +42,7 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 - The rows come in the order of the scan, so that a limit cuts ties the same way.
 - With a limit on a sort by score, `SearchMatcher.nextAtLeast` passes over blocks whose bound is below the k-th best score so far. It keeps ties. The bound of an unknown block is that of an endless frequency and an empty row.
 - The other columns are read last, only from the row groups that have a returned row.
-- `LogFilePart.read` takes the rows to return. That of a Parquet file passes their positions in the file to the reader (`ParquetReadOptions.withRowPositions`), which decodes, and from a local file reads, only the pages that hold them. A list column is still decoded for the whole row group.
+- `LogFilePart.read` takes the rows to return. That of a Parquet file passes their positions in the file to the reader (`ParquetReadOptions.withRowPositions`), which decodes, and from a local file reads, only the pages that hold them. That includes list columns (uni 2026.12.15), so `nearest` decodes only the pages of its candidate vectors. uni counts rows from the repetition levels, which with a codec other than Snappy still decompresses each page.
 - In a distributed query, search runs as before, by scanning.
 - `TextIndexesTest` compares every search with the scan, bit by bit and in order, over its random histories.
 
