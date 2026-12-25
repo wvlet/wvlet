@@ -334,17 +334,18 @@ class LogFooterIndexTest extends UniTest:
   }
 
   test("should open files that are no longer kept without a HEAD, and tell their damage") {
-    val w     = newWideTable()
-    val table = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
-    val spec  = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
-    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    val w = newWideTable()
+    sumOf(w, "c0")._1 shouldBe sumOfRows
     LogDataFiles.files.clear()
     requests.clear()
-    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
-    requests.asScala.count(_.startsWith("head data/")) shouldBe 0
-    LogDataFiles.files.clear()
-    w.catalog.database.delete(dataFiles(w).last)
-    val e = intercept[WvletLangException](table.scan(spec).map(_.size).sum)
+    val name = dataFiles(w).last
+    val path = s"${w.root}/${name}"
+    val file = LogDataFiles.find(path).get.open(cached = false).file
+    file.metadata.numRows shouldBe Rows
+    file.close()
+    requests.asScala.count(_.startsWith("head ")) shouldBe 0
+    w.catalog.database.delete(name)
+    val e = intercept[WvletLangException](LogDataFiles.find(path).get.open(cached = false))
     e.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
   }
 
