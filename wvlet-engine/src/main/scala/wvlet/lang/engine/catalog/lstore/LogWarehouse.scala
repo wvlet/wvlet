@@ -2859,7 +2859,7 @@ class LogWarehouse(
       declaration: String
   ): Unit =
     // In a block, the commit rule of mirrors decides: a cut may declare an index
-    if !inTransaction && isInMirrorConfig(kind, row) then
+    if !inTransaction && isInMirrorConfig(row) then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
@@ -2869,9 +2869,9 @@ class LogWarehouse(
         )
     tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> declaration))))
 
-  // Whether the configuration of the table's mirror is what declares its index of `kind`
-  private def isInMirrorConfig(kind: TableIndex, row: TableRow): Boolean =
-    (kind eq TextIndexes) && OltpMirror.mirrorOf(row.properties).isDefined
+  // Whether the configuration of the table's mirror is what declares its indexes
+  private def isInMirrorConfig(row: TableRow): Boolean =
+    OltpMirror.mirrorOf(row.properties).isDefined
 
   /**
     * Takes back the declaration of table `key`'s index of `kind` (`call drop_<kind>_index(...)`);
@@ -2910,7 +2910,7 @@ class LogWarehouse(
           .INVALID_ARGUMENT
           .newException(
             s"Table ${row.name} has no ${kind.kind} index: " + (
-              if isInMirrorConfig(kind, row) then
+              if isInMirrorConfig(row) then
                 "its mirror's configuration declares one, with the next changes the mirror copies"
               else
                 s"declare one with create_${kind.kind}_index"

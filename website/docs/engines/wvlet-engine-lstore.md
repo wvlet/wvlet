@@ -740,6 +740,7 @@ call drop_vector_index('docs')                                               -- 
 ```
 
 - It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have one of each.
+- For a table that mirrors an [OLTP table](../connectors/oltp.md), whoever runs the mirror names the column and the metric in its configuration (`MirrorTable.withVectorIndexes` in Scala), as for a text index. `create_vector_index` and `drop_vector_index` can't change the index of such a table. The mirror adds the index with the next changes it copies.
 - Files without an index are scanned, so a search never misses new rows.
 - The index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
 - A search reads the vectors of its best candidates from the table. That is fastest when the table also has an integer column with many different values, such as an id.
