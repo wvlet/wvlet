@@ -1,0 +1,16 @@
+type customer_key = {
+  customer_id: int primary key
+}
+
+model customers_snapshot extends customer_key with {
+  materialized: 'snapshot',
+  updated_at: updated_at
+} = {
+  from stg_customers
+  select customer_id, email, country_code, updated_at
+}
+
+model customer_history with { materialized: 'table' } = {
+  from customers_snapshot
+  exclude updated_at
+}

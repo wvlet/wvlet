@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: fct_orders
+    description: One row per order, with what was paid for it
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: paid_amount
+        data_tests: [not_null]
+  - name: dim_customers
+    description: One row per customer, with their orders and revenue
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+  - name: event_sessions
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - relationships:
+              arguments:
+                to: ref('stg_events')
+                field: event_id
+  - name: revenue_by_country
+    columns:
+      - name: country_code
+        data_tests: [unique, not_null]

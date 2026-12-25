@@ -25,23 +25,6 @@ class WvletImportDbtTest extends UniTest:
     out shouldContain "models/order_columns.wv"
     dir.toString
 
-  // dbt and the wvlet engine print decimals with different trailing zeros
-  private def normalize(csv: String): List[String] =
-    csv
-      .trim
-      .linesIterator
-      .map(
-        _.split(",", -1)
-          .map { v =>
-            if v.matches("-?[0-9]+\\.[0-9]+") then
-              BigDecimal(v).bigDecimal.stripTrailingZeros.toPlainString
-            else
-              v
-          }
-          .mkString(",")
-      )
-      .toList
-
   private def expectedModels: List[Path] = Files
     .list(Path.of(project, "expected"))
     .iterator()
@@ -54,14 +37,11 @@ class WvletImportDbtTest extends UniTest:
     expectedModels.size shouldBe 6
     expectedModels.foreach { csv =>
       val model    = csv.getFileName.toString.stripSuffix(".csv")
-      val expected = normalize(Files.readString(csv))
+      val expected = DbtRows.normalize(Files.readString(csv))
       val actual   = captureStdout {
         WvletMain.main(Array("run", "-w", outDir, "--format", "csv", s"from ${model}"))
       }
-      val rows = normalize(actual)
-      // The header first, then the rows in any order
-      rows.headOption shouldBe expected.headOption
-      rows.tail.sorted shouldBe expected.tail.sorted
+      DbtRows.normalize(actual) shouldBe expected
     }
   }
 
