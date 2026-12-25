@@ -1581,11 +1581,19 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             keys,
             clauses
           )
-          // The incoming keys that no row of the table had
-          val newKeys =
+          def keyOf(r: Array[Any]): IndexedSeq[Any] = keyIdx.map(r(_)).toIndexedSeq
+          val newKeys                               =
             Option.when(inserted.nonEmpty) {
-              val found = groups.iterator.flatten.map(r => keyIdx.map(r(_)).toIndexedSeq).toSet
-              InsertedKeys(keyNames, keySet.filterNot(found.contains).toSet)
+              val insertsByName = clauses.forall(c =>
+                c.kind != MergeKind.Unmatched || c.action.assignments.isEmpty
+              )
+              val values =
+                if insertsByName then
+                  inserted.iterator.map(keyOf).filterNot(_.contains(null)).toSet
+                else
+                  // A row may get another key than the incoming one that the table didn't have
+                  keySet -- groups.iterator.flatten.map(keyOf).filter(keySet.contains)
+              InsertedKeys(keyNames, values.toSet)
             }
           val touched = changed.keys.toSeq.sorted
           val written =

@@ -26,6 +26,7 @@ import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.PublishResult
 import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
@@ -55,6 +56,10 @@ class IcebergSerialWritesTest extends UniTest:
       ),
       rows.size
     )
+  )
+
+  private def nullKey(v: Long): Seq[Batch] = Seq(
+    Batch(Array(Vec.fromValues(PType.Int64, Seq(null)), Vec.fromValues(PType.Int64, Seq(v))), 1)
   )
 
   // The columns and rows
@@ -105,7 +110,12 @@ class IcebergSerialWritesTest extends UniTest:
   private def writerOf(w: IcebergWarehouse, step: () => Unit = () => ()): TableWriter =
     val engine = WvletEngine()
     w.tables.foreach(engine.catalog.register)
-    for (name, rows) <- Seq("both" -> batches(1L -> 11L, 5L -> 50L), "added" -> batches(5L -> 50L))
+    for (name, rows) <- Seq(
+        "both"  -> batches(1L -> 11L, 5L -> 50L),
+        "added" -> batches(5L -> 50L),
+        "fed"   -> batches(5L -> 50L, 9L -> 99L),
+        "nulls" -> nullKey(2L)
+      )
     do
       engine
         .catalog
@@ -147,6 +157,14 @@ class IcebergSerialWritesTest extends UniTest:
   )
 
   private def folder(path: String): Relation = FileRef(SingleQuoteString(path, NoSpan), NoSpan)
+
+  // A column of the incoming row in a clause of a merge
+  private def incoming(column: String): Expression = DotRef(
+    UnquotedIdentifier("new", NoSpan),
+    UnquotedIdentifier(column, NoSpan),
+    DataType.UnknownType,
+    NoSpan
+  )
 
   private def merge(kinds: (MergeKind, MergeAction)*): TableWriter => Any =
     _.mergeInto(
@@ -199,6 +217,12 @@ class IcebergSerialWritesTest extends UniTest:
           MergeKind.Unmatched -> MergeAction.Insert(Nil)
         )(tw)
     ),
+    "merge that inserts by assignment" -> { (_, tw) =>
+      val sets = schema
+        .names
+        .map(c => UpdateAssignment(UnquotedIdentifier(c, NoSpan), incoming(c), NoSpan))
+      merge(MergeKind.Unmatched -> MergeAction.Insert(sets.toList))(tw)
+    },
     "incremental change" ->
       ((_, tw) => tw.applyChanges("t", schema, batches(5L -> 50L), Seq(IndexedSeq(1L, 10L) -> 1L))),
     "keyed incremental change" -> (
@@ -409,10 +433,31 @@ class IcebergSerialWritesTest extends UniTest:
       }
     }
 
+  test("a merge never conflicts with an append of an incoming key that it doesn't insert") {
+    atEachStep(
+      (_, tw) =>
+        tw.mergeInto(
+          "t",
+          "t",
+          scan("fed"),
+          Seq("k"),
+          Seq(
+            MergeClause(
+              MergeKind.Unmatched,
+              Some(LessThan(incoming("v"), LongLiteral(60, "60", NoSpan), NoSpan)),
+              MergeAction.Insert(Nil),
+              NoSpan
+            )
+          )
+        ),
+      _.append("t", schema, batches(9L -> 90L))
+    ) { (failure, rows) =>
+      failure shouldBe None
+      rows.filter(r => r.startsWith("5,") || r.startsWith("9,")) shouldBe Seq("5,50", "9,90")
+    }
+  }
+
   test("inserts of a NULL key conflict only in an incremental change, which matches NULLs") {
-    def nullKey(v: Long): Seq[Batch] = Seq(
-      Batch(Array(Vec.fromValues(PType.Int64, Seq(null)), Vec.fromValues(PType.Int64, Seq(v))), 1)
-    )
     def add(w: IcebergWarehouse) = w.append("t", schema, nullKey(1L))
     var conflicts                = 0
     atEachStep((_, tw) => tw.applyChanges("t", schema, nullKey(2L), Nil, keys = Seq("k")), add) {
@@ -422,13 +467,9 @@ class IcebergSerialWritesTest extends UniTest:
           conflicts += 1
     }
     conflicts > 0 shouldBe true
-    atEachStep(
-      { (w, tw) =>
-        w.replace("nulls", schema, nullKey(2L))
-        tw.appendTo("t", scan("nulls"), keys = Seq("k"))
-      },
-      add
-    )((failure, _) => failure shouldBe None)
+    atEachStep((_, tw) => tw.appendTo("t", scan("nulls"), keys = Seq("k")), add)((failure, _) =>
+      failure shouldBe None
+    )
   }
 
   test("delete beside an append after another engine renamed the column of a declared key") {
