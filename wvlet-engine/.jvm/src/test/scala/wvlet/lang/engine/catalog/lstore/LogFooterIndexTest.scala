@@ -266,6 +266,26 @@ class LogFooterIndexTest extends UniTest:
     asked.forall(_.startsWith("get ")) shouldBe true
   }
 
+  test("should load only the parts of the index for the columns of a scan") {
+    // Enough files and columns for an index of more than its first read
+    val many   = Schema((0 until 100).map(i => Field(s"c${i}", PType.Int64)))
+    val w      = newWarehouse(footerBytes = None)
+    val random = Random(5)
+    w.beginTransaction()
+    (0 until 60).foreach { f =>
+      val vecs = Array.fill[Vec](100)(Vec.fromValues(PType.Int64, Seq.fill(300)(random.nextLong())))
+      if f == 0 then
+        w.replace("t", many, Seq(Batch(vecs, 300)))
+      else
+        w.append("t", many, Seq(Batch(vecs, 300)))
+    }
+    w.endTransaction(publish = true)
+    val bytes = w.catalog.database.read(indexes(w).head).get.length
+    bytes > FooterIndex.FirstRead shouldBe true
+    // The last column is beyond the first read
+    sumOf(w, "c99")._2.count(_.contains(" indexes/")) shouldBe 2
+  }
+
   test("should use the index for small files that one transaction added") {
     val w      = newWarehouse(footerBytes = None)
     val random = Random(3)

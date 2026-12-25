@@ -137,9 +137,16 @@ class FooterIndex private (
   private def isLoaded(i: Int): Boolean = synchronized(loaded(i) != null)
 
   // The column chunks of row group `r` of a schema group: a list whose elements are read when asked
-  private class Chunks(g: Int, r: Int, own: Option[Int => ColumnChunkMeta])
+  private[lstore] class Chunks(g: Int, r: Int, own: Option[Int => ColumnChunkMeta])
       extends scala.collection.immutable.AbstractSeq[ColumnChunkMeta]
       with IndexedSeq[ColumnChunkMeta]:
+    /** Those of the top-level columns that `name` accepts */
+    def named(name: String => Boolean): Seq[ColumnChunkMeta] = groups(g)
+      .schema
+      .columns
+      .filter(c => name(c.path.head))
+      .map(c => apply(c.columnIndex))
+
     override def length: Int                    = groups(g).columns.size
     override def apply(i: Int): ColumnChunkMeta =
       if i < 0 || i >= length then
@@ -304,6 +311,17 @@ object FooterIndex extends LogSupport:
           )
       )
       .map(s => IndexedFooter(path, size, ArraySeq.unsafeWrapArray(s.base), s.rowGroups))
+
+  /**
+    * The column chunks of `meta` of the top-level columns that `name` accepts. Of a footer from an
+    * index, this reads only the parts for these columns
+    */
+  private[catalog] def chunksOf(meta: RowGroupMeta, name: String => Boolean): Seq[ColumnChunkMeta] =
+    meta.columns match
+      case c: FooterIndex#Chunks =>
+        c.named(name)
+      case all =>
+        all.filter(c => name(c.path.head))
 
   /** The least bytes of a transaction for which a write to a database puts indexes, if any */
   private[engine] def minBytes(

@@ -20,6 +20,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.lstore.FooterIndex
 import wvlet.lang.engine.catalog.lstore.LogDataFiles
 import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.engine.exec.QueryToken
@@ -2029,13 +2030,12 @@ object ParquetSource:
     var c = 0L
     var u = 0L
     var n = 0
-    meta
-      .columns
+    FooterIndex
+      .chunksOf(meta, read)
       .foreach { x =>
-        if read(x.path.head) then
-          c += x.totalCompressedSize
-          u += x.totalUncompressedSize
-          n += 1
+        c += x.totalCompressedSize
+        u += x.totalUncompressedSize
+        n += 1
       }
     ScanDecodeBudget.rowGroupBytes(c, u, meta.numRows, n)
 
@@ -2047,7 +2047,10 @@ object ParquetSource:
     */
   def decodeTasks(meta: RowGroupMeta, cols: Seq[String]): IndexedSeq[IndexedSeq[Int]] =
     // A nested column's leaves all count toward its top-level name
-    val sizes = meta.columns.groupMapReduce(_.path.head)(_.totalUncompressedSize)(_ + _)
+    val sizes =
+      FooterIndex
+        .chunksOf(meta, cols.toSet)
+        .groupMapReduce(_.path.head)(_.totalUncompressedSize)(_ + _)
     val bytes = cols.map(c => sizes.getOrElse(c, 0L))
     val tasks = IndexedSeq.newBuilder[IndexedSeq[Int]]
     var cur   = IndexedSeq.empty[Int]
@@ -2212,7 +2215,7 @@ object ParquetSource:
     if OperatorStats.isCounting then
       val meta  = f.rowGroups
       val bytes = groups.map { g =>
-        meta(g).columns.filter(c => cols(c.path.head)).map(_.totalCompressedSize).sum
+        FooterIndex.chunksOf(meta(g), cols).map(_.totalCompressedSize).sum
       }
       OperatorStats.recordRowGroups(groups.size, meta.size, bytes.sum)
 
