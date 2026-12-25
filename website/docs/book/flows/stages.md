@@ -6,7 +6,7 @@ title: "Stages"
 
 # Stages
 
-A *flow* has a name and a list of *stages*. Each stage is a query. A `|` separates the operators when they are on one line:
+A *flow* has a name and a list of *stages*. Each stage is a query. In a stage, put `|` between two operators, as in the body of a `def`:
 
 ```wvlet title="report.wv"
 flow city_report = {
@@ -25,7 +25,7 @@ wvlet flow run city_report
 ```
 
 ```bash
-flow city_report (run: 01manwkct442kyffwkgtg3h4rz):
+flow city_report (run: 01manys28vj9hhr0524g1dzvw4):
   stage orders: failed (attempts: 1): No such file: data/orders.csv
   stage totals: skipped (attempts: 0)
   stage report: skipped (attempts: 0)

@@ -41,11 +41,11 @@ wvlet flow session list
 ```
 
 ```bash
-01manwqd3v5n8x2k7r9f0c6bta   scheduled_report         success    started: 2026-12-25T06:14:02.913Z (412ms)
-01manwq8e1h4j6m3p5s7t9w2yz   late_report              failed     started: 2026-12-25T06:13:57.640Z (3498ms)
-01manwq1b7d2f4g6h8k0n3q5rs   late_report              failed     started: 2026-12-25T06:13:50.128Z (3476ms)
-01manwpx9c3e5g7j1m2p4r6t8v   city_report              success    started: 2026-12-25T06:13:46.371Z (655ms)
-01manwpt2a4c6e8g0j3m5q7s9w   city_report              failed     started: 2026-12-25T06:13:42.057Z (268ms)
+01manysfmmkxt877amcw4dhjzk   scheduled_report         success    started: 2026-12-25T06:39:08.949Z (553ms)
+01manysazn7whpj774r6f6vx2f   late_report              failed     started: 2026-12-25T06:39:04.182Z (3435ms)
+01manys69gkwb356qrn6yfh064   late_report              failed     started: 2026-12-25T06:38:59.377Z (3210ms)
+01manys3tk4cqxtzyjrak02wvs   city_report              success    started: 2026-12-25T06:38:56.853Z (911ms)
+01manys28vj9hhr0524g1dzvw4   city_report              failed     started: 2026-12-25T06:38:55.261Z (155ms)
 ```
 
 Both runs of `late_report` are `failed`, although `old_totals` succeeded in the second one. A run fails if one of its stages failed.

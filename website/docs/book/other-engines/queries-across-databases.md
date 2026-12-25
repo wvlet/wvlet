@@ -21,7 +21,9 @@ Run it with the profile that has the connector `trino`:
 wvlet run -p dev -f city_totals.wv
 ```
 
-This is called a *federated query*. You write it like any other join, and Wvlet decides which engine runs which part. It can send the rows of a small file to Trino as a part of the query, so check that you may share them. [The data boundary](../../usage/federated-queries.md#the-data-boundary) has the rules. The npm package can't run federated queries. The rows from another computer have to travel over the network, so filter large tables first. [Federated Queries](../../usage/federated-queries.md) shows how to set one up, and how to see which engine runs which part.
+This is called a *federated query*. You write it like any other join, and Wvlet decides which engine runs which part. It can send the rows of a small file to Trino as a part of the query, so check that you may share them. [The data boundary](../../usage/federated-queries.md#the-data-boundary) has the rules.
+
+The npm package can't run federated queries. The rows from another computer have to travel over the network, so filter large tables first. [Federated Queries](../../usage/federated-queries.md) shows how to set one up, and how to see which engine runs which part.
 
 ## Summary
 
