@@ -28,6 +28,8 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 6](./windows-keep-rows.md), you learn how a window function computes a value from many rows and keeps every row.
 - In [Chapter 7](./joins-pair-rows.md), you learn how many rows a `join` returns, and how to put the rows of two tables together.
 - In [Chapter 8](./values-in-values.md), you learn how one value can hold a list or a set of named values.
+- In [Chapter 9](./names-stand-for-queries.md), you learn how to name parts of a query, and when a named query runs.
+- In [Chapter 10](./types-describe-tables.md), you learn how to declare the columns of a table, so that Wvlet finds mistakes before a query runs.
 
 The later chapters are not written yet. The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 
