@@ -110,6 +110,38 @@ class LogOltpMirrorTest extends UniTest:
     conflict(w.endTransaction(publish = true)) shouldContain "doesn't set table m to version 2"
   }
 
+  test("should reject a marked batch unless the mirror is as the batch read it") {
+    val w  = warehouse()
+    def id = w.catalog.latest.tableNamed("m").get._1
+    def marked(version: Long, mark: Long, base: => Map[String, Long]) =
+      w.beginTransaction()
+      val reads = base
+      w.replace(
+        "m",
+        schema,
+        rows(version -> mark),
+        mirror("src", version) ++ Option.when(mark != 0)(OltpMirror.markProperty -> mark.toString)
+      )
+      w.recordReads(Map(OltpMirror.readsKey("src") -> version) ++ reads)
+      w.endTransaction(publish = true)
+      w.refresh()
+    batch(w, 1, 1L -> 10L)
+    // The first mark needs the version read, which had none
+    conflict(marked(2, 7, Map.empty)) shouldContain "doesn't record the version and mark"
+    marked(2, 7, OltpMirror.baseReads(id, 1, 0))
+    conflict(marked(3, 7, Map.empty)) shouldContain "doesn't record the version and mark"
+    conflict(marked(3, 7, OltpMirror.baseReads(id, 1, 0))) shouldContain "no longer at version 1"
+    conflict(marked(3, 7, OltpMirror.baseReads(id, 2, 8))) shouldContain "no longer at version 2"
+    // As a batch of an older build would
+    conflict(marked(3, 0, OltpMirror.baseReads(id, 2, 7))) shouldContain "doesn't set the history"
+    conflict(batch(w, 3, 1L -> 10L))
+    w.rewriteFiles("m")
+    marked(3, 9, OltpMirror.baseReads(id, 2, 7))
+    kvs(w.table("m")) shouldBe Seq(3L -> 9L)
+    LogProtocol.read(w.catalog.storage).writerFeatures.keySet shouldBe
+      Set(LogProtocol.OltpMirrorMarks.name)
+  }
+
   test("should reject a restore of a dropped mirror by anyone but its subscriber") {
     val w = warehouse()
     batch(w, 1, 1L -> 10L)

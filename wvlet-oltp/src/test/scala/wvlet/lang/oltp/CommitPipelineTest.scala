@@ -201,7 +201,7 @@ class CommitPipelineTest extends UniTest:
     t.commit() shouldBe 2L
     reopened.close()
     val again = segments()
-    again.readFrom(1).map(_.writes.map(_.key.utf8)).toList shouldBe
+    again.readFrom(1).map(HistoryMarks.hide(_).writes.map(_.key.utf8)).toList shouldBe
       List(IndexedSeq("first"), IndexedSeq("c"))
     again.close()
   }

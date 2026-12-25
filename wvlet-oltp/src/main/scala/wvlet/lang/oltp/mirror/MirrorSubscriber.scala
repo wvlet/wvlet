@@ -17,12 +17,14 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.Expiry
+import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
 import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TableRewrite
 import wvlet.lang.engine.catalog.lstore.TextIndexes
+import wvlet.lang.engine.catalog.lstore.VectorIndexes
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
@@ -59,11 +61,18 @@ import scala.util.control.NonFatal
   * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
   * and a cut built from an older version is still exact (`WvletFormal/Oltp/Mirror.lean`).
   *
+  * A cut follows the store only while the store has the mirror's history: each table's version has
+  * a mark (`wvlet.oltp.mark`), which the store must have at that version too ([[mismatch]]). A
+  * store that was replaced by an older copy of itself doesn't, once it commits. The cut then fails,
+  * and [[rebuild]] seeds the mirror from the store again.
+  *
   * [[close]] stops the thread of the compactions and index builds.
   */
 class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: MirrorConfig)
     extends AutoCloseable
     with LogSupport:
+  import MirrorSubscriber.*
+
   /** The store's pin that keeps the log after the mirror's version */
   val pinName: String = s"mirror:${config.sourceId}"
 
@@ -100,32 +109,70 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     else
       None
 
-  private def versionOf(t: MirrorTable): Option[Long] =
-    warehouse
-      .catalog
-      .latest
-      .tableNamed(t.name)
-      .flatMap((_, row) => OltpMirror.mirrorOf(row.properties))
-      .collect {
-        case (source, v) if source == config.sourceId =>
-          v
-      }
-      .flatten
+  private def versionOf(t: MirrorTable): Option[Long] = held(t).map(_.version)
+
+  // What L-Store has of the table, or None when it isn't mirrored yet
+  private def held(t: MirrorTable): Option[Held] = warehouse
+    .catalog
+    .latest
+    .tableNamed(t.name)
+    .flatMap { (id, row) =>
+      OltpMirror
+        .mirrorOf(row.properties)
+        .collect { case (config.sourceId, Some(v)) =>
+          Held(id, v, OltpMirror.markOf(row.properties))
+        }
+    }
 
   /**
-    * Re-pins the log at the mirror's version, as after a restart of the store. Fails when the
-    * mirror is ahead of the store: it was cut from another store, or from this one before it was
-    * replaced by an older copy, and later cuts would mix the two histories
+    * Why the mirror can't follow the store, if it can't: a table is at a version of another
+    * history, as after the store was replaced by an older copy of itself
+    */
+  def mismatch: Option[String] = mismatchIn(config.tables.map(t => t -> held(t)))
+
+  private def mismatchIn(tables: Seq[(MirrorTable, Option[Held])]): Option[String] = tables
+    .iterator
+    .flatMap((t, h) => h.flatMap(mismatchOf(t, _)))
+    .nextOption()
+
+  private def mismatchOf(t: MirrorTable, h: Held): Option[String] =
+    Option.when(!store.markAt(h.version).contains(h.mark)) {
+      val last = store.currentVersion
+      val what =
+        if h.version > last then
+          s"table ${t.name} is at version ${h.version}, ahead of the store at ${last}"
+        else
+          s"table ${t.name} is at version ${h.version} of another history"
+      val split =
+        store
+          .lastVersionOf(h.mark)
+          .fold("The store was probably replaced by an older copy.") { v =>
+            s"This store's history split from it after version ${v}, so the store was probably " +
+              "replaced by an older copy."
+          }
+      s"Mirror '${config.sourceId}' can't follow this store: ${what}. ${split}"
+    }
+
+  // The tables as L-Store has them, all of which must have the store's history
+  private def readTables(): Seq[(MirrorTable, Option[Held])] =
+    val tables = config.tables.map(t => t -> held(t))
+    mismatchIn(tables).foreach { reason =>
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(
+          s"${reason} Rebuild the mirror from this store, or connect the store that the mirror " +
+            "followed."
+        )
+    }
+    tables
+
+  /**
+    * Re-pins the log at the mirror's version, as after a restart of the store. Fails on a
+    * [[mismatch]], since later cuts would mix the two histories
     */
   def resume(): Option[Long] =
-    val v    = version
-    val last = store.currentVersion
-    v.filter(_ > last)
-      .foreach { m =>
-        throw StatusCode
-          .UNEXPECTED_STATE
-          .newException(s"Mirror ${pinName} is at version ${m}, ahead of its store at ${last}")
-      }
+    readTables()
+    val v = version
     v.foreach(store.pin(pinName, _))
     v
 
@@ -169,7 +216,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     while !done do
       refresh()
       config.tables.foreach(checkSource)
-      val tables = config.tables.map(t => t -> versionOf(t))
+      val tables = readTables().map((t, h) => t -> h.map(_.version))
       val from   = tables.flatMap(_._2).minOption
       if tables.forall(_._2.exists(_ >= to)) then
         // A try whose result was unknown may have landed
@@ -232,36 +279,136 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     * it.
     */
   private[mirror] def applyBatch(from: Long, to: Long): Boolean =
+    // Read once, so that the commit records what was compared with the store
+    val tables = readTables()
     // A mirror read at `from` is already past a cut below it, and a mirror whose every table is at
     // `to` or past it has nothing to commit
-    to >= from && !config.tables.forall(versionOf(_).exists(_ >= to)) && {
+    to >= from && !tables.forall(_._2.exists(_.version >= to)) && {
       val changes = netChanges(store.changes(from, to))
-      commit(to) {
-        config
-          .tables
-          .foreach { t =>
-            versionOf(t) match
-              case Some(v) if v >= to =>
-              // Already past this cut, as after a cut of fewer tables
-              case Some(_) =>
-                changes
-                  .get(t.name)
-                  .foreach(c =>
-                    if config.copyOnWrite then
-                      rewrite(t, c)
-                    else
-                      upsert(t, c)
-                  )
-                warehouse.setProperties(t.name, properties(to))
-                declareIndex(t)
-              case None =>
-                seed(t, to)
-          }
+      commit(
+        to,
+        tables.collect {
+          case (_, Some(h)) if h.version < to =>
+            h
+        }
+      ) {
+        tables.foreach { (t, h) =>
+          h.map(_.version) match
+            case Some(v) if v >= to =>
+            // Already past this cut, as after a cut of fewer tables
+            case Some(_) =>
+              changes
+                .get(t.name)
+                .foreach(c =>
+                  if config.copyOnWrite then
+                    rewrite(t, c)
+                  else
+                    upsert(t, c)
+                )
+              warehouse.setProperties(t.name, properties(to))
+              declareIndex(t)
+            case None =>
+              seed(t, to)
+        }
       }
     }
 
+  end applyBatch
+
   /** Commits every mirrored table as the store's snapshot at `to`; whether it landed */
-  private[mirror] def reseed(to: Long): Boolean = commit(to)(config.tables.foreach(seed(_, to)))
+  private[mirror] def reseed(to: Long): Boolean =
+    val tables = readTables()
+    commit(to, tables.flatMap(_._2))(config.tables.foreach(seed(_, to)))
+
+  /**
+    * Replaces the mirrored tables by new ones with the store's rows at its latest version, in one
+    * commit, whatever version and history they are at. For a mirror that can't follow its store any
+    * more ([[mismatch]]). Returns the version committed.
+    *
+    * The new tables keep the properties and the indexes of the old ones, whose versions stay
+    * readable by version until they expire. Whoever follows the changes of a table has to start
+    * over with the new one. Fails when a table isn't a mirror of this source.
+    */
+  def rebuild(): Long = rebuildAt(store.currentVersion)
+
+  /** Rebuilds as [[rebuild]] does, with the store's rows at `to` */
+  private[mirror] def rebuildAt(to: Long): Long =
+    // Keeps version `to` readable through the retries
+    val snapshot = store.beginAt(to, Isolation.SI)
+    try dropAndSeed(to)
+    finally snapshot.rollback()
+    store.pin(pinName, to)
+    afterCuts(landed = true)
+    to
+
+  private def dropAndSeed(to: Long): Unit =
+    var attempt = 0
+    var done    = false
+    while !done do
+      refresh()
+      val view = warehouse.catalog.latest
+      val old  = config.tables.flatMap(t => view.tableNamed(t.name).map((id, row) => (t, id, row)))
+      old.foreach { (t, _, row) =>
+        if !OltpMirror.mirrorOf(row.properties).exists(_._1 == config.sourceId) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Table ${t.name} is not mirrored from OLTP source ${config.sourceId}")
+      }
+      val landed =
+        commit(to, Nil) {
+          old.foreach((t, _, _) => warehouse.drop(t.name))
+          config.tables.foreach(seed(_, to))
+          old.foreach { (t, id, row) =>
+            // An index names its columns by ids, which the new table assigns again
+            val kept = row
+              .properties
+              .filterNot((k, _) => k.startsWith("wvlet.oltp.") || k.startsWith("index."))
+            if kept.nonEmpty then
+              warehouse.setProperties(t.name, kept)
+            val names =
+              view
+                .schema(id)
+                .collect {
+                  case (c, column)
+                      if t.schema.fields.exists(_.name.equalsIgnoreCase(column.name)) =>
+                    c -> column.name
+                }
+                .toMap
+            if t.textIndex.isEmpty then
+              TextIndexes
+                .declared(row.properties)
+                .foreach { i =>
+                  val columns = i.columnIds.flatMap(names.get)
+                  if columns.nonEmpty then
+                    warehouse.declareTextIndex(t.name, columns, i.analyzer)
+                }
+            VectorIndexes
+              .declared(row.properties)
+              .foreach(i =>
+                names.get(i.columnId).foreach(warehouse.declareVectorIndex(t.name, _, i.metric))
+              )
+            TableIndex
+              .all
+              .filter(_.isUnknown(row.properties))
+              .foreach(k =>
+                warn(s"The new table ${t.name} has no ${k.kind} index: this build doesn't know it")
+              )
+          }
+        }
+      if landed then
+        done = true
+      else
+        attempt += 1
+        if attempt > config.maxRetries then
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(
+              s"The mirror of OLTP source ${config.sourceId} could not be rebuilt after " +
+                s"${attempt} tries"
+            )
+    end while
+
+  end dropAndSeed
 
   private def refresh(): Unit = warehouse.refresh()
 
@@ -280,17 +427,21 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         )
     }
 
-  private def properties(version: Long): Map[String, String] = Map(
-    OltpMirror.sourceProperty  -> config.sourceId,
-    OltpMirror.versionProperty -> version.toString
-  )
+  private def properties(version: Long): Map[String, String] =
+    Map(
+      OltpMirror.sourceProperty  -> config.sourceId,
+      OltpMirror.versionProperty -> version.toString
+    ) ++ store.markAt(version).filter(_ != 0).map(m => OltpMirror.markProperty -> m.toString)
 
-  // Runs `body` in one transaction block that records the version, and commits it
-  private def commit(to: Long)(body: => Unit): Boolean =
+  // Runs `body` in one transaction block that records the version and what it read of the tables it
+  // writes, and commits it
+  private def commit(to: Long, read: Seq[Held])(body: => Unit): Boolean =
     warehouse.beginTransaction()
     try
       body
-      warehouse.recordReads(Map(readsKey -> to))
+      warehouse.recordReads(
+        Map(readsKey -> to) ++ read.flatMap(h => OltpMirror.baseReads(h.table, h.version, h.mark))
+      )
     catch
       case e: Throwable =>
         try
@@ -531,3 +682,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       Seq(ZSet.batchOf(t.schema, rows))
 
 end MirrorSubscriber
+
+object MirrorSubscriber:
+  // The version of a mirrored table, and the store's history mark at it
+  private case class Held(table: LogId, version: Long, mark: Long)

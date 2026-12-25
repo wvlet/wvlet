@@ -26,6 +26,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-vector-index` | `1.0-text-index`'s writes, then a table with a vector index by `cosine`: rows that no cluster holds, an upsert whose file has no segment, and then an index by `euclidean`, which leaves the segment of the first |
 | `1.0-footer-index` | `1.0-vector-index` and a table with footer indexes, one of them for a transaction with several files, a delete file among them |
 | `1.0-mpc1` | `1.0-footer-index`'s writes, then a table that mixes Parquet with MPC1 files outside the database (`external/` holds them), so it lists the `data_file_mpc1` reader feature: files listed inline and by a partition set, a rename and a widened column between them, a delete file over them, a clone, a retired one, a root, and a rewrite to Parquet |
+| `1.0-mirror-marks` | `1.0-mpc1`'s writes, then a mirrored table whose first version has no history mark, marked cuts, a compaction, and a rebuild, so it lists the `oltp_mirror_marks` writer feature |
 
 ## Layout
 
@@ -77,7 +78,7 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 ```
 
 - `id` names the database (`[A-Za-z0-9_]+`, a ULID when created) and is the same in every revision. `format` is 1, the format this page describes; a build refuses any other. A folder without `protocol/1.json` holds no database.
-- A change to the format is a feature: `reader_features` and `writer_features` map each feature (`[A-Za-z0-9_]+`) to the wvlet version that added it, the one a build that lacks the feature names to upgrade to. A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Format 1 defines four features.
+- A change to the format is a feature: `reader_features` and `writer_features` map each feature (`[A-Za-z0-9_]+`) to the wvlet version that added it, the one a build that lacks the feature names to upgrade to. A feature that adds an operation or condition tag, a field a reader rejects, or a file a reader must understand is a reader feature. A feature that only constrains what writers may commit is a writer feature. Format 1 defines five features.
 
 | Feature | Kind | Added | Meaning |
 | --- | --- | --- | --- |
@@ -85,6 +86,7 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 | `transaction_metadata` | reader | with the first commit that holds a `TransactionMetadata` | the log holds operation 24, which other builds reject |
 | `nested_columns` | reader | with the first commit whose `CreateTable` or `SetSchema` has a list, struct, or map column | the catalog holds type names that other builds can't read, and data files with nested fields |
 | `data_file_mpc1` | reader | before the first commit that adds a data file of the format `mpc1`, inline or in a partition set | other builds would look for the file in the database folder and read it as Parquet, and would count it among the files expiry may delete |
+| `oltp_mirror_marks` | writer | with the first commit that sets `wvlet.oltp.mark` | other builds would move the version of a [mirrored table](#mirrored-tables) and leave its mark. They still read the database |
 
 - A build opens a database when it knows every reader feature, and commits when it knows every writer feature too. Otherwise it fails with `UNSUPPORTED_LOG_FORMAT`.
 - Features are added by `LogCatalog.enableFeatures` or by the first commit that needs one, never by a read. A writer puts `protocol/<n+1>.json` with the new content if absent; losing means another writer changed the protocol: re-read and retry.
@@ -222,8 +224,10 @@ An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber 
 - A mirrored table has the property `wvlet.oltp.source`, the source's id, and `wvlet.oltp.version`, the OLTP version its rows hold (a decimal integer). Every commit of a source sets the version of all its tables, so they share one version.
 - A commit that writes the tables of source `<id>` records `"oltp:<id>": V` in its `reads`.
 - Commit validation rejects a transaction when a table it changes has, as of the version before it (for a dropped table, its last row before the drop), `wvlet.oltp.source` = `<id>` and the transaction records no `oltp:<id>`, records a V at or below the table's `wvlet.oltp.version`, or doesn't set the table's `wvlet.oltp.version` to V. So a retry of a commit that landed, or a commit built from an older version of the mirror, is rejected, and nobody else writes a mirror. The check reads only the tables the transaction changes.
+- With history marks, the table also has the property `wvlet.oltp.mark`: a random positive 63-bit integer that names the source's history at the table's version ([OLTP runs](oltp.md#runs-on-disk)). Without it, the mark is 0. A commit that writes table `<table>` (its id) records the version and mark it read from it as `"oltp-base-version:<table>"` and `"oltp-base-mark:<table>"` in its `reads`.
+- Validation also rejects a transaction that changes a mirrored table when it records a version or mark other than the table's, when the table has a mark or the transaction sets one and it doesn't record both, or when the table has a mark and the transaction sets none. So of two copies of a source that cut from what both read, one lands. A rebuild drops the table and creates it in one transaction, which these rules allow at any version.
 - Changing means `RenameTable`, `SetSchema`, `AddFiles`, `AttachPartitionSet`, `AddDeletes`, `RetireFiles`, `RetireAll`, `SetProperties`, or `RestoreTable` of the table. A `DropTable`, a `RewriteFiles`, and the adds a `RewriteFiles` names (a data compaction, which keeps the rows, and may retire delete files it applied) are allowed from any writer. Operations on a table created in the same transaction aren't checked.
-- Readers treat mirrored tables as any other table. `WvletFormal/Oltp/Mirror.lean` proves that under this rule the rows of a mirror at its version equal the OLTP snapshot at that version.
+- Readers treat mirrored tables as any other table. `WvletFormal/Oltp/Mirror.lean` proves that under this rule the rows of a mirror at its version equal the OLTP snapshot at that version, and `History.lean` that with marks they equal the snapshot of every copy of the source that has the mirror's mark there.
 
 ## Types
 

@@ -236,14 +236,17 @@ class ClientReplica(
     val s = pin()
     try
       checkReadable(s, v)
-      LsmStore.getFrom(s.sources, key, v)
+      if HistoryMarks.isMark(key) then
+        None
+      else
+        LsmStore.getFrom(s.sources, key, v)
     finally
       unpin(s)
 
   override def scan(range: KeyRange, v: Long): SnapshotScan =
     val s = view
     checkReadable(s, v)
-    SnapshotScan(LsmStore.scanFrom(s.sources, range.from, range.until, v))
+    HistoryMarks.hide(range, SnapshotScan(LsmStore.scanFrom(s.sources, range.from, range.until, v)))
 
   private def checkReadable(s: View, v: Long): Unit =
     if leaseExpired then
