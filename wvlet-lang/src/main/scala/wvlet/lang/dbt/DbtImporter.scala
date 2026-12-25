@@ -385,11 +385,13 @@ object DbtImporter extends LogSupport:
     private val snapshotBlock =
       """\{%-?\s*snapshot\s+(\w+)\s*-?%\}([\s\S]*?)\{%-?\s*endsnapshot\s*-?%\}""".r
 
+    private val jinjaComment = """\{#[\s\S]*?#\}""".r
+
     private val disabledConfig = """config\([^)]*\benabled\s*=\s*[Ff]alse\b""".r
 
     private val snapshots: List[SnapshotSpec] =
       val blocks = filesUnder(snapshotPaths, ".sql").flatMap { (path, sql) =>
-        snapshotBlock.findAllMatchIn(sql).toList match
+        snapshotBlock.findAllMatchIn(jinjaComment.replaceAllIn(sql, "")).toList match
           case Nil =>
             List(SnapshotSpec(baseName(path), path, sql, None))
           case List(m) =>
@@ -408,15 +410,20 @@ object DbtImporter extends LogSupport:
 
     private val snapshotNames      = snapshots.map(_.name).toSet
     private val convertedSnapshots = mutable.Set[String]()
+    // The names that `ref()` read in the last call of render
+    private val renderedRefs = mutable.Set[String]()
 
     private val refPattern = """ref\(\s*(?:['"][^'"]+['"]\s*,\s*)?['"]([^'"]+)['"]\s*\)""".r
 
     private def refsOf(code: String): List[String] =
       refPattern.findAllMatchIn(code).map(_.group(1)).toList
 
-    /** The snapshots, and the models that read one, directly or through other models */
-    private val historyReaders: Set[String] =
-      val refs                                     = models.map(m => m.name -> refsOf(m.sql))
+    /** The snapshots, and the models that read one, directly, by macros, or through other models */
+    private lazy val historyReaders: Set[String] =
+      val refs = models.map { m =>
+        render(m.sql, mutable.Map.empty, _ => ())
+        m.name -> (renderedRefs.toSet ++ refsOf(m.sql))
+      }
       def closure(found: Set[String]): Set[String] =
         val next =
           found ++
@@ -430,12 +437,21 @@ object DbtImporter extends LogSupport:
           closure(next)
       closure(snapshotNames)
 
-    // The columns that dbt adds to a snapshot, or a string, whose text stays
+    // The columns that dbt adds to a snapshot, or a string or comment, whose text stays
     private val historyColumns =
-      """(?i)'(?:[^']|'')*'|\bdbt_(valid_from|valid_to|scd_id|updated_at|is_deleted)\b""".r
+      """(?i)'(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/|\bdbt_(valid_from|valid_to|scd_id|updated_at|is_deleted)\b"""
+        .r
 
-    /** SQL reading `reads`, with dbt's names of the validity columns replaced by Wvlet's */
-    private def withValidityColumns(sql: String, reads: List[String]): Either[String, String] =
+    private val quotedOrComment = """'(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/""".r
+    private val selectsStar     = """(?i)(?:\bselect|\bdistinct|,|\.)\s*\*""".r
+    private val validityColumn  = """(?i)\bvalid_(?:from|to)\b""".r
+
+    /**
+      * The SQL that [[render]] gave last, or a column of a relation it read, with dbt's names of
+      * the validity columns replaced by Wvlet's
+      */
+    private def withValidityColumns(sql: String, reads: Iterable[String]): Either[String, String] =
+      def code = quotedOrComment.replaceAllIn(sql, " ")
       if !reads.exists(historyReaders) then
         Right(sql)
       else
@@ -446,6 +462,13 @@ object DbtImporter extends LogSupport:
           .find(c => c != SnapshotModel.ValidFrom && c != SnapshotModel.ValidTo) match
           case Some(c) =>
             Left(s"a Wvlet snapshot has no column dbt_${c}")
+          // The star gives columns of these names too
+          case None
+              if selectsStar.findFirstIn(code).isDefined &&
+                validityColumn.findFirstIn(code).isDefined =>
+            Left(
+              "the query has a column valid_from or valid_to, which the snapshot it reads now has. List the columns instead of *"
+            )
           case None =>
             Right(
               historyColumns.replaceAllIn(
@@ -538,6 +561,7 @@ object DbtImporter extends LogSupport:
                 s"`ref('${name}', ${kwargs.keys.mkString(", ")}=...)`",
                 line
               )
+            renderedRefs += name
             if snapshotNames.contains(name) && !convertedSnapshots(name) then
               throw DbtUnsupportedException(
                 s"`ref('${name}')` of a snapshot that isn't converted",
@@ -790,25 +814,37 @@ object DbtImporter extends LogSupport:
 
     end noteDroppedResources
 
-    private def isDisabledSnapshot(s: SnapshotSpec): Boolean =
-      propertyConfig("snapshots", s.name).get("enabled").contains(false) ||
-        disabledConfig.findFirstIn(s.code).isDefined
+    /** Snapshots after those they read, so that `ref()` finds them converted */
+    private def snapshotsInOrder: List[SnapshotSpec] =
+      def order(rest: List[SnapshotSpec], done: List[SnapshotSpec]): List[SnapshotSpec] =
+        val waiting       = rest.map(_.name).toSet
+        val (next, later) = rest.partition(s =>
+          !refsOf(s.code).exists(n => n != s.name && waiting(n))
+        )
+        if next.isEmpty then
+          done ++ rest
+        else
+          order(later, done ++ next)
+      order(snapshots, Nil)
 
     private def convertSnapshot(s: SnapshotSpec): Unit =
-      val file = outputPath("snapshots", s.name)
-      if isDisabledSnapshot(s) then
-        note(file, s.path, "the snapshot is disabled (enabled: false), so it isn't converted")
-        disabled += ident(s.name)
-        return
+      val file     = outputPath("snapshots", s.name)
       val configs  = mutable.LinkedHashMap[String, Any]()
       val rendered = s
         .sql
         .toRight("the file has no {% snapshot %} block")
         .flatMap(render(_, configs, _ => ()))
-      val config =
-        projectConfig("snapshots", folderPath(snapshotPaths, s.path, s.name)) ++
-          propertyConfig("snapshots", s.name) ++ configs
-      if config.get("enabled").contains(false) then
+      val refs = renderedRefs.toSet
+      // A key without a value is not set
+      def isSet(c: (String, Any)) = c._2 != null
+      val inProject = projectConfig("snapshots", folderPath(snapshotPaths, s.path, s.name)).filter(
+        isSet
+      )
+      val inProperties = propertyConfig("snapshots", s.name).filter(isSet)
+      val config       = inProject ++ inProperties ++ configs.filter(isSet)
+      if config.get("enabled").contains(false) ||
+        rendered.isLeft && disabledConfig.findFirstIn(s.code).isDefined
+      then
         note(file, s.path, "the snapshot is disabled (enabled: false), so it isn't converted")
         disabled += ident(s.name)
         return
@@ -816,7 +852,7 @@ object DbtImporter extends LogSupport:
       val text       =
         for
           d    <- definition
-          body <- rendered.flatMap(withValidityColumns(_, refsOf(s.code))).flatMap(convertSql)
+          body <- rendered.flatMap(withValidityColumns(_, refs)).flatMap(convertSql)
           text = s"${header("snapshot", s.path)}\n${d} = {\n${indent(body)}\n}\n"
           _ <- parses(text)
         yield text
@@ -824,6 +860,18 @@ object DbtImporter extends LogSupport:
         case Left(reason) =>
           todo(file, s.path, reason)
           out(file) = todoFile("snapshot", s.path, s.code, reason, definition.toOption)
+          // The code of a snapshot defined in YAML shows its own configs
+          val outside =
+            if s.path.endsWith(".sql") then
+              inProject ++ inProperties
+            else
+              inProject
+          if outside.nonEmpty then
+            note(
+              file,
+              s.path,
+              s"configs from other files: ${yamlOf(outside).linesIterator.mkString(", ")}"
+            )
         case Right(t) =>
           out(file) = t
           defined += ident(s.name)
@@ -861,6 +909,10 @@ object DbtImporter extends LogSupport:
         config.get(k).exists(!isEmptyValue(_))
       )
       val key     = columns("unique_key")
+      val inJinja = config.collectFirst {
+        case (k, v) if snapshotConfigs(k) && asList(v).exists(_.toString.contains("{{")) =>
+          k
+      }
       val changes =
         config.get("strategy").map(_.toString) match
           case Some("timestamp") =>
@@ -893,6 +945,8 @@ object DbtImporter extends LogSupport:
             Left(s"hard_deletes: ${other} is not supported")
       if unsupported.nonEmpty then
         Left(s"the snapshot config ${unsupported.get} is not supported")
+      else if inJinja.nonEmpty then
+        Left(s"Jinja in the config ${inJinja.get} of a YAML file is not supported")
       else if key.isEmpty || !key.forall(isColumn) then
         Left("the snapshot needs column names in unique_key")
       else
@@ -928,6 +982,7 @@ object DbtImporter extends LogSupport:
         configs: mutable.Map[String, Any],
         onIncremental: Int => Unit
     ): Either[String, String] =
+      renderedRefs.clear()
       val env = rootEnv.child
       env.set(
         "config",
@@ -1029,6 +1084,7 @@ object DbtImporter extends LogSupport:
               filterNotes +=
                 s"rendered the `{% if %}` at line ${line} with `is_incremental()` false: Wvlet incremental models need no filter"
           )
+      val refs   = renderedRefs.toSet
       val config =
         projectConfig("models", folderPath(modelPaths, m.path, m.name)) ++
           propertyConfig("models", m.name) ++ configs
@@ -1038,7 +1094,7 @@ object DbtImporter extends LogSupport:
         return
       val (keyType, definition) = modelDefinition(m.name, config, configNotes)
       val target                = keyType.fold(definition)(t => s"${t}\n\n${definition}")
-      val renamed               = rendered.flatMap(withValidityColumns(_, refsOf(m.sql)))
+      val renamed               = rendered.flatMap(withValidityColumns(_, refs))
       if renamed.isRight && renamed != rendered then
         filterNotes += "dbt_valid_from and dbt_valid_to are now valid_from and valid_to"
       renamed.flatMap(convertSql) match
@@ -1314,10 +1370,12 @@ object DbtImporter extends LogSupport:
         .get("column_name")
         .map(_.toString)
         .orElse(ct.column)
-        .map(c => withValidityColumns(c, List(ct.relationLabel)).getOrElse(c))
+        .map(withValidityColumns(_, List(ct.relationLabel)))
       val rel = ct.relation
-      def col = column.map(ident)
-      if testConfig(ct.test).contains("where") then
+      def col = column.flatMap(_.toOption).map(ident)
+      if column.exists(_.isLeft) then
+        column.get
+      else if testConfig(ct.test).contains("where") then
         Left(s"${name}: the `where` config is not supported")
       else
         name match
@@ -1368,12 +1426,13 @@ object DbtImporter extends LogSupport:
                   then
                     Left(s"relationships: ${parentName} wasn't converted")
                   else
-                    Right(
+                    withValidityColumns(f, refsOf(toExpr)).map { parentColumn =>
+                      val key = ident(parentColumn)
                       s"""from ${rel} as child
-                         |left join ${parentName} as parent on child.${col.get} = parent.${ident(f)}
-                         |where child.${col.get} is not null and parent.${ident(f)} is null"""
+                         |left join ${parentName} as parent on child.${col.get} = parent.${key}
+                         |where child.${col.get} is not null and parent.${key} is null"""
                         .stripMargin
-                    )
+                    }
                 catch
                   case e: DbtUnsupportedException =>
                     Left(s"relationships to ${toExpr}: ${e.construct} is not supported")
@@ -1497,25 +1556,8 @@ object DbtImporter extends LogSupport:
           else
             outputPath("tests", name)
         val config   = mutable.LinkedHashMap[String, Any]()
-        val rendered =
-          try
-            val env = rootEnv.child
-            env.set(
-              "config",
-              DbtFunction(
-                "config",
-                (_, kwargs, _) =>
-                  config ++= kwargs
-                  ""
-              )
-            )
-            Right(DbtJinja.render(DbtJinja.parse(sql), env))
-          catch
-            case e: DbtUnsupportedException =>
-              Left(s"line ${e.line}: ${e.construct} is not supported")
-            case scala.util.control.NonFatal(e) =>
-              Left(s"rendering failed: ${e}")
-        rendered.flatMap(withValidityColumns(_, refsOf(sql))).flatMap(convertSql) match
+        val rendered = render(sql, config, _ => ())
+        rendered.flatMap(withValidityColumns(_, renderedRefs.toSet)).flatMap(convertSql) match
           case _ if config.get("enabled").contains(false) =>
             note(file, path, "the test is disabled (enabled: false), so it isn't converted")
           case Right(_) if config.contains("where") =>
@@ -1596,7 +1638,7 @@ object DbtImporter extends LogSupport:
       seedFiles.foreach((p, t) => convertSeed(p, t))
       val seedCount = defined.size
       // First, so that models know which snapshots they can read
-      snapshots.foreach(convertSnapshot)
+      snapshotsInOrder.foreach(convertSnapshot)
       models.foreach(convertModel)
       val modelCount = defined.size - seedCount - convertedSnapshots.size
       convertGenericTests()

@@ -18,9 +18,9 @@
 | `strategy: check`, `check_cols` | `compare: [a, b]`, left out for `all` |
 | `hard_deletes: ignore` (default), `invalidate`, or `invalidate_hard_deletes: true` | `deleted_rows: 'ignore'`, or the default |
 | `target_schema`, `schema`, `alias` | `schema`, `alias` |
-| `new_record`, `dbt_valid_to_current`, `snapshot_meta_column_names`, custom strategies | TODO |
+| `new_record`, `dbt_valid_to_current`, `snapshot_meta_column_names`, custom strategies, Jinja in a YAML config | TODO |
 
-Models and tests that read a snapshot, directly or through other models, get the new names of the validity columns. The other `dbt_` columns have no counterpart, so their readers are TODOs.
+Models and tests that read a snapshot, directly or through other models, get the new names of the validity columns. The other `dbt_` columns have no counterpart, so their readers are TODOs. A reader that selects `*` and also names a column `valid_from` or `valid_to` is a TODO too, since the star now gives a column of that name.
 
 ## Alternatives
 

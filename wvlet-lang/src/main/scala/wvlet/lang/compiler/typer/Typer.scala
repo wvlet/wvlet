@@ -631,7 +631,7 @@ object Typer extends Phase("typer") with LogSupport:
           // Should not happen for well-formed ModelDef
           m
     if m.parents.nonEmpty then
-      ModelKeys.check(m, typedChild.relationType)
+      ModelKeys.check(m, typedModelDef.child)
     if spec.isSnapshot then
       SnapshotModel.check(typedModelDef, spec.snapshot)
     TyperRules.typeStatement(typedModelDef)

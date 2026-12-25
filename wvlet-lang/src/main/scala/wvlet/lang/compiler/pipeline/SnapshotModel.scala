@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
@@ -136,10 +137,9 @@ object SnapshotModel:
         s"a snapshot adds ${ValidFrom} and ${ValidTo} to its columns, so it can't have a type. " +
           "Use extends"
       )
-    ModelKeys
-      .columnsOf(sourceOf(m.child).relationType)
-      .filter(_.nonEmpty)
-      .flatMap(columns => checkColumns(m.name.name, columns.map(_.name.name), key, config))
+    GenSQL
+      .outputColumnNamesOf(sourceOf(m.child))
+      .flatMap(columns => checkColumns(m.name.name, columns, key, config))
       .foreach(e => throw invalid(e))
 
   /** Why a query with these columns can't be the source of a snapshot */

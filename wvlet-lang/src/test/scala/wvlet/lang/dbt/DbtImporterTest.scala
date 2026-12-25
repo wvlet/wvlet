@@ -338,6 +338,91 @@ class DbtImporterTest extends UniTest:
       )
   }
 
+  private def timestampSnapshot(name: String, from: String = "source('raw', 'customers')") =
+    s"snapshots/${name}.sql" -> s"""{% snapshot ${name} %}
+         |{{ config(unique_key='id', strategy='timestamp', updated_at='updated_at') }}
+         |select * from {{ ${from} }}
+         |{% endsnapshot %}""".stripMargin
+
+  test("should find the readers of a snapshot behind macros, comments, and stars") {
+    val r = convert(
+      rawSources,
+      timestampSnapshot("snap"),
+      "macros/current.sql"  -> "{% macro history() %}{{ ref('snap') }}{% endmacro %}",
+      "models/by_macro.sql" -> "select id from {{ history() }} where dbt_valid_to is null",
+      "models/comment.sql"  ->
+        "select id, -- the customer's id\n dbt_valid_from from {{ ref('snap') }} where id <> 'x'",
+      "models/collision.sql" ->
+        "select *, coalesce(dbt_valid_to, now()) as valid_to from {{ ref('snap') }}",
+      "models/listed.sql" -> "select id, dbt_valid_from as valid_from from {{ ref('snap') }}",
+      "models/child.sql"  -> "select 1 as id, now() as since",
+      "models/schema.yml" -> """models:
+          |  - name: child
+          |    columns:
+          |      - name: since
+          |        data_tests:
+          |          - relationships: {to: ref('snap'), field: dbt_valid_from}
+          |snapshots:
+          |  - name: snap
+          |    columns:
+          |      - name: dbt_scd_id
+          |        data_tests: [unique]
+          |""".stripMargin
+    )
+    r.files("models/by_macro.wv") shouldContain "where valid_to is null"
+    r.files("models/comment.wv") shouldNotContain "dbt_valid_from"
+    r.files("models/listed.wv") shouldContain "valid_from"
+    r.files("tests/child.wv") shouldContain "child.since = parent.valid_from"
+    r.todos.map(t => t.file -> t.message) shouldBe
+      List(
+        "models/collision.wv" ->
+          "the query has a column valid_from or valid_to, which the snapshot it reads now has. List the columns instead of *",
+        "tests/snap.wv" -> "unique(dbt_scd_id) on snap: a Wvlet snapshot has no column dbt_scd_id"
+      )
+  }
+
+  test("should read the configs of a snapshot as dbt does") {
+    val r = DbtImporter.convert(
+      ListMap(
+        "dbt_project.yml" -> """name: shop
+          |snapshots:
+          |  shop:
+          |    +target_schema: history
+          |    +alias:
+          |    jinja:
+          |      +target_schema: "{{ target.schema }}_history"
+          |""".stripMargin,
+        rawSources,
+        // Reads a snapshot that comes later
+        timestampSnapshot("a", "ref('b')"),
+        timestampSnapshot("b"),
+        "snapshots/c.sql" -> s"{# ${timestampSnapshot("old")._2} #}\n${timestampSnapshot("c")._2}",
+        "snapshots/jinja/d.sql" -> timestampSnapshot("d")._2,
+        "snapshots/e.sql"       -> "{% snapshot e %}select 1 as id{% endsnapshot %}",
+        "snapshots/on.sql"      ->
+          timestampSnapshot("on")._2.replace("config(", "config(enabled=true, "),
+        "snapshots/s.yml" -> """snapshots:
+          |  - name: on
+          |    config: {enabled: false}
+          |  - name: e
+          |    config: {unique_key: id, strategy: mine, tags: [daily]}
+          |""".stripMargin
+      )
+    )
+    r.files("snapshots/a.wv") shouldContain "from b"
+    r.files("snapshots/a.wv") shouldContain "schema: 'history', updated_at"
+    r.files.contains("snapshots/old.wv") shouldBe false
+    r.files("snapshots/c.wv") shouldContain "model c extends c_key"
+    r.files("snapshots/on.wv") shouldContain "materialized: 'snapshot'"
+    r.todos.map(t => t.file -> t.message) shouldBe
+      List(
+        "snapshots/d.wv" -> "Jinja in the config target_schema of a YAML file is not supported",
+        "snapshots/e.wv" -> "the snapshot strategy mine is not supported"
+      )
+    notesOf(r) shouldContain
+      "snapshots/e.wv: configs from other files: target_schema: history, unique_key: id, strategy: mine, tags: [daily]"
+  }
+
   test("should note the properties of sources and models that aren't converted") {
     val r = convert(
       "models/orders.sql" -> "select 1 as id, 2 as amount",
