@@ -14,7 +14,7 @@
 ## Design
 
 - Lane: Express. A bug fix with a clear diagnosis and no change in the stored format.
-- The creator checks last that its parent is still there. If not, it drops the new branch and fails.
+- The creator checks that every branch it starts from is still there, before it records the floors and again last. If one is gone, it removes the new branch and fails.
 - Passes leave `b` out only when its parent, or a parent further up, is gone, no floors are recorded for `b`, and nothing is stored in its own folder. The creator of such a branch always fails its last check, so nobody loses a branch they were told exists.
 - A branch with recorded floors or commits of its own still fails the pass, and the error names it, so its files stay.
 - `wvlet catalog check` reports such a branch instead of failing.

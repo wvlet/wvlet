@@ -130,6 +130,11 @@ object LogBranches:
         )
     storage.delete(metadataPath(name))
 
+  /** Removes `branch`, which can't be opened, also when other branches start from it */
+  def discard(storage: LogStorage, branch: LogBranch): Unit =
+    if read(storage, branch.name).exists(_.id == branch.id) then
+      storage.delete(metadataPath(branch.name))
+
   private def require(storage: LogStorage, name: String): LogBranch = read(storage, name).getOrElse(
     throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}")
   )

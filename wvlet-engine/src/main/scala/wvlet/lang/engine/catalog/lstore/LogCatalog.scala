@@ -569,15 +569,25 @@ class LogCatalog private (
         throw e
     // The branch starts with this branch's floors, so its reads of expired versions fail too, but
     // for the fork, which a snapshot may retain below them
-    // Recorded even at 0, which tells passes that the creation is done
+    // Before the floors, so that a crash from here on leaves a branch that passes can leave out
+    checkNotOrphan(created)
+    // Recorded even at 0, which tells passes that the fork was checked
     RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
-    // Last, since a drop of this branch that listed its children before may delete it at any time
-    if !LogBranches.hasParent(created, LogBranches.read(database, _)) then
-      dropBranch(name)
+    checkNotOrphan(created)
+    created
+
+  // Fails, removing `created`, when a branch it starts from is gone: a drop that listed its children
+  // before `created` was there may delete it at any time
+  private def checkNotOrphan(created: LogBranch): Unit =
+    if isOrphan(created) then
+      LogBranches.discard(database, created)
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Branch ${name} can't be created: branch ${branch} was dropped meanwhile")
-    created
+        .newException(
+          s"Branch ${created
+              .name} can't be created: branch ${branch}, or one it starts from, was " +
+            "dropped meanwhile"
+        )
 
   // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
   // snapshot retains after the log before the horizon is gone, nor before the root that stands in

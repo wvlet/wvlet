@@ -526,6 +526,47 @@ class LogCommandExpiryRaceTest extends UniTest:
     FullExpiry.missing(s) shouldBe Nil
   }
 
+  test("refuse a branch whose grandparent was dropped while it was created") {
+    val base = withParent()
+    open(base).catalog.onBranch("p").createBranch("b")
+    var refused  = 0
+    var suspends = true
+    var i        = 1
+    while suspends do
+      val s       = copyOf(base)
+      val creator = Process(s, i)(_.catalog.onBranch("b").createBranch("d"))
+      suspends = creator.runToStop()
+      if suspends then
+        s.delete("branches/p/branch.json")
+        creator.finish().isDefined shouldBe true
+        LogBranches.read(s, "d") shouldBe None
+        refused += 1
+      i += 1
+    refused > 5 shouldBe true
+  }
+
+  test("remove a new branch whose parent was dropped, though it has a child") {
+    val base     = withParent()
+    var refused  = 0
+    var suspends = true
+    var i        = 1
+    while suspends do
+      val s       = copyOf(base)
+      val creator = Process(s, i)(_.catalog.onBranch("p").createBranch("b"))
+      suspends = creator.runToStop()
+      if suspends && LogBranches.read(s, "b").isDefined then
+        LogBranches.create(s, "c", "b", open(s).catalog.onBranch("b").head)
+        s.delete("branches/p/branch.json")
+        creator.finish().map(_.getMessage).getOrElse("") shouldContain "dropped meanwhile"
+        s.list("branches/").filter(_.endsWith("branch.json")) shouldBe Seq("branches/c/branch.json")
+        expireLatest(s, now).unusableBranches shouldBe Seq("c")
+        refused += 1
+      else
+        creator.finish()
+      i += 1
+    refused > 2 shouldBe true
+  }
+
   test("fail and delete no file when the parent of a branch in use is gone") {
     val s = withParent()
     open(s).catalog.onBranch("p").createBranch("b")
