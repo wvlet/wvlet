@@ -43,6 +43,7 @@ function sidebarDocIds(items: unknown[]): string[] {
 }
 const llmsIncludeOrder = [
   'docs/for-ai-agents.md',
+  ...sidebarDocIds(sidebars.bookSidebar as unknown[]).map((id) => `docs/${id}.md`),
   ...sidebarDocIds(sidebars.tutorialSidebar as unknown[]).map((id) => `docs/${id}.md`),
 ];
 
@@ -236,6 +237,12 @@ const config: Config = {
           sidebarId: 'tutorialSidebar',
           position: 'left',
           label: 'Documentation',
+        },
+        {
+          type: 'docSidebar',
+          sidebarId: 'bookSidebar',
+          position: 'left',
+          label: 'Book',
         },
         {
           to: '/docs/engines/',

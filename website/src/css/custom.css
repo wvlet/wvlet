@@ -42,6 +42,7 @@
   --ifm-code-border-radius: 0.3rem;
   --ifm-pre-background: var(--wv-code-bg);
   --ifm-pre-line-height: 1.4;
+  --ifm-table-cell-padding: 0.25rem 0.65rem;
   /* Use Consolas as the first choice for Windows for pretty-printed tables */
   --ifm-font-family-monospace: Consolas, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
   --docusaurus-highlighted-code-line-bg: hsl(var(--wv-primary) / 0.12);
@@ -244,6 +245,11 @@ html.plugin-docs .markdown > h2 {
   background-color: hsl(var(--wv-bg)) !important;
   color: hsl(var(--wv-ink-2)) !important;
   border-radius: 4px;
+}
+
+/* Markdown tables, which have no class: rows about as high as those of a query result */
+.markdown table:not([class]) {
+  line-height: 1.45;
 }
 
 /* The Syntax page (docs/syntax/index.md): compact tables for scanning */
