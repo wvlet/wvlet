@@ -240,7 +240,13 @@ private[runner] class BuiltModelReader(
             ""
           else
             s", before ${edited.mkString(", ")} changed"
-        s"${name} (${ageOf(k)}${stale})"
+        // Without a record, an edit is told only by the columns and the file times
+        val unknown =
+          if k.table.exists(_.recorded.isEmpty) then
+            ", definition unknown"
+          else
+            ""
+        s"${name} (${ageOf(k)}${unknown}${stale})"
       }
     val parts =
       List(

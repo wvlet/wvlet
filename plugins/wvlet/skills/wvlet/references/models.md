@@ -88,7 +88,8 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.
 - After `wvlet build`, `wvlet run "from m"` and the REPL read the built table with no import or
   profile, and say so on stderr: `Read built table m (built 3 min ago)`. A model that isn't built, or
-  was edited since, runs from its definition over its built upstreams. `--inline` runs every model
+  was edited since, runs from its definition over its built upstreams. `definition unknown` in that
+  line means that an edit may have been missed; a build on the wvlet engine records it. `--inline` runs every model
   from its definition. `wvlet compile`, flows, and spec tests always inline.
 - A dependency cycle among materialized models is an error.
 - `wvlet.json` (JSONC, can be `{}`) marks a project root, whose nested folders (`models/staging/`,
