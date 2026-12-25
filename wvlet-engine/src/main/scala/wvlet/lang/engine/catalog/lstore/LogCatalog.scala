@@ -611,9 +611,9 @@ class LogCatalog private (
     .find(_.branch == b.name)
     .map(_.head)
 
-  // The horizon of the log that a replay up to version `at` reads, of this branch and its parents
+  // The latest horizon of the logs that a replay up to version `at` reads: this branch's and its
+  // parents', also when `at` is after this branch's fork
   private def logStart(at: Long): Long = branchInfo
-    .filter(at <= _.forkSeq)
     .map(b => onBranch(b.parent).logStart(at))
     .getOrElse(0L)
     .max(latest.horizon)

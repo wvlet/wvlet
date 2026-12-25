@@ -319,6 +319,29 @@ class CatalogTruncationTest extends UniTest:
         StatusCode.CORRUPTED_LOG_RECORD
   }
 
+  test("should refuse a branch of a branch below the root that stands in for the first one's log") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 9 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    val p = c.createBranch("p")
+    val b = c.onBranch("p")
+    for n <- 1 to 10 do
+      b.commit(Seq(SetProperties(a, Map("k" -> n.toString))))
+    b.compact()
+    for n <- 11 to 20 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    // Keeps every version of `p`
+    c.expire(keepLast(11), later).logBatches > 0 shouldBe true
+    val e = intercept[WvletLangException](b.createBranch("r", Some(p.forkSeq + 5)))
+    e.statusCode shouldBe StatusCode.VERSION_EXPIRED
+    c.expire(keepLast(11), later)
+    b.createBranch("s")
+    LogCatalog.open(storage, branch = "s").head shouldBe b.head
+  }
+
   test("should list a branch's changesets after its parent truncated the batches it forked from") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)

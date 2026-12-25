@@ -417,4 +417,42 @@ class LogCommandExpiryRaceTest extends UniTest:
         inline = LogWarehouse.DefaultMaxInlineFileBytes
     }
 
+  test("go on beside a branch made from a leftover one") {
+    inline = 0
+    try
+      val s = leftover(now)
+      val w = open(s)
+      w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now)
+      w.catalog.onBranch("b").createBranch("c")
+      w.replace("t", schema, row(11))
+      val e = w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now + 1)
+      (e.files > 0) shouldBe true
+      e.unusableBranches shouldBe Seq("b")
+    finally
+      inline = LogWarehouse.DefaultMaxInlineFileBytes
+  }
+
+  test("fail and delete no file when a finished branch misses a partition set") {
+    inline = 0
+    try
+      val s = copyOf(history())
+      val w = open(s)
+      w.catalog.createBranch("b", Some(4))
+      w.replace("t", schema, row(5))
+      w.catalog.expire(Some(RetentionPolicy(0, 1, 0)), now).unusableBranches shouldBe Nil
+      val b    = open(s).catalog.onBranch("b")
+      val sets = b.relations.partitionSets.entries.map((k, v) => k._2 -> v.last.row.set.path).toMap
+      val t    = b.latest.tableId("t").get
+      b.latest.liveSets(t).flatMap(sets.get).foreach(s.delete)
+      w.replace("t", schema, row(6))
+      val files = s.list("data/", limit = Int.MaxValue)
+      val e     = intercept[WvletLangException](
+        open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), now + 1)
+      )
+      e.getMessage shouldContain "Branch b can't be read"
+      s.list("data/", limit = Int.MaxValue) shouldBe files
+    finally
+      inline = LogWarehouse.DefaultMaxInlineFileBytes
+  }
+
 end LogCommandExpiryRaceTest

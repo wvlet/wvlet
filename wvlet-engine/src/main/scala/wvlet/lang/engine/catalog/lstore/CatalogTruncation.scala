@@ -150,7 +150,7 @@ object CatalogTruncation extends LogSupport:
     try
       rootFrom(r, seq, checks)
     catch
-      case e: WvletLangException if ExpiredSets(r).nonEmpty =>
+      case e: WvletLangException if ExpiredSets(r).isLeftover =>
         warn(s"Unusable branch ${r.branch} keeps the log it starts from: ${e.getMessage}")
         None
 

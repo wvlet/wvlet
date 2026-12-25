@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry.Ref
 
 import scala.collection.immutable.TreeSet
@@ -97,7 +98,13 @@ private[lstore] class ExpiryScope(
       val keep =
         branches
           .flatMap(b =>
-            CatalogExpiry.kept(b.catalog, b.floor, b.head, Some(source.leavingOut(b.expired)))
+            try
+              CatalogExpiry.kept(b.catalog, b.floor, b.head, Some(source.leavingOut(b.expired)))
+            catch
+              case e: WvletLangException if b.catalog.branchInfo.isDefined =>
+                throw e
+                  .statusCode
+                  .newException(s"Branch ${b.catalog.branch} can't be read: ${e.getMessage}", e)
           )
           .toSet
       val (held, gone) = refs
@@ -112,6 +119,7 @@ private[lstore] class ExpiryScope(
         result = Some((gone, held.keySet))
       else
         unread = unread.filterNot(s => more.contains(s.path))
+    end while
     result.get
 
   end round

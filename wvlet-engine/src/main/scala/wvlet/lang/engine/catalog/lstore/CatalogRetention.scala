@@ -841,7 +841,8 @@ object CatalogExpiry extends LogSupport:
         try
           Right(main.onBranch(b.name, listed))
         catch
-          case e: WvletLangException if main.isLeftover(b) =>
+          case e: WvletLangException
+              if e.statusCode == StatusCode.CORRUPTED_LOG_RECORD && main.isLeftover(b) =>
             Left(b)
       }
     (main +: opened, leftover)
@@ -915,6 +916,10 @@ object CatalogExpiry extends LogSupport:
     val (opened, leftover) = openBranches(c, listed)
     val branches           = opened.map(b => b -> b.head)
     val before             = latest._2
+    // Their floors aren't recorded, which tells them from branches whose creation finished
+    val unfinished = opened
+      .filter(b => b.branchInfo.exists(i => !before.branches.contains(i.id)))
+      .filter(ExpiredSets(_).isLeftover)
     // Record the floors before deleting, so no read starts below them. The subscriptions are read
     // after the latest record and before the next one is put: a subscription created after this
     // read puts that record first (LogSubscriptions.create), so the put fails and reads them again
@@ -938,7 +943,7 @@ object CatalogExpiry extends LogSupport:
             (b, h) =>
               pins(b, h) ++ mergeBases.getOrElse(b.branchId, Nil) ++
                 merges.getOrElse(b.branchId, Nil)
-          )
+          ) -- unfinished.map(_.branchId)
         )
       }
     markStale(branches, subscriptions, now)
@@ -981,8 +986,7 @@ object CatalogExpiry extends LogSupport:
         )
       }
     val held     = pinned ++ last.toSeq.flatMap(_.held).filter(held_.contains)
-    val unusable = (leftover.map(_.name) ++ current.filter(_.expired.found).map(_.catalog.branch))
-      .sorted
+    val unusable = (leftover.map(_.name) ++ unfinished.map(_.branch)).sorted
     unusable.foreach(b =>
       warn(
         s"Branch ${b} is unusable: the version it starts from expired before its creation " +
@@ -1012,7 +1016,9 @@ object CatalogExpiry extends LogSupport:
     val added  = openBranches(c, listed, b => !ids.contains(b.id))
       ._1
       .flatMap(b => b.branchInfo.map(i => ExpiryBranch(b, previous.floorOf(i, byId), 0L)))
-    (known.map((b, _) => ExpiryBranch(b, record.floorOf(b.branchId), 0L)) ++ added)
+    def floor(b: LogCatalog) =
+      b.branchInfo.fold(record.floorOf(b.branchId))(record.floorOf(_, byId))
+    (known.map((b, _) => ExpiryBranch(b, floor(b), 0L)) ++ added)
       .map(b => b.copy(head = b.catalog.head))
       .toIndexedSeq
 
