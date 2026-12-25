@@ -13,9 +13,13 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.access.AccessAudit
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.ModelDependencyAnalyzer
@@ -25,15 +29,18 @@ import wvlet.lang.compiler.analyzer.SymbolLabeler
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.parser.WvletParser
-import wvlet.lang.compiler.planner.ExecutionPlanRewriter
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.transform.ResolveVariables
 import wvlet.lang.compiler.transform.HiveRewriteFunctions
 import wvlet.lang.compiler.transform.HiveRewriteUnnest
-import wvlet.lang.compiler.transform.Incrementalize
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
+import wvlet.lang.compiler.transform.FoldReachableSeeds
 import wvlet.lang.compiler.transform.RewriteExpr
 import wvlet.lang.compiler.transform.TrinoRewritePivot
+import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -57,11 +64,13 @@ object Compiler extends LogSupport:
     * Phases for text-based analysis of the source code
     */
   def analysisPhases: List[Phase] = List(
-    ParserPhase, // Parse *.wv files and create untyped plans
+    ParserPhase,        // Parse *.wv files and create untyped plans
+    ResolveVariables(), // Replace var.<name> with the values of the project's variables
     PreprocessLocalExpr, // Preprocess local expressions (e.g., backquote strings and native expressions)
     SymbolLabeler, // Assign unique Symbol to each LogicalPlan and Expression nodes, a and assign a lazy DataType
     RemoveUnusedQueries(), // Exclude unused compilation units (e.g., out of scope queries) from the following phases
     Typer,                   // Assign a concrete DataType to each LogicalPlan and Expression nodes
+    AccessCheck,             // Check the principal's grants on what each statement touches
     EngineFunctionValidator, // Reject calls the target engine does not bind (wvlet engine only)
     SQLValidator(),          // Validate SQL-specific patterns and emit warnings
     ModelDependencyAnalyzer()
@@ -72,17 +81,17 @@ object Compiler extends LogSupport:
     */
   def transformPhases: List[Phase] = List(
     RewriteExpr,          // Rewrite expressions in the logical plan
+    FoldReachableSeeds,   // Start reachable's walks only at the nodes a where on origin keeps
     TrinoRewritePivot,    // Rewrite pivot to group-by for engines not supporting pivot functions
     HiveRewriteFunctions, // Rewrite functions for Hive compatibility
-    HiveRewriteUnnest,    // Rewrite UNNEST to LATERAL VIEW for Hive
-    Incrementalize        // Create an incrementalized plan for a subscription
+    HiveRewriteUnnest     // Rewrite UNNEST to LATERAL VIEW for Hive
   )
 
   /**
     * Generate SQL, Scala, or other code from the logical plan
     * @return
     */
-  def codeGenPhases: List[Phase] = List(ExecutionPlanner, ExecutionPlanRewriter)
+  def codeGenPhases: List[Phase] = List(ExecutionPlanner)
 
   def allPhases: List[List[Phase]] = List(analysisPhases, transformPhases, codeGenPhases)
 
@@ -105,7 +114,17 @@ case class CompilerOptions(
     // reported as warning-level diagnostics
     failOnTypeErrors: Boolean = false,
     // Whether the host can run the query on another engine, so that errors can suggest one
-    hasOtherEngines: Boolean = true
+    hasOtherEngines: Boolean = true,
+    // Whether compiling may read the footers of the remote files that the context unit reaches
+    typeRemoteFiles: Boolean = false,
+    // Files in the source folders that define a connector's tables, which aren't queries
+    schemaFiles: Seq[String] = Nil,
+    // Whether to compile the units that have only queries when a query has a `test`
+    compileTestQueries: Boolean = false,
+    // The folder whose wvlet.json declares the variables. The first source folder by default
+    projectFolder: Option[String] = None,
+    // The values that replace the defaults of the project's variables, as text
+    variableValues: Map[String, String] = Map.empty
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -114,9 +133,33 @@ case class CompilerOptions(
     hasOtherEngines
   )
 
+  /** Set to true only in a host that runs every unit it compiles: compiling then sends requests */
+  def withTypeRemoteFiles(typeRemoteFiles: Boolean): CompilerOptions = copy(typeRemoteFiles =
+    typeRemoteFiles
+  )
+
+  /** Don't compile these files, from `Profile.schemaFiles` */
+  def withSchemaFiles(schemaFiles: Seq[String]): CompilerOptions = copy(schemaFiles = schemaFiles)
+
+  /** Read the variables of the project in `folder`, for a host without source folders */
+  def withProjectFolder(folder: String): CompilerOptions = copy(projectFolder = Some(folder))
+  def noProjectFolder(): CompilerOptions                 = copy(projectFolder = None)
+
+  /** Replace the defaults of the project's variables, from [[ProjectVariables.parseOverrides]] */
+  def withVariableValues(values: Map[String, String]): CompilerOptions = copy(variableValues =
+    values
+  )
+
+  /** Set to true in a host that runs the data tests of a project, not only its definitions */
+  def withCompileTestQueries(compileTestQueries: Boolean): CompilerOptions = copy(
+    compileTestQueries = compileTestQueries
+  )
+
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
   )
+
+end CompilerOptions
 
 class Compiler(
     val compilerOptions: CompilerOptions,
@@ -134,24 +177,46 @@ class Compiler(
   private lazy val presetLibraries: List[CompilationUnit] = CompilationUnit.stdLib
 
   // Compilation units in the given source folders (except preset-libraries)
-  def localCompilationUnits = listLocalCompilationUnits(compilerOptions.sourceFolders)
+  def localCompilationUnits: List[CompilationUnit] =
+    val all = compilationUnitCache.unitsIn(compilerOptions.sourceFolders)(releaseUnit)
+    if schemaFilePaths.isEmpty then
+      all
+    else
+      // Resolve a path only when the name matches, as this runs for each query
+      all.filterNot { u =>
+        val f = u.sourceFile.file
+        schemaFileNames(f.name) && schemaFilePaths(SourceIO.absolutePath(f.path))
+      }
 
-  private def listLocalCompilationUnits(sourceFolders: List[String]): List[CompilationUnit] =
-    val units = sourceFolders.flatMap { path =>
-      CompilationUnit.fromPath(path, compilationUnitCache)
-    }
-    // The catalog folder (the `wvlet catalog import` target, #1881) is always loaded so that
-    // schema-bound table types are available for offline query validation. The regular source
-    // scan may miss it: catalog/<name>/ subfolders have no source files at the top level
-    val catalogUnits = sourceFolders.flatMap { path =>
-      CompilationUnit.fromCatalogPath(s"${path}/catalog", compilationUnitCache)
-    }
-    (units ++ catalogUnits).distinctBy(_.sourceFile.file.path).sorted
+  private lazy val schemaFilePaths: Set[String] =
+    compilerOptions.schemaFiles.map(SourceIO.absolutePath).toSet
+
+  private lazy val schemaFileNames: Set[String] = schemaFilePaths.map(SourceIO.fileName)
 
   def compilationUnitsInSourcePaths = presetLibraries ++ localCompilationUnits
 
   def setDefaultCatalog(catalog: Catalog): Unit = globalContext.defaultCatalog = catalog
-  def setDefaultSchema(schema: String): Unit    = globalContext.defaultSchema = schema
+
+  /**
+    * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not
+    * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
+    */
+  def setAccessControl(
+      principal: Principal,
+      accessControl: AccessControl,
+      accessAudit: AccessAudit = AccessAudit.none
+  ): Unit = globalContext.setAccessControl(principal, accessControl, accessAudit)
+
+  /** The connection raw SQL reaches, named in access checks for `usage` on a connection */
+  def setDefaultConnectionName(name: String): Unit =
+    globalContext.defaultConnectionName = Some(name)
+
+  /** The catalogs each Snowflake or Trino connection serves, from `Profile.servedCatalogs` */
+  def setServedCatalogs(catalogs: Map[String, Set[String]]): Unit = globalContext.setServedCatalogs(
+    catalogs
+  )
+
+  def setDefaultSchema(schema: String): Unit = globalContext.defaultSchema = schema
 
   /**
     * Release a transient compilation unit (e.g. an in-memory LSP document snapshot) from this
@@ -159,6 +224,9 @@ class Compiler(
     * accumulate stale symbols that shadow workspace files
     */
   def releaseUnit(unit: CompilationUnit): Unit = globalContext.releaseUnit(unit)
+
+  /** The number of compilation units this compiler holds, the standard library's included */
+  def heldUnitCount: Int = globalContext.getAllContexts.size
 
   /**
     * Register a catalog under a connector name so queries can reference `<name>.<table>`. Engines
@@ -177,6 +245,15 @@ class Compiler(
       defaultSchema,
       catalogProvider
     )
+
+  /**
+    * Register a catalog whose tables the in-process wvlet engine reads, whatever engine is active
+    */
+  def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit = globalContext
+    .addHostedCatalog(name, catalog, defaultSchema)
+
+  /** The context of a unit that this compiler holds */
+  private[lang] def contextOf(unit: CompilationUnit): Context = globalContext.getContextOf(unit)
 
   def getDefaultCatalog: Catalog = globalContext.defaultCatalog
   def getDefaultSchema: String   = globalContext.defaultSchema
@@ -225,10 +302,15 @@ class Compiler(
     compileInternal(lst, Some(contextUnit))
 
   def compileInternal(
-      units: List[CompilationUnit],
+      givenUnits: List[CompilationUnit],
       contextUnit: Option[CompilationUnit]
   ): CompileResult =
     globalContext.setContextUnit(contextUnit)
+    val units =
+      if compilerOptions.typeRemoteFiles then
+        earlierUnitsWithRemoteFiles(givenUnits) ++ givenUnits
+      else
+        givenUnits
     val rootContext = globalContext.getRootContext
 
     debug(s"Compiling ${units.size} units")
@@ -247,7 +329,9 @@ class Compiler(
 
     // reload if necessary
     var refinedUnits = units.map { unit =>
-      if unit.needsRecompile then
+      if unit.needsRecompile || unit.isTypedWithRemoteFiles ||
+        unit.compiledVariables.exists(_ != globalContext.projectVariables)
+      then
         trace(s"Reloading ${unit.sourceFile.fileName} for recompilation")
         unit.reload()
       else
@@ -269,12 +353,30 @@ class Compiler(
       refinedUnits = phase.runOn(refinedUnits, rootContext)
 
     // Include failed compilation units to the report
-    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.find(_.isFailed)
+    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.filter(_.isFailed)
     val result         = CompileResult(reportingUnits, this, rootContext, contextUnit)
     result.reportErrorsInContextUnit
     result
 
   end compileInternal
+
+  /**
+    * The units of earlier statements, which are in no source folder, whose definitions read remote
+    * files: a statement that uses one needs the files' current columns
+    */
+  private def earlierUnitsWithRemoteFiles(units: List[CompilationUnit]): List[CompilationUnit] =
+    val known   = units.toSet
+    val earlier = globalContext
+      .getAllCompilationUnits
+      .filter { u =>
+        !u.isPreset && !known.contains(u) && u.sourceFile.isInMemory && u.hasDefinitions &&
+        (!u.isFailed || u.isTypedWithRemoteFiles)
+      }
+    if earlier.isEmpty then
+      Nil
+    else
+      val remote = UnitNames.readingRemoteFiles(earlier ++ units.filterNot(_.isPreset))
+      earlier.filter(remote.contains)
 
 end Compiler
 
@@ -307,6 +409,51 @@ case class CompileResult(
   def reportAllErrors: Unit =
     if hasFailures then
       throw failureException
+
+  /**
+    * Compile `unit` again, from the text it was compiled from, with the types that the remote files
+    * it can reach have now, for a host that compiled without them and is about to run `definition`
+    * of the unit, or one stage of that flow. None when what it runs reaches no remote file, or the
+    * unit doesn't compile with the types
+    */
+  def withRemoteTypes(
+      unit: CompilationUnit,
+      definition: ModelDef | FlowDef | Relation,
+      stage: Option[String] = None
+  ): Option[(CompileResult, CompilationUnit)] =
+    // Also the units without definitions, which `from 'query.wv'` reads
+    val others = context.global.getAllCompilationUnits.filterNot(u => u.isPreset || (u eq unit))
+    if !UnitNames.reachesRemoteFile(unit, definition, stage, others) then
+      None
+    else
+      // A compiler and units of its own: other parts of the units may be running
+      val fresh = Compiler(
+        compiler
+          .compilerOptions
+          .copy(
+            sourceFolders = Nil,
+            projectFolder = compiler
+              .compilerOptions
+              .projectFolder
+              .orElse(compiler.compilerOptions.sourceFolders.headOption)
+          )
+          .withTypeRemoteFiles(true)
+          .withCompileTestQueries(false)
+      )
+      fresh.setDefaultCatalog(compiler.getDefaultCatalog)
+      fresh.setAccessControl(context.global.principal, context.global.accessControl)
+      def copyOf(u: CompilationUnit): CompilationUnit =
+        val text = u.sourceFile.getContentAsString
+        CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))
+      val typed = copyOf(unit)
+      try
+        Some(fresh.compileMultipleUnits(others.map(copyOf), typed) -> typed)
+      catch
+        case e: WvletLangException if e.statusCode != StatusCode.QUERY_CANCELLED =>
+          debug(s"Can't type the remote files of ${unit.sourceFile.fileName}: ${e.getMessage}")
+          None
+
+  end withRemoteTypes
 
   /**
     * Extract compilation results for a specific file name

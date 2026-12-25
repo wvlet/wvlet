@@ -32,13 +32,16 @@ import scala.collection.mutable
   *     turns, nor by a new query that has just taken every thread. Each group's tasks run in FIFO
   *     order.
   *
+  * [[add]] and [[poll]] allocate what they need before they change the queue, so that one that runs
+  * out of memory leaves it as it was, and [[finished]] doesn't allocate.
+  *
   * Not thread-safe: the pool guards it with its lock. Tasks are not preempted, so the shares hold
   * over many tasks, not within one.
   *
   * With `coordinators`, run time is that of the groups' coordinator tasks
   * ([[TaskGroup.coordinatorNanos]]), kept apart from their pool tasks' run time
   */
-final class FairTaskQueue[T](
+class FairTaskQueue[T](
     levelThresholdNanos: IndexedSeq[Long] = FairTaskQueue.LevelThresholdNanos,
     levelShareRatio: Int = 2,
     coordinators: Boolean = false
@@ -86,10 +89,20 @@ final class FairTaskQueue[T](
 
   /** Queue a task of `group`, after its earlier queued tasks, at time `now` (nanoseconds) */
   def add(group: TaskGroup, task: T, now: Long): Unit =
-    val g = groups.getOrElseUpdate(group, GroupTasks(group))
-    if g.tasks.isEmpty then
-      enqueue(g, levelOf(g.runNanos(now)))
+    val known = groups.getOrElse(group, null)
+    val g     =
+      if known == null then
+        GroupTasks(group)
+      else
+        known
+    val level = levelOf(g.runNanos(now))
+    reserve(level)
+    val first = g.tasks.isEmpty
     g.tasks += task
+    if known == null then
+      groups.update(group, g)
+    if first then
+      enqueue(g, level)
     queued += 1
 
   /**
@@ -107,16 +120,17 @@ final class FairTaskQueue[T](
       // it was queued to move it down
       val actual = levelOf(g.runNanos(now))
       if actual != l then
+        reserve(actual)
         level.remove(i)
         enqueue(g, actual)
       else
-        val t = g.tasks.dequeue()
+        picked = Picked(g.tasks.head, g.group, l, now)
+        g.tasks.dequeue()
         queued -= 1
         if g.tasks.isEmpty then
           level.remove(i)
         g.running += 1
         g.runningStarts += now
-        picked = Picked(t, g.group, l, now)
     picked
 
   /** Account the run time of a task [[poll]] returned */
@@ -126,14 +140,15 @@ final class FairTaskQueue[T](
     else
       p.group.addRunNanos(nanos)
     levelTime(p.level) += nanos * weights(p.level)
-    groups
-      .get(p.group)
-      .foreach { g =>
-        g.running -= 1
-        g.runningStarts -= p.startNanos
-        if g.running == 0 && g.tasks.isEmpty then
-          groups.remove(p.group)
-      }
+    val g = groups.getOrElse(p.group, null)
+    if g != null then
+      g.running -= 1
+      g.runningStarts -= p.startNanos
+      if g.running == 0 && g.tasks.isEmpty then
+        groups -= p.group
+
+  // Make room for one more group at the level
+  private def reserve(level: Int): Unit = levels(level).sizeHint(levels(level).size + 1)
 
   private def enqueue(g: GroupTasks, level: Int): Unit =
     if levels(level).isEmpty then

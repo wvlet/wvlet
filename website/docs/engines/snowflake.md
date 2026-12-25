@@ -1,6 +1,10 @@
+---
+description: "Connect Wvlet to Snowflake with a profile in ~/.wvlet/profiles.json, using key-pair, access-token, or password authentication."
+---
+
 # Snowflake
 
-Wvlet supports connecting to Snowflake databases via JDBC. On the JVM CLI, the Snowflake JDBC driver is downloaded the first time you use Snowflake; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
+Run Wvlet queries on tables in Snowflake. Wvlet compiles each query to Snowflake SQL and sends it through JDBC. The JVM `wvlet` downloads the Snowflake JDBC driver the first time you use Snowflake. See [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
 
 ## Connecting to Snowflake
 
@@ -35,8 +39,8 @@ To connect to Snowflake, create a profile in `~/.wvlet/profiles.json`. The file 
 Then connect using the profile:
 
 ```bash
-$ wvlet repl -p snowflake
-wv>
+wvlet repl -p snowflake
+wvlet run -p snowflake -f report.wv
 ```
 
 ## Configuration Parameters
@@ -51,13 +55,16 @@ wv>
 - **schema**: The schema name (default: `PUBLIC`)
 - **properties.warehouse**: (Optional) The virtual warehouse to use
 - **properties.role**: (Optional) The role to use for the session
+- **properties.maxRemoteRows**, **shipRows**, **shipMaxRows**, **shipMaxBytes**, **stagingSchema**, **copyMaxRows**: (Optional) Limits for queries that join Snowflake tables with other connectors; see [Federated Queries](../usage/federated-queries-reference.md#connector-properties)
 
 ## Example Usage
 
-```sql
-wv> from information_schema.tables
-    where table_schema = 'PUBLIC'
-    select table_name, table_type
+List the tables of the `PUBLIC` schema:
+
+```wvlet
+from information_schema.tables
+where table_schema = 'PUBLIC'
+select table_name, table_type
 ```
 
 ## Notes
@@ -65,3 +72,8 @@ wv> from information_schema.tables
 - Snowflake uses `ARRAY_CONSTRUCT()` for array creation and `OBJECT_CONSTRUCT()` for object/map creation
 - Wvlet will automatically translate standard SQL constructs to Snowflake-compatible syntax
 - Ensure your Snowflake account has the appropriate permissions and network access configured
+
+## Next steps
+
+- [Run Wvlet Anywhere](./index.md): run the same query on another engine.
+- [Federated Queries](../usage/federated-queries.md): join Snowflake tables with files or other databases.

@@ -1,0 +1,58 @@
+from monitor.ci_runs where state != 'ended' select run_id, updated_at, state
+---
+append to monitor.ci_runs on run_id { from [[1, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'running', '', 8639400000, 8639400000, 8640000000], [3, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'ended', 'failure', 8639400000, 8639400000, 8640000000], [4, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'ended', 'skipped', 8639400000, 8639400000, 8640000000]] as t(run_id, repository, workflow, event, branch, commit_sha, title, attempt, state, conclusion, created_at, started_at, updated_at) }
+---
+append to monitor.ci_runs on run_id { from [[2, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 7, 1, 'waiting', '', 8639400000, 8639400000, 8640000000]] as t(run_id, repository, workflow, event, branch, commit_sha, title, pr, attempt, state, conclusion, created_at, started_at, updated_at) }
+---
+append to monitor.ci_jobs on job_id { from [[10, 1, 'CI', 'test', 1, 'r1', 'ubuntu-latest', 'running', '', 8639500000, 8639560000]] as t(job_id, run_id, workflow, name, attempt, runner, labels, state, conclusion, queued_at, started_at) }
+---
+append to monitor.ci_jobs on job_id { from [[11, 1, 'CI', 'late', 1, '', 'ubuntu-latest', 'waiting', '', 8639500000]] as t(job_id, run_id, workflow, name, attempt, runner, labels, state, conclusion, queued_at) }
+---
+append to monitor.ci_steps on job_id, number { from [[10, 1, 'Set up job', 'running', '', 8639560000], [11, 1, 'Set up job', 'waiting', '', 8639560000]] as t(job_id, number, name, state, conclusion, started_at) }
+---
+append to monitor.sources on name { from [['github', 'ci', true, 8640000000, 8640000000, '']] as t(name, kind, reachable, checked_at, last_seen_at, error) }
+---
+from monitor.sources where name = 'github' select synced_at
+---
+append to monitor.ci_runs on run_id { from [[1, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'running', '', 8639400000, 8639400000, 8640000000], [3, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'ended', 'failure', 8639400000, 8639400000, 8640000000], [4, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'ended', 'skipped', 8639400000, 8639400000, 8640000000]] as t(run_id, repository, workflow, event, branch, commit_sha, title, attempt, state, conclusion, created_at, started_at, updated_at) }
+---
+append to monitor.ci_runs on run_id { from [[2, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 7, 1, 'waiting', '', 8639400000, 8639400000, 8640000000]] as t(run_id, repository, workflow, event, branch, commit_sha, title, pr, attempt, state, conclusion, created_at, started_at, updated_at) }
+---
+append to monitor.sources on name { from [['github', 'ci', 8640000000]] as t(name, kind, synced_at) }
+---
+append to monitor.ci_logs on job_id { from monitor.ci_jobs where conclusion = 'failure' and ended_at > 8553600000 where job_id not in (from monitor.ci_logs select job_id) select job_id, state = 'requested', requested_at = 8640000000 }
+---
+from monitor.ci_logs where state = 'requested' select job_id order by job_id desc limit 20
+---
+append to monitor.ci_log_parts on job_id, part { from [[30, 0, 8640000000, '[31merror[0m: it''s broken
+']] as t(job_id, part, fetched_at, text) }
+---
+append to monitor.ci_logs on job_id { from [[30, 'stored', 8640000000, '', 1, false]] as t(job_id, state, fetched_at, error, parts, truncated) }
+---
+from monitor.ci_runs where state = 'ended' and (jobs_recorded_at is null or jobs_recorded_at < updated_at) and conclusion not in ('skipped', 'startup_failure', 'action_required', 'deleted') and run_id not in (0) select run_id, workflow, state, conclusion, updated_at, created_at order by created_at desc limit 60
+---
+append to monitor.ci_jobs on job_id { from [[30, 3, 'CI', 'test', 1, 'r1', 'ubuntu-latest', 'ended', 'failure', 8639500000, 8639560000, 8639960000], [31, 3, 'CI', 'lint', 1, 'r1', 'ubuntu-latest', 'ended', 'success', 8639500000, 8639560000, 8639960000]] as t(job_id, run_id, workflow, name, attempt, runner, labels, state, conclusion, queued_at, started_at, ended_at) }
+---
+append to monitor.ci_steps on job_id, number { from [[30, 1, 'Set up job', 'ended', 'failure', 8639560000, 8639570000], [31, 1, 'Set up job', 'ended', 'success', 8639560000, 8639570000]] as t(job_id, number, name, state, conclusion, started_at, ended_at) }
+---
+append to monitor.ci_runs on run_id { from [[3, 8640000000]] as t(run_id, jobs_recorded_at) }
+---
+from monitor.ci_runs where state = 'ended' and (jobs_recorded_at is null or jobs_recorded_at < updated_at) and conclusion not in ('skipped', 'startup_failure', 'action_required', 'deleted') and run_id not in (0, 3) select run_id, workflow, state, conclusion, updated_at, created_at order by created_at desc limit 60
+---
+append to monitor.ci_runs on run_id { from [[1, 'o/r', 'CI', 'push', 'develop', 'abc', 'It''s a "title" ✓', 1, 'ended', 'success', 8639400000, 8639400000, 8640030000]] as t(run_id, repository, workflow, event, branch, commit_sha, title, attempt, state, conclusion, created_at, started_at, updated_at) }
+---
+append to monitor.ci_jobs on job_id { from [[10, 1, 'CI', 'test', 1, 'r1', 'ubuntu-latest', 'ended', 'success', 8639500000, 8639560000, 8639960000], [11, 1, 'CI', 'late', 1, 'r1', 'ubuntu-latest', 'ended', 'success', 8639500000, 8639560000, 8639960000]] as t(job_id, run_id, workflow, name, attempt, runner, labels, state, conclusion, queued_at, started_at, ended_at) }
+---
+append to monitor.ci_steps on job_id, number { from [[10, 1, 'Set up job', 'ended', 'success', 8639560000, 8639570000], [11, 1, 'Set up job', 'ended', 'success', 8639560000, 8639570000]] as t(job_id, number, name, state, conclusion, started_at, ended_at) }
+---
+append to monitor.ci_runs on run_id { from [[1, 8640030000]] as t(run_id, jobs_recorded_at) }
+---
+append to monitor.sources on name { from [['github', 'ci', true, 8640000000, 8640000000, '']] as t(name, kind, reachable, checked_at, last_seen_at, error) }
+---
+from monitor.sources where name = 'github' select synced_at
+---
+append to monitor.ci_logs on job_id { from monitor.ci_jobs where conclusion = 'failure' and ended_at > 8553600000 where job_id not in (from monitor.ci_logs select job_id) select job_id, state = 'requested', requested_at = 8640000000 }
+---
+from monitor.ci_logs where state = 'requested' select job_id order by job_id desc limit 20
+---
+from monitor.ci_runs where state = 'ended' and (jobs_recorded_at is null or jobs_recorded_at < updated_at) and conclusion not in ('skipped', 'startup_failure', 'action_required', 'deleted') and run_id not in (0) select run_id, workflow, state, conclusion, updated_at, created_at order by created_at desc limit 60

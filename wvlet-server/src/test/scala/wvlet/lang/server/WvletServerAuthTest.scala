@@ -14,7 +14,10 @@
 package wvlet.lang.server
 
 import wvlet.lang.runner.TableRows
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 
@@ -84,6 +87,31 @@ class WvletServerAuthTest extends WvletDITest:
     get("/assets/no-such-file.js") shouldBe 404
     // An RPC route still requires POST
     get("/wvlet.lang.api.v1.frontend.FrontendApi/status") shouldBe 400
+    // The native protocol is POST only, and never answered by the web UI
+    get("/v1/statement") shouldBe 405
+    get("/v1/statement/q/s/batch/0") shouldBe 405
+  }
+
+  test("reject native protocol requests without a token") {
+    val client = WvletStatementClient(s"http://localhost:${dep[HttpServer].localPort}")
+    try
+      val e = intercept[WvletLangException](client.execute("select 1"))
+      e.statusCode shouldBe StatusCode.UNAUTHENTICATED
+    finally
+      client.close()
+  }
+
+  test("accept native protocol requests carrying the token") {
+    val client = WvletStatementClient(
+      s"http://localhost:${dep[HttpServer].localPort}",
+      token = Some(serverToken)
+    )
+    try
+      val r = client.execute("from [[1], [2]] as t(a)")
+      try r.rows.size shouldBe 2
+      finally r.close()
+    finally
+      client.close()
   }
 
 end WvletServerAuthTest

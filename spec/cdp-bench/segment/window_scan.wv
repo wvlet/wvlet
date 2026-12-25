@@ -1,0 +1,17 @@
+-- ---------------------------------------------------------------------------------------------
+-- Cart window: the latest add_to_cart in (cutoff - window_sec, cutoff] per key (a customer id,
+-- or the device id of an anonymous cart)
+-- ---------------------------------------------------------------------------------------------
+
+-- Recompute: scan the shared events in the window
+flow cdp_window_scan(cutoff: long, window_sec: long) = {
+  stage carts = from cdp.main.events
+    | where event_type = 'add_to_cart' and event_sec > cutoff - window_sec and event_sec <= cutoff
+        and (customer_id is not null or anonymous_id is not null)
+    | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value, event_sec
+  stage latest = from carts
+    | group by key_type, key_value
+    | agg event_sec.max as last_sec
+  stage publish_window = from latest save to cdp.main.cart_window
+}

@@ -86,7 +86,11 @@ class OperatorTypingConformanceTest extends UniTest:
     "boolean"        -> BooleanType,
     "string"         -> StringType,
     "short"          -> ShortType,
+    "json"           -> JsonType,
     "date"           -> DateType,
+    "timestamp"      -> TimestampType(TimestampField.TIMESTAMP, withTimeZone = false),
+    "time"           -> TimestampType(TimestampField.TIME, withTimeZone = false),
+    "duration"       -> DurationType,
     "decimal(10,2)"  -> DecimalType.of(10, 2),
     "decimal(20,4)"  -> DecimalType.of(20, 4),
     "decimal(30,0)"  -> DecimalType.of(30, 0),
@@ -142,15 +146,23 @@ class OperatorTypingConformanceTest extends UniTest:
 
   test("arithmetic follows the model") {
     val all = cases("arithmetic")
-    all.size shouldBe arithmeticOps.size * types.size * types.size
+    // Each case once for a flow and once for a SQL unit
+    all.size shouldBe 2 * arithmeticOps.size * types.size * types.size
     all.foreach { c =>
       val op   = arithmeticOps.getOrElse(c.str("op"), fail(s"Unknown operator ${c.str("op")}"))
-      val clue = s"${c.str("left")} ${c.str("op")} ${c.str("right")}"
+      val sql  = c.str("unit") == "sql"
+      val clue = s"${c.str("unit")}: ${c.str("left")} ${c.str("op")} ${c.str("right")}"
       (
         clue,
-        describe(TyperRules.arithmeticType(op, tpe(c.str("left")), tpe(c.str("right"))))
+        describe(TyperRules.arithmeticType(op, tpe(c.str("left")), tpe(c.str("right")), sql))
       ) shouldBe (clue, c.str("result"))
     }
+  }
+
+  test("an exact division follows the model") {
+    replayPairs("division", "/")(
+      TyperRules.arithmeticType(BinaryExprType.Divide, _, _, exactDivision = true)
+    )
   }
 
   test("equality follows the model") {

@@ -1,0 +1,11 @@
+-- The devices each erased customer was seen on up to its request, with the latest request's time
+model cdp_auto_erased_devices with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_deliveries as d
+  | join cdp.main.erasures as x on d.customer_id = x.customer_id
+  | where d.anonymous_id is not null and d.arrival_sec <= x.erased_sec
+  | select d.anonymous_id as anonymous_id, x.erased_sec as erased_sec
+  | group by anonymous_id
+  | agg erased_sec.max as erased_sec
+}

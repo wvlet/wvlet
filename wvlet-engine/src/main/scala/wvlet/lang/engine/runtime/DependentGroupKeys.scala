@@ -390,7 +390,7 @@ object DependentGroupKeys extends Pass:
         }
       val kept = mutable.Set.from(a.keys.indices)
       order.foreach { i =>
-        val rest = kept - i
+        val rest = kept.diff(Set(i))
         if rest.nonEmpty && lineage.determines(rest.flatMap(plain).toSet, srcs(i).get) then
           kept -= i
       }

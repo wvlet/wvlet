@@ -1,0 +1,30 @@
+-- When each identifier was first seen: a CRM record's creation time, or the event time of an
+-- accepted event; the earliest wins. A late event can move an identifier's first sight earlier.
+flow cdp_unify_first_seen = {
+  stage seen = from cdp_crm
+    | select 'c:' + customer_id as node, created_at.to_timestamp.to_unixtime as seen_sec
+    concat {
+      from cdp_crm
+      | where email is not null
+      | select 'e:' + email as node, created_at.to_timestamp.to_unixtime as seen_sec
+    }
+    concat {
+      from cdp_crm
+      | where phone is not null
+      | select 'p:' + phone as node, created_at.to_timestamp.to_unixtime as seen_sec
+    }
+    concat {
+      from cdp.main.events
+      | where customer_id is not null
+      | select 'c:' + customer_id as node, event_sec as seen_sec
+    }
+    concat {
+      from cdp.main.events
+      | where anonymous_id is not null
+      | select 'd:' + anonymous_id as node, event_sec as seen_sec
+    }
+  stage first_seen = from seen
+    | group by node
+    | agg seen_sec.min as first_seen_sec
+  stage publish_first_seen = from first_seen save to cdp.main.unify_first_seen
+}

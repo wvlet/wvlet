@@ -1,0 +1,1 @@
+{"policy":{"days":0.0,"versions":3,"dropped_days":7.0},"branches":{"01ma2tbkbm9n5kjm1epybjc397":{"floor":18,"tables":[["10.0.0",11]],"retired_bytes":4100,"retired_files":6},"main":{"floor":49,"tables":[["39.0.0",14],["49.0.0",14],["50.0.0",14]],"retired_bytes":9534,"retired_files":15}}}

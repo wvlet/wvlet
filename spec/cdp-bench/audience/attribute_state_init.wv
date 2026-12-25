@@ -1,0 +1,10 @@
+-- The initialization phase of L1 (the backfill): after the full partials of the snapshot, keep
+-- those of the all-time attributes as attribute_state
+flow cdp_attribute_state_init = {
+  stage defs = from cdp.main.computed_attribute_defs
+    | where window_sec = 0
+  stage state = from cdp.main.attribute_partials as p
+    | join defs as d on p.attribute = d.attribute
+    | select p.attribute, p.profile_id, p.key, p.n, p.total, p.first_sec, p.last_sec
+  stage publish_state = from state save to cdp.main.attribute_state
+}

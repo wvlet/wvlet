@@ -1,0 +1,31 @@
+-- Turn the partials of attribute_partials into the values of attributes_finalized
+flow cdp_attributes_finalize = {
+  stage defs = from cdp.main.computed_attribute_defs
+  stage partials = from cdp.main.attribute_partials as p
+    | join defs as d on p.attribute = d.attribute
+    | select p.attribute, d.function, p.profile_id, p.key, p.n, p.total, p.first_sec,
+        p.last_sec
+  stage scalar = from partials
+    | where function != 'most_frequent'
+    | group by attribute, function, profile_id
+    | agg n.sum as n, total.sum as total, first_sec.min as first_sec,
+        last_sec.max as last_sec, _.count as keys
+    | select profile_id, attribute,
+        if function = 'count' then n
+        else if function = 'sum' then total
+        else if function = 'first_time' then first_sec
+        else if function = 'last_time' then last_sec
+        else keys as num_value,
+        '' as text_value
+  stage frequent = from partials
+    | where function = 'most_frequent'
+    | group by attribute, profile_id, key
+    | agg n.sum as n
+    | select profile_id, attribute,
+        row_number() over (partition by profile_id, attribute order by n desc, key) as pos,
+        n, key
+    | where pos = 1
+    | select profile_id, attribute, n as num_value, key as text_value
+  stage computed = merge scalar, frequent
+  stage publish_computed = from computed save to cdp.main.attributes_finalized
+}

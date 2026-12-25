@@ -16,12 +16,17 @@ package wvlet.lang.ui.playground
 import org.scalajs.dom
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.lsp.StdLibIndex
-import wvlet.lang.ui.component.monaco.MonacoEditor
+import wvlet.lang.ui.component.editor.WvletSyntax
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
+import wvlet.uni.text.syntax.CompletionKind
+import wvlet.uni.text.syntax.HoverInfo
+import wvlet.uni.text.syntax.Language
+import wvlet.uni.text.syntax.LanguageSupport
+import wvlet.uni.text.syntax.CompletionItem as UniCompletionItem
 import wvlet.uni.ui.Button
 import wvlet.uni.ui.ButtonSize
 import wvlet.uni.ui.ButtonVariant
@@ -52,37 +57,70 @@ object PlaygroundUI extends LogSupport:
     // Links in text cells (#example=..., #function=...) open in place
     dom.window.addEventListener("hashchange", (_: dom.Event) => state.openFromHash())
 
+  /** Hover tooltips and completion in the playground's Wvlet editors */
+  private def registerEditorServices(state: PlaygroundState): Unit =
+    CodeEditor.wvlet = wvletLanguage(state.engine, state.definitionsAbove)
+
   /**
-    * Hover tooltips and completion in the Wvlet editors: column types and stdlib function docs from
-    * the language server's providers, compiled against the current TPC-H tables
+    * The Wvlet language of an editor with hover tooltips and completion: column types and stdlib
+    * function docs from the language server's providers, compiled against `engine`'s TPC-H tables.
+    * The docs site's editors use it too (wvlet-ui-docs-runner).
+    *
+    * @param definitions
+    *   the definitions the edited text can use, e.g. those of the cells above
     */
-  private def registerEditorServices(state: PlaygroundState): Unit = MonacoEditor
-    .registerLanguageServices(
-      (text, offset) =>
-        state
-          .engine
-          .hover(text, offset)
-          .map { h =>
-            js.Dynamic
-              .literal(
-                content = h.content,
-                startLine = h.startLine,
-                startColumn = h.startColumn,
-                endLine = h.endLine,
-                endColumn = h.endColumn
+  def wvletLanguage(engine: => PlaygroundEngine, definitions: => Seq[String] = Nil): Language =
+    val support =
+      new LanguageSupport:
+        override def triggerCharacters: Set[Char] = Set('.')
+
+        override def hover(text: String, offset: Int): Rx[Option[HoverInfo]] = Rx.const(
+          engine
+            .hover(text, offset)
+            .map { h =>
+              HoverInfo(h.content).withRange(
+                offsetOf(text, h.startLine, h.startColumn),
+                offsetOf(text, h.endLine, h.endColumn)
               )
-          }
-          .orNull,
-      (text, offset) =>
-        js.Array(
-          state
-            .engine
-            .complete(text, offset, state.definitionsAbove)
-            .map(i => js.Dynamic.literal(label = i.label, kind = i.kind, detail = i.detail))*
-        ),
-      // Member functions of the standard library, colored as calls after a dot
-      js.Array(StdLibIndex.allFunctions.filter(_.ownerType.nonEmpty).map(_.name).distinct.sorted*)
-    )
+            }
+        )
+
+        override def complete(text: String, offset: Int): Rx[Seq[UniCompletionItem]] =
+          // A function with arguments is inserted as a call with the cursor in its parentheses,
+          // unless it already has them
+          val isCalled = offset < text.length && text.charAt(offset) == '('
+          Rx.const(
+            engine
+              .complete(text, offset, definitions)
+              .map { i =>
+                val item = UniCompletionItem(i.label, CompletionKind.fromLsp(i.kind), i.detail)
+                if i.kind == CompletionKind.Function.lsp && i.detail.startsWith("(") && !isCalled
+                then
+                  item.withInsertText(s"${i.label}($$0)")
+                else
+                  item
+              }
+          )
+
+    // Member functions of the standard library, colored as calls after a dot
+    val memberFunctions = StdLibIndex.allFunctions.filter(_.ownerType.nonEmpty).map(_.name).toSet
+    WvletSyntax.language(memberFunctions, support)
+
+  end wvletLanguage
+
+  /** The 0-origin offset of a 1-origin line and column */
+  private def offsetOf(text: String, line: Int, column: Int): Int =
+    var off = 0
+    var l   = 1
+    while l < line && off < text.length do
+      val nl = text.indexOf('\n', off)
+      off =
+        if nl < 0 then
+          text.length
+        else
+          nl + 1
+      l += 1
+    math.min(text.length, off + column - 1)
 
 end PlaygroundUI
 

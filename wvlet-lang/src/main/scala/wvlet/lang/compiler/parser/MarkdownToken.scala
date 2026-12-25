@@ -48,21 +48,22 @@ enum MarkdownToken(val tokenType: TokenType, val str: String):
   * TokenTypeInfo typeclass implementation for MarkdownToken
   */
 given TokenTypeInfo[MarkdownToken] with
-  override def empty: MarkdownToken                        = MarkdownToken.EMPTY
-  override def errorToken: MarkdownToken                   = MarkdownToken.ERROR
-  override def eofToken: MarkdownToken                     = MarkdownToken.EOF
-  override def identifier: MarkdownToken                   = MarkdownToken.TEXT
-  override def findToken(s: String): Option[MarkdownToken] = None
-  override def integerLiteral: MarkdownToken               = MarkdownToken.TEXT
-  override def longLiteral: MarkdownToken                  = MarkdownToken.TEXT
-  override def decimalLiteral: MarkdownToken               = MarkdownToken.TEXT
-  override def expLiteral: MarkdownToken                   = MarkdownToken.TEXT
-  override def doubleLiteral: MarkdownToken                = MarkdownToken.TEXT
-  override def floatLiteral: MarkdownToken                 = MarkdownToken.TEXT
-  override def commentToken: MarkdownToken                 = MarkdownToken.TEXT
-  override def docCommentToken: MarkdownToken              = MarkdownToken.TEXT
-  override def singleQuoteString: MarkdownToken            = MarkdownToken.TEXT
-  override def doubleQuoteString: MarkdownToken            = MarkdownToken.TEXT
-  override def tripleQuoteString: MarkdownToken            = MarkdownToken.TEXT
-  override def whiteSpace: MarkdownToken                   = MarkdownToken.WHITESPACE
-  override def backQuotedIdentifier: MarkdownToken         = MarkdownToken.TEXT
+  override def empty: MarkdownToken                            = MarkdownToken.EMPTY
+  override def errorToken: MarkdownToken                       = MarkdownToken.ERROR
+  override def eofToken: MarkdownToken                         = MarkdownToken.EOF
+  override def identifier: MarkdownToken                       = MarkdownToken.TEXT
+  override def unknownSymbol: MarkdownToken                    = MarkdownToken.TEXT
+  override val keywordsAndSymbols: KeywordTable[MarkdownToken] = KeywordTable(Nil)
+  override def integerLiteral: MarkdownToken                   = MarkdownToken.TEXT
+  override def longLiteral: MarkdownToken                      = MarkdownToken.TEXT
+  override def decimalLiteral: MarkdownToken                   = MarkdownToken.TEXT
+  override def expLiteral: MarkdownToken                       = MarkdownToken.TEXT
+  override def doubleLiteral: MarkdownToken                    = MarkdownToken.TEXT
+  override def floatLiteral: MarkdownToken                     = MarkdownToken.TEXT
+  override def commentToken: MarkdownToken                     = MarkdownToken.TEXT
+  override def docCommentToken: MarkdownToken                  = MarkdownToken.TEXT
+  override def singleQuoteString: MarkdownToken                = MarkdownToken.TEXT
+  override def doubleQuoteString: MarkdownToken                = MarkdownToken.TEXT
+  override def tripleQuoteString: MarkdownToken                = MarkdownToken.TEXT
+  override def whiteSpace: MarkdownToken                       = MarkdownToken.WHITESPACE
+  override def backQuotedIdentifier: MarkdownToken             = MarkdownToken.TEXT

@@ -7,7 +7,8 @@ This page owns the spec-driven test layout, the CI ratchets outside the engine, 
 `.wv` and `.sql` files under `spec/` are executable test cases, run by the spec runners in `wvlet-runner` and parsed by the parser specs in `wvlet-lang`.
 
 - `spec/basic/`: core functionality. `spec/neg/`: expected compilation or execution errors. `spec/cdp_*/`: Customer Data Platform behavior.
-- `spec/tpch/`, `spec/tpcds/`: benchmark queries in Wvlet. `spec/tpcds/*.wv` is generated from `spec/sql/tpc-ds/*.sql`: `./sbt "langJVM/Test/runMain wvlet.lang.compiler.codegen.TPCDSWvletSpecGenerator"`.
+- `spec/incremental/`: incremental models that `IncrementalRandomCheckTest` checks against full rebuilds under random source changes; see [incremental models](incremental.md#gates).
+- `spec/tpch/`, `spec/tpcds/`: benchmark queries in Wvlet. `spec/tpcds/*.wv` is generated from `spec/sql/tpc-ds/*.sql`: `./sbt "langJVM/Test/runMain wvlet.lang.compiler.codegen.TPCDSWvletSpecGenerator"`. `EngineTPCDSTest` fails when a query returns other rows than its SQL.
 - `spec/snowflake-sql/`: the golden Snowflake SQL of the stdlib specs; see [stdlib](stdlib.md#snowflake-variants).
 - `spec/sql/basic/`, `spec/sql/tpc-h/`, `spec/sql/tpc-ds/`: SqlParser tests. They run against DuckDB, so use `VALUES` instead of tables that do not exist.
 
@@ -19,20 +20,38 @@ test _.size should be 10
 test _.columns should contain 'user_id'
 ```
 
-A test that can't be evaluated (an unsupported expression, incomparable values, no query result, truncated rows) fails, so a passing test is always a comparison that was made. Each `spec/neg` file starts with `-- error: CODE text`: the status code it must fail with, and a part of the message.
+A test that can't be evaluated (an unsupported expression, incomparable values, no query result, truncated rows) fails, so a passing test is always a comparison that was made. Each `spec/neg` file starts with `-- error: CODE text`: the status code it must fail with, and a part of the message. `spec/engine-neg/` does the same on the wvlet engine.
 
 Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic:hello.wv"` (wildcards like `query*.wv` work); parse one with `./sbt "langJVM/testOnly *ParserSpecBasic -- spec:basic:query.sql"` or `*ParserSpecSqlBasic -- spec:sql:basic:query.sql`. TPC-DS runs with `*RunnerSpecTPCDS` (Wvlet) and `*RunnerSpecSqlTPCDS` (SQL, full compile plus DuckDB execution).
 
 ## Ratchets and gates
 
 - Typing coverage over spec/basic: `./sbt "langJVM/testOnly *TyperCoverageCheck"`. Raise its thresholds when type resolution improves; never lower them. A new spec/basic file can fail it, so type the expression at its source.
-- The npm CLI (`sdks/cli-node`) bundles libduckdb through `@duckdb/node-bindings-*` optional dependencies pinned to the same DuckDB release as `DUCKDB_JDBC_VERSION`. Bump them together with duckdb_jdbc; `pnpm --filter @wvlet/cli test` fails on drift.
+- The npm CLI (`sdks/cli-node`) bundles no DuckDB. The Scala.js CI job runs the koffi DuckDB tests of wvlet-lang against a libduckdb installed from the DuckDB release named in `DUCKDB_VERSION`.
 - Agent docs and the bundled skill have their own snippet and freshness tests; see [agent docs](agent-docs.md).
+- Flow examples: `./sbt "runnerJVM/testOnly *FlowDocExamples*"` compiles every `wvlet` block of `website/docs/syntax/flow.md` and runs it on DuckDB, the Wvlet engine (Iceberg and L-Store), and an embedded Trino, checking the state of every stage. An example that reads a new table needs that table in `FlowDocExamples.tables`, and a stage that is meant to be skipped goes in `skippedStages`. Examples with activities or `sh` stages are only compiled.
+- Runnable docs examples: `./sbt "docsRunner/testOnly *DocExamplesTest"` runs every ```` ```wvlet run ```` block under `website/docs` (embedded at build time by `docExamplesGen`) on `PlaygroundEngine`, the engine the site runs them on, and fails on a compile or run error, a failing `test` line, or a file it can't read. It runs in the Scala.js job, which `website/docs/**` changes trigger. Mark a block `run` only when it runs on the TPC-H tables (`nation`, `tpch.tiny.customer`) or inline values and returns rows.
 - Compiler performance: compare before and after with `WVLET_TYPER_BENCH=1 ./sbt "langJVM/testOnly *TyperBench"` (a log-only timing probe, ignored without the variable).
+
+## Flow state stores
+
+Every `FlowRunStore` test extends `FlowRunStoreSuite` and every `ItemStore` test extends `ItemStoreSuite` (`wvlet-runner`, JVM). The suites hold the contract: atomic saves, run-slot claims across processes, attempt fencing, run ownership, leases, and cancellation requests. A test class of its own holds only a backend's schema and migrations, so put a rule all backends keep in the suite.
+
+- A new `ItemStore` also joins `withStores` of `ActivityModelConformanceTest`, which replays the [Lean model](formal-verification.md).
+- The file run store keeps slot limits and lease refreshes atomic only within one store object (`claimsAcrossStores = false`).
+- Gate: `./sbt "runnerJVM/testOnly *FlowRunStoreTest *FlowRunRegistryTest *ItemStoreTest *ActivityModelConformanceTest"`. The PostgreSQL tests skip when the embedded server can't start.
+
+## L-Store on an S3 API
+
+`S3CompatibleStoreTest` (engine, JVM) runs L-Store against a real S3 API: conditional puts with racing writers, commits of catalogs racing on one log, open and commit without listing (from a root and after truncation), expiry, and garbage collection. It runs only when `WVLET_LSTORE_S3_TEST` (`s3://bucket/prefix`) and `WVLET_LSTORE_S3_ENDPOINT` are set, with credentials from the AWS environment, and deletes what it writes.
+
+- CI's "L-Store on S3" job runs it against [versitygw](https://github.com/versity/versitygw) (an S3 gateway over a local folder, pinned by version and SHA-256 in `test.yml`) when L-Store, the build, or the workflow changes. It fails if the test skips. MinIO no longer publishes binaries or images.
+- Locally: start a versitygw release binary with `ROOT_ACCESS_KEY=k ROOT_SECRET_KEY=s versitygw --port 127.0.0.1:7070 posix <dir>` and `mkdir <dir>/lstore-test`, then run `AWS_ACCESS_KEY_ID=k AWS_SECRET_ACCESS_KEY=s AWS_REGION=us-east-1 WVLET_LSTORE_S3_TEST=s3://lstore-test/ci WVLET_LSTORE_S3_ENDPOINT=http://127.0.0.1:7070 ./sbt "engineJVM/testOnly *S3CompatibleStoreTest"` (unset `AWS_PROFILE`).
+- Timing and real AWS buckets are `ObjectStoreProbeTest`'s; see [the engine page](engine.md).
 
 ## Verification modes
 
-`VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) in the same order of the ORDER BY columns, and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`).
+`VerificationModesTest` (JVM) reruns spec/basic and TPC-H in other execution modes: parallel at any size, hash joins that stop after every 2 pairs (`wvlet.engine.joinStepPairs`, for tests only), sequential, spilling, without pruning, unoptimized, with random sets of optimizations off, and over other Parquet layouts. Each result must have the same raw values as the default mode (`RawRows`: types, value classes, scales, the sign of zero) in the same order of the ORDER BY columns, and the same rows as DuckDB. Each select item or aggregate computed alone must equal its column of the whole query (`Decomposition`, both without a LIMIT at the end).
 
 - The report in `target/verification-modes/` counts, per mode, the queries compared, compared with the default mode only (DuckDB rejects them), empty, skipped with a reason, and failed. The floors on compared queries only go up.
 - A failure prints the mode's disabled optimizations (`WVLET_ENGINE_OPTIMIZER_DISABLED` takes the same names), properties, and spill threshold.
@@ -44,6 +63,7 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 `GeneratedQueryTest` (JVM) generates queries over tables of edge values (`generated/`), runs them on the engine and on DuckDB, and compares the rows. The expected rows come from `OracleSql`, which shares no code with Wvlet, so a wrong parse or binding can't hide on both sides. Routes: `flow` and `sql` run text on the engine, inline and over Parquet; `gensql` runs the SQL generated from the flow on DuckDB.
 
 - PRs run only the first 300 fixed seeds, 40 of `SharingGenerator`, and 20 each of two families of correlated subqueries, the known differences, and the seeded faults. The full run (6,100 fixed seeds with the floors, then 20,000 fresh ones) is too heavy for PRs: `generated-queries.yml` runs it nightly on main and on dispatch (`gh workflow run generated-queries.yml --ref <branch>`), and it isn't part of "CI passed". Dispatch it, or run `WVLET_DIFF_FULL=1 ./sbt "engineJVM/testOnly *GeneratedQueryTest"`, for a change of the parser, typer, SQL generator, optimizer, or engine, and for a new rule or floor of the suite.
+- `GeneratedFlowTest` is a seed family of its own for the forms only flow has: models with arguments, vals, defs, fragments, methods, interpolated strings, and operators in any order. `FlowProgram` is the program with both its flow text (`FlowPrinter`) and its meaning as a `Query`, which `OracleSql` prints, so the expected rows depend on nothing Wvlet resolves. The names come from a small pool, so that a column, a val, a parameter, and an alias often share one. A seed has four programs, and the first that returns rows runs. PRs run 100 seeds and one seeded fault per kind of mistake (`FlowFaults`); the nightly run has 3,000 fixed seeds with a floor per form, then 5,000 fresh ones. The environment variables are the same, and the report is `flow-report.txt`.
 - `WVLET_DIFF_CASES=20000` runs fresh seeds, and `WVLET_DIFF_SEED=<n>` replays one. A failure prints the reduced query and rows, both results, and the replay command; the report in `target/generated-queries/` counts every outcome.
 - Only "compared" is evidence. Empty and all-NULL results, queries both reject, forms a language lacks, time-outs, and queries on which DuckDB disagrees with itself when its optimizer is off are counted apart. One side failing, and rows or column types differing, fail the test. Doubles must match exactly, except the results of `avg` and `/`.
 - `KnownDifferences` holds the shapes the generator avoids. Each has fixed queries that must still differ exactly as recorded, so a fix fails the test until its entry and rule are removed. Adding an entry, or accepting a mismatch any other way, needs the maintainer's approval.
@@ -51,6 +71,8 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - `FeatureFloors` holds the fewest non-empty comparisons per feature; they only go up. Only a cast or an operation alone in a select list, and casts under min or max, over one table without a filter (`mayFail`), may fail on both sides, and only on a value.
 - Four families of queries: seeds below 3,700 are of `QueryGenerator` alone and keep their queries, and from there on every even seed is of `SharingGenerator`. It puts an expression and near misses of it (one thing changed, at any depth) where an engine may merge them: aggregates and FILTER, group keys, windows, OR branches, readers of one CTE, subqueries over one table. A new place where the engine matches expressions gets its shape there. One in ten of the odd seeds from there on is of `SharingGenerator.correlated`: correlated scalar subqueries of at most one row, where an item without an aggregate is NULL over no rows and an aggregate has its value over none. A scalar subquery needs `Query.isAtMostOneRow`, also while a failure is reduced: several rows are an error. Another one in ten is of `SharingGenerator.aggregated`: scalar subqueries and EXISTS whose item is an expression over an aggregate, some correlated by a constant. Damaged SQL is of the first family only.
 - A new node of the query AST goes into `OracleSql`, `PlainSql`, and `WvletFlow`, and gets a seeded fault in `SeededFaults` when its meaning can be dropped.
+- `MetamorphicOracleTest` checks the same queries against themselves on each route, so it also holds where DuckDB can't be the reference: TLP (a query without its WHERE returns the rows of `where p`, `where not p`, and `where p is null` together; plain selections only) and NoREC (`count(*)` of `where p` equals the rows whose projected `p` is true). A violation counts only when DuckDB keeps the relation on the same parts; parts that fail are counted, not failed, since `GeneratedQueryTest` judges errors. PRs run the seeds `GeneratedQueryTest` runs on PRs; the nightly run takes every fixed seed and 5,000 fresh ones.
+- `RuleAblationTest` runs the same queries with every optimizer rule on and with the rules that fired on the plan turned off (and the rules that need them, read from "Needs `x`" in `OptimizerOptions.scala`), on the flow and sql routes. Other rows fail the test, which names the smallest set of rules that changes them (`Reduce.ddmin`) and the side DuckDB disagrees with; so does a query that runs only with the rules on (not a time-out, nor a value error of a query that may fail on one). Queries with LIMIT are skipped. PRs run the first 300 seeds, 40 of `SharingGenerator`, and 20 correlated ones; the nightly run takes every fixed seed.
 
 ## Wvlet corpus
 
@@ -88,6 +110,10 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Differences are listed one by one in `logic-tests/duckdb-known.tsv`, with their cause and a hash of the query and both results: a difference that changes is a new one. An entry that isn't seen any more fails, so a fix removes its entries in the same PR. `target/logic-tests/duckdb-differences.tsv` has every difference in that form, with the new ones marked, the SQL, and both results. Adding an entry needs the maintainer's approval.
 - Floors are in `duckdb-floors.tsv` and only go up. The whole corpus takes minutes: `WVLET_SLT_FULL=1 ./sbt "engineJVM/testOnly *DuckDBLogicTest"` (`WVLET_SLT_DUCKDB=<folder>` for a copy of `test/sql`). In the weekly workflow it is a job of its own (`-f corpus=DuckDB`).
 
+## OLTP simulation
+
+The OLTP simulator (`OltpSim`, `OltpSimulationTest`), its seed sets, and its sweeps are on the [OLTP page](oltp.md#simulation).
+
 ## Bug replay and mutants
 
 `replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; `--generated` runs only the generated queries, and counts only rows that differ or one side failing, and `--logic-tests sqlite,duckdb` runs only the sqllogictest corpora (with `--full` whole ones); see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
@@ -103,7 +129,7 @@ bench/run.py submit <name> cells.txt --kit <kit>           # time them; the same
 bench/run.py wait <name>                                   # fetch runs.tsv and verdict.tsv, exit with the result
 ```
 
-- Each JVM runs four engines, `off`, `off2`, `on`, `on2`, under the host's lock. The cell stays on one host; no number is compared across hosts. `EngineCellBench` runs one JVM.
+- Each JVM runs four engines, `off`, `off2`, `on`, `on2`, under the host's lock. The cell stays on one host; no number is compared across hosts. `EngineCellBench` (`wvlet-bench`) runs one JVM; the kit is `bench`'s class path.
 - Verdicts are computed (`judge`): an effect needs every JVM in the same direction, more than the A/A gap, and 5%. "path never ran": no counter or plan differs between on and off (`need=<counter>` names one that must be non-zero in an on run instead; `need=none` turns the check off). "no plans to compare": no counter moved and EXPLAIN failed at the cell's heap, so name a counter (`need`). "unclear: rerun with jvms=4": raise `jvms` in the cell and submit again with the same name.
 - The rows of every run are compared with DuckDB's; a cell in which a run was not compared is FAILED. `match_ties`, `order_unverified`, and `empty` are listed apart. Exit code 0: nothing slower; 1: slower; 2: FAILED (rows, error, out of memory, missing runs, foreign JVM) or no plans to compare; 3: the driver failed.
 - Hosts are in `~/.wvlet-bench/hosts.json` (or `WVLET_BENCH_HOSTS`), outside the repository: `{"gateway": <ssh name of the first host>, "hosts": [{"name", "ssh" (from the first host; empty for itself), "root", "java", "lock", "data": {"tpch-sf100": <folder>}}]}`. The first host is preferred and runs the driver. Parquet folders are `<root>/<suite>-sf<sf>` unless `data` names them.
@@ -115,24 +141,120 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 - Plain `test` in engine, lang, and runner can skip classes as cached; run gates and spec classes with `testOnly`.
 - Python SDK: quick tests run on every PR; full wheel tests run on tags, PRs labeled `test-wheels`, and a weekly schedule. Add the label for platform-specific changes.
 
+## Tests on another machine
+
+`scripts/remote-test` runs the tests of the working tree, uncommitted files included, on the ssh host named by `WVLET_TEST_HOST`. The host needs Linux, Docker, git, and Python 3. Use it before merging a PR into `develop`, and for suites too heavy for a laptop. No check requires it, so work goes on when the host is down.
+
+```bash
+export WVLET_TEST_HOST=<ssh host>
+scripts/remote-test 'runnerJVM/testOnly *FlowTest'   # sbt commands
+scripts/remote-test --full                           # format, compile, and CI's three "Scala 3" jobs
+```
+
+- `--full` compiles once, then runs the shards side by side with the selections of `test.yml`. It doesn't cover Scala.js, Scala Native, or the docs, which only full CI runs. Sources that passed aren't run again without `--force`.
+- Each step runs in a container without credentials, with a copy of the sources and of the caches. `fsync` does nothing in it (`libeatmydata`): thousands of small synced writes of the log store's tests took minutes, and up to three times as long beside other runs. The containers can reach the network, the local one included, so don't run code you wouldn't run on the host, such as a PR from a fork.
+- `config.json` in the host's folder (`~/wvlet-test`) sets `lock` and `slots`. Test runs hold the lock file shared (`flock -s`), up to `slots` at a time, and a benchmark holds it alone (`flock <lock> <command>`). A test run doesn't overtake a benchmark that waits. Don't wrap `remote-test` in `flock`.
+- **Through the job queue.** Set `WVLET_TEST_QUEUE` to the URL of a `wvlet server` that has the hosts among its [machines](jobs.md#tasks-on-machines), and `WVLET_TEST_MACHINES` to their names there with their ssh hosts, such as `m1=host1 m2=host2`. The run is then a task: it takes the first machine with room, says why it waits, `wvlet job list` shows it with the labels `branch`, `commit` (`-dirty` with uncommitted changes), and `tests`, and Ctrl-C cancels it. It asks for 6 CPUs and 16 GB, or 21 GB for `--full`. That is what a run uses, so three `--full` runs fit on a machine that offers 20 CPUs and 64 GB; the limits of its containers add up to more. `WVLET_TEST_MACHINE=m1` keeps it on one machine.
+  - The script first reads `~/.config/wvlet/remote-test.env` when there is one, so that every checkout on a computer uses the same queue. Write its lines as `: "${WVLET_TEST_QUEUE:=http://localhost:9191}"`, so that a variable set by the caller wins, and read the key from a file: `export WVLET_SERVER_TOKEN="${WVLET_SERVER_TOKEN:-$(cat <key file>)}"`. `WVLET_TEST_SETTINGS=/dev/null` ignores it.
+  - The sources go to every connected machine of the list before the run is submitted. A host that can't be reached after three tries is left out. Unless all machines of the server have the sources, the run is pinned to the least busy one that does.
+  - When the server is down or no runner is connected, it takes the lock of `WVLET_TEST_HOST` (default: the first host of the list) as before.
+- **From a flow.** [`at-commit`](../scripts/runner/at-commit) runs the same tests on the machine it is started on, for a pushed commit instead of the working tree. It is for tasks and for [`sh"..."` stages](jobs.md#flow-runs), which name a commit and have no checkout:
+
+  ```wvlet
+  flow test_commit(commit: string) with { concurrency: 2 } = {
+    stage full with { cpus: 6, memory: '21GB', timeout: 45m } = sh"at-commit ${commit} --full"
+  }
+
+  -- One command per suite; only those that failed run a second time
+  flow test_suites(commit: string) = {
+    stage suites = from [['langJVM/test'], ['runnerJVM/testOnly *Flow*']] as t(suite)
+    stage shard with { cpus: 6, memory: '16GB', timeout: 45m, retries: 1 } =
+      from suites | for each _.suite sh"at-commit ${commit} ${_.suite}"
+    stage failures if shard.failed = from shard | where state != 'succeeded'
+  }
+
+  -- Finds what fails only now and then
+  flow nightly with { schedule: cron('0 3 * * *'), timezone: 'UTC' } = {
+    stage full with { cpus: 6, memory: '21GB', timeout: 45m } = sh"at-commit develop --full --force"
+  }
+  ```
+
+  - Copy the script to a folder in the `PATH` of the runner's account. It takes `host.py` from the commit, so it rarely changes. It fetches the branches into the same `repo.git` that `remote-test` uses, and both skip a `--full` run of sources that passed.
+  - It refuses a commit that is on no branch of the repository. GitHub also serves the commits of forks by id, and those must not run on the machines.
+  - `at-commit --resolve <name>` only fetches a commit and prints its id, by the same rules.
+  - Give a commit id, not a branch, when several stages must test the same sources.
+  - Gate: `./sbt "server/testOnly *AtCommitTest"` (Linux only).
+- **Take the machine alone only for a timing that is published or decides something**, such as an A/B or a threshold. Builds, data generation, correctness sweeps, smoke tests, and a first look at whether a scale fits share it: `scripts/runner/share-machine <lock file> <command>`, or `wvlet job submit` without `--exclusive`. Say with `--cpus` and `--memory` what the command uses. Split a script that does both, so that it holds the machine alone only while it measures.
+- **Benchmarks through the queue** need the machine alone: `wvlet job submit --exclusive --name '<what it measures>' --label pr=<n> --time-limit 30m -C <checkout> '<command>'`. A script that locks the machine itself must lock `"$(scripts/runner/bench-lock <lock file>)"`, as `pg-host-bench.sh` and `cdp-bench-chunks` do. Otherwise it waits for the lock that its own task holds. `bench/run.py` measures on two hosts at once and takes their locks for each JVM, beside the queue. Without `-m` it takes the first free machine. Run both sides of an A/B in one task (see "Comparing separate tasks" below). Name a machine (`-m m1`) only for what exists on one, such as its GPU or a database loaded there, and for a published number, which names its host.
+- **A benchmark of commits on either machine:** [`scripts/remote-bench`](../scripts/remote-bench) needs no folder made by hand. It builds pushed commits and runs a command with each, in turns:
+
+  ```bash
+  scripts/remote-bench A=origin/develop B=HEAD --name 'q9 join order' --time-limit 15m -- \
+    'engine-bench tpch --sf 10 --data-dir $TPCH_SF10 --queries q9 --engine-only --heap 24g --out-dir $OUT'
+  ```
+
+  - It submits a build task for each connected machine, which shares it, and then the benchmark, which has the machine alone. The builds are older in the line, so no machine is kept free for a compiler. A finished build is used again.
+  - The output has the machine's name, the totals of each side, their ratio round by round, and the queries that moved by 5% or more in every round. It understands the reports of `engine-bench`, and compares the time of the whole command for others. The reports come back to `target/remote-bench/<job>`. A flow gets a JSON line per side, round, and query in `$WVLET_OUTPUT`.
+  - The tasks have the labels `tool=remote-bench`, `branch` (the current one), and `commit` (that of the last side).
+  - `--smoke` tries a command beside other work. Do this first, so that a typo doesn't cost a turn. `A=<commit> B=<commit>` with the same commit shows the noise.
+  - `-m <machine>-bench` uses the benchmark cores under the rule below.
+  - On a machine, [`bench-commits`](../scripts/runner/bench-commits) does the work. Copy it and `at-commit` to `~/.local/bin` of the runner's account. Its folder is `~/wvlet-bench`: `config.json` (`{"machine": <its name in the queue>, "java": <JDK folder>}`), `builds`, `results`, and `data`, where `data/tpch-sf10` becomes `$TPCH_SF10`. The data must be the same bytes on all machines (`SHA256SUMS` in each folder) and read-only. Builds that nobody used for 14 days and results of 30 days are deleted; only folders with its marker file are.
+  - `bench/run.py` stays the tool for toggles within one build.
+  - Gate: `./sbt "server/testOnly *BenchCommitsTest"` (Linux only).
+- **A change of the scanners or parsers** compares two builds with `engine-bench`:
+  - `parse-dump --out-dir <folder>` writes the tokens, plans, spans, and comments of every text under `spec/` and of the standard library. `diff` the files of both builds, made with the same `--spec` and `--stdlib`: only differences made on purpose may show.
+  - `parse` times the first pass in a new JVM, the warm parse, and the scan, with the bytes allocated per character. Prefix it with `taskset` on a machine with slower cores: it uses one thread. `CommentAttachmentTest` checks which node gets a comment.
+- **Comparing separate tasks.** Two machines of the same model, each alone, are as close as two tasks on one of them. On either, compare only the totals of a suite, and only for differences well above 5%. Single queries of the same build differ by 10% and more between tasks, so for those run both builds in one task and look at what moved in every round. This was measured with `engine-bench` on TPC-H and TPC-DS SF10, not with `cdp-bench` or other hardware. Published numbers keep their setup and name their host.
+- **An A/B can run beside tests**, on the machine's [benchmark cores](jobs.md#benchmark-cores): `-m <machine>-bench` instead of `--exclusive`. Only one that alternates both sides (A B A B …) for at least 5 rounds within one task and looks for a difference of 5% or more. A first look at a single number, a published number, and a closer comparison need the machine alone.
+  - The reason: beside `remote-test --full`, TPC-H SF10 took 3% longer on average, 5 to 8% while all three shards were busy, and 11% at worst. Alternating rounds meet the same load, so a build differed from itself by at most 2.9% over 5 rounds (109 timings on 2 runs, 2026-12-24).
+  - `cdp-bench` wasn't measured beside `--full`, so its timings need the machine alone.
+  - Compare such a timing only with others on the same cores: 10 of 20 cores took 24% longer. Throw a run away whose output ends with `DISTURBED`.
+  - `--full` fits its step limits on the other cores (`engine-io` took 14.9 of 18 minutes), and one runs beside a benchmark at a time.
+- An ARM host skips what has no ARM binaries. A pass there doesn't replace full CI.
+
 ## Test tiers
 
 Where a test runs depends on what only it can find and on what it costs:
 
-- **PR** ("CI passed", also on main): the default, and the only tier for a test that compares the engine's rows with an independent oracle, a ratchet, or a golden plan (one exception: the sample of `SqliteFlowLogicTest`, whose queries and rows `SqliteLogicTest` checks on PRs, so only a bug of the conversion or of flow typing waits for the daily run). The engine is tested on the JVM; on JS and Native its tests are compiled and linked but not run (`testOnly -wvlet.lang.engine.*`), and the runner's, CLI's, and playground's tests run it.
-- **Daily** (`daily-tests.yml`): the engine's shared tests on JS and Native, and the JVM tests tagged `Integration` (uni-test's tag, `test("name", Integration)`): suites that take Wvlet or SQL text through the compiler to the engine, and check only that queries run or return rows, that test a test suite, or that repeat a PR test's input by another route. `./sbt "projectJVM/testOnly * -- --tags integration"` runs them. Local `test` and `testOnly` run them too; only the PR job passes `--exclude-tags integration`. A suite's constructor runs even when its tests are excluded.
+- **Full CI** ("CI passed", on each PR into main and on `develop`): the default, and the only tier for a test that compares the engine's rows with an independent oracle, a ratchet, or a golden plan (one exception: the sample of `SqliteFlowLogicTest`, whose queries and rows `SqliteLogicTest` checks on PRs, so only a bug of the conversion or of flow typing waits for the daily run). The engine is tested on the JVM; on JS and Native its tests are compiled and linked but not run (`testOnly -wvlet.lang.engine.*`), and the runner's, CLI's, and playground's tests run it.
+- **Daily** (`daily-tests.yml`): the engine's shared tests on JS and Native, and the JVM tests tagged `Integration` (uni-test's tag, `test("name", Integration)`): suites that take Wvlet or SQL text through the compiler to the engine, and check only that queries run or return rows, that test a test suite, or that repeat a PR test's input by another route. `./sbt "projectJVM/testOnly * -- --tags integration"` runs them. Local `test` and `testOnly` run them too; only the PR jobs pass `--exclude-tags integration`. A suite's constructor runs even when its tests are excluded. The daily run also gives the SQL generated for Hive from `spec/sql/tpc-h`, `spec/sql/tpc-ds`, and table values to Hive's own parser (`HiveSyntaxTest`, which checks the syntax only and is pending elsewhere). Run it locally after a change of the SQL for Hive: `.github/scripts/fetch-hive-parser.sh target/hive-parser`, then `HIVE_PARSER_LIB=target/hive-parser JVM_OPTS="-Xmx4g --add-opens=java.base/java.net=ALL-UNNAMED" ./sbt "langJVM/testOnly *HiveSyntaxTest"`.
 - **Nightly or weekly** (`generated-queries.yml`, `logic-tests.yml`, `native.yml`): full corpora, fresh seeds, and all native platforms.
+- **Weekly on a Spark**: the cdp-bench tests that need `WVLET_CDP_BENCH_FULL=1`, which take too long for any CI job. They check correctness only, not speed. `WVLET_TEST_HOST=<ssh host> wvlet-bench/scripts/cdp-bench-weekly` runs each of them in its own [`remote-test`](#tests-on-another-machine), so none holds the host's lock for longer than 30 minutes. A test that fails, is skipped, or gives no result, for example because the host is down, opens the issue "Weekly cdp-bench tests failed" or comments on the open one. The machine that starts it needs a signed-in `gh`, and must be on; the test host needs no credentials. `--latest` is for a scheduled run in a clone of its own: it checks out `origin/develop` first, and also reports a run that couldn't start. A run ends after 24 hours at the latest. `--only <text> --dry-run` runs some of the tests without posting anything.
+- **Quarantined**: a test that fails on main by timing, not by a change, gets uni-test's `Flaky` tag (`test("name", Flaky)`), which reports its failure as skipped. The PR that tags it names a tracking item, and the PR that fixes the test removes the tag.
 
-A failure of a lower tier is found after the merge. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. Nothing reports the nightly and weekly runs. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
+A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). Where this page says what PRs run in `test.yml`, it means full CI.
+
+A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. Nothing reports the nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
+
+## develop and main
+
+PRs go to `develop`, except docs-only ones, and `main` is always a commit that passed full CI.
+
+- A PR into `develop` or a series' `topic/<name>` branch runs one job, "Develop check" (`develop.yml`): the format, and the JVM projects compiled with their tests. Workflows with path filters of their own (`native.yml`, `formal.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native or run any test, so run those your change can affect first.
+- A push to `develop` runs full CI (`test.yml`), one run at a time. PRs merged during a run are tested together by the next one. A run that hangs holds back every later one, so each of its jobs has a time limit.
+- A maintainer moves `main` by hand to the newest `develop` commit that passed. It is a fast-forward, so `main` needs no second run, and git refuses the push when `main` has a commit that `develop` lacks:
+
+```bash
+git fetch origin
+sha=$(gh run list -R wvlet/wvlet -w CI -b develop -e push -s success -L 1 --json headSha -q '.[0].headSha')
+git push origin "${sha:?no passing develop run}:refs/heads/main"
+```
+
+- Docs-only PRs (only `website/`, about what `main` already does) target `main`, which deploys the site (`website.yml`). Dependabot, Scala Steward, and forks open PRs into `main` too. They run full CI, whose path filters skip what a docs change can't affect.
+- After one of them is merged, `main` can't be fast-forwarded until it is merged into `develop` with a merge commit. A squash or a rebase of it doesn't help. `merge-main.yml` does that on each push to `main`: it runs "Develop check" on the merge commit in a `merge-main/<run id>` branch, whose push starts it since GitHub doesn't count a `workflow_dispatch` run as a required check, then pushes that same commit to `develop`. `main` can move again once a `develop` run that includes the merge passes.
+- `merge-main.yml` fails when `main` and `develop` conflict, when the check fails, or when the merge changes a workflow file, which its app may not push. Then merge by hand: open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
+- To move a PR from `main` to `develop`, change its base (`gh pr edit <n> --base develop`), then merge `origin/develop` into its branch and push. Without the push, GitHub keeps the merge with the old base, and the required "Develop check" doesn't start.
+- A failure on `develop` holds back every later PR. Fix it within about 30 minutes, or revert the PR that caused it.
 
 ## CI runner budget
 
-The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, shared by every PR and every push to main, so CI time is mostly time spent waiting for a runner. Keep the number of jobs per push low:
+The wvlet org's Free plan runs at most 20 GitHub-hosted jobs (5 macOS) at once, shared by every PR and every push to `develop` and main, so CI time is mostly time spent waiting for a runner. Keep the number of jobs per push low:
 
 - The main ruleset requires one status check, "CI passed" (the `ci_passed` job in `test.yml`). It fails when any job it `needs` failed or was cancelled; a job skipped by its path filter passes. `test.yml` calls the doc and VS Code workflows (`workflow_call`), so their jobs are part of it. A new PR check goes into `test.yml` or a workflow it calls, and into `ci_passed`'s `needs`, never into the ruleset.
-- `test.yml` and `native.yml` set `concurrency` keyed on the PR number with `cancel-in-progress` for `pull_request` events, so a rebase or new push cancels the older run. Runs on main and tags use `run_id` as their group, so they are never cancelled. A called workflow has no `concurrency` block: it shares the caller's `github.workflow`, so the same group would cancel the caller.
-- `native.yml` builds `wvcLib` on mac, linux-arm64, and Windows only in its nightly run and on manual dispatch. Pushes to main build linux-x64; PRs build linux-x64 only when they touch `wvc/`, `wvc-lib/`, `project/`, `*.sbt`, the Nix flake, or `SCALA_VERSION`. The "Scala Native" job in `test.yml` (part of "CI passed") compiles every Native project but `wvcLib` on each PR, and tests all of them but the engine: `wvcLib` has no Scala tests, but its test task would link the whole library. To check a branch on every platform, run `gh workflow run native.yml --ref <branch>`.
+- `test.yml` and `native.yml` set `concurrency` keyed on the PR number with `cancel-in-progress` for `pull_request` events, so a rebase or new push cancels the older run. `test.yml`'s runs on `develop` share one group without cancelling: one runs, and only the newest waits. `native.yml`'s runs on main and tags use `run_id` as their group, so they are never cancelled. A called workflow has no `concurrency` block: it shares the caller's `github.workflow`, so the same group would cancel the caller.
+- The JVM tests run as three "Scala 3" jobs of about 6 minutes each, not one 20-minute job: `engine-io` runs the engine's `distributed`, `catalog`, `exec`, `logictest`, and `generated` packages (`ENGINE_IO` in `test.yml`), `engine` the rest of the engine, the GPU module, and `engine-bench`'s tests (`bench/testOnly wvlet.lang.engine.bench.*`, which `others` leaves out by package), and `others` every other JVM project (`projectJVM/testOnly * -wvlet.lang.engine.*`). A new engine package lands in `engine`; move it to `ENGINE_IO` when `engine` grows past the others.
+- `native.yml` builds `wvcLib` on mac, linux-arm64, and Windows only in its nightly run and on manual dispatch. Pushes to main build linux-x64; PRs build linux-x64 only when they touch `wvc/`, `wvc-lib/`, `project/`, `*.sbt`, the Nix flake, or `SCALA_VERSION`. The "Scala Native" job in `test.yml` (part of "CI passed") compiles every Native project but `wvcLib` on each PR, and tests all of them but the engine: `wvcLib` has no Scala tests, but its test task would link the whole library. To check a branch on every platform, run `gh workflow run native.yml --ref <branch>`. `v*` tags also run the full matrix, which packages and smoke-tests `libwvlet` for the release (10 jobs, 1 on macOS); see [releasing](releasing.md#libwvlet-packages). Full runs build Linux on Ubuntu 22.04 without Nix.
 - The "Scala Native" job sets `GC_MAXIMUM_HEAP_SIZE=2g` for each native test program. Finished programs stay alive while later ones run, so `Tags.limit(Tags.Test, 1)` does not lower the peak. Of 5 uncapped runs, 1 hung and the other 4 used 15.0-15.5 of the runner's 16 GB and swapped; 4 runs at 2g used 12.9-14.0 GB without swapping. At 1g, `RowKeyFilterTest` runs out of heap. A test that outgrows the cap fails with "Scala Native heap space": reduce its data or raise the cap. A hang without logs ("The hosted runner lost communication" or "exceeded the maximum execution time") is likely the machine's memory: the job's `timeout-minutes` ends it but does not recover the logs.
 - The "Syntax highlighters" job in `test.yml` builds and tests both `highlightjs-wvlet` and `prismjs-wvlet`. A small check that needs no workflow of its own goes into `test.yml` with a filter in its `changes` job: a called workflow takes a runner on every push just to evaluate its path filter.
 - A matrix lists only the entries that run (see `native.yml`'s "Plan platforms" step). A job with every step skipped still takes a runner.
-- Only full-matrix `native.yml` runs upload the merged `wvc-lib` artifact. `python-publish.yml` packages the newest one from main.
+- Only full-matrix `native.yml` runs upload libwvlet packages (`libwvlet-*`, `verified-*`, kept 7 days). The Python workflows take the newest `verified-*` from main; see [Python wheels](releasing.md#python-wheels).

@@ -78,13 +78,11 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     l.result()
 
   def collectAllNodes: List[SyntaxTreeNode] =
-    val lst = List.newBuilder[SyntaxTreeNode]
-    lst += this
-    this
-      .childNodes
-      .foreach { n =>
-        lst ++= n.collectAllNodes
-      }
+    val lst                           = List.newBuilder[SyntaxTreeNode]
+    def loop(n: SyntaxTreeNode): Unit =
+      lst += n
+      n.childNodes.foreach(loop)
+    loop(this)
     lst.result()
 
   /**

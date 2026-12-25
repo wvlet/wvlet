@@ -69,7 +69,7 @@ object CompletionItemKind:
   * The candidates are produced in three tiers:
   *   1. Keywords — always available.
   *   1. In-file definitions (model / type / val / flow / partial-query names) — extracted with a
-  *      parse-only pass that tolerates parse errors.
+  *      parse-only pass that skips statements with a syntax error.
   *   1. Column names of the query relation enclosing the cursor — extracted after best-effort full
   *      typing.
   */
@@ -86,8 +86,7 @@ object CompletionProvider:
         .keywords
         .map(k => CompletionItem(k.str, CompletionItemKind.Keyword, "keyword"))
         .toList
-    val softKeywords = WvletParser
-      .statementHeadSoftKeywords
+    val softKeywords = (WvletParser.statementHeadSoftKeywords + WvletParser.applyKeyword)
       .toList
       .sorted
       .map(k => CompletionItem(k, CompletionItemKind.Keyword, "keyword"))
@@ -376,11 +375,11 @@ object CompletionProvider:
     // Tier 1: keywords (always)
     items ++= keywordItems
 
-    // Tier 2: in-file definitions via a parse-only pass (resilient to parse errors)
+    // Tier 2: in-file definitions of the statements that parse
     val parseUnit = CompilationUnit.fromWvletString(content)
     var ownNames  = Set.empty[String]
     try
-      parseUnit.unresolvedPlan = ParserPhase.parseOnly(parseUnit)
+      parseUnit.unresolvedPlan = ParserPhase.parseIntact(parseUnit).plan
       // Not the definition being written, which can't read itself
       ownNames =
         parseUnit
@@ -400,7 +399,7 @@ object CompletionProvider:
       // Ignore parse errors — offer whatever we could extract
 
     // Tier 3: column names via a best-effort full typing pass
-    val typedUnit = CompilationUnit.fromWvletString(content)
+    val typedUnit = CompilationUnit.ofEditor(content)
     try
       compiler.compileSingleUnit(typedUnit)
       val plan = typedUnit.resolvedPlan
@@ -861,7 +860,7 @@ object CompletionProvider:
       content.substring(0, dotCtx.dotOffset) +
         (" " * (end - dotCtx.dotOffset)) + content.substring(end)
 
-    val typedUnit = CompilationUnit.fromWvletString(cleaned)
+    val typedUnit = CompilationUnit.ofEditor(cleaned)
     try
       val result                      = compiler.compileSingleUnit(typedUnit)
       val plan                        = typedUnit.resolvedPlan

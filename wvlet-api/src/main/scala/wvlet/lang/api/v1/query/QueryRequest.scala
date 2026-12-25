@@ -19,7 +19,17 @@ case class QueryRequest(
     sessionId: Option[String] = None,
     // Client-chosen id: resubmitting a request with the same id returns the query it already
     // started instead of running it again (safe retries)
-    requestId: ULID = ULID.newULID
+    requestId: ULID = ULID.newULID,
+    // `wvlet` (when unset), `sql`, or `auto` (SQL or Wvlet, detected from the text)
+    language: Option[String] = None,
+    // The server queue to wait in, when its rules allow it; the rules choose one otherwise
+    queue: Option[String] = None,
+    // Labels the server's queue rules can match: any tag, and the client program's name
+    clientTag: Option[String] = None,
+    source: Option[String] = None,
+    // For a screen that only shows the result: a query that ends in a `group by` returns its keys
+    // and any value of each column, instead of the rows of each group
+    groupPreview: Boolean = false
 ):
   def queryLine: String =
     val lines = query.split("\n")
@@ -32,3 +42,5 @@ case class QueryRequest(
       lines(line)
     else
       ""
+
+end QueryRequest

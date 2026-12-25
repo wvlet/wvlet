@@ -13,6 +13,11 @@ agree on every column.
 The engine moves the LEFT join above an inner join tree of several inputs and conditions. That
 case is this one with `C` the inner join of the other inputs and `q` the conjunction of the tree's
 conditions (inner joins being associative and commutative as bags).
+
+With `commute_filtered_left_joins`, a condition `f` that does read `B` doesn't keep the LEFT join in
+place: it filters the moved join's rows instead (`commute_filtered`). The theorem holds for any `f`;
+the engine moves only the conditions over the LEFT join's own columns (`commutesFiltered`), as one
+between `B` and `C` could be the only join key of `C`.
 -/
 import WvletFormal.Algebra.Bag
 
@@ -30,6 +35,12 @@ def readsOnly (p : Cond) (cols : List Col) : Bool := p.reads.all (· ∈ cols)
 /-- Whether `ReorderJoins` may move the LEFT join of `B` (columns `LB`) above an inner join on
 `q`: `q` reads no column of `B`. -/
 def commutes (LB : List Col) (q : Cond) : Bool := q.reads.all (· ∉ LB)
+
+/-- Whether `ReorderJoins` may move the LEFT join of `A` and `B` above an inner join on `q` and `f`,
+where `f` reads `B`, filtering its rows by `f`: `q` reads no column of `B`, and joins `A` with
+another input, and `f` reads only the LEFT join's columns. -/
+def commutesFiltered (LA LB : List Col) (q f : Cond) : Bool :=
+  commutes LB q && q.reads.any (· ∈ LA) && q.reads.any (· ∉ LA) && readsOnly f (LA ++ LB)
 
 /-! ### Permutations of nested flat maps -/
 
@@ -147,6 +158,29 @@ theorem commute (dAB : ∀ x ∈ LB, x ∉ LA) (dAC : ∀ x ∈ LC, x ∉ LA) (d
     refine (flatMap_map_comm (b0 :: bs0) mc fun b c => Row.merge (LA ++ LB) (Row.merge LA a b) c).trans ?_
     rw [flatMap_congr_mem fun c hc => List.map_congr_left fun b hb =>
       merge_merge dBC (nb b (memB b hb)) (nc c (memC c hc))]
+
+/-- An inner join on `q ∧ f` keeps the rows of the join on `q` that `f` accepts. -/
+theorem innerJoin_and (L : List Col) (q f : Cond) (ls rs : Rel) :
+    innerJoin L (q.and f) ls rs = filter f (innerJoin L q ls rs) := by
+  simp only [innerJoin, filter, List.filter_flatMap]
+  apply flatMap_congr_mem
+  intro x _
+  simp only [matchesOf, List.filter_map, List.filter_filter]
+  congr 1
+  apply List.filter_congr
+  intro y _
+  simp [Cond.holds_and, Bool.and_comm]
+
+/-- An inner join on `q ∧ f` over a LEFT join, where `q` reads no column of the LEFT join's right
+input, has the rows of the LEFT join over the inner join on `q` that `f` accepts. -/
+theorem commute_filtered (dAB : ∀ x ∈ LB, x ∉ LA) (dAC : ∀ x ∈ LC, x ∉ LA)
+    (dBC : ∀ x ∈ LB, x ∉ LC) (p q f : Cond) (hp : readsOnly p (LA ++ LB) = true)
+    (hq : readsOnly q (LA ++ LC) = true) (as bs cs : Rel) (nb : NullOutside LB bs)
+    (nc : NullOutside LC cs) :
+    (innerJoin (LA ++ LB) (q.and f) (leftJoin LA p as bs) cs).Perm
+      (filter f (leftJoin (LA ++ LC) p (innerJoin LA q as cs) bs)) := by
+  rw [innerJoin_and]
+  exact (commute dAB dAC dBC p q hp hq as bs cs nb nc).filter _
 
 end
 

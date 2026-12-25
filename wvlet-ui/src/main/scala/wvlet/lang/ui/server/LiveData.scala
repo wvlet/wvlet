@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraph
+import wvlet.lang.api.v1.flow.FlowApi.FlowGraphRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
@@ -33,6 +34,12 @@ import java.time.Instant
   */
 class LiveData(val conn: ServerConnection):
   val cluster: RxVar[Option[ClusterInfo]] = Rx.variable(None)
+
+  /** Whether this server has a cluster of workers */
+  val hasCluster: RxVar[Boolean] = Rx.variable(false)
+
+  /** Whether the caller may see machines or CI: those of a monitor, or of the server's queue */
+  val hasMachines: RxVar[Boolean]         = Rx.variable(false)
   val history: RxVar[Vector[ClusterInfo]] = Rx.variable(Vector.empty)
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
@@ -49,6 +56,15 @@ class LiveData(val conn: ServerConnection):
 
   /** The client selected in the Agents view */
   val client: RxVar[Option[String]] = Rx.variable(None)
+
+  /** The job open in the Queues view */
+  val job: RxVar[Option[String]] = Rx.variable(None)
+
+  /** Whether the Queues view shows the job history */
+  val jobHistory: RxVar[Boolean] = Rx.variable(false)
+
+  /** What is open in the Machines view */
+  val monitored: RxVar[Option[MonitorSelection]] = Rx.variable(None)
 
   /** Attention cards a person has handled (by card id), hidden until the page reloads */
   val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
@@ -82,13 +98,17 @@ class LiveData(val conn: ServerConnection):
       .map { c =>
         error   := None
         cluster := Some(c)
-        history := (history.get :+ c).takeRight(LiveData.HistorySize)
+        if hasCluster.get != c.cluster.isDefined then
+          hasCluster := c.cluster.isDefined
+        history      := (history.get :+ c).takeRight(LiveData.HistorySize)
         recompute()
       }
       .recover { case e: Throwable =>
         error := Some(conn.errorMessage(e))
       }
       .run()
+    if ticks % LiveData.MonitorEveryTicks == 0 then
+      findMonitor()
     if full then
       conn
         .rpc
@@ -111,11 +131,36 @@ class LiveData(val conn: ServerConnection):
 
   end refresh
 
+  /** Looks for a monitor again, e.g. for a caller who has just signed in */
+  def findMonitor(): Unit = conn
+    .rpc
+    .MonitorApi
+    .listSources
+    // The queue works without the monitor's database
+    .recover { case _: Throwable =>
+      Nil
+    }
+    .flatMap { s =>
+      if s.nonEmpty then
+        Rx.single(true)
+      else
+        conn.rpc.MachineApi.listMachines().map(_.machines.nonEmpty)
+    }
+    .map { found =>
+      if hasMachines.get != found then
+        hasMachines := found
+    }
+    .recover { case _: Throwable =>
+      // The poll of the server's health shows a lost connection
+      ()
+    }
+    .run()
+
   /** Reload the flow definitions now, e.g. after editing a flow file */
   def reloadGraph(): Unit = conn
     .rpc
     .FlowApi
-    .getFlowGraph
+    .getFlowGraph(FlowGraphRequest())
     .map(g => graph := Some(g))
     .recover { case e: Throwable =>
       graph := Some(FlowGraph(Nil, List(conn.errorMessage(e))))
@@ -195,5 +240,7 @@ object LiveData:
 
   val RunEveryTicks: Long   = 5
   val GraphEveryTicks: Long = 60
+
+  val MonitorEveryTicks: Long = 60
 
 end LiveData

@@ -18,9 +18,8 @@ import wvlet.lang.engine.vector.PType
 
 /**
   * The function of a [[RowFn]] that reads values besides the row (a unit, an interval, a lambda),
-  * as a key of those values. The binder matches expressions by [[VExpr.sig]], which holds the key,
-  * and binds an expression more than once, so the key must be equal for equal values and different
-  * for others. `==` still compares functions by reference, unless a function defines it
+  * as a key of those values, which [[VExpr.display]] prints. A [[RowFn]]'s [[ExprId]] reads its
+  * [[FnRef]] instead. `==` still compares functions by reference, unless a function defines it
   * ([[DateBucket]])
   */
 trait KeyedFn extends (Array[Any] => Any):
@@ -116,32 +115,5 @@ object KeyedFn:
           loop(String.valueOf(other))
     loop(e)
     b.toString
-
-  /**
-    * `e`, the expression a function of the arguments `args` is bound to, whose new row functions
-    * carry the constant arguments they no longer have as arguments: the builders read constants
-    * (units, digits, options) into closures
-    */
-  def withConstants(e: VExpr, args: Seq[VExpr]): VExpr =
-    val constants = args
-      .zipWithIndex
-      .collect { case (c: Const, i) =>
-        (c, i)
-      }
-    if constants.isEmpty then
-      e
-    else
-      def holds(x: VExpr, c: Const): Boolean = (x eq c) || x.children.exists(holds(_, c))
-      e match
-        case f: RowFn if !args.exists(_ eq f) && !f.f.isInstanceOf[KeyedFn] =>
-          val read = constants.filterNot((c, _) => f.args.exists(holds(_, c)))
-          if read.isEmpty then
-            f
-          else
-            f.copy(f = Fn(read.map((c, i) => s"${i}=${c.sig}").mkString(","), f.f))
-        case c: CastExpr if !args.exists(_ eq c) =>
-          c.copy(child = withConstants(c.child, args))
-        case other =>
-          other
 
 end KeyedFn

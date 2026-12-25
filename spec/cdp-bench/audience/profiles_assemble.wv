@@ -1,0 +1,117 @@
+-- Rebuild the profiles of the scope that are live components: each attribute's value across the
+-- attribute sources (the CRM records and the attribute updates landed so far that no erasure
+-- removed), ignoring nulls, picked by the merge policy:
+--   event_time:      the latest by event time (a CRM record's created_at, an update's updated_at)
+--   arrival:         the latest by arrival (an update's received_at; a CRM record at created_at)
+--   source_priority: an attribute update over the CRM, then the latest by event time
+-- Ties keep the greatest value, and email_opt_in_sec is the event time of the chosen value's
+-- record. Only the scope's customers are read and unpivoted
+flow cdp_profiles_assemble(merge_policy: string) = {
+  stage scope_nodes = from cdp.main.profile_scope as s
+    | join cdp.main.identity_map as m on m.component_id = s.profile_id
+    | select s.profile_id, m.key_type, m.key_value
+  stage ids = from scope_nodes
+    | select distinct profile_id
+  stage scope_customers = from scope_nodes
+    | where key_type = 'customer_id'
+    | select profile_id, key_value as customer_id
+  stage customer_ids = from scope_customers
+    | group by profile_id
+    | agg customer_id.min as customer_id
+  stage crm = from cdp_crm as c
+    | join scope_customers as s on c.customer_id = s.customer_id
+    | select s.profile_id, c.email, c.country, c.lifecycle_stage, c.email_opt_in, c.push_opt_in,
+        c.created_at.to_timestamp.to_unixtime as attr_sec, c.created_at.to_timestamp.to_unixtime
+          as rank_sec
+  -- An update's rank: its arrival, or for source priority its event time above every CRM time
+  stage updates = from cdp_attribute_updates as u
+    | join scope_customers as s on u.customer_id = s.customer_id
+    | select s.profile_id, u.lifecycle_stage, u.email_opt_in, u.push_opt_in, u.attr_sec,
+        if merge_policy = 'arrival' then u.arrival_sec
+        else if merge_policy = 'source_priority' then u.attr_sec + 10000000000
+        else u.attr_sec as rank_sec
+  stage attrs = from crm
+    | where email is not null
+    | select profile_id, 'email' as attribute, email as value, attr_sec, rank_sec
+    concat {
+      from crm
+      | where country is not null
+      | select profile_id, 'country' as attribute, country as value, attr_sec, rank_sec
+    }
+    concat {
+      from crm
+      | where lifecycle_stage is not null
+      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec,
+          rank_sec
+    }
+    concat {
+      from crm
+      | where email_opt_in is not null
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec,
+          rank_sec
+    }
+    concat {
+      from crm
+      | where push_opt_in is not null
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec,
+          rank_sec
+    }
+    concat {
+      from updates
+      | where lifecycle_stage is not null
+      | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec,
+          rank_sec
+    }
+    concat {
+      from updates
+      | where email_opt_in is not null
+      | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value, attr_sec,
+          rank_sec
+    }
+    concat {
+      from updates
+      | where push_opt_in is not null
+      | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value, attr_sec,
+          rank_sec
+    }
+  stage latest_rank = from attrs
+    | group by profile_id, attribute
+    | agg rank_sec.max as rank_sec
+  stage ranked = from attrs as a
+    | join latest_rank as l
+      on a.profile_id = l.profile_id and a.attribute = l.attribute and a.rank_sec = l.rank_sec
+    | select a.profile_id, a.attribute, a.value, a.attr_sec
+  -- Ties on rank keep the greatest value, so every strategy picks the same one
+  stage latest = from ranked
+    | group by profile_id, attribute
+    | agg value.max as value
+  stage attr_email = from latest
+    | where attribute = 'email'
+  stage attr_country = from latest
+    | where attribute = 'country'
+  stage attr_lifecycle = from latest
+    | where attribute = 'lifecycle_stage'
+  stage attr_email_opt_in = from latest
+    | where attribute = 'email_opt_in'
+  stage attr_push_opt_in = from latest
+    | where attribute = 'push_opt_in'
+  stage email_opt_in_time = from ranked as r
+    | join latest as l
+      on r.profile_id = l.profile_id and r.attribute = l.attribute and r.value = l.value
+    | where r.attribute = 'email_opt_in'
+    | select r.profile_id, r.attr_sec
+    | group by profile_id
+    | agg attr_sec.max as attr_sec
+  stage profiles = from ids as i
+    | left join customer_ids as c on i.profile_id = c.profile_id
+    | left join attr_email as e on i.profile_id = e.profile_id
+    | left join attr_country as k on i.profile_id = k.profile_id
+    | left join attr_lifecycle as l on i.profile_id = l.profile_id
+    | left join attr_email_opt_in as eo on i.profile_id = eo.profile_id
+    | left join attr_push_opt_in as po on i.profile_id = po.profile_id
+    | left join email_opt_in_time as et on i.profile_id = et.profile_id
+    | select i.profile_id, c.customer_id, e.value as email, k.value as country,
+        l.value as lifecycle_stage, eo.value = 'true' as email_opt_in,
+        po.value = 'true' as push_opt_in, et.attr_sec as email_opt_in_sec
+  stage publish_profiles = from profiles save to cdp.main.profiles_assembled
+}

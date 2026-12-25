@@ -1,0 +1,10 @@
+-- Attribute updates, times as UTC epoch seconds
+from raw_attribute_updates
+select
+  customer_id.to_string as customer_id,
+  lifecycle_stage.to_string as lifecycle_stage,
+  email_opt_in.to_boolean as email_opt_in,
+  push_opt_in.to_boolean as push_opt_in,
+  updated_at.to_string.to_timestamp.to_unixtime as attr_sec,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to attribute_updates

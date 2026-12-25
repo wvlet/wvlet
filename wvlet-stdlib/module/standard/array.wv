@@ -3,31 +3,39 @@ package wvlet.standard
 -- Functions of array values. A column reference after 'group by' also has an array type,
 -- so aggregation functions (count, sum, max_by, etc.) are defined here as well
 trait array[A] = {
+  -- Number of elements
   -- @example [1, 2, 3].length
   def length in duckdb: int = sql"length(${this})"
   def length in trino: int = sql"cardinality(${this})"
   def length in hive: int = sql"size(${this})"
   def length in snowflake: int = sql"array_size(${this})"
   def length in bigquery: int = sql"array_length(${this})"
+  -- Number of elements
   -- @example [1, 2, 3].size
   def size in duckdb: int = sql"length(${this})"
   def size in trino: int = sql"cardinality(${this})"
   def size in hive: int = sql"size(${this})"
   def size in snowflake: int = sql"array_size(${this})"
   def size in bigquery: int = sql"array_length(${this})"
+  -- Element at the 1-origin index, the same as a[index]
   -- @example ['a', 'b', 'c'].get(2)
   def get(index: int): A = sql"${this}[${index}]"
   -- Hive and Snowflake arrays are 0-indexed, so shift the 1-origin index
   def get(index: int) in hive: A = sql"${this}[${index} - 1]"
   def get(index: int) in snowflake: A = sql"get(${this},${index} - 1)"
   def get(index: int) in bigquery: A = sql"${this}[ordinal(${index})]"
-  -- The values that are not NULL. `_.count` counts rows
+  -- Number of values that are not NULL; `_.count` counts rows
   -- @example from [[1], [2], [null]] as t(x) agg x.count
   def count: int = sql"count(${this})"
+  -- Number of distinct values that are not NULL
   -- @example from [[1], [2], [2]] as t(x) agg x.count_distinct
   def count_distinct: int = sql"count(distinct ${this})"
+  -- Number of rows where the condition is true
   -- @example from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)
   def count_if(cond:boolean): int = sql"count_if(${cond})"
+  -- DuckDB's count_if over no rows is NULL
+  def count_if(cond:boolean) in duckdb: int = sql"count(case when ${cond} then 1 end)"
+  def count_if(cond:boolean) in wvlet: int = sql"count_if(${cond})"
   def count_if(cond:boolean) in hive: int = sql"cast(sum(if(${cond},1,0)) as bigint)"
   def count_if(cond:boolean) in bigquery: int = sql"countif(${cond})"
 
@@ -38,22 +46,41 @@ trait array[A] = {
   def count_approx_distinct in snowflake: int = sql"approx_count_distinct(${this})"
   def count_approx_distinct in bigquery: int = sql"approx_count_distinct(${this})"
 
+  -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.arbitrary
   def arbitrary: A = sql"arbitrary(${this})"
+  def arbitrary in duckdb: A = sql"any_value(${this})"
   def arbitrary in snowflake: A = sql"any_value(${this})"
   def arbitrary in bigquery: A = sql"any_value(${this})"
+  -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.any
   def any: A = sql"arbitrary(${this})"
+  def any in duckdb: A = sql"any_value(${this})"
   def any in snowflake: A = sql"any_value(${this})"
   def any in bigquery: A = sql"any_value(${this})"
 
+  -- Value of the first row of the group, which may be NULL. The rows are in the order of an
+  -- `order by` before the `group by`, and otherwise in any order
+  -- @example from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.first
+  def first in duckdb: A = sql"first(${this})"
+  def first in trino: A = sql"element_at(array_agg(${this}), 1)"
+  -- Value of the last row of the group, which may be NULL. The rows are in the order of an
+  -- `order by` before the `group by`, and otherwise in any order
+  -- @example from [['b', 2], ['a', 1]] as t(s, n) order by n agg s.last
+  def last in duckdb: A = sql"last(${this})"
+  def last in trino: A = sql"element_at(array_agg(${this}), -1)"
+
+  -- Smallest value
   -- @example from [[3], [1], [2]] as t(x) agg x.min
   def min: A = sql"min(${this})"
+  -- Largest value
   -- @example from [[3], [1], [2]] as t(x) agg x.max
   def max: A = sql"max(${this})"
 
+  -- Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.min_by(score)
   def min_by(expr: sql): A = sql"min_by(${this}, ${expr})"
+  -- Value of this column at the row where the given expression is largest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.max_by(score)
   def max_by(expr: sql): A = sql"max_by(${this}, ${expr})"
 
@@ -65,6 +92,7 @@ trait array[A] = {
   def map_agg(value: sql) in duckdb: map[A,any] = sql"map(list(${this}) filter (where ${this} is not null), list(${value}) filter (where ${this} is not null))"
   def map_agg(value: sql) in trino: map[A,any] = sql"map_agg(${this}, ${value})"
 
+  -- Collect the values of the group into an array
   -- @example from [['a', 1], ['a', 2], ['b', 3]] as t(g, x) group by g agg x.to_array order by g
   def to_array: array[A] = sql"array_agg(${this})"
   def to_array in hive: array[A] = sql"collect_list(${this})"
@@ -76,12 +104,13 @@ trait array[A] = {
   def to_array(order_by: sql) in snowflake: array[A] = sql"array_agg(${this}) within group (order by ${order_by})"
   def to_array(order_by: sql) in bigquery: array[A] = sql"array_agg(${this} order by ${order_by})"
 
-  -- Aggregate boolean values of a grouped column
+  -- True if every value of the group is true
   -- @example from [[true], [false]] as t(b) agg b.bool_and
   def bool_and: boolean = sql"bool_and(${this})"
   def bool_and in hive: boolean = sql"min(${this})"
   def bool_and in snowflake: boolean = sql"booland_agg(${this})"
   def bool_and in bigquery: boolean = sql"logical_and(${this})"
+  -- True if any value of the group is true
   -- @example from [[true], [false]] as t(b) agg b.bool_or
   def bool_or: boolean = sql"bool_or(${this})"
   def bool_or in hive: boolean = sql"max(${this})"
@@ -131,14 +160,16 @@ trait array[A] = {
   def distinct: array[A] = sql"array_distinct(${this})"
 
   -- Flatten an array of arrays into a single array
-  def flatten: array[A] = sql"flatten(${this})"
+  def flatten: A = sql"flatten(${this})"
 
+  -- Sort the elements in ascending order
   -- @example [3, 1, 2].sort
   def sort in duckdb: array[A] = sql"list_sort(${this})"
   def sort in trino: array[A] = sql"array_sort(${this})"
   def sort in hive: array[A] = sql"sort_array(${this})"
   def sort in snowflake: array[A] = sql"array_sort(${this})"
 
+  -- Reverse the order of the elements
   -- @example [1, 2, 3].reverse
   def reverse in duckdb: array[A] = sql"list_reverse(${this})"
   def reverse in trino: array[A] = sql"reverse(${this})"
@@ -151,6 +182,7 @@ trait array[A] = {
   def index_of(elem:A) in trino: int = sql"array_position(${this},${elem})"
   def index_of(elem:A) in snowflake: int = sql"coalesce(array_position(to_variant(${elem}),${this}) + 1, 0)"
 
+  -- Concatenate the other array after this array
   -- @example [1, 2].concat([3, 4])
   def concat(other:any) in duckdb: array[A] = sql"list_concat(${this},${other})"
   def concat(other:any) in trino: array[A] = sql"concat(${this},${other})"
@@ -227,86 +259,130 @@ trait array[A] = {
 
 -- array functions specific to numeric elements
 trait array[A of numeric] = {
+  -- Vector functions, e.g. the distance of an embedding to a query vector. They compute in doubles.
+  -- A NULL vector gives NULL, and vectors of different lengths are an error. So is a vector with a
+  -- NULL element, except on Trino, where the result is NULL
+
+  -- Euclidean (L2) distance to the other vector
+  -- @example [1.0, 2.0].euclidean_distance([4.0, 6.0])
+  def euclidean_distance(other: any) in duckdb: double = sql"list_distance(${this}::double[], ${other}::double[])"
+  def euclidean_distance(other: any) in wvlet: double = sql"list_distance(${this}, ${other})"
+  def euclidean_distance(other: any) in trino: double = sql"euclidean_distance(${this}, ${other})"
+  -- Inner (dot) product with the other vector. A larger one means nearer
+  -- @example [1.0, 2.0].inner_product([3.0, 4.0])
+  def inner_product(other: any) in duckdb: double = sql"list_inner_product(${this}::double[], ${other}::double[])"
+  def inner_product(other: any) in wvlet: double = sql"list_inner_product(${this}, ${other})"
+  def inner_product(other: any) in trino: double = sql"dot_product(${this}, ${other})"
+  -- Cosine similarity to the other vector: 1 for the same direction, 0 for orthogonal vectors, and
+  -- -1 for opposite ones. NaN when a vector is all zeros (an error on Trino)
+  -- @example [1.0, 0.0].cosine_similarity([1.0, 1.0]).round(4)
+  def cosine_similarity(other: any) in duckdb: double = sql"list_cosine_similarity(${this}::double[], ${other}::double[])"
+  def cosine_similarity(other: any) in wvlet: double = sql"list_cosine_similarity(${this}, ${other})"
+  def cosine_similarity(other: any) in trino: double = sql"cosine_similarity(${this}, ${other})"
+  -- Cosine distance to the other vector, 1 - cosine_similarity: 0 for the same direction, up to 2.
+  -- NaN when a vector is all zeros (an error on Trino)
+  -- @example [1.0, 0.0].cosine_distance([0.0, 1.0])
+  def cosine_distance(other: any) in duckdb: double = sql"list_cosine_distance(${this}::double[], ${other}::double[])"
+  def cosine_distance(other: any) in wvlet: double = sql"list_cosine_distance(${this}, ${other})"
+  def cosine_distance(other: any) in trino: double = sql"cosine_distance(${this}, ${other})"
+
+  -- Sum of the values
   -- @example from [[1], [2], [3]] as t(x) agg x.sum
   def sum: A = sql"sum(${this})"
+  -- Average of the values
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.avg
   def avg: A = sql"avg(${this})"
+  -- Median of the values (approximate on Trino, Hive, and BigQuery)
   -- @example from [[1], [2], [10]] as t(x) agg x.median
   def median: A = sql"median(${this})"
   def median in trino: A = sql"approx_percentile(${this}, 0.5)"
   def median in hive: A = sql"percentile_approx(${this}, 0.5)"
   def median in bigquery: A = sql"approx_quantiles(${this}, 2)[offset(1)]"
+  -- Sample variance
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.variance
   def variance: A = sql"variance(${this})"
+  -- Sample standard deviation
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.stddev
   def stddev: A = sql"stddev(${this})"
+  -- Population standard deviation
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.stddev_pop
   def stddev_pop: A = sql"stddev_pop(${this})"
+  -- Sample standard deviation
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.stddev_samp
   def stddev_samp: A = sql"stddev_samp(${this})"
+  -- Population variance
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.var_pop
   def var_pop: A = sql"var_pop(${this})"
+  -- Sample variance
   -- @example from [[1], [2], [3], [4]] as t(x) agg x.var_samp
   def var_samp: A = sql"var_samp(${this})"
 
-  -- Correlation and covariance of (this, x) pairs, skipping pairs with a NULL
+  -- Correlation coefficient of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.corr(x)
   def corr(x: sql): double = sql"corr(${this}, ${x})"
+  -- Population covariance of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_pop(x)
   def covar_pop(x: sql): double = sql"covar_pop(${this}, ${x})"
+  -- Sample covariance of (this, x) pairs, skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_samp(x)
   def covar_samp(x: sql): double = sql"covar_samp(${this}, ${x})"
 
-  -- Least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
+  -- Slope of the least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
   -- @example from [[1, 2], [2, 4], [3, 6]] as t(x, y) agg y.regr_slope(x)
   def regr_slope(x: sql) in duckdb: double = sql"regr_slope(${this}, ${x})"
   def regr_slope(x: sql) in trino: double = sql"regr_slope(${this}, ${x})"
   def regr_slope(x: sql) in hive: double = sql"regr_slope(${this}, ${x})"
   def regr_slope(x: sql) in snowflake: double = sql"regr_slope(${this}, ${x})"
+  -- Intercept of the least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
   -- @example from [[1, 3], [2, 5], [3, 7]] as t(x, y) agg y.regr_intercept(x)
   def regr_intercept(x: sql) in duckdb: double = sql"regr_intercept(${this}, ${x})"
   def regr_intercept(x: sql) in trino: double = sql"regr_intercept(${this}, ${x})"
   def regr_intercept(x: sql) in hive: double = sql"regr_intercept(${this}, ${x})"
   def regr_intercept(x: sql) in snowflake: double = sql"regr_intercept(${this}, ${x})"
-  -- Coefficient of determination of the line, and the number of non-NULL pairs
+  -- Coefficient of determination of the least-squares line of this over x
   -- @example from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.regr_r2(x)
   def regr_r2(x: sql) in duckdb: double = sql"regr_r2(${this}, ${x})"
   def regr_r2(x: sql) in hive: double = sql"regr_r2(${this}, ${x})"
   def regr_r2(x: sql) in snowflake: double = sql"regr_r2(${this}, ${x})"
+  -- Number of (this, x) pairs with no NULL
   -- @example from [[1, 2], [2, null], [3, 7]] as t(x, y) agg y.regr_count(x)
   def regr_count(x: sql) in duckdb: long = sql"regr_count(${this}, ${x})"
   def regr_count(x: sql) in hive: long = sql"regr_count(${this}, ${x})"
   def regr_count(x: sql) in snowflake: long = sql"regr_count(${this}, ${x})"
 
-  -- Sample excess kurtosis (NULL for fewer than 4 values) and sample skewness (fewer than 3)
+  -- Sample excess kurtosis (NULL for fewer than 4 values)
   -- @example from [[1], [2], [3], [10]] as t(x) agg x.kurtosis
   def kurtosis in duckdb: double = sql"kurtosis(${this})"
   -- NULL for equal values, as DuckDB (Trino's 0 / 0 would be NaN)
   def kurtosis in trino: double = sql"if(stddev_pop(${this}) > 0, kurtosis(${this}))"
   def kurtosis in snowflake: double = sql"kurtosis(${this})"
+  -- Sample skewness (NULL for fewer than 3 values)
   -- @example from [[1], [2], [3], [10]] as t(x) agg x.skewness
   def skewness in duckdb: double = sql"skewness(${this})"
   -- Trino's skewness is the population form: apply the sample correction
   def skewness in trino: double = sql"if(count(${this}) > 2 and stddev_pop(${this}) > 0, skewness(${this}) * sqrt(count(${this}) * (count(${this}) - 1.0)) / (count(${this}) - 2))"
   def skewness in snowflake: double = sql"skew(${this})"
 
-  -- Bitwise AND / OR / XOR of the integer values
+  -- Bitwise AND of the integer values
   -- @example from [[12], [10]] as t(x) agg x.bit_and
   def bit_and in duckdb: A = sql"bit_and(${this})"
   def bit_and in trino: A = sql"bitwise_and_agg(${this})"
   def bit_and in snowflake: A = sql"bitand_agg(${this})"
   def bit_and in bigquery: A = sql"bit_and(${this})"
+  -- Bitwise OR of the integer values
   -- @example from [[12], [10]] as t(x) agg x.bit_or
   def bit_or in duckdb: A = sql"bit_or(${this})"
   def bit_or in trino: A = sql"bitwise_or_agg(${this})"
   def bit_or in snowflake: A = sql"bitor_agg(${this})"
   def bit_or in bigquery: A = sql"bit_or(${this})"
+  -- Bitwise XOR of the integer values
   -- @example from [[12], [10]] as t(x) agg x.bit_xor
   def bit_xor in duckdb: A = sql"bit_xor(${this})"
   def bit_xor in trino: A = sql"bitwise_xor_agg(${this})"
   def bit_xor in snowflake: A = sql"bitxor_agg(${this})"
   def bit_xor in bigquery: A = sql"bit_xor(${this})"
 
+  -- Approximate value at the given quantile position from 0 to 1, such as 0.95 for the 95th percentile
   -- @example from [[1], [2], [3], [4], [5]] as t(x) agg x.approx_quantile(0.5)
   def approx_quantile(pos:double) in trino: A = sql"approx_percentile(${this}, ${pos})"
   def approx_quantile(pos:double) in duckdb: A = sql"approx_quantile(${this}, ${pos})"

@@ -106,15 +106,35 @@ trait LogicalPlan extends SyntaxTreeNode:
       }
       .toSeq
 
-  def mapChildren(f: LogicalPlan => LogicalPlan): LogicalPlan =
+  /**
+    * Apply `f` to the child plans, and to every plan inside the expressions: to a subquery, and to
+    * the subqueries in what `f` returned for it
+    */
+  def mapChildren(f: LogicalPlan => LogicalPlan): LogicalPlan = mapChildren(f, outermost = false)
+
+  /**
+    * Apply `f` to the child plans and to the outermost plans inside the expressions only, for an
+    * `f` that reaches the plans nested in them itself: [[mapChildren]] would apply it once more per
+    * level of nesting
+    */
+  def mapChildrenOutermost(f: LogicalPlan => LogicalPlan): LogicalPlan = mapChildren(
+    f,
+    outermost = true
+  )
+
+  private def mapChildren(f: LogicalPlan => LogicalPlan, outermost: Boolean): LogicalPlan =
     var changed = false
 
     def transformElement(arg: Any): AnyRef =
       arg match
         case e: Expression =>
-          val newExpr = e.transformPlan { case x =>
-            f(x)
-          }
+          val newExpr =
+            if outermost then
+              e.mapOutermostPlans(f)
+            else
+              e.transformPlan { case x =>
+                f(x)
+              }
           if !newExpr.eq(e) then
             changed = true
           newExpr
@@ -139,6 +159,20 @@ trait LogicalPlan extends SyntaxTreeNode:
       this
 
   end mapChildren
+
+  /**
+    * This plan with new copies of its nodes, which have computed no relation type yet, except for
+    * the subtrees whose root `isKept`
+    */
+  def renewed(isKept: LogicalPlan => Boolean): LogicalPlan =
+    if isKept(this) then
+      this
+    else
+      val withChildren = mapChildrenOutermost(_.renewed(isKept))
+      if withChildren eq this then
+        copyInstance(productIterator.map(_.asInstanceOf[AnyRef]).toIndexedSeq)
+      else
+        withChildren
 
   private def recursiveTraverse[U](f: PartialFunction[LogicalPlan, U])(arg: Any): Unit =
     def loop(v: Any): Unit =
@@ -231,12 +265,12 @@ trait LogicalPlan extends SyntaxTreeNode:
   def transform(rule: PartialFunction[LogicalPlan, LogicalPlan]): LogicalPlan =
     val newNode: LogicalPlan = rule.applyOrElse(this, identity[LogicalPlan])
     if newNode.eq(this) then
-      mapChildren(_.transform(rule))
+      mapChildrenOutermost(_.transform(rule))
     else
-      newNode.mapChildren(_.transform(rule))
+      newNode.mapChildrenOutermost(_.transform(rule))
 
   def transformUp(rule: PartialFunction[LogicalPlan, LogicalPlan]): LogicalPlan =
-    val newNode = this.mapChildren(_.transformUp(rule))
+    val newNode = this.mapChildrenOutermost(_.transformUp(rule))
     rule.applyOrElse(newNode, identity[LogicalPlan])
 
   /**

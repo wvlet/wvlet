@@ -13,19 +13,28 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.compiler.udf.UdfCalls
+import wvlet.lang.engine.udf.UserFunctionParam
+import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.api.TracedError
 import wvlet.lang.compiler.SourceLocator
+import wvlet.lang.compiler.analyzer.SelectOverGroups
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.FilterOp
 import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.NearestSpec
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.SampleOp
+import wvlet.lang.engine.exec.SearchSpec
 import wvlet.lang.engine.exec.UnionAllOp
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.exec.WindowOp
@@ -39,7 +48,9 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.DuckDBHash
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
+import wvlet.lang.engine.expr.VectorDistance
 import wvlet.lang.engine.plan.BindScope
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.AggPlanBuilder
@@ -49,12 +60,16 @@ import wvlet.lang.engine.plan.JoinPlanBuilder
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.Planner
+import wvlet.lang.engine.plan.SubqueryColumnCount
 import wvlet.lang.engine.plan.SubqueryConjunct
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.Vec
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.codegen.QualifyRewrite
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -71,7 +86,14 @@ import scala.util.control.NonFatal
 class RuntimeBinder(planner: Planner):
   private var lastId = 0
 
-  private def newColumn(f: Field): Column = Column(newColumnId(), f.name, f.ptype, f.qualifiers)
+  private def newColumn(f: Field): Column = Column(
+    newColumnId(),
+    f.name,
+    f.ptype,
+    f.qualifiers,
+    f.variant,
+    f.narrow
+  )
 
   /** The id of a new column, unique within the query, for the optimizer's new columns too */
   def newColumnId(): ColumnId =
@@ -80,7 +102,20 @@ class RuntimeBinder(planner: Planner):
 
   private def columnsOf(s: Schema): IndexedSeq[Column] = s.fields.map(newColumn)
 
+  /** Bind a relation, with the columns that a query over it sees */
   def bind(r: Relation): RuntimePlan =
+    val p      = bindWithKeys(r)
+    val isKept = p.output.map(c => !planner.isUsingKey(c.name))
+    if isKept.contains(false) then
+      projectIndexes(p, isKept.indices.filter(isKept))
+    else
+      p
+
+  /**
+    * [[bind]] for an operator that passes the names of the join inputs under it through: the output
+    * keeps the keys that outer USING joins hide ([[Planner.usingJoin]])
+    */
+  private[engine] def bindWithKeys(r: Relation): RuntimePlan =
     try
       bindRelation(r)
     catch
@@ -96,6 +131,25 @@ class RuntimeBinder(planner: Planner):
         // E.g., a missing file
         throw SourceLocator.errorNode(r).map(TracedError.attach(x, _)).getOrElse(x)
 
+  /**
+    * A query typed with the columns of a remote file must run on the same columns, though it may
+    * read a later version of the file than the compiler did
+    */
+  private def checkColumns(f: FileScan, source: TableSource): Unit =
+    (f.schema, source) match
+      case (s: DataType.SchemaType, p: ParquetSource) if p.isRemote =>
+        val compiled = s.columnTypes.map(c => c.name.name -> c.dataType.typeDescription)
+        val current  = p.columnDataTypes.map((name, t) => name -> t.typeDescription)
+        if compiled != current then
+          throw StatusCode
+            .QUERY_EXECUTION_FAILURE
+            .newException(
+              s"The columns of ${UrlRedaction.redactUrl(f.filePath)} changed after the query was " +
+                "compiled. Run the query again"
+            )
+      case _ =>
+        ()
+
   private def bindRelation(r: Relation): RuntimePlan =
     // The case order decides which path a relation takes (e.g., Count over an aggregation input)
     r match
@@ -105,13 +159,13 @@ class RuntimeBinder(planner: Planner):
         planner.registerCTEs(w)
         bind(w.queryBody)
       case b: BracedRelation =>
-        bind(b.child)
+        bindWithKeys(b.child)
       case s: SelectAsAlias =>
         bind(s.child)
       case t: TestRelation =>
-        bind(t.child)
+        bindWithKeys(t.child)
       case d: Debug =>
-        bind(d.child)
+        bindWithKeys(d.child)
       case d: Describe =>
         // The child binds for its columns only, as the planner plans it
         val (schema, batch) = planner.describeRows(bind(d.child).schema)
@@ -136,17 +190,23 @@ class RuntimeBinder(planner: Planner):
       case a: AliasedRelation =>
         aliased(a)
       case t: TableScan =>
-        table(t.name.name, t.name.fullName)
+        table(t, t.name.name, t.name.fullName)
       case t: TableRef =>
-        table(t.name.leafName, t.name.fullName)
+        table(t, t.name.leafName, t.name.fullName)
       case f: FileScan =>
-        scan(planner.fileSource(f.filePath), None)
+        val source = planner.fileSource(f.filePath)
+        checkColumns(f, source)
+        scan(source, None)
       case f: FileRef =>
         scan(planner.fileSource(f.filePath), None)
       case r: RawSQL =>
-        bind(planner.parseSql(r))
+        val sql = planner.parseSql(r)
+        planner.collectQualifiedNames(sql)
+        bind(sql)
       case f: Filter =>
         filter(f)
+      case SelectOverGroupsAt(rewritten) =>
+        bind(rewritten)
       case s: Sort =>
         sort(s, None)
       case l: Limit =>
@@ -157,16 +217,18 @@ class RuntimeBinder(planner: Planner):
           case Offset(s: Sort, rows, _) =>
             RuntimePlan.Limit(sort(s, Some(n + rows.value)), n, rows.value)
           case Offset(child, rows, _) =>
-            RuntimePlan.Limit(bind(child), n, rows.value)
+            RuntimePlan.Limit(bindWithKeys(child), n, rows.value)
           case child =>
-            RuntimePlan.Limit(bind(child), n, 0)
+            RuntimePlan.Limit(bindWithKeys(child), n, 0)
       case o: Offset =>
         o.child match
           case Limit(child, limit, _) =>
             // LIMIT n OFFSET m in SQL order: the offset applies first
-            RuntimePlan.Limit(bind(child), limit.value, o.rows.value)
+            RuntimePlan.Limit(bindWithKeys(child), limit.value, o.rows.value)
           case child =>
-            RuntimePlan.Limit(bind(child), Long.MaxValue, o.rows.value)
+            RuntimePlan.Limit(bindWithKeys(child), Long.MaxValue, o.rows.value)
+      case q: Qualify =>
+        qualify(q)
       case d: Distinct =>
         RuntimePlan.Distinct(bind(d.child))
       case d: Dedup =>
@@ -174,9 +236,9 @@ class RuntimeBinder(planner: Planner):
       case g: GroupBy =>
         aggregation(g, None, defaultItems = true)
       case Agg(p: Pivot, _, items, _) =>
-        planner.pivot(p, items, r => lowered(bind(r)), plans).plan
+        planner.pivot(p, items, r => lowered(bindWithKeys(r)), plans).plan
       case p: Pivot =>
-        planner.pivot(p, Nil, r => lowered(bind(r)), plans).plan
+        planner.pivot(p, Nil, r => lowered(bindWithKeys(r)), plans).plan
       case u: Unpivot =>
         planner.unpivot(u, r => lowered(bind(r)), plans).plan
       case r if planner.unnestCall(r).isDefined =>
@@ -206,36 +268,258 @@ class RuntimeBinder(planner: Planner):
       case a: PrependColumnsToRelation =>
         columnEdit(a.child, prepend = true, a.newColumns)
       case e: ExcludeColumnsFromRelation =>
-        val in = bind(e.child)
+        val in = bindWithKeys(e.child)
         projectIndexes(in, planner.excludeIndexes(in.schema, e))
       case r: RenameColumnsFromRelation =>
-        val in = bind(r.child)
+        val in = bindWithKeys(r.child)
         renamed(in, planner.renameSchema(in.schema, r).fields.map(newColumn))
       case s: ShiftColumns =>
-        val in = bind(s.child)
+        val in = bindWithKeys(s.child)
         projectIndexes(in, planner.shiftIndexes(in.schema, s))
       case j: Join =>
         join(j, Nil)
       case u: Union =>
-        val all = union(Seq(u.left, u.right))
-        if u.isDistinct then
-          RuntimePlan.Distinct(all)
-        else
-          all
+        setOperation(u) {
+          val all = union(Seq(u.left, u.right))
+          if u.isDistinct then
+            RuntimePlan.Distinct(all)
+          else
+            all
+        }
       case c: Concat =>
-        union(Seq(c.left, c.right))
+        setOperation(c)(union(Seq(c.left, c.right)))
       case i: Intersect =>
-        setOp(i.left, i.right, intersect = true, all = !i.isDistinct)
+        setOperation(i)(setOp(i.left, i.right, intersect = true, all = !i.isDistinct))
       case e: Except =>
-        setOp(e.left, e.right, intersect = false, all = !e.isDistinct)
+        setOperation(e)(setOp(e.left, e.right, intersect = false, all = !e.isDistinct))
       case s: Sample =>
         sample(s)
+      case c: ConnectedComponents =>
+        connectedComponents(c)
+      case r: Reachable =>
+        reachable(r)
+      case t: UserTableFunctionApply =>
+        tableFunction(t)
+      case s: TextSearch =>
+        textSearch(s)
+      case n: Nearest =>
+        nearest(n)
       case other =>
+        val construct =
+          other match
+            case t: TableFunctionCall =>
+              s"the table function ${t.name.fullName}"
+            case _ =>
+              s"the ${other.nodeName} operator"
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"Unsupported relation in the engine: ${other.nodeName}")
+          .newException(
+            s"The wvlet engine does not support ${construct}." +
+              planner.otherEngineHint(" Run the query on a SQL engine (e.g. -t duckdb)")
+          )
 
   end bindRelation
+
+  /** A user-defined table function over `t`'s input, with its arguments cast to its parameters */
+  private def tableFunction(t: UserTableFunctionApply): RuntimePlan =
+    val columns = t.columns.map(c => UserFunctionParam(c.name.name, c.dataType.typeName.name))
+    planner.userFunction(t.name, t.script, columns = columns) match
+      case f: UserTableFunction =>
+        if f.params.size != t.args.size then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${t.name} takes ${f.params.size} arguments, but ${t.args.size} were given"
+            )
+        val in     = bind(t.child)
+        val binder = Binder(planner, BindScope(in.schema))
+        val args   =
+          t.args
+            .lazyZip(f.params)
+            .map { (a, p) =>
+              binder.bind(a) match
+                case e if e.ptype == p.ptype =>
+                  BExpr.of(e, in.output)
+                case e =>
+                  BExpr.of(CastExpr(e, p.ptype), in.output)
+            }
+            .toIndexedSeq
+        val outputs = f.columns.map(c => newColumn(Field(c.name, c.ptype))).toIndexedSeq
+        RuntimePlan.TableFunction(in, f, args, outputs)
+      case _ =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${t.name} is not a table function")
+
+  /** The query of `s` is evaluated here, so its columns can't be used in it */
+  private def textSearch(s: TextSearch): RuntimePlan =
+    val in     = bind(s.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val query  =
+      binder.bind(s.query) match
+        case q if q.isConstant && (q.ptype == PType.Str || q.ptype == PType.Null) =>
+          q.eval(Batch(Array.empty[Vec], 1)).get(0).asInstanceOf[String]
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"The query of ${TextSearch.name} must be a constant string: ${s.query}")
+    val texts =
+      s.columns
+        .zip(s.fieldNames)
+        .map { (c, name) =>
+          binder.bind(c) match
+            case e if e.ptype == PType.Str =>
+              BExpr.of(e, in.output)
+            case e if e.ptype == PType.Null =>
+              BExpr.of(CastExpr(e, PType.Str), in.output)
+            case e =>
+              throw StatusCode
+                .TYPE_ERROR
+                .newException(
+                  s"${TextSearch.name} reads text, but ${name} is ${e.ptype}: cast it with " +
+                    s"${name}::string"
+                )
+        }
+        .toIndexedSeq
+    val spec = SearchSpec(query, s.fieldNames.toIndexedSeq, s.analyzer)
+    // A malformed query fails before any row is read
+    spec.parsed
+    RuntimePlan.SearchText(
+      in,
+      spec,
+      texts,
+      newColumn(Field(TextSearch.scoreColumn, PType.Float64)),
+      planner.enabled(Optimization.ParallelSearch),
+      planner.enabled(Optimization.SearchTopK),
+      planner.enabled(Optimization.SearchTextIndex)
+    )
+
+  end textSearch
+
+  /**
+    * The query vector and k of `n` are evaluated here, a subquery included, so its columns can't be
+    * used in them
+    */
+  private def nearest(n: Nearest): RuntimePlan =
+    val in                                         = bind(n.child)
+    val binder                                     = Binder(planner, BindScope(in.schema))
+    def constant(e: Expression, what: String): Any =
+      binder.bind(e) match
+        case b if b.isConstant =>
+          b.eval(Batch(Array.empty[Vec], 1)).get(0)
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${what} of ${Nearest.name} must be a constant")
+    val vector = binder.bind(n.column)
+    vector.ptype match
+      case PType.ListT(t) if t.isNumeric || t == PType.Null || t == PType.AnyT =>
+        ()
+      case PType.Null =>
+        ()
+      case t =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(s"The column of ${Nearest.name} must be an array of numbers, not ${t.name}")
+    val query       = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
+    var hasSubquery = false
+    n.query
+      .traverseExpressions { case _: SubQueryExpression =>
+        hasSubquery = true
+      }
+    if query == null && hasSubquery then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The subquery of ${Nearest.name} must return one vector, but it returned no row or NULL"
+        )
+    val k =
+      constant(n.k, "The number of rows") match
+        case k: Long if k > 0 =>
+          k
+        case k: Int if k > 0 =>
+          k.toLong
+        case other =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"The number of rows of ${Nearest.name} must be a positive integer, not ${other}"
+            )
+    RuntimePlan.Nearest(
+      in,
+      NearestSpec(query, n.metric, k, n.effort),
+      BExpr.of(vector, in.output),
+      newColumn(Field(Nearest.distanceColumn, PType.Float64)),
+      planner.enabled(Optimization.ParallelNearest),
+      !n.exact && planner.enabled(Optimization.NearestVectorIndex)
+    )
+
+  end nearest
+
+  /**
+    * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,
+    * as the typer checks when both types are known
+    */
+  private def connectedComponents(c: ConnectedComponents): RuntimePlan =
+    val in     = bind(c.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val src    = binder.bind(c.src)
+    val dst    =
+      binder.bind(c.dst) match
+        case d if d.ptype == src.ptype =>
+          d
+        case d =>
+          CastExpr(d, src.ptype)
+    val columns = IndexedSeq(
+      newColumn(Field(ConnectedComponents.nodeColumn, src.ptype)),
+      newColumn(Field(ConnectedComponents.componentColumn, src.ptype))
+    )
+    RuntimePlan.Components(
+      in,
+      BExpr.of(src, in.output),
+      BExpr.of(dst, in.output),
+      planner.enabled(Optimization.UnionFindComponents),
+      planner.enabled(Optimization.ParallelConnectedComponents),
+      columns
+    )
+
+  /**
+    * The walks of the edges of `r`'s input. Both endpoints take the type of `src`. With
+    * `reachable_seeds`, the seed condition chooses the start nodes; otherwise it filters the walks
+    * from every node
+    */
+  private def reachable(r: Reachable): RuntimePlan =
+    val in     = bind(r.child)
+    val binder = Binder(planner, BindScope(in.schema))
+    val src    = binder.bind(r.src)
+    val dst    =
+      binder.bind(r.dst) match
+        case d if d.ptype == src.ptype =>
+          d
+        case d =>
+          CastExpr(d, src.ptype)
+    val columns = IndexedSeq(
+      newColumn(Field(Reachable.originColumn, src.ptype)),
+      newColumn(Field(Reachable.nodeColumn, src.ptype)),
+      newColumn(Field(Reachable.depthColumn, PType.Int64))
+    )
+    val walks: RuntimePlan.Reach = RuntimePlan.Reach(
+      in,
+      BExpr.of(src, in.output),
+      BExpr.of(dst, in.output),
+      None,
+      r.maxDepth,
+      planner.enabled(Optimization.ParallelReachable),
+      columns
+    )
+    r.seed match
+      case Some(cond) if planner.enabled(Optimization.ReachableSeeds) =>
+        val bound = Binder(planner, BindScope(walks.schema)).bind(cond)
+        walks.copy(seed = Some(BExpr.of(bound, walks.output)))
+      case Some(cond) =>
+        filterOver(walks, List(cond))
+      case None =>
+        walks
+
+  end reachable
 
   /**
     * A row count or a percentage as a [[RuntimePlan.Sample]]; a row count means rows, and a
@@ -243,7 +527,7 @@ class RuntimeBinder(planner: Planner):
     * an expression must be constant
     */
   private def sample(s: Sample): RuntimePlan =
-    val in = bind(s.child)
+    val in = bindWithKeys(s.child)
     s.size match
       case SamplingSize.Percentage(p) if s.method.contains(SamplingMethod.rendezvous) =>
         val binder = Binder(planner, BindScope(in.schema))
@@ -295,8 +579,11 @@ class RuntimeBinder(planner: Planner):
     val keys    = s.keys.map(binder.bind)
     val notNull = keys.map(e => IsNullExpr(e, negate = true): VExpr).reduce(AndExpr(_, _))
     val keyed   = RuntimePlan.Filter(in, BExpr.of(notNull, in.output))
-    val all     = in.output.map(c => ColRef(c.id.value, c.ptype, c.name): VExpr)
-    val rn      = WindowFunction(
+    val all     = in
+      .output
+      .filterNot(c => planner.isUsingKey(c.name))
+      .map(c => ColRef(c.id.value, c.ptype, c.name): VExpr)
+    val rn = WindowFunction(
       "row_number",
       Nil,
       keys.map(BExpr.of(_, in.output)),
@@ -327,18 +614,92 @@ class RuntimeBinder(planner: Planner):
 
   end rendezvousRows
 
-  /** The output columns of a set operation over `inputs`, as the planner builds its schema */
-  private def setOpColumns(inputs: Seq[RuntimePlan]): IndexedSeq[Column] = columnsOf(
-    planner.mergeSchemas(inputs.map(_.schema))
-  )
+  // The schema of the set-operation chain being bound, and its branches bound ahead in order
+  private var chainSchema: Schema | Null = null
+  private val chainBranches              = java.util.IdentityHashMap[Relation, List[RuntimePlan]]()
+
+  /** The kind of `r` that a chain merges with: UNION ALL or UNION; none for INTERSECT and EXCEPT */
+  private def chainKind(r: Relation): Option[Boolean] =
+    r match
+      case u: Union =>
+        Some(u.isDistinct)
+      case _: Concat =>
+        Some(false)
+      case _ =>
+        None
+
+  /**
+    * The branches of the chain `r`, left to right. As in DuckDB, a chain merges consecutive unions
+    * of one kind (UNION ALL or UNION); any other set operation, or one in parentheses, is a branch
+    * typed on its own: `(1.5 UNION 87) UNION 'text'` gives '87.0'
+    */
+  private def chainLeaves(r: SetOperation): Seq[Relation] =
+    val kind = chainKind(r)
+    r.children
+      .flatMap {
+        case s: SetOperation if kind.isDefined && chainKind(s) == kind =>
+          chainLeaves(s)
+        case other =>
+          Seq(other)
+      }
+
+  /**
+    * Bind the set operation `r`. At the top of a chain, its branches are bound first, and every
+    * operation of the chain takes their common schema, so each branch is cast to the chain's types
+    * at once, as in DuckDB: `true UNION ALL 1 UNION ALL 'x'` gives 'true', not '1'
+    */
+  private def setOperation(r: SetOperation)(body: => RuntimePlan): RuntimePlan =
+    if chainSchema != null then
+      body
+    else
+      val leaves = chainLeaves(r).map(l => l -> bind(l))
+      leaves
+        .reverseIterator
+        .foreach((l, p) => chainBranches.put(l, p :: chainBranches.getOrDefault(l, Nil)))
+      val counts = leaves.map(_._2.schema.fields.size)
+      counts
+        .find(_ != counts.head)
+        .foreach { n =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(SetOperation.columnCountMismatch(r.toSQLOp, counts.head, n))
+        }
+      chainSchema = planner.mergeSchemas(leaves.map(_._2.schema))
+      try
+        body
+      finally
+        chainSchema = null
+        chainBranches.clear()
+
+  /** A branch of the chain being bound: its next plan bound ahead, else a set operation of it */
+  private def branch(r: Relation): RuntimePlan =
+    chainBranches.getOrDefault(r, Nil) match
+      case p :: rest =>
+        chainBranches.put(r, rest)
+        p
+      case Nil =>
+        bind(r)
+
+  /** The output columns of a set operation over `inputs`: the chain's schema, its names first */
+  private def setOpColumns(inputs: Seq[RuntimePlan]): IndexedSeq[Column] =
+    val merged = planner.mergeSchemas(inputs.map(_.schema))
+    val chain  = chainSchema
+    columnsOf(
+      if chain == null then
+        merged
+      else
+        Schema(
+          merged.fields.zip(chain.fields).map((f, c) => Field(f.name, c.ptype, narrow = c.narrow))
+        )
+    )
 
   private def union(rs: Seq[Relation]): RuntimePlan =
-    val inputs = rs.map(bind).toIndexedSeq
+    val inputs = rs.map(branch).toIndexedSeq
     RuntimePlan.Union(inputs, setOpColumns(inputs))
 
   private def setOp(l: Relation, r: Relation, intersect: Boolean, all: Boolean): RuntimePlan =
-    val left  = bind(l)
-    val right = bind(r)
+    val left  = branch(l)
+    val right = branch(r)
     RuntimePlan.SetOp(left, right, intersect, all, setOpColumns(Seq(left, right)))
 
   private def scan(src: wvlet.lang.engine.catalog.TableSource, alias: Option[String]): RuntimePlan =
@@ -348,8 +709,8 @@ class RuntimeBinder(planner: Planner):
   // The CTEs whose bodies are being bound, to find one that reads itself
   private var openCTEs: List[AliasedRelation] = Nil
 
-  private def table(name: String, fullName: String): RuntimePlan =
-    planner.cteDef(name) match
+  private def table(ref: Relation, name: String, fullName: String): RuntimePlan =
+    Planner.cteNameOf(ref).flatMap(planner.cteDef) match
       case Some(d) if openCTEs.exists(_ eq d) =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -389,7 +750,7 @@ class RuntimeBinder(planner: Planner):
 
   private def requalify(p: RuntimePlan, q: String): RuntimePlan = renamed(
     p,
-    p.output.map(c => newColumn(Field(c.name, c.ptype, List(q))))
+    p.output.map(c => newColumn(Field(c.name, c.ptype, List(q), narrow = c.narrow)))
   )
 
   private def aliased(a: AliasedRelation): RuntimePlan =
@@ -399,12 +760,28 @@ class RuntimeBinder(planner: Planner):
           values(v, a.columnNames)
         case other =>
           bind(other)
-    val names  = a.columnNames.map(_.map(_.name.name))
+    val names = a.columnNames.map(_.map(_.name.name))
+    val width = child.output.size
+    // DuckDB ignores the extra names of a CTE, but not of a table alias
+    val isCte = planner.cteDef(a.alias.leafName).exists(_ eq a)
+    names.foreach { n =>
+      if n.size > width && !isCte then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Table ${a.alias.leafName} has ${width} columns, but ${n.size} column names are given"
+          )
+    }
     val fields = child
       .output
       .zipWithIndex
       .map { (c, i) =>
-        Field(names.flatMap(_.lift(i)).getOrElse(c.name), c.ptype, List(a.alias.leafName))
+        Field(
+          names.flatMap(_.lift(i)).getOrElse(c.name),
+          c.ptype,
+          List(a.alias.leafName),
+          narrow = c.narrow
+        )
       }
     child match
       case s: RuntimePlan.Scan =>
@@ -414,15 +791,30 @@ class RuntimeBinder(planner: Planner):
       case _ =>
         renamed(child, fields.map(newColumn))
 
+  end aliased
+
   private def filter(f: Filter): RuntimePlan =
     planner.sharedScanOf(f) match
       case Some(r) =>
-        bind(r)
+        bindWithKeys(r)
       case None =>
         filterInPlace(f)
 
   private def filterInPlace(f: Filter): RuntimePlan =
     f.child match
+      case _: Join if UdfCalls.in(f.filterExpr) =>
+        // Calls of user-defined functions are opaque: their conditions filter the join's rows,
+        // and only the others take part in the join's order and pushdown
+        val (opaque, rest) = planner.splitConjuncts(f.filterExpr).partition(UdfCalls.in)
+        val below          =
+          if rest.isEmpty then
+            bindWithKeys(f.child)
+          else
+            filterInPlace(f.copy(filterExpr = rest.reduce((a, b) => And(a, b, NoSpan))))
+        if opaque.exists(planner.hasSubquery) then
+          plans.conjuncts(lowered(below), opaque).plan
+        else
+          filterOver(below, opaque)
       case _: GroupBy =>
         // HAVING without a selection
         aggregation(f, None, defaultItems = true)
@@ -440,15 +832,16 @@ class RuntimeBinder(planner: Planner):
         // filter without subqueries over a join on an ON condition binds as a filter over the
         // join instead, and PushDownFilters moves those conditions
         val conds          = planner.conjuncts(f.filterExpr)
-        val leftSchema     = bind(j.left).schema
+        val leftSchema     = bindWithKeys(j.left).schema
+        lazy val right     = bindWithKeys(j.right).schema
         val (pushed, rest) = conds.partition(c =>
-          !planner.hasSubquery(c) && planner.bindsIn(c, leftSchema)
+          !planner.hasSubquery(c) && planner.bindsBeside(c, leftSchema, right)
         )
         if pushed.isEmpty then
-          plans.conjuncts(lowered(bind(j)), conds).plan
+          plans.conjuncts(lowered(bindWithKeys(j)), conds).plan
         else
           val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
-          plans.conjuncts(lowered(bind(j.copy(left = left))), rest).plan
+          plans.conjuncts(lowered(bindWithKeys(j.copy(left = left))), rest).plan
       case child =>
         // Common conjuncts of `or`s are factored by the Normalize pass
         val conds = planner.splitConjuncts(f.filterExpr)
@@ -457,9 +850,9 @@ class RuntimeBinder(planner: Planner):
           // semi and anti joins for [NOT] EXISTS / [NOT] IN conjuncts (plan-time constants for
           // uncorrelated ones with Decorrelate off), left joins for correlated scalar subqueries
           // and EXISTS under OR / NOT / CASE
-          plans.conjuncts(lowered(bind(child)), planner.conjuncts(f.filterExpr)).plan
+          plans.conjuncts(lowered(bindWithKeys(child)), planner.conjuncts(f.filterExpr)).plan
         else
-          filterOver(bind(child), conds)
+          filterOver(bindWithKeys(child), conds)
 
   /** Conditions without subqueries over `in`, as one filter */
   private def filterOver(in: RuntimePlan, conds: List[Expression]): RuntimePlan =
@@ -490,13 +883,31 @@ class RuntimeBinder(planner: Planner):
       fields.map(newColumn)
     )
 
+  /** The joins inside of joins whose inputs are named, since a name depends on the outer inputs */
+  private val namedJoins = java.util.IdentityHashMap[Join, Join]()
+
+  private def withInputNames(j: Join): Join =
+    def register(r: Relation): Unit =
+      r match
+        case nested: Join =>
+          namedJoins.put(nested, nested)
+          register(nested.left)
+          register(nested.right)
+        case _ =>
+    if namedJoins.containsKey(j) then
+      j
+    else
+      val named = JoinInput.withHiddenNames(j)
+      register(named)
+      named
+
   /** A join and filter conditions over it */
   private def join(j: Join, filters: List[Expression]): RuntimePlan =
     planner.lateralUnnest(j) match
       case Some(u) =>
         lateralUnnest(j, u, filters)
       case None =>
-        nonLateralJoin(j, filters)
+        nonLateralJoin(withInputNames(j), filters)
 
   /**
     * A lateral unnest over the left input and the conditions over it (its ON conjuncts, then the
@@ -507,7 +918,7 @@ class RuntimeBinder(planner: Planner):
       u: Planner.LateralUnnest,
       filters: List[Expression]
   ): RuntimePlan =
-    val p     = unnest(bind(j.left), u.call, u.alias, u.outer, keepInput = true)
+    val p     = unnest(bindWithKeys(j.left), u.call, u.alias, u.outer, keepInput = true)
     val conds = u.conds ++ filters
     if conds.isEmpty then
       p
@@ -529,8 +940,8 @@ class RuntimeBinder(planner: Planner):
     else if isOuterJoinOn(j) && filters.isEmpty then
       outerJoin(j)
     else
-      val left  = lowered(bind(j.left))
-      val right = lowered(bind(j.right))
+      val left  = lowered(bindWithKeys(j.left))
+      val right = lowered(bindWithKeys(j.right))
       plans.conjuncts(planner.joinOn(j, planner.joinKind(j), left, right, plans), filters).plan
 
   /**
@@ -538,8 +949,8 @@ class RuntimeBinder(planner: Planner):
     * `Planner.asOfJoinSpec` finds
     */
   private def asOfJoin(j: Join): RuntimePlan =
-    val left  = bind(j.left)
-    val right = bind(j.right)
+    val left  = bindWithKeys(j.left)
+    val right = bindWithKeys(j.right)
     val spec  = planner.asOfJoinSpec(j, planner.joinKind(j), left.schema, right.schema)
     RuntimePlan.AsOfJoin(
       left,
@@ -557,8 +968,8 @@ class RuntimeBinder(planner: Planner):
     * merging them, as `Planner.usingJoin` plans it
     */
   private def usingJoin(j: Join): RuntimePlan =
-    val left  = lowered(bind(j.left))
-    val right = lowered(bind(j.right))
+    val left  = lowered(bindWithKeys(j.left))
+    val right = lowered(bindWithKeys(j.right))
     val names = planner
       .usingKeys(j, left.op.schema, right.op.schema)
       .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Not a USING join: ${j.cond}"))
@@ -569,7 +980,7 @@ class RuntimeBinder(planner: Planner):
     * which binds as a [[RuntimePlan.Join]] over unoptimized inputs
     */
   private def isOuterJoinOn(j: Join): Boolean =
-    !planner.isInnerJoin(j) && planner.isJoinOn(j) && planner.unnestCall(j.right).isEmpty &&
+    !planner.isInnerJoin(j) && planner.isJoinOn(j) && planner.lateralCall(j.right).isEmpty &&
       onCondition(j).forall(e => !planner.hasSubquery(e))
 
   private def onCondition(j: Join): Option[Expression] =
@@ -587,8 +998,8 @@ class RuntimeBinder(planner: Planner):
     * hash join keys, and ReorderJoins chooses the build side, as `Planner.joinOn` does
     */
   private def outerJoin(j: Join): RuntimePlan =
-    val left     = bind(j.left)
-    val right    = bind(j.right)
+    val left     = bindWithKeys(j.left)
+    val right    = bindWithKeys(j.right)
     val residual = onCondition(j).map { e =>
       val out = left.output ++ right.output
       val b   = Binder(planner, BindScope(Schema(out.map(_.toField)))).bind(
@@ -620,7 +1031,7 @@ class RuntimeBinder(planner: Planner):
     */
   private def innerJoins(j: Join, filters: List[Expression]): RuntimePlan =
     val (leaves, joinConds) = planner.flattenJoins(j, planner.splitConjuncts)
-    val inputs              = leaves.map(bind).toIndexedSeq
+    val inputs              = leaves.map(bindWithKeys).toIndexedSeq
     // Each condition with the form it takes without its scalar subqueries
     val all = (joinConds ++ filters)
       .flatMap { c =>
@@ -784,12 +1195,12 @@ class RuntimeBinder(planner: Planner):
 
   /**
     * The literal counts of a condition and its `and`/`or` sub-conditions
-    * ([[CardinalityEstimator.literalCount]], decided on the query's expressions), by the bound
-    * signature of each, walking the condition and its binding together
+    * ([[CardinalityEstimator.literalCount]], decided on the query's expressions), by the id of
+    * each, walking the condition and its binding together
     */
-  private def literalCounts(e: Expression, bound: VExpr): Map[String, Int] =
+  private def literalCounts(e: Expression, bound: VExpr): Map[ExprId, Int] =
     val constants = planner.options.isEnabled(Optimization.ConstantListSelectivity)
-    val counts    = Map.newBuilder[String, Int]
+    val counts    = Map.newBuilder[ExprId, Int]
     def loop(e: Expression, b: VExpr): Unit =
       (e, b) match
         case (p: ParenthesizedExpression, _) =>
@@ -801,7 +1212,7 @@ class RuntimeBinder(planner: Planner):
           loop(o.left, l)
           loop(o.right, r)
         case _ =>
-          CardinalityEstimator.literalCount(e, constants).foreach(n => counts += b.sig -> n)
+          CardinalityEstimator.literalCount(e, constants).foreach(n => counts += b.id -> n)
     loop(e, bound)
     counts.result()
 
@@ -816,7 +1227,7 @@ class RuntimeBinder(planner: Planner):
         input,
         items,
         defaultItems,
-        r => lowered(bind(r)),
+        r => lowered(bindWithKeys(r)),
         cond => lowered(bind(cond)),
         plans
       )
@@ -1007,8 +1418,8 @@ class RuntimeBinder(planner: Planner):
             this,
             current,
             c,
-            r => lowered(bind(r)),
-            f => lowered(bind(f))
+            r => lowered(bindWithKeys(r)),
+            f => lowered(bindWithKeys(f))
           )
           current = extended
           e
@@ -1034,7 +1445,13 @@ class RuntimeBinder(planner: Planner):
       s match
         case _ if !planner.isUncorrelated(s.sub) =>
           // The decorrelated body binds on the runtime plan, joined as the planner joins it
-          planner.correlatedJoin(this, p, s, r => lowered(bind(r)), f => lowered(bind(f)))
+          planner.correlatedJoin(
+            this,
+            p,
+            s,
+            r => lowered(bindWithKeys(r)),
+            f => lowered(bindWithKeys(f))
+          )
         case SubqueryConjunct.Exists(sub, negate) =>
           // A constant condition, decided at plan time
           val rows = Operator.materialize(planner.plan(sub)).size
@@ -1126,6 +1543,13 @@ class RuntimeBinder(planner: Planner):
 
   end plans
 
+  private object SelectOverGroupsAt:
+    def unapply(p: Relation): Option[Relation] = SelectOverGroups.rewrite(
+      p,
+      planner.exprName,
+      returnsRows = true
+    )
+
   /** A projection without aggregates, windows, or unnest */
   private def isPlainProjection(p: Project): Boolean =
     !planner.isAggregationInput(p.child) &&
@@ -1139,7 +1563,7 @@ class RuntimeBinder(planner: Planner):
     * unnested, then the items in order with each list's elements
     */
   private def unnestProject(p: Project): RuntimePlan =
-    withSubqueryItems(bind(p.child), p.selectItems)(unnestItems)
+    withSubqueryItems(bindWithKeys(p.child), p.selectItems)(unnestItems)
 
   private def unnestItems(in: RuntimePlan, items: List[Attribute]): RuntimePlan =
     val (exprs, fields, listIdx) = planner.bindUnnestItems(in.schema, items)
@@ -1187,7 +1611,7 @@ class RuntimeBinder(planner: Planner):
     * new columns
     */
   private def columnEdit(child: Relation, prepend: Boolean, items: List[Attribute]): RuntimePlan =
-    val in                 = bind(child)
+    val in                 = bindWithKeys(child)
     val (w, exprs, fields) = withWindows(in, items)
     val all                = planner.columnEditItems(in.schema, prepend, exprs, fields)
     RuntimePlan.Project(w, all.map(e => BExpr.of(e._1, w.output)), all.map(e => newColumn(e._2)))
@@ -1214,13 +1638,13 @@ class RuntimeBinder(planner: Planner):
 
   /** A projection over the window calls of its items */
   private def windowProject(p: Project): RuntimePlan =
-    withSubqueryItems(bind(p.child), p.selectItems) { (in, items) =>
+    withSubqueryItems(bindWithKeys(p.child), p.selectItems) { (in, items) =>
       val (w, exprs, fields) = withWindows(in, items)
       RuntimePlan.Project(w, exprs.map(BExpr.of(_, w.output)), fields.map(newColumn))
     }
 
   private def project(p: Project): RuntimePlan =
-    withSubqueryItems(bind(p.child), p.selectItems) { (in, items) =>
+    withSubqueryItems(bindWithKeys(p.child), p.selectItems) { (in, items) =>
       val binder          = Binder(planner, BindScope(in.schema))
       val (exprs, fields) = planner.bindItems(binder, items)
       RuntimePlan.Project(in, exprs.map(BExpr.of(_, in.output)), fields.map(newColumn))
@@ -1259,8 +1683,8 @@ class RuntimeBinder(planner: Planner):
                     plans,
                     current,
                     item,
-                    r => lowered(bind(r)),
-                    cond => lowered(bind(cond))
+                    r => lowered(bindWithKeys(r)),
+                    cond => lowered(bindWithKeys(cond))
                   )
                   current = extended
                   val value =
@@ -1275,24 +1699,60 @@ class RuntimeBinder(planner: Planner):
                     .withSqlTextMarkOf(item)
               }
           catch
+            case count: SubqueryColumnCount =>
+              throw count
             case NonFatal(_) =>
               throw e
         f(current.plan, rewritten)
+
+  /** The rows of a SELECT where the condition holds, evaluated as a hidden select item */
+  private def qualify(q: Qualify): RuntimePlan =
+    val name = planner.hiddenName("qualify")
+    val item = SingleColumn(NameExpr.fromString(name), QualifyRewrite.conditionOverInput(q), NoSpan)
+    val proj = bind(q.child.copy(selectItems = q.child.selectItems :+ item))
+    val (cond, kept) = proj.output.partition(_.name == name)
+    RuntimePlan.Project(
+      RuntimePlan.Filter(proj, BExpr.ref(cond.head)),
+      kept.map(BExpr.ref),
+      kept.map(c => newColumn(c.toField))
+    )
+
+  private def shadowedKeys(keys: List[SortItem], select: Project): Map[SortItem, Expression] =
+    val isSingleRow =
+      !planner.isAggregationInput(select.child) &&
+        planner.isAggregation(select.child, select.selectItems)
+    if isSingleRow then
+      Map.empty
+    else
+      keys.flatMap(k => QualifyRewrite.shadowedSortKey(k.sortKey, select).map(k -> _)).toMap
 
   /**
     * A sort. Subqueries in sort keys bind as plan-time constants through the same `Binder`, as in
     * select items
     */
   private def sort(s: Sort, limit: Option[Long]): RuntimePlan =
-    val in      = bind(s.child)
+    val in      = bindWithKeys(s.child)
     val schema  = in.schema
     val orderBy = planner.resolveSortItems(s)
+    // SQL's keys that read a column of the SELECT's input which an alias hides
+    val shadowed: Map[SortItem, Expression] =
+      s.child match
+        case p: Project if s.readsInput =>
+          shadowedKeys(orderBy, p)
+        case q: Qualify if s.readsInput =>
+          shadowedKeys(orderBy, q.child)
+        case _ =>
+          Map.empty
     // Keys over the input's positions
     val outKeys = orderBy.map { k =>
       try
+        if shadowed.contains(k) then
+          throw ColumnNotFound(k.sortKey.toString)
         Right(planner.sortKeys(Binder(planner, BindScope(schema)), List(k), schema).head)
       catch
-        case e @ (_: ColumnNotFound | _: WvletLangException) =>
+        // A position out of range is an error, not a hidden sort key
+        case e @ (_: ColumnNotFound | _: WvletLangException)
+            if !k.sortKey.isInstanceOf[wvlet.lang.model.expr.LongLiteral] =>
           Left(e)
     }
     def orderKey(k: wvlet.lang.engine.exec.SortKey, over: RuntimePlan): OrderKey = OrderKey(
@@ -1303,21 +1763,40 @@ class RuntimeBinder(planner: Planner):
     if outKeys.forall(_.isRight) then
       RuntimePlan.Sort(in, outKeys.map(k => orderKey(k.toOption.get, in)).toIndexedSeq, limit)
     else
-      s.child match
-        case p: Project =>
-          // ORDER BY an expression outside the select list (an input column, or an aggregate
-          // over a grouping): evaluate it as a hidden select item
-          val hidden = orderBy
-            .zip(outKeys)
-            .collect { case (k, Left(_)) =>
-              k -> planner.hiddenName("sort")
-            }
-          val proj = bind(
-            p.copy(selectItems =
-              p.selectItems ++
-                hidden.map((k, name) => SingleColumn(NameExpr.fromString(name), k.sortKey, NoSpan))
-            )
-          )
+      // ORDER BY an expression outside the select list (an input column, or an aggregate
+      // over a grouping): evaluate it as a hidden select item
+      val hidden = orderBy
+        .zip(outKeys)
+        .collect { case (k, Left(_)) =>
+          k -> planner.hiddenName("sort")
+        }
+      def hiddenItems(key: SortItem => Expression): List[Attribute] = hidden.map((k, name) =>
+        SingleColumn(NameExpr.fromString(name), key(k), NoSpan)
+      )
+      val extended: Option[Relation] =
+        SelectOverGroupsAt.unapply(s.child).getOrElse(s.child) match
+          case p: Project =>
+            // A flow `order by` reads the columns the projection computes
+            def key(k: SortItem): Expression =
+              if s.readsInput then
+                shadowed.getOrElse(k, k.sortKey)
+              else
+                SqlGenerator.readComputedColumns(k.sortKey, p.selectItems)
+            Some(p.copy(selectItems = p.selectItems ++ hiddenItems(key)))
+          case q: Qualify =>
+            val items = q.child.selectItems ++ hiddenItems(k => shadowed.getOrElse(k, k.sortKey))
+            Some(q.copy(child = q.child.copy(selectItems = items)))
+          // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
+          case a: Agg =>
+            Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems(_.sortKey)))
+          case g if planner.isAggregationInput(g) =>
+            val star = AllColumns(Wildcard(NoSpan), None, NoSpan)
+            Some(Project(g, star :: hiddenItems(_.sortKey), s.span))
+          case _ =>
+            None
+      extended match
+        case Some(child) =>
+          val proj       = bind(child)
           val out        = proj.output
           val hiddenRefs =
             hidden
@@ -1334,9 +1813,11 @@ class RuntimeBinder(planner: Planner):
             case Left(_) =>
               hiddenRefs.next()
           }
-          val sorted = RuntimePlan.Sort(proj, keys.toIndexedSeq, limit)
-          if out.exists(c => planner.isHidden(c.toField)) then
-            val keep = out.filterNot(c => planner.isHidden(c.toField))
+          val sorted                        = RuntimePlan.Sort(proj, keys.toIndexedSeq, limit)
+          def isSortKey(c: Column): Boolean =
+            planner.isHidden(c.toField) && !planner.isUsingKey(c.name)
+          if out.exists(isSortKey) then
+            val keep = out.filterNot(isSortKey)
             RuntimePlan.Project(sorted, keep.map(BExpr.ref), keep.map(c => newColumn(c.toField)))
           else
             sorted
@@ -1346,6 +1827,7 @@ class RuntimeBinder(planner: Planner):
               e
             }
             .get
+      end match
     end if
 
   end sort

@@ -1,0 +1,28 @@
+-- Cart customers: known customers with a cart of their own in the window (customer ids, for the
+-- reminder journey). Audiences: the evaluated members, written to audience_members. Membership
+-- changes: the members that entered or exited an audience since the previous epoch, appended to
+-- audience_changes. Membership before the first epoch is empty. Stages run concurrently, so the
+-- new members are saved only after the diff has read the previous ones.
+
+-- L0: every profile was evaluated; diff with the whole previous membership
+flow cdp_audiences_full(epoch: int) = {
+  stage cart_customers = from cdp.main.cart_window
+    | where key_type = 'customer_id'
+    | select key_value as customer_id
+  stage members = from cdp.main.audience_evaluated
+  stage prior = from cdp.main.audience_members
+  stage entered = from members as m
+    | left join prior as p on m.audience = p.audience and m.profile_id = p.profile_id
+    | where p.profile_id is null
+    | select epoch as epoch, m.audience, m.profile_id, 'entered' as change
+  stage exited = from prior as p
+    | left join members as m on p.audience = m.audience and p.profile_id = m.profile_id
+    | where m.profile_id is null
+    | select epoch as epoch, p.audience, p.profile_id, 'exited' as change
+  stage changes = merge entered, exited
+  stage publish_cart_customers = from cart_customers save to cdp.main.cart_customers
+  stage publish_audiences = from members
+    save to cdp.main.audience_members
+    depends on changes
+  stage publish_changes = from changes append to cdp.main.audience_changes
+}

@@ -13,6 +13,10 @@
  */
 package wvlet.lang.catalog
 
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.DBType
 import wvlet.uni.test.UniTest
 
@@ -39,6 +43,19 @@ class LazyCatalogTest extends UniTest:
     catalog.findTable("main", "t") shouldBe None
     catalog.listSchemaNames
     buildCount.get() shouldBe 1
+  }
+
+  test("type a local Parquet file in a model of another connector without opening it") {
+    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    compiler.addConnectorCatalog(
+      "other",
+      LazyCatalog("other", DBType.Snowflake, () => throw IllegalStateException("opened")),
+      "main"
+    )
+    val unit = CompilationUnit.fromWvletString(
+      "model m in other = {\n  from 'spec/tpch/data/region.parquet'\n  select r_name\n}"
+    )
+    compiler.compileSingleUnit(unit).reportAllErrors
   }
 
 end LazyCatalogTest

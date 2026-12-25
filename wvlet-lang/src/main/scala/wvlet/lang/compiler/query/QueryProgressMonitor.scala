@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.query
 
+import wvlet.lang.api.v1.query.ClusterQuery
+
 import wvlet.lang.compiler.CompilationUnit
 
 /**
@@ -15,13 +17,33 @@ trait QueryProgressMonitor extends AutoCloseable:
   def reportProgress(metric: QueryMetric): Unit
 
   /**
+    * How often the in-process engine reports the progress of a query ([[reportProgress]]), from the
+    * threads running it; None for never
+    */
+  def engineProgressMillis: Option[Long] = None
+
+  /**
     * The in-process engine planned a statement: `plan` is its physical plan text, evaluated only
     * when a monitor reads it, and `memory` the statement's memory context, readable while and after
     * it runs
     */
   def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit = {}
 
+  /**
+    * The in-process engine chose where the statement it reports next ([[engineQueryStarted]]) runs:
+    * on this process or a cluster, with the reason. Not called without a cluster
+    */
+  def engineQueryPlaced(placement: String): Unit = {}
+
+  /**
+    * A part of the statement reported next runs on a cluster: `progress` reads its stages while and
+    * after it runs, None before it starts. It holds no plan or rows, so a monitor may keep it
+    */
+  def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = {}
+
   def close(): Unit = {}
+
+end QueryProgressMonitor
 
 object QueryProgressMonitor:
   def noOp: QueryProgressMonitor =

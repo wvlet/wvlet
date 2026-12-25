@@ -89,6 +89,88 @@ enum Optimization(val name: String):
   case ParquetFooterCache extends Optimization("parquet_footer_cache")
 
   /**
+    * A local Parquet folder read as its files parses their footers in parallel when it opens, and
+    * reads their row counts and per-file statistics in parallel, instead of one file after another
+    * on the planning thread while a distributed worker's other task threads wait (about 4–5 s for
+    * TPC-H SF1000's 500 lineitem files on a cold worker). Set by the engine's options for the
+    * sources it opens: a worker's shared task sources and the files a query names
+    */
+  case ParallelFolderFooters extends Optimization("parallel_folder_footers")
+
+  /**
+    * A local CSV or JSON Lines file larger than one part ([[wvlet.lang.engine.catalog.CsvLayout]])
+    * is typed and read as parts in parallel, instead of one part after another on the thread of its
+    * query. Set by the engine's options for the files a query names
+    */
+  case ParallelTextScans extends Optimization("parallel_text_scans")
+
+  /**
+    * A local JSON Lines file larger than one part is typed and read from the bytes of its lines
+    * ([[wvlet.lang.engine.catalog.JsonFields]]), instead of building a JSON value for every line in
+    * both passes. Lines that aren't common, strict JSON still go to the parser
+    */
+  case JsonFromBytes extends Optimization("json_from_bytes")
+
+  /**
+    * Bound [[wvlet.lang.engine.catalog.ParquetFooterCache]] by the column chunks its footers
+    * describe (up to 8192 files) instead of by 256 files, so that a table of more files, such as
+    * TPC-H SF1000's 500-file tables, keeps its footers across scans and queries. The cache is
+    * shared by the process, so the `wvlet.engine.optimizer.disabled` system property (or
+    * environment variable) of the process turns this off, not a query's options
+    */
+  case ParquetFooterCacheChunks extends Optimization("parquet_footer_cache_chunks")
+
+  /**
+    * Keep the footers of as many remote files as of local ones
+    * ([[wvlet.lang.engine.catalog.RemoteFiles]]: up to 8192 files, bounded by the column chunks
+    * they describe) instead of 256 files, so that a query doesn't request every footer of a table
+    * of more files on S3 again. The cache is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case RemoteFooterCacheChunks extends Optimization("remote_footer_cache_chunks")
+
+  /**
+    * Keep the schema of a local Parquet folder across queries
+    * ([[wvlet.lang.engine.catalog.ParquetFooterCache.datasetSchema]]), keyed by its files' paths,
+    * sizes, and last-modified times, so that each source of a folder doesn't parse every file's
+    * footer again for its schema (TPC-H SF1000's 500-file tables on every distributed worker in
+    * every query). The cache is shared by the process, so the `wvlet.engine.optimizer.disabled`
+    * system property (or environment variable) of the process turns this off, not a query's options
+    */
+  case ParquetDatasetSchemaCache extends Optimization("parquet_dataset_schema_cache")
+
+  /**
+    * Decode the row groups of a Parquet footer directly into its metadata
+    * ([[wvlet.lang.engine.catalog.ParquetFooterReader]]) instead of through uni's generic Thrift
+    * values: the first query on a file waits for its footer, which describes thousands of column
+    * chunks in a large file (TPC-DS SF10's fact tables). The footers are shared by the process, so
+    * the `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case ParquetDirectFooter extends Optimization("parquet_direct_footer")
+
+  /**
+    * Read the row groups that a column's statistics (distinct strings, run lengths) come from as
+    * tasks of the engine's pool: planning the first query on a file waits for them. The statistics
+    * are shared by the process, so its `wvlet.engine.optimizer.disabled` system property (or
+    * environment variable) turns this off, not a query's options
+    */
+  case ParallelColumnSamples extends Optimization("parallel_column_samples")
+
+  /**
+    * The files of a local folder read as single-file sources
+    * ([[wvlet.lang.engine.catalog.ParquetFolder]]) read their schema, row counts, and statistics
+    * through [[wvlet.lang.engine.catalog.ParquetFooterCache]], even when the folder's source
+    * doesn't cache footers (a table registered in the catalog, or a distributed worker's source for
+    * one), so that each query's sources don't parse every file's footer again. The cache is shared
+    * by the process, so the `wvlet.engine.optimizer.disabled` system property (or environment
+    * variable) of the process turns this off, as does disabling `parquet_footer_cache` there; a
+    * query's options don't
+    */
+  case FolderFileFooterCache extends Optimization("folder_file_footer_cache")
+
+  /**
     * Planning remembers whether a subquery is correlated (`planning_memo`), as it plans the
     * subquery to see whether a column is missing. The binder's missing-column signal, which these
     * checks and `bindsIn` catch, carries no stack trace. Small TPC-DS queries with a correlated
@@ -104,6 +186,31 @@ enum Optimization(val name: String):
     * as such a copy and read `customer` again instead of the shared scan
     */
   case MatchCopiedSubqueryScans extends Optimization("match_copied_subquery_scans")
+
+  /**
+    * Evaluate uncorrelated scalar subqueries and cross-joined global aggregations over the same
+    * input with different filters as one aggregation over the `or` of the filters, each aggregate
+    * masked by its own filter, when the estimated cost doesn't grow (TPC-DS q09, q28, q88, q90;
+    * [[FuseAggregates]]). Needs `prefetch_scalar_subqueries`
+    */
+  case FuseAggregates extends Optimization("fuse_aggregates")
+
+  /**
+    * With `fuse_aggregates`, fuse any aggregate the engine binds through its FILTER clause, not
+    * only the NULL-skipping calls of the `if` form: calls with their own FILTER, and any aggregate
+    * that runs in two phases. One that runs on one thread (DISTINCT, ordered, `array_agg`,
+    * `string_agg`, `max_by`, …) keeps its own read: fused, it would aggregate every group's rows on
+    * that thread
+    */
+  case FuseAllAggregates extends Optimization("fuse_all_aggregates")
+
+  /**
+    * With `fuse_aggregates`, fuse aggregates whose inputs differ by an extra inner join to a table
+    * T on a unique key of T (TPC-DS q61's `promotion`): the fused read left-joins T, with every
+    * condition over T in the ON clause, and the side with the join masks its aggregates by T's key
+    * being matched. The key is unique, so the left join repeats no row of the other side
+    */
+  case FuseJoinedAggregates extends Optimization("fuse_joined_aggregates")
 
   // --- Binding: subqueries, aggregations, and constants bound into the runtime plan ------------
 
@@ -182,6 +289,75 @@ enum Optimization(val name: String):
     */
   case RoundUnwrappedLiterals extends Optimization("round_unwrapped_literals")
 
+  /**
+    * A comparison of a date cast to a timestamp with a timestamp literal (`l_shipdate <= date
+    * '1998-12-01' - interval '90' day`, a timestamp as in DuckDB) compares the date with a date
+    * literal: the same day at midnight, or the day rounded towards the side that keeps the result
+    * ([[BoundExprSimplifier.unwrapDateCompare]]). An IN list of timestamps compares the date with
+    * their days, dropping values off midnight ([[BoundExprSimplifier.unwrapDateInList]])
+    */
+  case UnwrapDateCasts extends Optimization("unwrap_date_casts")
+
+  /**
+    * `connected_components` runs a union-find over the dictionary-encoded nodes, linking the larger
+    * root under the smaller one: one pass over the edges. Off, the same operator propagates the
+    * smallest label along the edges until no label changes, which takes O(diameter) passes
+    * ([[wvlet.lang.engine.exec.ConnectedComponentsOp]])
+    */
+  case UnionFindComponents extends Optimization("union_find_components")
+
+  /**
+    * `connected_components` encodes its nodes as dense ids in key order with tasks over hash
+    * partitions of the keys: each partition builds its own dictionary and sorts its keys, and a
+    * merge of the sorted partitions, cut into ranges, ranks them. Off, one dictionary and one sort
+    * of every key run on the calling thread ([[wvlet.lang.engine.exec.ParallelComponentIds]])
+    */
+  case ParallelConnectedComponents extends Optimization("parallel_connected_components")
+
+  /**
+    * `reachable` walks only from the start nodes a `where` on its `origin` column keeps, instead of
+    * from every node with the filter applied to the walks ([[wvlet.lang.engine.exec.ReachableOp]])
+    */
+  case ReachableSeeds extends Optimization("reachable_seeds")
+
+  /**
+    * `reachable` computes its node ids and runs the searches from its start nodes as parallel tasks
+    * ([[wvlet.lang.engine.exec.ReachableOp]])
+    */
+  case ParallelReachable extends Optimization("parallel_reachable")
+
+  /**
+    * `search` tokenizes and matches rows in the tasks of the scan below it. Off, one thread does
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]])
+    */
+  case ParallelSearch extends Optimization("parallel_search")
+
+  /**
+    * A sort by the score of `search` with a limit gets only the rows that can be in its result,
+    * instead of all matches ([[wvlet.lang.engine.exec.SearchScoreOp]])
+    */
+  case SearchTopK extends Optimization("search_top_k")
+
+  /**
+    * `search` over an L-Store table reads the text index of the files that have one, and other
+    * columns only of the row groups with matches. Off, it scans every file
+    * ([[wvlet.lang.engine.exec.SearchIndexOp]])
+    */
+  case SearchTextIndex extends Optimization("search_text_index")
+
+  /**
+    * The tasks of the scan below `nearest` compute the distances, and each keeps only its nearest
+    * rows. Off, one thread does ([[wvlet.lang.engine.exec.NearestOp]])
+    */
+  case ParallelNearest extends Optimization("parallel_nearest")
+
+  /**
+    * `nearest` over an L-Store table with a vector index of the column and metric searches the
+    * index of the files that have one, which may miss some of the nearest rows. Off, or with
+    * `exact = true`, it compares all rows ([[wvlet.lang.engine.exec.NearestIndexOp]])
+    */
+  case NearestVectorIndex extends Optimization("nearest_vector_index")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */
@@ -219,6 +395,14 @@ enum Optimization(val name: String):
     * rows. Only with `reorder_joins`, which otherwise keeps the written order
     */
   case CommuteLeftJoins extends Optimization("commute_left_joins")
+
+  /**
+    * Also move a LEFT join whose right input is read by conditions over the LEFT join alone, and
+    * filter its rows by them above the inner joins, when those joins add no rows: TPC-DS q78's
+    * sales without a return (`sr_ticket_number is null`) join date_dim before store_returns, so
+    * that a cluster exchanges only one year's sales. Needs `commute_left_joins`
+    */
+  case CommuteFilteredLeftJoins extends Optimization("commute_filtered_left_joins")
 
   /**
     * Where only the set of rows matters (the subquery side of a semi or anti join, the input of a
@@ -376,6 +560,14 @@ enum Optimization(val name: String):
   case OuterCountPushdown extends Optimization("outer_count_pushdown")
 
   /**
+    * Under an aggregation, the build of an inner join that only that join reads is grouped by its
+    * keys with the rows of each, and sums and counts multiply by them, instead of joining every
+    * duplicate ([[wvlet.lang.engine.runtime.CountJoinDuplicates]]): TPC-DS q23 joins its sales with
+    * the items that sold often, one row per item and date, and reads no column of them
+    */
+  case CountJoinDuplicates extends Optimization("count_join_duplicates")
+
+  /**
     * The join search also joins inputs by the equalities that follow from the written ones: column
     * equalities of inner joins form equivalence classes, and every two columns of a class on
     * different inputs may be a join key ([[wvlet.lang.engine.plan.JoinEdge.eqClass]]). A join keys
@@ -385,6 +577,26 @@ enum Optimization(val name: String):
     * `c_nationkey = n_nationkey`, ASIA's 300K customers filter the orders first, as in DuckDB
     */
   case ImpliedJoinEqualities extends Optimization("implied_join_equalities")
+
+  /**
+    * With [[PruneColumns]], an aggregation computes only the aggregates that the operators above
+    * use, so an overflow in another one doesn't fail the query
+    */
+  case PruneAggregates extends Optimization("prune_aggregates")
+
+  /**
+    * With [[PruneColumns]], a scan that no operator reads a column of, as under `count(*)`, reads
+    * none, so that Parquet row counts come from the footers with no data read. Off, it reads the
+    * first column for its row count
+    */
+  case RowCountScans extends Optimization("row_count_scans")
+
+  /**
+    * Answer `min` and `max` of integer and date columns of whole Parquet files from their footers,
+    * reading no data, in an aggregation without keys that computes only those over an unfiltered
+    * scan. Off, it reads the columns
+    */
+  case FooterMinMax extends Optimization("footer_min_max")
 
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
@@ -654,6 +866,134 @@ enum Optimization(val name: String):
   case PushScanFilters extends Optimization("push_scan_filters")
 
   /**
+    * An L-Store table's scan reads only the data files whose column statistics in the catalog can
+    * match its row-group filter, without opening the other files' footers, and planning takes the
+    * table's row counts and value ranges from the catalog. A copy-on-write `delete` or keyed
+    * `append to` lists only such files, and conflicts only with a concurrent append whose files can
+    * hold a row it changes. Off, every visible file is read and planned from its footer
+    */
+  case LogCatalogPruning extends Optimization("log_catalog_pruning")
+
+  /**
+    * After a write to an L-Store table, once the inline `AddFiles` rows applied since the last root
+    * take more than `LogWarehouse.compactionBytes` of the log, the catalog writes a root that moves
+    * their column statistics into root partition sets (`root/<seq>`). Not a commit, and no query
+    * result changes; pruning then reads the statistics by row group. Off, writes never compact
+    * (roots others wrote are still used)
+    */
+  case LogCatalogCompaction extends Optimization("log_catalog_compaction")
+
+  /**
+    * After a write to an L-Store table, once writes retired more than `LogWarehouse.expiryBytes` of
+    * data files since the last expiry, the catalog expires the versions its retention policy no
+    * longer keeps and deletes the files no retained version reads. Not a commit, and no read at a
+    * retained version changes. Off, files are deleted only by `call expire()`
+    */
+  case LogCatalogExpiry extends Optimization("log_catalog_expiry")
+
+  /**
+    * After a write to an L-Store table that leaves it with more than
+    * `RewriteOptions.DefaultTriggerFiles` small inline data files, the table's small files are
+    * merged into sorted ones by a `RewriteFiles` commit, which changes no read. Off, files are
+    * merged only by `call rewrite_files()`
+    */
+  case LogFileRewrite extends Optimization("log_file_rewrite")
+
+  /**
+    * After a write to an L-Store table whose Iceberg export follows the latest version (`call
+    * export_iceberg('t')` without a version), the export is rewritten at the new version, so other
+    * engines read the table as of its last write. Off, exports change only by `call
+    * export_iceberg()`
+    */
+  case LogIcebergExportRefresh extends Optimization("log_iceberg_export_refresh")
+
+  /**
+    * A write to an L-Store table with a text index builds the index for the files it adds. Off,
+    * only `call build_text_index(...)` builds it, and searches scan the other files
+    */
+  case LogTextIndexBuild extends Optimization("log_text_index_build")
+
+  /**
+    * A write to an L-Store table with a vector index builds the index for the files it adds. Off,
+    * only `call build_vector_index(...)` builds it, and searches scan the other files
+    */
+  case LogVectorIndexBuild extends Optimization("log_vector_index_build")
+
+  /**
+    * A write to an L-Store table on an object store keeps the Parquet footers of its data files in
+    * one index file per transaction. Off, it writes none
+    */
+  case LogFooterIndex extends Optimization("log_footer_index")
+
+  /**
+    * Open the data files of L-Store tables on object stores with the size in their catalog entry
+    * and the footer in a footer index, and read files under 1 MiB whole, instead of sending a HEAD
+    * and footer reads per file. What is known is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case LogFooterIndexReads extends Optimization("log_footer_index_reads")
+
+  /**
+    * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
+    * the new schema: data files keep the columns they were written with and are read by column id
+    * (Parquet `field_id`). Off, every column change rewrites all the table's files
+    */
+  case LogMetadataSchemaChanges extends Optimization("log_metadata_schema_changes")
+
+  /**
+    * A scan of an L-Store table with delete files applies to each data file only the delete files
+    * whose key column statistics overlap the file's (`DeleteFiles.lean`, `prune_sound`). Off, every
+    * delete file dated after a data file's rows applies to it, which returns the same rows
+    */
+  case LStoreDeletePruning extends Optimization("lstore_delete_pruning")
+
+  /**
+    * The data files that a write to an L-Store or Iceberg table makes hold a row group per
+    * `DataFileWriter.RowGroupRows` rows (more on an object store), so that a scan of a few files
+    * still reads them on every core. Off, a row group ends only at 128 MB
+    */
+  case WarehouseRowGroupRows extends Optimization("warehouse_row_group_rows")
+
+  /**
+    * A scan of an L-Store table with delete files is planned as one without: it skips data files by
+    * their catalog statistics and row groups by its filter, reads row groups in parallel, and
+    * filters rows as it decodes them, then hides the rows the delete files delete
+    * (`DeleteFiles.lean`, `visible_file_pruned`, `filter_first`). Row counts from statistics are
+    * upper bounds, for estimates only. Off, it reads every data file whole, one part per file, and
+    * plans without statistics
+    */
+  case LStoreDeleteFileScans extends Optimization("lstore_delete_file_scans")
+
+  /**
+    * Scans of L-Store data files that share several delete files look each row up once in the
+    * merged keys of the delete files, after enough lookups to make up for merging them. Off, they
+    * look each row up in every delete file's keys
+    */
+  case LStoreMergedDeleteKeys extends Optimization("lstore_merged_delete_keys")
+
+  /**
+    * A scan of an L-Store table with delete files remembers which rows of each row group they hide,
+    * so that later scans of the same files read no key columns that the query doesn't ask for
+    * (`DeleteFiles.lean`, `remembered_rows`). Off, each scan looks its rows up by key
+    */
+  case LStoreHiddenRows extends Optimization("lstore_hidden_rows")
+
+  /**
+    * An open L-Store catalog moves on to the latest root another process wrote, so that a process
+    * that only reads keeps bounded history in memory. Off, it keeps the root it opened from until
+    * it compacts the catalog itself. Reads give the same rows either way
+    */
+  case LStoreFollowRoots extends Optimization("lstore_follow_roots")
+
+  /**
+    * Opening an L-Store catalog leaves the workspace chunks of its root unread, and reads each one
+    * when a read or write first touches its paths. Off, opening reads every chunk, which gives the
+    * same reads
+    */
+  case LStoreLazyWorkspaceChunks extends Optimization("lstore_lazy_workspace_chunks")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching
@@ -741,6 +1081,13 @@ enum Optimization(val name: String):
   case PlainStringBytes extends Optimization("plain_string_bytes")
 
   /**
+    * Parquet lists of FLOAT or DOUBLE without NULL elements are held as ranges of their row group's
+    * primitive array ([[FlatDoubles]]) instead of a boxed Double per element, which the vector
+    * distance functions read in place ([[wvlet.lang.engine.expr.VectorDistance]])
+    */
+  case FlatFloatLists extends Optimization("flat_float_lists")
+
+  /**
     * Filter conditions over one string column, made of comparisons, IN lists, LIKE, and IS NULL,
     * run once per distinct dictionary entry of a batch whose column carries the codes that
     * `dictionary_group_keys` scans keep, and each row takes its entry's result (TPC-H q16's
@@ -805,6 +1152,15 @@ enum Optimization(val name: String):
     */
   case SampleScanParts extends Optimization("sample_scan_parts")
 
+  /**
+    * Scans of keyed (OLTP) tables also get the filter directly over them, on their key and indexed
+    * columns ([[wvlet.lang.engine.catalog.TableSource.takesKeyRanges]]), and read only the key
+    * range, keys, or index lookup it implies, also when the filter reaches the scan only through
+    * the engine's pushdown (a filter above a join, a table scanned twice). Needs
+    * `push_scan_filters`
+    */
+  case KeyRangeScans extends Optimization("key_range_scans")
+
   // --- Physical: joins -------------------------------------------------------------------------
 
   /**
@@ -828,6 +1184,51 @@ enum Optimization(val name: String):
     * `web_returns`); a scan that starts earlier reads without it. Needs `runtime_join_filters`
     */
   case BuildSideJoinFilters extends Optimization("build_side_join_filters")
+
+  /**
+    * Runtime join filters also reach probe scans of sources that read fewer rows by the build keys
+    * ([[wvlet.lang.engine.catalog.TableSource.takesKeyFilters]]): the remote parts of a federated
+    * statement add `in (<keys>)` or a key range to their SQL. Only when the build is estimated at
+    * most [[wvlet.lang.engine.catalog.KeyFilter.MaxKeys]] rows and the probe at least
+    * [[wvlet.lang.engine.runtime.Lowering.RemoteKeyFilterRatio]] times as many, since the probe's
+    * query then waits for the build. Needs `runtime_join_filters`
+    */
+  case RemoteKeyFilters extends Optimization("remote_key_filters")
+
+  /**
+    * Like `remote_key_filters`, for string join keys: a small build's distinct keys (at most
+    * [[wvlet.lang.engine.catalog.KeyFilter.MaxKeys]] within
+    * [[wvlet.lang.engine.catalog.KeyFilter.MaxStringBytes]]) reach remote probe scans of string
+    * columns ([[wvlet.lang.engine.catalog.TableSource.takesStringKeys]]), which list them in `in
+    * ('...')`. Needs `runtime_join_filters`
+    */
+  case RemoteStringKeyFilters extends Optimization("remote_string_key_filters")
+
+  /**
+    * Runtime join filters also reach probe scans of keyed (OLTP) tables
+    * ([[wvlet.lang.engine.catalog.TableSource.takesKeyRanges]]) over their key and indexed columns,
+    * which then read only the keys, key ranges, or index entries of the build's distinct keys. Not
+    * bound to estimates, unlike `remote_key_filters`: the scan reads in this process, after the
+    * build either way, and picks how to read from the number of keys. An `int` column joined with a
+    * `bigint` one takes the keys too. Needs `runtime_join_filters`, and `row_join_filters` for more
+    * than the range of integer keys
+    */
+  case KeyedJoinFilters extends Optimization("keyed_join_filters")
+
+  /**
+    * A glob of Parquet files on S3, or an Iceberg table on https or S3, is read by the row groups
+    * of its files in parallel, as a local folder or table is, instead of as one stream through
+    * uni's dataset reader. Each data file is pinned to one version for the query; a table's files
+    * that its manifests skip are never requested. Off, such a dataset is one stream again
+    */
+  case RemoteFileScans extends Optimization("remote_file_scans")
+
+  /**
+    * With `parallelize`, a LIMIT directly over a scan pipeline reads the first parts (row groups)
+    * that hold as many rows, then twice as many at a time until it has its rows, instead of as many
+    * as fit in the window: `limit 10` of a remote file reads one row group
+    */
+  case LimitFirstParts extends Optimization("limit_first_parts")
 
   /**
     * Per-row runtime join filters expected to keep few rows of a single-file Parquet probe scan go
@@ -935,6 +1336,13 @@ enum Optimization(val name: String):
   case SemiAntiOneProbe extends Optimization("semi_anti_one_probe")
 
   /**
+    * A semi or anti join that builds on its outer rows and has no further condition marks the build
+    * rows of a key once, however many probe rows have it. Walking them for every probe row made
+    * `where k in (select k from t)` quadratic when few values repeat on both sides
+    */
+  case MarkJoinKeysOnce extends Optimization("mark_join_keys_once")
+
+  /**
     * A join build's string columns give up their codes (`join_build_string_codes`) once their first
     * rows look nearly unique, and once one column gives up, the others aren't encoded. TPC-H q2's
     * supplier build hashed 10K rows of each of its four unique string columns on one thread before
@@ -958,6 +1366,74 @@ enum Optimization(val name: String):
     */
   case SliceSingleBatchProbes extends Optimization("slice_single_batch_probes")
 
+  /**
+    * An equi-join whose inputs both come sorted on their first integer or date key (scans of
+    * Parquet data whose writer recorded `sorting_columns`, under filters and projections) runs as a
+    * merge join ([[wvlet.lang.engine.exec.MergeJoinOp]]) when its hash build is estimated at least
+    * [[wvlet.lang.engine.exec.MergeJoinOp.MinBuildRows]] rows: neither input is hashed or held, so
+    * a build too large to hash streams instead of spilling
+    */
+  case MergeJoin extends Optimization("merge_join")
+
+  /**
+    * A merge join merges on any key pair that both inputs are sorted on, not only the first: TPC-DS
+    * joins sales to returns on (item, ticket), stored in ticket order
+    */
+  case MergeJoinAnyKey extends Optimization("merge_join_any_key")
+
+  /**
+    * A merge join over scans runs as tasks over ranges of its first key, cut at the row groups' key
+    * ranges ([[wvlet.lang.engine.exec.ParallelMergeJoinOp]]): each task reads both inputs' row
+    * groups that overlap its range and merges the rows in it, instead of one merge reading every
+    * row on the calling thread
+    */
+  case ParallelMergeJoin extends Optimization("parallel_merge_join")
+
+  /**
+    * A [[ParallelMergeJoin]] range's task buffers at most its share of a quarter of the spill
+    * threshold of output, counted in the query's memory, and stops while the query is past the
+    * threshold, instead of holding its whole output, uncounted, until the caller reads it
+    */
+  case BoundedMergeJoinOutput extends Optimization("bounded_merge_join_output")
+
+  /**
+    * With `ClusterOptions.mergeJoins`, a partitioned distributed join whose inputs are sorted
+    * sources and whose build is estimated at least `OptimizerOptions.mergeJoinMinBuildRows` rows
+    * runs as a merge join: each producer stream of the exchanges comes sorted by the key, and each
+    * consumer task reads its streams merged in key order
+    * ([[wvlet.lang.engine.distributed.ExchangeSource]]), so no task hashes its build
+    */
+  case DistributedMergeJoin extends Optimization("distributed_merge_join")
+
+  /**
+    * A partitioned distributed join whose build is estimated at least `CutOptions.sortMergeRows`
+    * rows runs as a merge join over unsorted inputs too: each producer task sorts its rows by the
+    * key (spilling sorted runs) before its exchange sink
+    */
+  case DistributedSortMergeJoin extends Optimization("distributed_sort_merge_join")
+
+  /**
+    * A distributed join whose inputs are scans of Iceberg tables bucketed alike on a join key
+    * (`bucket[N]` partitions of the key columns with the same N) runs without an exchange: each
+    * task reads the files of the same buckets of both tables
+    * ([[wvlet.lang.engine.catalog.BucketedSource]])
+    */
+  case DistributedBucketJoin extends Optimization("distributed_bucket_join")
+
+  /**
+    * With `distributed_bucket_join`, a join input is also read by bucket when its key column comes
+    * from a bucketed scan through joins whose other input is broadcast or read by bucket alike, so
+    * a chain of joins on one bucket key runs without an exchange
+    */
+  case DistributedBucketJoinChains extends Optimization("distributed_bucket_join_chains")
+
+  /**
+    * A distributed join on keys that builds on its left input, whose output is per right row
+    * (inner, right, right semi, right anti), broadcasts that input when it is estimated small, as a
+    * join per left row broadcasts its right input, so the right input stays in its stage
+    */
+  case DistributedBroadcastLeft extends Optimization("distributed_broadcast_left")
+
   // --- Physical: aggregation -------------------------------------------------------------------
 
   /**
@@ -980,7 +1456,8 @@ enum Optimization(val name: String):
 
   /**
     * The partial aggregates of a two-phase aggregation stop grouping once they keep nearly every
-    * row as its own group, and pass the rows to the final aggregate as one-row partial results
+    * row as its own group, and pass the rows to the final aggregate as one-row partial results. The
+    * unmatched rows of a right / full join decide apart from the joined ones
     */
   case AdaptivePartialAggs extends Optimization("adaptive_partial_aggs")
 
@@ -1105,6 +1582,14 @@ enum Optimization(val name: String):
   case UnionDistinctOnce extends Optimization("union_distinct_once")
 
   /**
+    * A global aggregation with DISTINCT aggregates over the same arguments runs as an aggregation
+    * grouped by those arguments, in parallel, then one over its distinct rows, instead of on one
+    * thread. Each DISTINCT call's FILTER becomes a count of its rows per distinct value, and the
+    * other aggregates run in two phases across both. TPC-DS q16, q28, q94, q95
+    */
+  case ParallelDistinctAggs extends Optimization("parallel_distinct_aggs")
+
+  /**
     * The fused fold of `fused_accumulators` adds one sum at a time over the batch, into four
     * partial sums per group that consecutive rows rotate over, with one overflow check per group
     * when the values' magnitudes bound the batch's sum, instead of updating every accumulator per
@@ -1120,6 +1605,15 @@ enum Optimization(val name: String):
     * q97's and q78's CPU at SF10, and each partition packed its keys again from its own ranges
     */
   case PackedAggRouting extends Optimization("packed_agg_routing")
+
+  /**
+    * MIN, MAX, and any_value over strings held as ASCII bytes and over binary values held as bytes
+    * compare each row's bytes with its group's value in place, and build a String or Blob only for
+    * the rows that become a group's value ([[wvlet.lang.engine.exec.ByteMinMax]]). A max over a
+    * computed `to_utf8` column (s2) spent about two thirds of its CPU building a Blob per row and
+    * comparing it; q4h's string min and max, about 9% building and comparing Strings
+    */
+  case ByteMinMax extends Optimization("byte_min_max")
 
   // --- Physical: windows -----------------------------------------------------------------------
 
@@ -1221,11 +1715,127 @@ enum Optimization(val name: String):
   case FusedDecimalArith extends Optimization("fused_decimal_arith")
 
   /**
+    * A tree of INTEGER, BIGINT, and DOUBLE arithmetic, negation, and casts among them, with at
+    * least two operators, evaluates in one pass per batch over chunk-sized registers instead of a
+    * vector per operator ([[wvlet.lang.engine.expr.FusedArith]]). A per-row hex-digit query ran
+    * ~400 vector operations per row
+    */
+  case FusedArith extends Optimization("fused_arith")
+
+  /**
     * Common subexpression elimination counts subexpressions by a structural hash computed once per
     * node, bottom-up (`cse_hashed_keys`), instead of hashing each subtree again at every ancestor.
     * TPC-DS q41's filter, an OR of eight ANDs, spent ~20% of its planning hashing them
     */
   case CseHashedKeys extends Optimization("cse_hashed_keys")
+
+  /**
+    * Common subexpression elimination matches calls of the same function made apart, such as the
+    * calls of an inlined `def` repeated in an expression, by their function reference instead of
+    * their closure (`cse_function_ids`). A `sha256` reached through helper `def`s was evaluated
+    * once per inlined copy, hundreds of times per row
+    */
+  case CseFunctionIds extends Optimization("cse_function_ids")
+
+  /**
+    * `substring(s, start, len)` with constant `start` and `len >= 0` computes over the whole string
+    * vector, cutting strings without surrogate chars by char index instead of counting code points
+    * per row, and returning cached strings for one-char results
+    * ([[wvlet.lang.engine.expr.SubstringKernel]])
+    */
+  case VectorSubstring extends Optimization("vector_substring")
+
+  /**
+    * A CASE of three or more WHENs that all test one string or integer operand for equality with
+    * constants (`case c when '0' then 0 when '1' then 1 ...`) evaluates the operand once and looks
+    * each row's branch up in a table, instead of one comparison pass per WHEN over the rows no
+    * earlier WHEN took. A 17-branch hex-digit CASE spent about 28% of a per-row benchmark's CPU in
+    * those passes
+    */
+  case CaseLookup extends Optimization("case_lookup")
+
+  /**
+    * `to_utf8(s)` and `encode(s)` compute over the whole string vector without boxing each row, and
+    * over `i::string` of an INTEGER or BIGINT write the digits as bytes without building the String
+    * ([[wvlet.lang.engine.expr.Utf8Kernel]]). The cast and the per-row call cost about 0.8 s more
+    * than DuckDB over 40M keys. A `sha256` or `md5` (as bytes) of such a call digests each row in
+    * the same pass ([[wvlet.lang.engine.expr.Utf8Digest]]): computed apart, the batch of encoded
+    * rows cost about 2 CPU-s more over 4M keys than the per-row call it replaced
+    */
+  case VectorUtf8 extends Optimization("vector_utf8")
+
+  /**
+    * An INTEGER or BIGINT cast to a string writes its digits into one byte array with offsets
+    * ([[wvlet.lang.engine.expr.IntegerTextBytes]]) instead of one String per row. Readers of the
+    * bytes (`to_utf8`, equality with a constant, and group and join keys with `string_key_bytes`)
+    * never build the Strings; other readers build them once per vector
+    */
+  case IntegerTextBytes extends Optimization("integer_text_bytes")
+
+  /**
+    * Aggregations, DISTINCTs, and hash joins hash, compare, and keep string keys held as ASCII
+    * bytes (`integer_text_bytes`) as their bytes ([[wvlet.lang.engine.exec.GroupTable.StrStore]]),
+    * without building a String per row. Byte keys hash as their Strings do, so tables with and
+    * without it agree
+    */
+  case StringKeyBytes extends Optimization("string_key_bytes")
+
+  /**
+    * `length`, `strlen`, the `sha256`, `md5` and `sha1` digests, and IN lists over a string held as
+    * ASCII bytes (`integer_text_bytes`) read the bytes
+    * ([[wvlet.lang.engine.expr.AsciiByteReaders]]) instead of building a String per row
+    */
+  case AsciiByteReaders extends Optimization("ascii_byte_readers")
+
+  /**
+    * The Parquet and Iceberg writers write string columns held as ASCII bytes
+    * (`integer_text_bytes`) as their bytes, without building a String per row
+    * ([[wvlet.lang.engine.TableWriter]])
+    */
+  case StringWriteBytes extends Optimization("string_write_bytes")
+
+  /**
+    * A concatenation (`||`, `concat`, Wvlet's `+` and string interpolation) whose string arguments
+    * are held as ASCII bytes (`integer_text_bytes`) or are ASCII constants writes its result as
+    * ASCII bytes ([[wvlet.lang.engine.expr.AsciiBytesKernel]]) instead of one String per row
+    */
+  case ConcatBytes extends Optimization("concat_bytes")
+
+  /**
+    * A `substring` with constant bounds (`vector_substring`) over a string held as ASCII bytes cuts
+    * the bytes into an ASCII bytes vector ([[wvlet.lang.engine.expr.SubstringKernel]])
+    */
+  case SubstringBytes extends Optimization("substring_bytes")
+
+  /**
+    * The range check of arithmetic and casts in TINYINT, SMALLINT, and the unsigned types scans the
+    * integers of a batch and keeps their vector ([[wvlet.lang.engine.expr.IntegerRangeKernel]])
+    * instead of boxing each row
+    */
+  case VectorIntegerRange extends Optimization("vector_integer_range")
+
+  /**
+    * `lower` and `upper` over a string held as ASCII bytes map the bytes into an ASCII bytes vector
+    * ([[wvlet.lang.engine.expr.AsciiBytesKernel]])
+    */
+  case CaseMapBytes extends Optimization("case_map_bytes")
+
+  /**
+    * Scalar expressions of projections, filters, aggregate and window inputs, and join and sort
+    * keys with at least two operators the compiler covers (arithmetic and casts among INTEGER,
+    * BIGINT, and DOUBLE; comparisons; AND / OR / NOT; IS NULL; COALESCE; CASE; date parts of DATE
+    * and TIMESTAMP values; and over strings and binary values as their bytes, casts to and from
+    * text, substring, concatenation, equality, IN, digests, `to_utf8`, `from_big_endian_64`,
+    * `length`, `lower` / `upper`, trims, `starts_with`, LIKE, and `replace`) evaluate as one
+    * program of loops over chunk-sized registers with a NULL mask each
+    * ([[wvlet.lang.engine.expr.CompiledExpr]]), instead of a vector per operator. It takes the
+    * trees `fused_arith` takes, which then applies only with this off; a CASE it compiles looks its
+    * branches up in its own table instead of `case_lookup`'s; and the string kernels of
+    * `vector_substring`, `substring_bytes`, `vector_utf8`, `integer_text_bytes`,
+    * `ascii_byte_readers`, `concat_bytes`, and `case_map_bytes` apply only outside the trees it
+    * compiles
+    */
+  case CompiledExprs extends Optimization("compiled_exprs")
 
   // --- Physical: parallel execution ------------------------------------------------------------
 
@@ -1263,6 +1873,14 @@ enum Optimization(val name: String):
     */
   case SizePartitionsByRows extends Optimization("size_partitions_by_rows")
 
+  /**
+    * With `parallelize`, read the output of a window in row ranges, so that the filters,
+    * projections, join probes, and partial aggregations above it run as morsels, as
+    * `parallel_above_breakers` does over grouped aggregations. A window that spilled still streams
+    * its output on the calling thread. TPC-DS q51 joins two windows and filters a third
+    */
+  case ParallelAboveWindows extends Optimization("parallel_above_windows")
+
   // --- Execution: resource accounting ---------------------------------------------------------
 
   /**
@@ -1290,6 +1908,14 @@ enum Optimization(val name: String):
   case FairCoordinators extends Optimization("fair_coordinators")
 
   /**
+    * With `fair_task_scheduling`, a pool thread whose task waits for a remote read (Parquet on S3
+    * or https) lets another thread run a queued task meanwhile, so that more requests are in flight
+    * than the engine has threads, and a scan of remote row groups submits more of them ahead.
+    * Changes no plan, and nothing for local files
+    */
+  case LendRemoteWaits extends Optimization("lend_remote_waits")
+
+  /**
     * A partitioned aggregation whose input would take the query past its spill threshold
     * (`WvletEngine.withSpillThreshold`, by default half the JVM's max heap) splits the input by key
     * hash into spill files and aggregates them in waves that fit, instead of holding it all
@@ -1306,6 +1932,14 @@ enum Optimization(val name: String):
     * and nothing when the input and its copy fit
     */
   case CountAggRouting extends Optimization("count_agg_routing")
+
+  /**
+    * A partitioned aggregation gathers an input batch as it buffers it when the batch's deferred
+    * columns take their rows from a source of more than twice as many rows (a selective join's
+    * output in a distributed task, whose pipeline runs on one thread), so the buffer holds and
+    * counts only the rows. Changes no plan
+    */
+  case CompactBufferedAggInput extends Optimization("compact_buffered_agg_input")
 
   /**
     * A hash join build whose input would take the query past its spill threshold splits its rows by
@@ -1403,6 +2037,16 @@ enum Optimization(val name: String):
   case LargeBuildRowFilter extends Optimization("large_build_row_filter")
 
   /**
+    * A hash join build with more than [[wvlet.lang.engine.exec.RowKeyFilter.MaxKeys]] rows whose
+    * key range fits no bitmap (`large_build_row_filter`) gives its probe scans a Bloom filter of
+    * its keys, filled in tasks and counted in the query's memory, instead of the range alone. In
+    * TPC-H q4 at SF100, the 5.7M orders of a quarter span every order key, so their range kept
+    * every lineitem row. Changes no plan, and nothing on one thread or where bits can't be set
+    * atomically (Scala.js and Native). No effect without `large_build_row_filter`
+    */
+  case LargeBuildBloomFilter extends Optimization("large_build_bloom_filter")
+
+  /**
     * A spilled hash join build (`spill_join`) keeps a Bloom filter of the keys of every row it
     * routes; a probe row whose partition was written out but whose key the filter rules out goes to
     * the in-memory table, which can't match it (inner and semi joins drop it, left and anti joins
@@ -1445,6 +2089,30 @@ enum Optimization(val name: String):
     * pairs of a probe batch: a range join of 100K rows with 100K rows ran out of a 12 GB heap
     */
   case BoundNestedLoops extends Optimization("bound_nested_loops")
+
+  /**
+    * A nested-loop join whose condition has an inequality between its inputs (`ts >= lo and ts <
+    * hi`) sorts its build rows by one bound, keeps the largest value of a second one per subtree
+    * ([[wvlet.lang.engine.exec.RangeJoinIndex]]), and tests only the pairs a search of both finds,
+    * instead of every pair: 0.6M instead of 10 billion for 100K events in 100K intervals
+    */
+  case RangeJoinIndex extends Optimization("range_join_index")
+
+  /**
+    * The bounds of `range_join_index` may be expressions that can throw (`ts < start + 300`, `ts <
+    * start + interval '5' minute`): each input's side is computed for all of its rows before a pair
+    * is tested, and the join doesn't search by one that throws. An inner join then emits the pairs
+    * found to a filter with the whole condition. No effect without `range_join_index`
+    */
+  case RangeJoinExpressions extends Optimization("range_join_expressions")
+
+  /**
+    * An aggregated range join (`range_join_index`) whose probe input has few parts, such as a
+    * Parquet file of one row group, reads that input first and joins it in row ranges on every
+    * thread, instead of on one thread per part. Up to about a million probe rows, and only when
+    * they form many pairs with the build rows
+    */
+  case SliceRangeJoinProbes extends Optimization("slice_range_join_probes")
 
   /**
     * A spilled hash join build (`spill_join`) with more than
@@ -1494,6 +2162,14 @@ enum Optimization(val name: String):
   case SpilledRoutingRemix extends Optimization("spilled_routing_remix")
 
   /**
+    * A spilling aggregation (`spill_aggregation`) merges the rows of a chunk that share their keys
+    * before writing it, when its input holds sums, minimums, and maximums that merge into
+    * themselves (as partial aggregates do) and at most half of the chunk's rows have distinct keys.
+    * Changes no plan
+    */
+  case MergeSpilledPartials extends Optimization("merge_spilled_partials")
+
+  /**
     * A spilled aggregation (`spill_aggregation`) drops the groups that the filter directly above it
     * drops as it aggregates each file. The pipeline above holds the aggregation's whole output
     * (`parallel_above_breakers`), which nothing counts: without declared keys, TPC-DS q23 at SF100
@@ -1510,6 +2186,359 @@ enum Optimization(val name: String):
     */
   case BoundHashJoins extends Optimization("bound_hash_joins")
 
+  /**
+    * A morsel part's output, queued until read (up to twice the parallelism of parts), counts in
+    * the query's memory, and what passes the query's spill threshold goes to a spill file. Without
+    * it, a wide join of TPC-DS SF0.1 (catalog_sales with inventory, every column) ran out of a 2 GB
+    * heap with 22 MB tracked. Changes no plan
+    */
+  case SpillPartOutput extends Optimization("spill_part_output")
+
+  /**
+    * In a distributed query ([[wvlet.lang.engine.distributed.StageCutter]]), an inner, left, semi,
+    * anti, or cross join whose right input is estimated small reads that input broadcast to every
+    * task, and its left input stays in its stage, instead of hashing both inputs by the keys
+    */
+  case DistributedBroadcastJoins extends Optimization("distributed_broadcast_joins")
+
+  /**
+    * In a distributed query, an aggregation whose calls decompose (count, sum, min, max, bool_and,
+    * bool_or, any_value) and a DISTINCT also run in the producer tasks, so that the exchange
+    * carries one row per group and task instead of every input row
+    */
+  case DistributedPartialAggregation extends Optimization("distributed_partial_aggregation")
+
+  /** In a distributed query, a LIMIT and a top-N also run in the producer tasks before gathering */
+  case DistributedPartialLimits extends Optimization("distributed_partial_limits")
+
+  /**
+    * In a distributed query, `nearest` over an L-Store table with a vector index gives each task
+    * whole files, whose index it searches ([[NearestVectorIndex]]). Off, or without
+    * [[DistributedPartialLimits]], the tasks compare all rows
+    */
+  case DistributedNearestIndex extends Optimization("distributed_nearest_vector_index")
+
+  /**
+    * In a distributed query, a partitioned join that could broadcast its build side, whose build is
+    * estimated small enough to be a candidate, holds its probe stage until the build commits; when
+    * the build's actual rows are few, every join task reads the build whole and the probe stage
+    * merges into the join's stage, so probe rows are not hashed
+    * ([[wvlet.lang.engine.distributed.Replanner.broadcastSwitch]])
+    */
+  case DistributedAdaptiveBroadcast extends Optimization("distributed_adaptive_broadcast")
+
+  /**
+    * In a distributed query, a stage that reads hashed inputs whose producers end in an aggregation
+    * or a sort (so it can't read a row before they finish) is planned when they commit: its buckets
+    * map to tasks from their measured bytes, coalescing small buckets and splitting a hot bucket of
+    * a join's probe side by producer task ([[wvlet.lang.engine.distributed.Replanner.reads]])
+    */
+  case DistributedAdaptiveBuckets extends Optimization("distributed_adaptive_buckets")
+
+  /**
+    * In a distributed query, the plan is pruned again after shared CTEs are inlined, with union
+    * inputs and join outputs narrowed to the columns read above them, so that every exchange
+    * carries only the columns its consumer reads ([[wvlet.lang.engine.distributed.StageCutter]])
+    */
+  case DistributedExchangeColumnPruning extends Optimization("distributed_exchange_column_pruning")
+
+  /**
+    * In a distributed query, the broadcast choice reads a join's right input estimated after its
+    * filters and joins ([[wvlet.lang.engine.runtime.Stats.buildRows]]), not its source's rows, and
+    * also broadcasts an input whose estimated bytes, times the tasks that each read it whole, fit
+    * the cut's broadcast byte limit
+    */
+  case DistributedFilteredBroadcast extends Optimization("distributed_filtered_broadcast")
+
+  /**
+    * In a distributed query, a shared CTE or grouping-set partials read more than once, whose body
+    * does more than read scans, is computed once as a stage that every reader reads, instead of
+    * once per reader (TPC-DS q18 joined `catalog_sales` once per ROLLUP level)
+    */
+  case DistributedSharedStages extends Optimization("distributed_shared_stages")
+
+  /**
+    * In a distributed query, a partitioned join that drops unmatched probe rows, whose probe stage
+    * reads scans and whose build is estimated small, holds the probe stage until the build commits;
+    * the probe stage then reads only rows whose integer or date key is in the build keys' range, or
+    * among them when few, and skips row groups outside the range
+    * ([[wvlet.lang.engine.distributed.JoinFilters]])
+    */
+  case DistributedJoinFilters extends Optimization("distributed_join_filters")
+
+  /**
+    * In a distributed query, each worker keeps its exchange pages within its share of memory: pages
+    * beyond it spill to the worker's local spool (also under durability `none`), finished attempts'
+    * pages spill first, and each task's operators spill past the worker's share of the engine's
+    * threshold split over its slots ([[wvlet.lang.engine.distributed.ExchangeMemory]])
+    */
+  case DistributedExchangeSpill extends Optimization("distributed_exchange_spill")
+
+  /**
+    * A cluster's task slots, tasks per stage, and hash buckets come from its size when not set: a
+    * slot per 2 of a worker's threads, a task per slot of the cluster, and 4 buckets per task
+    * ([[wvlet.lang.engine.distributed.ClusterOptions.resolved]]); otherwise 2 slots, 4 tasks, and
+    * 16 buckets
+    */
+  case DistributedSizedTasks extends Optimization("distributed_sized_tasks")
+
+  /**
+    * A distributed task whose input stages had all committed when it was leased reads each exchange
+    * input's producer tasks in parallel, one part per producer task, so that the operators above
+    * the exchange run on the morsel engine's threads, which must not wait for producers
+    * ([[wvlet.lang.engine.distributed.ExchangeSource]])
+    */
+  case DistributedParallelExchangeReads extends Optimization("distributed_parallel_exchange_reads")
+
+  /**
+    * A cluster runs a query only when its pruned input is large enough for the cluster to finish it
+    * sooner than the local engine ([[wvlet.lang.engine.distributed.ModeSelector]]), and picks the
+    * query's exchange durability from its expected run time. Without it, every query a cluster is
+    * given runs there
+    */
+  case DistributedModeSelection extends Optimization("distributed_mode_selection")
+
+  /**
+    * With `distributed_mode_selection`, a query whose local and cluster estimates are close runs on
+    * both at once; the first to finish returns its rows and the other is cancelled
+    * ([[wvlet.lang.engine.distributed.RaceOp]])
+    */
+  case DistributedRaceLocal extends Optimization("distributed_race_local")
+
+  /**
+    * With `distributed_adaptive_buckets`, a hot bucket may split on either side of a join that
+    * allows it (the right side of an inner join too, such as a probe on the right of a left-built
+    * join), on the input whose bucket is hottest
+    * ([[wvlet.lang.engine.distributed.Replanner.splitInputs]])
+    */
+  case DistributedSkewJoin extends Optimization("distributed_skew_join")
+
+  /**
+    * In a distributed query with `distributed_adaptive_broadcast`, a join's build that only its
+    * filtered estimate makes small enough to broadcast (past `broadcastRows`) is cut partitioned as
+    * a broadcast candidate instead: the coordinator switches it to broadcast once its committed
+    * size fits each worker's limit, and keeps it partitioned otherwise
+    */
+  case DistributedVerifiedBroadcast extends Optimization("distributed_verified_broadcast")
+
+  /**
+    * With `distributed_verified_broadcast` and `distributed_broadcast_left`, the left input of a
+    * join per right row that builds on it, broadcastable only by its filtered estimate, is a
+    * verified candidate too: the coordinator switches it to broadcast once its committed size fits
+    * each worker's limit. Without it, such an input broadcasts only within `broadcastRows`
+    */
+  case DistributedVerifiedBroadcastLeft extends Optimization("distributed_verified_broadcast_left")
+
+  /**
+    * A distributed worker opens the Parquet source of each descriptor once and shares it with every
+    * task that reads it ([[wvlet.lang.engine.distributed.SharedSources]]), as a catalog shares a
+    * source across queries: a folder's files are listed and their footers read once per worker, not
+    * once per task. Without it, each task opens its sources anew
+    */
+  case DistributedSharedTaskSources extends Optimization("distributed_shared_task_sources")
+
+  /**
+    * A distributed producer task's [[wvlet.lang.engine.distributed.ExchangeSink]] copies rows into
+    * their buckets' pages a column at a time across buckets, reading each column once in row order,
+    * instead of a bucket at a time, which reads every column once per bucket
+    */
+  case DistributedExchangeScatter extends Optimization("distributed_exchange_scatter")
+
+  /**
+    * A distributed join's build is a verified broadcast candidate when its estimated copies on one
+    * worker (one per slot) fit the byte limit, instead of its copies in every task of the cluster,
+    * so adding workers doesn't turn its broadcast into an exchange of the probe side
+    */
+  case DistributedWorkerSizedBroadcast extends Optimization("distributed_worker_sized_broadcast")
+
+  /**
+    * With `distributed_verified_broadcast`, a join's build of fixed-width columns that only filters
+    * and projects a table broadcasts at the cut, without waiting for the check of its size, when
+    * its copies on one worker would fit the byte limit even if the filters kept every row
+    */
+  case DistributedSmallSourceBroadcast extends Optimization("distributed_small_source_broadcast")
+
+  /**
+    * Partition a distributed join whose build reads a large shared CTE, instead of broadcasting the
+    * build on a guess of the CTE's rows: at SF1000, each task of TPC-DS q04 read 3.4 GB of builds.
+    * The coordinator can still broadcast one that turns out small
+    * (`distributed_adaptive_broadcast`)
+    */
+  case DistributedPartitionedCTEBuilds extends Optimization("distributed_partitioned_cte_builds")
+
+  /**
+    * A worker reads spilled exchange pages from its local spool at their offsets of one shared file
+    * channel, so many consumers' fetches read at once, instead of taking turns on one file
+    */
+  case DistributedConcurrentSpoolReads extends Optimization("distributed_concurrent_spool_reads")
+
+  /**
+    * With `distributed_shared_task_sources`, a folder of plain Parquet files that a worker's tasks
+    * of one query share selects each scan's row groups once (by its filters), reading the files'
+    * footers in parallel, as do its planning statistics, instead of every task reading every footer
+    * in turn before taking its share of the row groups (TPC-H q1's 500 lineitem files)
+    */
+  case DistributedSharedScanSplits extends Optimization("distributed_shared_scan_splits")
+
+  /**
+    * In a distributed query, a partitioned join that drops unmatched probe rows, whose probe stage
+    * reads scans estimated at least 4 times its build's rows (bounded by its producers'), holds the
+    * probe stage until the build commits (also without `ClusterOptions.joinFilters`), and the probe
+    * stage reads only rows whose integer key is in a Bloom filter of the build's keys, when the
+    * build has too many keys for a list and too wide a range (TPC-H q9's green parts under
+    * lineitem)
+    */
+  case DistributedBloomJoinFilters extends Optimization("distributed_bloom_join_filters")
+
+  /**
+    * With `distributed_bloom_join_filters`, a build's Bloom filter may take up to 128 MB instead of
+    * 16 MB, at no fewer than 6 bits per key, so that builds of tens of millions of keys (TPC-H q3's
+    * and q5's orders under lineitem) filter their probes too
+    */
+  case DistributedLargeJoinBlooms extends Optimization("distributed_large_join_blooms")
+
+  /**
+    * A distributed query's coordinator leases the queued tasks of its lowest stage first, instead
+    * of those queued first, so that a stage queued late (after a broadcast switch or a join filter)
+    * doesn't wait behind later independent scans (TPC-H q21's filtered lineitem join behind two
+    * plain lineitem scans)
+    */
+  case DistributedStageOrderLeases extends Optimization("distributed_stage_order_leases")
+
+  /**
+    * A distributed query's fragments name a Bloom join filter of 512 KB or more by an id, and each
+    * worker fetches it from the coordinator and decodes it once for the query's tasks, instead of
+    * every lease carrying it and every task decoding its own copy (up to 128 MB each)
+    */
+  case DistributedWorkerSharedBlooms extends Optimization("distributed_worker_shared_blooms")
+
+  /**
+    * With an accelerator that runs a query on a cluster, an uncorrelated scalar subquery over a
+    * global aggregate (TPC-H q15's `max(total_revenue)`) joins its one-row result instead of being
+    * computed on the coordinator at plan time, before the cluster starts
+    */
+  case DistributedScalarSubqueryJoins extends Optimization("distributed_scalar_subquery_joins")
+
+  /**
+    * With `distributed_shared_stages`, equal subplans of a distributed query that do more than read
+    * scans are computed once as a shared stage that each reads: TPC-H q15 aggregates the same
+    * quarter of lineitem for its join and for its scalar subquery
+    */
+  case DistributedSharedSubplans extends Optimization("distributed_shared_subplans")
+
+  /**
+    * With `distributed_shared_stages`, plan the body of a shared stage for its readers, as the
+    * local engine plans a shared CTE: keep only the rows that every reader's filter agrees on
+    * (TPC-DS q75's `d_year in (2001, 2002)`), and only distinct rows where no reader counts
+    * duplicates (q95's self join of web_sales)
+    */
+  case DistributedCTEReaderFilters extends Optimization("distributed_cte_reader_filters")
+
+  /**
+    * With `distributed_stage_order_leases`, a distributed query's coordinator leases probe stages
+    * held for a join filter and their builds before its other stages, those of the largest probe
+    * first, and never defers the builds, so that the largest probe starts as soon as its filter is
+    * known (TPC-H q20's part build waited behind partsupp, holding the lineitem scan)
+    */
+  case DistributedBuildFirstLeases extends Optimization("distributed_build_first_leases")
+
+  /**
+    * A cluster gives a free slot to the query that runs the fewest tasks, instead of to the one
+    * that queued its tasks first, so that a short query doesn't wait for all of a long one's tasks
+    */
+  case DistributedFairLeases extends Optimization("distributed_fair_leases")
+
+  /**
+    * With `distributed_bloom_join_filters`, a probe stage also waits for a build stage that ends in
+    * a HAVING filter over its aggregation, whose output no estimate bounds: TPC-H q18's orders then
+    * read only the orders whose lineitem quantity passes `> 300`
+    */
+  case DistributedHavingBuildFilters extends Optimization("distributed_having_build_filters")
+
+  /**
+    * A worker process of an HTTP cluster reads the pages of its own producer attempts from their
+    * buffers and spools in process, instead of over HTTP to itself, which copies every page into a
+    * reply and back
+    */
+  case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
+
+  /**
+    * A distributed probe stage whose Bloom join filter build is bounded only by its producer
+    * stages' estimates waits until those producers commit, then waits for the build when their
+    * committed rows bound it to the probe's share, and otherwise runs unfiltered
+    */
+  case DistributedProvisionalJoinFilters
+      extends Optimization("distributed_provisional_join_filters")
+
+  /**
+    * A distributed probe stage that waits to learn whether its join's build is broadcast reads only
+    * the build's join keys when the build stays partitioned (`distributed_bloom_join_filters`)
+    */
+  case DistributedCandidateJoinFilters extends Optimization("distributed_candidate_join_filters")
+
+  /**
+    * Cluster workers read L-Store tables, from the list of files of the version the query was
+    * planned with. Without it, a query over one runs where it was planned
+    */
+  case DistributedLStoreTables extends Optimization("distributed_lstore_tables")
+
+  /**
+    * Cluster workers read Parquet files and Iceberg tables on https and S3, at the versions the
+    * query was planned with. Without it, a query over one runs where it was planned
+    */
+  case DistributedRemoteFiles extends Optimization("distributed_remote_files")
+
+  /**
+    * A query planned for a cluster reads each file, Parquet folder or glob, or Iceberg table on a
+    * local or shared file system at the version it had when planning started (each file's size and
+    * modification time), in every process, or fails. Without it, each worker reads what it finds
+    */
+  case DistributedLocalVersions extends Optimization("distributed_local_versions")
+
+  /**
+    * The tasks of a query that runs on a cluster write the files of `save to` and `append to` a
+    * folder of Parquet files, and the coordinator publishes them in one commit. Without it, the
+    * statement runs on the coordinator's engine
+    */
+  case DistributedWrites extends Optimization("distributed_writes")
+
+  /**
+    * A worker process of an HTTP cluster writes large requests to the coordinator, such as a task's
+    * Bloom filter of join keys, in pieces of 64 KB instead of 16 KB, which a Linux host's receive
+    * queue drops now and then, stalling the task for 200 ms
+    */
+  case DistributedLargeRequestWrites extends Optimization("distributed_large_request_writes")
+
+  /**
+    * A worker process of an HTTP cluster reports a task's Bloom filter of join keys in a third to a
+    * half of the bytes: the positions of the few bits set in each word, instead of whole words
+    */
+  case DistributedPackedBlooms extends Optimization("distributed_packed_blooms")
+
+  /**
+    * In a distributed query, an aggregation without keys whose DISTINCT calls share their arguments
+    * first aggregates by those arguments in every task, instead of reading all rows in one task
+    */
+  case DistributedDistinctAggs extends Optimization("distributed_distinct_aggs")
+
+  /**
+    * A distributed query's join reads the output of a join on the same key without exchanging it
+    * again: the two run in one stage
+    */
+  case DistributedCopartitionedJoins extends Optimization("distributed_copartitioned_joins")
+
+  /**
+    * A distributed query's coordinator keeps a join partitioned, though its build fits as a
+    * broadcast, when the tasks' copies of the build cost far more than exchanging the probe side
+    */
+  case DistributedBroadcastProbeCheck extends Optimization("distributed_broadcast_probe_check")
+
+  /**
+    * A distributed query's coordinator maps a stage's buckets to more tasks than planned when each
+    * would read a large input, so that the tasks at work at once spill less
+    */
+  case DistributedLargeTaskInputs extends Optimization("distributed_large_task_inputs")
+
 end Optimization
 
 object Optimization:
@@ -1521,9 +2550,13 @@ object Optimization:
   */
 case class OptimizerOptions(
     disabled: Set[Optimization] = Set.empty,
-    validatePlans: Boolean = false
+    validatePlans: Boolean = false,
+    // The estimated hash build rows from which `merge_join` merges sorted inputs instead
+    mergeJoinMinBuildRows: Double = wvlet.lang.engine.exec.MergeJoinOp.MinBuildRows
 ):
   def isEnabled(o: Optimization): Boolean = !disabled.contains(o)
+
+  def withMergeJoinMinBuildRows(rows: Double): OptimizerOptions = copy(mergeJoinMinBuildRows = rows)
 
   def withDisabled(o: Optimization*): OptimizerOptions = copy(disabled = disabled ++ o)
   def withEnabled(o: Optimization*): OptimizerOptions  = copy(disabled = disabled -- o)

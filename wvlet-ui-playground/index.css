@@ -440,36 +440,64 @@ body {
     border-radius: var(--uni-radius-sm);
 }
 
-/* Gutter markers of test and debug lines in the editor (Monaco glyph margin) */
-.wv-line-marker {
+/* Function calls take the keyword color, as in the Wvlet editor before uni's */
+:root {
+    --uni-code-function: var(--uni-code-keyword);
+}
+
+/* Editors sit flat on the page, as code blocks without a frame */
+.pg-editor .uni-code-editor {
+    --uni-code-padding: 4px;
+    border: none;
+    border-radius: 0;
+    background: var(--pg-editor-bg);
+}
+
+:root[data-theme="light"],
+:root:not([data-theme]) {
+    --pg-editor-bg: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --pg-editor-bg: #202124;
+    }
+}
+
+:root[data-theme="dark"] {
+    --pg-editor-bg: #202124;
+}
+
+/* Gutter markers of test and debug lines in the editor: a glyph instead of uni's dot */
+.uni-code-marker--passed,
+.uni-code-marker--failed,
+.uni-code-marker--debug {
     display: flex;
     align-items: center;
     justify-content: center;
+    width: auto;
+    height: auto;
+    background: none;
     font-weight: 700;
     font-size: 12px;
 }
 
-.wv-line-marker--passed::before {
+.uni-code-marker--passed::before {
     content: "✓";
     color: var(--uni-success);
 }
 
-.wv-line-marker--failed::before {
+.uni-code-marker--failed::before {
     content: "✗";
     color: var(--uni-danger);
 }
 
-.wv-line-marker--debug::before {
+.uni-code-marker--debug::before {
     content: "◆";
     color: var(--uni-accent);
 }
 
-/* A marker that opens something on click (a debug block's rows) */
-.wv-line-marker--clickable {
-    cursor: pointer;
-}
-
-.wv-line-marker--clickable:hover {
+.uni-code-marker--clickable:hover {
     background: var(--uni-hover);
     border-radius: 3px;
 }
@@ -1130,14 +1158,6 @@ summary.pg-engine-section__title {
     color: var(--uni-danger);
 }
 
-/*
- * Monaco adds a floating keyboard button (iPadShowKeyboard) to editable editors on iOS and iPadOS.
- * Tapping the editor already opens the on-screen keyboard, so the button only covers the code.
- */
-.monaco-editor .iPadShowKeyboard {
-    display: none !important;
-}
-
 /* Reference tab: function names in the tree */
 .pg-function {
     font-family: var(--uni-font-mono);
@@ -1555,7 +1575,7 @@ summary.pg-engine-section__title {
     color: var(--wv-number, #7fd1b9);
 }
 
-/* The editor's token colors (MonacoEditor.ts themes), so docs and editor highlight alike */
+/* The editor's token colors (uni's --uni-code-* defaults), so docs and editor highlight alike */
 :root[data-theme="light"],
 :root:not([data-theme]) {
     --wv-fn: #0b6bcb;

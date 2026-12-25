@@ -23,7 +23,6 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
@@ -34,7 +33,6 @@ import wvlet.lang.compiler.lsp.HoverProvider
 import wvlet.lang.compiler.lsp.HoverResult
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.NumberOutOfRange
 import wvlet.lang.engine.WvletEngine
@@ -47,6 +45,8 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.TestedError
+import wvlet.lang.runner.ValEvaluator
+import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -300,8 +300,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
                 .nextOption()
                 .getOrElse("")}"
       out = out.copy(sql = sql)
-      val relations = runnable(unit, selected)
       val target    = engineFor(disabled)
+      val relations = runnable(unit, selected, target)
       relations.lastOption match
         case None =>
           out.copy(
@@ -496,7 +496,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         ModelLineage()
 
   // The queries to run for the selected plan, after defining the vals it reads
-  private def runnable(unit: CompilationUnit, selected: LogicalPlan)(using
+  private def runnable(unit: CompilationUnit, selected: LogicalPlan, target: WvletEngine)(using
       ctx: Context
   ): Seq[Relation] =
     val out                          = Seq.newBuilder[Relation]
@@ -509,16 +509,12 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         case ExecuteSave(_, q) =>
           loop(q)
         case ExecuteValDef(v) =>
-          val expr = ExpressionEvaluator.eval(v.expr)
-          v.symbol.symbolInfo = ValSymbolInfo(
-            ctx.owner,
-            v.symbol,
-            v.name,
-            expr.dataType,
-            expr,
-            ctx.compilationUnit
-          )
-          ctx.enter(v.symbol)
+          try
+            ValEvaluator.bind(v)(q => EngineTableRows.of(target.execute(q), Int.MaxValue))
+          catch
+            // The selected statement may not read this val. If it does, it reports the error
+            case NonFatal(e) =>
+              debug(e)
         case _ =>
     // Vals defined anywhere in the file are visible to the selected statement
     if !selected.isInstanceOf[PackageDef] then

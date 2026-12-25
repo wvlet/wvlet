@@ -13,10 +13,17 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.compiler.SourceIO
+import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.ColumnStatistics
+import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.format.FileMetaData
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFile
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.io.FileSystem
 
 /**
@@ -28,12 +35,34 @@ import wvlet.uni.io.FileSystem
   * before the footer, so a rewrite during the read can't be filed under the new file's key. A
   * symbolic link, a file without a last-modified time, or one modified within [[RecentWriteMillis]]
   * of the read (mtime can be coarse), is opened without caching its footer. At most [[MaxEntries]]
-  * files are kept, evicting the least recently used.
+  * files and [[MaxChunks]] column chunks (row groups times columns, about the parsed footers' size)
+  * are kept, evicting the least recently used: all of TPC-H SF1000's 500-file tables fit, so a
+  * distributed worker parses each footer once across queries. Without `parquet_footer_cache_chunks`
+  * in the process's options, at most [[MaxEntriesWithoutChunks]] files are kept.
   */
 object ParquetFooterCache:
 
   /** Up to how many files keep their footer */
-  val MaxEntries: Int = 256
+  val MaxEntries: Int = 8192
+
+  /** Up to how many column chunks the kept footers describe */
+  val MaxChunks: Long = 4_000_000
+
+  /** Up to how many files keep their footer without `parquet_footer_cache_chunks` */
+  val MaxEntriesWithoutChunks: Int = 256
+
+  /**
+    * The (files, column chunks) limits, by whether `parquet_footer_cache_chunks` is enabled
+    */
+  def limits(byChunks: Boolean): (Int, Long) =
+    if byChunks then
+      (MaxEntries, MaxChunks)
+    else
+      (MaxEntriesWithoutChunks, Long.MaxValue)
+
+  private lazy val processLimits: (Int, Long) = limits(
+    OptimizerOptions.fromSystem().isEnabled(Optimization.ParquetFooterCacheChunks)
+  )
 
   /** A file modified this recently is parsed again on every open */
   val RecentWriteMillis: Long = 10000
@@ -42,10 +71,11 @@ object ParquetFooterCache:
     * The footer of one version of a file (its `size` and `lastModified` in epoch milliseconds),
     * with the column statistics of its first [[ParquetFile]], computed once
     */
-  final class Entry private[catalog] (
+  final class Entry private[engine] (
       val size: Long,
       val lastModified: Long,
-      val metadata: FileMetaData
+      val metadata: FileMetaData,
+      val chunks: Long = 0
   ):
     @volatile
     private var stats: Map[String, ColumnStatistics] = null
@@ -60,6 +90,15 @@ object ParquetFooterCache:
         stats = s
       s
 
+  private[engine] object Entry:
+    /** The footer of `f`, counting the column chunks it describes */
+    def of(f: ParquetFile, size: Long, lastModified: Long): Entry = Entry(
+      size,
+      lastModified,
+      f.metadata,
+      f.rowGroups.iterator.map(_.columns.size.toLong).sum
+    )
+
   /**
     * A file opened through the cache: `entry` is set when its footer is cached, `hit` when reused
     */
@@ -69,11 +108,18 @@ object ParquetFooterCache:
       .map(_.columnStatistics(file))
       .getOrElse(file.columnStatistics)
 
-  // Access-ordered, so that the eldest entry is the least recently used
-  private val entries =
-    new java.util.LinkedHashMap[String, Entry](16, 0.75f, true):
-      override def removeEldestEntry(e: java.util.Map.Entry[String, Entry]): Boolean =
-        size() > MaxEntries
+  private val entries = FooterLru[String, Entry](_.chunks)
+
+  /** The column chunks the kept footers describe */
+  def keptChunks: Long = entries.keptChunks
+
+  /** Keep `e` for `path`, evicting the least recently used entries over the limits */
+  private[engine] def keep(
+      path: String,
+      e: Entry,
+      maxEntries: Int = MaxEntries,
+      maxChunks: Long = MaxChunks
+  ): Unit = entries.put(path, e, maxEntries, maxChunks)
 
   /**
     * The version (size, last-modified epoch milliseconds) of the local file at `path`, or None when
@@ -92,36 +138,123 @@ object ParquetFooterCache:
       case _: Exception =>
         None
 
+  private lazy val directFooters: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParquetDirectFooter)
+
+  /** Open the local file at `path`, reading its footer */
+  private[engine] def read(path: String): ParquetFile =
+    if directFooters then
+      ParquetFooterReader.open(ByteSource.ofFile(path))
+    else
+      Parquet.open(path)
+
   /** Whether a file last modified at `mtime` was written too recently for its version to be kept */
-  def isRecentWrite(mtime: Long): Boolean = System.currentTimeMillis() - mtime < RecentWriteMillis
+  def isRecentWrite(mtime: Long): Boolean = isRecentWrite(mtime, System.currentTimeMillis())
+
+  /** [[isRecentWrite]] for a version that was seen at `now` */
+  def isRecentWrite(mtime: Long, now: Long): Boolean = now - mtime < RecentWriteMillis
 
   /** Open the local Parquet file at `path`, reusing its cached footer when the file is unchanged */
   def open(path: String): Opened =
     val stat = fileVersion(path)
     stat match
       case None =>
-        Opened(Parquet.open(path), None, false)
+        Opened(read(path), None, false)
       case Some((size, mtime)) =>
-        val cached = entries.synchronized(entries.get(path))
+        val cached = entries.get(path).orNull
         if cached != null && cached.size == size && cached.lastModified == mtime then
           Opened(Parquet.open(path, cached.metadata), Some(cached), true)
         else
           // Parse outside the lock, so that opening other files doesn't wait
-          val f = Parquet.open(path)
+          val f = read(path)
           if isRecentWrite(mtime) then
-            entries.synchronized(entries.remove(path))
+            entries.remove(path)
             Opened(f, None, false)
           else
-            val e = Entry(size, mtime, f.metadata)
-            entries.synchronized(entries.put(path, e))
+            val e                       = Entry.of(f, size, mtime)
+            val (maxEntries, maxChunks) = processLimits
+            keep(path, e, maxEntries, maxChunks)
             Opened(f, Some(e), false)
 
   end open
 
+  /** Up to how many local folders keep their schema */
+  val MaxDatasetSchemas: Int = 64
+
+  private type DatasetKey = (IndexedSeq[(String, Long, Long)], IndexedSeq[Any])
+
+  private val datasetSchemas =
+    new java.util.LinkedHashMap[DatasetKey, ParquetSchema](16, 0.75f, true):
+      override def removeEldestEntry(e: java.util.Map.Entry[DatasetKey, ParquetSchema]): Boolean =
+        size() > MaxDatasetSchemas
+
+  private lazy val processDatasetSchemas: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParquetDatasetSchemaCache)
+
+  /**
+    * The schema of the local dataset `ds`, computed by `read` (which parses every file's footer)
+    * once across queries while its files and partition columns stay the same: each file's path,
+    * size, and last-modified time, read before `read`. A file whose version can't be trusted
+    * ([[fileVersion]]), was written within [[RecentWriteMillis]], or whose size differs from the
+    * listing's is read each time, as is every dataset without `parquet_dataset_schema_cache`, one
+    * without files (whose schema comes from `_common_metadata`), and a table (Iceberg or Delta),
+    * whose metadata can change the schema while its files stay the same
+    */
+  def datasetSchema(ds: ParquetDataset)(read: => ParquetSchema): ParquetSchema =
+    datasetSchema(ds, processDatasetSchemas)(read)
+
+  private[engine] def datasetSchema(ds: ParquetDataset, enabled: Boolean)(
+      read: => ParquetSchema
+  ): ParquetSchema = datasetSchema(ds, enabled && !isTable(ds), f => fileVersion(f.path))(read)
+
+  /** [[datasetSchema]] of a dataset whose files have the versions `version` gives */
+  private[catalog] def datasetSchemaAt(
+      ds: ParquetDataset,
+      isTable: Boolean,
+      version: DatasetFile => Option[(Long, Long)]
+  )(read: => ParquetSchema): ParquetSchema =
+    datasetSchema(ds, processDatasetSchemas && !isTable, version)(read)
+
+  private def datasetSchema(
+      ds: ParquetDataset,
+      cached: Boolean,
+      version: DatasetFile => Option[(Long, Long)]
+  )(read: => ParquetSchema): ParquetSchema =
+    val versions =
+      if cached && ds.files.nonEmpty then
+        ds.files
+          .map(f =>
+            version(f).collect {
+              case (size, mtime) if size == f.size && !isRecentWrite(mtime) =>
+                (f.path, size, mtime)
+            }
+          )
+      else
+        IndexedSeq(None)
+    if versions.exists(_.isEmpty) then
+      read
+    else
+      val key: DatasetKey = (versions.flatten, ds.partitionColumns)
+      datasetSchemas.synchronized(Option(datasetSchemas.get(key))) match
+        case Some(s) =>
+          s
+        case None =>
+          val s = read
+          datasetSchemas.synchronized(datasetSchemas.put(key, s))
+          s
+
+  private def isTable(ds: ParquetDataset): Boolean =
+    ds.tableProperties.nonEmpty || ParquetSource.isIcebergPath(ds.root) ||
+      SourceIO.isDirectory(s"${ds.root.stripSuffix("/")}/_delta_log")
+
   /** Whether `path` has a cached footer (for tests) */
-  def contains(path: String): Boolean = entries.synchronized(entries.containsKey(path))
+  def contains(path: String): Boolean = entries.contains(path)
 
   /** Drop every cached footer */
-  def clear(): Unit = entries.synchronized(entries.clear())
+  def clear(): Unit =
+    entries.clear()
+    datasetSchemas.synchronized(datasetSchemas.clear())
 
 end ParquetFooterCache

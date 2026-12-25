@@ -43,6 +43,24 @@ enum Page:
   /** Recorded flow runs */
   case Runs
 
+  /**
+    * What waits, runs, and just left in each job queue, or what each did over time as `history`,
+    * with the job `selected` open
+    */
+  case Queues(selected: Option[String] = None, history: Boolean = false)
+
+  /** What the cluster's slots did while the query `selected`, or the newest one, ran */
+  case Cluster(selected: Option[String] = None)
+
+  /** What runs, waits, and ended on the machines and in the CI that the monitor watches */
+  case Machines(selected: Option[MonitorSelection] = None)
+
+  /** Who holds which privilege on each object, with `selected` (`kind/name`) open */
+  case Access(selected: Option[String] = None)
+
+  /** Recent access decisions and grant changes */
+  case Audit
+
   /** The hash of this screen, e.g. `#/q/<id>` */
   def hash: String =
     this match
@@ -62,6 +80,25 @@ enum Page:
         s"#/q/${URIUtils.encodeURIComponent(id)}"
       case Runs =>
         "#/runs"
+      case Queues(id, history) =>
+        val base =
+          if history then
+            "#/queues/history"
+          else
+            "#/queues"
+        base + id.map(i => s"/${URIUtils.encodeURIComponent(i)}").getOrElse("")
+      case Cluster(None) =>
+        "#/cluster"
+      case Cluster(Some(id)) =>
+        s"#/cluster/${URIUtils.encodeURIComponent(id)}"
+      case Machines(sel) =>
+        "#/machines" + sel.map(s => s"/${s.path}").getOrElse("")
+      case Access(None) =>
+        "#/access"
+      case Access(Some(key)) =>
+        s"#/access/${key}"
+      case Audit =>
+        "#/access/audit"
 
 end Page
 
@@ -87,6 +124,28 @@ object Page:
         Explore
       case "runs" :: _ =>
         Runs
+      case "queues" :: "history" :: id :: _ =>
+        Queues(Some(URIUtils.decodeURIComponent(id)), history = true)
+      case "queues" :: "history" :: Nil =>
+        Queues(None, history = true)
+      case "queues" :: id :: _ =>
+        Queues(Some(URIUtils.decodeURIComponent(id)))
+      case "queues" :: Nil =>
+        Queues(None)
+      case "cluster" :: id :: _ =>
+        Cluster(Some(URIUtils.decodeURIComponent(id)))
+      case "cluster" :: Nil =>
+        Cluster(None)
+      case "machines" :: kind :: id :: _ =>
+        Machines(MonitorSelection.parse(kind, id))
+      case "machines" :: _ =>
+        Machines(None)
+      case "access" :: "audit" :: Nil =>
+        Audit
+      case "access" :: kind :: name :: _ =>
+        Access(Some(s"${kind}/${name}"))
+      case "access" :: _ =>
+        Access(None)
       case _ =>
         Pulse
 
@@ -113,7 +172,8 @@ object Page:
     */
   def go(r: Page): Unit =
     (current.get, r) match
-      case (Console(_), Console(_)) | (Agents(_), Agents(_)) =>
+      case (Console(_), Console(_)) | (Agents(_), Agents(_)) | (Access(_), Access(_)) |
+          (Queues(_, _), Queues(_, _)) | (Machines(_), Machines(_)) =>
         if dom.window.location.hash != r.hash then
           dom.window.history.replaceState(null, "", r.hash)
       case _ =>

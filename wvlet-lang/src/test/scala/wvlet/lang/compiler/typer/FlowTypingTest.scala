@@ -8,7 +8,11 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.DotRef
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.InterpolatedString
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.FlowRoute
+import wvlet.lang.model.plan.FlowWaitUntil
 import wvlet.uni.test.UniTest
 
 /**
@@ -90,6 +94,54 @@ class FlowTypingTest extends UniTest:
     }
     e.statusCode shouldBe StatusCode.STAGE_NOT_FOUND
     e.getMessage shouldContain "missing_stage"
+  }
+
+  test("report an error for a merge with an on condition, instead of ignoring it") {
+    val e = intercept[WvletLangException] {
+      compileFlow(s"""${userType}
+          |flow MergeOnFlow = {
+          |  stage a = from users
+          |  stage b = from users
+          |  stage merged = merge a, b on a.name = b.name
+          |}""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "from a | join b on"
+  }
+
+  test("resolve methods of the input columns in sensor and route conditions") {
+    val f = compileFlow(s"""${userType}
+        |flow MethodConditionFlow = {
+        |  stage gate = from users | wait until _.name.upper = 'A'
+        |  stage split = from gate | route {
+        |    case _.name.upper = 'A' -> hit
+        |    case name.length > 3 -> miss
+        |  }
+        |  stage hit = from split
+        |  stage miss = from split
+        |}""".stripMargin)
+    val conditions = List.newBuilder[Expression]
+    f.traverse {
+      case w: FlowWaitUntil =>
+        conditions += w.condition
+      case r: FlowRoute =>
+        conditions ++= r.cases.flatMap(_.condition)
+    }
+    val calls = conditions
+      .result()
+      .map(c => (c :: c.collectSubExpressions).count(_.isInstanceOf[InterpolatedString]))
+    calls shouldBe List(1, 1, 1)
+  }
+
+  test("type run_time and run_date in a stage, unless the flow declares them") {
+    def types(params: String) =
+      val f = compileFlow(s"""${userType}
+          |flow RunTimes${params} = {
+          |  stage a = from users | select run_time as t, run_date as d, run_date.upper as u
+          |}""".stripMargin)
+      f.stages.head.relationType.fields.map(_.dataType.typeName.name)
+    types("") shouldBe List("timestamp", "string", "string")
+    types("(run_time: int)") shouldBe List("int", "string", "string")
   }
 
   test("allow route targets to reference stages defined later") {

@@ -35,7 +35,7 @@ private[engine] object SpilledGroupFilter:
 
   private def scalar(t: PType): Boolean =
     t match
-      case PType.AnyT | PType.Null =>
+      case PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
         false
       case _ =>
         true
@@ -72,6 +72,8 @@ private[engine] object SpilledGroupFilter:
         movable(l) && movable(r)
       case NotExpr(c) =>
         movable(c)
+      case c: CompiledExpr =>
+        movable(c.tree)
       case c: Compare =>
         c.left.ptype == c.right.ptype && movableValue(c.left) && movableValue(c.right)
       case c: IsNullExpr =>
@@ -108,6 +110,8 @@ private[engine] object SpilledGroupFilter:
         two(l, r)(OrExpr(_, _))
       case NotExpr(c) =>
         over(c, columns).map(NotExpr(_))
+      case c: CompiledExpr =>
+        over(c.tree, columns).map(CompiledExpr(_))
       case c: Compare =>
         two(c.left, c.right)((l, r) => c.copy(left = l, right = r))
       case c: IsNullExpr =>
@@ -117,6 +121,7 @@ private[engine] object SpilledGroupFilter:
         over(c.child, columns).map(x => c.copy(child = x))
       case _ =>
         None
+    end match
 
   end over
 

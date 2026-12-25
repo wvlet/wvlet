@@ -102,12 +102,12 @@ class EngineNumericCastTest extends UniTest:
     }
 
   for q <- Seq(
-      "select cast('10:00:00' as time) x",
-      "select cast(timestamp '2024-01-01 10:00:00' as time) x",
-      "select time '10:00:00' x"
+      "select cast('10:00:00+01' as timetz) x",
+      "select cast('10:00:00' as time_ns) x",
+      "select timetz '10:00:00+01' x"
     )
   do
-    test(s"should report TIME as unsupported: ${q}") {
+    test(s"should report TIMETZ and TIME_NS as unsupported: ${q}") {
       statusOf(q) shouldBe StatusCode.NOT_IMPLEMENTED
     }
 
@@ -181,8 +181,10 @@ class EngineNumericCastTest extends UniTest:
     sql("select 3.14159265358979323846264338327950288419716 > 3 x") shouldBe Seq(true)
   }
 
-  test("should reject a hexadecimal literal in the parser") {
-    intercept[Exception](SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse())
+  test("should read 0xFF as 0 aliased xFF, as DuckDB does") {
+    sql("select 0xFF") shouldBe Seq(0)
+    intercept[WvletLangException](SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse())
+    intercept[WvletLangException](run(CompilationUnit.fromWvletString("select 0xFF as x")))
   }
 
   test("should print wide literals without underscores") {

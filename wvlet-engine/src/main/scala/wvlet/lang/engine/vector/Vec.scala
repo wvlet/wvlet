@@ -160,7 +160,7 @@ object Vec:
         BoolVec(new Array[Boolean](n), nulls)
       case PType.Int32 | PType.Date =>
         IntVec(ptype, new Array[Int](n), nulls)
-      case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+      case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
         LongVec(ptype, new Array[Long](n), nulls)
       case d: PType.Decimal =>
         LongVec(d, new Array[Long](n), nulls)
@@ -184,7 +184,7 @@ object Vec:
           BoolVec(a, null)
         case PType.Int32 | PType.Date =>
           IntVec(ptype, filledInts(n, ValueOps.toInt(value)), null)
-        case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
           val a = new Array[Long](n)
           java.util.Arrays.fill(a, ValueOps.toLong(value))
           LongVec(ptype, a, null)
@@ -493,7 +493,7 @@ final class StrVec(
         null,
         outNulls,
         rows = n,
-        initBytes = StrVec.Bytes(hb.data, hb.offsets, at, src)
+        initBytes = StrVec.Bytes(hb.data, hb.offsets, at, src, hb.ascii)
       )
     if initValues == null then
       // Gather the codes only, keeping the entries
@@ -662,21 +662,139 @@ object StrVec:
 
   /**
     * `n` rows held as UTF-8 bytes: row i is `bytes` from `offsets(i)` to `offsets(i + 1)`, or NULL
-    * where `nulls(i)`. The arrays are shared, not copied
+    * where `nulls(i)`. The arrays are shared, not copied. With `ascii`, every row is ASCII
     */
-  def ofBytes(bytes: Array[Byte], offsets: Array[Int], nulls: Array[Boolean], n: Int): StrVec =
-    StrVec(null, nulls, rows = n, initBytes = Bytes(bytes, offsets, null, null))
+  def ofBytes(
+      bytes: Array[Byte],
+      offsets: Array[Int],
+      nulls: Array[Boolean],
+      n: Int,
+      ascii: Boolean = false
+  ): StrVec = StrVec(null, nulls, rows = n, initBytes = Bytes(bytes, offsets, null, null, ascii))
+
+  /**
+    * The bytes of `v` when it holds them and they are all ASCII ([[Bytes.ascii]]), else null. Read
+    * once per batch: the vector may drop its bytes while a kernel runs
+    */
+  def asciiBytes(v: Vec): Bytes =
+    v match
+      case s: StrVec =>
+        val hb = s.bytesView
+        if hb != null && hb.ascii then
+          hb
+        else
+          null
+      case _ =>
+        null
+
+  /** `String.hashCode` of the ASCII bytes from `from` until `to` */
+  def asciiHash(data: Array[Byte], from: Int, to: Int): Int =
+    var h = 0
+    var k = from
+    while k < to do
+      h = 31 * h + data(k)
+      k += 1
+    h
+
+  /** Whether bytes `a(aFrom until aTo)` equal `b(bFrom until bTo)` */
+  def bytesEqual(
+      a: Array[Byte],
+      aFrom: Int,
+      aTo: Int,
+      b: Array[Byte],
+      bFrom: Int,
+      bTo: Int
+  ): Boolean =
+    val n = aTo - aFrom
+    if n != bTo - bFrom then
+      return false
+    var k = 0
+    while k < n do
+      if a(aFrom + k) != b(bFrom + k) then
+        return false
+      k += 1
+    true
+
+  /** Whether `s` is the text of the ASCII bytes from `from` until `to` */
+  def asciiEquals(s: String, data: Array[Byte], from: Int, to: Int): Boolean =
+    val n = to - from
+    if s.length != n then
+      return false
+    var k = 0
+    while k < n do
+      if s.charAt(k) != data(from + k) then
+        return false
+      k += 1
+    true
+
+  /**
+    * The rows of `parts` one after another as one ASCII-bytes vector of `total` rows, or null
+    * unless every part holds ASCII bytes ([[asciiBytes]])
+    */
+  def concatAscii(parts: Seq[Vec], total: Int): StrVec =
+    val views = parts.map(asciiBytes)
+    if views.exists(_ == null) then
+      return null
+    var bytes = 0L
+    var p     = 0
+    while p < parts.size do
+      val hb = views(p)
+      val n  = parts(p).size
+      if hb.index == null then
+        bytes += hb.offsets(n) - hb.offsets(0)
+      else
+        var i = 0
+        while i < n do
+          val r = hb.index(i)
+          if r >= 0 then
+            bytes += hb.offsets(r + 1) - hb.offsets(r)
+          i += 1
+      p += 1
+    if bytes > Int.MaxValue - 16 then
+      return null
+    val data                  = new Array[Byte](bytes.toInt)
+    val offsets               = new Array[Int](total + 1)
+    var nulls: Array[Boolean] = null
+    var at                    = 0
+    var row                   = 0
+    p = 0
+    while p < parts.size do
+      val v  = parts(p)
+      val hb = views(p)
+      val n  = v.size
+      var i  = 0
+      while i < n do
+        val r = hb.rowOf(i)
+        if r < 0 || v.isNull(i) then
+          if nulls == null then
+            nulls = new Array[Boolean](total)
+          nulls(row) = true
+        else
+          val from = hb.offsets(r)
+          val len  = hb.offsets(r + 1) - from
+          System.arraycopy(hb.data, from, data, at, len)
+          at += len
+        row += 1
+        offsets(row) = at
+        i += 1
+      p += 1
+    ofBytes(data, offsets, nulls, total, ascii = true)
+
+  end concatAscii
 
   /**
     * The UTF-8 bytes of a vector's rows: row i is source row r = `index(i)` (i without an index, -1
     * for padding), whose bytes run from `offsets(r)` to `offsets(r + 1)`. `source` is the vector
-    * that owns `data` for a view (a gathered vector), or null for that vector itself
+    * that owns `data` for a view (a gathered vector), or null for that vector itself. `ascii` says
+    * every row is ASCII, which producers that know it set (`integer_text_bytes`): such rows hash
+    * and compare as their Strings do ([[asciiHash]], [[asciiEquals]])
     */
   final class Bytes(
       val data: Array[Byte],
       val offsets: Array[Int],
       val index: Array[Int],
-      val source: StrVec
+      val source: StrVec,
+      val ascii: Boolean = false
   ):
     /** The source row of row i, or -1 for padding */
     inline def rowOf(i: Int): Int =
@@ -739,10 +857,52 @@ object StrVec:
 
 end StrVec
 
-/** Boxed values: wide decimals (java.math.BigDecimal), and nested or untyped values */
-final class ObjVec(val ptype: PType, val values: Array[AnyRef], val nulls: Array[Boolean])
-    extends Vec:
-  def size: Int        = values.length
+/**
+  * Boxed values: wide decimals (java.math.BigDecimal), and nested or untyped values.
+  *
+  * Binary rows built with [[ObjVec.ofBinaryBytes]] are held as one byte array and offsets until
+  * [[values]] wraps them in [[Blob]]s on first use; readers of [[binaryBytes]] compare them in
+  * place without a Blob per row
+  */
+final class ObjVec(
+    val ptype: PType,
+    initValues: Array[AnyRef],
+    val nulls: Array[Boolean],
+    rows: Int = -1,
+    initBytes: ObjVec.BinaryBytes = null
+) extends Vec:
+  // The rows' bytes until the Blobs are built, then null. Written after `built`, so a reader that
+  // sees null here also sees `built`
+  @volatile
+  private var heldBytes: ObjVec.BinaryBytes = initBytes
+
+  // The Blobs built from the bytes. The holder's final field publishes the array safely
+  private var built: ObjVec.Built = null
+
+  /** The binary rows' bytes, or null once the Blobs are built (or without bytes) */
+  def binaryBytes: ObjVec.BinaryBytes = heldBytes
+
+  /** The value of each row (null for NULL rows), built from the bytes on first use */
+  def values: Array[AnyRef] =
+    if initValues != null then
+      initValues
+    else
+      var b = built
+      if b == null then
+        b = this.synchronized {
+          if built == null then
+            built = ObjVec.Built(heldBytes.blobs(nulls, size))
+            heldBytes = null
+          built
+        }
+      b.values
+
+  val size: Int =
+    if initValues != null then
+      initValues.length
+    else
+      rows
+
   def get(i: Int): Any =
     if isNull(i) then
       null
@@ -750,15 +910,47 @@ final class ObjVec(val ptype: PType, val values: Array[AnyRef], val nulls: Array
       values(i)
 
   def gather(idx: Array[Int], n: Int): Vec =
+    val vs  = values
     val out = new Array[AnyRef](n)
     var i   = 0
     while i < n do
       val k = idx(i)
       if k >= 0 then
-        out(i) = values(k)
+        out(i) =
+          vs(k) match
+            // A few rows take their own copies, rather than keeping the row group's array
+            case f: FlatDoubles if n.toLong * f.length <= f.heldLength / 8 =>
+              f.detached
+            case v =>
+              v
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
     ObjVec(ptype, out, outNulls)
+
+end ObjVec
+
+object ObjVec:
+  /**
+    * `n` binary rows held as bytes: row i is `data` from `offsets(i)` to `offsets(i + 1)`, or NULL
+    * where `nulls(i)`. The arrays are shared, not copied
+    */
+  def ofBinaryBytes(data: Array[Byte], offsets: Array[Int], nulls: Array[Boolean], n: Int): ObjVec =
+    ObjVec(PType.BinaryT, null, nulls, n, BinaryBytes(data, offsets))
+
+  /** The bytes of binary rows: row i runs from `offsets(i)` to `offsets(i + 1)` in `data` */
+  final class BinaryBytes(val data: Array[Byte], val offsets: Array[Int]):
+    private[vector] def blobs(nulls: Array[Boolean], n: Int): Array[AnyRef] =
+      val out = new Array[AnyRef](n)
+      var i   = 0
+      while i < n do
+        if nulls == null || !nulls(i) then
+          out(i) = Blob.wrap(java.util.Arrays.copyOfRange(data, offsets(i), offsets(i + 1)))
+        i += 1
+      out
+
+  private final class Built(val values: Array[AnyRef])
+
+end ObjVec
 
 /**
   * Appends engine values of one type. Decimal builders start Long-backed and switch to BigDecimal
@@ -778,7 +970,7 @@ object VecBuilder:
         BoolBuilder(capacity)
       case PType.Int32 | PType.Date =>
         IntBuilder(ptype, capacity)
-      case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+      case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
         LongBuilder(ptype, capacity)
       case d: PType.Decimal =>
         DecimalBuilder(d, capacity)

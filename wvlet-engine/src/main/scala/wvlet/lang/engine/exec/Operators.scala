@@ -23,7 +23,59 @@ import scala.collection.mutable
   */
 trait Operator:
   def schema: Schema
-  def next(): Batch
+
+  // What a profiled query's `explain analyze` shows; null for every other query
+  private var profiled: OperatorStats = OperatorStats.forNewOperator()
+
+  /** The next non-empty batch, or null at the end */
+  final def next(): Batch =
+    if profiled == null then
+      nextBatch()
+    else
+      profiled.pull(() => nextBatch())
+
+  /** Compute the batch that [[next]] returns */
+  protected def nextBatch(): Batch
+
+  /** What this operator did, in a profiled query; null otherwise */
+  private[engine] def stats: OperatorStats = profiled
+
+  /** Count what this operator does for `op`, which it replaces or runs a part of */
+  private[engine] def withStatsOf(op: Operator): this.type = withStats(op.stats)
+
+  private[engine] def withStats(s: OperatorStats): this.type =
+    profiled = s
+    this
+
+  /**
+    * After a pass of the planner replaced `op` by this operator: the same operator rebuilt goes on
+    * counting for it, and another one returning the same rows takes over its estimate
+    */
+  private[engine] def replacing(op: Operator): this.type =
+    if op.stats != null && (this ne op) then
+      if getClass == op.getClass then
+        withStatsOf(op)
+      else
+        this match
+          case p: ProjectOp if p.child.getClass == op.getClass && (p.child ne op) =>
+            // The operator rebuilt under a selection of its columns
+            p.child.withStatsOf(op)
+          case _ =>
+        if profiled != null && profiled.estimatedRows < 0 then
+          profiled.estimatedRows = op.stats.estimatedRows
+    this
+
+  /** `make`, whose operators are copies of this one: what they do counts for this one */
+  private[engine] def copies(make: Operator => Operator): Operator => Operator =
+    OperatorStats.copies(profiled)(make)
+
+  /** Run `body`, work of this operator outside [[next]] */
+  private[engine] def charge[A](body: => A): A =
+    if profiled == null then
+      body
+    else
+      profiled.charge(body)
+
   def children: Seq[Operator] = Nil
   def close(): Unit           = children.foreach(_.close())
   def name: String            = getClass.getSimpleName.stripSuffix("Op")
@@ -40,6 +92,11 @@ trait Operator:
     val inputs = children
     val flow   = inputs.headOption.map(_.explain(indent))
     val nested = inputs.drop(1).map(_.explain(indent + 1)) ++ extraInputs(indent + 1)
+    val did    =
+      if profiled == null then
+        ""
+      else
+        profiled.describe
     val marker =
       if nested.nonEmpty then
         "↙ "
@@ -47,7 +104,9 @@ trait Operator:
         "↓ "
       else
         ""
-    (flow.toSeq ++ nested :+ s"${"  " * indent}${marker}${self}").mkString("\n")
+    val line = s"${"  " * indent}${marker}${self}"
+    (flow.toSeq ++ nested ++ Seq(line) ++ Option.when(did.nonEmpty)(s"${"  " * indent}    ${did}"))
+      .mkString("\n")
 
   /**
     * The EXPLAIN text, at `indent`, of inputs that are not children (e.g. a shared CTE body that
@@ -88,8 +147,8 @@ object Operator:
 /** Batches computed up front (VALUES, materialized subqueries, in-memory tables) */
 class BatchesOp(val schema: Schema, batches: Seq[Batch], label: String = "Batches")
     extends Operator:
-  private val it    = batches.iterator.filter(_.size > 0)
-  def next(): Batch =
+  private val it                   = batches.iterator.filter(_.size > 0)
+  protected def nextBatch(): Batch =
     if it.hasNext then
       QueryToken.check() // Ctrl-C in the npm REPL (see ScanOp.next)
       it.next()
@@ -101,9 +160,9 @@ class BatchesOp(val schema: Schema, batches: Seq[Batch], label: String = "Batche
 /** Batches produced lazily (file scans) */
 class IteratorOp(val schema: Schema, mk: () => Iterator[Batch], label: String, val rows: Long = -1L)
     extends Operator:
-  private lazy val it       = mk()
-  override def name: String = label
-  def next(): Batch         =
+  private lazy val it              = mk()
+  override def name: String        = label
+  protected def nextBatch(): Batch =
     var b: Batch = null
     while b == null && it.hasNext do
       QueryToken.check()
@@ -114,9 +173,9 @@ class IteratorOp(val schema: Schema, mk: () => Iterator[Batch], label: String, v
 
 /** One row without columns: the input of a FROM-less SELECT */
 class SingleRowOp extends Operator:
-  private var done   = false
-  val schema: Schema = Schema.empty
-  def next(): Batch  =
+  private var done                 = false
+  val schema: Schema               = Schema.empty
+  protected def nextBatch(): Batch =
     if done then
       null
     else
@@ -190,7 +249,7 @@ class FilterOp(val child: Operator, val cond: VExpr, val keep: Array[Int] = null
 
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(${cond.sig}${
+    s"(${cond.display}${
         if keep == null then
           ""
         else
@@ -207,7 +266,7 @@ class FilterOp(val child: Operator, val cond: VExpr, val keep: Array[Int] = null
       case _ =>
         ""
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var out: Batch = null
     while out == null do
       val b = child.next()
@@ -218,34 +277,40 @@ class FilterOp(val child: Operator, val cond: VExpr, val keep: Array[Int] = null
           b
         else
           b.select(keep)
+      def at(idx: Array[Int]): Batch =
+        if idx == null then
+          in
+        else if lateGather then
+          in.take(idx, idx.length)
+        else
+          in.gather(idx, idx.length)
       val r =
         selection match
           case null =>
-            val mask = Kernels.trueMask(evalCond.eval(b))
-            if lateGather then
-              in.takeWhere(mask)
-            else
-              in.filter(mask)
+            evalCond match
+              case c: CompiledExpr =>
+                at(c.positions(b))
+              case _ =>
+                val mask = Kernels.trueMask(evalCond.eval(b))
+                if lateGather then
+                  in.takeWhere(mask)
+                else
+                  in.filter(mask)
           case node =>
-            val idx = Selection.select(node, b)
-            if idx == null then
-              in
-            else if lateGather then
-              in.take(idx, idx.length)
-            else
-              in.gather(idx, idx.length)
+            at(Selection.select(node, b))
       if r.size > 0 then
         out = r
+    end while
     out
 
-  end next
+  end nextBatch
 
 end FilterOp
 
 class ProjectOp(val child: Operator, val exprs: IndexedSeq[VExpr], val schema: Schema)
     extends Operator:
   override def children: Seq[Operator] = Seq(child)
-  override protected def details       = s"(${exprs.map(_.sig).mkString(", ")})"
+  override protected def details       = s"(${exprs.map(_.display).mkString(", ")})"
 
   /**
     * Whether columns of a deferred input pass through deferred, and expressions over them compute
@@ -258,7 +323,7 @@ class ProjectOp(val child: Operator, val exprs: IndexedSeq[VExpr], val schema: S
     denseSelected = enabled
     this
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     val b = child.next()
     if b == null then
       null
@@ -273,7 +338,7 @@ class LimitOp(val child: Operator, val limit: Long, val offset: Long) extends Op
   def schema: Schema                   = child.schema
   override def children: Seq[Operator] = Seq(child)
   override protected def details       = s"(${limit}, offset=${offset})"
-  def next(): Batch                    =
+  protected def nextBatch(): Batch     =
     var out: Batch = null
     while out == null && emitted < limit do
       val b = child.next()
@@ -294,7 +359,7 @@ class LimitOp(val child: Operator, val limit: Long, val offset: Long) extends Op
 class UnionAllOp(val inputs: Seq[Operator], val schema: Schema) extends Operator:
   private var current                  = 0
   override def children: Seq[Operator] = inputs
-  def next(): Batch                    =
+  protected def nextBatch(): Batch     =
     while current < inputs.size do
       val b = inputs(current).next()
       if b != null then
@@ -326,9 +391,20 @@ class DistinctOp(val child: Operator) extends Operator:
     longDecimalKeys = longDecimals
     this
 
+  /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
+    this
+
   def schema: Schema                   = child.schema
   override def children: Seq[Operator] = Seq(child)
-  def next(): Batch                    =
+  protected def nextBatch(): Batch     =
     var out: Batch = null
     while out == null do
       val b = child.next()
@@ -343,7 +419,8 @@ class DistinctOp(val child: Operator) extends Operator:
           0,
           packKeys,
           longDecimalKeys,
-          stableCodes = true
+          stableCodes = true,
+          byteKeys = stringKeyBytes
         )
       val before = table.numGroups
       val ids    = table.groupIds(b.columns, b.size)
@@ -364,7 +441,7 @@ class DistinctOp(val child: Operator) extends Operator:
     end while
     out
 
-  end next
+  end nextBatch
 
 end DistinctOp
 
@@ -387,7 +464,7 @@ class SetOpOp(
   // The query's memory budget, captured where the set operation is planned: its key maps
   private val memory = MemoryContext.current.child()
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if done then
       return null
     done = true
@@ -453,7 +530,7 @@ class SetOpOp(
     else
       Batch(vecs, n)
 
-  end next
+  end nextBatch
 
 end SetOpOp
 

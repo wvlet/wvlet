@@ -13,7 +13,7 @@ import scala.scalajs.js
   */
 object WvletCliMain:
 
-  private def launcher: Launcher = Launcher.of[WvletCli]
+  private def launcher: Launcher = WvletCli.launcher
 
   def main(args: Array[String]): Unit =
     // Scala.js's main initializer doesn't wire `process.argv` into `args` automatically — when

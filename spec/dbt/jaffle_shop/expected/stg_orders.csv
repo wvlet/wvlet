@@ -1,0 +1,11 @@
+order_id,customer_id,order_date,status
+1,1,2018-01-01,returned
+2,3,2018-01-02,completed
+3,1,2018-01-04,completed
+4,2,2018-01-05,completed
+5,3,2018-01-05,completed
+6,2,2018-01-07,completed
+7,4,2018-01-09,placed
+8,1,2018-01-11,shipped
+9,2,2018-01-12,return_pending
+10,4,2018-01-14,completed

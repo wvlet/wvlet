@@ -187,7 +187,7 @@ private[lsp] object CompletionPosition:
       DEBUG,
       SAVE,
       APPEND
-    ) ++ joinHeads.map(_.str)
+    ) ++ joinHeads.map(_.str) + WvletParser.applyKeyword
 
   private val valueWords = words(CASE, IF, NOT, EXISTS, NULL, TRUE, FALSE, MAP, DISTINCT)
 

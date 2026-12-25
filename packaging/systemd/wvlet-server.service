@@ -1,0 +1,20 @@
+[Unit]
+Description=Wvlet server, coordinating a cluster
+Documentation=https://wvlet.org/docs/engines/wvlet-engine-cluster-deploy
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=wvlet
+EnvironmentFile=/etc/wvlet/wvlet.env
+StateDirectory=wvlet
+ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet --cluster-port 9091 --cluster-host 0.0.0.0 $WVLET_SERVER_OPTS
+# The JVM's exit code after SIGTERM
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

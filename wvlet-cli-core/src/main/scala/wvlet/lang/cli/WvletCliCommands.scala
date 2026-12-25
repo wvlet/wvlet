@@ -8,15 +8,18 @@ import wvlet.lang.compiler.analyzer.duckdb.QueryResultPrinter as CsvPrinter
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.runner.ErrorResult
+import wvlet.lang.runner.compat.Sleep
+import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
@@ -116,37 +119,93 @@ trait WvletCliCommands extends LogSupport:
   ): Unit = handleCommand(installComponent(name, classifier))
 
   @command(description = "Start the interactive REPL (wv is an alias)")
-  def repl(opt: WvletREPLOption): Unit = handleCommand(startREPL(opt))
+  def repl(opt: WvletREPLOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    udf.configure()
+    startREPL(opt)
+  }
 
   @command(description = "Build materialized models in dependency order")
-  def build(opt: WvletBuildOption): Unit = handleCommand {
+  def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    udf.configure()
     checkBuildOptions(opt)
-    val workEnv = WorkEnv(opt.workFolder, logLevel = buildLogLevel)
+    val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
-    // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
-    val plan = ModelBuildPlan.plan(
-      opt.workFolder,
+    val plan    = ModelBuildPlan.planOn(
+      profile,
+      opt.root,
       workEnv,
       opt.selectors,
-      profile.defaultEngine.dbType,
-      inProcess = WvletEngineSession.isInProcess(profile.defaultEngine)
+      runsTests = !opt.skipTests,
+      variables = opt.variableValues
     )
+    if plan.graph.inlinedViews.nonEmpty then
+      println(
+        s"-- View models inlined into the models that read them (the wvlet engine has no views): ${plan
+            .graph
+            .inlinedViews
+            .mkString(", ")}"
+      )
+    plan.snapshotStorageWarning(profile, workEnv).foreach(w => warn(w))
     if opt.dryRun then
+      val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
       plan
         .sqlStatements
         .foreach { (m, statements) =>
-          println(s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})")
+          val action = actions.get(m.name).map(a => s": ${a.describe}").getOrElse("")
+          println(
+            s"-- ${m.name} (${m.spec.materialization.configName} -> ${m.targetName})${action}"
+          )
           statements.foreach(stmt => println(s"${stmt};"))
           println()
         }
+      plan.tests.foreach(t => println(s"-- test ${t.name}"))
     else
       val result = executeBuild(opt, plan, profile, workEnv)
       println(result.toPrettyBox())
       if result.hasError then
-        val failed = result.stageResults.filter(_.state == StageState.Failed).map(_.name)
+        val (tests, models) = result
+          .stageResults
+          .filter(_.state == StageState.Failed)
+          .partition(_.isTest)
+        def names(kind: String, rs: List[StageResult]) =
+          Option.when(rs.nonEmpty)(s"${kind}: ${rs.map(_.name).mkString(", ")}")
         throw StatusCode
           .QUERY_EXECUTION_FAILURE
-          .newException(s"Failed to build models: ${failed.mkString(", ")}")
+          .newException(
+            (names("Failed to build models", models) ++ names("Failed data tests", tests)).mkString(
+              ". "
+            )
+          )
+    end if
+  }
+
+  @command(description =
+    "Upload the project (wvlet.json and its .wv/.sql files) to a wvlet server as a new revision"
+  )
+  def deploy(server: WvletProjectServerOption, opt: WvletDeployOption): Unit = handleCommand {
+    WvletProjectCommand.deploy(server, opt)
+  }
+
+  @command(description = "Sign in to a wvlet server with its identity provider")
+  def login(server: WvletProjectServerOption): Unit = handleCommand {
+    val url = server.baseUri
+    val me  = ServerLogin.login(url, msg => println(msg))
+    println(s"Signed in to ${url} as ${WvletCliCommands.describe(me)}")
+  }
+
+  @command(description = "Forget the sign-in to a wvlet server")
+  def logout(server: WvletProjectServerOption): Unit = handleCommand {
+    val url = server.baseUri
+    if ServerLogin.logout(url) then
+      println(s"Signed out of ${url}")
+    else
+      println(s"Not signed in to ${url}")
+  }
+
+  @command(description = "Show who a wvlet server takes you for")
+  def whoami(server: WvletProjectServerOption): Unit = handleCommand {
+    val (url, token) = server.endpoint
+    println(WvletCliCommands.describe(ServerLogin.whoAmI(url, token)))
   }
 
   /**
@@ -160,8 +219,109 @@ trait WvletCliCommands extends LogSupport:
   @command(description =
     "Run a query on the in-process wvlet engine (default), DuckDB, Trino, or a remote wvlet server"
   )
-  def run(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit = handleCommand {
-    val result = execute(opt, runOpt)
+  def run(
+      opt: WvletCliCompileOption,
+      runOpt: WvletCliRunOption,
+      udf: WvletUdfOption = WvletUdfOption()
+  ): Unit = handleCommand {
+    udf.configure()
+    runQuery(opt, runOpt)
+  }
+
+  @command(description =
+    "Write an L-Store table's row changes after a version, or a subscription's, as JSON lines " +
+      "or Debezium envelopes, one transaction at a time"
+  )
+  def changes(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The table: orders, or sales.orders in schema sales")
+      table: String,
+      @option(prefix = "--from", description = "The last version you already have: read after it")
+      from: Option[Long] = None,
+      @option(prefix = "--to", description = "The last version to read (default: the latest)")
+      to: Option[Long] = None,
+      @option(
+        prefix = "--subscription",
+        description =
+          "Read after the version of this subscription, then advance it to the version read"
+      )
+      subscription: Option[String] = None,
+      @option(
+        prefix = "--follow",
+        description = "With --subscription, keep waiting for new versions and writing their changes"
+      )
+      follow: Boolean = false,
+      @option(
+        prefix = "--format",
+        description =
+          "jsonl (default): one flat object per changed row; debezium: Debezium-style envelopes"
+      )
+      format: Option[String] = None,
+      @option(
+        prefix = "--sink",
+        description =
+          "Send each transaction's changes to an http(s):// webhook or kafka://<servers>/<topic> " +
+            "instead of standard output"
+      )
+      sink: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = handleCommand {
+    // Parse the format before opening a sink, which a failure would leave open
+    val chosen     = format.map(WvletChangeFormat.of)
+    val out        = sink.map(WvletChangeSink.open(_, table))
+    val lineFormat = chosen.getOrElse(out.fold(WvletChangeFormat.Jsonl)(_.defaultFormat))
+    def run(start: Long, end: Option[Long]): Unit =
+      val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
+      val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
+      WvletCliCommands.throwFirstError(result)
+      WvletCliCommands
+        .lastTableRows(result)
+        .foreach { t =>
+          // One transaction at a time, so a sink acknowledges whole transactions
+          WvletChangeFormat
+            .transactions(t.rows)
+            .foreach { rows =>
+              val lines = WvletChangeFormat.lines(lineFormat, database, table, rows)
+              out.fold(println(lines.mkString("\n")))(_.send(lines))
+            }
+        }
+      Console.out.flush()
+    try changesLoop(run)
+    finally out.foreach(_.close())
+
+    def changesLoop(run: (Long, Option[Long]) => Unit): Unit =
+      (from, subscription) match
+        case (Some(start), None) if !follow =>
+          run(start, to)
+        case (None, Some(s)) if to.isEmpty =>
+          val feed = WvletChangesFeed(database, table, s, profile)
+          // At least once: the cursor moves only after the changes up to `head` are written
+          def poll(): Boolean =
+            feed
+              .pending()
+              .map { (cursor, head) =>
+                // The range pending() checked, so the advance covers exactly what was written
+                run(cursor, Some(head))
+                feed.advance(head)
+              }
+              .isDefined
+          poll()
+          while follow do
+            if !poll() then
+              Sleep.sleepMillis(WvletChangesFeed.PollIntervalMillis)
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "wvlet changes needs --from <version> [--to <version>] or --subscription <name> " +
+                "[--follow]: find a version with show versions in <table>"
+            )
+  }
+
+  private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
+    val result = QueryCancel.withTimeout(runOpt.timeoutMillis)(execute(opt, runOpt))
     val output =
       runOpt.format.toLowerCase match
         case "csv" =>
@@ -186,15 +346,9 @@ trait WvletCliCommands extends LogSupport:
     if output.nonEmpty && !output.endsWith("\n") then
       println()
     // Surface test failures and execution errors as a non-zero exit after showing all results
-    WvletCliCommands
-      .firstError(result)
-      .foreach {
-        case e: wvlet.lang.api.WvletLangException =>
-          throw e
-        case e =>
-          throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
-      }
-  }
+    WvletCliCommands.throwFirstError(result)
+
+  end runQuery
 
   /**
     * Run a query: on a remote wvlet server when the effective engine is `wvlet` with a host, and
@@ -206,13 +360,40 @@ trait WvletCliCommands extends LogSupport:
     if engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined then
       // The server compiles and runs the ORIGINAL wvlet text with its own profile, catalogs, and
       // credentials: no local engine or compilation involved
-      WvletCliCommands.runOnRemoteServer(opt, engine)
+      if opt.variables.nonEmpty then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--var needs a query compiled here, not on a wvlet server")
+      WvletCliCommands.runOnRemoteServer(
+        opt,
+        engine,
+        allRows = runOpt.format.equalsIgnoreCase("csv"),
+        queue = runOpt.queue,
+        clientTag = runOpt.clientTag
+      )
+    else if runOpt.queue.isDefined || runOpt.clientTag.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("--queue and --client-tag need a wvlet server (-t wvlet with --host)")
     else
       runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
 
 end WvletCliCommands
 
 object WvletCliCommands:
+  /** `alice@example.com (org acme, groups analysts, server admin)` */
+  def describe(me: wvlet.lang.api.v1.access.AccessApi.WhoAmI): String =
+    val details =
+      List(
+        me.org.map(o => s"org ${o}"),
+        Option.when(me.groups.nonEmpty)(s"groups ${me.groups.mkString(", ")}"),
+        Option.when(me.serverAdmin)("server admin"),
+        Option.when(me.orgAdmin && !me.serverAdmin)("org admin")
+      ).flatten
+    if details.isEmpty then
+      me.user
+    else
+      s"${me.user} (${details.mkString(", ")})"
 
   /**
     * `wvlet` with no arguments on an interactive terminal opens the REPL, like `duckdb` or
@@ -239,10 +420,56 @@ object WvletCliCommands:
         false
 
   /**
-    * Send the query text to a wvlet server. Credentials come from the profile only (with ${ENV}
-    * interpolation), never from CLI flags.
+    * Send the query text to a wvlet server over its native query protocol, reading every row with
+    * `allRows` (CSV output) and up to [[RemoteDisplayRows]] otherwise. Credentials come from the
+    * profile only (with ${ENV} interpolation), never from CLI flags.
     */
-  def runOnRemoteServer(opt: WvletCliCompileOption, engine: ConnectorConfig): QueryResult =
+  def runOnRemoteServer(
+      opt: WvletCliCompileOption,
+      engine: ConnectorConfig,
+      allRows: Boolean = false,
+      queue: Option[String] = None,
+      clientTag: Option[String] = None
+  ): QueryResult =
+    val query =
+      (opt.file, opt.query) match
+        case (Some(f), None) =>
+          wvlet.lang.compiler.SourceIO.readAsString(s"${opt.workFolder}/${f}".stripPrefix("./"))
+        case (None, Some(q)) =>
+          q
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("Specify either --file or a query argument")
+    val baseUri = serverBaseUri(engine)
+    val client  = WvletStatementClient(
+      baseUri = baseUri,
+      token = engine
+        .properties
+        .get("token")
+        .map(_.toString)
+        .orElse(ServerLogin.savedToken(baseUri)),
+      // The server resolves this name in ITS profiles.json; unset runs on the server default
+      profile = engine.properties.get("remoteProfile").map(_.toString),
+      queue = queue,
+      clientTag = clientTag,
+      source = Some("wvlet-cli")
+    )
+    try
+      client.execute(query).toQueryResult(maxRows = Option.when(!allRows)(RemoteDisplayRows))
+    catch
+      case e: wvlet.lang.api.WvletLangException =>
+        ErrorResult(e)
+    finally
+      client.close()
+
+  end runOnRemoteServer
+
+  /** The rows a remote query shows in a box: the server keeps the rest until the result closes */
+  val RemoteDisplayRows: Int = 10000
+
+  /** The URL of the wvlet server a connector names: its host, port, and `useHttps` */
+  def serverBaseUri(engine: ConnectorConfig): String =
     val host = engine
       .host
       .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException("--host is required"))
@@ -261,26 +488,7 @@ object WvletCliCommands:
         "https"
       else
         "http"
-    val query =
-      (opt.file, opt.query) match
-        case (Some(f), None) =>
-          wvlet.lang.compiler.SourceIO.readAsString(s"${opt.workFolder}/${f}".stripPrefix("./"))
-        case (None, Some(q)) =>
-          q
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException("Specify either --file or a query argument")
-    val client = WvletServerClient(
-      baseUri = s"${scheme}://${host}:${port}",
-      // The server resolves this name in ITS profiles.json; unset runs on the server default
-      profile = engine.properties.get("remoteProfile").map(_.toString),
-      token = engine.properties.get("token").map(_.toString)
-    )
-    try client.runQuery(query)
-    finally client.close()
-
-  end runOnRemoteServer
+    s"${scheme}://${host}:${port}"
 
   /**
     * The first error in a (possibly nested) query result. `PlanResult.getError` doesn't look into
@@ -294,6 +502,37 @@ object WvletCliCommands:
         firstError(p.result)
       case other =>
         other.getError
+
+  /**
+    * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
+    * read `changes(table, from: from[, to: to])`
+    */
+  def changesQuery(
+      database: String,
+      table: String,
+      from: Long,
+      to: Option[Long],
+      profile: Option[String]
+  ): String =
+    // A single-quoted string takes '' for a quote, and a backquoted name any name without `
+    def quoted(s: String) = s"'${s.replace("'", "''")}'"
+    if table.isEmpty || table.contains('`') || table.split("\\.", -1).exists(_.isEmpty) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
+    val name        = table.split("\\.").map(p => s"`${p}`").mkString(".")
+    val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
+    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
+    s"import database ${quoted(database)} as changes_db${withProfile}\n" +
+      s"from changes(changes_db.${name}, ${range})"
+
+  /** Throws the first error of a result, as a [[wvlet.lang.api.WvletLangException]] */
+  def throwFirstError(r: QueryResult): Unit = firstError(r).foreach {
+    case e: wvlet.lang.api.WvletLangException =>
+      throw e
+    case e =>
+      throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
+  }
 
   /** The last table in a (possibly nested) query result */
   def lastTableRows(r: QueryResult): Option[TableRows] =
@@ -310,12 +549,8 @@ object WvletCliCommands:
   /** Render a table as CSV with a header line. Lists, maps, and structs are JSON */
   def toCsv(t: TableRows): String =
     val columns = t.schema.fields.toList
-    // A connector may key rows by name only, where a repeated name keeps one value
-    val rows =
-      t.positionalRows
-        .getOrElse(t.rows.map(r => columns.map(c => r.getOrElse(c.name.name, null)).toIndexedSeq))
-        .map(row => QueryResultRow(row.map(v => Option(v).map(csvCell)).toList))
-        .toList
+    val rows    =
+      t.valueRows.map(row => QueryResultRow(row.map(v => Option(v).map(csvCell)).toList)).toList
     CsvPrinter.toCsv(XPQueryResult(columns, rows))
 
   private val jsonCodec = summon[Weaver[Any]]

@@ -15,7 +15,7 @@ package wvlet.lang.engine.generated
 
 /** Prints a query as Wvlet flow, or None when the language has no form for it */
 class WvletFlow(table: (String, String) => Option[String]):
-  private object NoForm extends RuntimeException("Flow has no form for this", null, false, false)
+  protected object NoForm extends RuntimeException("Flow has no form for this", null, false, false)
 
   def print(q: Query): Option[String] =
     try
@@ -111,7 +111,7 @@ class WvletFlow(table: (String, String) => Option[String]):
       case _ =>
         expr(e)
 
-  private def sorted(q: Query): List[String] =
+  protected def sorted(q: Query): List[String] =
     val lines = List.newBuilder[String]
     if q.order.nonEmpty then
       val keys = q
@@ -151,7 +151,10 @@ class WvletFlow(table: (String, String) => Option[String]):
           b <- source(r)
         yield s"${a}\n${k.sql} ${b}${on.map(e => s" on ${expr(e)}").getOrElse("")}"
 
-  private def agg(a: Agg): String =
+  /** An expression written by its form. Only [[FlowPrinter]] prints the definitions it needs */
+  protected def named(form: Form, value: E): String = throw NoForm
+
+  protected def agg(a: Agg): String =
     if a.filter.nonEmpty then
       throw NoForm
     (a.fn, a.arg) match
@@ -166,7 +169,7 @@ class WvletFlow(table: (String, String) => Option[String]):
       case (fn, e) =>
         s"${fn}(distinct ${e.map(expr).getOrElse("*")})"
 
-  private def dotted(e: E): String =
+  protected def dotted(e: E): String =
     e match
       case E.Col(_, _, _, _) =>
         expr(e)
@@ -207,7 +210,7 @@ class WvletFlow(table: (String, String) => Option[String]):
     else
       s"'${s}'"
 
-  private def expr(e: E): String =
+  protected def expr(e: E): String =
     e match
       case E.Const(l) =>
         literal(l)
@@ -278,6 +281,8 @@ class WvletFlow(table: (String, String) => Option[String]):
             s"(${subquery(q)})"
       case E.Aggregated(a) =>
         agg(a)
+      case E.Named(form, value) =>
+        named(form, value)
       case E.TryCast(_, _) =>
         throw NoForm
       case E.LikeEscape(x, p, esc, neg) =>

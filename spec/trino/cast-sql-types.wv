@@ -1,0 +1,4 @@
+-- Casts to integer types use the SQL type names Trino accepts (bigint, not long)
+from [['1']] as t(s)
+select s::bigint as a, s::long as b, cast(s as bigint) as c, try_cast('x' as bigint) as d
+test _.rows should be [[1, 1, 1, null]]

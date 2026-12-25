@@ -23,8 +23,18 @@ import wvlet.lang.engine.vector.*
   */
 final class ComputeOnce[A](compute: () => A):
   // 0: not started, 1: running, 2: done (guarded by this)
-  private var state                       = 0
-  private var value: Either[Throwable, A] = null
+  private var state = 0
+  // The value, or the failure when not null. Recording a failure must not allocate: it may be that
+  // the heap is full, and readers wait until it is recorded
+  private var value: A           = null.asInstanceOf[A]
+  private var failure: Throwable = null
+
+  private def done(v: A, e: Throwable): Unit = synchronized {
+    value = v
+    failure = e
+    state = 2
+    notifyAll()
+  }
 
   /** Whether a thread has started the computation */
   def isStarted: Boolean = synchronized(state != 0)
@@ -49,17 +59,14 @@ final class ComputeOnce[A](compute: () => A):
         false
     }
     if mine then
-      val v =
-        try
-          Right(compute())
-        catch
-          case e: Throwable =>
-            Left(e)
-      synchronized {
-        value = v
-        state = 2
-        notifyAll()
-      }
+      var v: A         = null.asInstanceOf[A]
+      var e: Throwable = null
+      try
+        v = compute()
+      catch
+        case t: Throwable =>
+          e = t
+      done(v, e)
 
   /** Wait until the computation is done if a thread has started it; never starts it */
   def awaitIfStarted(): Unit = synchronized {
@@ -73,7 +80,7 @@ final class ComputeOnce[A](compute: () => A):
     */
   def discard(e: Throwable): Boolean = synchronized {
     if state == 2 then
-      value = Left(e)
+      done(null.asInstanceOf[A], e)
       true
     else
       false
@@ -82,16 +89,13 @@ final class ComputeOnce[A](compute: () => A):
   /** The value, computed on this thread if no thread has started it; raises its failure */
   def get(): A =
     run()
-    val v = synchronized {
+    synchronized {
       while state != 2 do
         TaskRunner.awaitNotify(this)
+      if failure != null then
+        throw failure
       value
     }
-    v match
-      case Right(a) =>
-        a
-      case Left(e) =>
-        throw e
 
 end ComputeOnce
 
@@ -135,7 +139,7 @@ class StartSharedOp(val child: Operator, shared: Seq[SharedBatches], runner: Tas
 
   override def explain(indent: Int): String = child.explain(indent)
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !started then
       started = true
       handles = shared

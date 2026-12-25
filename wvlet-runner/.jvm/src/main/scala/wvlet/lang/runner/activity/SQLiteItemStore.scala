@@ -13,12 +13,11 @@
  */
 package wvlet.lang.runner.activity
 
+import wvlet.lang.runner.SQLiteDatabase
 import wvlet.uni.log.LogSupport
 
-import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
-import java.util.Properties
 import scala.util.Using
 import scala.util.control.NonFatal
 
@@ -30,17 +29,9 @@ import scala.util.control.NonFatal
   * All operations are synchronized on the connection for thread safety
   */
 class SQLiteItemStore(dbPath: Path) extends ItemStore with LogSupport:
-  Option(dbPath.getParent).foreach(Files.createDirectories(_))
-
-  // Connect through the driver itself: DriverManager only returns drivers visible to the caller's
-  // class loader, which fails when the driver was registered by another loader (e.g. a server
-  // embedded in a test JVM)
-  private val conn: Connection = org.sqlite.JDBC().connect(s"jdbc:sqlite:${dbPath}", Properties())
-
-  Using.resource(conn.createStatement()) { stmt =>
-    stmt.execute("pragma journal_mode = WAL")
-    stmt.execute("pragma busy_timeout = 10000")
-    stmt.execute("""create table if not exists items(
+  private val conn: Connection =
+    SQLiteDatabase.open(dbPath) { stmt =>
+      stmt.execute("""create table if not exists items(
         |  item_id          text primary key,
         |  run_id           text not null,
         |  stage_name       text not null,
@@ -59,23 +50,23 @@ class SQLiteItemStore(dbPath: Path) extends ItemStore with LogSupport:
         |  heartbeat_ms     integer,
         |  worker_id        text
         |)""".stripMargin)
-    // Databases created before task-queue dispatch lack the dispatch columns; add them in place
-    val existing =
-      Using.resource(stmt.executeQuery("pragma table_info(items)")) { rs =>
-        val b = Set.newBuilder[String]
-        while rs.next() do
-          b += rs.getString("name")
-        b.result()
-      }
-    SQLiteItemStore
-      .dispatchColumns
-      .foreach { (name, tpe) =>
-        if !existing.contains(name) then
-          stmt.execute(s"alter table items add column ${name} ${tpe}")
-      }
-    stmt.execute("create index if not exists idx_items_run_stage on items(run_id, stage_name)")
-    stmt.execute("create index if not exists idx_items_state on items(state)")
-  }
+      // Databases created before task-queue dispatch lack the dispatch columns; add them in place
+      val existing =
+        Using.resource(stmt.executeQuery("pragma table_info(items)")) { rs =>
+          val b = Set.newBuilder[String]
+          while rs.next() do
+            b += rs.getString("name")
+          b.result()
+        }
+      SQLiteItemStore
+        .dispatchColumns
+        .foreach { (name, tpe) =>
+          if !existing.contains(name) then
+            stmt.execute(s"alter table items add column ${name} ${tpe}")
+        }
+      stmt.execute("create index if not exists idx_items_run_stage on items(run_id, stage_name)")
+      stmt.execute("create index if not exists idx_items_state on items(state)")
+    }
 
   override def saveItem(record: ItemRecord): Unit = synchronized {
     Using.resource(

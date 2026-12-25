@@ -6,8 +6,13 @@
 # Or from a checkout on another machine (copies this folder to the host first):
 #   HOST=spark ./run_bench.sh 10
 #
+#
+# With WVLET_REPO=<wvlet checkout on the Spark>, also runs Wvlet's engine with and without the GPU
+# on the same files (engine-bench tpch --gpu --ab gpu_offload); build it there first with
+# ./sbt engineGpu/pack.
+#
 # Data:    $BENCH_DIR/tpch-sf<SF>/*.parquet (generated once)
-# Results: $BENCH_DIR/results/sf<SF>-<timestamp>/{cpu,sirius}.csv, report.md
+# Results: $BENCH_DIR/results/sf<SF>-<timestamp>/{cpu,sirius}.csv, report.md, wvlet/
 set -euo pipefail
 
 SF=${1:-10}
@@ -24,7 +29,7 @@ fi
 if [[ -n "${HOST:-}" ]]; then
   ssh "$HOST" "mkdir -p ~/wvlet-gpu-bench/scripts"
   rsync -a "$HERE/" "$HOST:wvlet-gpu-bench/scripts/"
-  exec ssh -t "$HOST" "cd ~/wvlet-gpu-bench/scripts && ./run_bench.sh $SF $ITERATIONS $QUERIES"
+  exec ssh -t "$HOST" "cd ~/wvlet-gpu-bench/scripts && WVLET_REPO='${WVLET_REPO:-}' ./run_bench.sh $SF $ITERATIONS $QUERIES"
 fi
 
 echo "== $(hostname) $(uname -m)"
@@ -57,5 +62,14 @@ echo "== DuckDB + Sirius, tables pinned in GPU memory"
 SIRIUS_CONFIG_FILE="$SIRIUS_CONFIG" \
   $PY "$HERE/bench_duckdb.py" --mode sirius --pin gpu "${COMMON[@]}" 2>&1 | tee "$OUT/sirius-pin-gpu.log"
 
+if [[ -n "${WVLET_REPO:-}" ]]; then
+  # 1-22 or 1,6,14 as engine-bench's q1,q6,q14
+  WV_QUERIES=$(echo "$QUERIES" | tr ',' '\n' | while IFS=- read -r a b; do seq "$a" "${b:-$a}"; done \
+    | sed 's/^/q/' | paste -sd, -)
+  echo "== Wvlet engine, GPU on and off"
+  (cd "$WVLET_REPO" && wvlet-engine-gpu/target/pack/bin/engine-bench tpch --sf "$SF" \
+    --queries "$WV_QUERIES" --runs "$ITERATIONS" --data-dir "$DATA" --gpu --ab gpu_offload \
+    --out-dir "$OUT/wvlet") 2>&1 | tee "$OUT/wvlet.log"
+fi
 $PY "$HERE/report.py" "$OUT" | tee "$OUT/report.md"
 echo "Results: $OUT"

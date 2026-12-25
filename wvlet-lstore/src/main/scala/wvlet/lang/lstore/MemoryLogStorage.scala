@@ -18,6 +18,8 @@ import scala.collection.immutable.TreeMap
 /** A [[LogStorage]] in memory, on every platform. It backs most tests */
 class MemoryLogStorage extends LogStorage:
   private var entries = TreeMap.empty[String, Array[Byte]]
+  // When each entry was last written
+  private var times = Map.empty[String, Long]
 
   override def read(path: String): Option[Array[Byte]] =
     LogStorage.checkPath(path)
@@ -31,6 +33,7 @@ class MemoryLogStorage extends LogStorage:
         false
       else
         entries = entries.updated(path, copy)
+        times = times.updated(path, System.currentTimeMillis())
         true
     }
 
@@ -50,12 +53,18 @@ class MemoryLogStorage extends LogStorage:
     val copy = bytes.clone()
     synchronized {
       entries = entries.updated(path, copy)
+      times = times.updated(path, System.currentTimeMillis())
     }
 
   override def delete(path: String): Unit =
     LogStorage.checkPath(path)
     synchronized {
       entries = entries - path
+      times = times - path
     }
+
+  override def info(path: String): Option[LogFileInfo] =
+    LogStorage.checkPath(path)
+    synchronized(entries.get(path).map(b => LogFileInfo(b.length.toLong, times(path))))
 
 end MemoryLogStorage

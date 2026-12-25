@@ -1,0 +1,14 @@
+-- The event time of the record each profile's email_opt_in comes from
+model cdp_auto_profile_opt_in_times with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_values as a
+  | join cdp_auto_profile_value_ranks as r
+    on a.profile_id = r.profile_id and a.attribute = r.attribute and a.rank_sec = r.rank_sec
+  | join cdp_auto_profile_latest_values as l
+    on a.profile_id = l.profile_id and a.attribute = l.attribute and a.value = l.value
+  | where a.attribute = 'email_opt_in'
+  | select a.profile_id as profile_id, a.attr_sec as attr_sec
+  | group by profile_id
+  | agg attr_sec.max as attr_sec
+}

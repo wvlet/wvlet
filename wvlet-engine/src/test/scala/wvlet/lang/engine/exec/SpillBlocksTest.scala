@@ -154,6 +154,33 @@ class SpillBlocksTest extends UniTest:
     rowsOf(roundTrip(schema, deferred)) shouldBe Seq(Seq(30L), Seq(10L))
   }
 
+  test("should round-trip lists, maps, and structs in an any column") {
+    import scala.collection.immutable.ListMap
+    val schema = Schema(IndexedSeq(Field("a", PType.AnyT), Field("i", PType.Int64)))
+    val values = Array[AnyRef](
+      Seq(1, null, Seq("x", "\uD800"), JBigDecimal("-1.50")),
+      null,
+      ListMap("b" -> 2L, "a"  -> ListMap("k" -> Interval(1, 2, 3L)), "n" -> null),
+      ListMap(10  -> "ten", 3 -> Seq.empty, 7                            -> true),
+      "plain",
+      java.lang.Double.valueOf(1.5),
+      Array[Byte](1, 2, 3)
+    )
+    val n     = values.length
+    val nulls = Array.tabulate(n)(_ == 1)
+    val b     = Batch(
+      Array(ObjVec(PType.AnyT, values, nulls), LongVec(PType.Int64, Array.fill(n)(7L), null)),
+      n
+    )
+    val r = roundTrip(schema, b)
+    r.column(0).ptype shouldBe PType.AnyT
+    rowsOf(r).take(n - 1).map(_.toString) shouldBe rowsOf(b).take(n - 1).map(_.toString)
+    r.column(0).get(1) shouldBe null
+    // Keys keep their order, which a struct's fields need
+    r.column(0).get(2).asInstanceOf[Map[?, ?]].keys.toSeq shouldBe Seq("b", "a", "n")
+    r.column(0).get(n - 1).asInstanceOf[Array[Byte]].toSeq shouldBe Seq[Byte](1, 2, 3)
+  }
+
   test("should not spill nested values") {
     SpillBlocks.spillable(Schema(IndexedSeq(Field("a", PType.AnyT)))) shouldBe false
     SpillBlocks.spillable(Schema(IndexedSeq(Field("s", PType.Str)))) shouldBe true

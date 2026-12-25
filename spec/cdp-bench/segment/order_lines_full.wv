@@ -1,0 +1,4 @@
+-- L0 and B: every line's status from all sealed lines and updates
+flow cdp_order_lines_full = {
+  stage publish_state = from cdp_order_line_status save to cdp.main.order_line_state
+}

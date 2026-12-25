@@ -19,7 +19,7 @@ import wvlet.lang.compiler.remote.RemoteLocation
 /**
   * How to reach S3 or an S3-compatible store. What is unset comes from the standard AWS environment
   * and profile. Credentials are never set here: they come from the AWS default chain, unless
-  * `anonymous`.
+  * `anonymous` or `credentials` names their provider.
   *
   * @param region
   *   the signing region
@@ -29,19 +29,30 @@ import wvlet.lang.compiler.remote.RemoteLocation
   *   address objects as `endpoint/bucket/key` instead of `bucket.endpoint/key`
   * @param anonymous
   *   send unsigned requests, for public buckets
+  * @param resolved
+  *   these are the settings that another process resolved, so an unset endpoint is AWS's, whatever
+  *   this process's environment says
+  * @param credentials
+  *   the id of a credentials provider of this process ([[S3Credentials]]), such as the one of a
+  *   table whose catalog vends its keys
   */
 case class S3Settings(
     region: Option[String] = None,
     endpoint: Option[String] = None,
     pathStyle: Boolean = false,
-    anonymous: Boolean = false
+    anonymous: Boolean = false,
+    resolved: Boolean = false,
+    credentials: Option[String] = None
 ):
-  def withRegion(r: String): S3Settings     = copy(region = Some(r))
-  def noRegion(): S3Settings                = copy(region = None)
-  def withEndpoint(url: String): S3Settings = copy(endpoint = Some(url.stripSuffix("/")))
-  def noEndpoint(): S3Settings              = copy(endpoint = None)
-  def withPathStyle(b: Boolean): S3Settings = copy(pathStyle = b)
-  def withAnonymous(b: Boolean): S3Settings = copy(anonymous = b)
+  def withRegion(r: String): S3Settings       = copy(region = Some(r))
+  def noRegion(): S3Settings                  = copy(region = None)
+  def withEndpoint(url: String): S3Settings   = copy(endpoint = Some(url.stripSuffix("/")))
+  def noEndpoint(): S3Settings                = copy(endpoint = None)
+  def withPathStyle(b: Boolean): S3Settings   = copy(pathStyle = b)
+  def withAnonymous(b: Boolean): S3Settings   = copy(anonymous = b)
+  def withResolved(b: Boolean): S3Settings    = copy(resolved = b)
+  def withCredentials(id: String): S3Settings = copy(credentials = Some(id))
+  def noCredentials(): S3Settings             = copy(credentials = None)
 
 object S3Settings:
   val default: S3Settings = S3Settings()

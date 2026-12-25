@@ -35,19 +35,40 @@ trait PhysicalSteps:
   private[engine] def lower(p: RuntimePlan, inSet: Boolean = false): Operator =
     MemoryContext.withCurrent(memory)(lowered(p, inSet))
 
-  private def lowered(p: RuntimePlan, inSet: Boolean): Operator = Lowering(
+  /**
+    * The physically optimized operators of a distributed query's stage fragment, lowered without
+    * the accelerator: what a worker runs for one task
+    */
+  private[engine] def fragment(p: RuntimePlan): Operator =
+    MemoryContext.withCurrent(memory)(optimizePhysical(lowered(p, inSet = false, offload = false)))
+
+  private def lowered(p: RuntimePlan, inSet: Boolean, offload: Boolean = true): Operator = Lowering(
     p,
     joinFilters = enabled(Optimization.RuntimeJoinFilters),
     rowJoinFilters = enabled(Optimization.RowJoinFilters),
     buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters),
+    remoteKeyFilters = enabled(Optimization.RemoteKeyFilters),
+    remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
+    keyedJoinFilters = enabled(Optimization.KeyedJoinFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
-    accelerator = accelerator.filter(_ => enabled(Optimization.GpuOffload)),
+    accelerator = accelerator.filter(a =>
+      offload && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
+    ),
+    estimates = Option.when(QueryProfile.current != null)(options),
     footerCache = enabled(Optimization.ParquetFooterCache),
     windowTopN = enabled(Optimization.WindowTopN),
     windowKernels = enabled(Optimization.RunningWindowKernels),
     commonSubexpressions = enabled(Optimization.CommonSubexpressions),
     cseHashedKeys = enabled(Optimization.CseHashedKeys),
+    cseFunctionIds = enabled(Optimization.CseFunctionIds),
+    vectorSubstring = enabled(Optimization.VectorSubstring),
+    vectorUtf8 = enabled(Optimization.VectorUtf8),
+    integerTextBytes = enabled(Optimization.IntegerTextBytes),
+    asciiByteReaders = enabled(Optimization.AsciiByteReaders),
+    concatBytes = enabled(Optimization.ConcatBytes),
+    substringBytes = enabled(Optimization.SubstringBytes),
+    caseMapBytes = enabled(Optimization.CaseMapBytes),
     foldConstants = enabled(Optimization.FoldConstants),
     windowSortKernels = enabled(Optimization.WindowSortKernels),
     scanRowFilters = enabled(Optimization.ScanRowFilters),
@@ -55,21 +76,31 @@ trait PhysicalSteps:
     dictionaryEntries = enabled(Optimization.DictionaryEntryScans),
     lazyStrings = enabled(Optimization.LazyDictionaryStrings),
     plainStringBytes = enabled(Optimization.PlainStringBytes),
+    flatFloatLists = enabled(Optimization.FlatFloatLists),
     selectiveRowFilters = enabled(Optimization.SelectiveScanRowFilters),
     maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
     windowSharePartitions = enabled(Optimization.WindowSharePartitions),
     windowTopNStream = enabled(Optimization.WindowTopNStream),
     windowTopNPrefix = enabled(Optimization.WindowTopNPrefix),
     constCaseSelect = enabled(Optimization.ConstCaseSelect),
+    caseLookup = enabled(Optimization.CaseLookup),
     caseAggFilters = enabled(Optimization.CaseAggFilters),
     dictionaryAggFilters = enabled(Optimization.DictionaryAggFilters),
     routedAggFilters = enabled(Optimization.RoutedAggFilters),
+    byteMinMax = enabled(Optimization.ByteMinMax),
     substringInLists = enabled(Optimization.SubstringInLists),
     valueSelectivity = enabled(Optimization.StringValueSelectivity),
     columnImpliedRowFilters = enabled(Optimization.ColumnImpliedRowFilters),
     deferredNullChecks = enabled(Optimization.DeferredNullChecks),
     fusedDecimalArith = enabled(Optimization.FusedDecimalArith),
-    semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe)
+    fusedArith = enabled(Optimization.FusedArith),
+    compiledExprs = enabled(Optimization.CompiledExprs),
+    semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
+    mergeJoin = enabled(Optimization.MergeJoin),
+    mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),
+    mergeMinBuildRows = options.mergeJoinMinBuildRows,
+    rangeJoins = enabled(Optimization.RangeJoinIndex),
+    rangeJoinExpressions = enabled(Optimization.RangeJoinExpressions)
   )
 
   /** Whether a join builds on the other input, as this one has much more rows than that */
@@ -109,6 +140,8 @@ trait PhysicalSteps:
       j.withNarrowEntries(false)
     if !enabled(Optimization.LargeFlatTables) then
       j.withLargeFlatTables(false)
+    if !enabled(Optimization.StringKeyBytes) then
+      j.withStringKeyBytes(false)
     if !enabled(Optimization.ParallelJoinBuild) then
       j.withParallelBuild(false)
     if !enabled(Optimization.ParallelJoinKeys) then
@@ -121,6 +154,8 @@ trait PhysicalSteps:
       j.withSpill(true)
     if !enabled(Optimization.LargeBuildRowFilter) then
       j.withLargeRowFilters(false)
+    if !enabled(Optimization.LargeBuildBloomFilter) then
+      j.withLargeBloomFilters(false)
     if !enabled(Optimization.SpillJoinProbeBloom) then
       j.withSpillProbeBloom(false)
     if !enabled(Optimization.SpillTailLocalBuilds) then
@@ -135,6 +170,8 @@ trait PhysicalSteps:
       j.withReleaseBeforeSpill(false)
     if !enabled(Optimization.UnspillUnevictedBuild) then
       j.withUnspillUnevicted(false)
+    if !enabled(Optimization.MarkJoinKeysOnce) then
+      j.withMarkKeysOnce(false)
 
   end configureJoin
 
@@ -186,15 +223,21 @@ trait PhysicalSteps:
     Planner.foreachHashJoin(pruned)(configureJoin)
     // Before parallelizing: the joins made per part take the flag from these
     if !enabled(Optimization.BoundNestedLoops) then
-      Planner.disableBoundNestedLoops(pruned)
+      Planner.foreachNestedLoop(pruned)(_.withBoundedOutput(false))
+    if !enabled(Optimization.RangeJoinIndex) then
+      Planner.foreachNestedLoop(pruned)(_.withRangeIndex(false))
+    if !enabled(Optimization.RangeJoinExpressions) then
+      Planner.foreachNestedLoop(pruned)(_.withComputedBounds(false))
     // Before parallelizing: the per-part aggregations take the option from these operators
     if !enabled(Optimization.ColumnMajorFusedSums) then
       Planner.disableColumnMajorSums(pruned)
+    if !enabled(Optimization.StringKeyBytes) then
+      Planner.disableStringKeyBytes(pruned)
     val physical =
       if enabled(Optimization.Parallelize) then
         Parallelizer(
           pruned,
-          TaskRunner.default,
+          taskRunner,
           aboveBreakers = enabled(Optimization.ParallelAboveBreakers),
           parallelPartitioning = enabled(Optimization.ParallelAggPartitioning),
           concurrentBuilds = enabled(Optimization.ConcurrentJoinBuilds),
@@ -212,10 +255,15 @@ trait PhysicalSteps:
           longGroupTables = enabled(Optimization.LongGroupTables),
           sortedGroupRuns = enabled(Optimization.SortedGroupRuns),
           unionDistinctOnce = enabled(Optimization.UnionDistinctOnce),
+          parallelDistinctAggs = enabled(Optimization.ParallelDistinctAggs),
           anyValuePartials = enabled(Optimization.DependentGroupKeys),
           parallelOuterTail = enabled(Optimization.ParallelOuterTail),
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),
+          sliceRangeProbes = enabled(Optimization.SliceRangeJoinProbes),
           sampleScanParts = enabled(Optimization.SampleScanParts),
+          parallelMergeJoin = enabled(Optimization.ParallelMergeJoin),
+          boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
+          aboveWindows = enabled(Optimization.ParallelAboveWindows),
           configureJoin = configureJoin
         )
       else
@@ -226,6 +274,8 @@ trait PhysicalSteps:
       Planner.setAggKeyOptions(physical, streamPack, longDecimals)
     if !enabled(Optimization.FusedAccumulators) then
       Planner.disableFusedAccumulators(physical)
+    if !enabled(Optimization.StringKeyBytes) then
+      Planner.disableStringKeyBytes(physical)
     if !enabled(Optimization.AggregateSelectedRows) then
       Planner.disableSelectedInputs(physical)
     if !enabled(Optimization.ColumnMajorFusedSums) then
@@ -248,8 +298,12 @@ trait PhysicalSteps:
       Planner.disableSpillAggregation(physical)
     if !enabled(Optimization.CountAggRouting) then
       Planner.disableCountAggRouting(physical)
+    if !enabled(Optimization.CompactBufferedAggInput) then
+      Planner.disableCompactBufferedAggInput(physical)
     if !enabled(Optimization.SpilledRoutingRemix) then
       Planner.disableSpilledRoutingRemix(physical)
+    if !enabled(Optimization.MergeSpilledPartials) then
+      Planner.disableMergeSpilledPartials(physical)
     if !enabled(Optimization.FilterSpilledGroups) then
       Planner.disableFilterSpilledGroups(physical)
     if !enabled(Optimization.SpillSort) || !enabled(Optimization.SpillWindow) then
@@ -260,6 +314,10 @@ trait PhysicalSteps:
       )
     if !enabled(Optimization.BoundScanDecode) then
       Planner.disableScanDecodeBudget(physical)
+    if !enabled(Optimization.SpillPartOutput) then
+      Planner.disableSpillPartOutput(physical)
+    if enabled(Optimization.LimitFirstParts) then
+      Planner.setRowGoals(physical)
     physical
 
   end optimizePhysical
@@ -271,6 +329,18 @@ end PhysicalSteps
   * [[PhysicalSteps.optimizePhysical]]; `Planner.disableLateGather` and the others are these
   */
 trait PhysicalWalkers:
+
+  /** Tell the scan pipelines directly under a LIMIT how many rows it reads (`limit_first_parts`) */
+  private[engine] def setRowGoals(op: Operator): Unit =
+    op match
+      case l: LimitOp =>
+        l.child match
+          case m: MorselOp if l.limit <= Long.MaxValue - l.offset =>
+            m.withRowGoal(l.limit + l.offset)
+          case _ =>
+      case _ =>
+    op.children.foreach(setRowGoals)
+    op.sharedInputs.foreach(setRowGoals)
 
   /** Make the filters and hash joins of a physical plan gather their output columns eagerly */
   private[engine] def disableLateGather(op: Operator): Unit =
@@ -433,6 +503,22 @@ trait PhysicalWalkers:
     op.sharedInputs.foreach(setAggKeyOptions(_, pack, longDecimals))
 
   /**
+    * Make the aggregations and DISTINCTs of a physical plan group string keys as Strings
+    * (`string_key_bytes` off). Joins take the option in [[configureJoin]]
+    */
+  private[engine] def disableStringKeyBytes(op: Operator): Unit =
+    op match
+      case a: HashAggOp =>
+        a.withStringKeyBytes(false)
+      case d: DistinctOp =>
+        d.withStringKeyBytes(false)
+      case a: PartitionedAggOp =>
+        a.withStringKeyBytes(false)
+      case _ =>
+    op.children.foreach(disableStringKeyBytes)
+    op.sharedInputs.foreach(disableStringKeyBytes)
+
+  /**
     * Make the hash aggregations of a physical plan, and those of its partitioned aggregations,
     * update each aggregate on its own (`fused_accumulators`). The partial aggregates that two-phase
     * aggregations create per part get the option from [[Parallelizer]]
@@ -583,6 +669,15 @@ trait PhysicalWalkers:
     op.children.foreach(disableCountAggRouting)
     op.sharedInputs.foreach(disableCountAggRouting)
 
+  /** Make partitioned aggregations buffer deferred input batches without gathering them */
+  private[engine] def disableCompactBufferedAggInput(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withCompactInput(false)
+      case _ =>
+    op.children.foreach(disableCompactBufferedAggInput)
+    op.sharedInputs.foreach(disableCompactBufferedAggInput)
+
   /** Make aggregations route a spilled partition in memory by the hash that chose its file */
   private[engine] def disableSpilledRoutingRemix(op: Operator): Unit =
     op match
@@ -591,6 +686,15 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableSpilledRoutingRemix)
     op.sharedInputs.foreach(disableSpilledRoutingRemix)
+
+  /** Make spilling aggregations write their input rows without merging equal keys */
+  private[engine] def disableMergeSpilledPartials(op: Operator): Unit =
+    op match
+      case a: PartitionedAggOp =>
+        a.withMergeSpilledPartials(false)
+      case _ =>
+    op.children.foreach(disableMergeSpilledPartials)
+    op.sharedInputs.foreach(disableMergeSpilledPartials)
 
   /** Make spilled aggregations emit every group, also those the filter above drops */
   private[engine] def disableFilterSpilledGroups(op: Operator): Unit =
@@ -612,14 +716,14 @@ trait PhysicalWalkers:
     op.children.foreach(disableSpillSortWindow(_, sort, window))
     op.sharedInputs.foreach(disableSpillSortWindow(_, sort, window))
 
-  /** Let nested-loop joins hold all the pairs of a probe batch */
-  private[engine] def disableBoundNestedLoops(op: Operator): Unit =
+  /** Set the flags of every nested-loop join of a plan */
+  private[engine] def foreachNestedLoop(op: Operator)(f: NestedLoopJoinOp => Unit): Unit =
     op match
       case j: NestedLoopJoinOp =>
-        j.withBoundedOutput(false)
+        f(j)
       case _ =>
-    op.children.foreach(disableBoundNestedLoops)
-    op.sharedInputs.foreach(disableBoundNestedLoops)
+    op.children.foreach(foreachNestedLoop(_)(f))
+    op.sharedInputs.foreach(foreachNestedLoop(_)(f))
 
   /** Let morsel pipelines submit parts up to their window, whatever their decode bytes */
   private[engine] def disableScanDecodeBudget(op: Operator): Unit =
@@ -629,5 +733,14 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableScanDecodeBudget)
     op.sharedInputs.foreach(disableScanDecodeBudget)
+
+  /** Keep morsel part outputs in memory, uncounted */
+  private[engine] def disableSpillPartOutput(op: Operator): Unit =
+    op match
+      case m: MorselOp =>
+        m.withoutSpilledOutput()
+      case _ =>
+    op.children.foreach(disableSpillPartOutput)
+    op.sharedInputs.foreach(disableSpillPartOutput)
 
 end PhysicalWalkers

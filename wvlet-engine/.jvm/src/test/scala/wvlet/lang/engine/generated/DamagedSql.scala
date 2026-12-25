@@ -82,38 +82,17 @@ object DamagedSql:
   def knownShape(sql: String, damaged: String, duckdb: String): Option[String] =
     // Only a shape the damage made: the undamaged text can look like it
     val spaced = word.findAllIn(sql).mkString(" ")
-    shapes
-      .collectFirst {
-        case (name, regex) if regex.findAllIn(damaged).size > regex.findAllIn(spaced).size =>
-          name
-      }
-      .orElse(
-        Option.when(duckdb.contains("must appear in the GROUP BY clause"))(
-          "a column beside an aggregate"
-        )
-      )
-
-  /** SqlParser never returns from a type whose parentheses don't close */
-  def hangs(sql: String): Boolean =
-    """cast \( [^()]* as \w+ \( (?!\d+ (?:, \d+ )?\))""".r.findFirstIn(sql).isDefined
+    shapes.collectFirst {
+      case (name, regex) if regex.findAllIn(damaged).size > regex.findAllIn(spaced).size =>
+        name
+    }
 
   private val shapes = List(
     "an unknown type" ->
       """as (?!(?:boolean|integer|bigint|double|decimal|varchar|date|timestamp)\b)\w+ [()]""".r,
     "a literal of an unknown type" ->
       """(?<!as )\b(?!(?:date|timestamp|like|then|else|when|and|or|by|select|between|distinct|not|in|case)\b)[a-z]+ '\d{4}-"""
-        .r,
-    "NULLS without FIRST or LAST" -> """\bnulls (?!first\b|last\b)|\bnulls$""".r,
-    // Only inside a list: elsewhere, adjacent operands are text that a parser may have dropped
-    "a list without a comma" ->
-      """\bin \( (?:(?!\bselect\b)(?:cast \( [^()]*(?:\([^()]*\) )?\)|[^()]))*?(?:[\d')]|\b(?:true|false)) (?:cast \(|true\b|false\b|'|\d|- \d|[rsq]\d+\.\w)"""
-        .r,
-    "a list with an empty item"   -> """, ,""".r,
-    "an unknown column in EXISTS" -> """exists \( select (?!s\d+\.\w+ as c\d+ from\b)""".r,
-    "SELECT without items"        -> """select from""".r,
-    "a SELECT as an argument"     -> """, select\b""".r,
-    "a keyword as an alias"       -> """as from\b""".r,
-    "IS with a value"             -> """is (?:not )?(?:[rsq]\d+\.|- |\d|'|cast )""".r
+        .r
   )
 
 end DamagedSql

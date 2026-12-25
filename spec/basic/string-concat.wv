@@ -52,17 +52,9 @@ test _.output should be """
 ;
 
 
+-- Other types are cast to strings
 select "hello " + 2024
-test _.output should be """
-┌────────────────────────────────────────┐
-│ concat('hello ', CAST(2024 AS string)) │
-│                 string                 │
-├────────────────────────────────────────┤
-│ hello 2024                             │
-├────────────────────────────────────────┤
-│ 1 rows                                 │
-└────────────────────────────────────────┘
-"""
+test _.rows should be [['hello 2024']]
 ;
 
 -- A string on the right side also concatenates

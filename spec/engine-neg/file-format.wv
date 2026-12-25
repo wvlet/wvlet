@@ -1,0 +1,2 @@
+-- error: NOT_IMPLEMENTED reads Parquet, CSV, TSV, and JSON files
+from 'data.xyz'

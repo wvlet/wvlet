@@ -40,6 +40,16 @@ class FunctionPageTest extends UniTest:
   private def example(cells: Seq[Cell], name: String): Cell =
     cells.find(_.example.exists(_.entry.name == name)).get
 
+  test("should open the function list from a link that names no function or category") {
+    val first = StdLibReference.sections.head
+    FunctionPage.fromLink(Some(""), None) shouldBe Some(Left(first))
+    FunctionPage.fromLink(None, Some("")) shouldBe Some(Left(first))
+    FunctionPage.fromLink(Some("no_such_function"), None) shouldBe Some(Left(first))
+    FunctionPage.fromLink(None, Some("text")) shouldBe Some(Left(text))
+    FunctionPage.fromLink(Some(entry("upper").key), None) shouldBe Some(Right(entry("upper")))
+    FunctionPage.fromLink(None, None) shouldBe None
+  }
+
   test("should list every function once, below the header of its category") {
     val docs = StdLibReference.sections.flatMap(FunctionPage.docs)
     docs.count(_.isInstanceOf[FunctionDoc.Header]) shouldBe StdLibReference.sections.size

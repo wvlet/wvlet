@@ -11,6 +11,42 @@ This document is a single‑page, high‑level walkthrough of Wvlet’s compiler
 
 **What this is not:** a user tutorial or syntax reference (see the main docs for those).
 
+## Architecture
+
+The Wvlet compiler parses `.wv` and `.sql` files, resolves names and types against the catalog and the [standard library](../syntax/stdlib.md), and produces a logical plan. The plan then either runs on the Wvlet engine or becomes SQL for a SQL engine. You can specify the directory to scan for .wv files with the `-w (workdir)` option.
+
+```mermaid
+flowchart LR
+  subgraph wvlet[" "]
+    query("Flow-style query<br/><small>.wv · .sql files</small>")
+    compiler("Compiler<br/><small>parse · type check</small>")
+    stdlib("Standard library")
+    engine("Wvlet engine<br/><small>JVM · Node.js · browser · native</small>")
+    sqlgen("SQL generator")
+  end
+  sql("DuckDB<br/>Trino<br/>Snowflake<br/>Hive")
+
+  query ==>|Query| compiler
+  stdlib -.- compiler
+  compiler ==>|Logical plan| engine
+  compiler ==>|Logical plan| sqlgen
+  sqlgen ==>|SQL| sql
+
+  classDef stage font-weight:600
+  classDef lib font-weight:600
+  classDef target font-weight:600
+  class query,compiler,engine,sqlgen stage
+  class stdlib lib
+  class sql target
+  linkStyle default stroke:#e6ad1f,stroke-width:4px
+  linkStyle 1 stroke:#7f9aa0,stroke-width:2px,stroke-dasharray:4 4
+```
+
+- __Logical Plan__: Represents relational operators (e.g., scan, filter, projection) in a tree structure.
+- __Wvlet Engine__: Optimizes the logical plan and executes it on columnar data in the same process.
+- __SQL Generator__: Turns the logical plan into SQL statements in the target engine's dialect.
+- [__Standard Library__](../syntax/stdlib.md): Provides common data type definitions with convenient operators while handling differences between SQL dialects.
+
 ## Quick Map
 
 At a glance, a compilation unit flows through these stages:
@@ -137,7 +173,7 @@ This phase also establishes scopes for packages, types, and methods so later pas
 - The Typer assigns each expression's type to its mutable `tpe` field in place; the legacy `def dataType` reports a resolved `tpe` first and falls back to a structural computation (`typedOr`).
 - Plans compute `def relationType`. Leaf/source plans also carry `schema: RelationType` in constructors; locally-scoped references (CTE aliases, flow stages) carry their relation type in `tpe`.
 - Definitions store type on their `SymbolInfo` (authoritative for `ModelDef`, seeded for `ValDef`).
-- Genuine type mismatches are collected as per-unit diagnostics (`CompilationUnit.typerErrors`); `CompilerOptions.failOnTypeErrors` turns them into compile failures.
+- Genuine type mismatches are collected as per-unit diagnostics (`CompilationUnit.typerErrors`); `CompilerOptions.failOnTypeErrors` turns them into compile failures. Columns that an input of known columns doesn't have (`MissingColumnCheck`), and arguments that can't be of the parameter's declared type (`ArgumentTypeCheck`), are warnings without it.
 
 **Name visibility (issue #93)**
 - Units declaring a named `package` are visible only within that package or through an `import`; standard-library presets and units without a package declaration are globally visible.
@@ -199,7 +235,7 @@ The resolver rewrites leaves to `TableScan`/`FileScan` with an explicit `schema`
 
 **Logging**
 - Many phases respect debug flags; append `-- -l debug` to test invocations to see detailed logs, e.g.:
-  - `./sbt "runner/testOnly *BasicSpec -- -l debug"`
+  - `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- -l debug"`
 
 **Targeted testing**
 - Parser/typing focused tests live under `wvlet-lang/src/test/scala/...` and can be run per class with `testOnly`.

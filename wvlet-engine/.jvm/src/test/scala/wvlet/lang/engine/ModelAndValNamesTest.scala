@@ -16,10 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.Ran
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -53,56 +50,9 @@ class ModelAndValNamesTest extends UniTest:
     """with t(id, k, v) as (values (1, 'a', 10), (2, 'b', 20), (3, 'c', 30), (4, null, 40)),
       |u(k, w) as (values ('a', 1), ('b', 2), ('x', 3)) """.stripMargin
 
-  private def duckdb(sql: String): List[String] =
-    val conn = DuckDB.connect()
-    try
-      DifferentialRunner.duckdb(conn, sql, 10000) match
-        case Ran.Ok(r) =>
-          r.rows.map(_.mkString(",")).sorted.toList
-        case other =>
-          throw IllegalStateException(s"${other}\n${sql}")
-    finally conn.close()
-
-  private def defineVals(plan: ExecutionPlan)(using ctx: Context): Unit =
-    plan match
-      case ExecuteTasks(tasks) =>
-        tasks.foreach(defineVals)
-      case ExecuteValDef(v) =>
-        val expr = ExpressionEvaluator.eval(v.expr)
-        v.symbol.symbolInfo = ValSymbolInfo(
-          ctx.owner,
-          v.symbol,
-          v.name,
-          expr.dataType,
-          expr,
-          ctx.compilationUnit
-        )
-        ctx.enter(v.symbol)
-      case _ =>
-
-  private def compiled[A](flow: String, db: DBType)(body: (CompilationUnit, Context) => A): A =
-    val unit = CompilationUnit.fromWvletString(defs + flow)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    body(unit, r.context)
-
-  private def engine(flow: String): List[String] =
-    compiled(flow, DBType.Wvlet) { (unit, context) =>
-      given Context = context
-      defineVals(ExecutionPlanner.plan(unit, context))
-      val q = EngineTPCHBench.queryOf(unit).get
-      DifferentialRunner
-        .engineRows(WvletEngine().execute(GenSQL.expand(q, context)))
-        .rows
-        .map(_.mkString(",").replaceAll("(\\d)L\\b", "$1"))
-        .sorted
-        .toList
-    }
-
-  private def generated(flow: String): List[String] = duckdb(
-    compiled(flow, DBType.DuckDB)((u, c) => GenSQL.generateSQL(u)(using c))
-  )
+  private def duckdb(sql: String)     = FlowRows.duckdb(sql)
+  private def engine(flow: String)    = FlowRows.engine(defs + flow)
+  private def generated(flow: String) = FlowRows.generated(defs + flow)
 
   for (name, flow, sql) <- List(
       (
@@ -222,6 +172,26 @@ class ModelAndValNamesTest extends UniTest:
         "select k from u where w > 1"
       ),
       (
+        "a table parameter with an alias",
+        "model f(tbl: any) = { from tbl as x select x.k }\nfrom f(mu)",
+        "select k from u"
+      ),
+      (
+        "a table parameter in a subquery",
+        "model f(tbl: any) = { from t where k in (from tbl select k) select id }\nfrom f(mu)",
+        "select id from t where k in (select k from u)"
+      ),
+      (
+        "a table parameter for a model with a parameter",
+        "model f(tbl: any) = { from tbl select k }\nfrom f(nested)",
+        "select k from u where k <> 'x' and k in (select k from u where w > 1)"
+      ),
+      (
+        "a table parameter joined with the same model",
+        "model f(tbl: any) = { from mu join tbl as y on mu.k = y.k select mu.k }\nfrom f(mu)",
+        "select u.k from u join u as y on u.k = y.k"
+      ),
+      (
         "a table parameter with its qualifier",
         "model f(tbl: any) = { from tbl select tbl.k }\nfrom f(mu)",
         "select k from u"
@@ -273,8 +243,8 @@ class ModelAndValNamesTest extends UniTest:
         "select 1"
       ),
       (
-        "a parameter bound to itself in parentheses",
-        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+        "a parenthesized column as an argument",
+        "model m(c: any) = { from t where c > 15 select id }\nfrom m((v))",
         "select id from t where v > 15"
       ),
       (
@@ -335,11 +305,7 @@ class ModelAndValNamesTest extends UniTest:
         "generated SQL" -> generated
       )
     do
-      // Generated SQL names the model itself, which an item on this covers
-      val known = name.contains("table") && name.contains("parameter") && route == "generated SQL"
       test(s"${name}: ${route}") {
-        if known then
-          ignore("A parameter that stands for a model isn't expanded in generated SQL")
         val rows =
           try
             run(flow)
@@ -396,10 +362,37 @@ class ModelAndValNamesTest extends UniTest:
       for run <- List[String => List[String]](engine, generated) do
         intercept[wvlet.lang.api.WvletLangException] {
           run(flow)
-        }.getMessage shouldContain "is also the name of a val or a model parameter"
+        }.getMessage shouldContain "is also the name of"
     }
 
   end for
+
+  // A name in the body would be both the parameter and the column
+  for (name, flow) <- List(
+      "a parameter named like a column of the input" ->
+        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+      "a parameter named like a column of a typed input" ->
+        "model m(s: string) = { from [[12345]] as r(s) select s as o }\nfrom m('x')",
+      "a parameter named like an aggregated column" ->
+        "model m(v: int) = { from t group by id agg v.sum as s }\nfrom m(100)",
+      "a parameter named like a column of a model it reads" ->
+        "model r0 = { from t select v }\nmodel m(v: string) = { from r0 select v as o }\nfrom m('x')"
+    )
+  do
+    test(s"reject ${name}") {
+      for run <- List[String => List[String]](engine, generated) do
+        intercept[wvlet.lang.api.WvletLangException] {
+          run(flow)
+        }.getMessage shouldContain "is also the name of a column of its input"
+    }
+
+  end for
+
+  test("read a parameter named like a column of an input of unknown schema") {
+    engine(
+      "model m(s: string) = { from sql\"select 12345 as s\" select s.length as o }\nfrom m('xy')"
+    ) shouldBe List("(exact,2,integer)")
+  }
 
   test("keep names that are left alone") {
     // u qualifies a column, so it isn't replaced
@@ -432,29 +425,35 @@ class ModelAndValNamesTest extends UniTest:
       engine(flow) shouldBe List("(exact,9,integer)")
   }
 
-  // Inlining a def puts the argument in the place of the field's name, so which field was meant
-  // isn't known. An error must stay one
-  test("fail on a field whose name a def replaced") {
-    val inVal =
-      "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x"
-    val inModel =
-      "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
-    for (run, flow, error) <- List[(String => List[String], String, String)](
-        (engine, inVal, "Failed to create DotRef node"),
-        (generated, inVal, "Failed to create DotRef node"),
-        (engine, inModel, "Unsupported arithmetic"),
-        (generated, inModel, "Could not find key")
+  // A def's parameter named like the field doesn't take the place of the field's name
+  for (name, flow, sql) <- List(
+      (
+        "a struct field named like a def parameter",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
+        "select id, 1 + v as x from t"
+      ),
+      (
+        "a struct field named like a def parameter in a model",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(w: any) = { from t select f(w) as x }\nfrom m(id)",
+        "select 1 + id as x from t"
+      ),
+      (
+        "a struct field named like a def parameter, without the parameter",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a\nfrom t select id, f(v) as x",
+        "select id, 1 as x from t"
+      ),
+      (
+        "a column of a relation named like a def parameter",
+        "def f(k: int): int = k + 1\nfrom t as r select r.id, f(v) as x",
+        "select id, v + 1 as x from t"
       )
-    do
-      // Not intercept[Exception], which would also catch its own failure
-      val result =
-        try
-          s"returned ${run(flow)}"
-        catch
-          case NonFatal(e) =>
-            e.getMessage
-      result shouldContain error
-  }
+    )
+  do
+    test(s"read ${name}") {
+      val expected = duckdb(cte + sql)
+      engine(flow) shouldBe expected
+      generated(flow) shouldBe expected
+    }
 
   // A def and a model of another file, whose offsets are those of the query by chance
   private def withLibrary(lib: String, query: String): List[String] =
@@ -465,7 +464,7 @@ class ModelAndValNamesTest extends UniTest:
     ).compileMultipleUnits(List(libUnit), unit)
     r.failureReport.headOption.foreach((_, e) => throw e)
     given Context = r.context
-    defineVals(ExecutionPlanner.plan(unit, r.context))
+    FlowRows.defineVals(ExecutionPlanner.plan(unit, r.context))
     DifferentialRunner
       .engineRows(
         WvletEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, r.context))
@@ -476,14 +475,9 @@ class ModelAndValNamesTest extends UniTest:
 
   private val libraryVals = "val p = {a: 1, v: 2}\nval t(id, v) = [[1, 10]]\n"
 
-  test("fail on a field whose name the def of another file replaced") {
-    val query  = s"${libraryVals}val v = 100\nfrom t select f(v) as x"
-    val offset = query.indexOf("f(v)") + 2
-    val head   = "def f(a: int): int = p."
-    val lib    = "-- " + "x".repeat(offset - head.length - 4) + "\n" + head + "a + a\n"
-    lib.charAt(offset) shouldBe 'a'
-    val e = intercept[wvlet.lang.api.WvletLangException](withLibrary(lib, query))
-    e.getMessage shouldContain "Failed to create DotRef node"
+  test("read a field named like the parameter of a def of another file") {
+    val lib = "def f(a: int): int = p.a + a\n"
+    withLibrary(lib, s"${libraryVals}from t select f(v) as x") shouldBe List("(exact,11,integer)")
   }
 
   test("read a field in a model of another file") {

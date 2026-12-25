@@ -15,9 +15,7 @@ package wvlet.lang.engine
 
 import wvlet.uni.test.UniTest
 
-import java.nio.file.Files
 import java.nio.file.Paths
-import java.sql.DriverManager
 
 /**
   * TPC-H queries on the engine with the tables rewritten in small row groups, so that scans, join
@@ -25,31 +23,14 @@ import java.sql.DriverManager
   * sorts, and windows parallel at any size, must return the same rows as DuckDB
   */
 class EngineTPCHParallelTest extends UniTest:
-  // Partition grouped aggregations, join builds, sorts, and windows at any size
-  private val minRowsKeys = Seq(
-    "wvlet.engine.partitionedAggMinRows",
-    "wvlet.engine.partitionedJoinMinRows",
-    "wvlet.engine.parallelSortMinRows",
-    "wvlet.engine.parallelWindowMinRows"
-  )
-
-  minRowsKeys.foreach(k => sys.props(k) = "1")
+  VerificationMode.anySize.foreach((k, v) => sys.props(k) = v)
 
   private val tables = EngineTPCHBench.tables
 
   private val dataDir: String =
-    val dir = Paths.get("target/engine-test/tpch-small-row-groups").toAbsolutePath
-    Files.createDirectories(dir)
-    Class.forName("org.duckdb.DuckDBDriver")
-    val conn = DriverManager.getConnection("jdbc:duckdb:")
-    try tables.foreach { t =>
-        EngineTPCHBench.execute(
-          conn,
-          s"copy (select * from 'spec/tpch/data/${t}.parquet') to '${dir}/${t}.parquet' (format parquet, row_group_size 2048)"
-        )
-      }
-    finally conn.close()
-    dir.toString
+    val dir = Paths.get("target/engine-test/tpch-small-row-groups").toAbsolutePath.toString
+    VerificationMode.writeSmallRowGroups(dir)
+    dir
 
   private val conformance = EngineConformance(
     "spec/tpch",
@@ -58,7 +39,7 @@ class EngineTPCHParallelTest extends UniTest:
   )
 
   override def afterAll: Unit =
-    minRowsKeys.foreach(sys.props.remove)
+    VerificationMode.anySize.keys.foreach(sys.props.remove)
     conformance.close()
 
   test("should split the scans into parts") {

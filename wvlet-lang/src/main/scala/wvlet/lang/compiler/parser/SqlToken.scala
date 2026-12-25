@@ -46,11 +46,13 @@ enum SqlToken(val tokenType: TokenType, val str: String):
   case TRUE  extends SqlToken(Keyword, "true")
   case FALSE extends SqlToken(Keyword, "false")
 
+  // Operator characters that are no operator, such as `==`
+  case UNKNOWN_SYMBOL extends SqlToken(Control, "<unknown symbol>")
+
   // Identifiers
   case IDENTIFIER extends SqlToken(Identifier, "<identifier>")
   // Identifier wrapped in double quotes "...."
-  case DOUBLE_QUOTED_IDENTIFIER extends SqlToken(Identifier, "<doublequoted identifier>")
-  case BACK_QUOTED_IDENTIFIER   extends SqlToken(Identifier, "<backquoted identifier>")
+  case BACK_QUOTED_IDENTIFIER extends SqlToken(Identifier, "<backquoted identifier>")
 
   case SINGLE_QUOTE extends SqlToken(Quote, "'")
   case DOUBLE_QUOTE extends SqlToken(Quote, "\"")
@@ -477,19 +479,7 @@ object SqlToken:
   )
 
   val allKeywordsAndSymbols = keywords ++ literalStartKeywords ++ specialSymbols
-  val keywordAndSymbolTable =
-    val m = Map.newBuilder[String, SqlToken]
-    allKeywordsAndSymbols.foreach {
-      case t: SqlToken if t.isKeyword =>
-        m += t.str -> t
-        // Support upper-case keywords in SQL
-        m += t.str.toUpperCase -> t
-      case t: SqlToken =>
-        m += t.str -> t
-    }
-    m.result()
-
-  val joinKeywords = Set(
+  val joinKeywords          = Set(
     SqlToken.JOIN,
     SqlToken.LEFT,
     SqlToken.RIGHT,
@@ -526,14 +516,24 @@ object SqlToken:
     override def errorToken: SqlToken = SqlToken.ERROR
     override def eofToken: SqlToken   = SqlToken.EOF
 
-    override def identifier: SqlToken                   = SqlToken.IDENTIFIER
-    override def findToken(s: String): Option[SqlToken] = SqlToken.keywordAndSymbolTable.get(s)
-    override def integerLiteral: SqlToken               = SqlToken.INTEGER_LITERAL
-    override def longLiteral: SqlToken                  = SqlToken.LONG_LITERAL
-    override def decimalLiteral: SqlToken               = SqlToken.DECIMAL_LITERAL
-    override def expLiteral: SqlToken                   = SqlToken.EXP_LITERAL
-    override def doubleLiteral: SqlToken                = SqlToken.DOUBLE_LITERAL
-    override def floatLiteral: SqlToken                 = SqlToken.FLOAT_LITERAL
+    override def identifier: SqlToken                       = SqlToken.IDENTIFIER
+    override def unknownSymbol: SqlToken                    = SqlToken.UNKNOWN_SYMBOL
+    override val keywordsAndSymbols: KeywordTable[SqlToken] = KeywordTable(
+      allKeywordsAndSymbols.flatMap { t =>
+        if t.isKeyword then
+          // Support upper-case keywords in SQL
+          Seq(t.str -> t, t.str.toUpperCase -> t)
+        else
+          Seq(t.str -> t)
+      }
+    )
+
+    override def integerLiteral: SqlToken = SqlToken.INTEGER_LITERAL
+    override def longLiteral: SqlToken    = SqlToken.LONG_LITERAL
+    override def decimalLiteral: SqlToken = SqlToken.DECIMAL_LITERAL
+    override def expLiteral: SqlToken     = SqlToken.EXP_LITERAL
+    override def doubleLiteral: SqlToken  = SqlToken.DOUBLE_LITERAL
+    override def floatLiteral: SqlToken   = SqlToken.FLOAT_LITERAL
 
     override def commentToken: SqlToken         = SqlToken.COMMENT
     override def docCommentToken: SqlToken      = SqlToken.DOC_COMMENT
@@ -542,5 +542,7 @@ object SqlToken:
     override def tripleQuoteString: SqlToken    = SqlToken.TRIPLE_QUOTE_STRING
     override def whiteSpace: SqlToken           = SqlToken.WHITESPACE
     override def backQuotedIdentifier: SqlToken = SqlToken.BACK_QUOTED_IDENTIFIER
+
+  end tokenTypeInfo
 
 end SqlToken

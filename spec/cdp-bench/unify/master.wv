@@ -1,0 +1,23 @@
+-- The master table: one row per canonical id with its persistent id, its smallest customer id
+-- (the configured alias; null for a group of devices only), its identifiers, and when the group
+-- was first seen
+flow cdp_unify_master = {
+  stage groups = from cdp.main.identity_map as m
+    | join cdp.main.unify_first_seen as f on m.node = f.node
+    | select m.component_id, f.first_seen_sec
+    | group by component_id
+    | agg _.count as ids, first_seen_sec.min as first_seen_sec
+  stage aliases = from cdp.main.identity_map
+    | where key_type = 'customer_id'
+    | group by component_id
+    | agg key_value.min as customer_id
+  stage persistent = from cdp.main.identity_map as m
+    | join cdp.main.persistent_id_lookup as p on m.key_value = p.id and m.key_type = p.id_type
+    | select distinct m.component_id, p.persistent_id
+  stage master = from groups as g
+    | join persistent as p on g.component_id = p.component_id
+    | left join aliases as a on g.component_id = a.component_id
+    | select g.component_id as canonical_id, p.persistent_id, a.customer_id, g.ids,
+        g.first_seen_sec
+  stage publish_master = from master save to cdp.main.unify_master
+}

@@ -1,0 +1,5 @@
+model cdp_identity_component_spread = {
+  from cdp_identity_cells
+  | group by component_id
+  | agg _.count as n
+}

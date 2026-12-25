@@ -190,7 +190,7 @@ object LongGroupTable:
   def supports(keyTypes: IndexedSeq[PType]): Boolean =
     keyTypes.size == 1 && (
       keyTypes(0) match
-        case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
           true
         case _ =>
           false

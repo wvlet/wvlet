@@ -13,10 +13,16 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
+import wvlet.lang.access.AccessAudit
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.AccessFilteredCatalog
+import wvlet.lang.access.Principal
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.FileSchemaCache
@@ -26,11 +32,15 @@ import wvlet.lang.compiler.typer.TyperState
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.Import
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.*
+
+/** An `extend` mapping and the compilation unit that defines it */
+case class TypeClassMapping(definition: ExtendDef, unit: CompilationUnit)
 
 /**
   * GlobalContext is a shared context for all compilation units in the same compilation run.
@@ -45,6 +55,28 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   private var contextUnit: Option[CompilationUnit] = None
   private var symbolCount                          = 0
   private var rootContext: Context                 = null
+
+  // The variables with the text of the manifest they are of
+  private var loadedVariables: Option[(String, ProjectVariables)] = None
+
+  /** The variables of the project, read again when its `wvlet.json` changed */
+  def projectVariables: ProjectVariables =
+    val manifest = compilerOptions
+      .projectFolder
+      .orElse(compilerOptions.sourceFolders.headOption)
+      .flatMap(WvletProject.rootOf)
+      .map(WvletProject.manifestPathOf)
+    val text = manifest.map(IO.readString(_)).getOrElse("")
+    loadedVariables match
+      case Some((t, variables)) if t == text =>
+        variables
+      case _ =>
+        val variables = manifest
+          .map(WvletProject.parseManifest(text, _).variables)
+          .getOrElse(ProjectVariables.empty)
+          .withOverrides(compilerOptions.variableValues)
+        loadedVariables = Some((text, variables))
+        variables
 
   // Loaded data files, etc.
   private val files = new ConcurrentHashMap[NameExpr, VirtualFile]().asScala
@@ -79,21 +111,177 @@ case class GlobalContext(compilerOptions: CompilerOptions):
 
   var defaultCatalog: Catalog = loadCatalog(compilerOptions)
   var defaultSchema: String   = compilerOptions.schema.getOrElse("main")
+  // Set by `use device auto|local|cluster`; None: as the process's cluster is configured
+  var queryPlacement: Option[QueryPlacement] = None
 
   // Connector-name -> catalog registry for resolving `from <connector>.<table>` references
   // against the connectors activated by the current profile (#1861 Phase 2)
   val connectorCatalogs = scala.collection.mutable.Map.empty[String, ConnectorCatalogEntry]
+
+  /** Register a database imported on the in-process wvlet engine under its alias */
+  def addEngineDatabase(alias: String, catalog: Catalog): Unit =
+    connectorCatalogs(alias.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      "main",
+      site = CatalogSite.Engine
+    )
+
+  /** Register a hosted catalog of the profile, whose tables the in-process wvlet engine reads */
+  def addHostedCatalog(name: String, catalog: Catalog, defaultSchema: String): Unit =
+    connectorCatalogs(name.toLowerCase) = ConnectorCatalogEntry(
+      catalog,
+      defaultSchema,
+      site = CatalogSite.Engine,
+      isHosted = true
+    )
 
   // (catalog, schema) locations bound by `table ... in <catalog>.<schema>` declarations,
   // recorded by SymbolLabeler. A non-empty set means an imported static catalog is active for
   // those locations, so DDL statements can warn on targets the snapshot does not know (#1999)
   val declaredTableBindings = scala.collection.mutable.Set.empty[(String, String)]
 
+  // `extend <name> as <type class>[A] = {...}` mappings, keyed by (lower-cased name, type class),
+  // with the unit that defines each, recorded by SymbolLabeler
+  val typeClassMappings = scala.collection.mutable.Map.empty[(String, String), TypeClassMapping]
+
   // Schemas inferred for `from '<file>'` references, validated by file mtime, so interactive
   // recompiles (LSP, REPL) do not re-open DuckDB or re-parse JSON for unchanged files
   val fileSchemaCache = FileSchemaCache()
 
   var workEnv: WorkEnv = compilerOptions.workEnv
+
+  // The identity statements run as and the policy deciding what it may do. The default policy
+  // allows everything, and the compiler then skips access checks altogether
+  private var accessPrincipal: Principal  = Principal.admin
+  private var accessPolicy: AccessControl = AccessControl.allowAll
+  private var audit: AccessAudit          = AccessAudit.none
+
+  def principal: Principal         = accessPrincipal
+  def accessControl: AccessControl = accessPolicy
+  def accessAudit: AccessAudit     = audit
+
+  /** Whether a policy other than allow-all is configured, so statements are checked */
+  def isAccessControlled: Boolean = !accessPolicy.isAllowAll
+  def isAdmin: Boolean            = accessPolicy.isAdmin(accessPrincipal)
+
+  def setAccessControl(
+      principal: Principal,
+      accessControl: AccessControl,
+      accessAudit: AccessAudit = AccessAudit.none
+  ): Unit =
+    accessPrincipal = principal
+    accessPolicy = accessControl
+    audit = accessAudit
+    filteredCatalogs.synchronized(filteredCatalogs.clear())
+    checkedTables.synchronized(checkedTables.clear())
+
+  /**
+    * The active connection: the one raw SQL (`sql"..."`), backend table functions, and names
+    * without a connector prefix reach, for the access check. `use <connector>` changes it; the
+    * context catalog's name when not set
+    */
+  var defaultConnectionName: Option[String] = None
+
+  // Connection name (lower case) -> the catalogs (lower case) it serves to non-admins
+  private var servedCatalogs: Map[String, Set[String]] = Map.empty
+
+  /**
+    * Set the catalogs each Snowflake or Trino connection serves (`Profile.servedCatalogs`). Under
+    * an access policy, a non-admin reaching such a connection in another catalog finds nothing
+    */
+  def setServedCatalogs(catalogs: Map[String, Set[String]]): Unit =
+    servedCatalogs = catalogs.map((k, v) => k.toLowerCase -> v.map(_.toLowerCase))
+    filteredCatalogs.synchronized(filteredCatalogs.clear())
+
+  /** Every catalog a connection is configured to serve */
+  def servedCatalogNames: Set[String] = servedCatalogs.values.flatten.toSet
+
+  /** Whether `connection` serves `catalog`: always, for connections without a catalog list */
+  def serves(connection: String, catalog: String): Boolean = servedCatalogs
+    .get(connection.toLowerCase)
+    .forall(_.contains(catalog.toLowerCase))
+
+  // Tables the access check allowed reading, for the scan assertion before execution
+  private val checkedTables = scala.collection.mutable.Set.empty[TableName]
+
+  /** Forget the checked tables: each compile checks again, as grants may have changed */
+  def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
+
+  // Models whose body, as written, has a `sql"..."` interpolation, by the unit defining them
+  private val rawSQLModels = ConcurrentHashMap[SourceFile, Set[String]]()
+
+  def setModelsWithRawSQL(unit: CompilationUnit, models: Set[String]): Unit = rawSQLModels.put(
+    unit.sourceFile,
+    models
+  )
+
+  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels
+    .values
+    .asScala
+    .exists(_.contains(name))
+
+  def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
+  def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
+    checkedTables.contains(name)
+  )
+
+  // Access-filtered views of catalogs and connector entries, by the identity of the original
+  private val filteredCatalogs = java.util.IdentityHashMap[AnyRef, AnyRef]()
+
+  /** The catalog as the principal sees it: schemas and tables without `usage` are absent */
+  def visibleCatalog(catalog: Catalog): Catalog =
+    if !isAccessControlled then
+      catalog
+    else
+      catalog match
+        case f: AccessFilteredCatalog =>
+          f
+        case _ =>
+          filteredCatalogs.synchronized {
+            filteredCatalogs.get(catalog) match
+              case f: Catalog =>
+                f
+              case _ =>
+                val f = AccessFilteredCatalog(catalog, accessPrincipal, accessPolicy)
+                filteredCatalogs.put(catalog, f)
+                f
+          }
+
+  /**
+    * A connector entry whose catalogs are filtered like [[visibleCatalog]]. Catalogs of other names
+    * that the connection doesn't serve show nothing, except to admins
+    */
+  def visibleEntry(connection: String, entry: ConnectorCatalogEntry): ConnectorCatalogEntry =
+    if !isAccessControlled then
+      entry
+    else
+      def filtered(c: Catalog): Catalog =
+        if serves(connection, c.catalogName) then
+          visibleCatalog(c)
+        else
+          AccessFilteredCatalog(c, accessPrincipal, accessPolicy, served = false)
+      filteredCatalogs.synchronized {
+        filteredCatalogs.get(entry) match
+          case e: ConnectorCatalogEntry =>
+            e
+          case _ =>
+            val e = entry.copy(
+              catalog =
+                if entry.isHosted then
+                  AccessFilteredCatalog(
+                    entry.catalog,
+                    accessPrincipal,
+                    accessPolicy,
+                    ownTablesOnly = true
+                  )
+                else
+                  visibleCatalog(entry.catalog)
+              ,
+              catalogProvider = entry.catalogProvider.map(f => (n: String) => filtered(f(n)))
+            )
+            filteredCatalogs.put(entry, e)
+            e
+      }
 
   def init(using rootContext: Context): Unit =
     this.rootContext = rootContext
@@ -147,6 +335,8 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     */
   def releaseUnit(unit: CompilationUnit): Unit =
     symbolIndex.remove(unit)
+    typeClassMappings.filterInPlace((_, m) => m.unit ne unit)
+    rawSQLModels.remove(unit.sourceFile)
     contextTable.remove(unit.sourceFile)
 
   def getAllContexts: List[Context]                 = contextTable.values.toList
@@ -177,7 +367,11 @@ case class Context(
     isDebugRun: Boolean = false,
     queryProgressMonitor: QueryProgressMonitor = QueryProgressMonitor.noOp,
     // Typer-specific state (following Scala 3 pattern)
-    typerState: TyperState = TyperState.empty
+    typerState: TyperState = TyperState.empty,
+    // The connector of a `model <name> in <connector>` body: its tables and dialect
+    pinnedCatalog: Option[ConnectorCatalogEntry] = None,
+    // Where the queries must run, whatever the session chose: the target of a server's queue
+    requiredPlacement: Option[QueryPlacement] = None
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -201,21 +395,48 @@ case class Context(
     .sourceLocationAt(span.start)
 
   // Get the context catalog (the active engine's catalog)
-  def catalog: Catalog = global.defaultCatalog
-  def dbType: DBType   = catalog.dbType
+  def catalog: Catalog = global.visibleCatalog(
+    pinnedCatalog.map(_.catalog).getOrElse(global.defaultCatalog)
+  )
 
-  /** Find a catalog registered under a connector name from the active profile */
+  // A pinned body keeps its connector's dialect when the statement around it is recompiled
+  def dbType: DBType = pinnedCatalog
+    .map(_.catalog.dbType)
+    .orElse(compilationUnit.dbTypeOverride)
+    .getOrElse(catalog.dbType)
+
+  /** A context resolving unqualified tables and functions as the given connector does */
+  def withPinnedCatalog(entry: ConnectorCatalogEntry): Context = copy(pinnedCatalog = Some(entry))
+
+  /**
+    * Find a catalog registered under the first part of a qualified table name: a connector of the
+    * active profile, or a database imported on the in-process wvlet engine
+    */
   def connectorCatalog(connectorName: String): Option[ConnectorCatalogEntry] = global
     .connectorCatalogs
     .get(connectorName)
+    // Database aliases are case-insensitive, as on the engine
+    .orElse(
+      global.connectorCatalogs.get(connectorName.toLowerCase).filter(_.site == CatalogSite.Engine)
+    )
+    .map(global.visibleEntry(connectorName, _))
 
-  def defaultSchema: String = global.defaultSchema
+  /** Whether `name` is a database imported on the in-process wvlet engine */
+  def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(
+    _.site == CatalogSite.Engine
+  )
+
+  def defaultSchema: String = pinnedCatalog.map(_.defaultSchema).getOrElse(global.defaultSchema)
 
   def workEnv: WorkEnv = global.workEnv
 
   def withDebugRun(isDebug: Boolean): Context = this.copy(isDebugRun = isDebug)
   def withQueryProgressMonitor(monitor: QueryProgressMonitor): Context = this.copy(
     queryProgressMonitor = monitor
+  )
+
+  def withRequiredPlacement(placement: Option[QueryPlacement]): Context = this.copy(
+    requiredPlacement = placement
   )
 
   // Typer-specific methods (following Scala 3 pattern)
@@ -272,6 +493,7 @@ case class Context(
     .withDebugRun(isDebugRun)
     // Propagate the same query progress monitor
     .withQueryProgressMonitor(queryProgressMonitor)
+    .withRequiredPlacement(requiredPlacement)
 
   def enter(sym: Symbol): Unit = scope.enter(sym)(using this)
 
@@ -293,7 +515,9 @@ case class Context(
     importDefs = Nil,
     isDebugRun = isDebugRun,
     queryProgressMonitor = queryProgressMonitor,
-    typerState = typerState
+    typerState = typerState,
+    pinnedCatalog = pinnedCatalog,
+    requiredPlacement = requiredPlacement
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))
@@ -348,11 +572,9 @@ case class Context(
     foundSymbol
   end findSymbolByName
 
-  def findDataFile(path: String): Option[String] = global
-    .compilerOptions
-    .sourceFolders
-    .map(folder => dataFilePath(path))
-    .find(file => SourceIO.existsFile(file))
+  def findDataFile(path: String): Option[String] = Some(dataFilePath(path)).filter(
+    SourceIO.existsFile
+  )
 
   def findCompilationUnit(path: String): Option[CompilationUnit] = global
     .getAllCompilationUnits
@@ -394,17 +616,31 @@ object Context:
     global.init(using rootContext)
     global
 
+/** Where the tables of a [[ConnectorCatalogEntry]] are read */
+enum CatalogSite:
+  /** The profile connector of the entry's name */
+  case Connector
+
+  /**
+    * The in-process wvlet engine: a database imported with `import database '<path>' as <alias>`,
+    * whichever connector is active. Its scans carry no connector name
+    */
+  case Engine
+
 /**
   * A catalog exposed under a connector name from the active profile, with the connector's
   * configured default schema for resolving 2-part `<connector>.<table>` references. Engines that
   * span multiple catalogs (e.g. Trino) additionally carry a catalogProvider so 4-part
   * `<connector>.<catalog>.<schema>.<table>` references can address catalogs other than the
-  * configured one (#1867)
+  * configured one (#1867). `isHosted` marks a catalog that a service hosts: only its entry resolves
+  * its names, so that a name the entry doesn't show causes no other lookup
   */
 case class ConnectorCatalogEntry(
     catalog: Catalog,
     defaultSchema: String,
-    catalogProvider: Option[String => Catalog] = None
+    catalogProvider: Option[String => Catalog] = None,
+    site: CatalogSite = CatalogSite.Connector,
+    isHosted: Boolean = false
 ):
   // Non-primary catalogs are cached per name so repeated 4-part resolutions reuse one Catalog
   // instance (and its lazily fetched metadata) instead of rebuilding it on every reference

@@ -41,6 +41,17 @@ class InMemoryCatalog(
 
   override def dbType: DBType = catalogDBType
 
+  /** Adds the schemas and tables that `other` holds now, replacing those of the same name */
+  def addAll(other: InMemoryCatalog): Unit =
+    val copied = other.synchronized {
+      other.schemas.values.map(s => (s.schema, s.tables.toMap)).toSeq
+    }
+    synchronized {
+      copied.foreach { (schema, tables) =>
+        schemas.getOrElseUpdate(schema.name, SchemaHolder(schema)).tables ++= tables
+      }
+    }
+
   override def listSchemaNames: Seq[String] = synchronized {
     schemas.values.map(_.schema.name).toSeq
   }

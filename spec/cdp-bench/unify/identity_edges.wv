@@ -1,0 +1,31 @@
+-- Both directions of every edge
+model cdp_identity_edges = {
+  from cdp_crm
+  | where email is not null
+  | select 'c:' + customer_id as src, 'e:' + email as dst
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'c:' + customer_id as src, 'p:' + phone as dst
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'd:' + anonymous_id as src, 'c:' + customer_id as dst
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null and customer_id is not null
+    | select distinct 'c:' + customer_id as src, 'd:' + anonymous_id as dst
+  }
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select 'e:' + email as src, 'c:' + customer_id as dst
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'p:' + phone as src, 'c:' + customer_id as dst
+  }
+}

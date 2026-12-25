@@ -15,8 +15,12 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.compiler.CatalogSite
+import wvlet.lang.compiler.ConnectorCatalogEntry
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.RelationAliasSymbolInfo
@@ -24,6 +28,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
@@ -71,12 +76,22 @@ object RelationRefResolver extends ContextLogSupport:
       case None =>
         resolveUnpinned(ref, resolveAsTable)
 
+  // `changes(t, ...)` has the change columns after the table's
+  private def withChanges(pin: TablePin)(tbl: Catalog.TableDef): Catalog.TableDef =
+    pin match
+      case _: TablePin.Changes =>
+        tbl.copy(columns =
+          tbl.columns ++ TablePin.changeColumns.map((n, t) => Catalog.TableColumn(n, t))
+        )
+      case _ =>
+        tbl
+
   private def resolveAt(ref: TableRef, pin: TablePin, context: Context): Relation =
     if nameParts(ref.name).length > 3 then
       ref
     else
-      val tableName = TableName.parse(ref.name.fullName)
-      context.catalog.findTableAt(tableName, context.defaultSchema, pin) match
+      val tableName = AccessCheck.tableNameOf(ref.name)
+      context.catalog.findTableAt(tableName, context.defaultSchema, pin).map(withChanges(pin)) match
         case Some(tbl) =>
           // A catalog may name the version's table on its own (e.g. `t@120`); the reference keeps
           // its name for column qualifiers
@@ -114,7 +129,8 @@ object RelationRefResolver extends ContextLogSupport:
                   TableName(ref.name.fullName),
                   Nil,
                   resolveNominalRelationType(r, context),
-                  ref.span
+                  ref.span,
+                  connector = modelConnector(sym)
                 )
               case _ =>
                 ref
@@ -255,10 +271,10 @@ object RelationRefResolver extends ContextLogSupport:
   /**
     * Resolve `from <connector>.<table>`, `from <connector>.<schema>.<table>`, or `from
     * <connector>.<catalog>.<schema>.<table>` where the leading identifier names a connector
-    * activated by the current profile. Connector names are checked only after symbol lookup
-    * (models, CTEs, aliases) has failed, and shadow schema names of the default catalog. The 4-part
-    * form addresses engines spanning multiple catalogs (e.g. Trino) and resolves through the
-    * connector entry's catalog provider.
+    * activated by the current profile, or a database imported on the in-process engine. Connector
+    * names are checked only after symbol lookup (models, CTEs, aliases) has failed, and shadow
+    * schema names of the default catalog. The 4-part form addresses engines spanning multiple
+    * catalogs (e.g. Trino) and resolves through the connector entry's catalog provider.
     */
   private def resolveConnectorQualifiedRef(ref: TableRef, context: Context): Option[Relation] =
     // Decompose the DotRef structurally (not by splitting fullName) so quoted identifiers
@@ -289,7 +305,7 @@ object RelationRefResolver extends ContextLogSupport:
                     tbl.schemaType,
                     tbl.schemaType.fields,
                     ref.span,
-                    connectorName = Some(connectorName)
+                    connectorName = Option.when(entry.site == CatalogSite.Connector)(connectorName)
                   )
                 }
             }
@@ -313,16 +329,24 @@ object RelationRefResolver extends ContextLogSupport:
         Nil
 
   private def resolveFromDefaultCatalog(ref: TableRef, context: Context): Relation =
-    if nameParts(ref.name).length > 3 then
+    val parts = nameParts(ref.name)
+    if parts.length > 3 ||
+      parts.length > 1 && context.connectorCatalog(parts.head).exists(_.isHosted)
+    then
       // A 4-part name resolves only through a connector (connector.catalog.schema.table); when
       // that fails, leave the reference unresolved instead of failing TableName.parse, so the
-      // error reported downstream points at the reference itself
+      // error reported downstream points at the reference itself. Nor is a table that its hosted
+      // catalog doesn't show looked up elsewhere
       ref
     else
       val tableName = TableName.parse(ref.name.fullName)
-      context.catalog.findTable(tableName, context.defaultSchema) match
-        case Some(tbl) =>
-          TableScan(tableName, tbl.schemaType, tbl.schemaType.fields, ref.span)
+      context
+        .compilationUnit
+        .savedTableTypes
+        .get(savedTableKey(tableName)(using context))
+        .orElse(context.catalog.findTable(tableName, context.defaultSchema).map(_.schemaType)) match
+        case Some(schema) =>
+          TableScan(tableName, schema, schema.fields, ref.span)
         case None =>
           context
             .workEnv
@@ -330,6 +354,58 @@ object RelationRefResolver extends ContextLogSupport:
             .debug(s"Unresolved table ref: ${ref.name.fullName}: ${context.scope.getAllEntries}")
           ref
   end resolveFromDefaultCatalog
+
+  /** The key of a table in [[CompilationUnit.savedTableTypes]] */
+  def savedTableKey(t: TableName)(using context: Context): String =
+    List(
+      t.catalog.getOrElse(context.catalog.catalogName),
+      t.schema.getOrElse(context.defaultSchema),
+      t.name
+    ).mkString(".").toLowerCase
+
+  /** Remember the columns a statement saves to a table, for reads later in the unit */
+  def recordSavedTable(stmt: LogicalPlan)(using context: Context): Unit =
+    val saved = context.compilationUnit.savedTableTypes
+    // An interpolated name (`<backquote interpolation>`) or a connector-qualified one isn't keyed
+    def tableName(target: String): Option[TableName] =
+      Option.when(!target.contains('<') && target.split('.').length <= 3)(TableName.parse(target))
+    def forget(target: String): Unit = tableName(target).foreach { t =>
+      context.compilationUnit.savedTableTypes = saved - savedTableKey(t)
+    }
+    def record(target: String, child: Relation): Unit =
+      val fields = child.relationType.fields
+      tableName(target) match
+        case Some(t)
+            if fields.nonEmpty &&
+              fields.forall(f => f.name.name.nonEmpty && f.name.name != "*" && f.isResolved) =>
+          context.compilationUnit.savedTableTypes =
+            saved + (savedTableKey(t) -> SchemaType(None, Name.typeName(t.name), fields))
+        case _ =>
+          forget(target)
+    stmt match
+      case q: Query =>
+        recordSavedTable(q.body)
+      case s: SaveTo if s.isForTable && !s.ifNotExists =>
+        record(s.targetName, s.child)
+      case a: AppendTo if a.isForTable && a.columns.isEmpty =>
+        tableName(a.targetName).foreach { t =>
+          if !saved.contains(savedTableKey(t)) &&
+            context.catalog.findTable(t, context.defaultSchema).isEmpty
+          then
+            record(a.targetName, a.child)
+        }
+      // Statements that replace, drop, or rename a table leave its type to the catalog
+      case c: CreateTableAs if c.isForTable =>
+        forget(c.targetName)
+      case c: CreateTable =>
+        forget(c.table.fullName)
+      case d: DropTable =>
+        forget(d.table.fullName)
+      case a: AlterTable =>
+        forget(a.table.fullName)
+      case _ =>
+
+  end recordSavedTable
 
   /**
     * Fill in unresolved column types of a table-value-constant schema from the literal values of
@@ -356,6 +432,46 @@ object RelationRefResolver extends ContextLogSupport:
           schema
 
   /**
+    * `show tables in <connector>[[.<catalog>].<schema>]` and `show schemas in
+    * <connector>[.<catalog>]` as the names in the catalog of that connector, which the active
+    * engine can't list. None for the names of the active catalog, and of a wvlet engine, whose
+    * session lists them
+    */
+  def resolveConnectorShow(s: Show)(using context: Context): Option[Relation] =
+    val parts                  = nameParts(s.inExpr)
+    def isActive(name: String) = name.equalsIgnoreCase(context.catalog.catalogName)
+    def connector: Option[ConnectorCatalogEntry] = context
+      .connectorCatalog(parts.head)
+      .filter(e => e.site == CatalogSite.Connector && e.catalog.dbType != DBType.Wvlet)
+    def tables(c: Catalog, schema: String): Relation = AccessCheck.listing(
+      s,
+      c.listCurrentTableNames(schema)
+        .filter(t => context.global.isAdmin || !AccessCheck.isStatementTable(t))
+        .sorted
+        .map(List(_))
+    )
+    // Under the name that queries use for the catalog
+    def schemas(c: Catalog, name: String): Relation = AccessCheck.listing(
+      s,
+      c.listSchemaNames.sorted.map(List(name, _))
+    )
+    (s.showType, parts) match
+      case (ShowType.tables, _ :: Nil) =>
+        connector.map(e => tables(e.catalog, e.defaultSchema))
+      case (ShowType.tables, c :: schema :: Nil) if !isActive(c) =>
+        connector.map(e => tables(e.catalog, schema))
+      case (ShowType.tables, _ :: catalog :: schema :: Nil) =>
+        connector.flatMap(_.catalogFor(catalog)).map(tables(_, schema))
+      case (ShowType.schemas, c :: Nil) if !isActive(c) =>
+        connector.map(e => schemas(e.catalog, c))
+      case (ShowType.schemas, _ :: catalog :: Nil) =>
+        connector.flatMap(_.catalogFor(catalog)).map(schemas(_, catalog))
+      case _ =>
+        None
+
+  end resolveConnectorShow
+
+  /**
     * Resolve a table function call (e.g. a parameterized model reference) into a ModelScan
     */
   def resolveTableFunctionCall(ref: TableFunctionCall)(using context: Context): Relation =
@@ -368,17 +484,39 @@ object RelationRefResolver extends ContextLogSupport:
         si.tpe match
           case r: RelationType =>
             context.logTrace(s"Resolved model ref: ${ref.name.fullName} as ${r}")
+            sym.tree match
+              case md: ModelDef =>
+                ArgumentTypeCheck.report(md.name.name, boundArgs(md.params, ref.args))
+              case _ =>
             ModelScan(
               TableName(sym.name.name),
               ref.args,
               resolveNominalRelationType(r, context),
-              ref.span
+              ref.span,
+              connector = modelConnector(sym)
             )
           case _ =>
             ref
       case None =>
         context.logTrace(s"Unresolved model ref: ${ref.name.fullName}")
         ref
+
+  private def boundArgs(params: List[DefArg], args: List[FunctionArg]): List[(DefArg, Expression)] =
+    val names = params.map(_.name)
+    args
+      .map(_.bindTo(names))
+      .zipWithIndex
+      .flatMap { (arg, i) =>
+        arg.name.fold(params.lift(i))(n => params.find(_.name == n)).map(_ -> arg.value)
+      }
+
+  /** The connector of `model <name> in <connector>` */
+  private def modelConnector(sym: Symbol): Option[String] =
+    sym.tree match
+      case md: ModelDef =>
+        md.connector.map(_.fullName)
+      case _ =>
+        None
 
   /**
     * Attach the model schema to an unresolved ModelScan
@@ -389,7 +527,10 @@ object RelationRefResolver extends ContextLogSupport:
         // isModelDef forces the lazy completion, so sym.tree is the typed model definition
         sym.tree match
           case md: ModelDef =>
-            val newModelScan = m.copy(schema = resolveNominalRelationType(md.relationType, context))
+            val newModelScan = m.copy(
+              schema = resolveNominalRelationType(md.relationType, context),
+              connector = md.connector.map(_.fullName)
+            )
             newModelScan.symbol = md.child.symbol
             newModelScan
           case _ =>
@@ -410,7 +551,16 @@ object RelationRefResolver extends ContextLogSupport:
       case Some(dataFile) if DataFilePath.isRemote(f.filePath) =>
         asWritten.orElse(analyzeDataFile(f, dataFile))
       case Some(dataFile) =>
-        analyzeDataFile(f, dataFile) match
+        // The engine tells a Parquet file's columns without loading DuckDB. Asking another
+        // connector's catalog would open that connector
+        def fromEngine =
+          if dataFile.format == DataFilePath.Format.PARQUET &&
+            context.catalog.dbType == DBType.Wvlet
+          then
+            scanOfCatalogFile(context.dataFilePath(f.filePath), f.span)
+          else
+            None
+        fromEngine.orElse(analyzeDataFile(f, dataFile)) match
           case Some(a) if a.schema == EmptyRelationType =>
             // A folder or a glob, which DuckDB's schemaOf doesn't describe. The engine will read
             // the analyzed path, which is resolved against the working folder
@@ -424,20 +574,29 @@ object RelationRefResolver extends ContextLogSupport:
         // A folder, a glob, or an Iceberg table
         asWritten
 
+  end resolveDataFileRef
+
   // An Iceberg table's metadata, which is not a JSON data file
   private def isTableMetadata(path: String): Boolean = path.toLowerCase.endsWith(".metadata.json")
 
   /**
     * The path is kept as asked, so that the engine that told its schema also looks it up again. The
     * schema is not kept in the FileSchemaCache: it depends on the catalog, and the engine keeps
-    * footers on its own. Compiling opens no remote path: a catalog tells the schema only of a
-    * remote file that its host already downloaded
+    * footers on its own. Compiling opens a remote path only for a host that runs what it compiles
+    * (`typeRemoteFiles`); otherwise a catalog tells the schema only of a remote file that its host
+    * already downloaded
     */
   private def scanOfCatalogFile(path: String, span: Span)(using
       context: Context
   ): Option[FileScan] = context
     .catalog
     .findFileSchema(path)
+    .orElse(
+      if DataFilePath.isRemote(path) && context.global.compilerOptions.typeRemoteFiles then
+        context.catalog.findRemoteFileSchema(path)
+      else
+        None
+    )
     .map(s => FileScan(SingleQuoteString(path, span), s, s.fields, span))
 
   private def analyzeDataFile(f: FileRef, dataFile: DataFilePath)(using

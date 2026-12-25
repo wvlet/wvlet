@@ -15,6 +15,8 @@ package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.vector.Batch
 
+import java.util.concurrent.atomic.AtomicLong
+
 /**
   * A probe batch of a [[HashJoinOp]] whose pairs are being joined, and where to continue when they
   * take several output batches (`bound_hash_joins`): a row group of 100K rows joined with 1000
@@ -23,7 +25,8 @@ import wvlet.lang.engine.vector.Batch
   * @param first
   *   the first build row of each probe row, -1 for none; this probe's own array
   * @param maxPairs
-  *   the pairs to join at once; at least the batch's rows
+  *   the pairs to join at once; at least the batch's rows, unless [[HashJoinProbe.StepPairs]] is
+  *   set
   */
 private[exec] final class HashJoinProbe(val probe: Batch, val first: Array[Int], val maxPairs: Int):
   // The next probe row to join
@@ -37,9 +40,12 @@ private[exec] final class HashJoinProbe(val probe: Batch, val first: Array[Int],
   def stopAt(i: Int, next: Int): Unit =
     nextRow = i
     first(i) = next
+    HashJoinProbe.stepsTaken.incrementAndGet()
 
   /** Every pair is joined: only the unmatched probe rows are left */
-  def stopAtEnd(): Unit = nextRow = probe.size
+  def stopAtEnd(): Unit =
+    nextRow = probe.size
+    HashJoinProbe.stepsTaken.incrementAndGet()
 
   /** The size to grow the pair arrays to when `size` pairs filled them */
   def grownSize(size: Int): Int = math.min(math.max(16L, size * 2L), maxPairs.toLong).toInt
@@ -59,3 +65,17 @@ end HashJoinProbe
 private[exec] object HashJoinProbe:
   /** The pairs after which a batch is emitted, unless the probe batch has more rows */
   val OutputRows: Int = 1 << 18
+
+  /**
+    * The pairs after which a batch is emitted, however many rows the probe batch has; 0 when unset.
+    * For the verification modes, whose tables are too small for a second step otherwise
+    */
+  def StepPairs: Int = sys
+    .props
+    .get("wvlet.engine.joinStepPairs")
+    .flatMap(_.toIntOption)
+    .filter(_ > 0)
+    .getOrElse(0)
+
+  /** How often a probe batch was left to be continued in another step */
+  val stepsTaken: AtomicLong = AtomicLong()

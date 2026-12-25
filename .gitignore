@@ -19,6 +19,8 @@ vendor/bundle
 .idea
 atlassian-ide-plugin.xml
 target
+# The job store of a server or test run from the repository root
+/.wvlet/
 result
 log-test.properties
 .DS_Store
@@ -28,6 +30,8 @@ project/ts-importer
 metals.sbt
 .bsp
 log
+# Golden L-Store databases keep their log/ folders
+!spec/lstore/**/log/
 node_modules
 venv
 dist
@@ -57,7 +61,12 @@ dist
 .history
 .ionide
 
-# playground will be built at CI
+# playground and the docs runner will be built at CI
 website/static/playground
+website/static/runner
 
 .worktree
+# Python SDK: native libraries copied in by .github/scripts/build-python-wheels.sh
+sdks/python/wvlet/libs/
+
+__pycache__/

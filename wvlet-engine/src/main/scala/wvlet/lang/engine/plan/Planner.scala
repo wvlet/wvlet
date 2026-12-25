@@ -13,15 +13,23 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.udf.UserFunctionParam
+import wvlet.lang.model.expr.UdfScript
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import scala.util.control.NonFatal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
+import wvlet.lang.engine.QueryClock
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.DBType
+import wvlet.lang.engine.catalog.lstore.DeletedLogTable
+import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -50,7 +58,9 @@ class Planner(
     catalog: EngineCatalog,
     sources: SourceResolver,
     private[engine] val options: OptimizerOptions = OptimizerOptions(),
-    private[plan] val accelerator: Option[PlanAccelerator] = None
+    private[plan] val accelerator: Option[PlanAccelerator] = None,
+    private[plan] val taskRunner: TaskRunner = TaskRunner.default,
+    tableListener: TableSource => Unit = _ => ()
 )(using ctx: Context)
     extends LogSupport
     with PhysicalSteps
@@ -70,6 +80,33 @@ class Planner(
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
 
   /**
+    * The user-defined function `name`: the one registered on this session, or, for a script
+    * function, one running `script` that returns `returnType`, or `columns` for a table function
+    *
+    * @throws wvlet.lang.api.WvletLangException
+    *   PERMISSION_DENIED when this process runs no user-defined function, FUNCTION_NOT_FOUND when
+    *   none of that name is registered
+    */
+  private[engine] def userFunction(
+      name: String,
+      script: Option[UdfScript] = None,
+      returnType: String = "",
+      columns: Seq[UserFunctionParam] = Nil
+  ): UserFunction =
+    UdfPolicy.checkEnabled(name)
+    script match
+      case Some(s) =>
+        catalog.scriptFunctions.function(name, s, returnType, columns)
+      case None =>
+        catalog
+          .findFunction(name)
+          .getOrElse {
+            throw StatusCode
+              .FUNCTION_NOT_FOUND
+              .newException(s"User-defined function ${name} is not registered on this session")
+          }
+
+  /**
     * The memory budget of the query this planner plans, current while it builds operators so that
     * they capture it, also when plans are built later on another thread
     */
@@ -79,7 +116,7 @@ class Planner(
     * The query's clock: now() is one value wherever the query reads it, and in each binding of an
     * expression
     */
-  private[plan] val queryMicros: Long = System.currentTimeMillis() * 1000L
+  private[plan] val queryMicros: Long = QueryClock.micros()
 
   private[plan] var hiddenSeq                            = 0
   private[engine] def hiddenName(prefix: String): String =
@@ -87,6 +124,131 @@ class Planner(
     s"__wv_${prefix}${hiddenSeq}"
 
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
+
+  /** Whether a column is the key of one input of an outer USING join, hidden by the merged key */
+  private[engine] def isUsingKey(name: String): Boolean = name.startsWith(BindScope.UsingKeyPrefix)
+
+  // The names the query reads by an input's name, `u.b`, as (lowercase qualifier, lowercase name),
+  // with `*` for `u.*`
+  private val qualifiedNames = mutable.HashSet.empty[(String, String)]
+
+  // An expression with a subquery has some of the subquery's expressions as children, so without
+  // this, the scan of nested subqueries would double with each level
+  private val scannedForNames = java.util.IdentityHashMap[Relation, Unit]()
+
+  private[engine] def collectQualifiedNames(r: Relation): Unit =
+    if !scannedForNames.containsKey(r) then
+      scannedForNames.put(r, ())
+      r.traverseExpressions {
+        case DotRef(q: Identifier, n, _, _) =>
+          qualifiedNames += ((q.leafName.toLowerCase, n.leafName.toLowerCase))
+        case s: SubQueryExpression =>
+          collectQualifiedNames(s.query)
+        case in: InRelation =>
+          collectQualifiedNames(in.in)
+        case in: NotInRelation =>
+          collectQualifiedNames(in.in)
+        case in: TupleInRelation =>
+          collectQualifiedNames(in.in)
+        case in: TupleNotInRelation =>
+          collectQualifiedNames(in.in)
+      }
+
+  /** The name that `*`, or `q.*` with a qualifier, shows a field by. None for a hidden field */
+  private[engine] def starName(f: Field, qualifier: Option[String]): Option[String] =
+    if !qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q))) then
+      None
+    else if qualifier.isDefined && isUsingKey(f.name) then
+      Some(f.name.stripPrefix(BindScope.UsingKeyPrefix))
+    else
+      Option.when(!isHidden(f))(f.name)
+
+  /** The qualifiers of an input's field that the query reads its name by */
+  private[engine] def readQualifiers(f: Field): List[String] =
+    if qualifiedNames.isEmpty then
+      Nil
+    else
+      f.qualifiers
+        .filter { q =>
+          val k = q.toLowerCase
+          qualifiedNames.contains((k, f.name.toLowerCase)) || qualifiedNames.contains((k, "*"))
+        }
+
+  /**
+    * Whether the query is SQL, whose rules on names (in select lists, ORDER BY, and GROUP BY) are
+    * stricter than flow's
+    */
+  private[engine] lazy val sqlNames: Boolean =
+    try
+      ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
+    catch
+      case NonFatal(_) =>
+        false
+
+  // Flow's join keys that read as one column: (lowercase name, qualifier, qualifier) of `a.k = b.k`
+  // in the ON condition of an inner or left join (ASOF too), whose left key always has the value
+  private val joinKeyPairs = mutable.HashSet.empty[(String, String, String)]
+
+  /**
+    * Whether a flow join condition made columns `name` of the inputs with these qualifiers equal,
+    * so that reading `name` is not ambiguous
+    */
+  private[engine] def equatedKeys(name: String): (String, String) => Boolean =
+    if joinKeyPairs.isEmpty then
+      (_, _) => false
+    else
+      val n = name.toLowerCase
+      (a, b) => joinKeyPairs.contains((n, a, b)) || joinKeyPairs.contains((n, b, a))
+
+  /** Equate column `name` of the input `to` with what join conditions equate that of `from` with */
+  private[plan] def equateLike(name: String, from: String, to: String): Unit =
+    val (n, f, t) = (name.toLowerCase, from.toLowerCase, to.toLowerCase)
+    joinKeyPairs ++=
+      joinKeyPairs
+        .toList
+        .collect {
+          case (`n`, `f`, other) if other != t =>
+            (n, t, other)
+          case (`n`, other, `f`) if other != t =>
+            (n, other, t)
+        }
+
+  private def collectJoinKeys(r: Relation): Unit =
+    def key(e: Expression): Option[(String, String)] =
+      e match
+        case DotRef(q: Identifier, n, _, _) =>
+          Some((n.leafName.toLowerCase, q.leafName.toLowerCase))
+        case _ =>
+          None
+    r.traverse {
+      case j: Join
+          if (
+            j.joinType match
+              case JoinType.InnerJoin | JoinType.ImplicitJoin | JoinType.LeftOuterJoin =>
+                true
+              case _ =>
+                false
+          ) =>
+        val cond =
+          j.cond match
+            case JoinOn(e, _) =>
+              conjuncts(e)
+            case JoinOnEq(keys, _) =>
+              conjuncts(Expression.concatWithEq(keys))
+            case _ =>
+              Nil
+        cond.foreach {
+          case Eq(l, r, _) =>
+            (key(l), key(r)) match
+              case (Some((n, a)), Some((m, b))) if n == m && a != b =>
+                joinKeyPairs += ((n, a, b))
+              case _ =>
+            end match
+          case _ =>
+        }
+    }
+
+  end collectJoinKeys
 
   // Named relations of WITH clauses
   private val cteDefs = mutable.HashMap.empty[String, AliasedRelation]
@@ -103,6 +265,8 @@ class Planner(
   private var planDepth = 0
   // Uncorrelated scalar subqueries are evaluated once per query
   private[plan] val scalarResults = java.util.IdentityHashMap[Relation, VExpr]()
+  // Uncorrelated IN subqueries' rows, also once per query
+  private[plan] val inSubqueryRows = java.util.IdentityHashMap[Relation, (Schema, Batch)]()
   // Scalar subqueries prefetchScalarSubqueries has considered, so nested plans don't retry them
   private val prefetchTried = java.util.IdentityHashMap[Relation, Unit]()
   // Groups computed at plan time that aggregations of an IN subquery over the same input merge
@@ -124,18 +288,32 @@ class Planner(
   private[engine] var rootPlans: Option[RootPlans] = None
 
   /** Plan a relation, then drop columns no operator needs so that scans read fewer columns */
-  def plan(rel: Relation): Operator = MemoryContext.withCurrent(memory)(planInScope(rel))
+  def plan(rel: Relation): Operator =
+    val r =
+      if planDepth == 0 then
+        Binder.withoutCollations(rel)
+      else
+        rel
+    MemoryContext.withCurrent(memory)(planInScope(r))
 
   private def planInScope(rel: Relation): Operator =
     planDepth += 1
     try
+      // Before the rewrites that key nodes by identity: this one copies the tree
+      val crossFused =
+        if planDepth == 1 && enabled(Optimization.FuseAggregates) &&
+          enabled(Optimization.PrefetchScalarSubqueries)
+        then
+          FuseAggregates.crossJoinLeaves(this, rel)
+        else
+          rel
       val deduped =
         if planDepth == 1 && enabled(Optimization.ShareDuplicateSubqueries) &&
           enabled(Optimization.ShareCTEs)
         then
-          DuplicateSubqueries.rewrite(this, rel)
+          DuplicateSubqueries.rewrite(this, crossFused)
         else
-          rel
+          crossFused
       val r =
         if planDepth == 1 && enabled(Optimization.ShareSubqueryScans) &&
           enabled(Optimization.ShareCTEs)
@@ -143,6 +321,9 @@ class Planner(
           SharedScans.rewrite(this, deduped)
         else
           deduped
+      if planDepth == 1 && !sqlNames then
+        collectJoinKeys(r)
+      collectQualifiedNames(r)
       if enabled(Optimization.PrefetchScalarSubqueries) then
         prefetchScalarSubqueries(r)
       if planDepth == 1 then
@@ -151,6 +332,9 @@ class Planner(
         optimizePhysical(planRelation(r))
     finally
       planDepth -= 1
+    end try
+
+  end planInScope
 
   /**
     * Plan the outermost relation: lower it, then the shared CTE bodies for the columns and rows its
@@ -159,9 +343,23 @@ class Planner(
     */
   private def planRoot(r: Relation): Operator =
     try
-      val bound     = cteJoinKeys(runtimeBinder.bind(r))
-      val optimized = optimizeRuntime(bound)
+      var bound     = cteJoinKeys(runtimeBinder.bind(r))
+      var optimized = optimizeRuntime(bound)
+      cpuRoot = accelerator.exists(a => enabled(Optimization.GpuOffload) && !a.offers(optimized))
+      if cpuRoot && scalarJoins then
+        // Kept on the CPU: computed at plan time, as without the accelerator
+        scalarJoins = false
+        noScalarJoins = true
+        runtimeBinder.clearBoundInputs()
+        bound = cteJoinKeys(runtimeBinder.bind(r))
+        optimized = optimizeRuntime(bound)
       rootPlans = Some(RootPlans(bound, optimized))
+      // A raced root is lowered accelerated first, then on the CPU as if declined
+      val raced = accelerator
+        .filter(a => enabled(Optimization.GpuOffload) && !cpuRoot && a.races(optimized))
+        .map(a => (a, optimizePhysical(lower(optimized))))
+      if raced.isDefined then
+        cpuRoot = true
       val op = optimizePhysical(lower(optimized))
       finalizeCTEs(op)
       val root =
@@ -172,7 +370,8 @@ class Planner(
         else
           op
       armSharedReads(root)
-      startingSharedResults(root)
+      val started = startingSharedResults(root)
+      raced.fold(started)((a, accelerated) => a.race(started, accelerated))
     finally
       runtimeBinder.clearBoundInputs()
 
@@ -182,7 +381,15 @@ class Planner(
     * on the GPU)
     */
   private def acceleratorRecomputesCTEs: Boolean =
-    enabled(Optimization.GpuOffload) && accelerator.exists(_.recomputesSharedCTEs)
+    enabled(Optimization.GpuOffload) && !cpuRoot && accelerator.exists(_.recomputesSharedCTEs)
+
+  // Whether the accelerator declined the root plan, so that the whole query, CTE bodies too,
+  // lowers to CPU operators ([[PlanAccelerator.offers]])
+  private[plan] var cpuRoot: Boolean = false
+
+  // Whether binding joined a scalar subquery ([[joinsScalarSubquery]]), and whether not to
+  private[plan] var scalarJoins: Boolean   = false
+  private[plan] var noScalarJoins: Boolean = false
 
   /**
     * Compute the shared CTEs that joins of `bound` read (inner join graphs, and outer, semi, and
@@ -420,9 +627,7 @@ class Planner(
     rel.traverse {
       case f: Filter if sharedScanOf(f).isDefined =>
         found = true
-      case t: TableRef if cteNames.contains(t.name.leafName.toLowerCase) =>
-        found = true
-      case t: TableScan if cteNames.contains(t.name.name.toLowerCase) =>
+      case t: Relation if Planner.cteNameOf(t).exists(cteNames) =>
         found = true
     }
     found
@@ -505,35 +710,35 @@ class Planner(
             inputKey(p.child).foreach(k => subs += k -> p)
         case _ =>
     }
-    subs
-      .groupBy(_._1)
-      .values
-      .map(_.map(_._2))
-      .filter(_.size > 1)
-      .foreach { ps =>
-        val merged = Project(ps.head.child, ps.map(_.selectItems.head).toList, NoSpan)
-        val op     =
-          try
-            Option.when(!isCorrelated(merged, Schema.empty))(Planner.nested(this).plan(merged))
-          catch
-            case e: Exception =>
-              // Each subquery is planned and evaluated on its own instead
-              debug(s"Could not merge scalar subqueries: ${e.getMessage}")
-              None
-        op.foreach { op =>
-          val b = Operator.materialize(op)
-          if b.size <= 1 then
-            ps.indices
-              .foreach { i =>
-                val v =
-                  if b.size == 0 then
-                    null
-                  else
-                    b.columns(i).get(0)
-                scalarResults.put(ps(i), Const(v, op.schema(i).ptype))
-              }
-        }
+    val exact   = subs.groupBy(_._1).values.map(_.map(_._2).toList).toList
+    val queries =
+      if enabled(Optimization.FuseAggregates) then
+        FuseAggregates.fuse(this, exact)
+      else
+        exact.filter(_.size > 1).map(FuseAggregates.merged)
+    queries.foreach { (merged, ps) =>
+      val op =
+        try
+          Option.when(!isCorrelated(merged, Schema.empty))(Planner.nested(this).plan(merged))
+        catch
+          case e: Exception =>
+            // Each subquery is planned and evaluated on its own instead
+            debug(s"Could not merge scalar subqueries: ${e.getMessage}")
+            None
+      op.foreach { op =>
+        val b = Operator.materialize(op)
+        if b.size <= 1 then
+          ps.indices
+            .foreach { i =>
+              val v =
+                if b.size == 0 then
+                  null
+                else
+                  b.columns(i).get(0)
+              scalarResults.put(ps(i), Const(v, op.schema(i).ptype))
+            }
       }
+    }
 
   end prefetchScalarSubqueries
 
@@ -551,8 +756,21 @@ class Planner(
   /** Plan a relation into operators: bind it to the runtime plan, optimize, and lower it */
   private[engine] def planRelation(r: Relation): Operator = lower(runtimePlan(r))
 
+  /**
+    * The columns a query over `r` finds by name: those `r` returns and the keys that its outer
+    * USING joins hide
+    */
+  private[plan] def namedColumns(r: Relation): Schema =
+    collectQualifiedNames(r)
+    lower(optimizeRuntime(runtimeBinder.bindWithKeys(r))).schema
+
   /** The optimized runtime plan of a relation */
-  def runtimePlan(r: Relation): RuntimePlan = optimizeRuntime(runtimeBinder.bind(r))
+  def runtimePlan(rel: Relation): RuntimePlan =
+    val r = Binder.withoutCollations(rel)
+    if !sqlNames then
+      collectJoinKeys(r)
+    collectQualifiedNames(r)
+    optimizeRuntime(runtimeBinder.bind(r))
 
   /** Run the logical passes over a bound runtime plan (and validate it, with `validatePlans`) */
   private[engine] def optimizeRuntime(p: RuntimePlan): RuntimePlan =
@@ -639,6 +857,13 @@ class Planner(
       }
     Batch(cols.toArray, rows.size)
 
+  /** The [[Field.narrow]] of a column that takes values of columns with these */
+  private[engine] def commonNarrow(types: Seq[Option[String]]): Option[String] =
+    if types.distinct.size == 1 then
+      types.head
+    else
+      None
+
   /**
     * The output schema of a set operation: the names of the first input, and at each position the
     * common type of the inputs
@@ -657,8 +882,9 @@ class Planner(
               else
                 PType.Null
             )
-            .reduce(PType.common)
-          Field(first(i).name, t)
+            .reduce(PType.setOperationValue)
+          val narrow = commonNarrow(schemas.map(_.fields.lift(i).flatMap(_.narrow)))
+          Field(first(i).name, t, narrow = narrow)
         }
     )
 
@@ -688,24 +914,62 @@ class Planner(
     val names = w.queryDefs.map(_.alias.leafName.toLowerCase).toSet
     // A nested WITH reusing a name adds to the outer counts: at worst, an extra materialization
     names.foreach(n => cteRefCounts.getOrElseUpdate(n, 0))
-    def count(n: String): Unit =
-      if names.contains(n) then
-        cteRefCounts(n) = cteRefCounts(n) + 1
-    w.traverse {
-      case t: TableRef =>
-        count(t.name.leafName.toLowerCase)
-      case t: TableScan =>
-        count(t.name.name.toLowerCase)
+    w.traverse { case t: Relation =>
+      Planner.cteNameOf(t).filter(names).foreach(n => cteRefCounts(n) = cteRefCounts(n) + 1)
     }
     names.foreach(n => sharedScanReads.get(n).foreach(k => cteRefCounts(n) = cteRefCounts(n) + k))
 
   // The source of each remote file or table of this query, so that all its scans read one version
   private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
 
+  // The remote table each name stands for: a catalog may answer with a later version when asked again
+  private val remoteTables = mutable.HashMap.empty[String, TableSource]
+
   private val remoteTexts = mutable.HashMap.empty[(String, S3Settings), RemoteText.Source]
+
+  // The sources of this query's local files, by path, when other processes read them too
+  private val localSources = mutable.LinkedHashMap.empty[String, ParquetSource]
+
+  private val pinsLocalFiles = accelerator.exists(_.pinsLocalFiles)
+
+  private def pinnedLocal(p: ParquetSource): ParquetSource = localSources.synchronized {
+    // A file list may give its table's path to another list
+    val key = (p.path +: p.files.getOrElse(Nil)).mkString("\n")
+    localSources.get(key) match
+      case Some(first) =>
+        p.pinnedAs(first)
+      case None =>
+        val s = p.pinned()
+        // One file under two paths, such as a glob's: both read one version
+        localSources
+          .valuesIterator
+          .flatMap(_.conflict(s))
+          .foreach(f => throw ParquetSource.changed(f))
+        localSources.put(key, s)
+        s
+  }
+
+  // Those of its CSV and JSON files, by path: a table of another name reads the first one's version
+  private val localTexts = mutable.HashMap.empty[String, Seq[TextSource]]
+
+  private def pinnedText(t: TextSource): TextSource = localTexts.synchronized {
+    val file = LocalSnapshot.absolute(t.path)
+    val seen = localTexts.getOrElse(file, Nil)
+    seen
+      .find(s => s.name == t.name && s.getClass == t.getClass)
+      .getOrElse {
+        val p = seen.headOption.fold(t.pinned())(t.pinnedAs)
+        localTexts.put(file, seen :+ p)
+        p
+      }
+  }
 
   private def pinned(s: TableSource): TableSource =
     s match
+      case t: TextSource if t.isPinnable && (pinsLocalFiles || t.isReadInParts) =>
+        pinnedText(t)
+      case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
+        pinnedLocal(p)
       case t: RemoteText.Source =>
         remoteTexts.synchronized {
           val first = remoteTexts.getOrElseUpdate((t.path, t.s3), t.forQuery)
@@ -718,7 +982,10 @@ class Planner(
         remoteSources.synchronized {
           val first = remoteSources.getOrElseUpdate(
             (p.path, p.s3),
-            p.forQuery(enabled(Optimization.ParquetFooterCache))
+            p.forQuery(
+              enabled(Optimization.ParquetFooterCache),
+              enabled(Optimization.RemoteFileScans)
+            )
           )
           if first.name == p.name then
             first
@@ -729,21 +996,37 @@ class Planner(
         other
 
   /** The source of a catalog table (not a CTE) */
-  private[engine] def tableSource(name: String, fullName: String): TableSource = withFolderFiles(
-    catalog
-      .lookup(name, fullName)
-      .orElse(sources.tableSource(name, fullName))
-      .getOrElse {
-        throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
-      }
-  )
+  private[engine] def tableSource(name: String, fullName: String): TableSource =
+    remoteTables.synchronized(remoteTables.get(fullName)) match
+      case Some(t) =>
+        withFolderFiles(t)
+      case None =>
+        val found = catalog
+          .lookup(name, fullName)
+          .orElse(sources.tableSource(name, fullName))
+          .getOrElse {
+            throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${fullName}")
+          }
+        tableListener(found)
+        val table =
+          found match
+            case p: ParquetSource if p.isRemote =>
+              remoteTables.synchronized(remoteTables.getOrElseUpdate(fullName, p))
+            case other =>
+              other
+        withFolderFiles(table)
 
   /** The source of a file path */
   private[engine] def fileSource(path: String): TableSource = withFolderFiles(
     sources
       .fileSource(path)
       .getOrElse {
-        throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported file format: ${path}")
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Unsupported file format: ${path}. The wvlet engine reads Parquet, CSV, TSV, and " +
+              "JSON files, and folders of Parquet files"
+          )
       }
   )
 
@@ -756,6 +1039,18 @@ class Planner(
     */
   private def withFolderFiles(s: TableSource): TableSource =
     pinned(s) match
+      case d: DeletedLogTable =>
+        d.planned(
+          enabled(Optimization.LStoreDeleteFileScans),
+          enabled(Optimization.LogCatalogPruning),
+          enabled(Optimization.LStoreMergedDeleteKeys),
+          enabled(Optimization.LStoreHiddenRows)
+        )
+      case l: LogTable if l.catalogStats && !enabled(Optimization.LogCatalogPruning) =>
+        withFolderFiles(l.withoutCatalogStats)
+      case l: LogTable if l.mapsColumns =>
+        // Read by column id, file by file: uni's dataset reader would match columns by name
+        l
       case p: ParquetSource =>
         val folders =
           if enabled(Optimization.FolderFileScans) then
@@ -784,18 +1079,26 @@ class Planner(
       v: Values,
       columnNames: Option[List[wvlet.lang.model.DataType.NamedType]]
   ): (Schema, Batch) =
-    val binder                  = Binder(this, BindScope(Schema.empty))
-    val rows: List[List[VExpr]] = v
+    val binder                        = Binder(this, BindScope(Schema.empty))
+    val items: List[List[Expression]] = v
       .rows
       .map {
         case a: ArrayConstructor =>
-          a.values.map(binder.bind)
+          a.values
         case r: RowConstructor =>
-          r.values.map(binder.bind)
+          r.values
         case other =>
-          List(binder.bind(other))
+          List(other)
       }
-    val width                     = rows.headOption.map(_.size).getOrElse(0)
+    val rows: List[List[VExpr]] = items.map(_.map(binder.bind))
+    // Without rows, the columns are the declared ones
+    val declared =
+      v.schema match
+        case s: wvlet.lang.model.DataType.SchemaType if s.columnTypes.nonEmpty =>
+          s.columnTypes
+        case _ =>
+          columnNames.getOrElse(Nil)
+    val width                     = rows.headOption.map(_.size).getOrElse(declared.size)
     val names: IndexedSeq[String] = (0 until width).map { i =>
       columnNames
         .flatMap(_.lift(i))
@@ -810,13 +1113,29 @@ class Planner(
         .getOrElse(s"col${i}")
     }
     val types = (0 until width).map { i =>
-      val t = rows.map(_(i).ptype).reduceOption(PType.common).getOrElse(PType.Null)
+      val t =
+        if rows.nonEmpty then
+          ScalarFunctions.valueType(rows.map(_(i).ptype))
+        else if declared(i).dataType.isResolved then
+          PType.fromDataType(declared(i).dataType)
+        else
+          PType.Null
       if t == PType.Null then
         PType.Int32
       else
         t
     }
-    val schema = Schema(names.indices.map(i => Field(names(i), types(i))))
+    val schema = Schema(
+      names
+        .indices
+        .map(i =>
+          Field(
+            names(i),
+            types(i),
+            narrow = commonNarrow(items.map(r => binder.narrowTypeOf(r(i))))
+          )
+        )
+    )
     val one    = Batch.ofRows(1)
     val values = rows.map(r =>
       r.zipWithIndex.map((e, i) => ValueOps.cast(e.eval(one).get(0), e.ptype, types(i)))
@@ -992,7 +1311,7 @@ class Planner(
         i
       }
     val others    = schema.fields.indices.filterNot(targets.contains)
-    val valueType = targets.map(schema(_).ptype).reduce(PType.common)
+    val valueType = targets.map(schema(_).ptype).reduce(PType.commonValue)
     val outSchema = Schema(
       others.map(schema(_)).map(_.noQualifier) ++
         IndexedSeq(
@@ -1029,7 +1348,7 @@ class Planner(
       s.having.foreach(h => r = Filter(r, h.filterExpr, h.span))
     r = Project(r, s.selectItems, s.span)
     if s.orderBy.nonEmpty then
-      r = Sort(r, s.orderBy.toList, s.span)
+      r = Sort(r, s.orderBy.toList, s.span, readsInput = true)
     s.limit
       .foreach {
         case l: LongLiteral =>
@@ -1075,13 +1394,19 @@ class Planner(
 
   /** SQL text of an expression, with the whitespace inside its string literals kept */
   private[plan] def sqlText(e: Expression): String =
+    def print(dbType: DBType): String = SqlGenerator(
+      CodeFormatterConfig(sqlDBType = dbType, fitToLine = true, maxLineWidth = 10000)
+    ).print(e)
     try
-      SqlGenerator(
-        CodeFormatterConfig(sqlDBType = DBType.DuckDB, fitToLine = true, maxLineWidth = 10000)
-      ).print(e)
+      print(DBType.DuckDB)
     catch
       case _: Exception =>
-        e.toString
+        // DuckDB SQL refuses user-defined function calls, which only the Wvlet dialect prints
+        try
+          print(DBType.Wvlet)
+        catch
+          case _: Exception =>
+            e.toString
 
   private[plan] def isStar(e: Expression): Boolean =
     e match
@@ -1106,14 +1431,23 @@ class Planner(
         .indices
         .foreach { i =>
           val f = visibleFields(i)
-          if !isHidden(f) && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q))) then
-            exprs += ColRef(binder.scope.offset + i, f.ptype, f.name)
-            fields += f
+          starName(f, qualifier).foreach { name =>
+            exprs += ColRef(binder.scope.offset + i, f.ptype, name)
+            fields += f.withName(name)
+          }
         }
     items.foreach {
       // `select *` of a parsed SQL subquery
       case s: SingleColumn if isStar(s.expr) =>
         expandStar(None)
+      // Without an input of the name, the binder reports it
+      case SingleColumn(_, DotRef(q: Identifier, _: Wildcard, _, _), _)
+          if binder
+            .scope
+            .schema
+            .fields
+            .exists(_.qualifiers.exists(_.equalsIgnoreCase(q.leafName))) =>
+        expandStar(Some(q.leafName))
       case a: AllColumns =>
         val qualifier =
           a.nameExpr match
@@ -1127,19 +1461,43 @@ class Planner(
       case attr =>
         val e = binder.bind(attr)
         exprs += e
-        val qualifiers =
+        val input =
           e match
             case c: ColRef
                 if c.index - binder.scope.offset >= 0 &&
                   c.index - binder.scope.offset < binder.scope.width =>
-              binder.scope.schema(c.index - binder.scope.offset).qualifiers
+              Some(binder.scope.schema(c.index - binder.scope.offset))
             case _ =>
-              Nil
-        fields += Field(nameOf(attr), e.ptype, qualifiers)
+              None
+        fields +=
+          Field(
+            nameOf(attr),
+            e.ptype,
+            input.map(_.qualifiers).getOrElse(Nil),
+            input.exists(_.variant),
+            binder.narrowTypeOf(attr)
+          )
     }
-    (exprs.result(), fields.result())
+    (exprs.result(), oneInput(fields.result()))
 
   end bindItems
+
+  /**
+    * In SQL, a select list is one input of the query that reads it: its outputs of the same name
+    * share their qualifiers, so that reading the name is not ambiguous
+    */
+  private def oneInput(fields: IndexedSeq[Field]): IndexedSeq[Field] =
+    val groups = fields.groupBy(_.name.toLowerCase)
+    if !sqlNames || groups.size == fields.size then
+      fields
+    else
+      fields.map { f =>
+        val same = groups(f.name.toLowerCase)
+        if same.size == 1 then
+          f
+        else
+          f.copy(qualifiers = same.flatMap(_.qualifiers).distinct.toList)
+      }
 
   /** Whether a projection aggregates (its input is a grouping, or an item is an aggregate) */
   private[engine] def isAggregation(child: Relation, items: List[Attribute]): Boolean =
@@ -1156,7 +1514,12 @@ class Planner(
 
   private def isUnnest(name: NameExpr): Boolean = name.leafName.equalsIgnoreCase("unnest")
 
-  /** unnest(...) as a relation, with its alias */
+  /** DuckDB's table functions that return the elements of the function's list as rows */
+  private[engine] def isSeries(name: NameExpr): Boolean = Set("range", "generate_series").contains(
+    name.fullName.toLowerCase
+  )
+
+  /** unnest(...), range(...), or generate_series(...) as a relation, with its alias */
   private[engine] def unnestCall(
       r: Relation
   ): Option[(TableFunctionCall, Option[AliasedRelation])] =
@@ -1165,9 +1528,10 @@ class Planner(
         Some((unnestOf(u), None))
       case a @ AliasedRelation(u: Unnest, _, _, _) if !u.withOrdinality =>
         Some((unnestOf(u), Some(a)))
-      case t: TableFunctionCall if isUnnest(t.name) =>
+      case t: TableFunctionCall if isUnnest(t.name) || isSeries(t.name) =>
         Some((t, None))
-      case a @ AliasedRelation(t: TableFunctionCall, _, _, _) if isUnnest(t.name) =>
+      case a @ AliasedRelation(t: TableFunctionCall, _, _, _)
+          if isUnnest(t.name) || isSeries(t.name) =>
         Some((t, Some(a)))
       case _ =>
         None
@@ -1183,7 +1547,9 @@ class Planner(
         unnestArg(t.child)
       case f: FunctionApply if f.window.isEmpty && Binder.functionName(f) == "unnest" =>
         f.args match
-          case List(a) =>
+          case List(a)
+              if !a.isDistinct && a.orderBy.isEmpty && f.filter.isEmpty &&
+                f.columnAliases.isEmpty =>
             Some(a.value)
           case _ =>
             throw StatusCode.NOT_IMPLEMENTED.newException("unnest expects a single list argument")
@@ -1200,13 +1566,19 @@ class Planner(
       alias: Option[AliasedRelation]
   ): (IndexedSeq[VExpr], IndexedSeq[Field]) =
     val binder = Binder(this, BindScope(schema))
-    val lists  = call.args.map(a => binder.bind(a.value)).toIndexedSeq
+    val lists  =
+      if isSeries(call.name) then
+        val list = FunctionApply(call.name, call.args, None, span = call.span)
+        IndexedSeq(binder.bind(list))
+      else
+        call.args.map(a => binder.bind(a.value)).toIndexedSeq
     val names  = alias.flatMap(_.columnNames).map(_.map(_.name.name)).getOrElse(Nil)
     val q      = alias.map(_.alias.leafName).toList
+    val column = call.name.leafName.toLowerCase
     val fields = lists
       .indices
       .map { i =>
-        Field(names.lift(i).getOrElse("unnest"), Binder.listElementType(lists(i)), q)
+        Field(names.lift(i).getOrElse(column), unnestedType(lists(i)), q)
       }
     (lists, fields)
 
@@ -1228,21 +1600,43 @@ class Planner(
     }
     val binder = Binder(this, BindScope(schema))
     val bound  = replaced.map(r => bindItems(binder, List(r)))
-    val exprs  = bound.flatMap(_._1).toIndexedSeq
     val fields = bound.flatMap(_._2).toIndexedSeq
     val isList =
       items
         .zip(bound)
         .flatMap((item, b) => Seq.fill(b._2.size)(unnestArg(item).isDefined))
         .toIndexedSeq
+    val exprs = bound
+      .flatMap(_._1)
+      .toIndexedSeq
+      .zip(isList)
+      .map {
+        case (c: ColRef, true) if schema(c.index).narrow.contains(Field.UnsignedLongs) =>
+          CastExpr(c, PType.ListT(PType.UInt64))
+        case (e, _) =>
+          e
+      }
     (exprs, fields, fields.indices.filter(isList))
+
+  end bindUnnestItems
 
   /** The element field of the list item at position i of [[bindUnnestItems]] */
   private[engine] def unnestElementField(
       exprs: IndexedSeq[VExpr],
       fields: IndexedSeq[Field],
       i: Int
-  ): Field = fields(i).copy(ptype = Binder.listElementType(exprs(i)))
+  ): Field = fields(i).copy(ptype = unnestedType(exprs(i)))
+
+  private def unnestedType(list: VExpr): PType =
+    list.ptype match
+      // A struct would unnest to a column per field, not to rows
+      case _: PType.StructT =>
+        throw StatusCode.NOT_IMPLEMENTED.newException("unnest of a struct is not supported")
+      // A list of only NULLs
+      case PType.ListT(PType.Null) =>
+        PType.Null
+      case _ =>
+        Binder.listElementType(list)
 
   /**
     * Bind expressions over an input of schema `schema`. When they contain window functions, the
@@ -1352,8 +1746,9 @@ class Planner(
 
   /**
     * The output of adding (or, with `prepend`, prepending) the bound new columns `exprs` / `fields`
-    * to an input of schema `input`: a new column with an existing name replaces it in place, and
-    * input columns are read at their positions (which a window evaluation keeps)
+    * to an input of schema `input`: a new column with an existing name replaces it in place (see
+    * `AddedColumns`), and input columns are read at their positions (which a window evaluation
+    * keeps)
     */
   private[engine] def columnEditItems(
       input: Schema,
@@ -1364,13 +1759,15 @@ class Planner(
     val existing = input
       .fields
       .indices
-      .map { i =>
+      .flatMap { i =>
         val f = input(i)
         val k = fields.indexWhere(_.name.equalsIgnoreCase(f.name))
-        if k >= 0 then
-          (exprs(k), fields(k))
+        if k < 0 then
+          Some((ColRef(i, f.ptype, f.name), f))
         else
-          (ColRef(i, f.ptype, f.name), f)
+          Option.when(input.fields.indexWhere(_.name.equalsIgnoreCase(f.name)) == i) {
+            (exprs(k), fields(k))
+          }
       }
     val added = fields
       .indices
@@ -1391,34 +1788,61 @@ class Planner(
     val drops = e.columnNames.map(_.leafName.toLowerCase).toSet
     input.fields.indices.filter(i => !drops.contains(input(i).name.toLowerCase))
 
+  // (name, own, merged) in lower case: the USING key `name` of the input `own`, which a column of the
+  // input `merged` stands for
+  private val mergedKeys = mutable.HashSet.empty[(String, String, String)]
+
+  private[plan] def recordMergedKey(name: String, own: String, merged: String): Unit =
+    mergedKeys += ((name.toLowerCase, own.toLowerCase, merged.toLowerCase))
+
+  /** The other inputs whose USING keys the column at `i` of `input` stands for */
+  private[plan] def ownersOf(input: Schema, i: Int): Seq[String] =
+    val f                                              = input(i)
+    def isMerged(own: String, merged: String): Boolean = mergedKeys.contains(
+      (f.name.toLowerCase, own.toLowerCase, merged.toLowerCase)
+    )
+    input
+      .fields
+      .filter(_.name.equalsIgnoreCase(s"${BindScope.UsingKeyPrefix}${f.name}"))
+      .flatMap(_.qualifiers)
+      .filter(own => f.qualifiers.isEmpty || f.qualifiers.exists(isMerged(own, _)))
+
+  /**
+    * The columns of `input` that rename and shift can name, once each of `items` is known to name
+    * at most one. Hidden columns have no name
+    */
+  private def inputColumns(input: Schema, items: List[NameExpr]): List[InputColumn] =
+    val hasOwnKeys = input.fields.exists(f => isUsingKey(f.name))
+    val columns    =
+      input
+        .fields
+        .zipWithIndex
+        .map { (f, i) =>
+          if isHidden(f) then
+            InputColumn("")
+          else if hasOwnKeys then
+            InputColumn(f.name, f.qualifiers ++ ownersOf(input, i))
+          else
+            InputColumn(f.name, f.qualifiers)
+        }
+        .toList
+    InputColumn.checkAmbiguity(items, columns)
+    InputColumn.checkQualifiedNames(items, columns)
+    columns
+
   /** The input columns of `r` under their new names */
   private[engine] def renameSchema(input: Schema, r: RenameColumnsFromRelation): Schema =
-    val renames =
-      r.columnAliases
-        .map { a =>
-          val from =
-            a.expr match
-              case i: Identifier =>
-                i.leafName
-              case d: DotRef =>
-                d.name.leafName
-              case other =>
-                other.toString
-          from.toLowerCase -> a.nameExpr.leafName
-        }
-        .toMap
-    input.mapFields(f => renames.get(f.name.toLowerCase).map(f.withName).getOrElse(f))
+    val newNames = r.newNames(inputColumns(input, r.renames.map(_._1)))
+    Schema(
+      input
+        .fields
+        .zipWithIndex
+        .map((f, i) => newNames.get(i).map(n => f.withName(n.leafName)).getOrElse(f))
+    )
 
   /** The positions of the input columns in the order `s` shifts them to */
   private[engine] def shiftIndexes(input: Schema, s: ShiftColumns): IndexedSeq[Int] =
-    val names         = s.shiftItems.map(_.leafName.toLowerCase)
-    val idx           = input.fields.indices
-    val (moved, rest) = idx.partition(i => names.contains(input(i).name.toLowerCase))
-    val ordered       = names.flatMap(n => moved.find(i => input(i).name.toLowerCase == n))
-    if s.isLeftShift then
-      ordered.toIndexedSeq ++ rest
-    else
-      rest ++ ordered
+    s.shift(inputColumns(input, s.shiftItems)).toIndexedSeq
 
   /** The rows of DESCRIBE over a relation of schema `input`: the name and type of each column */
   private[engine] def describeRows(input: Schema): (Schema, Batch) =
@@ -1506,6 +1930,27 @@ private[engine] enum SubqueryConjunct:
   def sub: Relation
 
 object Planner extends PhysicalWalkers:
+  /**
+    * The name by which a table reference may mean a CTE, in lower case. A qualified name, such as
+    * `raw.orders`, is always a table
+    */
+  private[engine] def cteNameOf(r: Relation): Option[String] =
+    r match
+      case t: TableRef if t.name.nameParts.size == 1 =>
+        Some(t.name.leafName.toLowerCase)
+      case t: TableScan if t.name.schema.isEmpty =>
+        Some(t.name.name.toLowerCase)
+      case _ =>
+        None
+
+  /** Whether `e` runs a query of its own */
+  private[engine] def hasSubquery(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions {
+      case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
+        found = true
+    }
+    found
 
   /**
     * An aggregation input `rest` filtered by `target in (sub)`, whose subquery aggregates the rows

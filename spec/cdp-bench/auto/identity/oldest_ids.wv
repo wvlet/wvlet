@@ -1,0 +1,11 @@
+-- Each component's identifier seen first, the smallest on a tie: its persistent id
+model cdp_auto_oldest_ids with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_map as m
+  | join cdp_auto_first_seen as f on m.node = f.node
+  | select m.component_id as component_id, m.node as persistent_id,
+      row_number() over (partition by m.component_id order by f.first_seen_sec, m.node) as pos
+  | where pos = 1
+  | select component_id, persistent_id
+}

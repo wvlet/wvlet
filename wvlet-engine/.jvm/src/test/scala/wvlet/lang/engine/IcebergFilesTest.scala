@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
@@ -143,6 +144,28 @@ class IcebergFilesTest extends UniTest:
     )
     splitIds(src, exact).flatten.sorted shouldBe (4090L until 4100L)
     ids(src, exact).sorted shouldBe (4090L until 4100L)
+  }
+
+  test("filter a binary column of an Iceberg table as text with binaryAsString") {
+    val dir = root.resolve("binary")
+    clean(dir)
+    val schema = Schema(IndexedSeq(Field("id", PType.Int64), Field("b", PType.BinaryT)))
+    def batch(id: Long): Seq[Batch] = Seq(
+      Batch(
+        Array[Vec](
+          ObjVec(PType.Int64, Array[AnyRef](Long.box(id)), null),
+          ObjVec(PType.BinaryT, Array[AnyRef](Blob.wrap(s"b${id}".getBytes("UTF-8"))), null)
+        ),
+        1
+      )
+    )
+    IcebergWriter.create(dir.toString, schema, batch(1), Map.empty)
+    IcebergWriter.append(dir.toString, schema, batch(2))
+    val src = ParquetSource("t", dir.toString, binaryAsString = true).withoutIcebergRowGroups
+    src.schema.types shouldBe IndexedSeq(PType.Int64, PType.Str)
+    src.canRowFilterOn("b") shouldBe true
+    val spec = ScanSpec(Some(Seq("id")), rowFilter = Some(ParquetFilter.col("b") === "b2"))
+    splitIds(src, spec).flatten shouldBe Seq(2L)
   }
 
   test("split an Iceberg table of plain files into their row groups") {

@@ -1,0 +1,29 @@
+-- The identifiers of each source row: a CRM record, or a customer and device pair of the events
+model cdp_auto_identity_ids with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_crm
+  | select 'r:' + customer_id as row_id, 'customer_id' as key_type, 'c:' + customer_id as node
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select 'r:' + customer_id as row_id, 'email' as key_type, 'e:' + email as node
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'r:' + customer_id as row_id, 'phone' as key_type, 'p:' + phone as node
+  }
+  concat {
+    from cdp_auto_identity_pairs
+    | where customer_id is not null
+    | select 'v:' + customer_id + '|' + anonymous_id as row_id, 'customer_id' as key_type,
+        'c:' + customer_id as node
+  }
+  concat {
+    from cdp_auto_identity_pairs
+    | where anonymous_id is not null
+    | select 'v:' + customer_id + '|' + anonymous_id as row_id, 'anonymous_id' as key_type,
+        'd:' + anonymous_id as node
+  }
+}

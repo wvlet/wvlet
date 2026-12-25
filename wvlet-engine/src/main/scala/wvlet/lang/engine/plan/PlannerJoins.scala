@@ -53,7 +53,7 @@ trait PlannerJoins:
   ): (List[Relation], List[Expression]) =
     r match
       // A lateral unnest needs its left input: plan it as one leaf
-      case j: Join if isInnerJoin(j) && unnestCall(j.right).isEmpty =>
+      case j: Join if isInnerJoin(j) && lateralCall(j.right).isEmpty =>
         val (l, lc)  = flattenJoins(j.left, split)
         val (rr, rc) = flattenJoins(j.right, split)
         val cond     =
@@ -69,10 +69,20 @@ trait PlannerJoins:
         (List(other), Nil)
 
   /**
+    * The call of the right input `r` of a join, when it may read the left input. A series that
+    * reads no column is a table like any other, which every join takes
+    */
+  private[engine] def lateralCall(
+      r: Relation
+  ): Option[(TableFunctionCall, Option[AliasedRelation])] = unnestCall(r).filterNot((call, _) =>
+    isSeries(call.name) && !call.args.exists(a => readsName(a.value))
+  )
+
+  /**
     * A lateral unnest on the right of `j` (join ... unnest(left.column)): its call and alias,
     * whether it keeps left rows without elements (LEFT JOIN ... ON true), and its ON conjuncts
     */
-  private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = unnestCall(j.right)
+  private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = lateralCall(j.right)
     .map { (call, alias) =>
       val conds =
         (
@@ -101,14 +111,23 @@ trait PlannerJoins:
       Planner.LateralUnnest(call, alias, outer, conds)
     }
 
+  private def readsName(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions { case _: NameExpr =>
+      found = true
+    }
+    found
+
   private[engine] def isTrueLiteral(e: Expression): Boolean = e.isInstanceOf[TrueLiteral]
 
   /**
     * Replace uncorrelated scalar subqueries with NULL, for deciding which inputs a condition reads
-    * without evaluating the subqueries
+    * without evaluating the subqueries. Those [[joinsScalarSubquery]] keeps stay, so that their
+    * conditions join them
     */
   private[engine] def withoutScalarSubqueries(e: Expression): Expression = e.transformExpression {
-    case s: SubQueryExpression if !isCorrelated(s.query, Schema.empty) =>
+    case s: SubQueryExpression
+        if !isCorrelated(s.query, Schema.empty) && !joinsScalarSubquery(s.query) =>
       NullLiteral(s.span)
   }
 
@@ -134,30 +153,36 @@ trait PlannerJoins:
     visit(e)
     found
 
-  private[engine] def hasSubquery(e: Expression): Boolean =
-    var found = false
-    e.traverseExpressions {
-      case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
-        found = true
-    }
-    found
+  private[engine] def hasSubquery(e: Expression): Boolean = Planner.hasSubquery(e)
 
   /** Whether a condition over the inputs of a join tree (by schema) references input i */
   private[engine] def referencesInput(c: Expression, inputs: List[Schema], i: Int): Boolean =
     // A condition references input i when it does not bind without it
     val others = inputs.indices.filter(_ != i).map(inputs(_)).foldLeft(Schema.empty)(_ ++ _)
-    !bindsIn(c, others) && bindsIn(c, inputs(i) ++ others)
+    !bindsBeside(c, others, inputs(i)) && bindsIn(c, inputs(i) ++ others)
+
+  /**
+    * [[bindsIn]] for one input of a join beside the `other` one, whose name hides a column of the
+    * same name: `b.id` is the column id of the input b, not a field of a column b in `side`
+    */
+  private[engine] def bindsBeside(e: Expression, side: Schema, other: => Schema): Boolean =
+    def isFieldOf(q: Identifier, name: NameExpr): Boolean =
+      val scope = BindScope(side)
+      scope.find(Some(q.leafName), name.leafName).isEmpty && scope.find(None, q.leafName).isDefined
+    var namesOther = false
+    e.traverseExpressions { case DotRef(q: Identifier, name, _, _) =>
+      if !namesOther && isFieldOf(q, name) then
+        namesOther = BindScope(other).find(Some(q.leafName), name.leafName).isDefined
+    }
+    !namesOther && bindsIn(e, side)
 
   private[plan] def isEquiBetween(c: Expression, left: Schema, right: Schema): Boolean =
+    def inLeft(e: Expression)  = bindsBeside(e, left, right)
+    def inRight(e: Expression) = bindsBeside(e, right, left)
     c match
       case eq: Eq =>
-        (
-          bindsIn(eq.left, left) && !bindsIn(eq.left, right) && bindsIn(eq.right, right) &&
-            !bindsIn(eq.right, left)
-        ) || (
-          bindsIn(eq.right, left) && !bindsIn(eq.right, right) && bindsIn(eq.left, right) &&
-            !bindsIn(eq.left, left)
-        )
+        (inLeft(eq.left) && !inRight(eq.left) && inRight(eq.right) && !inLeft(eq.right)) ||
+        (inLeft(eq.right) && !inRight(eq.right) && inRight(eq.left) && !inLeft(eq.left))
       case _ =>
         false
 
@@ -167,7 +192,7 @@ trait PlannerJoins:
       right: Schema
   ): (Expression, Expression) =
     c match
-      case eq: Eq if bindsIn(eq.left, left) && bindsIn(eq.right, right) =>
+      case eq: Eq if bindsBeside(eq.left, left, right) && bindsBeside(eq.right, right, left) =>
         (eq.left, eq.right)
       case eq: Eq =>
         (eq.right, eq.left)
@@ -207,7 +232,32 @@ trait PlannerJoins:
       case u: JoinOnTheSameColumns =>
         Some(u.columns.map(_.leafName))
       case _: NaturalJoin =>
-        Some(left.names.filter(n => right.names.exists(_.equalsIgnoreCase(n))).toList)
+        val keys =
+          left.names.filter(n => !isUsingKey(n) && right.names.exists(_.equalsIgnoreCase(n))).toList
+        if keys.isEmpty then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("A NATURAL join needs a column that both inputs have")
+        def fieldsOf(s: Schema, key: String): Seq[Field] = s
+          .fields
+          .filter(_.name.equalsIgnoreCase(key))
+        for key <- keys do
+          val (l, r) = (fieldsOf(left, key), fieldsOf(right, key))
+          if l.size > 1 || r.size > 1 then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"A NATURAL join on ${key}, which an input has twice, is not supported by the wvlet engine yet"
+              )
+          l.head
+            .qualifiers
+            .find(q => r.head.qualifiers.exists(_.equalsIgnoreCase(q)))
+            .foreach { q =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Both inputs of a NATURAL join are named ${q}: give one an alias")
+            }
+        Some(keys)
       case _ =>
         None
 
@@ -343,22 +393,79 @@ trait PlannerJoins:
         case _ =>
           castExpr(ColRef(li, lf.ptype, lf.name), t)
     }
+    // The merged key has a value where an input without a matching row has NULL, so the key of that
+    // input is a column of its own, for the names of the input that the query reads it by
+    def ownNames(f: Field, isNullable: Boolean): List[String] =
+      if isNullable then
+        readQualifiers(f)
+      else
+        Nil
+    val ownKeys = keyIdx.map { (li, ri) =>
+      (
+        ownNames(left.schema(li), kind == JoinKind.Right || kind == JoinKind.Full),
+        ownNames(right.schema(ri), kind == JoinKind.Left || kind == JoinKind.Full)
+      )
+    }
     val keyFields = keyIdx
-      .zip(keyExprs)
-      .map { case ((li, ri), e) =>
+      .lazyZip(keyExprs)
+      .lazyZip(ownKeys)
+      .map { case ((li, ri), e, (lq, rq)) =>
         Field(
           left.schema(li).name,
           e.ptype,
-          left.schema(li).qualifiers ++ right.schema(ri).qualifiers
+          left.schema(li).qualifiers.diff(lq) ++ right.schema(ri).qualifiers.diff(rq),
+          narrow =
+            kind match
+              case JoinKind.Right =>
+                right.schema(ri).narrow
+              case JoinKind.Full =>
+                commonNarrow(Seq(left.schema(li).narrow, right.schema(ri).narrow))
+              case _ =>
+                left.schema(li).narrow
         )
       }
-    val leftRest  = left.schema.fields.indices.filterNot(i => keyIdx.exists(_._1 == i))
-    val rightRest = right.schema.fields.indices.filterNot(i => keyIdx.exists(_._2 == i))
-    val exprs     =
-      keyExprs ++ leftRest.map(i => ColRef(i, left.schema(i).ptype, left.schema(i).name)) ++
-        rightRest.map(i => ColRef(lw + i, right.schema(i).ptype, right.schema(i).name))
-    val fields = keyFields ++ leftRest.map(left.schema(_)) ++ rightRest.map(right.schema(_))
-    builder.project(join, exprs.toIndexedSeq, Schema(fields.toIndexedSeq))
+    // The columns of one input, whose key is left out unless the query reads it as its own
+    def inputColumns(s: Schema, offset: Int, keys: Map[Int, List[String]]) = s
+      .fields
+      .zipWithIndex
+      .flatMap { (f, i) =>
+        val ref = ColRef(offset + i, f.ptype, f.name): VExpr
+        keys.get(i) match
+          case None =>
+            Some(ref -> f)
+          case Some(Nil) =>
+            None
+          case Some(names) =>
+            Some(
+              ref ->
+                Field(s"${BindScope.UsingKeyPrefix}${f.name}", f.ptype, names, f.variant, f.narrow)
+            )
+      }
+    val columns =
+      keyExprs.zip(keyFields) ++
+        inputColumns(left.schema, 0, keyIdx.map(_._1).zip(ownKeys.map(_._1)).toMap) ++
+        inputColumns(right.schema, lw, keyIdx.map(_._2).zip(ownKeys.map(_._2)).toMap)
+    // What a flow join equates with an input's own key still reads as one column with the merged key
+    keyFields
+      .zip(ownKeys)
+      .foreach { case (f, (lq, rq)) =>
+        for
+          own    <- lq ++ rq
+          merged <- f.qualifiers
+        do
+          equateLike(f.name, own, merged)
+      }
+    keyFields
+      .zip(ownKeys)
+      .zip(keyIdx)
+      .foreach { case ((f, (lq, rq)), (li, ri)) =>
+        for
+          own    <- lq ++ rq ++ ownersOf(left.schema, li) ++ ownersOf(right.schema, ri)
+          merged <- f.qualifiers
+        do
+          recordMergedKey(f.name, own, merged)
+      }
+    builder.project(join, columns.map(_._1).toIndexedSeq, Schema(columns.map(_._2).toIndexedSeq))
 
   end usingJoin
 
@@ -382,12 +489,14 @@ trait PlannerJoins:
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(s"Unsupported ASOF join condition: ${other}")
-    val conds       = conjuncts(condExpr)
-    val (eqs, rest) = conds.partition(c => isEquiBetween(c, left, right))
+    val conds                  = conjuncts(condExpr)
+    val (eqs, rest)            = conds.partition(c => isEquiBetween(c, left, right))
+    def inLeft(e: Expression)  = bindsBeside(e, left, right)
+    def inRight(e: Expression) = bindsBeside(e, right, left)
     def sides(l: Expression, r: Expression): Option[Boolean] =
-      if bindsIn(l, left) && !bindsIn(l, right) && bindsIn(r, right) then
+      if inLeft(l) && !inRight(l) && inRight(r) then
         Some(true)
-      else if bindsIn(r, left) && !bindsIn(r, right) && bindsIn(l, right) then
+      else if inLeft(r) && !inRight(r) && inRight(l) then
         Some(false)
       else
         None

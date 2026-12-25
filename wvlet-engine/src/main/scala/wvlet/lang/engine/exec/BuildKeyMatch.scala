@@ -43,9 +43,9 @@ final class BuildKeyMatch(val sources: IndexedSeq[BuildKeyMatch.Source]) extends
   @volatile
   private var off = false
 
-  def ptype: PType = PType.Bool
-  def sig: String  =
-    s"build_key_match(${sources.map(_.keys.map(_.sig).mkString("[", ",", "]")).mkString(",")})"
+  def ptype: PType    = PType.Bool
+  def display: String =
+    s"build_key_match(${sources.map(_.keys.map(_.display).mkString("[", ",", "]")).mkString(",")})"
 
   // What it keeps depends on the builds and on the rows seen so far: it equals only itself
   def id: ExprId = ExprId.of("build_key_match", ptype, IdKey.reference(this))

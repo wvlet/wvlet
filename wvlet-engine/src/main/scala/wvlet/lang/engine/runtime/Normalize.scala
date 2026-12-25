@@ -17,6 +17,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 
@@ -69,7 +70,7 @@ object FactorOr extends Rule:
     */
   private[runtime] def conjuncts(e: VExpr): List[VExpr] =
     e match
-      case AndExpr(Compare(CmpOp.Ge, x, _), Compare(CmpOp.Le, y, _)) if x.sig == y.sig =>
+      case AndExpr(Compare(CmpOp.Ge, x, _), Compare(CmpOp.Le, y, _)) if x.id == y.id =>
         List(e)
       case AndExpr(l, r) =>
         conjuncts(l) ++ conjuncts(r)
@@ -99,12 +100,12 @@ object FactorOr extends Rule:
     e match
       case o: OrExpr =>
         val branches = disjuncts(o).map(conjuncts)
-        val common   = branches.map(_.map(_.sig).toSet).reduce(_ intersect _)
+        val common   = branches.map(_.map(ValueId.key).toSet).reduce(_ intersect _)
         if common.isEmpty then
           None
         else
-          val commonExprs = branches.head.filter(c => common.contains(c.sig))
-          val rest        = branches.map(_.filterNot(c => common.contains(c.sig)))
+          val commonExprs = branches.head.filter(c => common.contains(ValueId.key(c)))
+          val rest        = branches.map(_.filterNot(c => common.contains(ValueId.key(c))))
           if rest.exists(_.isEmpty) then
             Some(commonExprs)
           else

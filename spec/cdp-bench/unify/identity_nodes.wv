@@ -1,0 +1,36 @@
+-- ---------------------------------------------------------------------------------------------
+-- Identity: a graph of typed keys, `c:` customer id, `d:` device (anonymous) id, `e:` email,
+-- `p:` phone. Edges link a customer to its email and phone (CRM) and a device to the customer it
+-- was seen with (events). A component is named by its smallest node, so a component with a
+-- customer is named `c:<customer_id>`. Components come from min-label propagation over a fixed
+-- number of rounds; identity_conflicts lists the edges whose ends still disagree and must be empty.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_identity_nodes = {
+  from cdp_crm
+  | select 'customer_id' as key_type, customer_id as key_value, 'c:' + customer_id as node
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select distinct 'email' as key_type, email as key_value, 'e:' + email as node
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select distinct 'phone' as key_type, phone as key_value, 'p:' + phone as node
+  }
+  -- Customers seen in events but missing from the CRM
+  concat {
+    from cdp.main.events as e
+    | left join cdp_crm as c on e.customer_id = c.customer_id
+    | where e.customer_id is not null and c.customer_id is null
+    | select distinct 'customer_id' as key_type, e.customer_id as key_value,
+        'c:' + e.customer_id as node
+  }
+  concat {
+    from cdp.main.events
+    | where anonymous_id is not null
+    | select distinct 'anonymous_id' as key_type, anonymous_id as key_value,
+        'd:' + anonymous_id as node
+  }
+}

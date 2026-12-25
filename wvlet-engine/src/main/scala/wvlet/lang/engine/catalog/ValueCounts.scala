@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.expr.Kernels
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.*
 
@@ -63,10 +64,14 @@ final class ValueCounts(
       None
     else
       // The join search asks for the same conditions many times per query
-      estimates.computeIfAbsent(cond.sig, _ => evaluate(cond))
+      ValueId.of(cond) match
+        case Some(id) =>
+          estimates.computeIfAbsent(id, _ => evaluate(cond))
+        case None =>
+          evaluate(cond)
 
-  // Estimates by condition signature (conditions over one string column and constants only)
-  private val estimates = java.util.concurrent.ConcurrentHashMap[String, Option[Double]]()
+  // Estimates by condition (conditions over one string column and constants only)
+  private val estimates = java.util.concurrent.ConcurrentHashMap[ValueId, Option[Double]]()
 
   private def evaluate(cond: VExpr): Option[Double] =
     val n      = values.length

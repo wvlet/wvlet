@@ -1,4 +1,4 @@
--- Column aggregation methods documented in website/docs/syntax/index.md.
+-- Column aggregation methods documented in website/docs/syntax/query-syntax.md.
 -- The column is the receiver (product.count_distinct), not an argument of _ (_.count_distinct(product))
 val sales(store_id, amount, product) = [
   [1, 10, "A"],

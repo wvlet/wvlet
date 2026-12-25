@@ -15,9 +15,11 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue.*
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
@@ -30,18 +32,38 @@ import scala.util.Random
   * processes must read every seq as the model does.
   */
 class LogCatalogModelTest extends UniTest:
+  protected def newStorage(): LogStorage = MemoryLogStorage()
+
   import LogCatalogModelTest.*
 
   test("should decide and read every seq as a naive model does") {
-    for seed <- 1 to 25 do
+    run(1 to 25, compacting = false)
+  }
+
+  test("should decide and read as the model does with roots, reopened processes, and small sets") {
+    run(101 to 112, compacting = true)
+  }
+
+  private def run(seeds: Seq[Int], compacting: Boolean): Unit =
+    // The processes take turns in one thread, so the wait of contended committers has no use
+    def process(storage: LogStorage): LogCatalog =
+      val c = LogCatalog.open(storage, backoff = CommitBackoff.none)
+      c.rootSetFiles = 3
+      c
+    for seed <- seeds do
       val rnd     = Random(seed)
-      val storage = MemoryLogStorage()
-      val procs   = Seq(LogCatalog.create(storage), LogCatalog.open(storage))
-      var model   = Vector(NState.empty)
+      val storage = newStorage()
+      LogCatalog.create(storage)
+      val procs = scala.collection.mutable.ArrayBuffer(process(storage), process(storage))
+      var model = Vector(NState.empty)
       for step <- 1 to 50 do
         val proc = procs(rnd.nextInt(procs.size))
         if rnd.nextInt(4) == 0 then
           proc.head
+        if compacting && rnd.nextInt(6) == 0 then
+          proc.compact()
+        if compacting && rnd.nextInt(8) == 0 then
+          procs(rnd.nextInt(procs.size)) = process(storage)
         val view = proc.at(proc.appliedSeq)
         val txs  = (1 to (1 + rnd.nextInt(3))).map { _ =>
           val (ops, conditions) = randomTx(rnd, view)
@@ -64,11 +86,14 @@ class LogCatalogModelTest extends UniTest:
               )
           }
         model = next
+      end for
       procs.foreach { p =>
         p.head shouldBe model.size - 1L
         (0 until model.size).foreach(seq => observe(p.at(seq)) shouldBe model(seq).observed(model))
       }
-  }
+    end for
+
+  end run
 
 end LogCatalogModelTest
 
@@ -112,7 +137,7 @@ object LogCatalogModelTest:
       else
         Some(tables(rnd.nextInt(tables.size)))
     def name = names(rnd.nextInt(names.size))
-    rnd.nextInt(14) match
+    rnd.nextInt(15) match
       case 11 =>
         // save to: replace every file, unless the files changed since the base
         pick match
@@ -191,6 +216,23 @@ object LogCatalogModelTest:
           Seq.empty
         else
           pick.map((id, _) => CloneTable(s"k${rnd.nextInt(12)}", id, view.seq)).toSeq
+      case 14 =>
+        // A table of an earlier version, dropped or live, under its name then or another one
+        if view.seq <= 1 then
+          Seq.empty
+        else
+          val at     = 1 + rnd.nextInt(view.seq.toInt - 1)
+          val tables = view.past(at).tables.toIndexedSeq
+          if tables.isEmpty then
+            Seq.empty
+          else
+            val (id, t) = tables(rnd.nextInt(tables.size))
+            val n       =
+              if rnd.nextBoolean() then
+                t.name
+              else
+                name
+            Seq(RestoreTable(id, n, at))
       case _ =>
         pick.map((id, _) => RetireAll(id)).toSeq
 
@@ -206,7 +248,7 @@ object LogCatalogModelTest:
   ):
     def inherited(id: LogId, history: Vector[NState]): Map[FileId, PartitionRow] =
       tables(id) match
-        case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
+        case TableRow(_, _, _, Some(p), Some(fork), _, _, _) =>
           history(fork.toInt).liveFiles(p, history).filterNot((f, _) => tombs((id, f)))
         case _ =>
           Map.empty
@@ -220,7 +262,7 @@ object LogCatalogModelTest:
           cs
         case None =>
           tables(id) match
-            case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
+            case TableRow(_, _, _, Some(p), Some(fork), _, _, _) =>
               history(fork.toInt).schemaOf(p, version, history)
             case _ =>
               Seq.empty
@@ -253,7 +295,26 @@ object LogCatalogModelTest:
           Option.when(t.ord < ord)(LogId(seq, tx, t.ord))
       def live(t: LogId): Option[(LogId, TableRow)] = res(t).flatMap(i => tables.get(i).map(i -> _))
       op match
-        case CreateTable(name, cols) =>
+        case _: AttachPartitionSet =>
+          // Partition sets are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate AttachPartitionSet")
+        case _: RewriteFiles =>
+          // Rewrites are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate RewriteFiles")
+        case _: AddDeletes =>
+          // Delete files are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate AddDeletes")
+        case _: SetHorizon =>
+          // Horizons are checked by CatalogTruncationTest and LogCatalogConformanceTest
+          throw IllegalStateException("This model doesn't generate SetHorizon")
+        case _: CreateSchema | _: DropSchema | _: RenameSchema =>
+          // Schemas are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate schema operations")
+        case _: CreateWorkspace | _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom |
+            _: TransactionMetadata =>
+          // Workspaces are checked by LogCatalogWorkspacesTest and LogCatalogConformanceTest
+          throw IllegalStateException("This model doesn't generate workspace operations")
+        case CreateTable(name, cols, _) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)
             copy(
@@ -265,7 +326,7 @@ object LogCatalogModelTest:
           }
         case DropTable(t) =>
           live(t).map((id, _) => copy(tables = tables - id))
-        case RenameTable(t, name) =>
+        case RenameTable(t, name, _) =>
           live(t)
             .filter(_ => nameFree(name))
             .map((id, row) => copy(tables = tables + (id -> row.copy(name = name))))
@@ -336,7 +397,7 @@ object LogCatalogModelTest:
             name.nonEmpty && !snapshots.contains(name) && at >= 0 && at < seq &&
               t.forall(i => !i.isRelative && history(at.toInt).tables.contains(i))
           Option.when(ok)(copy(snapshots = snapshots + (name -> SnapshotRow(t, at))))
-        case CloneTable(name, parent, fork) =>
+        case CloneTable(name, parent, fork, _) =>
           val p =
             Option
               .when(!parent.isRelative && fork >= 1 && fork < seq)(
@@ -371,6 +432,37 @@ object LogCatalogModelTest:
           live(t).map((id, row) =>
             copy(tables = tables + (id -> row.copy(properties = row.properties ++ props)))
           )
+        case RestoreTable(t, name, at, _) =>
+          for
+            id <- res(t)
+            p  <- Option.when(at >= 1 && at < seq)(history(at.toInt).tables.get(id)).flatten
+            cur = tables.get(id)
+            if cur.exists(_.name == name) || nameFree(name)
+            last <- cur.orElse(history.reverseIterator.flatMap(_.tables.get(id)).nextOption())
+          yield
+            val changed = p.schemaVersion != last.schemaVersion
+            val v       =
+              if changed then
+                last.schemaVersion + 1
+              else
+                last.schemaVersion
+            val cols =
+              if changed then
+                columns + ((id, v) -> history(at.toInt).schemaOf(id, p.schemaVersion, history))
+              else
+                columns
+            copy(
+              tables =
+                tables + (
+                  id ->
+                    p.copy(
+                      name = name,
+                      schemaVersion = v,
+                      nextColumnId = p.nextColumnId.max(last.nextColumnId)
+                    )
+                ),
+              columns = cols
+            )
       end match
 
     end applyOp
@@ -387,6 +479,8 @@ object LogCatalogModelTest:
               files
                 .getOrElse(t, Map.empty)
                 .forall((f, p) => f.seq <= base || !CatalogSemantics.mayMatch(p.file, pred))
+            case _: NoPathChangeSince | _: ReusesObjects =>
+              throw IllegalStateException("This model doesn't generate workspace conditions")
           }
 
   end NState

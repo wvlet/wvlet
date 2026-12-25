@@ -116,6 +116,39 @@ class ModelBuildTest extends UniTest:
     plan.graph.upstreams("customer_totals") shouldBe List("stg_orders")
   }
 
+  test("order a model after the models it reads by their table names") {
+    val dir = project("models.wv" -> """model qn_down with { materialized: 'table' } = {
+          |  from main.qn_src
+          |  join mb_qn_mid on qn_src.id = mb_qn_mid.id
+          |  select qn_src.id
+          |}
+          |
+          |model qn_mid with { materialized: 'table', alias: 'mb_qn_mid' } = {
+          |  from MAIN.QN_SRC
+          |}
+          |
+          |-- Reads its own last build through an ephemeral model: not a cycle
+          |model qn_prev = {
+          |  from main.qn_self
+          |}
+          |
+          |model qn_self with { materialized: 'table' } = {
+          |  from qn_src
+          |  where id not in (from qn_prev select id)
+          |}
+          |
+          |model qn_src with { materialized: 'table' } = {
+          |  from [[1], [2]] as t(id)
+          |}
+          |""".stripMargin)
+    val plan = ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    plan.graph.upstreams("qn_down") shouldBe List("qn_src", "qn_mid")
+    plan.selected.map(_.name) shouldBe List("qn_src", "qn_mid", "qn_self", "qn_down")
+    plan.graph.upstreams("qn_self") shouldBe List("qn_src")
+    build(dir, List("+qn_down")).hasError shouldBe false
+    rows("select id from qn_down order by id") shouldBe List(List("1"), List("2"))
+  }
+
   test("read a materialized upstream from its persisted relation") {
     val plan     = ModelBuildLauncher.plan(project(shop*), workEnv, Nil, DBType.DuckDB)
     val martSQL  = plan.sqlStatements.find(_._1.name == "customer_totals").get._2.mkString("\n")
@@ -224,6 +257,34 @@ class ModelBuildTest extends UniTest:
     e.getMessage shouldContain "materialised"
   }
 
+  test("reject two models that persist to the same relation") {
+    val dir = project("m.wv" -> """model dup_a with { materialized: 'table', schema: 'marts' } = {
+          |  from [[1]] as t(x)
+          |}
+          |
+          |model dup_b with { materialized: 'table', schema: 'MARTS', alias: 'Dup_A' } = {
+          |  from [[2]] as t(x)
+          |}
+          |""".stripMargin)
+    val e = intercept[WvletLangException] {
+      ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
+    e.getMessage shouldContain "dup_a, dup_b"
+
+    // Models on different engines write different databases
+    val other = project("m.wv" -> """model eng_a with { materialized: 'table', alias: 'eng_t' } = {
+          |  from [[1]] as t(x)
+          |}
+          |
+          |model eng_b in warehouse with { materialized: 'table', alias: 'eng_t' } = {
+          |  from [[2]] as t(x)
+          |}
+          |""".stripMargin)
+    ModelBuildLauncher.plan(other, workEnv, Nil, DBType.DuckDB).selected.map(_.name) shouldBe
+      List("eng_a", "eng_b")
+  }
+
   test("reject unknown materializations") {
     val dir = project(
       "m.wv" -> "model m with { materialized: 'snapshot' } = { from [[1]] as t(x) }"
@@ -244,6 +305,26 @@ class ModelBuildTest extends UniTest:
     }
     e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
     e.getMessage shouldContain "parameters"
+  }
+
+  test("build a model pinned with in on its connector") {
+    val dir = project(
+      "m.wv" -> "model m in warehouse with { materialized: 'table' } = { from [[1]] as t(x) }"
+    )
+    val plan = ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    plan.flow.stages.map(_.engine.map(_.fullName)) shouldBe List(Some("warehouse"))
+  }
+
+  test("reject a model whose engine conflicts with its in connector") {
+    val dir = project(
+      "m.wv" ->
+        "model m in warehouse with { materialized: 'table', engine: 'lake' } = { from [[1]] as t(x) }"
+    )
+    val e = intercept[WvletLangException] {
+      ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
+    e.getMessage shouldContain "conflicts with `in warehouse`"
   }
 
   test("report a project without materialized models") {

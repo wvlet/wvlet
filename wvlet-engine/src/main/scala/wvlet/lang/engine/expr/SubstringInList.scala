@@ -111,7 +111,7 @@ object SubstringInList:
     */
   def of(child: VExpr, values: Set[Any]): SubstringInList =
     child match
-      case RowFn("substring", Seq(s, Const(k: Long, _), Const(l: Long, _)), PType.Str, _, false)
+      case RowFn("substring", Seq(s, Const(k: Long, _), Const(l: Long, _)), PType.Str, _, false, _)
           if k >= 1 && l >= 0 && s.ptype == PType.Str && values.nonEmpty &&
             values.forall(_.isInstanceOf[String]) =>
         // At most half full, so that every probe reaches a free slot

@@ -1,0 +1,11 @@
+-- The attribute updates sealed by the cutoff and kept by erasure
+from attribute_updates as u
+where
+  u.arrival_sec > run_origin
+  and u.arrival_sec <= run_cutoff
+  and not exists {
+    from erasures as x
+    where x.customer_id = u.customer_id and u.arrival_sec <= x.erased_sec
+  }
+select u.*
+save to sealed_updates

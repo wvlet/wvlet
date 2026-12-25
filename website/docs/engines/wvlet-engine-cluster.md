@@ -1,0 +1,248 @@
+---
+sidebar_label: Running on a Cluster
+description: "Run large Wvlet engine queries on several machines: start a wvlet server that coordinates a cluster, join worker processes, and check where each query ran."
+---
+
+# Running on a Cluster
+
+When a query reads more data than one machine handles well, a [wvlet server](../usage/remote-server.md) can split it over worker processes on several hosts. Clients don't change: they send queries to the server, and the server decides where each one runs.
+
+:::note
+Clusters are experimental. Workers read files on a shared file system, Parquet files and Iceberg tables on S3 and https, and L-Store tables, but not every remote source; see [What runs on the cluster](#what-runs-on-the-cluster).
+:::
+
+## Start a cluster
+
+You need the [JVM CLI](../usage/install.md) on every host, at the same version, and your data files at the same path on every host (a shared file system, or a copy on each).
+
+1. Choose a token. The server and the workers use it to recognize each other.
+
+   ```bash
+   export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
+   ```
+
+2. Start the server with a cluster port. Workers on other hosts must be able to reach `--cluster-host`.
+
+   ```bash
+   wvlet server --cluster-port 9091 --cluster-host 0.0.0.0
+   ```
+
+3. On each worker host, set the same `WVLET_CLUSTER_TOKEN` and join. `<server>` is the server's host name.
+
+   ```bash
+   wvlet cluster worker --coordinator http://<server>:9091
+   ```
+
+   The worker prints `wvlet-worker <id> <url>` when it is ready. Other workers and the server read its pages at that URL, so if the host name in it doesn't resolve on the other hosts, set a reachable one with `--advertise <host>`.
+
+4. Run a query through the server, on the server's host:
+
+   ```bash
+   wvlet run -t wvlet --host localhost --port 9090 "from '/data/lineitem.parquet' group by l_returnflag agg _.count"
+   ```
+
+To run the server and the workers as services, in containers, or on Kubernetes, see [Deploying a Cluster](wvlet-engine-cluster-deploy.md).
+
+To try it on one machine, leave out `--cluster-host` and start two workers in other terminals with `--advertise localhost`.
+
+:::warning
+By default, the cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted. On a network you don't trust, [encrypt the connections](#encrypt-the-connections).
+:::
+
+## Choose where queries run
+
+`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs stay on the server, unless their [queue](#send-a-queue-to-the-cluster) sends them to the cluster.
+
+| Mode | Queries run |
+|------|-------------|
+| `auto` (default) | On the server, unless a query reads 32 GB or more after pruning and the cluster is expected to finish it sooner |
+| `cluster` | On the cluster, whatever their size. Use it to test a cluster with small data |
+| `local` | On the server |
+
+A session can choose for its own following queries, whatever the server's setting:
+
+```wvlet skip
+use device cluster   -- on the cluster
+use device local     -- on the server
+use device auto      -- by input size
+```
+
+Smaller queries stay on the server because starting them on a cluster takes longer than running them.
+
+### Send a queue to the cluster
+
+With [job queues](../usage/remote-server.md#queues), an admin can send batch work and flows to the cluster and keep dashboards on the server, without changing any client. Set a `target` on the queues:
+
+```json
+{
+  "queues": {
+    "dashboards": {"target": "local"},
+    "batch": {"target": "cluster", "maxRunning": 4}
+  },
+  "selectors": [
+    {"kind": "flow_run", "queue": "batch"},
+    {"clientTag": "nightly", "queue": "batch"},
+    {"group": "analysts", "queue": "dashboards"}
+  ]
+}
+```
+
+- `local` and `cluster` win over a session's `use device` and over `--cluster-mode`. With `auto`, or without a target, those two decide.
+- What a worker can't run still runs on the server, such as `show tables` or a save to a CSV file. DuckDB, Trino, and Snowflake queries ignore the target.
+- The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `--projects-dir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
+- `cluster` applies to queries of any size, so small ones in that queue get slower.
+- Jobs of the queue wait while the cluster has no live worker, or while a worker is short of memory and another job runs on the cluster. `wvlet job show <id>` tells why, also for a running flow whose stage waits. This holds for every Wvlet engine query of the queue, even one that ends up running on the server, so keep interactive work in another queue.
+- Busy workers don't hold jobs back: queries share them. Set `maxRunning` to limit how many of the queue's jobs run at once.
+- A server without `--cluster-port` doesn't start with a queue whose target is `cluster`.
+
+## Check where a query ran
+
+Open the query in the [web UI](../usage/ui.md) and select **Engine plan**, or call `getQueryDetail` of the [monitoring API](../usage/remote-server.md#monitoring-api). The plan starts with the place and the reason:
+
+```
+Runs on the local engine: local, durability none (input 1048576 bytes; local 0 ms, cluster 750 ms; no live worker)
+```
+
+## Monitor the cluster
+
+Start with **Cluster** in the [web UI](../usage/ui.md#cluster): it shows what every slot worked on and names what holds a query back, such as a skewed key, a slow or lost worker, or other queries using the slots. For scripts and alerts:
+
+- **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. Their `status` is `ACTIVE`, `DRAINING` (finishing its tasks before it leaves), `SUSPENDED` (see [A worker keeps failing](#a-worker-keeps-failing)), `LEFT`, or `LOST`. Workers that left or were lost stay listed for an hour.
+- **Stages of a query**: `getQueryDetail` reports each stage while the query runs. A stage whose slowest task takes much longer than the median, with much more input, is skewed. A task with more than one attempt ran again after its worker was lost.
+- **Past queries**: the [job history](../usage/remote-server.md#job-history) keeps the stages of finished queries, also after a restart. For example, `from wvlet_server.job_stages where max_task_millis > median_task_millis * 5` lists stages with a slow task.
+- **Metrics**: the server's [`/metrics`](../usage/remote-server.md#metrics-and-health-checks) covers the whole cluster. Each worker serves its own at the URL it prints when it starts, with the cluster token as the bearer token. Set `--port` to scrape it at a fixed address.
+- **Probes**: on a worker, `GET /health` answers 200 while the process runs, and `GET /ready` while it is connected to the server (503 otherwise). Neither needs a token.
+
+## What runs on the cluster
+
+Workers open the data themselves, at the path the query names:
+
+- Parquet, CSV, and JSON files, and Iceberg tables, **on a local or shared file system**
+- Parquet files on S3 and https: a file (`s3://bucket/x.parquet`), or a glob on S3 (`s3://bucket/x/*.parquet`)
+- Iceberg tables on S3 and https, with their deletes, at the snapshot the query started with, even if others commit while it runs
+- [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs. The database may be in a folder on a shared file system, or on S3, GCS, or Azure
+
+If a file is replaced or removed while a query reads it, the query fails with an error that names the file, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
+
+On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed. Times must match to the millisecond, and some copy tools keep only whole seconds: the error shows the size and time that the query planned with and those it found.
+
+To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
+
+A file that exists only on the server's host fails a query sent to the cluster.
+
+A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
+
+Workers also write [L-Store](./wvlet-engine-lstore.md) tables, and, on a file system that every host shares, the Iceberg tables of a [`warehouse` folder](./wvlet-engine-tables-reference.md) and [folders of Parquet files](./wvlet-engine-tables-reference.md#folders-of-parquet-files):
+
+```wvlet
+from '/data/events.parquet'
+where event_date >= '2026-12-01'
+save to recent_events
+
+from '/data/events.parquet'
+where event_date >= '2026-12-01'
+save to '/data/recent_events/' with format: 'parquet'
+```
+
+The rows appear together once every worker is done, or not at all if the query fails. If a worker doesn't share the folder, the server writes the files itself. To write to a database on an object store, the workers' credentials need write access to it.
+
+Workers also write the tables of an Iceberg REST catalog that [allows writes from a server](../connectors/iceberg-rest.md#write-from-a-server).
+
+The server itself runs every other write: to partitioned Iceberg tables, folders saved `with format: 'iceberg'`, and CSV or JSON files, inside a transaction block, `append to ... on` keys, and `append to` a table with constraints or column defaults. The query's details say where a statement ran, and why.
+
+Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
+
+Two server options also protect the workers' memory:
+
+- `--cluster-max-query-memory` (default: no limit) fails a query once it holds more than that on all workers together. Workers write to disk by the size of their own heap, not by this limit, so set it well above what your largest queries need. `--max-query-memory` limits only what a query holds in the server process.
+- `--low-memory-killer-delay` (default `5s`) applies when queries hold more than 70% of a worker's heap for that long. The query that holds the most on such workers then fails, so that the others can finish. A query that runs alone isn't stopped. `--memory-pool-size` doesn't change the 70%.
+
+Both errors are `RESOURCE_EXHAUSTED`. The server checks what workers report with each heartbeat, so it can miss a short peak.
+
+The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
+
+## Add and remove workers
+
+- **Add** a worker at any time. The next query uses it.
+- **Remove** a worker with Ctrl-C or `SIGTERM` (`kill <pid>`), which systemd and Kubernetes send too. It takes no new tasks, finishes the running ones, and exits once no query needs their output, so no query fails or starts over. Stop it a second time to exit at once.
+- **Restart workers one at a time**, for example to upgrade the host: start the new worker, then stop the old one. If you set `--id`, give the new one another id. The last worker of a cluster also finishes the queries that are already running.
+- **Restart the server**, and the workers join again by themselves. Its running queries fail.
+
+Workers take these options:
+
+| Option | Description |
+|--------|-------------|
+| `--slots <n>` | Tasks the worker runs at once (default: one per two CPUs) |
+| `--advertise <host>` | Host name the server and other workers reach it by (default: its host name) |
+| `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
+| `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
+| `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
+
+A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
+
+If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over.
+
+### A worker keeps failing
+
+One host can be set up wrong: a folder isn't mounted, its disk is full, or it has no credentials for a bucket. When a task fails for such a reason, the query runs once more without that worker. If the query then works, the failure counts against the worker. After three of them within 10 minutes, the worker is `SUSPENDED`: it gets no tasks until the failures are 10 minutes old, and `statusReason` and the Cluster view say what went wrong. The server's log has the full errors.
+
+To bring a worker back sooner, fix the host and restart the worker. If every worker looks bad, none is suspended.
+
+## Encrypt the connections
+
+Give the server and every worker a certificate, and all connections between them use TLS. Each host needs a certificate for the host name others reach it by: the one in the workers' `--coordinator` URL for the server, and `--advertise` for a worker.
+
+1. If you have no certificate authority for the cluster, create one. Keep `ca.key` off the cluster's hosts.
+
+   ```bash
+   openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=wvlet cluster" -keyout ca.key -out ca.crt
+   ```
+
+2. For each host, create a key and a certificate signed by the authority. For an IP address, write `IP:10.0.0.5` instead of `DNS:worker1`.
+
+   ```bash
+   openssl req -newkey rsa:3072 -nodes -subj "/CN=worker1" -keyout worker1.key -out worker1.csr
+   printf "subjectAltName=DNS:worker1" > worker1.ext
+   openssl x509 -req -in worker1.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile worker1.ext -out worker1.crt
+   ```
+
+3. On each host, name its files, next to the token:
+
+   ```bash
+   export WVLET_CLUSTER_TLS_CERT=/etc/wvlet/worker1.crt
+   export WVLET_CLUSTER_TLS_KEY=/etc/wvlet/worker1.key
+   export WVLET_CLUSTER_TLS_CA=/etc/wvlet/ca.crt
+   ```
+
+4. Start the server as before, and the workers with an `https` URL:
+
+   ```bash
+   wvlet cluster worker --coordinator https://<server>:9091 --advertise worker1
+   ```
+
+The files are PEM, and the key is an unencrypted PKCS #8 key (`BEGIN PRIVATE KEY`). If the certificate has intermediate certificates, append them to its file. Without `WVLET_CLUSTER_TLS_CA`, a process trusts the authorities its Java runtime trusts.
+
+- **Turning TLS on or off** needs a restart of the server and all workers. A cluster never mixes the two: it refuses a worker without a certificate.
+- **Renewing a certificate** doesn't. Replace the files, and new connections use them within about 10 seconds. To change the authority, first put the old and the new one in every host's CA file.
+- **Metrics and probes** of a worker move to `https` too.
+- This covers the traffic within the cluster. The server's own port, for the web UI and clients, still uses plain HTTP.
+
+## Change the token
+
+Keep the token in a file to change it while the cluster runs. On every host, set `WVLET_CLUSTER_TOKEN_FILE` to the file's path instead of setting `WVLET_CLUSTER_TOKEN`. The file has one token per line: a process sends the first one and accepts all of them. It reads the file again within a second or so of a change, so nothing restarts.
+
+1. Add the new token as the second line on every host.
+2. Move the new token to the first line on every host, and give it to the scrapers of the workers' `/metrics`.
+3. Remove the old token from every host.
+
+Before you start the next step, check that the file has changed on every host, and then wait a few seconds. Otherwise some requests are refused and queries can fail. A mounted Kubernetes secret can take a minute or more to change. Make the file readable only by the user that runs Wvlet. If the file is empty or can't be read, a running process keeps the tokens it has, and a new one doesn't start.
+
+## Troubleshooting
+
+- **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
+- **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
+- **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
+- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
+- **`The certificate of worker … isn't valid for https://…`**: the worker's certificate must name the host in that URL, which `--advertise` sets, and be signed by an authority in the other hosts' `WVLET_CLUSTER_TLS_CA`. A worker with such a certificate can't join. If its certificate expires later, queries that read from it fail with this message.
+- **A query fails with a missing file**: the path doesn't exist on that worker's host.

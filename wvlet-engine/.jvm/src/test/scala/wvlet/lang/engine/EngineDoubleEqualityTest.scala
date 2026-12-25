@@ -87,12 +87,6 @@ class EngineDoubleEqualityTest extends UniTest:
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     e.execute(GenSQL.expand(q, summon[Context])).rows.map(_.mkString(",")).toSeq
 
-  /** Without the plain engine, whose plan-time IN lists and set operations don't match NaN yet */
-  private def checkNaN(queries: String*): Unit = checkOn(
-    Seq("default" -> engine, "spilled" -> spilled),
-    queries
-  )
-
   /** Rows in the same order too */
   private def checkOrder(queries: String*): Unit = checkOn(
     Seq("default" -> engine, "spilled" -> spilled, "no optimization" -> plain),
@@ -177,7 +171,7 @@ class EngineDoubleEqualityTest extends UniTest:
       "select case when x = 0e0 then 0e0 else x end as z from (select x from t where x < 1e9 intersect all select y from r where y < 1e9) s",
       "select case when x = 0e0 then 0e0 else x end as z from (select x from t where x < 1e9 except all select y from r where y < 1e9) s"
     )
-    checkNaN(
+    check(
       "select case when x = 0e0 then 0e0 else x end as z from (select x from t intersect select y from r) s",
       "select case when x = 0e0 then 0e0 else x end as z from (select x from t except select y from r where y < 2e0) s"
     )
@@ -202,6 +196,25 @@ class EngineDoubleEqualityTest extends UniTest:
       s"select k, [x, x2] < [x2, x] as b from t where ${finite}",
       s"select k, rank() over (order by [x, 1e0]) as r from t where ${finite}",
       s"select count(*) as n from t where ${finite} group by map([1], [x])"
+    )
+  }
+
+  test("NaN is above every number in min and max, and equals NaN") {
+    val nan = "cast('NaN' as double)"
+    check(
+      "select min(x) as a, max(x) as b, min(x2) as c, max(x2) as d from t",
+      "select g, min(x) as a, max(x) as b from t group by g",
+      "select g, min(x) as a, max(x) as b from t where x is null or x <> 'Infinity'::double group by g",
+      "select k, max(x) over (order by k rows between 2 preceding and current row) as a, min(x) over (order by k rows between 2 preceding and current row) as b from t",
+      "select k, max(x) over (partition by g order by k) as a, min(x) over (partition by g order by k) as b from t",
+      "select count(distinct x) as n, count(distinct x2) as m from t",
+      "select g, count(distinct x) as n from t group by g",
+      "select count(*) as n from t group by [x]",
+      "select count(distinct [x]) as n from t",
+      s"select k, x in (${nan}, 5e0) as a, x not in (${nan}, 5e0) as b from t",
+      s"select k from t where x in (1e0, 2e0, 3e0, 4e0, 5e0, 6e0, 7e0, 8e0, 9e0, 10e0, 11e0, 12e0, ${nan})",
+      s"select min(x) as m from (values (${nan}), ('-Infinity'::double), (1e0)) as v(x)",
+      s"select max(x) as m from (values (1e0), (${nan})) as v(x)"
     )
   }
 
@@ -286,7 +299,7 @@ class EngineDoubleEqualityTest extends UniTest:
       "select k, (select count(*) from r where y = x) as n from t",
       "select count(*) as n from t join (select x as y, count(*) as c from t group by x) u on x = y"
     )
-    checkNaN(
+    check(
       "select k from t where x in (select y from r)",
       "select k from t where x not in (select y from r where y is not null)"
     )
@@ -305,7 +318,7 @@ class EngineDoubleEqualityTest extends UniTest:
       """select k, atan2(x, -1e0) < -3e0 as b from t, r
         |where x = y and k > (select avg(u.k) from t u where u.x = r.y)""".stripMargin
     )
-    checkNaN("""select atan2(t.x, -1e0) < -3e0 as b, sum(t.k) as s from r, t
+    check("""select atan2(t.x, -1e0) < -3e0 as b, sum(t.k) as s from r, t
         |where r.y = t.x and t.x in (select x from t group by x having sum(k) > 0)
         |group by atan2(t.x, -1e0) < -3e0""".stripMargin)
   }

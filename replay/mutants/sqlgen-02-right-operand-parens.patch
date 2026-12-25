@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -2935,7 +2935,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+       case a: ArithmeticBinaryExpr =>
+         // Operators of the same level associate to the left
+         val p = SqlPrecedence.of(a)
+-        wl(operand(a.left, p), a.operatorName, operand(a.right, p + 1))
++        wl(operand(a.left, p), a.operatorName, operand(a.right, p))
+       case b: BinaryExpression =>
+         wl(
+           operand(b.left, SqlPrecedence.Other),

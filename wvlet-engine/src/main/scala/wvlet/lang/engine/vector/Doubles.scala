@@ -31,18 +31,49 @@ private[engine] object Doubles:
     else
       java.lang.Boolean.compare(x != x, y != y)
 
+  /** Whether x is above y: as `x > y`, and NaN above every other double */
+  inline def above(x: Double, y: Double): Boolean = x > y || x != x && y == y
+
+  /** Whether x is below y: as `x < y`, and every other double below NaN */
+  inline def below(x: Double, y: Double): Boolean = x < y || y != y && x == x
+
   /** Bits that are the same exactly for equal doubles, to hash and compare keys by */
   inline def keyBits(x: Double): Long = java.lang.Double.doubleToLongBits(x + 0.0)
 
+  /** The key of every NaN: Scala's `==`, which tuples and lists use, finds a NaN unequal */
+  private case object NaNKey
+
   /**
-    * A boxed key that `equals` and `hashCode` compare as doubles compare; other values as they are
+    * A boxed key that `equals`, `==`, and `hashCode` compare as doubles compare, and intervals as
+    * they compare ([[Interval.key]]), also inside lists and maps; other values as they are
     */
   def boxedKey(x: Any): AnyRef =
     x match
       case d: Double =>
-        java.lang.Double.valueOf(d + 0.0)
+        if d != d then
+          NaNKey
+        else
+          java.lang.Double.valueOf(d + 0.0)
+      case i: Interval =>
+        Interval.key(i)
+      case s: Seq[?] if hasKey(s) =>
+        s.map(boxedKey)
+      case m: Map[?, ?] if hasKey(m) =>
+        m.map((k, v) => boxedKey(k) -> boxedKey(v))
       case other =>
         other.asInstanceOf[AnyRef]
+
+  /** Whether boxedKey changes x */
+  private def hasKey(x: Any): Boolean =
+    x match
+      case _: Double | _: Interval =>
+        true
+      case s: Seq[?] =>
+        s.exists(hasKey)
+      case m: Map[?, ?] =>
+        m.exists((k, v) => hasKey(k) || hasKey(v))
+      case _ =>
+        false
 
   /** Whether `x(i) op y`, for each row into `o`. NaN is above every y that isn't NaN */
   def compareScalar(op: CmpOp, x: Array[Double], y: Double, n: Int, o: Array[Boolean]): Unit =

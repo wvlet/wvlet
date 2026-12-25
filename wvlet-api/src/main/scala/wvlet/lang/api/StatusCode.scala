@@ -48,6 +48,8 @@ enum StatusCode(statusType: StatusType):
   case STAGE_NOT_FOUND         extends StatusCode(StatusType.UserError)
   case FLOW_NOT_FOUND          extends StatusCode(StatusType.UserError)
   case MODEL_NOT_FOUND         extends StatusCode(StatusType.UserError)
+  // No `extend <name> as <type class>[A]` statement for a `cast as <name>`
+  case TYPE_CLASS_MAPPING_NOT_FOUND extends StatusCode(StatusType.UserError)
   // A function the target engine does not bind (e.g. a DuckDB-only function on the wvlet engine)
   case FUNCTION_NOT_FOUND                extends StatusCode(StatusType.UserError)
   case INVALID_MODEL_CONFIG              extends StatusCode(StatusType.UserError)
@@ -61,8 +63,10 @@ enum StatusCode(statusType: StatusType):
   case INVALID_LOOP_ITERABLE             extends StatusCode(StatusType.UserError)
   case RECURSIVE_PARTIAL_QUERY_REFERENCE extends StatusCode(StatusType.UserError)
   case INLINE_EXPANSION_LIMIT_EXCEEDED   extends StatusCode(StatusType.UserError)
-  case NOT_A_RELATION                    extends StatusCode(StatusType.UserError)
-  case FILE_NOT_FOUND                    extends StatusCode(StatusType.UserError)
+  // An expression nested deeper than the thread's stack can compile or run
+  case EXPRESSION_DEPTH_LIMIT_EXCEEDED extends StatusCode(StatusType.UserError)
+  case NOT_A_RELATION                  extends StatusCode(StatusType.UserError)
+  case FILE_NOT_FOUND                  extends StatusCode(StatusType.UserError)
   // A connector type whose module is not on the classpath (e.g. DuckDB in the CLI)
   case CONNECTOR_NOT_INSTALLED extends StatusCode(StatusType.UserError)
   case SCHEMA_ALREADY_EXISTS   extends StatusCode(StatusType.UserError)
@@ -70,6 +74,8 @@ enum StatusCode(statusType: StatusType):
   case TABLE_ALREADY_EXISTS    extends StatusCode(StatusType.UserError)
   case UNAUTHENTICATED         extends StatusCode(StatusType.UserError)
   case PERMISSION_DENIED       extends StatusCode(StatusType.UserError)
+  // A user-defined function failed: it threw, or returned a value of another type or row count
+  case UDF_ERROR extends StatusCode(StatusType.UserError)
 
   case NOT_IMPLEMENTED              extends StatusCode(StatusType.UserError)
   case NON_RETRYABLE_INTERNAL_ERROR extends StatusCode(StatusType.UserError)
@@ -80,6 +86,8 @@ enum StatusCode(statusType: StatusType):
   case QUERY_CANCELLED extends StatusCode(StatusType.UserError)
 
   case TEST_FAILED extends StatusCode(StatusType.UserError)
+  // The command of a task on a machine ended with an exit code other than 0
+  case TASK_FAILED extends StatusCode(StatusType.UserError)
   // A log record written by a newer format version, or with an operation tag this build doesn't
   // know; replay stops rather than skipping it
   case UNSUPPORTED_LOG_FORMAT extends StatusCode(StatusType.UserError)
@@ -87,6 +95,16 @@ enum StatusCode(statusType: StatusType):
   // that another writer appended to after the delete read it; running the statement again may
   // succeed
   case COMMIT_CONFLICT extends StatusCode(StatusType.UserError)
+  // A merge of two L-Store branches that changed the same files differently: it is staged until its
+  // conflicts are resolved, so running the statement again doesn't help
+  case MERGE_CONFLICT extends StatusCode(StatusType.UserError)
+  // A read of an L-Store version below its retention floor, whose files expiry may have deleted
+  case VERSION_EXPIRED extends StatusCode(StatusType.UserError)
+  // A read or advance of an L-Store subscription whose consumer lagged past its max_lag, so expiry
+  // stopped keeping the changes after its cursor
+  case SUBSCRIPTION_EXPIRED        extends StatusCode(StatusType.UserError)
+  case SUBSCRIPTION_NOT_FOUND      extends StatusCode(StatusType.UserError)
+  case SUBSCRIPTION_ALREADY_EXISTS extends StatusCode(StatusType.UserError)
 
   case INTERNAL_ERROR extends StatusCode(StatusType.InternalError)
   // A flow activation sink failed to deliver the stage output (e.g. a webhook returned an
@@ -94,6 +112,23 @@ enum StatusCode(statusType: StatusType):
   case ACTIVATION_FAILED extends StatusCode(StatusType.InternalError)
   // A log record failed its checksum or is truncated
   case CORRUPTED_LOG_RECORD extends StatusCode(StatusType.InternalError)
+  // A data file that a catalog names is missing, or its size or checksum differs from its entry
+  case CORRUPTED_DATA_FILE extends StatusCode(StatusType.InternalError)
+  // An exchange page between distributed tasks failed its checksum, is truncated, or has another
+  // codec version
+  case CORRUPTED_EXCHANGE_PAGE extends StatusCode(StatusType.InternalError)
+  // A result batch of the native query protocol failed its checksum or is truncated
+  case CORRUPTED_RESULT_BATCH extends StatusCode(StatusType.InternalError)
+  // An OLTP log writer whose epoch a newer writer took; it can't acknowledge commits any more
+  case LOG_FENCED extends StatusCode(StatusType.InternalError)
+  // A server job that was queued or running when the server stopped; it is not run again
+  case SERVER_RESTARTED extends StatusCode(StatusType.InternalError)
+  // An execution of a flow run that another one took over, or whose run was deleted; it stops
+  case FLOW_RUN_LOST extends StatusCode(StatusType.InternalError)
+  // The server or another worker can't reach a cluster worker at its address
+  case WORKER_UNREACHABLE extends StatusCode(StatusType.InternalError)
+  // The runner of a machine stopped answering while it ran the task
+  case RUNNER_LOST extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 
@@ -111,25 +146,38 @@ enum StatusCode(statusType: StatusType):
   )
 
   def newException(msg: String, sourceLocation: SourceLocation): WvletLangException =
+    if this == StatusCode.SYNTAX_ERROR then
+      StatusCode.newException(SyntaxError(msg, sourceLocation))
+    else
+      WvletLangException(this, messageAt(msg, sourceLocation), sourceLocation)
+
+  private def messageAt(msg: String, sourceLocation: SourceLocation): String =
     val baseMsg   = s"[${this.name}] ${msg}"
     val locString = s"${sourceLocation.locationString}"
     val column    = sourceLocation.position.map(_.column).getOrElse(1)
     // The line may quote a presigned URL
     val line = UrlRedaction.redact(sourceLocation.codeLineAt)
-    val err  =
-      if locString.isEmpty then
-        baseMsg
-      else if line.isEmpty then
-        s"${baseMsg} (${locString})"
-      else
-        var pos = 0
-        for i <- 0 until column.min(line.length) do
-          if line(i) == '\t' then
-            pos += 4
-          else
-            pos += 1
-        s"${baseMsg}\n${line} (${locString})\n${" " * (pos - 1)}^\n"
+    if locString.isEmpty then
+      baseMsg
+    else if line.isEmpty then
+      s"${baseMsg} (${locString})"
+    else
+      var pos = 0
+      for i <- 0 until column.min(line.length) do
+        if line(i) == '\t' then
+          pos += 4
+        else
+          pos += 1
+      s"${baseMsg}\n${line} (${locString})\n${" " * (pos - 1)}^\n"
 
-    WvletLangException(this, err, sourceLocation)
+  end messageAt
 
 end StatusCode
+
+object StatusCode:
+  def newException(e: SyntaxError): WvletLangException = WvletLangException(
+    SYNTAX_ERROR,
+    s"[${SYNTAX_ERROR.name}] ${e.format}",
+    e.location,
+    syntaxError = Some(e)
+  )

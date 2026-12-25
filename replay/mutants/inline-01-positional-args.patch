@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/analyzer/FunctionInliner.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/analyzer/FunctionInliner.scala
+@@ -1087,7 +1087,7 @@ object FunctionInliner extends ContextLogSupport:
+                   else
+                     Set.empty[TermName]
+                 params
+-                  .find(p => !taken.contains(p) && !named.contains(p))
++                  .findLast(p => !taken.contains(p) && !named.contains(p))
+                   .getOrElse(fail("Too many arguments", arg))
+           if varArgs.contains(param) then
+             ((param -> rest.map(_.withoutName)) :: bound).reverse

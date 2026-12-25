@@ -1,0 +1,53 @@
+transaction {
+append to monitor.sources on name { from [['m1', 'machine', true, 10100, 10100, '', 20, 1000]] as t(name, kind, reachable, checked_at, last_seen_at, error, cpus, memory_bytes) }
+append to monitor.host_samples on sampled_at, host { from [[10000, 'm1', 2.0, 400, 1, 1, 1]] as t(sampled_at, host, load1, memory_used_bytes, running_tasks, waiting_tasks, containers) }
+append to monitor.tasks on id { from [['m1/1-1', 'lock', 'exclusive', 'bench ''it''''s'' \n ${x} `y`', 1000, 4000, 'running', '', 'm1', 10000]] as t(id, kind, mode, command, queued_at, started_at, state, waits_for, host, last_seen_at) }
+append to monitor.tasks on id { from [['m1/2-1', 'lock', 'exclusive', 'bash b.sh', 2, 'waiting', 'the machine', 5000, 'm1', 10000]] as t(id, kind, mode, command, pid, state, waits_for, queued_at, host, last_seen_at) }
+append to monitor.tasks on id { from [['m1/test-3-9', 'remote-test', 'ended', 'passed', 'remote-test --full', 1000, 2000, 9000, 'm1', 10000]] as t(id, kind, state, result, command, queued_at, started_at, ended_at, host, last_seen_at) }
+from monitor.tasks where host = 'm1' and state != 'ended' and queued_at is null update queued_at = 10000
+from monitor.tasks where host = 'm1' and state = 'running' and started_at is null update started_at = 10000
+from monitor.tasks where host = 'm1' and state != 'ended' and ended_at is not null update ended_at = null
+from monitor.tasks where host = 'm1' and state = 'running' and last_seen_at < 10000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.tasks where host = 'm1' and state = 'waiting' and last_seen_at < 10000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+append to monitor.containers on host, container_id { from [['c1', 'db', 'db:1', 1, 'm1', 10000]] as t(container_id, name, image, created_at, host, last_seen_at) }
+from monitor.containers where host = 'm1' and ended_at is null and last_seen_at < 10000 update ended_at = last_seen_at
+}
+---
+transaction {
+append to monitor.sources on name { from [['m2', 'machine', true, 10100, 10100, '', 20, 1000]] as t(name, kind, reachable, checked_at, last_seen_at, error, cpus, memory_bytes) }
+append to monitor.host_samples on sampled_at, host { from [[10000, 'm2', 2.0, 400, 1, 0, 0]] as t(sampled_at, host, load1, memory_used_bytes, running_tasks, waiting_tasks, containers) }
+append to monitor.tasks on id { from [['m2/2-1', 'lock', 'exclusive', 'bash b.sh', 2, 'running', 'm2', 10000]] as t(id, kind, mode, command, pid, state, host, last_seen_at) }
+from monitor.tasks where host = 'm2' and state != 'ended' and queued_at is null update queued_at = 10000
+from monitor.tasks where host = 'm2' and state = 'running' and started_at is null update started_at = 10000
+from monitor.tasks where host = 'm2' and state != 'ended' and ended_at is not null update ended_at = null
+from monitor.tasks where host = 'm2' and state = 'running' and last_seen_at < 10000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.tasks where host = 'm2' and state = 'waiting' and last_seen_at < 10000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.containers where host = 'm2' and ended_at is null and last_seen_at < 10000 update ended_at = last_seen_at
+}
+---
+transaction {
+append to monitor.sources on name { from [['m1', 'machine', true, 20100, 20100, '', 20, 1000]] as t(name, kind, reachable, checked_at, last_seen_at, error, cpus, memory_bytes) }
+append to monitor.host_samples on sampled_at, host { from [[20000, 'm1', 50.0, 2.0, 400, 1, 0, 0]] as t(sampled_at, host, cpu_percent, load1, memory_used_bytes, running_tasks, waiting_tasks, containers) }
+append to monitor.tasks on id { from [['m1/2-1', 'lock', 'exclusive', 'bash b.sh', 2, 'running', '', 'm1', 20000]] as t(id, kind, mode, command, pid, state, waits_for, host, last_seen_at) }
+from monitor.tasks where host = 'm1' and state != 'ended' and queued_at is null update queued_at = 20000
+from monitor.tasks where host = 'm1' and state = 'running' and started_at is null update started_at = 20000
+from monitor.tasks where host = 'm1' and state != 'ended' and ended_at is not null update ended_at = null
+from monitor.tasks where host = 'm1' and state = 'running' and last_seen_at < 20000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.tasks where host = 'm1' and state = 'waiting' and last_seen_at < 20000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.containers where host = 'm1' and ended_at is null and last_seen_at < 20000 update ended_at = last_seen_at
+}
+---
+transaction {
+append to monitor.sources on name { from [['m1', 'machine', true, 30100, 30100, '', 20, 1000]] as t(name, kind, reachable, checked_at, last_seen_at, error, cpus, memory_bytes) }
+append to monitor.host_samples on sampled_at, host { from [[30000, 'm1', 50.0, 2.0, 400, 1, 0]] as t(sampled_at, host, cpu_percent, load1, memory_used_bytes, running_tasks, waiting_tasks) }
+append to monitor.tasks on id { from [['m1/2-1', 'lock', 'exclusive', 'bash b.sh', 2, 'running', '', 'm1', 30000]] as t(id, kind, mode, command, pid, state, waits_for, host, last_seen_at) }
+from monitor.tasks where host = 'm1' and state != 'ended' and queued_at is null update queued_at = 30000
+from monitor.tasks where host = 'm1' and state = 'running' and started_at is null update started_at = 30000
+from monitor.tasks where host = 'm1' and state != 'ended' and ended_at is not null update ended_at = null
+from monitor.tasks where host = 'm1' and state = 'running' and last_seen_at < 30000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+from monitor.tasks where host = 'm1' and state = 'waiting' and last_seen_at < 30000 update state = 'ended', waits_for = '', ended_at = last_seen_at
+}
+---
+transaction {
+append to monitor.sources on name { from [['m2', 'machine', false, 30100, 'ssh: can''t connect']] as t(name, kind, reachable, checked_at, error) }
+}

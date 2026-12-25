@@ -18,12 +18,14 @@ import wvlet.uni.control.Control
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.model.DataType
 import wvlet.lang.connector.*
 import wvlet.uni.log.LogSupport
 
 import java.sql.Connection
 import java.util.Properties
+import scala.util.control.NonFatal
 
 /**
   * Configuration for Snowflake connection
@@ -128,7 +130,10 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
 
     trace(s"Connecting to Snowflake: ${jdbcUrl}")
 
-    DBConnection(JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties))
+    DBConnection(
+      JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties),
+      SnowflakeConnector.setQueryTag
+    )
 
   override def close(): Unit = Control.closeResources(newConnection)
 
@@ -180,5 +185,32 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
     functionList.result()
 
   end listFunctions
+
+end SnowflakeConnector
+
+object SnowflakeConnector extends LogSupport:
+
+  /**
+    * Set `QUERY_TAG` on `stmt` to the current query's audit text. A statement parameter, not
+    * `ALTER SESSION`: the connector shares one connection across Wvlet sessions. The driver loads
+    * in its own class loader, so `setParameter` is called reflectively
+    */
+  @volatile
+  private var tagFailureLogged = false
+
+  private[connector] def setQueryTag(stmt: AnyRef): Unit = QueryAudit
+    .current
+    .foreach { audit =>
+      try
+        stmt
+          .getClass
+          .getMethod("setParameter", classOf[String], classOf[Object])
+          .invoke(stmt, "QUERY_TAG", audit.text)
+      catch
+        case NonFatal(e) =>
+          if !tagFailureLogged then
+            tagFailureLogged = true
+            warn(s"Failed to set QUERY_TAG on Snowflake statements: ${e}")
+    }
 
 end SnowflakeConnector

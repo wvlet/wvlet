@@ -22,6 +22,11 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.engine.EngineQueryStream
+import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
@@ -86,7 +91,8 @@ enum ValueSource:
 
 /**
   * Rows of a query, keyed by column name. `positionalRows` holds the same rows by column position
-  * when column names repeat (e.g. `select a, b as a`), where the maps keep only one of the values
+  * when column names repeat (e.g. `select a.name, b.name`), where the maps keep only one of the
+  * values. Build one with [[TableRows.ofPositional]] and read every column with [[valueRows]]
   */
 case class TableRows(
     schema: RelationType,
@@ -99,6 +105,18 @@ case class TableRows(
     valueSource: ValueSource = ValueSource.Text
 ) extends QueryResult:
   def isTruncated: Boolean = hasMoreRows || rows.size < totalRows
+
+  /** The rows as one value per column of the schema, in its order */
+  def valueRows: Seq[IndexedSeq[Any]] = positionalRows.getOrElse {
+    val names = schema.fields.map(_.name.name).toIndexedSeq
+    // Looking a name up scans the ListMap, so rows in the schema's order are read as they are
+    rows.map { row =>
+      if row.keysIterator.sameElements(names) then
+        row.valuesIterator.toIndexedSeq
+      else
+        names.map(row.getOrElse(_, null))
+    }
+  }
 
   /** The same result with only its first n rows */
   def take(n: Int): TableRows =
@@ -116,6 +134,7 @@ case class TableRows(
           ""
       } rows"
 
+  /** One JSON object per row, keyed by name: a repeated column name keeps one of its values */
   def toJsonLines: String =
     val codec     = summon[Weaver[ListMap[String, Any]]]
     val jsonLines = rows
@@ -128,35 +147,38 @@ case class TableRows(
 end TableRows
 
 object TableRows:
+  /** A result of rows by column position, which are kept when the schema repeats a column name */
+  def ofPositional(
+      schema: RelationType,
+      rows: Seq[IndexedSeq[Any]],
+      totalRows: Int,
+      hasMoreRows: Boolean = false,
+      valueSource: ValueSource = ValueSource.Text
+  ): TableRows =
+    val names = schema.fields.map(_.name.name)
+    TableRows(
+      schema,
+      rows.map(row => ListMap.from(names.iterator.zip(row.iterator))),
+      totalRows,
+      positionalRows = Option.when(names.distinct.size < names.size)(rows),
+      hasMoreRows = hasMoreRows,
+      valueSource = valueSource
+    )
+
   /**
     * Adapt a cross-platform [[wvlet.lang.compiler.connector.QueryResult]] (from
     * `SqlConnector.execute`) into the runner's [[TableRows]]. Rows come back as
-    * `Seq[Option[String]]`; we zip with the declared column names to build the
-    * `ListMap[String, Any]` shape downstream renderers (web UI, REPL printer) already expect.
-    * `None` cells map to `null` to match the JDBC path, where `rs.getString` + `wasNull()` produces
-    * the same effective representation.
+    * `Seq[Option[String]]`, one value per declared column. `None` cells map to `null` to match the
+    * JDBC path, where `rs.getString` + `wasNull()` produces the same effective representation.
     */
   def fromCrossPlatformResult(
       r: wvlet.lang.compiler.connector.QueryResult,
       rowLimit: Int
   ): TableRows =
-    val outputType    = DataType.SchemaType(None, Name.NoTypeName, r.columns.toList)
-    val columnNames   = r.columns.map(_.name.name)
-    val truncatedRows =
-      r.rows
-        .iterator
-        .take(rowLimit)
-        .map { row =>
-          val pairs = columnNames
-            .iterator
-            .zip(row.values.iterator)
-            .map { case (name, value) =>
-              name -> value.orNull.asInstanceOf[Any]
-            }
-          ListMap.from(pairs)
-        }
-        .toList
-    TableRows(outputType, truncatedRows, r.rowCount)
+    val outputType = DataType.SchemaType(None, Name.NoTypeName, r.columns.toList)
+    val rows       =
+      r.rows.iterator.take(rowLimit).map(_.values.map(v => v.orNull: Any).toIndexedSeq).toList
+    ofPositional(outputType, rows, r.rowCount)
 
 end TableRows
 
@@ -188,13 +210,20 @@ case class TestFailure(msg: String, loc: SourceLocation) extends QueryResult:
   *   The last error if the stage failed
   * @param table
   *   The run-scoped table holding the materialized stage result (for successful stages)
+  * @param action
+  *   What a build did with an incremental model, e.g. `no data` or `full (first build)`, or the
+  *   warning of a data test
+  * @param isTest
+  *   Whether this is a data test of a build, not a stage with rows
   */
 case class StageResult(
     name: String,
     state: StageState,
     attempts: Int,
     error: Option[Throwable] = None,
-    table: Option[String] = None
+    table: Option[String] = None,
+    action: Option[String] = None,
+    isTest: Boolean = false
 )
 
 /**
@@ -216,3 +245,131 @@ case class FlowExecutionResult(flowName: String, runId: String, stageResults: Li
   override def getAllErrors: Seq[Throwable] = stageResults
     .filter(_.state == StageState.Failed)
     .flatMap(_.error)
+
+/**
+  * All rows of an engine query, held for a reader that reads them once after the query ended: in
+  * memory up to a budget, and on disk past it ([[SpooledResult]]). Values are the runner's external
+  * values, as in [[wvlet.lang.runner.TableRows]]. The reader closes it, which deletes its files
+  */
+class SpooledRows(val schema: RelationType, result: SpooledResult)
+    extends QueryResult
+    with AutoCloseable:
+  /** The rows of the query */
+  def rowCount: Long = result.rowCount
+
+  /** The rows by column position, converted as they are read. Reading after [[close]] fails */
+  def rows: Iterator[IndexedSeq[Any]] = result.batches.flatMap(SpooledRows.rowsOf(result.schema, _))
+
+  /** Write the rows as Arrow IPC streams of about `targetBytes` each ([[ResultArrow]]) */
+  def writeArrow(targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit = ResultArrow
+    .encodeBatches(result.schema, result.batches, targetBytes, emit)
+
+  /** Hand every batch to `sink` */
+  def consumeInto(sink: ResultSink): ConsumedRows =
+    val batches = result.batches
+    sink.consume(
+      result.schema,
+      () =>
+        if batches.hasNext then
+          batches.next()
+        else
+          null
+    )
+    ConsumedRows(schema)
+
+  override def close(): Unit = result.close()
+
+  // Printing must not read the rows, which only the reader reads
+  override def toString: String = s"${rowCount} rows (spooled)"
+
+end SpooledRows
+
+object SpooledRows:
+  /** The rows of `b` by column position, as the runner's external values */
+  private[runner] def rowsOf(schema: Schema, b: Batch): Iterator[IndexedSeq[Any]] =
+    val types   = schema.types
+    val columns = b.columns
+    Iterator
+      .range(0, b.size)
+      .map(i =>
+        IndexedSeq.tabulate(columns.length)(c => ValueOps.toExternal(columns(c).get(i), types(c)))
+      )
+
+/**
+  * The rows of a query still running in the engine, pulled one batch at a time by one reader
+  * ([[EngineQueryStream]]). [[spool]] moves the remaining rows to a [[SpooledResult]], e.g. before
+  * the engine runs another query. Calls must not run concurrently, except [[cancel]]
+  */
+class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
+    extends QueryResult
+    with AutoCloseable:
+  private var spooled: SpooledResult | Null          = null
+  private var spooledBatches: Iterator[Batch] | Null = null
+  private var spoolError: Throwable | Null           = null
+
+  @volatile
+  private var cancelled = false
+
+  /** Whether [[cancel]] was called while the rows still come from the running query */
+  def isCancelled: Boolean = cancelled && spooled == null && spoolError == null && stream.isRunning
+
+  /** The rows of the next batch, or null after the last one */
+  def nextBatch(): Iterator[IndexedSeq[Any]] | Null =
+    if spoolError != null then
+      throw spoolError.nn
+    val b: Batch | Null =
+      if spooledBatches == null then
+        stream.next()
+      else if spooledBatches.nn.hasNext then
+        spooledBatches.nn.next()
+      else
+        null
+    if b == null then
+      null
+    else
+      SpooledRows.rowsOf(stream.schema, b.nn)
+
+  /**
+    * Run the query to its end, keeping the remaining rows up to `memoryBudgetBytes` in memory and
+    * the rest on disk. A failure is raised by the next [[nextBatch]]
+    */
+  def spool(memoryBudgetBytes: Long, directory: Option[String]): Unit =
+    if spooled == null && spoolError == null then
+      try
+        val s = stream.spoolRest(memoryBudgetBytes, directory)
+        spooled = s
+        spooledBatches = s.batches
+      catch
+        case e: Throwable =>
+          spoolError = e
+
+  /** Mark the query cancelled by its reader, who then closes it */
+  def cancel(): Unit = cancelled = true
+
+  override def close(): Unit =
+    spooledBatches = null
+    if spooled != null then
+      spooled.nn.close()
+    stream.close()
+
+  // Printing must not read the rows, which only the reader reads
+  override def toString: String = "rows (streamed)"
+
+end StreamedRows
+
+/**
+  * Takes the batches of a statement's last query from the in-process engine as they come
+  * ([[PlanExecutor.FinalQueryOutput.Consumed]]), e.g. the server's native protocol, which encodes
+  * them for its clients while the query runs
+  */
+trait ResultSink:
+  /**
+    * Read the query's output with `next`, which returns null after the last batch. Called once, on
+    * the query's thread, while the query runs; the batches are valid only during the call
+    */
+  def consume(schema: Schema, next: () => Batch | Null): Unit
+
+/** The result of a query whose rows went to a [[ResultSink]] */
+class ConsumedRows(val schema: RelationType) extends QueryResult:
+  // Printing must not read the rows, which the sink took
+  override def toString: String = "rows (consumed)"

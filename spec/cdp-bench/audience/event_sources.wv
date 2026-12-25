@@ -1,0 +1,18 @@
+-- ---------------------------------------------------------------------------------------------
+-- Unified profiles: one profile per identity component (the profile id is the component id), with
+-- each attribute's latest value across the attribute sources, and the profile events of each event
+-- source keyed by profile. A profile's customer id is the smallest customer id in its component;
+-- anonymous profiles have none.
+-- ---------------------------------------------------------------------------------------------
+
+-- The event sources: an accepted event belongs to every source whose `source` and `event_type`
+-- match ('' matches any). Sources may overlap: a web purchase is in both web and orders
+model cdp_event_sources = {
+  from [
+    ['web', 'web', ''],
+    ['app', 'ios', ''],
+    ['app', 'android', ''],
+    ['email', 'email', ''],
+    ['orders', '', 'purchase']
+  ] as t(event_source, source, event_type)
+}

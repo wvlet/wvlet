@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
@@ -24,7 +26,7 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
 /**
-  * Flows with per-stage engine selection (`stage x on <connector>`) and cross-connector staged
+  * Flows with per-stage engine selection (`stage x in <connector>`) and cross-connector staged
   * inputs (#1861 Phase 2)
   */
 class FlowConnectorStagingTest extends UniTest:
@@ -115,14 +117,24 @@ class FlowConnectorStagingTest extends UniTest:
   }
 
   test("should run a stage on an explicitly selected engine") {
-    // `on first` names the default engine explicitly; resolution must go through the
+    // `in first` names the default engine explicitly; resolution must go through the
     // engine-name path (not the default fallback)
     val result = run("""flow on_engine_flow = {
-        |  stage base on first = from second.remote_events | select id
+        |  stage base in first = from second.remote_events | select id
         |}
         |
         |run flow on_engine_flow""".stripMargin)
     result.isSuccess shouldBe true
+  }
+
+  test("should reject stage on with a hint to use in") {
+    val e = intercept[WvletLangException] {
+      run("""flow old_syntax_flow = {
+          |  stage base on first = from second.remote_events | select id
+          |}""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+    e.getMessage shouldContain "stage base in <connector>"
   }
 
 end FlowConnectorStagingTest

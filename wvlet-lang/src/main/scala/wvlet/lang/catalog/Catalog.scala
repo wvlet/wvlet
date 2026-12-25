@@ -46,6 +46,10 @@ trait Catalog extends LogSupport:
   def createSchema(schemaName: Catalog.TableSchema, createMode: Catalog.CreateMode): Unit
 
   def listTableNames(schemaName: String): Seq[String]
+
+  /** The table names as they are now, from a catalog that otherwise caches them */
+  def listCurrentTableNames(schemaName: String): Seq[String] = listTableNames(schemaName)
+
   def listTables(schemaName: String): Seq[Catalog.TableDef]
   def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef]
 
@@ -75,6 +79,22 @@ trait Catalog extends LogSupport:
     * knows none
     */
   def findFileSchema(path: String): Option[SchemaType] = None
+
+  /**
+    * The schema of the remote file or table at `path`, which this sends requests for. Only a
+    * compiler with [[wvlet.lang.compiler.CompilerOptions.typeRemoteFiles]] asks. The default knows
+    * none
+    */
+  def findRemoteFileSchema(path: String): Option[SchemaType] = None
+
+  /**
+    * Names of other catalogs whose tables this catalog also resolves, e.g. the wvlet engine's
+    * built-in `tpch` and `tpcds`. None by default
+    */
+  def builtInCatalogNames: Seq[String] = Nil
+
+  /** The catalog of a name in [[builtInCatalogNames]], for listing its schemas and tables */
+  def builtInCatalog(name: String): Option[Catalog] = None
 
   def getTable(tableName: TableName): Option[Catalog.TableDef] =
     tableName.catalog match

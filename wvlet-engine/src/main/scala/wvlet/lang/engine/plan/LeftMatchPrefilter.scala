@@ -46,7 +46,9 @@ object LeftMatchPrefilter:
   /** Whether a join's probes feed a prefilter, so they mostly miss */
   def feedsPrefilter(j: HashJoinOp): Boolean = j.prefilters.nonEmpty
 
-  private def rewrite(op: Operator): Operator =
+  private def rewrite(op: Operator): Operator = rewriteOp(op).replacing(op)
+
+  private def rewriteOp(op: Operator): Operator =
     op match
       case f: FilterOp =>
         prefilter(f).getOrElse {

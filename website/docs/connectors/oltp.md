@@ -1,0 +1,165 @@
+---
+sidebar_label: OLTP Tables
+description: "Read and write the keyed tables of Wvlet's OLTP store with ordinary Wvlet: key lookups, append on a primary key, update, delete, and transaction blocks that commit as one transaction."
+---
+
+# OLTP Tables
+
+An `oltp` connector stores tables in Wvlet's transactional key-value store. Use one when an application needs fast reads and writes by key, together with analytics in the same language. You write ordinary Wvlet: a filter on the key becomes a key lookup, `append … on` and `update` change rows in a transaction, and the same tables join with Parquet and L-Store tables on the Wvlet engine.
+
+```wvlet
+from app.accounts where id = 42
+select name, balance
+
+from app.accounts where id = 42
+update balance = balance - 10
+```
+
+OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server`) and in the [JDBC driver](../bindings/jdbc.md#use-a-profile).
+
+## Add an OLTP connector
+
+Define the tables with `create table` and `create index` statements in a schema file:
+
+```sql title='schema.sql'
+create table accounts (id bigint primary key, name text, balance bigint);
+create index on accounts (name);
+create table stock (w_id int, item text, qty int, primary key (w_id, item));
+```
+
+Then add a connector of type `oltp` to your profile:
+
+```jsonc title='~/.wvlet/profiles.json'
+{
+  "profiles": [
+    {
+      "name": "dev",
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "default": true },
+        {
+          "name": "app",
+          "type": "oltp",
+          "properties": { "schema": "schema.sql", "path": "data/app" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+The connector takes these keys under `properties`:
+
+| Property | Meaning |
+| --- | --- |
+| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. The path is relative to the folder you start Wvlet in. The file can be next to your queries: Wvlet doesn't run it as one. |
+| `ddl` | The same statements inline, instead of `schema` |
+| `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
+| `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
+| `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
+
+Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
+
+:::warning One process per folder
+Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
+:::
+
+The folder takes more space than the rows, since Wvlet keeps old versions until it rewrites the files in the background. Plan for about 2.5 times the size of the rows. After you delete many rows, the space becomes free once Wvlet has rewritten the files.
+
+:::warning Upgrading a store
+The first time this version opens a folder that an older Wvlet wrote, it converts the files, which takes longer for a larger store. Older versions can't open the folder afterwards. Copy the folder first if you may need to go back.
+:::
+
+If a write to the folder fails, for example because the disk is full, the commit fails. The next transaction opens the store again, so you don't need to reconnect after you fix the cause.
+
+## Read by key
+
+A filter on the primary key reads only the matching rows:
+
+- `where id = 42` reads one row, and `where id in (1, 2, 3)` reads each listed row. For a key of several columns, every key column needs an equality or an `in` list.
+- `where id between 10 and 20`, `>`, and `<` read a key range.
+- For a key of several columns, equalities on the leading columns read a range: `from app.stock where w_id = 1`.
+- An equality on an indexed column reads through the index: `from app.accounts where name = 'alice'`.
+
+Other filters, joins, and aggregations run on the Wvlet engine, which reads the table at one version:
+
+```wvlet
+from app.stock
+join app.accounts on stock.w_id = accounts.id
+group by accounts.name
+agg stock.qty.sum as qty
+```
+
+A join on the key or an indexed column reads only the rows that can match when the other side is smaller. This query reads the stock of one warehouse, not the whole table:
+
+```wvlet
+from app.stock
+join app.accounts on stock.w_id = accounts.id
+where accounts.id = 1
+select stock.item, stock.qty
+```
+
+With DuckDB as the active engine, Wvlet copies only the rows these filters select into DuckDB, all read at one version.
+
+A range on a `text` key column narrows the read only by equality. The query still returns the right rows; it reads more of them.
+
+## Repeated statements
+
+A process that runs the same statement many times with different values, such as a server or a benchmark driver, compiles it only once. Statements that differ only in their numbers or quoted strings, written the same way otherwise, reuse the compiled plan with the new values:
+
+```wvlet
+from app.accounts where id = 42
+from app.accounts where id = 43
+```
+
+The second statement skips parsing and type checking. This applies to queries and writes that use only OLTP tables and inline rows, and to `transaction { … }` blocks of such statements, run without an access policy. A value of another length (`id = 420`) compiles once more and is then reused as well.
+
+## Write rows
+
+| Statement | What it does |
+| --- | --- |
+| `append to app.t on <key> { query }` | Inserts each row, or replaces the row with the same key. `on` must name the table's primary key columns. Columns the query leaves out keep their stored values. |
+| `append to app.t { query }` | Inserts the rows, matching columns by position. A key that already exists fails the statement. |
+| `from app.t where … update c = e, …` | Changes the matching rows. Changing a key moves the row; the new key must be free. |
+| `from app.t where … delete` | Deletes the matching rows |
+
+The rows of an `append` come from any query: inline rows, a file, or another table, including the same OLTP table.
+
+```wvlet
+append to app.accounts on id {
+  from [[1, 'alice', 100], [2, 'bob', 200]] as t(id, name, balance)
+}
+
+from app.accounts where id = 1
+select id + 100 as id, name, balance
+append to app.accounts
+```
+
+Each statement is one transaction: its reads and writes commit together at one version, or nothing is written. `save to` can't replace an OLTP table; use `append`, `update`, or `delete`.
+
+## Transactions
+
+A `transaction { … }` block runs its statements as one transaction of the store. Statements in the block read its own writes, and the block commits at its end. A failed `test` or an error in the block discards all of its writes.
+
+```wvlet
+transaction {
+  from app.accounts where id = 1 update balance = balance - 30
+  from app.accounts where id = 2 update balance = balance + 30
+  from app.accounts where id in (1, 2)
+  agg balance.sum as total
+  test _.rows should be [[300]]
+}
+```
+
+- **Conflicts write nothing.** When a concurrent commit changed rows the block read or wrote, the block can't commit, and none of its writes are kept.
+  - **On `wvlet server`**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
+  - **Everywhere else** (the CLI, the embedded API, and blocks that also use files, models, flows, or other tables), the block fails with `COMMIT_CONFLICT`. Run it again.
+- **One round trip on a server.** Send the whole block as one query, from JDBC, the CLI with `--host`, or the HTTP API: it runs, commits, and returns the rows of its last query in one request.
+- **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
+- **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
+- A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.
+
+## Related pages
+
+- [Connectors](./index.md) lists the other connectors.
+- [Federated Queries](../usage/federated-queries.md) explains how one query reads tables of several connectors.
+- [L-Store](../engines/wvlet-engine-lstore.md) is the versioned table store for analytics.

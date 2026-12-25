@@ -105,11 +105,24 @@ theorem sort_unsafeWindow :
 theorem sortWindow_where :
     Necessary { wh := [(atLeastOne, true)] } (.sortWindow reverseMany true) [0, 1, 2] := by decide
 /-- `dedup | order by <window>`: SQL computes the window before DISTINCT. -/
-theorem dedup_windowOrder :
-    Necessary { ordWin := some reverseMany } .dedup [0, 0, 1] := by decide
-theorem distinct_windowOrder :
-    Necessary { ordWin := some reverseMany } (.distinct id) [0, 0, 1] := by decide
-theorem distinctWindow_windowOrder :
-    Necessary { ordWin := some reverseMany } (.distinctWindow id true) [0, 0, 1] := by decide
+theorem dedup_inputOrder :
+    Necessary { ordIn := some (reverseMany, true) } .dedup [0, 0, 1] := by decide
+theorem distinct_inputOrder :
+    Necessary { ordIn := some (reverseMany, true) } (.distinct id) [0, 0, 1] := by decide
+theorem distinctWindow_inputOrder :
+    Necessary { ordIn := some (reverseMany, true) } (.distinctWindow id true) [0, 0, 1] := by decide
+/-- `select 10 - a as a | order by a + 0`: SQL would sort by the input's `a`. -/
+theorem project_unsafeSortExpr :
+    Necessary (({} : Block Nat).add (.sortExpr id false)) (.project fun r => 10 - r) [0, 1] := by
+  decide
+/-- `select distinct` likewise, also when the block holds nothing else. -/
+theorem distinct_sortExpr :
+    Necessary (({} : Block Nat).add (.sortExpr id false)) (.distinct fun r => 10 - r) [0, 1] := by
+  decide
+/-- `select 10 - a as a | order by <window over a>`: SQL would compute the window over the
+input's `a`, so the rows come out in the opposite order. -/
+theorem project_unsafeInputOrder :
+    Necessary { ordIn := some (sortBy id, false) } (.project fun r => 10 - r) [0, 1] := by
+  decide
 
 end Wvlet.SqlFold.Necessity

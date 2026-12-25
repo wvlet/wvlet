@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -67,6 +68,109 @@ class TableColumnDefaultsTest extends UniTest:
     sql shouldContain "default true"
     sql shouldContain "default now()"
     sql shouldContain "insert into"
+  }
+
+  test("should append rows to an auto-created table by name, or by position without names") {
+    def insertOf(select: String): String =
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"from [[1, 'a']] as t(id, name)\n${select}\nappend to du_plain\n"
+      )
+      sql.linesIterator.find(_.startsWith("insert into")).getOrElse("")
+    insertOf("select t.id, t.name") shouldBe "insert into main.du_plain"
+    insertOf("select id + 1, upper(name)") shouldBe "insert into main.du_plain"
+    insertOf("select name, id") shouldBe "insert into main.du_plain (name, id)"
+    insertOf("select t.name, t.id") shouldBe "insert into main.du_plain (name, id)"
+    insertOf("select t.name, id") shouldBe "insert into main.du_plain (name, id)"
+    // By position, an expression without a name would put the named column into another one
+    intercept[WvletLangException](insertOf("select name, id + 1")).getMessage shouldContain
+      "has no column (without a name)"
+  }
+
+  test("should append references of any form by the last part of their names") {
+    val byName = "insert into main.du_plain (name, id)"
+    for query <- List(
+        "from sql\"select 1 as id, 'a' as name\" as t\nselect t.name, t.id",
+        "from sql\"select 1 as id, 'a' as name\" as t\nselect t.name, id",
+        "from [[1, 'a']] as t(id, name)\ngroup by t.name, t.id\nselect t.name, t.id",
+        "from [[1, 'a']] as id(id, name)\nselect id.name, id.id",
+        "from [[{id: 1, name: 'a'}]] as t(s)\nselect s.name, s.id",
+        "from [[1, 'a']] as t(id, name)\nselect (name), (t.id)",
+        "from [[1, 'a']] as t(id, name)\ncross join [[2]] as u(x)\nselect t.name, t.id"
+      )
+    do
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"${query}\nappend to du_plain\n"
+      )
+      (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe (query, Some(byName))
+  }
+
+  test("should not append rows of unknown columns by position without saying so") {
+    val table  = "table du_plain = {\n  id: int\n  name: string\n}\n"
+    val rawSQL = "from sql\"select 'a' as name, 1 as id\" as t"
+    for query <- List(
+        rawSQL,
+        s"${rawSQL}\nselect *",
+        s"${rawSQL}\nselect t.*",
+        s"${rawSQL}\nwhere t.id > 0",
+        s"${rawSQL}\ncross join [[2]] as u(x)"
+      )
+    do
+      val message =
+        try
+          compileToSQL(table, s"${query}\nappend to du_plain\n")
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.COLUMN_NOT_FOUND =>
+            e.getMessage
+      (query, message.contains("aren't known until the query runs"), message) shouldBe
+        (query, true, message)
+      message shouldContain "append to du_plain(id, name)"
+    compileToSQL(table, s"${rawSQL}\nappend to du_plain(name, id)\n") shouldContain
+      "insert into main.du_plain (name, id)"
+  }
+
+  test("should append all columns of a known input by name") {
+    val values = "from [['a', 1]] as t(name, id)"
+    for query <- List(
+        s"${values}\nselect *",
+        s"${values}\nselect t.*",
+        s"${values}\ncross join [[2]] as u(x)\nselect t.*",
+        s"${values}\nselect *\nwhere id > 0",
+        s"with x as { ${values} }\nfrom x\nselect *",
+        "from sql\"select 'a', 1\" as t(name, id)"
+      )
+    do
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"${query}\nappend to du_plain\n"
+      )
+      (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe
+        (query, Some("insert into main.du_plain (name, id)"))
+  }
+
+  test("should append a join on the same columns in the order the database returns them") {
+    def insertOf(dbType: DBType): Option[String] = compileToSQL(
+      "table du_joined = {\n  y: int\n  x: int\n  k: int\n}\n",
+      """from [[1, 2]] as a(x, k)
+        |join [[2, 3]] as b(k, y) on k
+        |select *
+        |append to du_joined
+        |""".stripMargin,
+      dbType
+    ).linesIterator.find(_.startsWith("insert into")).map(_.replaceFirst(".*\\(", "("))
+    insertOf(DBType.DuckDB) shouldBe Some("(x, k, y)")
+    insertOf(DBType.Trino) shouldBe Some("(k, x, y)")
+  }
+
+  test("should not name a method call by its method") {
+    val e = intercept[WvletLangException] {
+      compileToSQL(
+        "table du_plain = {\n  id: int\n  trim: string\n}\n",
+        "from [[1, 'a']] as t(id, name)\nselect id, name.trim\nappend to du_plain\n"
+      )
+    }
+    e.getMessage shouldContain "has no column (without a name)"
   }
 
   test("should propagate defaults through extends mixins") {

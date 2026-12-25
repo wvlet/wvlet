@@ -66,6 +66,8 @@ case class HeapInfo(usedBytes: Long, committedBytes: Long, maxBytes: Long)
   *   The query service's workers: one thread per running query
   * @param engineThreads
   *   The in-process engine's task threads, shared by every engine query
+  * @param cluster
+  *   The worker processes of the server's cluster; None for a server without one
   */
 case class ClusterInfo(
     version: String,
@@ -77,5 +79,6 @@ case class ClusterInfo(
     memoryPool: MemoryPoolInfo,
     queryWorkers: ThreadPoolLoad,
     engineThreads: ThreadPoolLoad,
-    heap: HeapInfo
+    heap: HeapInfo,
+    cluster: Option[WorkerCluster] = None
 )

@@ -8,6 +8,7 @@ on:
       - 'wvlet-runner/src/main/scala/wvlet/lang/runner/activity/**'
       - 'wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/activity/**'
       - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
+      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala'
       - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TyperRules.scala'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
@@ -35,6 +36,11 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
+      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
+      - 'wvlet-server/src/main/scala/wvlet/lang/server/job/**'
+      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
   push:
     branches:
       - main
@@ -42,6 +48,7 @@ on:
       - '.github/workflows/formal.yml'
       - 'formal/**'
       - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
+      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/pipeline/**'
       - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json'
@@ -50,6 +57,10 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
+      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
+      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
+      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
   workflow_dispatch:
 
 jobs:
@@ -165,3 +176,33 @@ jobs:
           lake exe log-catalog-traces
           git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json \
             || (echo "::error::The L-Store catalog conformance fixture is stale. Run 'cd formal && lake exe log-catalog-traces' and commit the result." && exit 1)
+      - name: Check federated pushdown conformance fixture freshness
+        run: |
+          lake exe federation-pushdown-traces
+          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/ \
+            || (echo "::error::The federated pushdown conformance fixture is stale. Run 'cd formal && lake exe federation-pushdown-traces' and commit the result." && exit 1)
+      - name: Check exchange protocol conformance fixture freshness
+        run: |
+          lake exe exchange-traces
+          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/ \
+            || (echo "::error::The exchange protocol conformance fixture is stale. Run 'cd formal && lake exe exchange-traces' and commit the result." && exit 1)
+      - name: Check incremental model conformance fixture freshness
+        run: |
+          lake exe incremental-traces
+          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/ \
+            || (echo "::error::The incremental model conformance fixture is stale. Run 'cd formal && lake exe incremental-traces' and commit the result." && exit 1)
+      - name: Check OLTP conformance fixture freshness
+        run: |
+          lake exe oltp-traces
+          git diff --exit-code -- ../wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/ \
+            || (echo "::error::The OLTP conformance fixture is stale. Run 'cd formal && lake exe oltp-traces' and commit the result." && exit 1)
+      - name: Check job queue conformance fixture freshness
+        run: |
+          lake exe job-queue-traces
+          git diff --exit-code -- ../wvlet-server/src/test/resources/wvlet/lang/server/job/ \
+            || (echo "::error::The job queue conformance fixture is stale. Run 'cd formal && lake exe job-queue-traces' and commit the result." && exit 1)
+      - name: Check flow run ownership conformance fixture freshness
+        run: |
+          lake exe flow-run-traces
+          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/flow-run-traces.json \
+            || (echo "::error::The flow run ownership conformance fixture is stale. Run 'cd formal && lake exe flow-run-traces' and commit the result." && exit 1)

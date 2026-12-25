@@ -1,13 +1,88 @@
+---
+sidebar_label: Python
+---
+
 # Python SDK
 
-The Wvlet Python SDK provides a native Python interface for compiling Wvlet queries to SQL. It offers high-performance compilation through a bundled native library while maintaining a simple, Pythonic API.
+The Wvlet Python SDK runs Wvlet queries in your Python process on Wvlet's own [engine](../engines/wvlet-engine.md), and compiles Wvlet queries to SQL for other engines. Both use a native library bundled in the wheel.
 
-## Features
+## Run queries
 
-- 🚀 **Fast native compilation** - Uses bundled native library for high-performance query compilation
-- 🎯 **Multiple SQL targets** - Supports DuckDB, Trino, and other SQL engines
-- 📦 **Zero dependencies** - Pure Python with native acceleration
-- 🐍 **Pythonic API** - Simple and intuitive interface
+:::info Preview
+The engine API is new and may change.
+:::
+
+```python
+import wvlet
+
+with wvlet.connect(base_dir="data") as conn:
+    conn.query("model nation = { from 'nation.parquet' }")
+    r = conn.query("from nation where n_regionkey = 1 | agg _.count as n")
+    print(r.columns)     # [('n', 'long')]
+    print(r.rows)        # [(5,)]
+    print(r.to_dicts())  # [{'n': 5}]
+```
+
+- `wvlet.connect(base_dir=None)` opens an engine session. Relative file paths in queries resolve against `base_dir` (default: the current directory). Close it with `close()`, or use `with`.
+- Manage data with Wvlet statements, not API calls. A query reads files directly (`from 'orders.parquet'`; see [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for the formats).
+- A connection is one session, like a REPL. Definitions such as `model nation = { ... }`, tables written by `save to` or `create table`, and the database chosen by `use` stay visible to later queries. A later definition of the same name replaces the earlier one, and a query that fails keeps none of its definitions. Open another connection for a separate session.
+- `query()` runs Wvlet statements and returns a `QueryResult` with the rows of the last query: `columns` (name and type pairs), `rows` (tuples), and `to_dicts()`.
+- Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
+- A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
+- Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
+
+## Arrow and DataFrames
+
+`wvlet.query()` runs a query and returns a [`pyarrow.Table`](https://arrow.apache.org/docs/python/generated/pyarrow.Table.html), which pandas, Polars, and DuckDB read directly:
+
+```python
+import wvlet
+
+t = wvlet.query("from 'orders.parquet' select o_orderdate, o_totalprice")
+df = t.to_pandas()
+```
+
+- `wvlet.query(text, base_dir=None)` opens a session for this one call. To keep definitions and tables between queries, call `conn.query_arrow(text)` on a connection.
+- Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Times are strings, and lists, maps, and structs are JSON text.
+- Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
+- Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
+
+## User-defined functions
+
+Register a Python function on a connection, and later queries call it like a built-in function:
+
+```python
+import wvlet
+
+def score(text: str) -> float:
+    return len(text) / 10
+
+with wvlet.connect() as conn:
+    conn.create_function("score", score)
+    conn.query("from [['good'], ['very good']] as t(text) select text, score(text)")
+```
+
+A table function is a class whose `eval` yields the rows for one input row; queries call it with `apply`, and each output row keeps the columns of its input row:
+
+```python
+@wvlet.udtf(returns="token: string, pos: int")
+class Tokens:
+    def eval(self, text: str):
+        for i, t in enumerate((text or "").split()):
+            yield t, i
+
+conn.create_table_function("tokens", Tokens)
+conn.query("from [[1, 'a b']] as t(id, text) | apply tokens(text) | select id, token, pos")
+```
+
+- Types come from the annotations (`str`, `int`, `float`, `bool`, `datetime.date`, `datetime.datetime`) or from `args=` and `returns=`, such as `args=["string"], returns="double"` or `args="text: string"`. Wvlet types are `boolean`, `int`, `long`, `double`, `string`, `date`, and `timestamp`.
+- Arguments arrive as Python values, `None` for NULL; dates and timestamps are `datetime` objects.
+- `kind="arrow"` calls the function once per batch with a `pyarrow` array per argument, and takes an array (or a list) back (`pip install pyarrow`). Batches cross through the Arrow C Data Interface without building Python objects, so vectorized functions such as `pyarrow.compute` kernels run far faster than per-row functions.
+- A table function with `kind="arrow"` takes the batch's arrays and returns a `pyarrow` Table, RecordBatch, or dict of columns: an `_input` column with the input row (0-based, ascending) of each output row, then the declared columns.
+- A table function's rows are tuples, dicts keyed by column name, or single values for one column. Each batch gets a new instance of the class.
+- `@wvlet.udf(...)` and `@wvlet.udtf(...)` keep the declaration with the code. Pass `deterministic=True` when the same arguments always give the same result.
+- An exception fails the query with `UDF_ERROR`, naming the function and the exception. Registering a name again replaces the function, and `drop_function(name)` removes it.
+- The engine calls functions from its own threads, once per batch of rows. Each call takes the GIL, so Python code runs one batch at a time; a function can't use the connection that calls it, though other connections work.
 
 ## Installation
 
@@ -29,7 +104,12 @@ cd wvlet/sdks/python
 pip install -e .
 ```
 
-## Quick Start
+A source install has no native library. Copy `lib/` of your platform's `libwvlet` package from a [GitHub release](https://github.com/wvlet/wvlet/releases) into `wvlet/libs/<platform>/` (for example `wvlet/libs/darwin_arm64/libwvlet.dylib`).
+
+## Compile queries to SQL
+
+`compile()` turns a Wvlet query into the SQL of a target engine, such as DuckDB or Trino, for a database client to run.
+
 
 ```python
 from wvlet import compile
@@ -106,7 +186,7 @@ Models in Wvlet are like CTEs but more intuitive:
 sql = compile("""
 model ActiveUsers = {
   from users 
-  where last_login > current_date - interval '30' day
+  where last_login > current_date - '30 days':duration
   select user_id, email
 }
 
@@ -258,13 +338,15 @@ print(f"Native: {time.time() - start:.2f}s")
 
 ### Native Library Availability
 
-| Platform | Architecture | Status |
-|----------|-------------|--------|
-| Linux    | x86_64      | ✅ Supported |
-| Linux    | aarch64     | ✅ Supported |
-| macOS    | arm64       | ✅ Supported |
-| Windows  | x86_64      | ✅ Supported |
-| Windows  | arm64       | ✅ Supported |
+`pip install wvlet` installs the wheel for your platform:
+
+| Platform | Requires |
+|----------|----------|
+| Linux x86_64, aarch64 | glibc 2.35 or later (Ubuntu 22.04, Debian 12), libcurl, zlib |
+| macOS arm64 (Apple silicon) | macOS 14 or later |
+| Windows x86_64, arm64 | Microsoft Visual C++ Redistributable |
+
+On other platforms (Intel macOS, musl-based Linux such as Alpine, older glibc), pip installs the source package, which has no native library, so `connect()` and `compile()` raise `NotImplementedError`.
 
 
 ## API Reference
@@ -311,11 +393,11 @@ Compile a Wvlet query to SQL.
 
 ### Native Library Not Found
 
-If you see an error about the native library not being found:
+`NotImplementedError: The wvlet native library is not available: ...` says why:
 
-1. Check your platform is supported (see Platform Support above)
-2. Ensure you have the latest version: `pip install --upgrade wvlet`
-3. Try reinstalling: `pip install --force-reinstall wvlet`
+- `no native library for ...`: your platform has no wheel (see Platform Support above).
+- `... is missing; install a platform wheel`: pip installed the source package. Check your platform, then `pip install --force-reinstall --only-binary :all: wvlet`.
+- `failed to load ...`: the library is installed but a dependency is missing, for example libcurl on Linux (`apt-get install libcurl4`).
 
 ### Compilation Errors
 

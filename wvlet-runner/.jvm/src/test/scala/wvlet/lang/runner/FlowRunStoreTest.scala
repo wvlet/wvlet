@@ -7,271 +7,15 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 
-/**
-  * Behavioral tests shared by the file-based and SQLite-backed flow run stores
-  */
-class FlowRunStoreTest extends UniTest:
+/** The run store contract on JSON files, plus records of older versions */
+class FlowRunRegistryTest extends FlowRunStoreSuite:
 
-  private def newStores(): List[(String, FlowRunStore)] =
-    val dir = Files.createTempDirectory("wv-flow-store")
-    List(
-      "file"   -> FlowRunRegistry(dir.resolve("file")),
-      "sqlite" -> SQLiteFlowRunStore(dir.resolve("registry.db"))
-    )
+  override protected def withStorage(body: (() => FlowRunStore) => Unit): Unit =
+    val dir = Files.createTempDirectory("wv-flow-store-file")
+    body(() => FlowRunRegistry(dir))
 
-  private def withStores(body: (String, FlowRunStore) => Unit): Unit = newStores().foreach {
-    (kind, store) =>
-      try body(kind, store)
-      finally store.close()
-  }
-
-  private def record(
-      runId: String,
-      flowName: String,
-      state: String,
-      startedAt: Long
-  ): FlowRunRecord = FlowRunRecord(
-    runId,
-    flowName,
-    state,
-    startedAt,
-    finishedAtMillis =
-      if state == FlowRunRecord.STATE_RUNNING then
-        None
-      else
-        Some(startedAt + 10)
-    ,
-    stages = List(
-      StageRunRecord("src", "success", 1, None, Some(s"__wv_flow_${runId}_src")),
-      StageRunRecord("out", "failed", 2, Some("boom"), None)
-    )
-  )
-
-  test("save, get, and list runs most recent first") {
-    withStores { (kind, store) =>
-      store.save(record("run1", "FlowA", FlowRunRecord.STATE_FAILED, 100L))
-      store.save(record("run2", "FlowB", FlowRunRecord.STATE_RUNNING, 200L))
-      store.save(record("run3", "FlowA", FlowRunRecord.STATE_SUCCESS, 300L))
-
-      val r1 = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
-      r1.flowName shouldBe "FlowA"
-      r1.state shouldBe FlowRunRecord.STATE_FAILED
-      r1.finishedAtMillis shouldBe Some(110L)
-      r1.stages.map(_.name) shouldBe List("src", "out")
-      r1.stages.head.table shouldBe Some("__wv_flow_run1_src")
-      r1.stages.last.error shouldBe Some("boom")
-
-      store.get("run2").get.finishedAtMillis shouldBe None
-      store.list().map(_.runId) shouldBe List("run3", "run2", "run1")
-      store.latestRunOf("FlowA").get.runId shouldBe "run3"
-      store.latestRunOf("NoSuchFlow") shouldBe None
-    }
-  }
-
-  test("overwrite a run record on save") {
-    withStores { (kind, store) =>
-      store.save(record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L))
-      val updated = record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages =
-        List(StageRunRecord("src", "success", 1))
-      )
-      store.save(updated)
-      val r = store.get("run1").get
-      r.state shouldBe FlowRunRecord.STATE_SUCCESS
-      r.stages.size shouldBe 1
-      store.list().size shouldBe 1
-    }
-  }
-
-  test("track cancellation requests") {
-    withStores { (kind, store) =>
-      store.save(record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L))
-      store.cancelRequested("run1") shouldBe false
-      store.requestCancel("run1")
-      store.cancelRequested("run1") shouldBe true
-      store.clearCancelRequest("run1")
-      store.cancelRequested("run1") shouldBe false
-    }
-  }
-
-  test("delete run records") {
-    withStores { (kind, store) =>
-      store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
-      store.requestCancel("run1")
-      store.delete("run1")
-      store.get("run1") shouldBe None
-      store.cancelRequested("run1") shouldBe false
-      store.list() shouldBe Nil
-    }
-  }
-
-  test("claim run slots up to the concurrency limit") {
-    withStores { (kind, store) =>
-      val first = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L)
-      store.claimRunSlot(first, concurrencyLimit = 2) shouldBe true
-      store.get("run1").get.stages.map(_.name) shouldBe List("src", "out")
-      store.claimRunSlot(
-        record("run2", "FlowA", FlowRunRecord.STATE_RUNNING, 200L),
-        concurrencyLimit = 2
-      ) shouldBe true
-      // The limit is reached: the third concurrent run of FlowA is rejected
-      store.claimRunSlot(
-        record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L),
-        concurrencyLimit = 2
-      ) shouldBe false
-      store.get("run3") shouldBe None
-      // Other flows have their own slots
-      store.claimRunSlot(
-        record("runB", "FlowB", FlowRunRecord.STATE_RUNNING, 300L),
-        concurrencyLimit = 1
-      ) shouldBe true
-
-      // Finishing a run frees its slot
-      store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L))
-      store.claimRunSlot(
-        record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L),
-        concurrencyLimit = 2
-      ) shouldBe true
-    }
-  }
-
-  test("persist and refresh run leases") {
-    withStores { (kind, store) =>
-      store.save(
-        record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(leaseExpiresAtMillis =
-          Some(1000L)
-        )
-      )
-      store.get("run1").get.leaseExpiresAtMillis shouldBe Some(1000L)
-
-      store.refreshLease("run1", 5000L)
-      val r = store.get("run1").get
-      r.leaseExpiresAtMillis shouldBe Some(5000L)
-      // The stage records survive a lease refresh
-      r.stages.map(_.name) shouldBe List("src", "out")
-      r.isStaleAt(4000L) shouldBe false
-      r.isStaleAt(6000L) shouldBe true
-      r.effectiveStateAt(6000L) shouldBe FlowRunRecord.STATE_FAILED
-
-      // Terminal records are never stale, regardless of their lease
-      store.save(
-        record("run2", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(leaseExpiresAtMillis =
-          Some(10L)
-        )
-      )
-      store.get("run2").get.isStaleAt(6000L) shouldBe false
-      // A running record without a lease (e.g. written by an older version) is not stale
-      store.save(record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 100L))
-      store.get("run3").get.isStaleAt(6000L) shouldBe false
-    }
-  }
-
-  test("free the run slot of a running record whose lease expired") {
-    withStores { (kind, store) =>
-      val now = System.currentTimeMillis()
-      // A crashed process left this record running, but its lease has expired
-      store.save(
-        record("crashed", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(leaseExpiresAtMillis =
-          Some(now - 10000)
-        )
-      )
-      store.claimRunSlot(
-        record("run2", "FlowA", FlowRunRecord.STATE_RUNNING, 200L).copy(leaseExpiresAtMillis =
-          Some(now + 60000)
-        ),
-        concurrencyLimit = 1
-      ) shouldBe true
-      // A run holding a live lease still occupies its slot
-      store.claimRunSlot(
-        record("run3", "FlowA", FlowRunRecord.STATE_RUNNING, 300L).copy(leaseExpiresAtMillis =
-          Some(now + 60000)
-        ),
-        concurrencyLimit = 1
-      ) shouldBe false
-    }
-  }
-
-  test("persist bound arguments and the logical run time") {
-    withStores { (kind, store) =>
-      val invoked = record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(
-        args = Map("segment" -> "'a'", "min_id" -> "3"),
-        runTimeMillis = Some(1234L)
-      )
-      store.save(invoked)
-      val r = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
-      r.args shouldBe Map("segment" -> "'a'", "min_id" -> "3")
-      r.runTimeMillis shouldBe Some(1234L)
-      r.flowCallForm shouldBe "FlowA(min_id = 3, segment = 'a')"
-
-      // Records without arguments keep an empty map and no run time
-      store.save(record("run2", "FlowB", FlowRunRecord.STATE_SUCCESS, 200L))
-      val plain = store.get("run2").get
-      plain.args shouldBe Map.empty
-      plain.runTimeMillis shouldBe None
-      plain.flowCallForm shouldBe "FlowB"
-
-      // claimRunSlot persists the invocation like save
-      val claimed = record("run3", "FlowC", FlowRunRecord.STATE_RUNNING, 300L).copy(
-        args = Map("segment" -> "'b'"),
-        runTimeMillis = Some(5678L)
-      )
-      store.claimRunSlot(claimed, concurrencyLimit = 1) shouldBe true
-      store.get("run3").get.args shouldBe Map("segment" -> "'b'")
-      store.get("run3").get.runTimeMillis shouldBe Some(5678L)
-    }
-  }
-
-  test("round-trip sensor liveness fields of waiting stages") {
-    withStores { (kind, store) =>
-      val waiting = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(stages =
-        List(
-          StageRunRecord(
-            "gate",
-            "running",
-            1,
-            waitingSinceMillis = Some(150L),
-            lastPollAtMillis = Some(170L)
-          ),
-          StageRunRecord("out", "pending", 0)
-        )
-      )
-      store.save(waiting)
-      val r = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
-      r.stages.head.waitingSinceMillis shouldBe Some(150L)
-      r.stages.head.lastPollAtMillis shouldBe Some(170L)
-      r.stages.last.waitingSinceMillis shouldBe None
-      r.stages.last.lastPollAtMillis shouldBe None
-    }
-  }
-
-  test("round-trip stage timings and row counts") {
-    withStores { (kind, store) =>
-      store.save(
-        record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages =
-          List(
-            StageRunRecord(
-              "src",
-              "success",
-              1,
-              table = Some("t"),
-              startedAtMillis = Some(110L),
-              finishedAtMillis = Some(180L),
-              rows = Some(12345L)
-            ),
-            StageRunRecord("out", "running", 1, startedAtMillis = Some(185L))
-          )
-        )
-      )
-      val r   = store.get("run1").getOrElse(fail(s"run1 not found in ${kind} store"))
-      val src = r.stages.head
-      src.startedAtMillis shouldBe Some(110L)
-      src.finishedAtMillis shouldBe Some(180L)
-      src.rows shouldBe Some(12345L)
-      val out = r.stages.last
-      out.startedAtMillis shouldBe Some(185L)
-      out.finishedAtMillis shouldBe None
-      out.rows shouldBe None
-    }
-  }
+  // Files can't be claimed atomically across processes
+  override protected def claimsAcrossStores: Boolean = false
 
   test("read file records written before stage timings were recorded") {
     val dir = Files.createTempDirectory("wv-flow-store-old-json")
@@ -285,7 +29,30 @@ class FlowRunStoreTest extends UniTest:
     old.stages.head.startedAtMillis shouldBe None
     old.stages.head.finishedAtMillis shouldBe None
     old.stages.head.rows shouldBe None
+    old.project shouldBe None
+    old.revision shouldBe None
+    old.owner shouldBe None
   }
+
+  test("fail a change of a run whose file can't be read, as it isn't a deleted run") {
+    val dir   = Files.createTempDirectory("wv-flow-store-unreadable")
+    val store = FlowRunRegistry(dir)
+    val run   = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(owner = Some("a"))
+    store.start(run, seen = None) shouldBe true
+    Files.writeString(dir.resolve("run1.json"), "{")
+    intercept[Exception](store.save(run))
+    intercept[Exception](store.refreshLease("run1", run.owner, 1000L))
+    Files.readString(dir.resolve("run1.json")) shouldBe "{"
+  }
+
+end FlowRunRegistryTest
+
+/** The run store contract on SQLite, plus migrations of older databases */
+class SQLiteFlowRunStoreTest extends FlowRunStoreSuite:
+
+  override protected def withStorage(body: (() => FlowRunStore) => Unit): Unit =
+    val dir = Files.createTempDirectory("wv-flow-store-sqlite")
+    body(() => SQLiteFlowRunStore(dir.resolve("registry.db")))
 
   test("migrate a SQLite stages table created before the sensor-liveness and timing columns") {
     val dir    = Files.createTempDirectory("wv-flow-store-migrate-stages")
@@ -383,6 +150,12 @@ class FlowRunStoreTest extends UniTest:
       val old = store.get("old1").getOrElse(fail("old1 not found after migration"))
       old.args shouldBe Map.empty
       old.runTimeMillis shouldBe None
+      old.project shouldBe None
+      old.revision shouldBe None
+      old.owner shouldBe None
+      // An execution can take over a run recorded without an owner
+      store.start(old.copy(owner = Some("exec1")), seen = Some(old)) shouldBe true
+      store.save(old) shouldBe false
       // New records persist the added columns
       store.save(
         record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(
@@ -396,26 +169,9 @@ class FlowRunStoreTest extends UniTest:
       store.close()
   }
 
-  test("share state between store instances on the same path") {
-    // Simulates cross-process observation: a second store instance sees runs and cancellation
-    // requests written by the first one
-    val dir = Files.createTempDirectory("wv-flow-store-shared")
-    List(
-      "file"   -> (() => FlowRunRegistry(dir.resolve("file"))),
-      "sqlite" -> (() => SQLiteFlowRunStore(dir.resolve("registry.db")))
-    ).foreach { (kind, newStore) =>
-      val writer = newStore()
-      val reader = newStore()
-      try
-        writer.save(record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L))
-        reader.get("run1").isDefined shouldBe true
-        reader.requestCancel("run1")
-        writer.cancelRequested("run1") shouldBe true
-      finally
-        writer.close()
-        reader.close()
-    }
-  }
+end SQLiteFlowRunStoreTest
+
+class FlowRunStoreTest extends UniTest:
 
   test("create stores via the factory") {
     val dir = Files.createTempDirectory("wv-flow-store-factory")

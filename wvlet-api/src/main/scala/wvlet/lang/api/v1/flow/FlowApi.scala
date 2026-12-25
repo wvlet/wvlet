@@ -13,44 +13,73 @@
  */
 package wvlet.lang.api.v1.flow
 
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
 
 /**
   * Inspection and control of recorded flow runs for the web UI: read endpoints for the runs view,
   * plus cancel/resume mutations delegating to the same run-store and launcher paths as the `wvlet
-  * flow session` CLI
+  * flow session` CLI. On a server, each call runs as the request's principal: it sees and controls
+  * the runs of projects it holds `trigger`, `deploy`, or `ownership` on (or administers the org
+  * of), and only a server admin sees the runs and flows of the server's work folder
   */
 trait FlowApi:
   import FlowApi.*
 
   /** List recorded flow runs, most recent first, optionally filtered by flow name */
-  def listRuns(request: FlowRunListRequest): List[FlowRunSummary]
+  def listRuns(
+      request: FlowRunListRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): List[FlowRunSummary]
 
   /** The per-stage details of a recorded run */
-  def getRun(request: FlowRunRequest): FlowRunDetail
+  def getRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunDetail
 
   /**
     * Request cancellation of a running flow run. The owning executor observes the request through
     * the shared run store, so cancelling works across processes. Cancelling an already-terminal run
     * is a no-op reported in the result message
     */
-  def cancelRun(request: FlowRunRequest): FlowRunActionResult
+  def cancelRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
 
   /**
     * Resume a failed, cancelled, or stale-running (crashed process) run. The flow is recompiled
-    * from the server's work folder and re-executed in the background with its recorded arguments;
-    * completed stages are skipped. Resuming a succeeded run is a no-op; a run still held by a live
-    * process cannot be resumed
+    * from the project revision the run recorded (else the server's work folder) and re-executed in
+    * the background with its recorded arguments; completed stages are skipped. Resuming a succeeded
+    * run is a no-op; a run still held by a live process cannot be resumed
     */
-  def resumeRun(request: FlowRunRequest): FlowRunActionResult
+  def resumeRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
 
   /**
-    * The stage graph of every flow defined in the server's work folder, compiled from source: each
-    * stage's inputs (other stages, or tables and models it reads) and control dependencies. Flows
-    * that fail to compile are left out and reported in `errors`
+    * Start a run of a flow of a deployed project's active revision (else of the server's work
+    * folder). The flow is compiled before the call returns, so an unknown flow or a compile error
+    * fails the call; the run itself executes in the background under the returned run id
     */
-  def getFlowGraph: FlowGraph
+  def startRun(
+      request: FlowStartRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
+
+  /**
+    * The stage graph of every flow of a deployed project's active revision (else of the server's
+    * work folder), compiled from source: each stage's inputs (other stages, or tables and models it
+    * reads) and control dependencies. Flows that fail to compile are left out and reported in
+    * `errors`
+    */
+  def getFlowGraph(
+      request: FlowGraphRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowGraph
 
 end FlowApi
 
@@ -65,10 +94,31 @@ object FlowApi extends RxRouterProvider:
   case class FlowRunListRequest(
       flowName: Option[String] = None,
       limit: Int = 100,
-      stageRunsPerFlow: Int = 0
+      stageRunsPerFlow: Int = 0,
+      project: Option[String] = None
   )
 
   case class FlowRunRequest(runId: String)
+
+  /**
+    * @param flow
+    *   A flow name, or a flow call with arguments like `daily(segment = 'a')`
+    * @param project
+    *   The deployed project whose active revision defines the flow; None: the server's work folder
+    * @param queue
+    *   The server queue to wait in, when its rules allow it; the rules choose one otherwise
+    */
+  case class FlowStartRequest(
+      flow: String,
+      project: Option[String] = None,
+      queue: Option[String] = None
+  )
+
+  /**
+    * @param project
+    *   The deployed project whose active revision to show; None: the server's work folder
+    */
+  case class FlowGraphRequest(project: Option[String] = None)
 
   /**
     * Run-level summary of a recorded flow run
@@ -80,10 +130,10 @@ object FlowApi extends RxRouterProvider:
     * @param flowCall
     *   The flow call form of the run including its recorded arguments, e.g. `F(segment = 'a')`
     * @param state
-    *   The observable run state (running, success, failed, cancelled, or skipped); a running record
-    *   whose liveness lease expired is reported as failed
+    *   The observable run state (queued, running, success, failed, cancelled, or skipped); a
+    *   running record whose liveness lease expired is reported as failed
     * @param startedAtMillis
-    *   Epoch millis when the run started
+    *   Epoch millis when the run started, or was submitted while it is queued
     * @param finishedAtMillis
     *   Epoch millis when the run reached a terminal state
     * @param runTimeMillis
@@ -92,6 +142,14 @@ object FlowApi extends RxRouterProvider:
     *   Set while a cancellation of a running run is still winding down its in-flight work
     * @param stages
     *   The run's stages, filled only for runs within `FlowRunListRequest.stageRunsPerFlow`
+    * @param project
+    *   The deployed project whose flow ran; None for runs of a work folder
+    * @param revision
+    *   The project revision the run compiled
+    * @param jobId
+    *   The job of the run in the server's job history, when it has one
+    * @param queue
+    *   The queue of that job
     */
   case class FlowRunSummary(
       runId: String,
@@ -102,7 +160,11 @@ object FlowApi extends RxRouterProvider:
       finishedAtMillis: Option[Long] = None,
       runTimeMillis: Option[Long] = None,
       cancelRequested: Boolean = false,
-      stages: List[StageRunInfo] = Nil
+      stages: List[StageRunInfo] = Nil,
+      project: Option[String] = None,
+      revision: Option[Int] = None,
+      jobId: Option[String] = None,
+      queue: Option[String] = None
   )
 
   /**
@@ -148,8 +210,15 @@ object FlowApi extends RxRouterProvider:
     *   outcomes such as cancelling a terminal run or resuming a succeeded one
     * @param message
     *   Human-readable description of what happened
+    * @param jobId
+    *   The job a start or resume submitted
     */
-  case class FlowRunActionResult(runId: String, accepted: Boolean, message: String)
+  case class FlowRunActionResult(
+      runId: String,
+      accepted: Boolean,
+      message: String,
+      jobId: Option[String] = None
+  )
 
   /**
     * A stage of a flow definition
@@ -177,7 +246,17 @@ object FlowApi extends RxRouterProvider:
       config: Map[String, String] = Map.empty
   )
 
-  /** All flows of the work folder, plus compile errors that hid some of them */
-  case class FlowGraph(flows: List[FlowGraphFlow], errors: List[String] = Nil)
+  /**
+    * All flows of the work folder or project revision, plus compile errors that hid some of them
+    *
+    * @param revision
+    *   The project revision the graph was compiled from
+    */
+  case class FlowGraph(
+      flows: List[FlowGraphFlow],
+      errors: List[String] = Nil,
+      project: Option[String] = None,
+      revision: Option[Int] = None
+  )
 
 end FlowApi

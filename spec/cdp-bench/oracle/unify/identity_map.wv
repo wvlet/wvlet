@@ -1,0 +1,5 @@
+-- Each key node with its component, named by the smallest node reachable from it
+from id_nodes as n
+join id_labels as c on n.node = c.node
+select n.key_type, n.key_value, n.node, c.label as component_id
+save to identity_map

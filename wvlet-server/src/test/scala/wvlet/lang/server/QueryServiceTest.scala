@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryInfo
 import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -105,6 +106,52 @@ class QueryServiceTest extends UniTest:
     val result = info.result.getOrElse(fail("result was not populated"))
     result.rows.size shouldBe 2
     result.actualTotalRows shouldBe Some(5)
+  }
+
+  private val grouped = "from [['a', 1], ['a', 2], ['b', 3]] as t(k, n) group by k order by k"
+
+  test("return the rows of each group to an API client") {
+    val info   = awaitCompletion(service.enqueue(QueryRequest(query = grouped)).queryId)
+    val result = info.result.getOrElse(fail("result was not populated"))
+    result.schema.map(_.name) shouldBe List("k", "_")
+    result.rows.size shouldBe 2
+    result.rows.map(_.mkString(" ")).mkString("\n") shouldContain "2"
+  }
+
+  test("return the keys and any value of each column to a screen that only shows the result") {
+    val request = QueryRequest(query = grouped, groupPreview = true)
+    val result  = awaitCompletion(service.enqueue(request).queryId)
+      .result
+      .getOrElse(fail("result was not populated"))
+    result.schema.map(_.name) shouldBe List("k", "arbitrary(k)", "arbitrary(n)")
+    result.rows.size shouldBe 2
+    // The next request of the same session asks for the rows again
+    val next = awaitCompletion(service.enqueue(QueryRequest(query = grouped)).queryId)
+    next.result.map(_.schema.map(_.name)) shouldBe Some(List("k", "_"))
+  }
+
+  test("save and test the rows of each group on a screen that shows samples") {
+    val saved = QueryRequest(
+      query =
+        s"${grouped.stripSuffix(
+            " order by k"
+          )} save to grouped_rows\nfrom grouped_rows select k, array_length(_) as n order by k",
+      querySelection = QuerySelection.All,
+      groupPreview = true
+    )
+    val rows =
+      awaitCompletion(service.enqueue(saved).queryId)
+        .result
+        .getOrElse(fail("result was not populated"))
+        .rows
+    rows.map(_.map(v => Option(v).map(_.toString).orNull)) shouldBe
+      List(List("a", "2"), List("b", "1"))
+    val tested = QueryRequest(
+      query = s"${grouped} test _.columns should be ['k', '_']",
+      isDebugRun = true,
+      groupPreview = true
+    )
+    awaitCompletion(service.enqueue(tested).queryId).status shouldBe QueryStatus.FINISHED
   }
 
   test("return the statement's result, not a tested intermediate") {

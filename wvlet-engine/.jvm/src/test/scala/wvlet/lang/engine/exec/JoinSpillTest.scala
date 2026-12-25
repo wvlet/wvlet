@@ -430,7 +430,7 @@ class JoinSpillTest extends UniTest:
       }
       error.toString shouldBe (
         if how == "fail" then
-          "failed"
+          "INTERNAL_ERROR"
         else
           "QUERY_CANCELLED"
       )

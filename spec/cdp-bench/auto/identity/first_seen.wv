@@ -1,0 +1,29 @@
+-- When each identifier was first seen: a CRM record's creation, or an accepted event
+model cdp_auto_first_seen with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'unify_first_seen'
+} = {
+  from cdp_crm
+  | select 'c:' + customer_id as node, created_at.to_timestamp.to_unixtime as seen_sec
+  concat {
+    from cdp_crm
+    | where email is not null
+    | select 'e:' + email as node, created_at.to_timestamp.to_unixtime as seen_sec
+  }
+  concat {
+    from cdp_crm
+    | where phone is not null
+    | select 'p:' + phone as node, created_at.to_timestamp.to_unixtime as seen_sec
+  }
+  concat {
+    from cdp_auto_events
+    | where customer_id is not null
+    | select 'c:' + customer_id as node, event_sec as seen_sec
+  }
+  concat {
+    from cdp_auto_events
+    | where anonymous_id is not null
+    | select 'd:' + anonymous_id as node, event_sec as seen_sec
+  }
+  | group by node
+  | agg seen_sec.min as first_seen_sec
+}

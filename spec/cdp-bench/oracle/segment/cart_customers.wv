@@ -1,0 +1,5 @@
+-- Cart customers: known customers with their own cart in the window
+from cart_window
+where key_type = 'customer_id'
+select key_value as customer_id
+save to cart_customers

@@ -1,5 +1,6 @@
 package wvlet.lang.model.plan
 
+import wvlet.lang.compiler.pipeline.SnapshotConfig
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
@@ -52,8 +53,110 @@ case class AppendTo(
     // `append to t on k1, k2`: keyed insert-or-update. Rows whose key columns match an
     // existing row replace its non-key columns; the rest insert (lowered to MERGE INTO).
     // Empty = plain insert
-    keyColumns: List[NameExpr] = Nil
+    keyColumns: List[NameExpr] = Nil,
+    // `when matched|unmatched|missing [and cond] then ...` clauses of a keyed append, tried in
+    // order (MERGE INTO); empty = replace on match, insert otherwise
+    mergeClauses: List[MergeClause] = Nil
+) extends Save:
+  def isMerge: Boolean = mergeClauses.nonEmpty
+
+  /** The name merge clauses use for the table row: the table name's last part */
+  def mergeAlias: String =
+    target match
+      case q: QualifiedName =>
+        q.leafName
+      case l: StringLiteral =>
+        l.unquotedValue
+
+/**
+  * Adds the changes of the rows of `child` since the last build to the history of `snapshot` model
+  * `model`, creating the table when it doesn't exist. Planned by `wvlet build`: it has no syntax
+  */
+case class SaveSnapshot(
+    child: Relation,
+    target: TableOrFileName,
+    model: String,
+    key: List[String],
+    config: SnapshotConfig,
+    span: Span
 ) extends Save
+
+/** Which rows a merge clause applies to */
+enum MergeKind(val keyword: String):
+  // A table row whose key an incoming row has
+  case Matched extends MergeKind("matched")
+  // An incoming row whose key no table row has
+  case Unmatched extends MergeKind("unmatched")
+  // A table row whose key no incoming row has
+  case Missing extends MergeKind("missing")
+
+/** The action of a merge clause */
+enum MergeAction:
+  case Update(sets: List[UpdateAssignment])
+  case Delete
+  // Empty assignments: the incoming row's columns by name
+  case Insert(sets: List[UpdateAssignment])
+
+  def assignments: List[UpdateAssignment] =
+    this match
+      case MergeAction.Update(a) =>
+        a
+      case MergeAction.Insert(a) =>
+        a
+      case MergeAction.Delete =>
+        Nil
+
+/**
+  * `when <kind> [and <condition>] then <action>` of a keyed append. In its expressions, `new.<c>`
+  * is the incoming row and `<table>.<c>` the table row
+  */
+case class MergeClause(
+    kind: MergeKind,
+    condition: Option[Expression],
+    action: MergeAction,
+    span: Span
+) extends Expression:
+  override def children: Seq[Expression] = condition.toSeq ++ action.assignments
+
+object MergeClause:
+  /** Fails on an action its kind of row can't take: only an incoming row with a new key inserts */
+  def validate(c: MergeClause)(using wvlet.lang.compiler.CompilationUnit): Unit =
+    val ok =
+      (c.kind, c.action) match
+        case (MergeKind.Unmatched, _: MergeAction.Insert) =>
+          true
+        case (MergeKind.Unmatched, _) =>
+          false
+        case (_, _: MergeAction.Insert) =>
+          false
+        case _ =>
+          true
+    if !ok then
+      val allowed =
+        if c.kind == MergeKind.Unmatched then
+          "insert"
+        else
+          "update or delete"
+      throw wvlet
+        .lang
+        .api
+        .StatusCode
+        .SYNTAX_ERROR
+        .newException(
+          s"when ${c.kind.keyword} takes ${allowed}, not ${actionName(c.action)}",
+          c.sourceLocationOfCompilationUnit
+        )
+
+  def actionName(a: MergeAction): String =
+    a match
+      case _: MergeAction.Update =>
+        "update"
+      case MergeAction.Delete =>
+        "delete"
+      case _: MergeAction.Insert =>
+        "insert"
+
+end MergeClause
 
 /**
   * Delete qualifying rows from the target table
@@ -98,7 +201,9 @@ case class CreateTableAs(
     child: Relation,
     properties: List[(NameExpr, Expression)] = Nil,
     partitionWriteOptions: List[PartitionWriteOption] = Nil,
-    span: Span
+    span: Span,
+    // The table's `COMMENT '...'`
+    comment: Option[String] = None
 ) extends Save:
   override def relationType: RelationType = EmptyRelationType
   // CreateTableAs is semantically DDL (creates schema), kept under Save/Update for JDBC routing

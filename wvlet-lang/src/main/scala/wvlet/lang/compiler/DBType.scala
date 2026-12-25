@@ -14,6 +14,7 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.compiler.SQLDialect.MapSyntax.KeyValue
+import wvlet.lang.model.expr.IdentifierQuote
 
 enum DBType(
     // CREATE OR REPLACE is supported
@@ -27,6 +28,8 @@ enum DBType(
     val supportStructExpr: Boolean = false,
     val supportRowExpr: Boolean = false,
     val supportAsOfJoin: Boolean = false,
+    // NATURAL joins are supported
+    val supportNaturalJoin: Boolean = true,
     val arrayConstructorSyntax: SQLDialect.ArraySyntax = SQLDialect.ArraySyntax.ArrayLiteral,
     // MAP {key: value, ...} syntax or MAP(ARRAY[k1, k2, ...], ARRAY[v1, v2, ...]) syntax
     val mapConstructorSyntax: SQLDialect.MapSyntax = KeyValue,
@@ -41,7 +44,15 @@ enum DBType(
     // Keyword of the star modifier that drops columns: `* exclude (a)` or `* except (a)`
     val starExcludeKeyword: Option[String] = None,
     // `* rename (a as b)` is supported
-    val supportStarRename: Boolean = false
+    val supportStarRename: Boolean = false,
+    // `* exclude (t.a)` and `* rename (t.a as b)` are supported
+    val supportQualifiedStarModifiers: Boolean = false,
+    // The QUALIFY clause is supported
+    val supportQualify: Boolean = false,
+    // `* replace (a + 1 as a)` is supported
+    val supportStarReplace: Boolean = false,
+    // Hive and BigQuery read "x" as a string
+    val identifierQuote: IdentifierQuote = IdentifierQuote.DoubleQuote
 ):
 
   /**
@@ -54,6 +65,17 @@ enum DBType(
         true
       case _ =>
         false
+
+  /**
+    * True if `/` of two integers has a fraction: 7 / 2 is 3.5, not 3. It is typed as a DOUBLE,
+    * though Snowflake, MySQL, and Oracle return a decimal
+    */
+  def hasExactDivision: Boolean =
+    this match
+      case DBType.Trino | DBType.PostgreSQL | DBType.Redshift | DBType.SQLite | DBType.SQLServer =>
+        false
+      case _ =>
+        true
 
   /**
     * The db_context name of this engine in the standard library, used to select `def ... in
@@ -94,7 +116,10 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportQualify = true,
+        supportStarRename = true,
+        supportQualifiedStarModifiers = true,
+        supportStarReplace = true
       )
 
   case Trino
@@ -109,7 +134,8 @@ enum DBType(
         supportRLike = true,
         // Trino's CREATE TABLE grammar has no column DEFAULT clause and no key constraints
         supportColumnDefaultValues = false,
-        supportKeyConstraints = false
+        supportKeyConstraints = false,
+        supportNaturalJoin = false
       )
 
   case Hive
@@ -121,14 +147,24 @@ enum DBType(
         arrayConstructorSyntax = SQLDialect.ArraySyntax.ArrayPrefix,
         mapConstructorSyntax = SQLDialect.MapSyntax.ArrayPair,
         requireParenForValues = false,
-        supportRLike = true
+        supportRLike = true,
+        supportNaturalJoin = false,
+        identifierQuote = IdentifierQuote.BackQuote
       )
 
-  case BigQuery   extends DBType(starExcludeKeyword = Some("except"))
+  case BigQuery
+      extends DBType(
+        starExcludeKeyword = Some("except"),
+        supportQualify = true,
+        supportStarReplace = true,
+        supportNaturalJoin = false,
+        identifierQuote = IdentifierQuote.BackQuoteWithEscapes
+      )
+
   case MySQL      extends DBType
   case PostgreSQL extends DBType
   case SQLite     extends DBType
-  case Redshift   extends DBType
+  case Redshift   extends DBType(supportQualify = true)
   case Snowflake
       extends DBType(
         supportCreateOrReplace = true,
@@ -138,12 +174,14 @@ enum DBType(
         requireParenForValues = true,
         supportRLike = true,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportQualify = true,
+        supportStarRename = true,
+        supportStarReplace = true
       )
 
-  case ClickHouse extends DBType
+  case ClickHouse extends DBType(supportNaturalJoin = false)
   case Oracle     extends DBType
-  case SQLServer  extends DBType
+  case SQLServer  extends DBType(supportNaturalJoin = false)
   case InMemory
       extends DBType(
         // Basically same with DuckDB
@@ -154,13 +192,19 @@ enum DBType(
         supportAsOfJoin = true,
         mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue,
         starExcludeKeyword = Some("exclude"),
-        supportStarRename = true
+        supportQualify = true,
+        supportStarRename = true,
+        supportStarReplace = true
       )
 
   // The in-process wvlet columnar engine (wvlet-engine), which executes typed plans directly.
   // Its function semantics follow DuckDB, against which the engine is conformance-tested
   case Wvlet
-      extends DBType(supportStructExpr = true, mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue)
+      extends DBType(
+        supportStructExpr = true,
+        supportQualify = true,
+        mapConstructorSyntax = SQLDialect.MapSyntax.KeyValue
+      )
 
   case Generic extends DBType
 

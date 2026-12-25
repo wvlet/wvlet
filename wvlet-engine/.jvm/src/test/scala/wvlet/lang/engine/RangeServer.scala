@@ -49,6 +49,9 @@ class RangeServer extends AutoCloseable:
   var failureStatus = 503
 
   @volatile
+  var failureCode = "SlowDown"
+
+  @volatile
   var delayMillis = 0L
 
   @volatile
@@ -95,6 +98,10 @@ class RangeServer extends AutoCloseable:
   @volatile
   var contentEncoding = Option.empty[String]
 
+  /** Whether a PUT stores an object and a DELETE removes it */
+  @volatile
+  var writable = false
+
   // Called before each GET is answered
   @volatile
   var beforeGet: Int => Unit = _ => ()
@@ -139,6 +146,7 @@ class RangeServer extends AutoCloseable:
     redirects.clear()
     failures.set(0)
     failureStatus = 503
+    failureCode = "SlowDown"
     delayMillis = 0
     stalled = false
     stallBody = false
@@ -153,6 +161,7 @@ class RangeServer extends AutoCloseable:
     acceptRanges = Some("bytes")
     rejectHead = false
     lastModified = None
+    writable = false
     beforeGet = _ => ()
     gets.set(0)
     requests.clear()
@@ -199,13 +208,22 @@ class RangeServer extends AutoCloseable:
     if failures.getAndUpdate(n => math.max(0, n - 1)) > 0 then
       send(
         failureStatus,
-        "<Error><Code>SlowDown</Code><Message>secret-token</Message></Error>".getBytes
+        s"<Error><Code>${failureCode}</Code><Message>secret-token</Message></Error>".getBytes
       )
     else if head && rejectHead then
       send(403)
     else if redirects.containsKey(path) then
       out.set("Location", redirects.get(path))
       send(302)
+    else if writable && x.getRequestMethod == "PUT" then
+      val bytes = x.getRequestBody.readAllBytes()
+      val etag  = s"\"${java.util.Arrays.hashCode(bytes)}\""
+      put(path, bytes, Some(etag))
+      out.set("ETag", etag)
+      send(200)
+    else if writable && x.getRequestMethod == "DELETE" then
+      objects.remove(path)
+      send(204)
     else if query.contains("list-type=2") then
       send(200, listing(path.stripPrefix("/"), query).getBytes("UTF-8"))
     else
@@ -261,9 +279,11 @@ class RangeServer extends AutoCloseable:
       .toSeq
       .collect {
         case (p, o) if p.startsWith(s"/${bucket}/${prefix}") =>
+          // S3 lists each object's ETag, as HEAD answers it
+          val etag = o.etag.fold("")(e => s"<ETag>${e.replace("\"", "&quot;")}</ETag>")
           s"<Contents><Key>${p.stripPrefix(s"/${bucket}/")}</Key><Size>${o
               .bytes
-              .length}</Size></Contents>"
+              .length}</Size>${etag}</Contents>"
       }
     s"<ListBucketResult>${entries.mkString}<IsTruncated>false</IsTruncated></ListBucketResult>"
 

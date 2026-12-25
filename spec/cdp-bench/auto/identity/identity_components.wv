@@ -1,0 +1,8 @@
+-- The connected components of the unification graph. The operator has no delta rule, so a change
+-- rebuilds this model; the models reading it take the rows that differ
+model cdp_auto_identity_components with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_leaders
+  apply connected_components(follower, leader)
+}

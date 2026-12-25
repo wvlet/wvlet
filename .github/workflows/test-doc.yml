@@ -1,8 +1,8 @@
 name: Doc
 
-# Called by test.yml (CI) on pull requests and pushes to main, so its jobs report to the single
-# required check "CI passed". No concurrency block: a called workflow shares the caller's
-# github.workflow, so the same group would cancel the caller.
+# Called by test.yml (CI) on pull requests into main and pushes to develop, so its jobs report to
+# the single required check "CI passed". No concurrency block: a called workflow shares the
+# caller's github.workflow, so the same group would cancel the caller.
 on:
   workflow_call:
   workflow_dispatch:
@@ -10,6 +10,7 @@ on:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       pull-requests: read
     outputs:
@@ -23,6 +24,7 @@ jobs:
             src:
               - '.github/workflows/test-doc.yml'
               - 'website/**'
+              - 'prismjs-wvlet/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               # docusaurus.config.ts imports the release version from this file
@@ -32,6 +34,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:

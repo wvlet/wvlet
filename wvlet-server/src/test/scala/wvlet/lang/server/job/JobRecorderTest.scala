@@ -1,0 +1,144 @@
+package wvlet.lang.server.job
+
+import wvlet.lang.access.Principal
+import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.WvletScriptRunnerConfig
+import wvlet.lang.runner.activity.InMemoryItemStore
+import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.server.QueryIdGenerator
+import wvlet.lang.server.QueryManagerConfig
+import wvlet.lang.server.QueryService
+import wvlet.lang.server.ScriptRunnerSessions
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+/** Queries and native statements of a [[QueryService]] become jobs in the job store */
+class JobRecorderTest extends UniTest:
+  private val workDir = new java.io.File("target/job-recorder-test")
+  workDir.mkdirs()
+  private val workEnv = WorkEnv(path = workDir.getPath)
+
+  // The server's default engine, which opens L-Store databases
+  private val engine = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
+
+  private val provider      = ConnectorProvider(workEnv)
+  private val threadManager = ThreadManager()
+  private val sessions      = ScriptRunnerSessions(
+    workEnv,
+    WvletScriptRunnerConfig(
+      interactive = false,
+      profile = Profile(name = "test", connectors = Seq(engine)),
+      catalog = engine.catalog,
+      schema = engine.schema
+    ),
+    provider,
+    threadManager,
+    TaskQueue(InMemoryItemStore()),
+    ScriptRunnerSessions.DefaultIdleTimeout
+  )
+
+  private val base = IOPath.of("target", "job-recorder-test", "jobs")
+  FileSystem.createDirectoryIfNotExists(base)
+  private val store = JobStore.open(
+    JobStoreConfig(FileSystem.createTempDirectory("j", Some(base)).toString)
+  )
+
+  private val recorder = JobRecorder(store)
+  private val service  = QueryService(sessions, QueryManagerConfig(), recorder, QueryIdGenerator())
+
+  override def afterAll: Unit =
+    service.close()
+    store.close()
+    sessions.close()
+    threadManager.close()
+    provider.close()
+
+  private def await(queryId: String): Unit =
+    val deadline = System.currentTimeMillis() + 30000
+    // The query's status changes before the event the job is recorded from
+    while !store.get(queryId).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
+      Thread.sleep(20)
+
+  test("should record a query as a job from QUEUED to FINISHED") {
+    val alice = Principal("alice", org = Some("a"))
+    val id    =
+      service.enqueue(QueryRequest(query = "select 1 as x", sessionId = Some("s1")), alice).queryId
+    await(id)
+    val j = store.get(id).get
+    j.kind shouldBe JobKind.QUERY
+    j.state shouldBe JobState.FINISHED
+    j.queue shouldBe "default"
+    j.ownerUser shouldBe "alice"
+    j.ownerOrg shouldBe Some("a")
+    j.spec.statement shouldBe Some("select 1 as x")
+    j.spec.sessionId shouldBe Some("s1")
+    j.resultRows shouldBe Some(1L)
+    store.events(id).map(_.state) shouldBe Seq(JobState.QUEUED, JobState.RUNNING, JobState.FINISHED)
+  }
+
+  test("should record a failed query with its error") {
+    val id = service.enqueue(QueryRequest(query = "from no_such_table_xyz")).queryId
+    await(id)
+    val j = store.get(id).get
+    j.state shouldBe JobState.FAILED
+    j.statusCode.isDefined shouldBe true
+    j.error.isDefined shouldBe true
+  }
+
+  test("should record a native-protocol statement as a statement job") {
+    val (id, result) = service.enqueueNative(QueryRequest(query = "select 2 as y"), Principal.admin)
+    await(id)
+    val j = store.get(id).get
+    j.kind shouldBe JobKind.STATEMENT
+    j.state shouldBe JobState.FINISHED
+    j.ownerAdmin shouldBe true
+    result.drop()
+  }
+
+  test("should let an admin query the job history with import database") {
+    val id = service.enqueue(QueryRequest(query = "select 3 as z")).queryId
+    await(id)
+    store.cut()
+    val session  = Some("history")
+    val imported =
+      service
+        .enqueue(
+          QueryRequest(
+            query =
+              s"import database '${java
+                  .io
+                  .File(store.mirrorPath)
+                  .getAbsolutePath}' as wvlet_server",
+            sessionId = session
+          )
+        )
+        .queryId
+    await(imported)
+    service.fetchNext(QueryInfoRequest(imported, pageToken = "0")).errors.map(_.message) shouldBe
+      Nil
+    val q =
+      service
+        .enqueue(
+          QueryRequest(
+            query = s"from wvlet_server.jobs where job_id = '${id}' select kind, state",
+            sessionId = session
+          )
+        )
+        .queryId
+    await(q)
+    val info = service.fetchNext(QueryInfoRequest(q, pageToken = "0"))
+    info.errors shouldBe Nil
+    info.result.get.rows.map(_.map(String.valueOf)) shouldBe List(List("query", "FINISHED"))
+  }
+
+end JobRecorderTest

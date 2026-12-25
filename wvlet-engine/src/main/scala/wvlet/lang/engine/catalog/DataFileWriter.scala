@@ -14,16 +14,22 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ColumnBatch
 import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetBatchWriter
+import wvlet.uni.cloud.parquet.ParquetColumn
 import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.cloud.parquet.format.ColumnChunkMeta
 import wvlet.uni.cloud.parquet.format.CompressionCodec
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
@@ -71,7 +77,7 @@ object DataFileFormat:
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
-              s"Unsupported file to write: ${path} (supported: .parquet, .csv, .tsv, .json, .jsonl, or an Iceberg table folder: save to '<dir>' with format: 'iceberg')"
+              s"Unsupported file to write: ${path} (supported: .parquet, .csv, .tsv, .json, .jsonl, a folder of Parquet files: save to '<dir>/' with format: 'parquet', or an Iceberg table folder: save to '<dir>' with format: 'iceberg')"
             )
 
 end DataFileFormat
@@ -209,7 +215,45 @@ object DataFileWriter extends LogSupport:
     if opts.contains("row_group_size") || opts.contains("row_group_size_bytes") then
       debug("row_group_size is not applied by the wvlet engine; using the default row group size")
     val pschema = parquetSchemaOf(schema)
-    val writer  = Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts))
+    writeBatches(
+      Parquet.newBatchWriter(path, pschema, writeOptionsOf(opts)),
+      pschema,
+      schema,
+      batches
+    )
+
+  end writeParquet
+
+  // Whether the non-null lists of a column have LongListValues values on average, as embeddings do
+  private def hasLongLists(schema: Schema, head: Seq[Batch]): Boolean = schema
+    .fields
+    .indices
+    .filter(schema(_).ptype.isInstanceOf[PType.ListT])
+    .exists { c =>
+      var lists  = 0L
+      var values = 0L
+      head.foreach { b =>
+        val v    = b.column(c)
+        val rows = math.min(b.size, 1000)
+        var i    = 0
+        while i < rows do
+          v.get(i) match
+            case l: Seq[?] =>
+              lists += 1
+              values += l.size
+            case _ =>
+          i += 1
+      }
+      lists > 0 && values >= lists * LongListValues
+    }
+
+  // Writes the non-empty batches and closes the writer, aborting it on an error
+  private def writeBatches(
+      writer: ParquetBatchWriter,
+      pschema: ParquetSchema,
+      schema: Schema,
+      batches: IterableOnce[Batch]
+  ): ParquetBatchWriter =
     try
       batches
         .iterator
@@ -218,12 +262,144 @@ object DataFileWriter extends LogSupport:
             writer.write(columnBatchOf(pschema, schema, b))
         }
       writer.close()
+      writer
     catch
       case e: Throwable =>
         writer.abort()
         throw e
 
+  /**
+    * The bytes of one Parquet file of `batches`, written as [[write]] writes a `.parquet` path, for
+    * a caller that stores the file itself (L-Store writes data files through its durable storage)
+    */
+  def parquetBytes(schema: Schema, batches: Seq[Batch]): Array[Byte] = parquetBytes(
+    schema,
+    batches,
+    Nil
+  )
+
+  /**
+    * The bytes of one Parquet file of `batches` whose fields carry the Parquet `field_id`s
+    * `fieldIds`, in the order of [[fieldIdsOf]] (none when empty)
+    */
+  def parquetBytes(schema: Schema, batches: Seq[Batch], fieldIds: Seq[Int]): Array[Byte] =
+    val out = java.io.ByteArrayOutputStream()
+    writeParquet(out, schema, batches, fieldIds)
+    out.toByteArray
+
+  /**
+    * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
+    * with the Parquet `field_id`s as [[parquetBytes]] takes them. A row group ends at about
+    * `rowGroupRows` rows, if not at uni's size limit before, or at [[LongListRowGroupBytes]] with
+    * long lists: scans read row groups in parallel, so a file of one large row group is read by one
+    * thread. Returns the closed writer, which knows the file's statistics
+    */
+  def writeParquet(
+      out: java.io.OutputStream,
+      schema: Schema,
+      batches: IterableOnce[Batch],
+      fieldIds: Seq[Int],
+      rowGroupRows: Int = defaultRowGroupRows(onObjectStore = false)
+  ): ParquetBatchWriter =
+    val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
+    val options = writeOptionsOf(Map.empty)
+    val rest    = batches.iterator.filter(_.size > 0)
+    val first   = List.newBuilder[Batch]
+    var sampled = 0
+    var bytes   = 0L
+    if rowGroupRows < Int.MaxValue then
+      while sampled < SampleRows && bytes < options.rowGroupSize && rest.hasNext do
+        val b = rest.next()
+        first += b
+        sampled += b.size
+        bytes += MemoryContext.estimatedBytes(b) * SampleRows.min(b.size) / b.size
+    val head = first.result()
+    // Rows this large fill a row group by its bytes long before its rows.
+    // Asking `rest` for more here would take rows of the next file, which starts by bytes written
+    val bounded =
+      if rowGroupRows < Int.MaxValue && hasLongLists(schema, head) then
+        options.withRowGroupSize(options.rowGroupSize.min(LongListRowGroupBytes))
+      else if sampled >= SampleRows && bytes < options.rowGroupSize then
+        options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
+      else
+        options
+    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, head ++ rest)
+
   end writeParquet
+
+  // The most bytes that uni counts until row `rows` of a row group whose rows are like the first of
+  // `head`: it ends row groups by bytes only, which are those of the pages written and, before
+  // encoding, of each column's open page
+  private def rowGroupBytes(
+      pschema: ParquetSchema,
+      schema: Schema,
+      options: ParquetWriteOptions,
+      head: Seq[Batch],
+      rows: Int
+  ): Long =
+    var left   = SampleRows
+    val sample = head.flatMap { b =>
+      val n = math.min(left, b.size)
+      left -= n
+      Option.when(n > 0)(b.slice(0, n))
+    }
+    val out = java.io.ByteArrayOutputStream()
+    writeBatches(Parquet.newBatchWriter(out, pschema, options), pschema, schema, sample)
+    val file    = Parquet.open(out.toByteArray)
+    val columns =
+      try file.rowGroups.flatMap(g => g.columns.map(SampledColumn(_, g.numRows, options.pageSize)))
+      finally file.close()
+    val bytes = Iterator
+      .range(SampleRows, rows.max(SampleRows) + 1, SampleRows)
+      .map(n => columns.map(_.bytesAt(n)).sum)
+    bytes.max.toLong.max(MinRowGroupBytes).min(options.rowGroupSize)
+
+  // What a leaf column adds to the bytes of a row group, from its chunk of `rows` sampled rows
+  private class SampledColumn(c: ColumnChunkMeta, rows: Long, pageSize: Long):
+    private val values      = c.numValues.toDouble / rows
+    private val writtenSize = c.totalCompressedSize.toDouble / c.numValues.max(1L)
+    // Of a value in the open page: a dictionary index or the plain value, and half a byte of levels
+    private val openSize =
+      0.5 + (
+        if c.dictionaryPageOffset.isDefined then
+          4.0
+        else
+          c.totalUncompressedSize.toDouble / c.numValues.max(1L)
+      )
+
+    private val pageValues = pageSize / openSize
+
+    def bytesAt(row: Long): Double =
+      val n    = row * values
+      val open = n % pageValues
+      (n - open) * writtenSize + open * openSize
+
+  /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
+  val RowGroupRows: Int = 1 << 17
+
+  /** [[RowGroupRows]] on an object store, where a scan sends requests for each row group */
+  val ObjectStoreRowGroupRows: Int = 1 << 20
+
+  /**
+    * The bytes of a row group with long lists. A Parquet reader decodes the lists of a whole row
+    * group to return one of its rows, as an indexed vector search does for each candidate
+    */
+  val LongListRowGroupBytes: Long = 8L << 20
+
+  private val LongListValues = 128
+
+  private val SampleRows = 16 * 1024
+  // The first rows of a file may take far fewer bytes than later ones
+  private val MinRowGroupBytes = 4L << 20
+
+  private[engine] def defaultRowGroupRows(onObjectStore: Boolean): Int =
+    if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
+      if onObjectStore then
+        ObjectStoreRowGroupRows
+      else
+        RowGroupRows
+    else
+      Int.MaxValue
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =
@@ -233,13 +409,52 @@ object DataFileWriter extends LogSupport:
       case Some(c) =>
         ParquetWriteOptions.default.withCompression(compressionOf(c))
 
-  /** The Parquet schema the engine writes for `schema`: every column optional */
-  private[catalog] def parquetSchemaOf(schema: Schema): ParquetSchema = schema
+  /** The Parquet schema of a data file: every column, and every level inside it, optional */
+  private[engine] def parquetSchemaOf(schema: Schema): ParquetSchema = schema
     .fields
     .foldLeft(ParquetSchema.builder("schema")) { (b, f) =>
       b.optional(f.name, parquetTypeOf(f))
     }
     .build()
+
+  /**
+    * The `field_id`s of the fields of `pschema`: each column's, followed by those of the fields
+    * inside it. The repeated groups of lists and maps have none
+    */
+  private[engine] def fieldIdsOf(pschema: ParquetSchema): IndexedSeq[Int] =
+    def of(f: ParquetField): Seq[Int] =
+      f match
+        case g: ParquetField.Group if g.isRepeated =>
+          g.children.flatMap(of)
+        case g: ParquetField.Group =>
+          g.fieldId.get +: g.children.flatMap(of)
+        case p =>
+          Seq(p.fieldId.get)
+    pschema.fields.flatMap(of).toIndexedSeq
+
+  /**
+    * `pschema` with `ids`, in the order of [[fieldIdsOf]], as its `field_id`s (unchanged if empty)
+    */
+  private[engine] def withFieldIds(pschema: ParquetSchema, ids: Seq[Int]): ParquetSchema =
+    if ids.isEmpty then
+      pschema
+    else
+      val left          = ids.iterator
+      def nextId(): Int =
+        require(left.hasNext, s"${ids.size} field ids are too few")
+        left.next()
+      def withId(f: ParquetField): ParquetField =
+        f match
+          case g: ParquetField.Group if g.isRepeated =>
+            g.copy(children = g.children.map(withId))
+          case g: ParquetField.Group =>
+            val id = nextId()
+            g.copy(fieldId = Some(id), children = g.children.map(withId))
+          case p: ParquetField.Primitive =>
+            p.copy(fieldId = Some(nextId()))
+      val out = ParquetSchema(pschema.root.copy(children = pschema.fields.map(withId)))
+      require(!left.hasNext, s"${ids.size} field ids are too many")
+      out
 
   /** An engine batch as a uni column batch of `pschema` (from [[parquetSchemaOf]]) */
   private[catalog] def columnBatchOf(
@@ -247,7 +462,7 @@ object DataFileWriter extends LogSupport:
       schema: Schema,
       b: Batch
   ): ColumnBatch =
-    val fields = pschema.columns
+    val fields = pschema.fields
     ColumnBatch(
       b.size,
       schema.fields.indices.map(i => columnOf(fields(i), schema(i).ptype, b.column(i))).toIndexedSeq
@@ -270,8 +485,17 @@ object DataFileWriter extends LogSupport:
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported Parquet compression: ${other}")
 
-  private[catalog] def parquetTypeOf(f: Field): ParquetType =
-    f.ptype match
+  private[catalog] def parquetTypeOf(f: Field): ParquetType = parquetTypeOf(f, f.ptype)
+
+  // The Parquet type of `t`, the type of column `f` or of a value inside it
+  private def parquetTypeOf(f: Field, t: PType): ParquetType =
+    t match
+      case PType.ListT(e) =>
+        ParquetType.list(parquetTypeOf(f, e), optionalElements = true)
+      case PType.StructT(fields) if fields.nonEmpty =>
+        ParquetType.struct(fields.map((n, ft) => ParquetColumn.optional(n, parquetTypeOf(f, ft)))*)
+      case PType.MapT(k, v) if !k.isNested =>
+        ParquetType.map(parquetTypeOf(f, k), parquetTypeOf(f, v), optionalValues = true)
       case PType.Bool =>
         ParquetType.BOOLEAN
       case PType.Int32 =>
@@ -282,6 +506,8 @@ object DataFileWriter extends LogSupport:
         ParquetType.DOUBLE
       case PType.Str | PType.Null =>
         ParquetType.STRING
+      case PType.BinaryT =>
+        ParquetType.Primitive(PhysicalType.BYTE_ARRAY, None, 0)
       case PType.Date =>
         ParquetType.DATE
       case PType.Timestamp =>
@@ -298,13 +524,16 @@ object DataFileWriter extends LogSupport:
           Some(LogicalType.Timestamp(true, TimeUnit.MICROS)),
           0
         )
+      case PType.TimeT =>
+        ParquetType.Primitive(PhysicalType.INT64, Some(LogicalType.Time(false, TimeUnit.MICROS)), 0)
       case PType.Decimal(p, s) =>
         ParquetType.decimal(p, s)
-      case other =>
+      case _ =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"Column ${f.name} of type ${other} can't be written to Parquet by the wvlet engine yet"
+            s"Column ${f.name} of type ${f
+                .ptype} can't be written to Parquet by the wvlet engine yet"
           )
 
   private def nullsOf(v: Vec, n: Int): Array[Boolean] = Array.tabulate(n)(v.isNull)
@@ -313,17 +542,29 @@ object DataFileWriter extends LogSupport:
   private def columnOf(field: ParquetField, ptype: PType, v: Vec): ColumnVector =
     val n     = v.size
     val nulls = nullsOf(v, n)
+    // Read once: the vector may drop its bytes while another reader builds its Strings
+    val ascii =
+      if ptype == PType.Str then
+        StrVec.asciiBytes(v)
+      else
+        null
     (ptype, v) match
       case (PType.Bool, b: BoolVec) =>
         ColumnVector.BooleanColumn(field, b.values, nulls)
       case (PType.Int32 | PType.Date, i: IntVec) =>
         ColumnVector.IntColumn(field, i.values, nulls)
-      case (PType.Int64 | PType.Timestamp | PType.TimestampTz, l: LongVec) =>
+      case (PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT, l: LongVec) =>
         ColumnVector.LongColumn(field, l.values, nulls)
       case (PType.Float64, d: DoubleVec) =>
         ColumnVector.DoubleColumn(field, d.values, nulls)
       case (d: PType.Decimal, _) =>
         decimalColumn(field, d, v, nulls)
+      case (PType.ListT(element), _) =>
+        listColumn(field, element, v, nulls)
+      case (PType.StructT(fields), _) =>
+        structColumn(field, fields, v, nulls)
+      case (m: PType.MapT, _) =>
+        mapColumn(field, m, v, nulls)
       case (PType.Bool, _) =>
         ColumnVector.BooleanColumn(
           field,
@@ -341,7 +582,7 @@ object DataFileWriter extends LogSupport:
           ),
           nulls
         )
-      case (PType.Int64 | PType.Timestamp | PType.TimestampTz, _) =>
+      case (PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT, _) =>
         ColumnVector.LongColumn(
           field,
           Array.tabulate(n)(i =>
@@ -363,6 +604,23 @@ object DataFileWriter extends LogSupport:
           ),
           nulls
         )
+      case (PType.Str, _) if ascii != null =>
+        asciiColumn(field, ascii, nulls, n)
+      case (PType.BinaryT, _) =>
+        binaryColumn(
+          field,
+          Array.tabulate(n)(i =>
+            v.get(i) match
+              case b: Blob =>
+                b.array
+              case null =>
+                null
+              case other =>
+                throw IllegalStateException(s"Not a binary value: ${other.getClass.getName}")
+          ),
+          nulls,
+          asString = false
+        )
       case _ =>
         binaryColumn(
           field,
@@ -378,6 +636,113 @@ object DataFileWriter extends LogSupport:
     end match
 
   end columnOf
+
+  private def childrenOf(f: ParquetField): Seq[ParquetField] =
+    f match
+      case g: ParquetField.Group =>
+        g.children
+      case p =>
+        throw IllegalStateException(s"Not a nested field: ${p.name}")
+
+  // The fields inside a LIST or MAP group, which holds one repeated group
+  private def entryFields(f: ParquetField): Seq[ParquetField] = childrenOf(childrenOf(f).head)
+
+  // An append casts no value that lacks a field of the file, or that is no list, struct, or map
+  private def notOfType(field: ParquetField, t: PType, v: Any): Nothing =
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"A value of column ${field.path.head} doesn't fit its type ${t
+            .name} in the Parquet file: ${ValueOps.toStr(v)}"
+      )
+
+  private def listColumn(
+      field: ParquetField,
+      element: PType,
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n        = v.size
+    val offsets  = new Array[Int](n + 1)
+    val elements = VecBuilder(element, n)
+    var i        = 0
+    while i < n do
+      if !nulls(i) then
+        v.get(i) match
+          case xs: Seq[?] =>
+            xs.foreach(elements.add)
+          case other =>
+            notOfType(field, v.ptype, other)
+      offsets(i + 1) = elements.size
+      i += 1
+    val values = columnOf(entryFields(field).head, element, elements.result())
+    ColumnVector.ListColumn(field, offsets, values, nulls)
+
+  private def mapColumn(
+      field: ParquetField,
+      m: PType.MapT,
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n       = v.size
+    val offsets = new Array[Int](n + 1)
+    val keys    = VecBuilder(m.key, n)
+    val values  = VecBuilder(m.value, n)
+    var i       = 0
+    while i < n do
+      if !nulls(i) then
+        v.get(i) match
+          case kvs: Map[?, ?] =>
+            kvs.foreach { (k, x) =>
+              if k == null then
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Column ${field.path.head} has a map with a NULL key")
+              keys.add(k)
+              values.add(x)
+            }
+          case other =>
+            notOfType(field, v.ptype, other)
+      offsets(i + 1) = keys.size
+      i += 1
+    val Seq(keyField, valueField) = entryFields(field): @unchecked
+    ColumnVector.MapColumn(
+      field,
+      offsets,
+      columnOf(keyField, m.key, keys.result()),
+      columnOf(valueField, m.value, values.result()),
+      nulls
+    )
+
+  end mapColumn
+
+  private def structColumn(
+      field: ParquetField,
+      fields: List[(String, PType)],
+      v: Vec,
+      nulls: Array[Boolean]
+  ): ColumnVector =
+    val n        = v.size
+    val builders = fields.map((name, t) => name -> VecBuilder(t, n))
+    val names    = fields.map(_._1).toSet
+    var i        = 0
+    while i < n do
+      if nulls(i) then
+        builders.foreach((_, b) => b.addNull())
+      else
+        v.get(i) match
+          case row: Map[String, Any] @unchecked if row.keysIterator.forall(names.contains) =>
+            builders.foreach((name, b) => b.add(row.getOrElse(name, null)))
+          case other =>
+            notOfType(field, v.ptype, other)
+      i += 1
+    val children = childrenOf(field)
+      .lazyZip(fields)
+      .lazyZip(builders)
+      .map { case (f, (_, t), (_, b)) =>
+        columnOf(f, t, b.result())
+      }
+    ColumnVector.StructColumn(field, n, children.toIndexedSeq, nulls)
 
   private def decimalColumn(
       field: ParquetField,
@@ -458,6 +823,46 @@ object DataFileWriter extends LogSupport:
     end match
 
   end decimalColumn
+
+  /**
+    * A string column from rows held as ASCII bytes ([[StrVec.asciiBytes]]), which are their own
+    * UTF-8: no row builds a String. The bytes are shared when they are exactly the rows, in order
+    */
+  private def asciiColumn(
+      field: ParquetField,
+      hb: StrVec.Bytes,
+      nulls: Array[Boolean],
+      n: Int
+  ): ColumnVector =
+    val src    = hb.offsets
+    var shared = hb.index == null && src.length == n + 1 && src(0) == 0 && hb.data.length == src(n)
+    var i      = 0
+    while shared && i < n do
+      shared = !nulls(i) || src(i) == src(i + 1)
+      i += 1
+    if shared then
+      ColumnVector.BinaryColumn(field, src, hb.data, nulls, true)
+    else
+      val offsets = new Array[Int](n + 1)
+      var total   = 0
+      i = 0
+      while i < n do
+        offsets(i) = total
+        val r = hb.rowOf(i)
+        if r >= 0 && !nulls(i) then
+          total += src(r + 1) - src(r)
+        i += 1
+      offsets(n) = total
+      val data = new Array[Byte](total)
+      i = 0
+      while i < n do
+        val r = hb.rowOf(i)
+        if r >= 0 && !nulls(i) then
+          System.arraycopy(hb.data, src(r), data, offsets(i), src(r + 1) - src(r))
+        i += 1
+      ColumnVector.BinaryColumn(field, offsets, data, nulls, true)
+
+  end asciiColumn
 
   private def binaryColumn(
       field: ParquetField,
@@ -587,12 +992,18 @@ object DataFileWriter extends LogSupport:
       case d: JBigDecimal =>
         sb.append(d.toPlainString)
       case s: Seq[?] =>
+        val element =
+          ptype match
+            case PType.ListT(e) =>
+              e
+            case _ =>
+              PType.AnyT
         sb.append('[')
         s.zipWithIndex
           .foreach { (x, i) =>
             if i > 0 then
               sb.append(',')
-            appendJson(sb, x, PType.AnyT)
+            appendJson(sb, x, element)
           }
         sb.append(']')
       case m: Map[?, ?] =>
@@ -601,8 +1012,22 @@ object DataFileWriter extends LogSupport:
           .foreach { case ((k, x), i) =>
             if i > 0 then
               sb.append(',')
-            sb.append(jsonString(k.toString)).append(':')
-            appendJson(sb, x, PType.AnyT)
+            val t =
+              ptype match
+                case st: PType.StructT =>
+                  st.field(k.toString).map(_._2).getOrElse(PType.AnyT)
+                case PType.MapT(_, vt) =>
+                  vt
+                case _ =>
+                  PType.AnyT
+            val key =
+              ptype match
+                case PType.MapT(kt, _) if kt == PType.Date || kt.isTimestamp =>
+                  ValueOps.toStr(ValueOps.toExternal(k, kt))
+                case _ =>
+                  k.toString
+            sb.append(jsonString(key)).append(':')
+            appendJson(sb, x, t)
           }
         sb.append('}')
       case other =>

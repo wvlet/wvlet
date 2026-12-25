@@ -1,11 +1,36 @@
 ---
 sidebar_label: Tables and Files
-description: "Query Parquet, Iceberg, JSON, and CSV files in place, name them as tables, save results, and keep tables across sessions as Iceberg tables that other engines can read."
+description: "Query Parquet, Iceberg, JSON, and CSV files in place, name them as tables, save results, and keep tables across sessions in an L-Store database or as Iceberg tables."
 ---
 
 # Tables and Files
 
-The [Wvlet engine](wvlet-engine.md) queries your files where they are, and keeps results as files or as open [Apache Iceberg](https://iceberg.apache.org/) tables that DuckDB, Spark, Trino, and pyiceberg can read. There is no database to install and nothing to load first.
+Wvlet queries your files where they are, with no database to install and nothing to load first. You can save results as files, as open [Apache Iceberg](https://iceberg.apache.org/) tables that DuckDB, Spark, Trino, and pyiceberg read, or as tables in a versioned database folder. These queries run on the in-process [Wvlet engine](wvlet-engine.md), the default of `wvlet run` and the shell.
+
+## Where a table lives
+
+Every query starts with `from`, and the name or path after it says where the data lives. There are three places, and one query can read from more than one:
+
+| Where | You write | Lasts | Choose it when |
+| --- | --- | --- | --- |
+| **A file or folder** (Parquet, Iceberg, JSON, CSV), local or remote | `from 'data/orders.parquet'` | As long as the file | The data already exists as files, or you want results other tools can open |
+| **A table the Wvlet engine keeps** | `from orders` | The session, or across sessions in a [database folder](#persistent-tables) | Later queries build on the result: append, update, or delete rows, or read earlier versions |
+| **A table in a connector's database** (DuckDB, Trino, Snowflake) | `from orders` with that connector's profile | As long as that database keeps it | The data already lives in a database; see [Run Wvlet Anywhere](./index.md) |
+
+- Start with files. They need no setup, and most data tools can read them.
+- Save to a named table when later queries build on the result. A session table is gone when the session ends. A [database folder](#persistent-tables) keeps it across sessions, along with its earlier versions.
+- Use a connector when the data is already in a database. The same write statements ([Managing Tables and Schemas](../syntax/table-management.md)) compile to that database's SQL.
+
+The rest of this page follows that order: query files, name them, save results, keep tables, and declare their columns. The other pages of this section go deeper:
+
+| Page | Read it to |
+| --- | --- |
+| [Save Tables in a Database](../usage/databases.md) | Try a versioned database in five minutes |
+| [L-Store](wvlet-engine-lstore.md) | Use versions, snapshots, branches, and transactions, and run a database |
+| [Managing Tables and Schemas](../syntax/table-management.md) | Create, write, change, and drop tables, with every statement's options |
+| [Table Keys](wvlet-engine-table-keys.md) | Declare the keys of Parquet files for faster joins |
+| [Sample Data](wvlet-engine-sample-data.md) | Query TPC-H and TPC-DS tables with no files |
+| [Table and File Reference](wvlet-engine-tables-reference.md) | Look up connector properties, file formats, remote access, and Iceberg support |
 
 ## Query a file
 
@@ -15,11 +40,15 @@ Put a path in `from`:
 wvlet run "from 'data/orders.parquet' group by o_orderstatus agg _.count"
 ```
 
-The path can be a Parquet, JSON, or CSV file, a folder of Parquet files (including Hive partitions), or an Iceberg table. With no data at hand, query the [built-in sample data](wvlet-engine-sample-data.md):
+The path can be a Parquet, JSON, or CSV file, a folder of Parquet files (including Hive partitions), or an Iceberg table. Relative paths resolve against the working folder, which `-w` sets. To run a query file, use `wvlet run -f report.wv`.
+
+With no data at hand, query the [built-in sample data](wvlet-engine-sample-data.md):
 
 ```bash
 wvlet run "from tpch.tiny.orders group by o_orderstatus agg _.count"
 ```
+
+A query that reads only local files runs on the Wvlet engine even when you use a Trino or Snowflake profile.
 
 ### Remote files
 
@@ -32,7 +61,7 @@ from 'https://raw.githubusercontent.com/mwaskom/seaborn-data/master/tips.csv'
 from 's3://bucket/warehouse/orders'
 ```
 
-S3 uses your AWS credentials (environment, profile, SSO, or role), so no keys go in a Wvlet profile. See [Remote files](wvlet-engine-tables-reference.md#remote-files) for S3-compatible services and public buckets.
+S3 uses your AWS credentials (environment, profile, SSO, or role), so no keys go in a Wvlet profile. See [Remote files](wvlet-engine-tables-reference.md#remote-files) for S3-compatible services, public buckets, and limits.
 
 ## Name your tables
 
@@ -85,7 +114,7 @@ See [File formats and options](wvlet-engine-tables-reference.md#file-formats-and
 
 ### To an Iceberg table {#iceberg-tables}
 
-To turn Parquet files into an [Apache Iceberg](https://iceberg.apache.org/) table, save to a folder with `format: 'iceberg'`. No warehouse, catalog, or profile is needed:
+To turn Parquet files into an Iceberg table, save to a folder with `format: 'iceberg'`. No warehouse, catalog, or profile is needed:
 
 ```wvlet
 -- Create a table from a Parquet file or folder, partitioned by country
@@ -101,16 +130,15 @@ from 'lake/events'
 from 'lake/events/metadata/v1.metadata.json'
 ```
 
-- `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows in a new snapshot.
+- `save to` with `format: 'iceberg'` on an existing Iceberg table replaces its rows and columns in a new snapshot. When the folder is also a warehouse table or a table registered in the profile, the next statements read it with the new rows, columns, and constraints.
 - DuckDB, Spark, Trino, and pyiceberg can read the table. The engine also reads Iceberg tables that other tools wrote, but it doesn't write to tables owned by a catalog.
-- The folder must be local: the engine reads Iceberg tables on S3 and https but doesn't write there.
-- To keep named tables as Iceberg tables without writing paths, set a [warehouse](#persistent-tables).
+- The folder must be local. The engine reads Iceberg tables on S3 and https but doesn't write there.
 
 See [Iceberg compatibility](wvlet-engine-tables-reference.md#iceberg-compatibility) for the supported features.
 
 ### To a table
 
-Save to a name to build on a result in later queries, then append, update by key, or delete rows:
+Save to a name to build on a result in later queries, then add or remove rows:
 
 ```wvlet
 from 'data/orders.parquet'
@@ -122,173 +150,72 @@ from 'data/orders_today.parquet'
 where o_orderstatus = 'F'
 append to finished_orders
 
--- Insert new keys and update existing ones
-append to finished_orders on o_orderkey {
-  from 'data/order_fixes.parquet'
-}
-
 -- Remove rows
 from finished_orders
 where o_totalprice < 100
 delete
 ```
 
-`append to` matches columns by position, or by the names you list as `append to t (c1, c2)`. With `on <key>`, it matches them by name, and rows with a NULL key are always inserted.
+`append to` matches columns by name, or fills the columns you list in order, as in `append to t (c1, c2)`. To insert new keys and update existing rows, use [`append to ... on <key>`](../syntax/table-management.md#keyed-append-insert-or-update). [Managing Tables and Schemas](../syntax/table-management.md) covers the other write statements.
 
 ## Keep tables across sessions {#persistent-tables}
 
-Tables last for the session by default. Add a `warehouse` folder to the connector to keep them:
+Tables last for the session by default. To keep them, give the `wvlet` connector a folder in one of two forms:
+
+| Property | Tables are kept as | Choose it to |
+| --- | --- | --- |
+| `"lstore": "<folder>"` | An [L-Store](wvlet-engine-lstore.md) database: every commit is a numbered version | Read earlier versions, use snapshots and branches, or commit several tables at once |
+| `"warehouse": "<folder>"` | One Iceberg table per table at `<warehouse>/<schema>/<table>` | Let other Iceberg engines read the tables directly |
 
 ```json
-"properties": { "warehouse": "warehouse" }
+"properties": { "lstore": "data/mydb" }
 ```
 
-Every named table is now stored as an Iceberg table at `<warehouse>/<schema>/<table>` (`main` is the default schema). The next session sees your tables, and other Iceberg engines can read them directly. Each write is atomic.
+The next session sees your tables, and each write is atomic. `main` is the default schema.
 
-Iceberg keeps the data of earlier versions. To limit disk use, set `keepSnapshots`, such as `"keepSnapshots": 10`.
+- With `"lstoreSchemas": "<folder>"`, each schema has its own L-Store database at `<folder>/<schema>`. The first write to a table of a new schema, such as `create table marts.t`, creates its database.
+- `wvlet build` and `wvlet flow run` keep their tables this way in `target/lstore`, unless the connector sets `lstore`, `lstoreSchemas`, or `warehouse`.
+- You can also open a database in a script with `create database` and `import database`, without a profile. [Save Tables in a Database](../usage/databases.md) walks through it.
+- Iceberg keeps the data of earlier versions. To limit the disk use of a warehouse, set `keepSnapshots`, such as `"keepSnapshots": 10`. An L-Store database [expires old versions](wvlet-engine-lstore.md#retention-and-expiry) by itself.
+- The browser playground keeps tables in memory.
 
 :::caution
 These operations delete data permanently:
 
 - `drop table` deletes a warehouse table's folder, and `drop schema` the schema's folder, with any other files you put there. A schema that still holds tables is dropped only `with cascade: true`. Dropping a table registered from files leaves the files in place.
 - `keepSnapshots` deletes data files that only older snapshots use.
-- `rename table` keeps only the current snapshot, so you can no longer read earlier ones.
+- `rename table` on a warehouse table keeps only the current snapshot, so you can no longer read earlier ones.
 :::
 
-To keep tables in an L-Store database instead, set `"lstore": "<folder>"` in place of `warehouse`. Each write commits at one database version, and a write that conflicts with another writer's change, such as a `delete` after another session appended to the table, fails instead of losing rows. The database has no schemas, so every table is in `main`. `drop table` removes a table from the database but keeps its files for earlier versions. L-Store databases work in the JVM `wvlet` CLI; the npm package and the browser playground don't open them yet.
+### Versioned tables (L-Store) {#lstore-databases}
 
-`wvlet build` and `wvlet flow run` keep their tables in `target/warehouse` unless you set a `warehouse`. The browser playground keeps tables in memory.
-
-## Versions and other databases {#lstore-databases}
-
-An L-Store database numbers its commits 1, 2, 3, and so on, across all of its tables, and every version stays readable. Read a table as it was at a version, or at a version you named with a snapshot:
+In an L-Store database, earlier versions stay readable:
 
 ```wvlet
-from orders at version 120         -- the rows of version 120
-
-create snapshot month_close        -- name the current version
-from orders at snapshot month_close
-
-create table orders_test clone orders at version 120   -- a new table with those rows, no data copied
+from orders at version 120
+create snapshot month_close
+create branch exp
 ```
 
-`from system.tables`, `system.columns`, `system.partitions` (data files), `system.snapshots`, and `system.commits` read the database's own catalog, and take `at version` too.
-
-A session can open more databases by path, each under an alias. `create database` makes a new one, and `use` attaches one that exists:
-
-```wvlet
-use 'data/prod' as prod
-use 'data/prod' as before at version 120   -- read-only, fixed at version 120
-create database 'scratch' as dev
-
-from prod.main.orders as o
-join dev.main.labels as l on o.id = l.id
-save to dev.main.labeled_orders
-```
-
-- Name an attached database's tables `<alias>.main.<table>`; one- and two-part names stay in the connector's own tables.
-- `use prod at version 120` fixes an attached database at a version for the rest of the session. A database fixed at a version is read-only.
-- `from system.catalogs` lists the attached databases with their path, version, and mode.
-- A write never spans two databases, and a clone stays in its source's database.
-- Saving to an alias that isn't attached is an error.
-
-### Branches {#lstore-branches}
-
-A branch is a writable copy of the connector's database that costs nothing to make: it shares the data files and the history up to the version it starts from, and its own commits stay off `main`. Use it as a sandbox, for example for an agent, and drop it when you are done. Branches aren't merged back.
-
-```wvlet
-create branch exp                  -- from the current branch at its latest version
-create branch old at version 120   -- or from an older version
-use branch exp                     -- reads and writes now go to exp
-
-from 'raw/orders.parquet'
-save to orders                     -- main doesn't see this
-
-from orders at branch main         -- read main without switching
-use branch main
-show branches                      -- name, parent, fork_version, version, current
-drop branch exp
-```
-
-- Versions keep counting on a branch: one started at version 120 commits 121, 122, and so on, independent of `main`'s.
-- `drop branch` refuses `main`, the branch the session uses, and a branch that other branches start from.
-- `from system.tables at branch exp` reads a branch's catalog.
-
-### Builds commit at one version {#lstore-builds}
-
-`wvlet build` on an L-Store database commits all the models it builds together, at one version, when the build ends. If a model fails, none of them is published, and readers keep seeing the previous build.
-
-`at version` works in SQL files as `FOR VERSION AS OF 120`, which Trino also reads. Snapshots, clones, branches, and attached databases run on the wvlet engine only.
-
-### Commit several tables at once {#transactions}
-
-A `transaction { … }` block makes all of its writes visible together, at one version of the database:
-
-```wvlet
-transaction {
-  from 'raw/orders.parquet'
-  save to orders
-
-  from orders
-  group by order_date
-  agg _.count as n
-  save to daily_orders
-
-  -- an audit: it reads the block's own writes, and a failure publishes nothing
-  from daily_orders
-  test _.size should not be 0
-}
-```
-
-- Statements in the block read the database as of the version the block started on, plus the block's own writes. Other sessions see none of them until the block ends.
-- A failed `test` or an error discards every write of the block. This is the write-audit-publish pattern: put the checks at the end of the block.
-- If another session commits a conflicting change first, for example a `save to` of the same table, the block runs again on the new version, up to 3 times, before it reports `COMMIT_CONFLICT`. An `append to` conflicts only with a dropped table.
-- A block writes to one L-Store database, and blocks don't nest. `use '<path>' as x`, `create database`, `use x at version`, and `create snapshot` can't run inside a block.
-- In SQL files, write `BEGIN; … COMMIT;`, or end with `ROLLBACK;` to discard the writes.
-- Compiled for DuckDB or Snowflake, the block becomes `BEGIN TRANSACTION; … COMMIT;`. Other SQL targets reject it, and `wvlet run` runs it only on the wvlet engine.
+[L-Store](wvlet-engine-lstore.md) covers versions, snapshots, clones, branches, `transaction` blocks, builds that commit at one version, and opening other databases with `import` and `use`.
 
 ## Define and change tables
 
-Declare columns, defaults, and constraints, and every write to the table checks them:
+Declare a table's columns, defaults, and constraints, and every write to the table checks them. `reshape` changes the columns and keeps the rows:
 
 ```wvlet
 table accounts = {
   id: int primary key
   email: string unique not null
   status: string = 'active'
-  note: string
 }
 
 create table accounts
 
--- status gets its default
-append to accounts (id, email) {
-  from [[1, 'alice@example.com']] as t(id, email)
-}
-```
-
-Change the columns with `reshape` (or SQL `alter table`), keeping the rows:
-
-```wvlet
 reshape accounts {
   add signup_date: date      -- NULL in existing rows
   rename status as state
-  cast id as long            -- change a column's type
-  exclude note               -- drop a column (not one in a key)
-  set state not null         -- existing rows must have a state
-  set state = 'active'       -- default for new rows
 }
-
-rename table accounts to members
-truncate members
-drop table members
 ```
 
-- `create table t if not exists` keeps an existing table, and `create or replace table t` starts over.
-- `create schema s` and `save to s.t` group tables under a schema.
-
-## Next
-
-- [Table and File Reference](wvlet-engine-tables-reference.md): connector properties, formats, remote access, and Iceberg support.
-- [Sample Data](wvlet-engine-sample-data.md): TPC-H and TPC-DS tables with no setup.
-- [Table Keys](wvlet-engine-table-keys.md): declare the keys of your Parquet files for faster joins.
+[Managing Tables and Schemas](../syntax/table-management.md) covers declarations, `create table`, `reshape`, `rename table`, `truncate`, `drop table`, and schemas.

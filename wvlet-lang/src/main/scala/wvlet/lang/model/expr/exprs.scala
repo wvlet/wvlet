@@ -16,30 +16,84 @@ package wvlet.lang.model.expr
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.parser.SqlToken
+import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr.requiresQuotation
 import wvlet.lang.model.plan.*
 
 /**
-  * Native expression for running code implemented in Scala
-  * @param name
-  * @param nodeLocation
+  * The body of a `def … = native` definition: a function evaluated by the compiler (e.g.
+  * `ulid_string`), a function of the target database, or a user-defined function: one that a host
+  * application registered on its session (`hostFunction`), or an executable script (`= native
+  * '<path>'`, `script`)
+  *
+  * @param script
+  *   the script's path, resolved against the folder of the file declaring it
   */
-case class NativeExpression(name: String, retType: Option[DataType], span: Span)
-    extends LeafExpression:
+case class NativeExpression(
+    name: String,
+    retType: Option[DataType],
+    span: Span,
+    hostFunction: Boolean = false,
+    script: Option[String] = None
+) extends LeafExpression:
   override protected def structuralType: DataType = retType.getOrElse(DataType.UnknownType)
+
+  /** Whether this is the body of a user-defined function, run only on the Wvlet engine */
+  def isUserFunction: Boolean = hostFunction || script.isDefined
+
+/**
+  * The executable script a user-defined function runs, declared with `def f(...): T = native
+  * '<path>'`
+  *
+  * @param path
+  *   the script's path, absolute or relative to the working folder
+  * @param params
+  *   the function's parameters, in order: the keys of the rows the script reads
+  */
+case class UdfScript(path: String, params: List[NamedType])
+
+/**
+  * A call of a user-defined scalar function that a host application registered. It runs only on the
+  * Wvlet engine, and optimizers treat it as opaque: it is never folded or moved
+  *
+  * @param name
+  *   the function's name
+  * @param args
+  *   the arguments, in the order of the function's parameters
+  * @param returnType
+  *   the declared return type
+  * @param script
+  *   the script running the function, or None for a function the host registered
+  */
+case class UserFunctionCall(
+    name: String,
+    args: List[Expression],
+    returnType: DataType,
+    span: Span,
+    script: Option[UdfScript] = None
+) extends Expression:
+  override def children: Seq[Expression]          = args
+  override protected def structuralType: DataType = returnType
 
 /**
   */
 case class ParenthesizedExpression(child: Expression, span: Span) extends UnaryExpression:
   override protected def structuralType: DataType = child.dataType
 
-case class TypedExpression(child: Expression, targetType: DataType, span: Span)
-    extends UnaryExpression:
+case class TypedExpression(
+    child: Expression,
+    targetType: DataType,
+    span: Span,
+    // The call of a def written as sql"...", which returns what its SQL gives, without a cast
+    isTemplate: Boolean = false
+) extends UnaryExpression:
   override protected def structuralType: DataType = targetType
 
 case class TableAlias(name: NameExpr, alias: NameExpr, span: Span) extends LeafExpression
@@ -71,30 +125,71 @@ sealed trait NameExpr extends Expression:
     else
       Some(f(this))
 
-  def toSQLAttributeName: String = nameParts
+  def toSQLAttributeName: String = toSQLAttributeName(IdentifierQuote.DoubleQuote)
+
+  /**
+    * The name in SQL, with the parts that need it in `quote`, the identifier quote of the dialect
+    */
+  def toSQLAttributeName(quote: IdentifierQuote): String = nameParts
     .map { s =>
-      if s.startsWith("\"") && s.endsWith("\"") then
-        s
+      if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
+        if quote == IdentifierQuote.DoubleQuote then
+          s
+        else
+          quote(s.substring(1, s.length - 1).replace("\"\"", "\""))
       else if requiresQuotation(s) then
-        // Escape embedded double quotes by doubling them, as in `my"col` -> "my""col" (#1697)
-        s""""${s.replace("\"", "\"\"")}""""
+        quote(s)
       else
         s
     }
     .mkString(".")
 
-  def toWvletAttributeName: String = nameParts
-    .map { s =>
-      if s.startsWith("`") && s.endsWith("`") then
-        s
-      else if requiresQuotation(s) then
-        s"""`${s}`"""
+  /** The name in Wvlet, with the parts that need it in backquotes */
+  def toWvletAttributeName: String =
+    // Only a leading name can be confused with a keyword: `agg` starts an operator, x.agg doesn't
+    val head = nameParts.head
+    val name =
+      if NameExpr.isWvletReserved(head) then
+        s"`${head}`"
       else
-        s
-    }
-    .mkString(".")
+        wvletMemberName(head)
+    (name :: nameParts.tail.map(wvletMemberName)).mkString(".")
+
+  /** The name in Wvlet as it is written after a dot */
+  def toWvletMemberName: String = nameParts.map(wvletMemberName).mkString(".")
+
+  private def wvletMemberName(s: String): String =
+    if s.startsWith("`") && s.endsWith("`") then
+      s
+    else if requiresQuotation(s) then
+      s"`${s}`"
+    else
+      s
 
 end NameExpr
+
+/** How a SQL dialect quotes identifiers */
+enum IdentifierQuote:
+  /** `my"col` as "my""col" */
+  case DoubleQuote
+
+  /** Backquotes, doubling those in the name */
+  case BackQuote
+
+  /** Backquotes, with the escape sequences of string literals in them */
+  case BackQuoteWithEscapes
+
+  /** `name` in quotes */
+  def apply(name: String): String =
+    this match
+      case DoubleQuote =>
+        s"\"${name.replace("\"", "\"\"")}\""
+      case BackQuote =>
+        s"`${name.replace("`", "``")}`"
+      case BackQuoteWithEscapes =>
+        s"`${name.replace("\\", "\\\\").replace("`", "\\`")}`"
+
+end IdentifierQuote
 
 object NameExpr:
   val EmptyName: Identifier                                = UnquotedIdentifier("<empty>", NoSpan)
@@ -108,8 +203,28 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
+  private val wvletReservedWords = WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet
+
+  /** Whether the name is a reserved word of Wvlet, which are all in lower case */
+  def isWvletReserved(s: String): Boolean = wvletReservedWords.contains(s)
+
+  /** Whether the name is made only of letters, digits, and underscores */
+  def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
+
+  /** Whether the name is a SQL keyword in any case, as in `Order` */
+  def isKeyword(s: String): Boolean = sqlKeywords.contains(s.toLowerCase)
+
+  /** A name taken from quotes, which keeps them when it isn't a plain one */
+  def quotedName(s: String, span: Span = NoSpan): Identifier =
+    if isPlainName(s) then
+      DoubleQuotedIdentifier(s, span)
+    else
+      BackQuotedIdentifier(s, DataType.UnknownType, span)
+
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
+
+end NameExpr
 
 case class Wildcard(span: Span) extends LeafExpression with Identifier:
   override def unquotedValue: String = "*"
@@ -158,6 +273,7 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
 sealed trait Identifier extends QualifiedName with LeafExpression:
   override def qualifier: Expression   = NameExpr.EmptyName
   override def nameParts: List[String] = List(unquotedValue)
+  override def fullName: String        = unquotedValue
 
   // Unquoted value
   def unquotedValue: String
@@ -196,7 +312,13 @@ case class UnquotedIdentifier(override val unquotedValue: String, span: Span) ex
   * @param unquotedValue
   * @param span
   */
-case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span) extends Identifier
+case class DoubleQuotedIdentifier(override val unquotedValue: String, span: Span)
+    extends Identifier:
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
+    if NameExpr.isKeyword(unquotedValue) then
+      quote(unquotedValue)
+    else
+      super.toSQLAttributeName(quote)
 
 /**
   * Backquote is used for table or column names that conflicts with reserved words
@@ -214,6 +336,19 @@ case class BackQuotedIdentifier(
   override def toResolved(dataType: DataType): BackQuotedIdentifier = this.copy(givenDataType =
     dataType
   )
+
+  // `a.b` in quotes is one name, not the field b of a
+  override def toSQLAttributeName(quote: IdentifierQuote): String =
+    if NameExpr.isPlainName(unquotedValue) && !NameExpr.isKeyword(unquotedValue) then
+      super.toSQLAttributeName(quote)
+    else
+      quote(unquotedValue)
+
+  override def toWvletAttributeName: String =
+    if NameExpr.isPlainName(unquotedValue) then
+      super.toWvletAttributeName
+    else
+      s"`${unquotedValue}`"
 
 case class BackquoteInterpolatedIdentifier(
     prefix: NameExpr,
@@ -284,12 +419,19 @@ enum NullTreatment(val expr: String):
   case IgnoreNulls  extends NullTreatment("ignore nulls")
   case RespectNulls extends NullTreatment("respect nulls")
 
-// Window functions
+/**
+  * The window of a window function.
+  * @param base
+  *   A window of SQL's WINDOW clause that this one extends, or with `isReference` stands for.
+  *   SqlParser replaces it with its definition, so a parsed plan has none
+  */
 case class Window(
     partitionBy: List[Expression],
     orderBy: List[SortItem],
     frame: Option[WindowFrame],
-    span: Span
+    span: Span,
+    base: Option[NameExpr] = None,
+    isReference: Boolean = false
 ) extends Expression:
   override def children: Seq[Expression] = partitionBy ++ orderBy ++ frame.toSeq
 
@@ -391,6 +533,19 @@ case class LambdaExpr(args: List[Identifier], body: Expression, span: Span)
     extends Expression
     with UnaryExpression:
   def child = body
+
+  /**
+    * The defs whose inlining this lambda comes from, innermost first, while its call waits for the
+    * lambda to be typed
+    */
+  var inlinePath: List[Symbol] = Nil
+
+  override def copyMetadataFrom(t: SyntaxTreeNode): Unit =
+    super.copyMetadataFrom(t)
+    t match
+      case l: LambdaExpr =>
+        inlinePath = l.inlinePath
+      case _ =>
 
 case class ListExpr(exprs: List[Expression], span: Span) extends Expression:
   override def children: Seq[Expression] = exprs
@@ -539,6 +694,15 @@ case class AtTimeZone(expr: Expression, timezone: Expression, span: Span) extend
     withTimeZone = true
   )
 
+/**
+  * `child COLLATE name` of SQL: compares, sorts, and groups the strings of `child` by the collation
+  * `name`, e.g. `nocase` or `nocase.noaccent`
+  */
+case class Collate(child: Expression, collation: String, span: Span)
+    extends Expression
+    with UnaryExpression:
+  override protected def structuralType: DataType = child.dataType
+
 case class IfExpr(cond: Expression, onTrue: Expression, onFalse: Expression, span: Span)
     extends Expression:
   override def children: Seq[Expression] = Seq(cond, onTrue, onFalse)
@@ -629,7 +793,7 @@ case class ArithmeticBinaryExpr(
           case DataType.BooleanType =>
             DataType.LongType
           case DataType.IntType =>
-            DataType.IntType
+            DataType.LongType
           case DataType.LongType =>
             DataType.LongType
           case DataType.FloatType =>
@@ -651,7 +815,7 @@ case class ArithmeticBinaryExpr(
           case DataType.DoubleType =>
             DataType.DoubleType
           case DataType.DecimalType(_, _) =>
-            right.dataType
+            DataType.FloatType
           case _ =>
             DataType.UnknownType
       case DataType.DoubleType =>
@@ -693,7 +857,8 @@ end ArithmeticBinaryExpr
 
 case class ArithmeticUnaryExpr(sign: Sign, child: Expression, span: Span)
     extends ArithmeticExpression
-    with UnaryExpression
+    with UnaryExpression:
+  override protected def structuralType: DataType = child.dataType
 
 enum Sign(val symbol: String):
   case NoSign   extends Sign("")
@@ -848,24 +1013,51 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
     with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.DoubleType
-  override def sqlExpr: String = value.toString
+  // SQL engines read 25.0 as a DECIMAL, and 2.5e1 as a DOUBLE
+  override def sqlExpr: String =
+    if stringValue.exists(c => c == 'e' || c == 'E') then
+      stringValue
+        .replace("_", "")
+        .stripSuffix("d")
+        .stripSuffix("D")
+        .stripSuffix("f")
+        .stripSuffix("F")
+    else
+      value.toString
 
 case class LongLiteral(value: Long, override val stringValue: String, span: Span)
     extends Literal
     with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.LongType
+  this.tpe = integerType
   override def sqlExpr: String = value.toString
+
+  /** The type engines read a number of this size as: 5 is an int, 3000000000 a long */
+  def integerType: DataType =
+    if value.isValidInt then
+      DataType.IntType
+    else
+      DataType.LongType
 
 case class GenericLiteral(literalType: DataType, value: Literal, span: Span)
     extends Literal
     with LeafExpression:
-  override def stringValue: String                = value.stringValue
-  override def sqlExpr                            = s"${literalType.typeName} ${value.sqlExpr}"
+  override def stringValue: String = value.stringValue
+  override def sqlExpr             =
+    literalType match
+      case DataType.DurationType =>
+        s"${DataType.DurationType.sqlExpr} ${value.sqlExpr}"
+      case _ =>
+        s"${literalType.typeName} ${value.sqlExpr}"
+
   override protected def structuralType: DataType = literalType
 
-case class BinaryLiteral(binary: String, span: Span) extends Literal with LeafExpression:
-  override def stringValue: String = binary
+/** The bytes of SQL's `X'4142'`, as the hex digits `hex` */
+case class BinaryLiteral(hex: String, span: Span) extends Literal with LeafExpression:
+  override def stringValue: String   = s"X'${hex}'"
+  override def unquotedValue: String = hex
+
+  override protected def structuralType: DataType = DataType.BinaryType
 
 case class IntervalLiteral(
     value: String,
@@ -876,15 +1068,12 @@ case class IntervalLiteral(
 ) extends Literal:
   override def children: Seq[Expression] = Nil
   override def stringValue: String       =
-    if end.isEmpty then
-      if sign == Sign.NoSign then
-        s"'${value}' ${startField}"
-      else
-        s"${sign.symbol} '${value}' ${startField}"
-    else
-      s"${sign.symbol} between '${value}' ${startField} and ${end.get}"
+    val signPrefix = Option.when(sign != Sign.NoSign)(s"${sign.symbol} ").getOrElse("")
+    s"${signPrefix}'${value}' ${startField}${end.map(e => s" to ${e}").getOrElse("")}"
 
   override def sqlExpr: String = s"interval ${stringValue}"
+
+  override protected def structuralType: DataType = DataType.DurationType
 
 /**
   * Duration unit for task-oriented flow syntax (e.g., 5m, 30s, 2h, 1d, 100ms)
@@ -922,9 +1111,26 @@ case class DurationLiteral(value: Long, unit: DurationUnit, span: Span) extends 
   def toMillis: Long                     = unit.toMillis(value)
 
 object IntervalField:
+  private val aliases: Map[String, IntervalField] = Map(
+    "dow"          -> DayOfWeek,
+    "doy"          -> DayOfYear,
+    "yow"          -> YearOfWeek,
+    "day_of_month" -> Day
+  )
+
   def unapply(name: String): Option[IntervalField] = IntervalField
     .values
     .find(_.name.equalsIgnoreCase(name))
+
+  /** The unit of an interval, singular or plural as in DuckDB (`DAY`, `days`) */
+  def ofUnit(name: String): Option[IntervalField] = unapply(name).orElse(
+    Option.when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init).flatMap(unapply)
+  )
+
+  /** A field of EXTRACT, which also accepts Trino's abbreviations such as DOW and DAY_OF_MONTH */
+  def extractField(name: String): Option[IntervalField] = unapply(name).orElse(
+    aliases.get(name.toLowerCase)
+  )
 
 enum IntervalField(val name: String):
   override def toString: String = name
@@ -942,6 +1148,7 @@ enum IntervalField(val name: String):
   case Second         extends IntervalField("second")
   case TimezoneHour   extends IntervalField("timezone_hour")
   case TimezoneMinute extends IntervalField("timezone_minute")
+  case Epoch          extends IntervalField("epoch")
 
 private object ValueTypes:
   /** The type of values of an array or a map: their only type, or any. A uuid is a string */
@@ -970,6 +1177,19 @@ case class RowConstructor(values: List[Expression], span: Span) extends Expressi
   override def toString: String                   = s"Row(${values.mkString(", ")})"
 
 case class StructValue(fields: List[StructField], span: Span) extends Expression:
+  override protected def structuralType: DataType = RecordType(
+    fields.map { f =>
+      val t = f.value.dataType
+      NamedType(
+        Name.termName(f.name),
+        if t.isResolved then
+          t
+        else
+          AnyType
+      )
+    }
+  )
+
   override def children: Seq[Expression] = fields
 
 case class StructField(name: String, value: Expression, span: Span) extends Expression:
@@ -1005,6 +1225,68 @@ case class JsonObjectConstructor(
     span: Span
 ) extends Expression:
   override def children: Seq[Expression] = jsonParams
+
+/**
+  * The separator argument of LISTAGG with `ON OVERFLOW TRUNCATE [filler] WITH|WITHOUT COUNT`. `ON
+  * OVERFLOW ERROR` is the default and leaves the separator as is
+  */
+case class ListAggOverflowTruncate(
+    separator: Expression,
+    filler: Option[Expression],
+    withCount: Boolean,
+    span: Span
+) extends Expression:
+  override def children: Seq[Expression]          = Seq(separator) ++ filler
+  override protected def structuralType: DataType = separator.dataType
+
+/** What a SQL/JSON function returns when the path matches nothing or fails */
+enum JsonBehavior(val sqlExpr: String):
+  case Null        extends JsonBehavior("null")
+  case Error       extends JsonBehavior("error")
+  case EmptyArray  extends JsonBehavior("empty array")
+  case EmptyObject extends JsonBehavior("empty object")
+  // DEFAULT <value>, whose value is held by the function
+  case Default extends JsonBehavior("default")
+
+/** The array wrapper of JSON_QUERY's result */
+enum JsonWrapper(val sqlExpr: String):
+  case Without         extends JsonWrapper("without array wrapper")
+  case WithConditional extends JsonWrapper("with conditional array wrapper")
+  case With            extends JsonWrapper("with array wrapper")
+
+/**
+  * JSON_VALUE or JSON_QUERY with SQL/JSON clauses that differ from their defaults. A call whose
+  * clauses are all defaults is an ordinary function call
+  *
+  * @param isQuery
+  *   JSON_QUERY if true, else JSON_VALUE
+  * @param onEmptyDefault
+  *   the value of `DEFAULT v ON EMPTY`
+  * @param onErrorDefault
+  *   the value of `DEFAULT v ON ERROR`
+  */
+case class JsonPathFunction(
+    isQuery: Boolean,
+    input: Expression,
+    path: Expression,
+    returning: Option[DataType],
+    wrapper: JsonWrapper,
+    omitQuotes: Boolean,
+    onEmpty: JsonBehavior,
+    onEmptyDefault: Option[Expression],
+    onError: JsonBehavior,
+    onErrorDefault: Option[Expression],
+    span: Span
+) extends Expression:
+  def functionName: String =
+    if isQuery then
+      "json_query"
+    else
+      "json_value"
+
+  override def children: Seq[Expression] = Seq(input, path) ++ onEmptyDefault ++ onErrorDefault
+
+  override protected def structuralType: DataType = returning.getOrElse(DataType.StringType)
 
 case class JsonParam(key: Expression, value: Expression, span: Span) extends Expression:
   override def children: Seq[Expression] = Seq(key, value)

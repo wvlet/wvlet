@@ -65,8 +65,8 @@ object WindowTopN:
           case None =>
             true
           case Some(f) =>
-            // A RANGE end other than UNBOUNDED is the last peer, however it is written
-            f.end.exists(e => e <= 0 || !f.rows)
+            // A frame that ends at the current row, its last peer, or before
+            f.end.exists(_ <= 0)
 
   /**
     * The rows of `part` whose ORDER BY keys are among its `k` first distinct keys, in input order:

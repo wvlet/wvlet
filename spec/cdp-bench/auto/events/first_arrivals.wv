@@ -1,0 +1,17 @@
+-- The landed deliveries no erasure removed, each event at its first arrival
+model cdp_auto_first_arrivals with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.landing as a
+  | left join cdp.main.erasures as x on a.customer_id = x.customer_id
+  | left join cdp_auto_erased_devices as v on a.anonymous_id = v.anonymous_id
+  | where (x.customer_id is null or a.arrival_sec > x.erased_sec)
+      and (a.customer_id is not null or v.anonymous_id is null or a.arrival_sec > v.erased_sec)
+  | select a.event_id as event_id, a.anonymous_id as anonymous_id, a.customer_id as customer_id,
+      a.session_id as session_id, a.source as source, a.event_type as event_type,
+      a.product_id as product_id, a.amount as amount, a.currency as currency,
+      a.campaign_id as campaign_id, a.event_sec as event_sec, a.arrival_sec as arrival_sec
+  | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+      amount, currency, campaign_id, event_sec
+  | agg arrival_sec.min as arrival_sec
+}

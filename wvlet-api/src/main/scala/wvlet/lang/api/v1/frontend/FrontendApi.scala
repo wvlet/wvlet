@@ -13,6 +13,7 @@
  */
 package wvlet.lang.api.v1.frontend
 
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
 import wvlet.uni.util.ElapsedTime
@@ -27,6 +28,10 @@ import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 
+/**
+  * The server's query API. The `attributes` of each query call are filled by the server with the
+  * caller's identity; clients leave them out
+  */
 trait FrontendApi:
   import FrontendApi.*
 
@@ -37,36 +42,60 @@ trait FrontendApi:
     * @param request
     * @return
     */
-  def submitQuery(request: QueryRequest): QueryResponse
+  def submitQuery(
+      request: QueryRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueryResponse
 
   /**
     * Read the query status and partial results
     * @param queryId
     * @return
     */
-  def getQueryInfo(request: QueryInfoRequest): QueryInfo
+  def getQueryInfo(
+      request: QueryInfoRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueryInfo
 
   /**
     * Cancel a running (or queued) query. Best-effort: the terminal status transitions to CANCELED
     * immediately and any later completion of the underlying statement is discarded. Cancelling an
     * already-finished query is a no-op returning its final state.
     */
-  def cancelQuery(request: QueryCancelRequest): QueryInfo
+  def cancelQuery(
+      request: QueryCancelRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueryInfo
 
   /**
     * List running, queued, and kept finished queries, newest first. Finished queries stay listed
     * for the server's finished-query retention
     */
-  def listQueries(request: QueryListRequest): QueryList
+  def listQueries(
+      request: QueryListRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueryList
 
   /**
     * Read what the server keeps about one query: its text, SQL, engine plans, errors, and memory.
     * Fails with INVALID_ARGUMENT for an unknown or evicted query id
     */
-  def getQueryDetail(request: QueryDetailRequest): QueryDetail
+  def getQueryDetail(
+      request: QueryDetailRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): QueryDetail
 
   /** Query counts, memory pool usage, and thread load of the server */
   def getClusterInfo: ClusterInfo
+
+  /**
+    * What the cluster's workers did while one query ran. Tasks of queries the caller may not see
+    * are included without their ids
+    */
+  def getClusterActivity(
+      request: ClusterActivityRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): ClusterActivity
 
 end FrontendApi
 

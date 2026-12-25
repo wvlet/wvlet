@@ -32,7 +32,10 @@ object LogBatchCodec:
   /** The first bytes of every log record */
   val magic: Array[Byte] = "WVLG".getBytes("US-ASCII")
 
-  /** The format this build writes; it reads only this one */
+  /**
+    * The envelope version this build writes and reads. A new version comes only with a new `format`
+    * in the database's protocol (`design/lstore-format.md`)
+    */
   val formatVersion: Int  = 1
   private val trailerSize = 4
 
@@ -54,6 +57,18 @@ object LogBatchCodec:
     writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
     out
 
+  /** The MessagePack bytes of one value, as a log record encodes it */
+  def encodeValue(v: LogValue): Array[Byte] =
+    val p = MessagePack.newPacker()
+    packValue(p, v)
+    p.toByteArray
+
+  /** The bytes `op` takes in a log record's body */
+  def encodedSize(op: LogOperation): Int =
+    val p = MessagePack.newPacker()
+    packTagged(p, op.tag, op.fields)
+    p.toByteArray.length
+
   /**
     * Decodes a batch. Throws CORRUPTED_LOG_RECORD when the bytes are truncated or fail the
     * checksum, and UNSUPPORTED_LOG_FORMAT for a format this build can't read.
@@ -70,7 +85,7 @@ object LogBatchCodec:
     val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
     try
       val version = u.unpackInt
-      if version != formatVersion then
+      if version < 1 || version > formatVersion then
         throw StatusCode
           .UNSUPPORTED_LOG_FORMAT
           .newException(
@@ -147,7 +162,7 @@ object LogBatchCodec:
     val tag = u.unpackInt
     (tag, (1 until n).map(_ => unpackValue(u)))
 
-  private def packValue(p: Packer, v: LogValue): Unit =
+  private[lstore] def packValue(p: Packer, v: LogValue): Unit =
     v match
       case LogValue.NullValue =>
         p.packNil
@@ -163,7 +178,7 @@ object LogBatchCodec:
         p.packArrayHeader(elems.size)
         elems.foreach(packValue(p, _))
 
-  private def unpackValue(u: Unpacker): LogValue =
+  private[lstore] def unpackValue(u: Unpacker): LogValue =
     u.getNextValueType match
       case ValueType.NIL =>
         u.unpackNil
@@ -194,13 +209,13 @@ object LogBatchCodec:
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"A ${what} has ${n} fields, expected ${size}")
 
-  private def writeInt(buf: Array[Byte], pos: Int, v: Int): Unit =
+  private[lstore] def writeInt(buf: Array[Byte], pos: Int, v: Int): Unit =
     buf(pos) = (v >>> 24).toByte
     buf(pos + 1) = (v >>> 16).toByte
     buf(pos + 2) = (v >>> 8).toByte
     buf(pos + 3) = v.toByte
 
-  private def readInt(buf: Array[Byte], pos: Int): Int =
+  private[lstore] def readInt(buf: Array[Byte], pos: Int): Int =
     ((buf(pos) & 0xff) << 24) |
       ((buf(pos + 1) & 0xff) << 16) |
       ((buf(pos + 2) & 0xff) << 8) |

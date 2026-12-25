@@ -14,12 +14,15 @@
 package wvlet.lang.model.plan
 
 import wvlet.uni.util.ULID
+import wvlet.lang.access.Grantee
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.typer.MissingColumnCheck
 import wvlet.lang.compiler.TermName
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
@@ -128,7 +131,12 @@ case class AliasedRelation(
                 f.dataType
             NamedType(c.name, dt)
           }
-        ProjectedType(Name.typeName(alias.leafName), typedColumns, child.relationType)
+        val name = Name.typeName(alias.leafName)
+        if columns.size < child.relationType.fields.size then
+          // The other columns keep their names
+          OpenProjectedType(name, typedColumns, child.relationType)
+        else
+          ProjectedType(name, typedColumns, child.relationType)
 
 end AliasedRelation
 
@@ -151,7 +159,8 @@ case class Values(rows: List[Expression], schema: RelationType = EmptyRelationTy
     with LeafPlan:
   override def toString: String = s"Values(${rows.mkString(", ")})"
 
-  override val relationType: RelationType =
+  // Not a val: the types of the values are known only once they are typed
+  override def relationType: RelationType =
     if schema != EmptyRelationType then
       schema
     else if rows.isEmpty then
@@ -199,6 +208,28 @@ enum TablePin:
   case AtSnapshot(name: String)
   case AtBranch(name: String)
 
+  /**
+    * The row changes of the table in versions `from` + 1 to `to` (the statement's version when
+    * None), `changes(t, from: 120)`: each transaction's rows, or with `net` their sum, with the
+    * change columns [[TablePin.changeColumns]] after the table's. `key` names the columns that pair
+    * deletes and inserts into updates. With `since`, `changes(t, since: subscription 'etl')`, the
+    * range starts after the subscription's cursor when the statement runs, and `from` is unused
+    */
+  case Changes(
+      from: Long,
+      to: Option[Long] = None,
+      net: Boolean = false,
+      key: Seq[String] = Nil,
+      since: Option[String] = None
+  )
+
+  /**
+    * The entries of a workspace whose paths match `glob` (all without one): `files(docs, '*.md')`,
+    * and with `content` (`text` or `base64`) their bytes too: `read_text(docs)`,
+    * `read_bytes(docs)`; `blame` gives the lines of their text files instead: `blame(docs, 'a.md')`
+    */
+  case Files(glob: Option[String] = None, content: Option[String] = None)
+
   /** The Wvlet spelling, e.g. `at version 120` */
   def wvlet: String =
     this match
@@ -208,6 +239,54 @@ enum TablePin:
         s"at snapshot ${n}"
       case AtBranch(n) =>
         s"at branch ${n}"
+      case c: Changes =>
+        s"changes(${c.args})"
+      case f: Files =>
+        f.function
+
+end TablePin
+
+object TablePin:
+  /** The columns `changes(t, ...)` adds after the table's own */
+  val changeColumns: Seq[(String, DataType)] = Seq(
+    "_change"     -> DataType.StringType,
+    "_version"    -> DataType.LongType,
+    "_tx_ordinal" -> DataType.LongType,
+    "_tx_id"      -> DataType.StringType,
+    "_author"     -> DataType.StringType,
+    "_time"       -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+  )
+
+  extension (f: Files)
+    /** The function that reads it: `files`, `read_text`, `read_bytes`, or `blame` */
+    def function: String =
+      f.content match
+        case Some("text") =>
+          "read_text"
+        case Some("blame") =>
+          "blame"
+        case Some(_) =>
+          "read_bytes"
+        case None =>
+          "files"
+
+  extension (c: Changes)
+    /** The arguments after the table, e.g. `from: 120, net: true` */
+    def args: String =
+      val key =
+        c.key match
+          case Seq() =>
+            Nil
+          case Seq(k) =>
+            Seq(s"key: ${k}")
+          case ks =>
+            Seq(s"key: [${ks.mkString(", ")}]")
+      (
+        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s}'") +:
+          (c.to.map(t => s"to: ${t}").toSeq ++ Option.when(c.net)("net: true") ++ key)
+      ).mkString(", ")
+
+end TablePin
 
 /**
   * Reference to a table structured data (tables or other query results)
@@ -271,7 +350,11 @@ case class FileScan(
     else
       ProjectedType(schema.typeName, columns, schema)
 
-case class RawSQL(sql: Expression, span: Span) extends TableInput:
+/**
+  * Raw SQL sent to a connector unparsed: the active connector, or `connector` when pinned with
+  * `sql"..." in <connector>`
+  */
+case class RawSQL(sql: Expression, span: Span, connector: Option[String] = None) extends TableInput:
   override def sqlExpr: Expression        = sql
   override val relationType: RelationType = UnresolvedRelationType(RelationType.newRelationTypeName)
 
@@ -293,7 +376,15 @@ case class Distinct(child: Project, span: Span) extends FilteringRelation with A
   override def selectItems: List[Attribute] = child.selectItems
   override def toString: String             = s"Distinct(${child})"
 
-case class Sort(child: Relation, orderBy: List[SortItem], span: Span) extends FilteringRelation:
+/**
+  * Order the rows.
+  * @param readsInput
+  *   Made by SQL's ORDER BY over its own SELECT: a name inside a sort key other than a bare output
+  *   name reads the SELECT's input, as in SQL. A flow `order by` reads the rows before it, so its
+  *   keys read the computed columns
+  */
+case class Sort(child: Relation, orderBy: List[SortItem], span: Span, readsInput: Boolean = false)
+    extends FilteringRelation:
   override def toString: String = s"Sort[${orderBy.mkString(", ")}](${child})"
 
 case class Limit(child: Relation, limit: LongLiteral, span: Span) extends FilteringRelation:
@@ -313,6 +404,14 @@ case class Offset(child: Relation, rows: LongLiteral, span: Span) extends Filter
 
 case class Filter(child: Relation, filterExpr: Expression, span: Span) extends FilteringRelation:
   override def toString: String = s"Filter[${filterExpr}](${child})"
+
+/**
+  * SQL's QUALIFY: the rows of a SELECT where `cond` holds, after its window functions and before
+  * DISTINCT and ORDER BY. A name in `cond` reads a column of the SELECT's input, or else the select
+  * item with that alias
+  */
+case class Qualify(child: Project, cond: Expression, span: Span) extends FilteringRelation:
+  override def toString: String = s"Qualify[${cond}](${child})"
 
 /**
   * Partition write strategies for ETL operations
@@ -391,10 +490,73 @@ case class Project(child: Relation, selectItems: List[Attribute], span: Span)
       case n: NamedType =>
         n
       case a =>
-        NamedType(Name.termName(a.nameExpr.leafName), a.dataType)
+        NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
     child.relationType
   )
+
+object Project:
+  /**
+    * The name of the column that a select item gives: its alias, or the last part of an unaliased
+    * reference such as `t.id` or `s.field`, as in SQL. A method call has no name, also without
+    * parentheses (`name.trim`). `t.*` is `*`, as an unqualified star is
+    */
+  private[lang] def columnName(item: Attribute, input: RelationType): String =
+    def isReference(e: Expression): Boolean =
+      e match
+        case _: ContextInputRef =>
+          false
+        case _: Identifier =>
+          true
+        case DotRef(q, n, _, _) =>
+          !n.isInstanceOf[Wildcard] && isReference(q) && !hasMethodsOnly(q)
+        case p: ParenthesizedExpression =>
+          isReference(p.child)
+        case _ =>
+          false
+
+    // Whether `e` is a value without fields. An alias of an input hides a column of its name
+    def hasMethodsOnly(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          hasMethodsOnly(p.child)
+        case q: Identifier =>
+          RelationType.findRelation(input, q.leafName).isEmpty &&
+          input
+            .fields
+            .find(_.name.name.equalsIgnoreCase(q.leafName))
+            .exists(f => isPlainValue(f.dataType))
+        case _ =>
+          isPlainValue(e.dataType)
+
+    def isPlainValue(t: DataType): Boolean =
+      t match
+        case _: RelationType | _: DataType.RecordType | _: DataType.EmbeddedRecordType |
+            _: DataType.MapType | DataType.JsonType | DataType.AnyType =>
+          false
+        case _ =>
+          t.isResolved
+
+    def leafName(e: Expression): String =
+      e match
+        case p: ParenthesizedExpression =>
+          leafName(p.child)
+        case n: NameExpr =>
+          n.leafName
+        case _ =>
+          item.nameExpr.leafName
+
+    item match
+      case SingleColumn(name, DotRef(_, w: Wildcard, _, _), _) if name.isEmpty =>
+        w.leafName
+      case SingleColumn(name, e, _) if name.isEmpty && isReference(e) =>
+        leafName(e)
+      case _ =>
+        item.nameExpr.leafName
+
+  end columnName
+
+end Project
 
 /**
   * Transform a subset of columns in the input relation
@@ -461,16 +623,18 @@ case class AddColumnsToRelation(child: Relation, newColumns: List[Attribute], sp
   override def toString: String = s"Add[${newColumns.mkString(", ")}](${child})"
 
   override def selectItems: List[Attribute] =
-    List(AllColumns(Wildcard(NoSpan), None, NoSpan)) ++ newColumns
+    val (existing, added) = AddedColumns.selectItems(
+      child,
+      newColumns,
+      columnNames = None,
+      listsNames = false,
+      span
+    )
+    existing ++ added
 
   override lazy val relationType: RelationType =
-    val cols = List.newBuilder[NamedType]
-    cols ++= inputRelationType.fields
-    cols ++=
-      newColumns.map { x =>
-        NamedType(Name.termName(x.nameExpr.leafName), x.dataType)
-      }
-    RelationType.projectColumns(cols.result(), child.relationType)
+    val (existing, added) = AddedColumns.fields(inputRelationType, newColumns)
+    RelationType.projectColumns(existing ++ added, child.relationType)
 
 case class PrependColumnsToRelation(child: Relation, newColumns: List[Attribute], span: Span)
     extends UnaryRelation
@@ -478,19 +642,188 @@ case class PrependColumnsToRelation(child: Relation, newColumns: List[Attribute]
     with LogSupport:
   override def toString: String             = s"Prepend[${newColumns.mkString(", ")}](${child})"
   override def selectItems: List[Attribute] =
-    newColumns ++ List(AllColumns(Wildcard(NoSpan), None, NoSpan))
+    val (existing, added) = AddedColumns.selectItems(
+      child,
+      newColumns,
+      columnNames = None,
+      listsNames = false,
+      span
+    )
+    added ++ existing
 
   override lazy val relationType: RelationType =
-    val cols = List.newBuilder[NamedType]
-    cols ++=
-      newColumns.map { x =>
-        NamedType(Name.termName(x.nameExpr.leafName), x.dataType)
-      }
-    cols ++= inputRelationType.fields
-    RelationType.projectColumns(cols.result(), child.relationType)
+    val (existing, added) = AddedColumns.fields(inputRelationType, newColumns)
+    RelationType.projectColumns(added ++ existing, child.relationType)
 
 /**
-  * `*` with the given star modifiers, used by column operators whose input columns are unknown
+  * The output of `add` and `add to left`: a new column with the name of an input column, ignoring
+  * case, takes its place (the first one's, and the others of the name are dropped). The other new
+  * columns are added
+  */
+private[lang] object AddedColumns:
+  private type Named = (String, Attribute)
+
+  private def named(input: RelationType, newColumns: List[Attribute]): List[Named] = newColumns.map(
+    c => Project.columnName(c, input) -> c
+  )
+
+  // The type of a column with no name or of several columns has a placeholder: <empty>, *, or _
+  def isPlaceholder(name: String): Boolean =
+    name.isEmpty || name == "*" || name == "_" || name.startsWith("<")
+
+  /** The kept input columns with their replacements, if any, and the columns to add */
+  private def place[A](input: List[A], newColumns: List[Named])(
+      nameOf: A => String
+  ): (List[(A, Option[Named])], List[Named]) =
+    def replaces(c: Named, a: A) = !isPlaceholder(c._1) && c._1.equalsIgnoreCase(nameOf(a))
+    val replaced                 = scala.collection.mutable.Set.empty[String]
+    val existing                 = input.flatMap { a =>
+      newColumns.find(replaces(_, a)) match
+        case None =>
+          Some(a -> None)
+        case r =>
+          Option.when(replaced.add(nameOf(a).toLowerCase))(a -> r)
+    }
+    (existing, newColumns.filterNot(c => input.exists(replaces(c, _))))
+
+  /** The names of the kept input columns `inputNames` after the replacement, and the added ones */
+  def names(
+      input: RelationType,
+      inputNames: List[String],
+      newColumns: List[Attribute]
+  ): (List[String], List[String]) =
+    val (existing, added) = place(inputNames, named(input, newColumns))(identity)
+    (existing.map((n, r) => r.fold(n)(_._1)), added.map(_._1))
+
+  def fields(input: RelationType, newColumns: List[Attribute]): (List[NamedType], List[NamedType]) =
+    def field(c: Named)   = NamedType(Name.termName(c._1), c._2.dataType)
+    val (existing, added) = place(input.fields, named(input, newColumns))(_.name.name)
+    (existing.map((f, r) => r.map(field).getOrElse(f)), added.map(field))
+
+  /**
+    * The select items over `child`: those for its columns, and those to add
+    *
+    * @param columnNames
+    *   the names of all columns of `child`, if known
+    * @param listsNames
+    *   select the columns by name where `columnNames` allows it, for SQL without `* replace`
+    */
+  def selectItems(
+      child: Relation,
+      newColumns: List[Attribute],
+      columnNames: Option[List[String]],
+      listsNames: Boolean,
+      span: Span
+  ): (List[Attribute], List[Attribute]) =
+    val input = child.relationType
+    // Without all names, some columns are still known to exist
+    val names = columnNames.getOrElse {
+      if isPivoted(child) then
+        Nil
+      else
+        input.fields.map(_.name.name)
+    }
+    val (existing, notFound)     = place(names, named(input, newColumns))(identity)
+    val (replacesUnknown, added) = notFound.partition { (name, c) =>
+      columnNames.isEmpty && !isPlaceholder(name) && readsColumn(c, name, input)
+    }
+    val replacements = existing.flatMap(_._2) ++ replacesUnknown
+    val items        =
+      if replacements.isEmpty then
+        List(AllColumns(Wildcard(NoSpan), None, NoSpan))
+      else if listsNames && columnNames.isDefined && !names.exists(isPlaceholder) &&
+        names.distinctBy(_.toLowerCase).size == names.size
+      then
+        existing.map { (n, r) =>
+          r.map(_._2).getOrElse(SingleColumn(NameExpr.EmptyName, NameExpr.quotedName(n), span))
+        }
+      else
+        List(
+          allColumnsWithModifiers("add", input, Nil, Nil, span).copy(replaces =
+            replacements.map {
+              case (name, c: SingleColumn) if c.nameExpr.isEmpty =>
+                c.copy(nameExpr = NameExpr.quotedName(name))
+              case (_, c) =>
+                c
+            }
+          )
+        )
+    (items, added.map(_._2))
+
+  end selectItems
+
+  /** Whether the columns of `r` are named by the values of a pivot, which its type doesn't list */
+  def isPivoted(r: Relation): Boolean =
+    r match
+      case _: Pivot =>
+        true
+      case Agg(_: Pivot | Filter(_: Pivot, _, _), _, _, _) =>
+        true
+      case _: Project | _: Agg =>
+        false
+      case _: LeafPlan =>
+        // Such as a reference to a CTE
+        isOfPivot(r.relationType)
+      case _ =>
+        r.children
+          .exists {
+            case c: Relation =>
+              isPivoted(c)
+            case _ =>
+              false
+          }
+
+  private def isOfPivot(t: RelationType): Boolean =
+    t match
+      case a: AggregationType =>
+        a.isPivot
+      case p: ProjectedType =>
+        isOfPivot(p.baseType)
+      case a: AliasedType =>
+        isOfPivot(a.baseType)
+      case c: ConcatType =>
+        c.inputTypes.exists(isOfPivot)
+      case _ =>
+        false
+
+  /** Whether `e` surely reads an input column `name`, as `k + 1` and `t.k` read `k` */
+  private def readsColumn(e: Expression, name: String, input: RelationType): Boolean =
+    def reads(e: Expression): Boolean =
+      e match
+        case c: SingleColumn =>
+          reads(c.expr)
+        case i: Identifier =>
+          i.leafName.equalsIgnoreCase(name) && !MissingColumnCheck.isEngineName(i.leafName)
+        case DotRef(q: Identifier, n, _, _)
+            if RelationType.findRelation(input, q.leafName).isDefined =>
+          n.leafName.equalsIgnoreCase(name)
+        case d: DotRef =>
+          reads(d.qualifier)
+        case f: FunctionApply =>
+          // The base of `f(x)` is the function's name, and `month` in `date_trunc(ts, month)` a unit
+          val args = f
+            .args
+            .map(_.value)
+            .filter {
+              case i: Identifier =>
+                f.args.size == 1 || !MissingColumnCheck.dateParts.contains(i.leafName.toLowerCase)
+              case _ =>
+                true
+            }
+          (args ++ f.window ++ f.filter).exists(reads) ||
+          (f.base.isInstanceOf[DotRef] && reads(f.base))
+        case _: LambdaExpr | _: SubQueryExpression =>
+          false
+        case other =>
+          other.children.exists(reads)
+    reads(e)
+
+  end readsColumn
+
+end AddedColumns
+
+/**
+  * `*` with the given star modifiers, used by column operators that can't list their input columns
   */
 private def allColumnsWithModifiers(
     operatorName: String,
@@ -511,9 +844,12 @@ case class ExcludeColumnsFromRelation(child: Relation, columnNames: List[NameExp
     with LogSupport:
   override def toString: String = s"Drop[${columnNames.mkString(", ")}](${child})"
 
-  private def outputColumns: List[NamedType] = inputRelationType
-    .fields
-    .filterNot(f => columnNames.exists(_.leafName == f.name.name))
+  /** Those of the input columns `columns` that are left */
+  private[lang] def keep[A](columns: List[A])(nameOf: A => String): List[A] = columns.filterNot(c =>
+    columnNames.exists(_.leafName.equalsIgnoreCase(nameOf(c)))
+  )
+
+  private def outputColumns: List[NamedType] = keep(inputRelationType.fields)(_.name.name)
 
   override def selectItems: List[Attribute] =
     if inputRelationType.hasUnknownColumns then
@@ -534,17 +870,17 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     with LogSupport:
   override def toString: String = s"Rename[${columnAliases.mkString(", ")}](${child})"
 
-  val columnMapping: ListMap[TermName, TermName] =
-    val renamedColumns = ListMap.newBuilder[TermName, TermName]
-    inputRelationType
-      .fields
-      .foreach { f =>
-        columnAliases.find(a => a.expr.asInstanceOf[Identifier].toTermName == f.name) match
-          case Some(a) =>
-            renamedColumns += f.name -> Name.termName(a.nameExpr.leafName)
-          case _ =>
-      }
-    renamedColumns.result()
+  /** The columns to rename, with their new names */
+  private[lang] def renames: List[(NameExpr, NameExpr)] = columnAliases.collect {
+    case Alias(to, from: NameExpr, _) =>
+      from -> to
+  }
+
+  /** The new names of the input columns `columns` by position. The last of several wins */
+  private[lang] def newNames(columns: List[InputColumn]): Map[Int, NameExpr] =
+    renames.flatMap((from, to) => InputColumn.positionsOf(from, columns).map(_ -> to)).toMap
+
+  private lazy val inputNewNames: Map[Int, NameExpr] = newNames(InputColumn.of(child))
 
   override def selectItems: List[Attribute] =
     if inputRelationType.hasUnknownColumns then
@@ -554,32 +890,27 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
 
   private def knownSelectItems: List[Attribute] = inputRelationType
     .fields
-    .map { f =>
-      columnMapping.get(f.name) match
-        case Some(a) =>
-          SingleColumn(
-            NameExpr.fromString(a.toSQLAttributeName, span),
-            NameExpr.fromString(f.toSQLAttributeName, span),
-            span
-          )
-        case None =>
-          SingleColumn(NameExpr.EmptyName, NameExpr.fromString(f.toSQLAttributeName, span), span)
+    .zipWithIndex
+    .map { (f, i) =>
+      val alias = inputNewNames
+        .get(i)
+        .map(n => NameExpr.fromString(Name.termName(n.leafName).toSQLAttributeName, span))
+      SingleColumn(
+        alias.getOrElse(NameExpr.EmptyName),
+        NameExpr.fromString(f.toSQLAttributeName, span),
+        span
+      )
     }
 
-  override lazy val relationType: RelationType =
-    val newColumns = List.newBuilder[NamedType]
-    // Detect newly added columns
-    newColumns ++=
-      inputRelationType
-        .fields
-        .map { f =>
-          columnMapping.get(f.name) match
-            case Some(a) =>
-              NamedType(a, f.dataType)
-            case None =>
-              f
-        }
-    RelationType.projectColumns(newColumns.result(), child.relationType)
+  override lazy val relationType: RelationType = RelationType.projectColumns(
+    inputRelationType
+      .fields
+      .zipWithIndex
+      .map((f, i) =>
+        inputNewNames.get(i).fold(f)(n => NamedType(Name.termName(n.leafName), f.dataType))
+      ),
+    child.relationType
+  )
 
 end RenameColumnsFromRelation
 
@@ -606,32 +937,29 @@ case class ShiftColumns(
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
-  private def outputColumns: List[NamedType] =
-    var inputFields: ListMap[String, NamedType] = inputRelationType
-      .fields
-      .map { f =>
-        f.name.name -> f
-      }
-      .to(ListMap)
-    val preferredColumns = List.newBuilder[NamedType]
-    shiftItems.foreach { si =>
-      inputFields.get(si.leafName) match
-        case Some(f) =>
-          preferredColumns += f
-          inputFields -= si.leafName
-        case None if inputRelationType.hasUnknownColumns =>
-          // One of the unknown input columns
-          preferredColumns += NamedType(Name.termName(si.leafName), DataType.UnknownType)
-        case None =>
-      // skip
-    }
-    val remainingColumns = inputFields.values.toList
-
-    // Shift column positions
+  /** The positions of the input columns `columns` in their new order */
+  private[lang] def shift(columns: List[InputColumn]): List[Int] =
+    val shifted = shiftItems.flatMap(InputColumn.positionsOf(_, columns)).distinct
+    val moved   = shifted.toSet
+    val others  = columns.indices.filterNot(moved.contains).toList
     if isLeftShift then
-      preferredColumns.result() ++ remainingColumns
+      shifted ++ others
     else
-      remainingColumns ++ preferredColumns.result()
+      others ++ shifted
+
+  private def outputColumns: List[NamedType] =
+    val known   = inputRelationType.fields
+    val unknown =
+      if inputRelationType.hasUnknownColumns then
+        shiftItems
+          .map(_.leafName)
+          .filterNot(n => known.exists(_.name.name.equalsIgnoreCase(n)))
+          .map(n => NamedType(Name.termName(n), DataType.UnknownType))
+      else
+        Nil
+    val all     = known ++ unknown
+    val columns = InputColumn.of(child) ++ unknown.map(c => InputColumn(c.name.name))
+    shift(columns).map(all(_))
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
     outputColumns,
@@ -648,8 +976,23 @@ end ShiftColumns
   * @param having
   * @param nodeLocation
   */
-case class GroupBy(child: Relation, groupingKeys: List[GroupingKey], span: Span)
-    extends UnaryRelation:
+/**
+  * @param distinct
+  *   `GROUP BY DISTINCT`: drop duplicate grouping sets. Set only when the keys contain ROLLUP,
+  *   CUBE, or GROUPING SETS, since it changes nothing otherwise
+  * @param isPreview
+  *   show any value of each column instead of the rows of each group ([[GroupedRows.preview]])
+  * @param isSql
+  *   the GROUP BY of a SQL query, whose SELECT reads only the keys and aggregates of a group
+  */
+case class GroupBy(
+    child: Relation,
+    groupingKeys: List[GroupingKey],
+    span: Span,
+    distinct: Boolean = false,
+    isPreview: Boolean = false,
+    isSql: Boolean = false
+) extends UnaryRelation:
   override def toString: String = s"GroupBy[${groupingKeys.mkString(",")}](${child})"
 
   override lazy val relationType: RelationType = AggregationType(
@@ -661,7 +1004,8 @@ case class GroupBy(child: Relation, groupingKeys: List[GroupingKey], span: Span)
         NamedType(Name.NoName, k.dataType)
     },
     child.relationType,
-    groupingKeys.flatMap(k => keyColumn(k.child))
+    groupingKeys.flatMap(k => keyColumn(k.child)),
+    joinRowType = JoinRow.of(child).map(_.relationType)
   )
 
   private def keyColumn(key: Expression): Option[DataType.KeyColumn] =
@@ -705,7 +1049,7 @@ case class Agg(child: Relation, keys: List[Attribute], aggExprs: List[Attribute]
       case n: NamedType =>
         n
       case a =>
-        NamedType(Name.termName(a.nameExpr.leafName), a.dataType)
+        NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
     child.relationType
   )
@@ -729,7 +1073,8 @@ case class Pivot(
         NamedType(Name.NoName, k.dataType)
     },
     // TODO Add expanded pivotKey values as fields
-    child.relationType
+    child.relationType,
+    isPivot = true
   )
 
 case class PivotKey(name: Identifier, values: List[Literal], span: Span) extends Expression:
@@ -923,20 +1268,46 @@ case class Join(
 //        // Report including duplicated name columns
 //        inputAttributes
 
-  override lazy val relationType: RelationType =
+  /**
+    * The names of the columns that a NATURAL join matches: those of the left input that the right
+    * input has too. None for other joins, and when an input's columns aren't known
+    */
+  def naturalKeys: Option[List[String]] =
+    // A `*` that isn't expanded is a column without a name
+    def known(t: RelationType): Boolean =
+      t match
+        case c: ConcatType =>
+          c.inputTypes.forall(known)
+        case a: AliasedType =>
+          known(a.baseType)
+        case _ =>
+          !t.hasUnknownColumns && t.fields.nonEmpty &&
+          t.fields.forall(f => !f.name.isEmpty && f.name.name != "*")
     cond match
-      case j: JoinOnTheSameColumns =>
+      case _: NaturalJoin if known(left.relationType) && known(right.relationType) =>
+        val names = right.relationType.fields.map(_.name.name.toLowerCase).toSet
+        Some(left.relationType.fields.map(_.name.name).filter(n => names.contains(n.toLowerCase)))
+      case _ =>
+        None
+
+  override lazy val relationType: RelationType =
+    val merged: Option[List[String]] =
+      cond match
+        case j: JoinOnTheSameColumns =>
+          Some(j.columns.map(_.leafName))
+        case _ =>
+          naturalKeys
+    merged match
+      case Some(joinColumns) =>
         // If the join condition is on the same column names, merge the column types
         val mergedColumns = List.newBuilder[NamedType]
-
-        val joinColumns = j.columns.map(_.toTermName)
 
         mergedColumns ++= left.relationType.fields
         right
           .relationType
           .fields
           .foreach { f =>
-            if !joinColumns.contains(f.name) then
+            if !joinColumns.exists(_.equalsIgnoreCase(f.name.name)) then
               mergedColumns += f
           }
         ConcatType(
@@ -944,11 +1315,13 @@ case class Join(
           List(left.relationType, right.relationType),
           Some(mergedColumns.result())
         )
-      case _ =>
+      case None =>
         ConcatType(
           Name.typeName(RelationType.newRelationTypeName),
           List(left.relationType, right.relationType)
         )
+
+  end relationType
 
 end Join
 
@@ -973,10 +1346,12 @@ sealed trait SetOperation extends Relation with LogSupport:
   def toSQLOp: String
   def toWvOp: String
 
-  override lazy val relationType: RelationType = children
-    .headOption
-    .map(_.relationType)
-    .getOrElse(UnresolvedRelationType(RelationType.newRelationTypeName))
+  override lazy val relationType: RelationType =
+    children.map(_.relationType) match
+      case Nil =>
+        UnresolvedRelationType(RelationType.newRelationTypeName)
+      case head :: rest =>
+        SetOperation.mergeTypes(head, rest)
 
 //  override def outputAttributes: Seq[Attribute] = mergeOutputAttributes
 //  protected def mergeOutputAttributes: Seq[Attribute] =
@@ -1037,6 +1412,61 @@ sealed trait SetOperation extends Relation with LogSupport:
 
 end SetOperation
 
+object SetOperation:
+  /** What is wrong with a set operation over queries of `left` and `right` columns */
+  def columnCountMismatch(operator: String, left: Int, right: Int): String =
+    s"${operator} needs the same number of columns on both sides, but got ${left} and ${right}"
+
+  /**
+    * The type of a set operation over branches of types `head` and `rest`: the names of `head`, and
+    * per column a text type when a branch is text beside numbers, booleans, dates, timestamps, or
+    * durations, as in DuckDB, or else the first type that isn't NULL
+    */
+  def mergeTypes(head: RelationType, rest: List[RelationType]): RelationType =
+    val fields = head.fields
+    val others = rest.map(_.fields.toIndexedSeq)
+    // An open branch's known columns aren't its columns by position, and a rebuilt type isn't open
+    if fields.isEmpty || head.hasUnknownColumns || rest.exists(_.hasUnknownColumns) ||
+      !others.forall(_.size == fields.size)
+    then
+      head
+    else
+      val merged = fields
+        .zipWithIndex
+        .map { (c, i) =>
+          c.copy(dataType = mergeColumn(c.dataType :: others.map(_(i).dataType)))
+        }
+      if merged == fields then
+        head
+      else
+        SchemaType(None, head.typeName, merged)
+
+  private def mergeColumn(types: List[DataType]): DataType =
+    def isText(t: DataType): Boolean =
+      t match
+        case StringType | _: VarcharType | _: CharType =>
+          true
+        case _ =>
+          false
+    def isTextPeer(t: DataType): Boolean =
+      t match
+        case NullType | BooleanType | DateType | DurationType | _: TimestampType =>
+          true
+        case _ =>
+          isText(t) || t.isNumeric
+    val head = types.head
+    // Text branches alone (or with NULLs) keep the head's type below
+    if types.exists(isText) && types.forall(isTextPeer) &&
+      !types.forall(t => isText(t) || t == NullType)
+    then
+      StringType
+    else if head == NullType then
+      types.find(_ != NullType).getOrElse(head)
+    else
+      head
+
+end SetOperation
+
 case class Concat(left: Relation, right: Relation, span: Span) extends SetOperation:
   override def toSQLOp: String          = "union all"
   override def toWvOp: String           = "concat"
@@ -1045,6 +1475,218 @@ case class Concat(left: Relation, right: Relation, span: Span) extends SetOperat
 
 case class Dedup(child: Relation, span: Span) extends FilteringRelation:
   override def toString = s"Dedup(${child})"
+
+/**
+  * `apply f(args)` of a user-defined table function, which a host application registered or a
+  * script runs: for each input row, the rows the function returns for its arguments, each with the
+  * input row's columns and then the function's columns (a lateral join). It runs only on the Wvlet
+  * engine
+  *
+  * @param name
+  *   the function's name
+  * @param args
+  *   the arguments, in the order of the function's parameters
+  * @param columns
+  *   the columns the function adds, from its declared row type
+  * @param script
+  *   the script running the function, or None for a function the host registered
+  */
+case class UserTableFunctionApply(
+    child: Relation,
+    name: String,
+    args: List[Expression],
+    columns: List[NamedType],
+    span: Span,
+    script: Option[UdfScript] = None
+) extends UnaryRelation:
+  override def toString = s"UserTableFunctionApply[${name}(${args.mkString(", ")})](${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(name),
+    child.relationType.fields ++ columns,
+    child.relationType
+  )
+
+/**
+  * `connected_components(src, dst)`: the connected components of the undirected graph whose edges
+  * are the (src, dst) rows of the child, as one (node, component) row per node, where component is
+  * the smallest node of the node's component. Rows with a NULL endpoint are dropped, so a node
+  * without edges appears only through a self edge (node, node)
+  */
+case class ConnectedComponents(child: Relation, src: Expression, dst: Expression, span: Span)
+    extends UnaryRelation:
+  override def toString = s"ConnectedComponents(${src}, ${dst}, ${child})"
+
+  // A def: the key type is known only after the typer types src
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(ConnectedComponents.name),
+    List(
+      NamedType(Name.termName(ConnectedComponents.nodeColumn), src.dataType),
+      NamedType(Name.termName(ConnectedComponents.componentColumn), src.dataType)
+    ),
+    child.relationType
+  )
+
+/**
+  * `reachable(src, dst)`: the walks of the directed graph whose edges are the (src, dst) rows of
+  * the child, as one (origin, node, depth) row per pair of nodes linked by a path of one or more
+  * edges, where depth is the length of the shortest such path. Rows with a NULL endpoint are
+  * dropped.
+  *
+  * @param maxDepth
+  *   The longest path to follow, if any
+  * @param seed
+  *   A condition over the `origin` column that limits the walks to the start nodes it holds for,
+  *   folded in from a filter above this relation
+  */
+case class Reachable(
+    child: Relation,
+    src: Expression,
+    dst: Expression,
+    maxDepth: Option[Long],
+    seed: Option[Expression],
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"Reachable(${src}, ${dst}, ${maxDepth}, ${seed}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(Reachable.name),
+    List(
+      NamedType(Name.termName(Reachable.originColumn), src.dataType),
+      NamedType(Name.termName(Reachable.nodeColumn), src.dataType),
+      NamedType(Name.termName(Reachable.depthColumn), DataType.LongType)
+    ),
+    child.relationType
+  )
+
+object Reachable:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String         = "reachable"
+  val originColumn: String = "origin"
+  val nodeColumn: String   = "node"
+  val depthColumn: String  = "depth"
+  val maxDepthArg: String  = "max_depth"
+
+/**
+  * `search(query, column, ...)`: the rows of the child whose text columns match a full-text search
+  * query, each with its BM25 score ([[wvlet.lang.api.search]]). The score depends on all rows of
+  * the child, so nothing that removes rows may move below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the search query, a constant string
+  * @param columns
+  *   the text columns to search
+  * @param fieldNames
+  *   the names that `name: word` in the query can use, by column
+  */
+case class TextSearch(
+    child: Relation,
+    query: Expression,
+    columns: List[Expression],
+    fieldNames: List[String],
+    analyzer: TextAnalyzer,
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"TextSearch(${query}, ${columns.mkString(", ")}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(TextSearch.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(TextSearch.scoreColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+object TextSearch:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String         = "search"
+  val scoreColumn: String  = "score"
+  val tokenizerArg: String = "tokenizer"
+
+/**
+  * `nearest(column, query, k)`: the k rows of the child whose vector in `column` is nearest to the
+  * query vector, nearest first, with their distances. Rows with a NULL vector are never returned.
+  * Which rows are nearest depends on all rows of the child, so nothing that removes rows may move
+  * below it. It runs only on the Wvlet engine
+  *
+  * @param query
+  *   the query vector: a constant list of numbers, or a subquery that returns one
+  * @param k
+  *   the number of rows, a constant
+  * @param effort
+  *   the part of a vector index to search at least, in (0, 1]
+  * @param exact
+  *   whether to compare all rows even if the table has a vector index
+  */
+case class Nearest(
+    child: Relation,
+    column: Expression,
+    query: Expression,
+    k: Expression,
+    metric: NearestMetric,
+    effort: Option[Double],
+    exact: Boolean,
+    span: Span
+) extends UnaryRelation:
+  /** The query that `query` is, if it is one in parentheses and nothing else */
+  def vectorQuery: Option[Relation] =
+    @scala.annotation.tailrec
+    def subquery(e: Expression): Option[Relation] =
+      e match
+        case ParenthesizedExpression(child, _) =>
+          subquery(child)
+        case s: SubQueryExpression =>
+          Some(s.query)
+        case _ =>
+          None
+    subquery(query)
+
+  override def toString = s"Nearest(${column}, ${query}, ${k}, ${metric.name}, ${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(Nearest.name),
+    child.relationType.fields :+
+      NamedType(Name.termName(Nearest.distanceColumn), DataType.DoubleType),
+    child.relationType
+  )
+
+end Nearest
+
+object Nearest:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String           = "nearest"
+  val distanceColumn: String = "distance"
+  val metricArg: String      = "metric"
+  val effortArg: String      = "effort"
+  val exactArg: String       = "exact"
+
+/** What `nearest` measures; a smaller distance is nearer */
+enum NearestMetric(val name: String):
+  /** 1 - the cosine of the angle between the vectors */
+  case Cosine extends NearestMetric("cosine")
+
+  /** The length of the difference (L2) */
+  case Euclidean extends NearestMetric("euclidean")
+
+  /** The inner product, negated */
+  case InnerProduct extends NearestMetric("inner_product")
+
+object NearestMetric:
+  def of(name: String): Option[NearestMetric] = values.find(_.name == name)
+
+/**
+  * `cast as X`: gives the input rows the type-class mapping X of an `extend X as ...` statement, so
+  * an operator such as `connected_components` can take its columns from X. The Typer checks the
+  * mapping against the input and removes this node; it never reaches SQL generation.
+  */
+case class CastAs(child: Relation, target: NameExpr, span: Span) extends UnaryRelation:
+  override def toString                   = s"CastAs[${target.fullName}](${child})"
+  override def relationType: RelationType = child.relationType
+
+object ConnectedComponents:
+  /** The name of the operator, which a partial query of the same name shadows */
+  val name: String            = "connected_components"
+  val nodeColumn: String      = "node"
+  val componentColumn: String = "component"
 
 case class Intersect(left: Relation, right: Relation, isDistinct: Boolean, span: Span)
     extends SetOperation:
@@ -1182,7 +1824,9 @@ case class ModelScan(
     name: TableName,
     modelArgs: List[FunctionArg],
     schema: RelationType,
-    span: Span
+    span: Span,
+    // The connector of `model <name> in <connector>`, which runs the model's body
+    connector: Option[String] = None
 ) extends Relation
     with LeafPlan
     with HasTableName:
@@ -1193,69 +1837,30 @@ case class ModelScan(
 
   override lazy val resolved = schema.isResolved
 
-case class Subscribe(
-    child: Relation,
-    name: Identifier,
-    watermarkColumn: Option[String],
-    windowSize: Option[String],
-    params: Seq[SubscribeParam],
-    span: Span
-) extends UnaryRelation:
-  override val relationType: RelationType = AliasedType(
-    Name.typeName(name.leafName),
-    child.relationType
-  )
-
-//  def watermarkColumn: Option[String] =
-//    params.find(_.name == "watermark_column").map(_.value)
-//
-//  def windowSize: Option[String] =
-//    params.find(_.name == "window_size").map(_.value)
-
-case class SubscribeParam(name: String, value: String, span: Span) extends Expression:
-  override def children: List[Expression] = Nil
-
-case class IncrementalTableScan(
-    name: TableName,
-    schema: RelationType,
-    columns: List[NamedType],
-    span: Span
-) extends Relation
-    with LeafPlan
-    with HasTableName:
-
-  override val relationType: RelationType = ProjectedType(schema.typeName, columns, schema)
-
-  override def toString: String =
-    s"IncrementalScan(name:${name}, columns:[${columns.mkString(", ")}])"
-
-case class IncrementalAppend(
-    // Differential query
-    child: Relation,
-    span: Span
-) extends UnaryRelation:
-  override def relationType: RelationType = child.relationType
-
 /**
-  * CallTool invokes an MCP-shaped tool of a profile connector ad hoc:
+  * CallTool invokes an MCP-shaped tool of a profile connector, or a procedure of a database's
+  * catalog, ad hoc:
   * {{{
   * call slack.post_message(channel: '#reports', text: 'daily report done')
+  * call prod.compact_catalog()
+  * call compact_catalog()
   * }}}
   *
   * It is a leaf relation whose output is a single-row invocation summary (connector, tool, status,
   * content), so the result can be piped through query operators or verified with test statements
   *
-  * @param connectorName
-  *   The profile connector instance exposing the tool
+  * @param qualifier
+  *   The profile connector exposing the tool, or an imported database; None for the current
+  *   database
   * @param toolName
-  *   The tool to invoke
+  *   The tool or procedure to invoke
   * @param args
   *   Named arguments bound to the tool's input schema
   * @param span
   *   Source location
   */
 case class CallTool(
-    connectorName: NameExpr,
+    qualifier: Option[NameExpr],
     toolName: NameExpr,
     args: List[FunctionArg],
     span: Span
@@ -1296,6 +1901,9 @@ enum ShowType:
   case grants
   case stats
   case branches
+  case subscriptions
+  case versions
+  case log
   case currentRoles
   case roleGrants
   case session
@@ -1331,7 +1939,7 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("name"), DataType.StringType)
           )
         )
-      case ShowType.catalogs =>
+      case ShowType.catalogs | ShowType.databases =>
         SchemaType(
           parent = None,
           typeName = Name.typeName("catalog"),
@@ -1366,7 +1974,59 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("parent"), DataType.StringType),
             NamedType(Name.termName("fork_version"), DataType.LongType),
             NamedType(Name.termName("version"), DataType.LongType),
-            NamedType(Name.termName("current"), DataType.BooleanType)
+            NamedType(Name.termName("current"), DataType.BooleanType),
+            NamedType(Name.termName("last_commit_millis"), DataType.LongType),
+            NamedType(Name.termName("own_files"), DataType.LongType),
+            NamedType(Name.termName("own_bytes"), DataType.LongType)
+          )
+        )
+      case ShowType.subscriptions =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("subscription"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("name"), DataType.StringType),
+            NamedType(Name.termName("tables"), DataType.StringType),
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(Name.termName("state"), DataType.StringType),
+            NamedType(Name.termName("max_lag_millis"), DataType.LongType),
+            NamedType(Name.termName("lag_millis"), DataType.LongType),
+            NamedType(Name.termName("updated_millis"), DataType.LongType)
+          )
+        )
+      case ShowType.versions =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("version"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(
+              Name.termName("time"),
+              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+            ),
+            NamedType(Name.termName("change"), DataType.StringType),
+            NamedType(Name.termName("row_count"), DataType.LongType),
+            NamedType(Name.termName("author"), DataType.StringType)
+          )
+        )
+      case ShowType.log =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("workspace_commit"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(Name.termName("tx_ordinal"), DataType.LongType),
+            NamedType(Name.termName("tx_id"), DataType.StringType),
+            NamedType(Name.termName("author"), DataType.StringType),
+            NamedType(
+              Name.termName("time"),
+              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+            ),
+            NamedType(Name.termName("message"), DataType.StringType),
+            NamedType(Name.termName("added"), DataType.LongType),
+            NamedType(Name.termName("modified"), DataType.LongType),
+            NamedType(Name.termName("deleted"), DataType.LongType),
+            NamedType(Name.termName("paths"), DataType.ArrayType(DataType.StringType))
           )
         )
       case ShowType.createView =>
@@ -1377,10 +2037,57 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("create_statement"), DataType.StringType)
           )
         )
+      case ShowType.createTable =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("create_table"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("create_statement"), DataType.StringType)
+          )
+        )
+      case ShowType.grants =>
+        // The columns of Trino's SHOW GRANTS, which this passes through to without a policy
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("table_grant"),
+          columnTypes = List(
+            "grantor",
+            "grantor_type",
+            "grantee",
+            "grantee_type",
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "privilege_type",
+            "is_grantable",
+            "with_hierarchy"
+          ).map(c => NamedType(Name.termName(c), DataType.StringType))
+        )
       case other =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unexpected show type: ${other}")
 
 end Show
+
+/**
+  * `show grants on <kind> <name>` or `show grants to (user|group|org) <name>`: the grants of the
+  * access policy, listed by the access check. With neither, the grants the principal holds
+  */
+case class ShowGrants(
+    objectKind: Option[String],
+    objectName: NameExpr,
+    grantee: Option[Grantee],
+    span: Span
+) extends Relation
+    with LeafPlan:
+  override def relationType: RelationType = ShowGrants.schema
+
+object ShowGrants:
+  val schema: SchemaType = SchemaType(
+    parent = None,
+    typeName = Name.typeName("grant"),
+    columnTypes = List("privilege", "object_type", "object_name", "grantee_type", "grantee_name")
+      .map(c => NamedType(Name.termName(c), DataType.StringType))
+  )
 
 trait RelationInspector extends QueryStatement
 

@@ -25,8 +25,9 @@ flowchart LR
 
 | Module | Platforms | Responsibility |
 | --- | --- | --- |
-| `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode` |
+| `wvlet-api` | JVM, JS, Native | Shared API types, `WvletLangException`, `StatusCode`; the core of full-text search ([design](design/full-text-search.md)) |
 | `wvlet-lstore` | JVM, JS, Native | L-Store, the log-oriented store under the log-structured catalog: log storage (memory, local folder) and the batch codec; depends only on `wvlet-api` and uni ([plan](plans/2026-12-01-log-structured-catalog.md)) |
+| `wvlet-oltp` | JVM, Native | OLTP engine: a log-as-database key-value store with replicas, and its batch mirror into L-Store (`wvlet.lang.oltp.mirror`); depends on `wvlet-api` and `wvlet-engine`, never the reverse ([design](design/oltp.md)) |
 | `wvlet-lang` | JVM, JS, Native | Compiler: parsers, typer, rewrites, SQL generation, LSP; native DuckDB loader |
 | `wvlet-engine` | JVM, JS, Native | In-process columnar engine over uni's Parquet/Iceberg readers ([design](design/engine.md)) |
 | `wvlet-connector` | JVM | Connector interface and registry, Trino/Slack, and the DuckDB and Snowflake connectors, whose JDBC drivers are opt-in ([design](design/connectors.md)) |
@@ -34,11 +35,12 @@ flowchart LR
 | `wvlet-cli`, `wvlet-cli-core` | JVM (+JS, Native core) | The `wvlet` command: shared commands, options, and the REPL (`WvletREPL`) in `wvlet-cli-core`, JVM-only commands in `WvletMain`; the JVM REPL runs on `WvletScriptRunner` and npm/Native on `PlanScriptRunner`; `wv` (`WvletREPLMain`) is an alias of `wvlet repl` |
 | `wvc`, `wvc-lib` | Native | Standalone native compiler and the C library for C/C++/Rust bindings |
 | `wvlet-server`, `wvlet-http-server`, `wvlet-client` | JVM (+JS, Native client) | HTTP API server and client |
-| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and shared Monaco facade, the Vite app `wvlet server` serves, and the playground |
+| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server` serves, and the playground |
 | `sdks/` | Node, Python, TS | npm CLI (`@wvlet/cli`), Python and TypeScript SDKs |
 | `vscode-wvlet`, `prismjs-wvlet`, `highlightjs-wvlet`, `website` | JS | Editor extension (language server and query runner), syntax highlighters, docs site |
 | `wvlet-stdlib` | `.wv` | Standard function library ([design](design/stdlib.md)) |
 | `spec/`, `wvlet-spec` | — | Spec-driven test cases and their runners ([design](design/testing.md)) |
+| `wvlet-bench` | JVM | Benchmark commands: `cdp-bench` (the data generator and the benchmark driver over `spec/cdp-bench`, [README](spec/cdp-bench/README.md)) and `engine-bench` (the engine against DuckDB on TPC-H and TPC-DS, [guide](website/docs/development/benchmark.md)) |
 | `formal/` | Lean 4 | Machine-checked models replayed by conformance tests ([design](design/formal-verification.md)) |
 
 Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggregate each platform); sbt plugins are in `project/`.
@@ -47,9 +49,9 @@ Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggreg
 
 `Compiler.allPhases` in `wvlet-lang` runs three groups over each compilation unit:
 
-1. **Analysis:** `ParserPhase` (Wvlet or SQL → untyped `LogicalPlan`), `PreprocessLocalExpr`, `SymbolLabeler` (symbols for named entities), `RemoveUnusedQueries`, `Typer` (bottom-up typing with `TyperRules` and `TypeInference`), `SQLValidator`, `ModelDependencyAnalyzer`.
-2. **Transform:** `RewriteExpr` and engine-specific rewrites (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`), plus `Incrementalize` for subscriptions.
-3. **Code generation:** `ExecutionPlanner` and `ExecutionPlanRewriter` produce the execution plan; `SqlGenerator` folds plan nodes into SELECT blocks per `DBType` dialect.
+1. **Analysis:** `ParserPhase` (Wvlet or SQL → untyped `LogicalPlan`), `ResolveVariables` (`var.<name>` to the value in `wvlet.json`), `PreprocessLocalExpr`, `SymbolLabeler` (symbols for named entities), `RemoveUnusedQueries`, `Typer` (bottom-up typing with `TyperRules` and `TypeInference`), `AccessCheck` (grants, only when an [access policy](design/access-control.md) is set), `SQLValidator`, `ModelDependencyAnalyzer`.
+2. **Transform:** `RewriteExpr` and engine-specific rewrites (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`).
+3. **Code generation:** `ExecutionPlanner` produces the execution plan; `SqlGenerator` folds plan nodes into SELECT blocks per `DBType` dialect.
 
 Name lookup, coercion, operator typing, SELECT folding, and rewrites have Lean models; see [formal verification](design/formal-verification.md).
 

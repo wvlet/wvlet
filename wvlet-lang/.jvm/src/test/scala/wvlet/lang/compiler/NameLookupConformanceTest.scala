@@ -14,6 +14,12 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.catalog.Catalog.CreateMode
+import wvlet.lang.catalog.Catalog.TableColumn
+import wvlet.lang.catalog.Catalog.TableDef
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.Catalog.TableSchema
+import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.model.DataType
@@ -248,6 +254,14 @@ class NameLookupConformanceTest extends UniTest:
   private def one = LongLiteral(1, "1", NoSpan)
 
   // The relation an `as` alias stands for
+  private val modelWithParameter = ModelDef(
+    TableName(None, None, "m"),
+    List(DefArg(n0, IntType, None, NoSpan)),
+    None,
+    Query(Values(Nil, rowSchema, NoSpan), NoSpan),
+    NoSpan
+  )
+
   private val aliasedRelation = Values(List(ArrayConstructor(List(one), NoSpan)), rowSchema, NoSpan)
 
   private def infoOf(kind: String, sym: Symbol): SymbolInfo =
@@ -263,7 +277,7 @@ class NameLookupConformanceTest extends UniTest:
           Nil,
           unit
         )
-      case "value" =>
+      case "value" | "constant" =>
         ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit)
       case "argument" =>
         ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit, isModelArgument = true)
@@ -299,6 +313,8 @@ class NameLookupConformanceTest extends UniTest:
         body(None)
       case Some(kind) =>
         val sym = Symbol(1, NoSpan)
+        if kind == "constant" || kind == "tableValue" then
+          sym.tree = ValDef(n0, LongType, one, NoSpan)
         if c.bool("completing") then
           var result: Option[A] = None
           sym.setCompleter(
@@ -327,23 +343,30 @@ class NameLookupConformanceTest extends UniTest:
             List(NamedType(n0, IntType))
           case "untyped" =>
             List(NamedType(n0, DataType.UnknownType))
-          case "none" =>
+          case "none" | "parameter" =>
+            // The input of a relation in the model's body has no column for the parameter
             Nil
           case other =>
             fail(s"Unknown column: ${other}")
-      val ctx = Context(global = newGlobal, scope = scope).withInputType(
-        SchemaType(None, Name.typeName("input"), input)
-      )
+      val outer     = Context(global = newGlobal, scope = scope)
+      val inputType = SchemaType(None, Name.typeName("input"), input)
       val (id, sym) =
         withSymbol(c, scope) { sym =>
+          val ctx =
+            if c.str("column") == "parameter" then
+              val owner = Symbol(2, NoSpan)
+              owner.tree = modelWithParameter
+              outer.newContext(owner)
+            else
+              outer
           val id = UnquotedIdentifier("n0", NoSpan)
-          TyperRules.identifierRules(using ctx)(id)
+          TyperRules.identifierRules(using ctx.withInputType(inputType))(id)
           (id, sym)
         }
       clue(s"case ${c}") {
         c.str("result") match
           case "column" =>
-            id.tpe shouldBe input.head.dataType
+            id.tpe shouldBe input.headOption.fold(IntType)(_.dataType)
             id.symbol shouldBe Symbol.NoSymbol
           case "symbol" =>
             (id.symbol eq sym.get) shouldBe true
@@ -391,16 +414,7 @@ class NameLookupConformanceTest extends UniTest:
       DataType.ArrayType(DataType.NullType),
       DataType.FixedSizeArrayType(DataType.AnyType, 2),
       DataType.MapType(DataType.AnyType, LongType),
-      DataType.MapType(LongType, DataType.NullType)
-    )
-  do
-    test(s"a column of type ${t} doesn't shadow a model argument") {
-      val (id, sym) = identify(t, LongType)
-      (id.symbol eq sym) shouldBe true
-      id.tpe shouldBe LongType
-    }
-
-  for t <- List(
+      DataType.MapType(LongType, DataType.NullType),
       DataType.StringType,
       DataType.DecimalType.of(10, 2),
       DataType.TimestampType(DataType.TimestampField.TIMESTAMP, false),
@@ -448,6 +462,107 @@ class NameLookupConformanceTest extends UniTest:
             "values"
           case _: TableScan =>
             "table"
+          case other =>
+            fail(s"Unexpected resolution: ${other}")
+      clue(s"case ${c}") {
+        result shouldBe c.str("result")
+      }
+    }
+  }
+
+  // A catalog whose schema `s` has table `t` with one column named `column`, when `has`
+  private def catalogOf(name: String, has: Boolean, column: String): InMemoryCatalog =
+    val catalog = InMemoryCatalog(name, Nil)
+    catalog.createSchema(TableSchema(Some(name), "s"), CreateMode.CREATE_IF_NOT_EXISTS)
+    if has then
+      catalog.createTable(
+        TableDef(TableName(Some(name), Some("s"), "t"), Seq(TableColumn(column, LongType))),
+        CreateMode.CREATE_IF_NOT_EXISTS
+      )
+    catalog
+
+  test("replay qualified table names") {
+    val qualified = cases("qualified")
+    qualified.nonEmpty shouldBe true
+    qualified.foreach { c =>
+      // `c` names a profile connector, `x` an imported database, and `n` neither
+      val head =
+        c.str("head") match
+          case "connector" =>
+            "c"
+          case "imported" =>
+            "x"
+          case _ =>
+            "n"
+      val global = newGlobal
+      global.defaultCatalog = catalogOf("active", c.bool("inActive"), "fromActive")
+      global.connectorCatalogs("c") = ConnectorCatalogEntry(
+        catalogOf("c", c.str("head") == "connector" && c.bool("inHead"), "fromHead"),
+        "s"
+      )
+      global.addEngineDatabase(
+        "x",
+        catalogOf("x", c.str("head") == "imported" && c.bool("inHead"), "fromHead")
+      )
+      val scope = Scope.newScope(0)
+      if c.bool("declared") then
+        // `table t in <head>.s = { a: long }`
+        val sym  = Symbol(2, NoSpan)
+        val tree = TypeDef(
+          Name.typeName("t"),
+          Nil,
+          List(
+            DefContext(
+              None,
+              DotRef(
+                UnquotedIdentifier(head, NoSpan),
+                UnquotedIdentifier("s", NoSpan),
+                DataType.UnknownType,
+                NoSpan
+              ),
+              NoSpan
+            )
+          ),
+          Nil,
+          Nil,
+          NoSpan,
+          isTableDef = true
+        )
+        sym.tree = tree
+        sym.symbolInfo = SymbolInfo(
+          SymbolType.TypeDef,
+          Symbol.NoSymbol,
+          sym,
+          Name.typeName("t"),
+          rowSchema
+        )
+        scope.add(Name.typeName("t"), sym)
+      end if
+      val ctx  = Context(global = global, scope = scope)
+      val name = DotRef(
+        DotRef(
+          UnquotedIdentifier(head, NoSpan),
+          UnquotedIdentifier("s", NoSpan),
+          DataType.UnknownType,
+          NoSpan
+        ),
+        UnquotedIdentifier("t", NoSpan),
+        DataType.UnknownType,
+        NoSpan
+      )
+      val ref    = TableRef(name, NoSpan)
+      val result =
+        RelationRefResolver.resolveTableRef(ref)(using ctx) match
+          case r if r eq ref =>
+            "unresolved"
+          case t: TableScan if t.schema == rowSchema =>
+            "declared"
+          case t: TableScan if t.columns.map(_.name.name) == List("fromActive") =>
+            "active"
+          case t: TableScan if t.connectorName.contains("c") =>
+            "connector"
+          case t: TableScan if t.connectorName.isEmpty && t.name.catalog.contains("x") =>
+            "engine"
           case other =>
             fail(s"Unexpected resolution: ${other}")
       clue(s"case ${c}") {

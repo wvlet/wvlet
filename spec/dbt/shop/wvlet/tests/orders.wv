@@ -1,0 +1,12 @@
+from stg_orders
+where status not in ('placed', 'shipped', 'completed', 'returned')
+test _.size should be 0
+
+-- Orders outlive the customers that were deleted
+model orders_without_customer with { test_severity: 'warn' } = {
+  from stg_orders as o
+  left join stg_customers as c on o.customer_id = c.customer_id
+  where o.customer_id is not null and c.customer_id is null
+  select o.order_id, o.customer_id
+  test _.size should be 0
+}

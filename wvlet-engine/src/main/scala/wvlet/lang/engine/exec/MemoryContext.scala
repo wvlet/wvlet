@@ -84,6 +84,12 @@ final class MemoryPool(
         overSince.set(System.nanoTime())
   }
 
+  /**
+    * Count (or with a negative value, return) bytes held outside any query, such as a cluster
+    * worker's buffered exchange pages, so that the pool's total includes them
+    */
+  def holdOutsideQueries(bytes: Long): Unit = add(bytes)
+
   /** Add (or with a negative value, return) bytes; returns whether the pool is over capacity */
   private[exec] def add(bytes: Long): Boolean =
     val over = reserved.addAndGet(bytes) > capacityBytes
@@ -323,6 +329,13 @@ final class MemoryContext private[exec] (
 
   /** The most estimated bytes of scan parts the query had in flight at once */
   def peakScanBytes: Long = root.scanPeak.get()
+
+  /** The bytes the query can still reserve below its limit and the pool's capacity */
+  private[exec] def room: Long =
+    if pool == null then
+      Long.MaxValue
+    else
+      math.min(root.limitBytes - root.reserved.get(), pool.capacityBytes - pool.reservedBytes)
 
   /**
     * Reserve `bytes` unless the query would pass its limit or the pool its capacity: false then,
@@ -564,7 +577,7 @@ object MemoryContext:
         reservedUnits = next
 
   /** Estimated bytes of one value of type `t` in a vector or a group's key or state */
-  private[exec] def valueBytes(t: PType): Long = width(t)
+  private[engine] def valueBytes(t: PType): Long = width(t)
 
   /**
     * Estimated bytes of one group's `keys`, given a first input batch `b` (or null), read without

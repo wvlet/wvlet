@@ -53,6 +53,15 @@ class SchemaDriftDetectorTest extends UniTest:
     drift.hasDrift shouldBe false
   }
 
+  test("compare the fields of structs by name and full type") {
+    def drifts(d: String, a: String): Boolean = diff(declared("c" -> d), actual("c" -> a)).hasDrift
+    drifts("row(xs array(integer))", "row(xs array(bigint))") shouldBe false
+    drifts("row(xs array(integer))", "row(xs array(varchar))") shouldBe true
+    drifts("row(xs array(integer))", "row(ys array(integer))") shouldBe true
+    drifts("struct(k varchar, n integer)[]", "struct(k varchar, n integer)[]") shouldBe false
+    drifts("struct(k varchar, n integer)[]", "struct(k varchar, n varchar)[]") shouldBe true
+  }
+
   test("match column names case-insensitively") {
     val drift = diff(declared("User_ID" -> "int"), actual("user_id" -> "bigint"))
     drift.hasDrift shouldBe false

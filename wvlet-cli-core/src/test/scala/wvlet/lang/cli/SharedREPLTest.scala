@@ -22,10 +22,12 @@ class SharedREPLTest extends UniTest:
 
   private def runRepl(inputs: String*): Rx[ReplRun] =
     val workFolder = IO.createTempDirectory(prefix = "shared-repl-test").path
-    val workEnv    = WorkEnv(path = workFolder)
-    val io         = TerminalIO.inMemory(inputs.map(_.getBytes("UTF-8")))
-    val runner     = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
-    val repl       = WvletREPL(runner, UniTerminal(workEnv, io))
+    // A .wv file keeps the history under the work folder, not in the cache other tests share
+    IO.writeString(IO.path(workFolder, "empty.wv"), "-- placeholder\n")
+    val workEnv = WorkEnv(path = workFolder)
+    val io      = TerminalIO.inMemory(inputs.map(_.getBytes("UTF-8")))
+    val runner  = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
+    val repl    = WvletREPL(runner, UniTerminal(workEnv, io))
     repl
       .start()
       .map { _ =>
@@ -59,6 +61,16 @@ class SharedREPLTest extends UniTest:
     // Ctrl-P, Ctrl-A, Ctrl-K: rewrite the first line, then Ctrl-N, Ctrl-E: go back to the end
     runRepl("select 1 as x,\r2 as y;\u0010\u0001\u000bselect 7 as x,\u000e\u0005\r").map { r =>
       r.screen.replace("\r", "") shouldContain "wv> select 7 as x,\n  │ 2 as y;"
+    }
+  }
+
+  test("stop a query at the timeout") {
+    // The join runs for minutes without a timeout
+    val join =
+      "from tpch.tiny.lineitem as a join tpch.tiny.lineitem as b on a.l_orderkey < b.l_partkey " +
+        "and a.l_comment < b.l_comment agg _.count as c"
+    runRepl("timeout 300ms;\r", s"${join}\n\u0014", "\u0003").map { r =>
+      r.screen shouldContain "timeout of 300ms"
     }
   }
 

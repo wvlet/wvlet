@@ -15,6 +15,9 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.DBType
 
 import scala.collection.mutable
 
@@ -61,9 +64,32 @@ object BenchmarkCatalogs:
     )
   )
 
-  private def isBenchmark(catalog: String): Boolean =
-    val c = catalog.toLowerCase
-    c == Tpch || c == Tpcds
+  /** The built-in benchmark catalog names, as `show catalogs` lists them */
+  val catalogNames: Seq[String] = Seq(Tpch, Tpcds)
+
+  /** True when `catalog` names a built-in benchmark catalog, ignoring case */
+  def isBenchmark(catalog: String): Boolean = catalogNames.contains(catalog.toLowerCase)
+
+  /**
+    * The schemas `show schemas in tpch` lists: `tiny` and the powers of ten up to the generator's
+    * largest scale factor, as Trino lists them. Other `sf<n>` names work too, unlisted
+    */
+  def schemaNames(catalog: String): Option[Seq[String]] =
+    val max =
+      catalog.toLowerCase match
+        case Tpch =>
+          Some(TpchGen.maxStreamingScaleFactor)
+        case Tpcds =>
+          Some(TpcdsGen.maxScaleFactor)
+        case _ =>
+          None
+    max.map(m => "tiny" +: Iterator.iterate(1L)(_ * 10).takeWhile(_ <= m).map(n => s"sf${n}").toSeq)
+
+  /** The generated table `table` of `catalog` at the scale factor `sf` */
+  private[catalog] def table(catalog: String, sf: Double, table: String): Option[TableSource] =
+    Option
+      .when(isBenchmark(catalog))(catalog.toLowerCase)
+      .flatMap(c => tablesOf(c, sf).get(table.toLowerCase))
 
   /**
     * The generated table that `fullName` (`catalog.schema.table`) names, or None when it isn't a
@@ -104,5 +130,47 @@ object BenchmarkCatalogs:
       TableName(Some(catalog), Some(schema), source.name),
       source.schema.fields.map(f => Catalog.TableColumn(f.name, f.ptype.toDataType))
     )
+
+  /**
+    * A compile-time view of a built-in benchmark catalog for listing the schemas and tables `show`
+    * lists, or None when `name` isn't one
+    */
+  def catalog(name: String, dbType: DBType): Option[Catalog] = Option
+    .when(isBenchmark(name))(name.toLowerCase)
+    .map { c =>
+      new InMemoryCatalog(c, Nil, dbType):
+        override def listSchemaNames: Seq[String]          = schemaNames(c).getOrElse(Nil)
+        override def listSchemas: Seq[Catalog.TableSchema] = listSchemaNames.map(
+          Catalog.TableSchema(Some(c), _)
+        )
+
+        override def schemaExists(schema: String): Boolean = scaleFactorOf(schema).isDefined
+        override def getSchema(schema: String): Catalog.TableSchema =
+          if schemaExists(schema) then
+            Catalog.TableSchema(Some(c), schema)
+          else
+            throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema ${schema} is not found")
+
+        override def listTableNames(schema: String): Seq[String] = tableNames(c, schema).getOrElse(
+          Nil
+        )
+
+        override def listTables(schema: String): Seq[Catalog.TableDef] = listTableNames(schema)
+          .flatMap(findTable(schema, _))
+
+        override def findTable(schema: String, table: String): Option[Catalog.TableDef] = tableDef(
+          TableName(Some(c), Some(schema), table)
+        )
+
+        override def getTable(schema: String, table: String): Catalog.TableDef = findTable(
+          schema,
+          table
+        ).getOrElse(
+          throw StatusCode.TABLE_NOT_FOUND.newException(s"Table ${schema}.${table} is not found")
+        )
+
+        override def tableExists(schema: String, table: String): Boolean =
+          findTable(schema, table).isDefined
+    }
 
 end BenchmarkCatalogs

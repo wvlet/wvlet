@@ -20,19 +20,21 @@ namespace Wvlet.Pushdown.Traces
 open Wvlet.Algebra
 open Wvlet.Rewrite (Value)
 
-private def jstr (s : String) : String := "\"" ++ s ++ "\""
+def jstr (s : String) : String := "\"" ++ s ++ "\""
 
-private def jobj (fields : List (String × String)) : String :=
+def jobj (fields : List (String × String)) : String :=
   "{" ++ ", ".intercalate (fields.map fun (k, v) => jstr k ++ ": " ++ v) ++ "}"
 
-private def jarr (items : List String) : String := "[" ++ ", ".intercalate items ++ "]"
+def jarr (items : List String) : String := "[" ++ ", ".intercalate items ++ "]"
 
 def colName : Col → String
   | 0 => "a"
   | 1 => "b"
   | 2 => "c"
   | 3 => "d"
-  | _ => "e"
+  | 4 => "e"
+  | 5 => "f"
+  | _ => "g"
 
 def L : List Col := [0, 1]
 def R : List Col := [2, 3]

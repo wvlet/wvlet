@@ -1,0 +1,14 @@
+-- The snapshot's events no erasure removed
+model cdp_auto_kept_snapshot with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.snapshot_events as s
+  | left join cdp.main.erasures as x on s.customer_id = x.customer_id
+  | left join cdp_auto_erased_devices as v on s.anonymous_id = v.anonymous_id
+  | where (x.customer_id is null or s.arrival_sec > x.erased_sec)
+      and (s.customer_id is not null or v.anonymous_id is null or s.arrival_sec > v.erased_sec)
+  | select s.event_id as event_id, s.anonymous_id as anonymous_id, s.customer_id as customer_id,
+      s.session_id as session_id, s.source as source, s.event_type as event_type,
+      s.product_id as product_id, s.amount as amount, s.currency as currency,
+      s.campaign_id as campaign_id, s.event_sec as event_sec, s.arrival_sec as arrival_sec
+}

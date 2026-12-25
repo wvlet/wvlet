@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.v1.query.QueryMemory
 import wvlet.lang.compiler.query.QueryMemoryUsage
@@ -12,11 +13,18 @@ import wvlet.lang.compiler.query.QueryProgressMonitor
   * the query's worker thread while monitoring threads read it, so access is synchronized. Bounded:
   * a script running many statements keeps the first [[QueryRecorder.MaxStatements]] SQL statements
   * and plans, and only the memory contexts still holding memory.
+  *
+  * @param placedBy
+  *   what decided where the statements run, for the plans' first line
   */
-class QueryRecorder extends QueryProgressMonitor:
+class QueryRecorder(placedBy: Option[String] = None) extends QueryProgressMonitor:
   private var sqls     = Vector.empty[String]
   private var plans    = Vector.empty[String]
   private var memories = Vector.empty[QueryMemoryUsage]
+  // Where the statement that starts next runs
+  private var placement = Option.empty[String]
+  // The parts that ran on the cluster; these hold no plans once they end
+  private var clusterParts = Vector.empty[() => Option[ClusterQuery]]
   // The largest peak of a statement no longer in `memories`
   private var droppedPeak = 0L
 
@@ -27,6 +35,20 @@ class QueryRecorder extends QueryProgressMonitor:
       sqls :+= UrlRedaction.redact(sql)
   }
 
+  override def engineQueryPlaced(p: String): Unit = synchronized {
+    placement = Some(placedBy.fold(p)(why => s"${p}; ${why}"))
+  }
+
+  override def clusterQueryPlanned(progress: () => Option[ClusterQuery]): Unit = synchronized {
+    if clusterParts.size < QueryRecorder.MaxStatements then
+      clusterParts :+= progress
+  }
+
+  /** What ran on the cluster, as it is now */
+  def clusterQueries: Seq[ClusterQuery] =
+    // Read outside this lock: each takes the coordinator's
+    synchronized(clusterParts).flatMap(_.apply())
+
   override def engineQueryStarted(plan: => String, memory: QueryMemoryUsage): Unit =
     val text =
       if plansFull then
@@ -36,8 +58,9 @@ class QueryRecorder extends QueryProgressMonitor:
     synchronized {
       text.foreach(t =>
         if plans.size < QueryRecorder.MaxStatements then
-          plans :+= UrlRedaction.redact(t)
+          plans :+= UrlRedaction.redact(placement.fold(t)(p => s"Runs on ${p}\n\n${t}"))
       )
+      placement = None
       if memory.isTracking then
         // A query's statements run one after another, so earlier contexts holding nothing have
         // finished: fold them into the dropped peak and keep only those still holding memory

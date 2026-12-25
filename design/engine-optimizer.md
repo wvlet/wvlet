@@ -12,9 +12,9 @@ This page owns what makes a plan change sound: how expressions are bound and com
 
 ## Binding and expression identity
 
-- **Equal `sig` means equal value.** The binder and the passes match expressions by it. A `RowFn` whose function holds anything besides its arguments (a unit, an interval, a lambda, a subquery's rows) takes a `KeyedFn`, and a value whose type doesn't settle its class is written with `ValueText.typed`. `==` compares functions by reference.
+- **Match by id, print by `display`.** The binder matches aggregate calls, group keys, and window calls by `ExprId` (the same call); the passes match conditions and keys by `ValueId` (the same value), which a volatile or opaque expression has none of, so it matches only itself (`ValueId.key`, `ValueId.same`). Literal counts are keyed by `ExprId`. Passes that compare plan expressions with `==` (shared conjuncts, window keys, repeated filters) go through `VExpr.equal`, which never matches a volatile expression, not even itself; `==` compares row functions' closures by reference, so it doesn't merge calls over other subquery rows. `display` is text for plans and errors: `DisplayTextTest` fails on a read of it that doesn't print. The one text in a key is a dynamic lambda's, which only makes its key stricter. `==` compares functions by reference.
 - **Volatile calls** are never folded, shared, or moved: ask `PushDownFilters.isDeterministic`. A lambda is volatile by its unbound body (`Binder.callsVolatile`), as it may be bound only when rows arrive.
-- **`VExpr.id`** (`ExprId`) is a structural identity that nothing decides by yet. A new field of an expression goes into its `id`, or into `ExprSamples.excluded` with the reason.
+- **`VExpr.id`** (`ExprId`) is a structural identity. A new field of an expression goes into its `id`, or into `ExprSamples.excluded` with the reason.
 - **Shared across threads.** The parts of a pipeline share one `VExpr` tree, so an expression holds no mutable state except a cache that is safe to race (`Const`) or locked (`RegexOptions`).
 - **Columns are in `children`.** Pruning and remapping see no other reads.
 - **Unbound expressions** are matched by `SourceKey`, never by generated SQL, which drops and merges parts of them.

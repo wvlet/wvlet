@@ -212,12 +212,12 @@ object JoinBuildSteps:
     val groups = chunks(batches.size, taskCount(runner))
     val copies = scala.collection.mutable.ArrayBuffer.empty[(Int, Int) => Unit]
     // Copies the arrays of batches from until until into `out` at their offsets
-    def typed[A: scala.reflect.ClassTag](arrays: IndexedSeq[Array[A]]): Array[A] =
+    def typed[A: scala.reflect.ClassTag](array: Int => Array[A]): Array[A] =
       val out                               = new Array[A](total)
       def copy(from: Int, until: Int): Unit =
         var i = from
         while i < until do
-          System.arraycopy(arrays(i), 0, out, offsets(i), batches(i).size)
+          System.arraycopy(array(i), 0, out, offsets(i), batches(i).size)
           i += 1
       copies += copy
       out
@@ -240,15 +240,21 @@ object JoinBuildSteps:
         val pt = schema(c).ptype
         val vs = batches.map(_.columns(c))
         if vs.forall(v => v.isInstanceOf[LongVec] && v.ptype == pt) then
-          LongVec(pt, typed(vs.map(_.asInstanceOf[LongVec].values)), nullsOf(vs))
+          LongVec(pt, typed(vs(_).asInstanceOf[LongVec].values), nullsOf(vs))
         else if vs.forall(v => v.isInstanceOf[IntVec] && v.ptype == pt) then
-          IntVec(pt, typed(vs.map(_.asInstanceOf[IntVec].values)), nullsOf(vs))
+          IntVec(pt, typed(vs(_).asInstanceOf[IntVec].values), nullsOf(vs))
         else if pt == PType.Float64 && vs.forall(_.isInstanceOf[DoubleVec]) then
-          DoubleVec(typed(vs.map(_.asInstanceOf[DoubleVec].values)), nullsOf(vs))
+          DoubleVec(typed(vs(_).asInstanceOf[DoubleVec].values), nullsOf(vs))
         else if pt == PType.Str && vs.forall(_.isInstanceOf[StrVec]) then
-          StrVec(typed(vs.map(_.asInstanceOf[StrVec].values)), nullsOf(vs))
+          // Rows held as ASCII bytes stay bytes, for keys grouped by them (`string_key_bytes`)
+          val bytes = StrVec.concatAscii(vs, total)
+          if bytes != null then
+            bytes
+          else
+            // Strings held as bytes or codes are decoded by the tasks that copy them
+            StrVec(typed(vs(_).asInstanceOf[StrVec].values), nullsOf(vs))
         else if pt == PType.Bool && vs.forall(_.isInstanceOf[BoolVec]) then
-          BoolVec(typed(vs.map(_.asInstanceOf[BoolVec].values)), nullsOf(vs))
+          BoolVec(typed(vs(_).asInstanceOf[BoolVec].values), nullsOf(vs))
         else
           Batch.concatVecs(pt, vs, total)
       }

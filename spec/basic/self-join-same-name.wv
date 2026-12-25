@@ -1,0 +1,8 @@
+-- Two output columns of the same name keep their own values
+from [[1, 'alice'], [2, 'bob'], [3, 'carol']] as a(id, name)
+join [[1, 'alice'], [2, 'bob'], [3, 'carol']] as b(id, name)
+  on a.id = b.id + 1
+select a.name, b.name
+order by a.name
+test _.columns should be ['name', 'name']
+test _.rows should be [['bob', 'alice'], ['carol', 'bob']]

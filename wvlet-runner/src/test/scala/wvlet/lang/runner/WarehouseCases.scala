@@ -60,28 +60,66 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
 
   protected def run(warehouse: String, query: String, props: Map[String, Any] = Map.empty): Unit =
+    inSession(warehouse, props)(_(query))
+
+  /** Runs queries in one session, each compiled when it runs */
+  protected def inSession(warehouse: String, props: Map[String, Any] = Map.empty)(
+      body: (String => Unit) => Unit
+  ): Unit =
     val profile  = profileOf(warehouse, props)
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
-    )
-    val unit          = CompilationUnit.fromWvletString(query)
-    val compileResult = compiler.compileSingleUnit(unit)
-    compileResult.reportAllErrors
-    val ctx = compileResult
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
     val provider = SqlConnectorProvider(profile)
-    try
-      val executor = PlanExecutor(provider, profile, workEnv)
-      val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
-      result.getError.foreach(e => throw e)
-    finally
-      provider.close()
+    try body { query =>
+        val compiler = Compiler(
+          CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
+        )
+        val unit          = CompilationUnit.fromWvletString(query)
+        val compileResult = compiler.compileSingleUnit(unit)
+        compileResult.reportAllErrors
+        val ctx = compileResult
+          .context
+          .withCompilationUnit(unit)
+          .withDebugRun(true)
+          .newContext(Symbol.NoSymbol)
+        val executor = PlanExecutor(provider, profile, workEnv)
+        val result   = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        result.getError.foreach(e => throw e)
+      }
+    finally provider.close()
 
-  end run
+  end inSession
+
+  test("never lose a value appended to a column saved with only nulls") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nselect id, null as b\nsave to only_nulls")
+    try
+      run(w, "from [[2, 'x']] as s(id, b)\nappend to only_nulls")
+      run(w, "from only_nulls\nwhere b = 'x'\nselect id\ntest _.rows should be [[2]]")
+    catch
+      case e: WvletLangException =>
+        e.getMessage shouldContain "can't hold the value x"
+    run(w, "from [[3, null]] as s(id, b)\nappend to only_nulls")
+  }
+
+  test("keep binary columns of a table and a Parquet file, and read them as text when asked to") {
+    val w    = newWarehouse()
+    val file = s"${w}-files/bin.parquet"
+    run(w, "from [[1, 'ab'], [2, null]] as t(id, s)\nselect id, s::binary as b\nsave to bins")
+    run(w, s"from bins\nsave to '${file}'")
+    def typeOfB(from: String, tpe: String, props: Map[String, Any] = Map.empty) = run(
+      w,
+      s"from ${from}\nwhere b = 'ab'\nselect id, typeof(b) as t, b.to_string as s\ntest _.rows should be [[1, '${tpe}', 'ab']]",
+      props
+    )
+    typeOfB("bins", "BLOB")
+    typeOfB(s"'${file}'", "BLOB")
+    typeOfB(s"'${file}'", "VARCHAR", Map("binaryAsString" -> true))
+    // Tables of a data folder read it the same way
+    typeOfB("bin", "BLOB", Map("dataDir" -> s"${w}-files"))
+    typeOfB("bin", "VARCHAR", Map("dataDir" -> s"${w}-files", "binaryAsString" -> true))
+    // The table's own column type wins
+    typeOfB("bins", "BLOB", Map("binaryAsString" -> true))
+  }
 
   test("keep saved tables across sessions") {
     val w = newWarehouse()
@@ -142,6 +180,39 @@ abstract class WarehouseCases(property: String) extends UniTest:
         |truncate cow
         |from cow
         |test _.size should be 0""".stripMargin
+    )
+  }
+
+  test("merge rows into a warehouse table with when clauses") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 'a', 10], [2, 'b', 20]] as t(id, name, visits)
+        |save to merged
+        |
+        |from [[3, 'c', 30]] as t(id, name, visits)
+        |append to merged
+        |
+        |from [[1, 'a', 5, false], [3, 'c', 0, true], [4, 'd', 1, false]]
+        |  as t(id, name, visits, gone)
+        |append to merged on id
+        |  when matched and new.gone then delete
+        |  when matched then update visits = merged.visits + new.visits
+        |  when unmatched then insert""".stripMargin
+    )
+    run(
+      w,
+      """from merged
+        |order by id
+        |test _.rows should be [[1, 'a', 15], [2, 'b', 20], [4, 'd', 1]]
+        |
+        |from [[4, 'D', 0]] as t(id, name, visits)
+        |append to merged on id
+        |  when matched then update name = new.name
+        |  when missing then delete
+        |
+        |from merged
+        |test _.rows should be [[4, 'D', 1]]""".stripMargin
     )
   }
 

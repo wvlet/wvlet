@@ -150,7 +150,7 @@ class FlowsView(live: LiveData) extends RxElement:
       div(cls -> "wv-lane__name", lane.name),
       div(
         cls -> "wv-lane__meta",
-        clock(lane.latest.exists(_.state == "running")).map { now =>
+        clock(lane.latest.exists(Workload.isLive)).map { now =>
           Seq(
             schedule.map(s => s"schedule ${s}"),
             lane
@@ -469,7 +469,7 @@ class FlowsView(live: LiveData) extends RxElement:
           )
           .getOrElse(span()),
         l.latest
-          .filter(_.state == "running")
+          .filter(Workload.isLive)
           .map(r =>
             Button("Cancel run")
               .withSize(ButtonSize.Small)
@@ -495,7 +495,7 @@ class FlowsView(live: LiveData) extends RxElement:
               runSlo(r, b, nowMs),
               span(
                 cls -> s"wv-hist__dur wv-tone-text--${stateTone(r.state)}",
-                clock(r.state == "running").map(now => Fmt.duration(Workload.runMillis(r, now)))
+                clock(Workload.isLive(r)).map(now => Fmt.duration(Workload.runMillis(r, now)))
               )
             )
           }

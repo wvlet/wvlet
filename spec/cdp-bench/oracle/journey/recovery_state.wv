@@ -1,0 +1,11 @@
+-- Publish the recovery intents and the next recovery state
+from recovery_new_intents
+select epoch, customer_id, action, status
+append to recovery_intents
+;
+from recovery_state
+delete
+;
+from recovery_next
+select customer_id, state, entered_sec, next_sec, exited_sec
+append to recovery_state

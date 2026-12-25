@@ -17,6 +17,11 @@ object WvletBuildKeys:
   lazy val sampleQueryGen = taskKey[Seq[File]]("Generate SampleQuery.scala for the playground")
 
   @transient
+  lazy val docExamplesGen = taskKey[Seq[File]](
+    "Generate DocExamples.scala from the runnable examples of the docs site"
+  )
+
+  @transient
   lazy val packGpuPlugin = taskKey[Seq[File]](
     "The GPU accelerator jar for the CLI package's plugins/gpu, when CUDF_JAR is set"
   )
@@ -25,3 +30,10 @@ object WvletBuildKeys:
   lazy val packUiAssets = taskKey[Unit](
     "Install pnpm deps, link uiMain via fullLinkJS, and run Vite build-ui"
   )
+
+  @transient
+  lazy val allInOneJar = taskKey[File](
+    "One jar holding the project and its runtime dependencies, for tools that take one driver jar"
+  )
+
+end WvletBuildKeys

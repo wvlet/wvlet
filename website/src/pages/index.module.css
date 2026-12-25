@@ -585,6 +585,14 @@
   letter-spacing: -0.02em;
 }
 
+.engines li a {
+  color: inherit;
+}
+
+.engines li a:hover {
+  color: hsl(var(--primary));
+}
+
 .engineGroup {
   display: flex;
   flex-wrap: wrap;

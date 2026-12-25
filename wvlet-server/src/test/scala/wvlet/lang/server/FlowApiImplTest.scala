@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.AccessControl
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.api.v1.flow.FlowApi
@@ -9,11 +10,21 @@ import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunRegistry
 import wvlet.lang.runner.StageRunRecord
 import wvlet.lang.test.WvletDITest
+import wvlet.lang.access.Principal
+import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.server.job.JobAdmission
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueLimits
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 
 import java.nio.file.Files
 
 class FlowApiImplTest extends WvletDITest:
+
+  private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
 
   private lazy val workDir: String =
     val dir = Files.createTempDirectory("wvlet-flow-api-test")
@@ -103,9 +114,15 @@ class FlowApiImplTest extends WvletDITest:
       .bindInstance[WorkEnv](WorkEnv(workDir))
       .bindInstance[Profile](Profile.defaultDuckDBProfile)
       .bindInstance[TaskQueue](TaskQueue(InMemoryItemStore()))
+      .bindInstance[ProjectStore](ProjectStore(s"${workDir}/.wvlet/projects"))
+      .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
+      .bindInstance[AccessControl](AccessControl.allowAll)
+      .bindInstance[JobAdmission](JobAdmission(QueueLimits(), QueueConfig.default))
+      .bindProvider((_: WorkEnv) => JobStore.open(JobStoreConfig(s"${workDir}/.wvlet/jobs")))
+      .onShutdown(_.close())
 
   test("return the stage graph of the work folder's flows") {
-    val graph = dep[FlowApi].getFlowGraph
+    val graph = dep[FlowApi].getFlowGraph(FlowApi.FlowGraphRequest(), admin)
     graph.errors shouldBe Nil
     val flow = graph.flows.find(_.name == "orders_flow").get
     flow.file shouldContain "orders.wv"
@@ -119,7 +136,7 @@ class FlowApiImplTest extends WvletDITest:
 
   test("list recorded runs most recent first") {
     val api  = dep[FlowApi]
-    val runs = api.listRuns(FlowApi.FlowRunListRequest())
+    val runs = api.listRuns(FlowApi.FlowRunListRequest(), admin)
     runs.map(_.runId) shouldBe List("run4", "run3", "run2", "run1")
     val r1 = runs.last
     r1.flowName shouldBe "FlowA"
@@ -132,15 +149,15 @@ class FlowApiImplTest extends WvletDITest:
 
   test("filter runs by flow name and bound the list size") {
     val api = dep[FlowApi]
-    api.listRuns(FlowApi.FlowRunListRequest(flowName = Some("FlowA"))).map(_.runId) shouldBe
+    api.listRuns(FlowApi.FlowRunListRequest(flowName = Some("FlowA")), admin).map(_.runId) shouldBe
       List("run1")
-    api.listRuns(FlowApi.FlowRunListRequest(limit = 1)).map(_.runId) shouldBe List("run4")
-    api.listRuns(FlowApi.FlowRunListRequest(flowName = Some("NoSuchFlow"))) shouldBe Nil
+    api.listRuns(FlowApi.FlowRunListRequest(limit = 1), admin).map(_.runId) shouldBe List("run4")
+    api.listRuns(FlowApi.FlowRunListRequest(flowName = Some("NoSuchFlow")), admin) shouldBe Nil
   }
 
   test("return per-stage details of a run") {
     val api    = dep[FlowApi]
-    val detail = api.getRun(FlowApi.FlowRunRequest("run2"))
+    val detail = api.getRun(FlowApi.FlowRunRequest("run2"), admin)
     detail.run.runId shouldBe "run2"
     detail.run.state shouldBe FlowRunRecord.STATE_FAILED
     detail.stages.size shouldBe 1
@@ -152,7 +169,7 @@ class FlowApiImplTest extends WvletDITest:
   }
 
   test("expose stage timings and row counts, absent in older records") {
-    val stages = dep[FlowApi].getRun(FlowApi.FlowRunRequest("run1")).stages
+    val stages = dep[FlowApi].getRun(FlowApi.FlowRunRequest("run1"), admin).stages
     stages.head.startedAtMillis shouldBe Some(105L)
     stages.head.finishedAtMillis shouldBe Some(130L)
     stages.head.rows shouldBe Some(42L)
@@ -162,14 +179,14 @@ class FlowApiImplTest extends WvletDITest:
 
   test("list stages only for the requested number of runs per flow") {
     val api = dep[FlowApi]
-    api.listRuns(FlowApi.FlowRunListRequest()).flatMap(_.stages) shouldBe Nil
+    api.listRuns(FlowApi.FlowRunListRequest(), admin).flatMap(_.stages) shouldBe Nil
     // Older runs of FlowA
     val store = FlowRunRegistry.forWorkEnv(dep[WorkEnv])
     val old   = store.get("run1").get.copy(runId = "run0", startedAtMillis = 50L)
     store.save(old)
     try
       api
-        .listRuns(FlowApi.FlowRunListRequest(flowName = Some("FlowA"), stageRunsPerFlow = 1))
+        .listRuns(FlowApi.FlowRunListRequest(flowName = Some("FlowA"), stageRunsPerFlow = 1), admin)
         .map(r => r.runId -> r.stages.map(_.name)) shouldBe
         List("run1" -> List("src", "out"), "run0" -> Nil)
     finally store.delete("run0")
@@ -177,7 +194,7 @@ class FlowApiImplTest extends WvletDITest:
 
   test("surface sensor liveness of a waiting stage") {
     val api   = dep[FlowApi]
-    val stage = api.getRun(FlowApi.FlowRunRequest("run3")).stages.head
+    val stage = api.getRun(FlowApi.FlowRunRequest("run3"), admin).stages.head
     stage.name shouldBe "gate"
     stage.state shouldBe "running"
     stage.waitingSinceMillis shouldBe Some(310L)
@@ -187,14 +204,14 @@ class FlowApiImplTest extends WvletDITest:
   test("report an unknown run id as not found") {
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.getRun(FlowApi.FlowRunRequest("nosuchrun"))
+      api.getRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
     }
     e.getMessage shouldContain "nosuchrun"
   }
 
   test("request cancellation of a running run through the shared store") {
     val api    = dep[FlowApi]
-    val result = api.cancelRun(FlowApi.FlowRunRequest("run3"))
+    val result = api.cancelRun(FlowApi.FlowRunRequest("run3"), admin)
     result.accepted shouldBe true
     result.message shouldContain "run3"
     // The cancel request is observable by the run's owning process through the store
@@ -206,10 +223,12 @@ class FlowApiImplTest extends WvletDITest:
   test("surface a pending cancel request only on non-terminal runs") {
     val api      = dep[FlowApi]
     val registry = FlowRunRegistry.forWorkEnv(WorkEnv(workDir))
-    def flags    = api.listRuns(FlowApi.FlowRunListRequest()).map(r => r.runId -> r.cancelRequested)
+    def flags    = api
+      .listRuns(FlowApi.FlowRunListRequest(), admin)
+      .map(r => r.runId -> r.cancelRequested)
     try
       flags.filter(_._2) shouldBe Nil
-      api.cancelRun(FlowApi.FlowRunRequest("run3")).accepted shouldBe true
+      api.cancelRun(FlowApi.FlowRunRequest("run3"), admin).accepted shouldBe true
       // A stale request on a terminal run is not reported as pending
       registry.requestCancel("run1")
       flags.toMap shouldBe Map("run1" -> false, "run2" -> false, "run3" -> true, "run4" -> false)
@@ -220,7 +239,7 @@ class FlowApiImplTest extends WvletDITest:
 
   test("report cancelling a terminal run as a no-op") {
     val api    = dep[FlowApi]
-    val result = api.cancelRun(FlowApi.FlowRunRequest("run1"))
+    val result = api.cancelRun(FlowApi.FlowRunRequest("run1"), admin)
     result.accepted shouldBe false
     result.message shouldContain "already success"
   }
@@ -228,7 +247,7 @@ class FlowApiImplTest extends WvletDITest:
   test("report cancelling an unknown run as not found") {
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.cancelRun(FlowApi.FlowRunRequest("nosuchrun"))
+      api.cancelRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
     }
     e.getMessage shouldContain "nosuchrun"
   }
@@ -236,14 +255,14 @@ class FlowApiImplTest extends WvletDITest:
   test("reject resuming a run still held by a live process") {
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.resumeRun(FlowApi.FlowRunRequest("run3"))
+      api.resumeRun(FlowApi.FlowRunRequest("run3"), admin)
     }
     e.getMessage shouldContain "still running"
   }
 
   test("report resuming a succeeded run as a no-op") {
     val api    = dep[FlowApi]
-    val result = api.resumeRun(FlowApi.FlowRunRequest("run1"))
+    val result = api.resumeRun(FlowApi.FlowRunRequest("run1"), admin)
     result.accepted shouldBe false
     result.message shouldContain "already succeeded"
   }
@@ -251,7 +270,7 @@ class FlowApiImplTest extends WvletDITest:
   test("reject resuming a skipped run") {
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.resumeRun(FlowApi.FlowRunRequest("run4"))
+      api.resumeRun(FlowApi.FlowRunRequest("run4"), admin)
     }
     e.getMessage shouldContain "skipped"
   }
@@ -261,7 +280,7 @@ class FlowApiImplTest extends WvletDITest:
     // reports the problem to the caller instead of failing silently in the background
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.resumeRun(FlowApi.FlowRunRequest("run2"))
+      api.resumeRun(FlowApi.FlowRunRequest("run2"), admin)
     }
     e.getMessage shouldContain "FlowB"
   }
@@ -269,7 +288,7 @@ class FlowApiImplTest extends WvletDITest:
   test("report resuming an unknown run as not found") {
     val api = dep[FlowApi]
     val e   = intercept[ServiceException] {
-      api.resumeRun(FlowApi.FlowRunRequest("nosuchrun"))
+      api.resumeRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
     }
     e.getMessage shouldContain "nosuchrun"
   }

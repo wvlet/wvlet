@@ -1,0 +1,2 @@
+-- error: FILE_NOT_FOUND no-such-file.parquet
+from 'no-such-file.parquet'

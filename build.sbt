@@ -7,19 +7,21 @@ import scala.scalanative.build.NativeConfig
 import scala.language.implicitConversions
 import WvletBuildKeys.*
 
-val UNI_VERSION = "2026.4.4"
+val UNI_VERSION = "2026.12.14"
+// The Kafka client of `wvlet changes --sink kafka://` (wvlet-kafka, JVM only)
+val KAFKA_CLIENTS_VERSION = "4.4.0"
 
 val TRINO_VERSION          = "484"
 val AWS_SDK_VERSION        = "2.20.146"
 val SCALAJS_DOM_VERSION    = "2.8.1"
 val DUCKDB_JDBC_VERSION    = "2.0.1.0"
-val SNOWFLAKE_JDBC_VERSION = "4.4.1"
+val SNOWFLAKE_JDBC_VERSION = "4.4.2"
 // SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
 // versions: JdbcDriverTest fails until they match
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
-val SNOWFLAKE_JDBC_SHA256 = "cb225d78ac10336669797dfef8588cffb7e3dae689f14120935831b1f6ba2709"
+val SNOWFLAKE_JDBC_SHA256 = "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8"
 val CAFFEINE_VERSION      = "3.3.1"
-val CUDF_VERSION          = "26.10.2"
+val CUDF_VERSION          = "26.12.0"
 // A cudf jar to compile wvlet-engine-gpu against instead of the CUDF_CLASSIFIER build, e.g. one
 // without the native libraries (under 1 MB of 320; .github/scripts/cudf-classes.sh), as CI and the
 // release do. The CLI package includes the GPU plugin only when it is set
@@ -33,7 +35,7 @@ val CUDF_SHA256 = Seq(
   "cuda13-arm64" -> "46ed05ec75fc731cd1e02dea15de8aeb7ad2f92d6177ee91d1bbafa5b0a56a84"
 )
 
-val SNAPPY_JAVA_VERSION = "1.1.10.12"
+val SNAPPY_JAVA_VERSION = "1.1.10.13"
 
 val SCALA_3 = IO.read(file("SCALA_VERSION")).trim
 // Uni releases are published to repo.wvlet.org first; Maven Central limits release frequency and size
@@ -41,6 +43,9 @@ ThisBuild / resolvers += "wvlet" at "https://repo.wvlet.org/maven2/"
 
 Global / onChangedBuildSource := ReloadOnSourceChanges
 Global / scalaVersion         := SCALA_3
+// One Scala.js link at a time: parallel links of the large test bundles overflowed CI's 4 GB heap
+Global / concurrentRestrictions +=
+  Tags.limit(org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.ScalaJSTags.Link, 1)
 
 // Versions are YYYY.(milestone).patch, so the first two components form the binary-compatible series
 ThisBuild / versionScheme := Some("pvp")
@@ -107,16 +112,20 @@ val uniNativeCurlLinking =
 lazy val jvmProjects: Seq[ProjectReference] = Seq(
   api.jvm,
   lstore.jvm,
+  oltp.jvm,
   httpServer,
   server,
   lang.jvm,
   engine.jvm,
   connector,
   runner.jvm,
+  jdbc,
   client.jvm,
   spec,
+  bench,
   cli,
   cliCore.jvm,
+  kafka,
   testUtil
 )
 
@@ -130,6 +139,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
   ui,
   uiMain,
   playground,
+  docsRunner,
   sdkJs,
   vscodeRunner,
   cliCore.js
@@ -138,6 +148,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
 lazy val nativeProjects: Seq[ProjectReference] = Seq(
   api.native,
   lstore.native,
+  oltp.native,
   client.native,
   lang.native,
   engine.native,
@@ -176,6 +187,7 @@ lazy val publishedProjects: Seq[ProjectReference] = Seq(
   engine.jvm,
   client.jvm,
   runner.jvm,
+  jdbc,
   connector
 )
 
@@ -200,10 +212,14 @@ lazy val api = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
   .nativeSettings(uniNativeCurlLinking)
 
-// L-Store code shared by the JVM and Native, which have threads
-lazy val lstoreJvmNativeSources =
+// Code shared by the JVM and Native but not Scala.js (threads, blocking waits, java.nio.file), in
+// <project>/.jvm-native next to .jvm, .js, and .native
+lazy val jvmNativeSharedSources = Seq[Setting[?]](
   Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-lstore" / "jvm-native" / "src" / "main" / "scala"
+    baseDirectory.value.getParentFile / ".jvm-native" / "src" / "main" / "scala",
+  Test / unmanagedSourceDirectories +=
+    baseDirectory.value.getParentFile / ".jvm-native" / "src" / "test" / "scala"
+)
 
 // L-Store: the log-oriented store under the log-structured catalog. It must not depend on
 // wvlet-lang, so it can move to uni as a package rename (plans/2026-12-01-log-structured-catalog.md)
@@ -212,10 +228,96 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("wvlet-lstore"))
   .settings(buildSettings, name := "wvlet-lstore", description := "Log-oriented store")
   // LocalLogStorageTest starts other JVMs from the test classpath
-  .jvmSettings(Test / fork := true, lstoreJvmNativeSources)
-  .jsSettings(libraryDependencies += scalajsJavaSecureRandom)
-  .nativeSettings(uniNativeCurlLinking, lstoreJvmNativeSources)
+  .jvmSettings(Test / fork := true, jvmNativeSharedSources)
+  .jsSettings(
+    libraryDependencies += scalajsJavaSecureRandom,
+    // NodeLocalLogStorage reaches Node's fs through @JSImport
+    scalaJSLinkerConfig ~= {
+      _.withModuleKind(ModuleKind.CommonJSModule)
+    }
+  )
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
+
+// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store and its batch
+// subscription into L-Store (wvlet.lang.oltp.mirror). File access goes through uni so it builds
+// on Scala Native; no Scala.js, which has no threads for the sequencer. The engine must not
+// depend on it
+lazy val oltp = crossProject(JVMPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("wvlet-oltp"))
+  .settings(
+    buildSettings,
+    skipPublish,
+    jvmNativeSharedSources,
+    name        := "wvlet-oltp",
+    description := "OLTP engine"
+  )
+  .jvmSettings(
+    Test / fork := true,
+    // The Postgres baselines of the benchmarks in .jvm/src/test
+    libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
+  )
+  .nativeSettings(uniNativeCurlLinking)
+  .dependsOn(api, engine)
+  // The `oltp` connector (wvlet-oltp/.jvm), registered through ConnectorFactoryProvider
+  .jvmConfigure(_.dependsOn(connector))
+
+/**
+  * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
+  * test can run them without file access
+  */
+def generateDocExamples(websiteDir: File, dirs: Seq[String]): String =
+  val fence                      = """^(\s*)```wvlet\s+(.*)$""".r
+  def literal(s: String): String =
+    "\"" +
+      s.flatMap {
+        case '"' =>
+          "\\\""
+        case '\\' =>
+          "\\\\"
+        case '\n' =>
+          "\\n"
+        case '\r' =>
+          ""
+        case c =>
+          c.toString
+      } + "\""
+  val files = dirs
+    .map(websiteDir / _)
+    .flatMap(d => ((d ** "*.md") +++ (d ** "*.mdx")).get())
+    .sortBy(_.getPath)
+  val examples = files.flatMap { f =>
+    val path  = f.relativeTo(websiteDir).get.getPath.replace("\\", "/")
+    val lines = IO.readLines(f).toIndexedSeq
+    lines
+      .zipWithIndex
+      .collect {
+        case (fence(indent, info), i) if info.trim.split("\\s+").contains("run") =>
+          val body = lines
+            .drop(i + 1)
+            .takeWhile(!_.trim.startsWith("```"))
+            .map(l =>
+              if l.startsWith(indent) then
+                l.drop(indent.length)
+              else
+                l
+            )
+          s"    DocExample(${literal(path)}, ${i + 1}, ${literal(body.mkString("\n"))})"
+      }
+  }
+  s"""|package wvlet.lang.ui.docs
+      |
+      |/** A ```wvlet run block of the docs site: its file, 1-origin fence line, and code */
+      |case class DocExample(file: String, line: Int, code: String)
+      |
+      |object DocExamples:
+      |  val all: Seq[DocExample] = Seq(
+      |${examples.mkString(",\n")}
+      |  )
+      |""".stripMargin
+
+end generateDocExamples
 
 /**
   * Embed the query files under `path` (`.wv`, or the given extensions) as Scala strings in
@@ -337,6 +439,8 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       )
   )
   .jvmSettings(
+    // Queries run on threads there (QueryCancelCompat)
+    jvmNativeSharedSources,
     // scala3-compiler is JVM-only; kept out of the shared crossProject deps so `%%` on
     // Scala.js/Native doesn't try to resolve non-existent _sjs1_3 / _native0.5_3 artifacts.
     libraryDependencies ++=
@@ -377,7 +481,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       _.withModuleKind(ModuleKind.CommonJSModule)
     }
   )
-  .nativeSettings(uniNativeCurlLinking)
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
 
 val specRunnerSettings = Seq(
@@ -498,16 +602,33 @@ val packQuick = taskKey[Unit]("Run pack task quickly for faster development")
 // runtime/ (.github/scripts/add-jlink-runtime.sh). It goes right before the launcher checks
 // JAVACMD, after sbt-pack's macOS branch has set JAVACMD to the first java on PATH, so it wins
 // over JAVA_HOME and PATH without changing the PATH that child processes see.
+// The bundled runtime's class path lists jars in byte order: its AOT cache needs the training order.
 // See design/releasing.md
 val bundledRuntimeLauncherSnippet =
   """# Prefer the Java runtime bundled in the per-platform packages (runtime/)
+    |WVLET_CLASSPATH=""
+    |BUNDLED_JAVA_VERSION=""
     |if [ -x "$PROG_HOME/runtime/bin/java" ] ; then
     |  JAVA_HOME="$PROG_HOME/runtime"
     |  JAVACMD="$JAVA_HOME/bin/java"
     |  export JAVA_HOME
+    |  BUNDLED_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$JAVA_HOME/release")
+    |  WVLET_CLASSPATH=$(printf '%s\n' "$PROG_HOME"/lib/*.jar | LC_ALL=C sort | paste -sd: -)
+    |  # The JVM runs without the cache when it doesn't match, e.g. under -Xmx over 32g; quietly
+    |  if [ -f "$PROG_HOME/runtime/wvlet.aot" ] ; then
+    |    JAVA_OPTS="-XX:AOTCache='$PROG_HOME/runtime/wvlet.aot' -Xlog:aot=off -Xlog:cds=off $JAVA_OPTS"
+    |  fi
     |fi
     |
     |""".stripMargin
+
+// The launcher's class path, or the bundled runtime's ordered one
+val launcherClasspath    = "-cp \"'${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}'\""
+val launcherClasspathFix = "-cp \"'${WVLET_CLASSPATH:-${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}}'\""
+
+// Starting the bundled java only to ask for its version costs about 30 ms
+val launcherJavaVersion    = "JAVA_VERSION=$(getJavaVersion \"$JAVACMD\")"
+val launcherJavaVersionFix = "JAVA_VERSION=${BUNDLED_JAVA_VERSION:-$(getJavaVersion \"$JAVACMD\")}"
 
 def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launchers.foreach {
   name =>
@@ -515,8 +636,17 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
     val text   = IO.read(script)
     val marker = "\nif [ ! -x \"$JAVACMD\" ] ; then\n"
     if !text.contains(bundledRuntimeLauncherSnippet) then
-      require(text.contains(marker), s"sbt-pack launcher layout changed: ${script}")
-      IO.write(script, text.replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}"))
+      require(
+        Seq(marker, launcherClasspath, launcherJavaVersion).forall(text.contains(_)),
+        s"sbt-pack launcher layout changed: ${script}"
+      )
+      IO.write(
+        script,
+        text
+          .replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}")
+          .replace(launcherClasspath, launcherClasspathFix)
+          .replace(launcherJavaVersion, launcherJavaVersionFix)
+      )
 }
 
 // The JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other built-in
@@ -601,7 +731,35 @@ lazy val cli = project
     },
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
-  .dependsOn(server, cliCore.jvm)
+  // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
+  .dependsOn(
+    server      % "compile->compile;test->test",
+    cliCore.jvm % "compile->compile;test->test",
+    oltp.jvm,
+    kafka,
+    testUtil % Test
+  )
+
+// The Kafka sink of `wvlet changes --sink kafka://`. Shared CLI code finds it through
+// ServiceLoader (WvletChangeSinkProvider), so only the JVM CLI carries the Java client. The
+// producer writes uncompressed, so the compression codecs' jars stay out of the pack
+lazy val kafka = project
+  .in(file("wvlet-kafka"))
+  .settings(
+    buildSettings,
+    noPublish,
+    name        := "wvlet-kafka",
+    description := "Kafka sink of wvlet changes",
+    libraryDependencies ++=
+      Seq(
+        ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION).excludeAll(
+          ExclusionRule("com.github.luben", "zstd-jni"),
+          ExclusionRule("at.yawk.lz4", "lz4-java"),
+          ExclusionRule("org.xerial.snappy", "snappy-java")
+        )
+      )
+  )
+  .dependsOn(cliCore.jvm, testUtil % Test)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test
@@ -620,11 +778,6 @@ lazy val testUtil = project
 
 // In-process, cross-platform columnar query engine that executes Wvlet logical plans directly,
 // reading Parquet / Iceberg through uni's pure-Scala readers (no JDBC, parquet-java, or Hadoop)
-// Engine code shared by the JVM and Native, which have files and threads (spill files)
-lazy val engineJvmNativeSources =
-  Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-engine" / "jvm-native" / "src" / "main" / "scala"
-
 lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-engine"))
@@ -636,9 +789,9 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     scalacOptions += "-Wconf:id=E029:e"
   )
   .jvmSettings(
-    engineJvmNativeSources,
+    jvmNativeSharedSources,
     specRunnerSettings,
-    // WVLET_ENGINE_TEST_HEAP sets the test JVM's -Xmx (e.g. 32g for SF100 benchmarks); without
+    // WVLET_ENGINE_TEST_HEAP sets the test JVM's -Xmx (e.g. 32g for SF100 tests); without
     // it, the JVM default (a quarter of RAM) applies. Uncached: sbt's task cache doesn't see
     // environment variables
     Test / javaOptions ++=
@@ -662,7 +815,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       _.withModuleKind(ModuleKind.CommonJSModule)
     }
   )
-  .nativeSettings(uniNativeCurlLinking, engineJvmNativeSources)
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(lang, lstore)
 
 // GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA GPU
@@ -673,6 +826,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
 
 lazy val engineGpu = project
   .in(file("wvlet-engine-gpu"))
+  .enablePlugins(PackPlugin)
   .settings(
     buildSettings,
     skipPublish,
@@ -702,9 +856,10 @@ lazy val engineGpu = project
           "--enable-native-access=ALL-UNNAMED",
           s"-Xmx${sys.env.getOrElse("WVLET_GPU_TEST_HEAP", "16g")}"
         )
-      )
+      ),
+    BenchPack.gpuSettings
   )
-  .dependsOn(engine.jvm % "compile->compile;test->test")
+  .dependsOn(engine.jvm % "compile->compile;test->test", bench % "runtime->compile")
 
 // Capability-based Connector traits, the ServiceLoader-based factory registry, and the built-in
 // connectors (Trino over REST, Slack, DuckDB, Snowflake). The DuckDB and Snowflake JDBC drivers are
@@ -775,22 +930,17 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
         // TestingTrinoServer (Trino 477+) uses the Vector API for block encoding
         "--add-modules=jdk.incubator.vector"
       ),
+    libraryDependencies ++= EmbeddedPostgres.testLibraries,
     libraryDependencies ++=
       Seq(
         // SQLite-backed flow run store (cross-process cancellation and concurrency claims)
-        "org.xerial" % "sqlite-jdbc" % "3.54.1.0",
+        "org.xerial" % "sqlite-jdbc" % "3.55.0.0",
         // Optional connector drivers: DuckDB is the conformance oracle of the tests
         "org.duckdb"    % "duckdb_jdbc"    % DUCKDB_JDBC_VERSION    % Test,
         "net.snowflake" % "snowflake-jdbc" % SNOWFLAKE_JDBC_VERSION % Test,
         // Postgres-backed flow run store (shared across machines: concurrency claims,
         // scheduler catch-up, and the web UI observe runs from any process)
         "org.postgresql" % "postgresql" % "42.7.15",
-        // In-process real PostgreSQL for run-store tests (no Docker needed), mirroring the
-        // TestingTrinoServer pattern below. Binaries are resolved as jar dependencies per
-        // platform, so tests run offline after the first sbt update
-        "io.zonky.test"          % "embedded-postgres"                         % "2.2.3"  % Test,
-        "io.zonky.test.postgres" % "embedded-postgres-binaries-darwin-arm64v8" % "19.0.0" % Test,
-        "io.zonky.test.postgres" % "embedded-postgres-binaries-linux-amd64"    % "19.0.0" % Test,
         // trino-jdbc removed in PR-D: TrinoConnector now talks the Trino REST protocol via uni's
         // HttpSyncClient (see wvlet-lang's TrinoSqlConnector). trino-testing stays in test scope
         // for the in-process TestingTrinoServer — that artifact doesn't pull in trino-jdbc.
@@ -802,7 +952,12 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
         ("io.trino" % "trino-exchange-filesystem" % TRINO_VERSION % Test).jar(),
         ("io.trino" % "trino-memory"              % TRINO_VERSION % Test)
           .exclude("io.trino" % "trino-tpch")
-          .jar()
+          .jar(),
+        // Reads L-Store Iceberg exports in LogIcebergExportTrinoTest
+        ("io.trino" % "trino-iceberg" % TRINO_VERSION % Test)
+          .exclude("io.trino" % "trino-hive")
+          .jar(),
+        ("io.trino" % "trino-hive" % TRINO_VERSION % Test).jar()
         //        // Add Spark as a reference impl (Scala 2)
         //        "org.apache.spark" %% "spark-sql" % "3.5.1" % Test excludeAll (
         //          // exclude sbt-parser-combinators as it conflicts with Scala 3
@@ -814,7 +969,9 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, engine, client)
   // The DuckDB and Snowflake connectors are optional at runtime; tests use DuckDB as the
   // conformance oracle
-  .jvmConfigure(_.dependsOn(connector, testUtil % Test))
+  .jvmConfigure(
+    _.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test", engine.jvm % "test->test")
+  )
 
 lazy val spec = project
   .in(file("wvlet-spec"))
@@ -824,6 +981,23 @@ lazy val spec = project
     noPublish,
     name                               := "wvlet-spec",
     libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
+  .dependsOn(runner.jvm, testUtil % Test)
+
+// cdp-bench (spec/cdp-bench: the data generator, the benchmark driver; DuckDB is the oracle of the
+// checks and a variant of the graph benchmark) and engine-bench (project/BenchPack.scala)
+lazy val bench = project
+  .in(file("wvlet-bench"))
+  .enablePlugins(PackPlugin)
+  .settings(
+    buildSettings,
+    specRunnerSettings,
+    noPublish,
+    ideSkipProject                     := false,
+    name                               := "wvlet-bench",
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    BenchPack.settings
   )
   .dependsOn(runner.jvm, testUtil % Test)
 
@@ -900,17 +1074,16 @@ lazy val vscodeRunner = project
 // (SqlConnector-based execution) — the JVM-only runtime (wvlet-server, flows, JDBC connectors)
 // stays out of the JS/Native bundles. The full-featured `wvlet` JVM command (run / ui / REPL)
 // is still produced by wvlet-cli, which can layer on top of this.
-lazy val cliCoreJvmNativeSources =
-  Compile / unmanagedSourceDirectories +=
-    (ThisBuild / baseDirectory).value / "wvlet-cli-core" / "jvm-native" / "src" / "main" / "scala"
-
 lazy val cliCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-cli-core"))
   .settings(buildSettings, noPublish, name := "wvlet-cli-core")
   // REPL hooks shared by the JVM and Native, which both have threads
-  .jvmSettings(cliCoreJvmNativeSources)
-  .nativeSettings(cliCoreJvmNativeSources)
+  .jvmSettings(
+    jvmNativeSharedSources,
+    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
+  )
+  .nativeSettings(jvmNativeSharedSources)
   .jsSettings(
     libraryDependencies += scalajsJavaSecureRandom,
     scalaJSUseMainModuleInitializer := true,
@@ -962,7 +1135,32 @@ lazy val server = project
       ),
     uniRestart / baseDirectory := (ThisBuild / baseDirectory).value
   )
-  .dependsOn(api.jvm, client.jvm, runner.jvm, httpServer, testUtil % Test)
+  .dependsOn(api.jvm, client.jvm, runner.jvm, oltp.jvm, httpServer, testUtil % Test, jdbc % Test)
+
+// JDBC driver of the embedded engine: jdbc:wvlet:<folder>. `jdbc/allInOneJar` builds the single jar
+// that DBeaver, DataGrip, and other tools load as a driver
+lazy val jdbc = project
+  .in(file("wvlet-jdbc"))
+  .settings(
+    buildSettings,
+    name        := "wvlet-jdbc",
+    description := "JDBC driver that runs the Wvlet engine in the application's process",
+    allInOneJar :=
+      Def.uncached {
+        val conv = fileConverter.value
+        // With the `oltp` connector, which isn't on the Runtime classpath (see dependsOn)
+        val cp = ((Runtime / fullClasspath).value ++ (oltp.jvm / Runtime / fullClasspath).value)
+          .map(a => conv.toPath(a.data).toFile)
+          .distinct
+        AllInOneJar.write(
+          cp,
+          target.value / s"wvlet-jdbc-${version.value}-all.jar",
+          streams.value.log
+        )
+      }
+  )
+  // Provided: wvlet-oltp isn't published, so the POM must not depend on it in compile scope
+  .dependsOn(runner.jvm, oltp.jvm % Provided)
 
 // Hand-written uni-RPC clients live in wvlet-client/src/main/scala. The FrontendRPC shim
 // aggregates the per-service clients so consumers see a single surface. Cross-builds for all
@@ -1047,6 +1245,32 @@ lazy val playground = project
   // Queries run on the in-process columnar engine, in the browser
   .dependsOn(ui, lang.js, engine.js, runner.js)
 
+// The engine-only module the docs site loads when a reader runs an example; see
+// website/src/theme/CodeBlock
+lazy val docsRunner = project
+  // index.js injects uni-ui.css, the editor's styles, when the site mounts an editor
+  .enablePlugins(ScalaJSPlugin, UniPlugin)
+  .in(file("wvlet-ui-docs-runner"))
+  .settings(
+    buildSettings,
+    skipPublish,
+    name           := "wvlet-ui-docs-runner",
+    description    := "Runs the runnable examples of the docs site on the in-browser engine",
+    uniUiCssFile   := baseDirectory.value / "target" / "uni-ui.css",
+    Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
+    docExamplesGen := {
+      val websiteDir = (ThisBuild / baseDirectory).value / "website"
+      val targetFile = (Test / sourceManaged).value / "wvlet/lang/ui/docs/DocExamples.scala"
+      IO.write(targetFile, generateDocExamples(websiteDir, Seq("docs", "blog")))
+      Seq(targetFile)
+    },
+    Test / sourceGenerators += docExamplesGen.taskValue,
+    scalaJSLinkerConfig ~= {
+      _.withCheckIR(true).withModuleKind(ModuleKind.ESModule)
+    }
+  )
+  .dependsOn(playground)
+
 // uni's rx-html embeds plain strings and DOM nodes as element children through `given
 // Conversion`s (wvlet.uni.dom.all.stringToDomNode etc.), which Scala 3 gates behind the
 // implicitConversions language feature. Enable it for the UI modules here rather than importing
@@ -1079,8 +1303,15 @@ lazy val labs = project
     buildSettings,
     noPublish,
     // Override noPublish setting to allow IDEA import
-    ideSkipProject                     := false,
-    name                               := "wvlet-labs",
-    libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION
+    ideSkipProject := false,
+    name           := "wvlet-labs",
+    libraryDependencies ++=
+      Seq(
+        "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION,
+        // Baseline for ParserBench; kept in this unpublished module so it never reaches lang
+        "io.trino" % "trino-parser" % TRINO_VERSION
+      ),
+    Compile / run / fork := true,
+    Compile / run / javaOptions ++= Seq("-Xms4g", "-Xmx4g")
   )
   .dependsOn(lang.jvm)

@@ -93,6 +93,10 @@ class LogBranchTest extends UniTest:
         |order by id
         |test _.rows should be [[1], [2]]
         |
+        |show versions in s
+        |select version, change, row_count
+        |test _.rows should be [[2, 'append', 2], [1, 'create', 1]]
+        |
         |from s at branch main
         |test _.rows should be [[1]]
         |
@@ -100,6 +104,10 @@ class LogBranchTest extends UniTest:
         |
         |from s
         |test _.rows should be [[1]]
+        |
+        |show versions in s
+        |select version, change
+        |test _.rows should be [[1, 'create']]
         |
         |from s at branch exp
         |order by id
@@ -120,6 +128,12 @@ class LogBranchTest extends UniTest:
         |show branches
         |select name, parent, fork_version, version, current
         |test _.rows should be [['main', null, null, 1, true], ['exp', 'main', 1, 3, false]]
+        |
+        |-- exp alone holds the files of its two writes; main shares its only file with exp
+        |from system.branches
+        |where last_commit_millis > 0
+        |select name, own_files, own_bytes > 0
+        |test _.rows should be [['main', 0, false], ['exp', 2, true]]
         |""".stripMargin
     )
     // Main is unchanged in a new session, and the branch keeps its writes
@@ -253,8 +267,9 @@ class LogBranchTest extends UniTest:
         |  agg amount.sum as total
         |}
         |
-        |model broken with { materialized: 'view', alias: 'broken' } = {
+        |model broken with { materialized: 'table', alias: 'broken' } = {
         |  from totals
+        |  add customer::int as bad
         |}
         |""".stripMargin
   )
@@ -263,7 +278,7 @@ class LogBranchTest extends UniTest:
     val w   = newWarehouse()
     val dir = project(models*)
     run(w, "from [[0]] as t(id)\nsave to before")
-    // The view model fails on the engine after the two tables are built
+    // The broken model fails at run time after the two tables are built
     build(w, dir).hasError shouldBe true
     val catalog = LogWarehouse.open(w)
     catalog.head shouldBe 1L

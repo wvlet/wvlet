@@ -1,0 +1,40 @@
+-- Retraction: upsert the epoch's carts into the maintained window, recompute the keys whose carts
+-- erasure removed from the surviving events, then retract keys whose latest cart slid out of it
+flow cdp_window_retract(cutoff: long, window_sec: long) = {
+  stage erased_keys = from cdp.main.batch_erased_events
+    | where event_type = 'add_to_cart'
+    | select distinct if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value
+  stage prior = from cdp.main.cart_window as w
+    | left join erased_keys as k on w.key_type = k.key_type and w.key_value = k.key_value
+    | where k.key_value is null
+    | select w.key_type, w.key_value, w.last_sec
+  stage erased_customers = from erased_keys
+    | where key_type = 'customer_id'
+  stage erased_devices = from erased_keys
+    | where key_type = 'anonymous_id'
+  stage recomputed = from cdp.main.events as e
+    | join erased_customers as k on e.customer_id = k.key_value
+    | where e.event_type = 'add_to_cart' and e.event_sec > cutoff - window_sec
+        and e.event_sec <= cutoff
+    | select 'customer_id' as key_type, e.customer_id as key_value, e.event_sec as last_sec
+    concat {
+      from cdp.main.events as e
+      | join erased_devices as k on e.anonymous_id = k.key_value
+      | where e.customer_id is null and e.event_type = 'add_to_cart'
+          and e.event_sec > cutoff - window_sec and e.event_sec <= cutoff
+      | select 'anonymous_id' as key_type, e.anonymous_id as key_value, e.event_sec as last_sec
+    }
+  stage new_carts = from cdp.main.batch_accepted
+    | where event_type = 'add_to_cart' and event_sec > cutoff - window_sec and event_sec <= cutoff
+        and (customer_id is not null or anonymous_id is not null)
+    | select if customer_id is null then 'anonymous_id' else 'customer_id' as key_type,
+        if customer_id is null then anonymous_id else customer_id as key_value,
+        event_sec as last_sec
+  stage merged = merge prior, new_carts, recomputed
+    | group by key_type, key_value
+    | agg last_sec.max as last_sec
+  stage kept = from merged
+    | where last_sec > cutoff - window_sec
+  stage publish_window = from kept save to cdp.main.cart_window
+}

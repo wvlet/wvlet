@@ -28,7 +28,7 @@ import java.time.Instant
   * plans, and generated SQL, with Cancel and Open in editor. Follows the selection live
   */
 class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxElement:
-  private val tab = Rx.variable("query")
+  private def tab = state.tab
 
   private def fact(name: String, value: DomNode): RxElement = div(
     cls -> "wv-fact",
@@ -86,24 +86,31 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
           }
       )
 
-  private def tabs(d: QueryDetail): RxElement = tab.map { t =>
-    val options = Seq(
-      "query" -> "Query",
-      "plan"  ->
-        s"Engine plan${
-            if d.enginePlans.nonEmpty then
-              s" ${d.enginePlans.size}"
-            else
-              ""
-          }",
-      "sql" ->
-        s"SQL${
-            if d.sql.nonEmpty then
-              s" ${d.sql.size}"
-            else
-              ""
-          }"
-    )
+  private def tabs(d: QueryDetail): RxElement = tab.map { selected =>
+    // A query without stages has no such tab
+    val t =
+      if selected == "stages" && d.clusterQueries.isEmpty then
+        "query"
+      else
+        selected
+    val options =
+      Seq(
+        "query" -> "Query",
+        "plan"  ->
+          s"Engine plan${
+              if d.enginePlans.nonEmpty then
+                s" ${d.enginePlans.size}"
+              else
+                ""
+            }",
+        "sql" ->
+          s"SQL${
+              if d.sql.nonEmpty then
+                s" ${d.sql.size}"
+              else
+                ""
+            }"
+      ) ++ Option.when(d.clusterQueries.nonEmpty)("stages" -> "Stages")
     div(
       div(
         cls       -> "wv-tabs",
@@ -129,6 +136,15 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
             code(d.enginePlans, "No statement ran on the wvlet engine.", wrap = false)
           case "sql" =>
             code(d.sql, "No SQL was sent to another engine.")
+          case "stages" =>
+            div(
+              StageFlow(d.clusterQueries),
+              Widgets.link(
+                Page.Cluster(Some(d.summary.queryId)),
+                cls -> "wv-button",
+                "What each slot did"
+              )
+            )
           case _ =>
             code(Seq(d.query), "")
       )
@@ -222,7 +238,18 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
       case (None, _, _) =>
         span()
       case (Some(id), Some(d), _) if d.summary.queryId == id =>
-        aside(cls -> "wv-inspector", ariaLabel -> "Query inspector", body(d))
+        aside(
+          // The stages need the room
+          cls ->
+            tab.map { t =>
+              if t == "stages" && d.clusterQueries.nonEmpty then
+                "wv-inspector wv-inspector--wide"
+              else
+                "wv-inspector"
+            },
+          ariaLabel -> "Query inspector",
+          body(d)
+        )
       case (Some(id), _, Some(err)) =>
         aside(
           cls       -> "wv-inspector",

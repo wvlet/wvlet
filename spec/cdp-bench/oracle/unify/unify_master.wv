@@ -1,0 +1,25 @@
+-- One row per canonical id: its persistent id, its smallest customer id, its identifiers, and its
+-- first sight
+with groups as {
+  from identity_map as m
+  join first_seen as f on m.node = f.node
+  select m.component_id, f.first_seen_sec
+  group by component_id
+  agg _.count as ids, first_seen_sec.min as first_seen_sec
+}
+with aliases as {
+  from id_lookup
+  where id_type = 'customer_id'
+  group by canonical_id
+  agg id.min as customer_id
+}
+with persistent as {
+  from id_lookup as l
+  join persistent_id_lookup as p on l.id = p.id and l.id_type = p.id_type
+  select distinct l.canonical_id, p.persistent_id
+}
+from groups as g
+join persistent as p on g.component_id = p.canonical_id
+left join aliases as a on g.component_id = a.canonical_id
+select g.component_id as canonical_id, p.persistent_id, a.customer_id, g.ids, g.first_seen_sec
+save to unify_master

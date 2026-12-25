@@ -1,0 +1,17 @@
+-- The computed attributes of every profile
+model cdp_auto_attributes with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'profile_attributes_computed'
+} = {
+  from cdp_auto_attribute_totals
+  | select profile_id, attribute,
+      if function = 'count' then n
+      else if function = 'sum' then total
+      else if function = 'first_time' then first_sec
+      else if function = 'last_time' then last_sec
+      else keys as num_value,
+      '' as text_value
+  concat {
+    from cdp_auto_attribute_modes
+    | select profile_id, attribute, n as num_value, key as text_value
+  }
+}

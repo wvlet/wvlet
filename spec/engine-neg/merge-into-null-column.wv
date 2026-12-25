@@ -1,0 +1,7 @@
+-- error: INVALID_ARGUMENT A column of type null can't hold the value x
+from [[1]] as t(id)
+select id, null as b
+save to null_column_merge
+
+from [[1, 'x']] as s(id, b)
+append to null_column_merge on id

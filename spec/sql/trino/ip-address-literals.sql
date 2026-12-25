@@ -23,5 +23,5 @@ SELECT ipaddress '127.0.0.1' as ip_lower;
 -- IPADDRESS as a function call (should be treated as a function)
 SELECT IPADDRESS('127.0.0.1') as ip_func;
 
--- IPADDRESS with double-quoted string literal
-SELECT IPADDRESS "1.2.3.4" as ip_double_quoted;
+-- A double-quoted name is an alias, not a literal
+SELECT IPADDRESS "ip_quoted";

@@ -1,0 +1,9 @@
+-- The identifiers of each source row by key priority (`unify_keys`): the first one leads the row
+model cdp_auto_identity_ranks with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_ids as i
+  | join cdp.main.unify_keys as k on i.key_type = k.key_type
+  | select i.row_id as row_id, i.node as node,
+      row_number() over (partition by i.row_id order by k.priority, i.node) as pos
+}

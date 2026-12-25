@@ -102,6 +102,11 @@ object TestEvaluator:
             .forall { (x, y) =>
               valueEquals(x, y)
             }
+        case (a: Map[?, ?], b: Map[?, ?]) =>
+          a.size == b.size &&
+          a.forall { (k, x) =>
+            b.exists((l, y) => valueEquals(k, l) && valueEquals(x, y))
+          }
         case (a: java.lang.Number, b: java.lang.Number) =>
           try
             BigDecimal(a.toString).compare(BigDecimal(b.toString)) == 0
@@ -403,12 +408,7 @@ object TestEvaluator:
             case "json" =>
               allRows.toJsonLines
             case "rows" =>
-              // Row maps keep one value of a repeated column name
-              allRows.positionalRows match
-                case Some(rows) =>
-                  rows.map(_.toList).toList
-                case None =>
-                  allRows.rows.map(_.values.toList).toList
+              allRows.valueRows.map(_.toList).toList
             case other =>
               throw StatusCode
                 .TEST_FAILED
@@ -445,7 +445,13 @@ object TestEvaluator:
         case m: MapValue =>
           m.entries
             .map { x =>
-              evalOp(x.key) -> evalOp(x.value)
+              val key =
+                x.key match
+                  case name: Identifier =>
+                    name.unquotedValue
+                  case other =>
+                    evalOp(other)
+              key -> evalOp(x.value)
             }
             .toMap
         case other =>

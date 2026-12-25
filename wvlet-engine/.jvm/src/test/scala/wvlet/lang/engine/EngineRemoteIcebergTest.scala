@@ -32,6 +32,8 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
@@ -317,6 +319,44 @@ class EngineRemoteIcebergTest extends UniTest:
     error.collect { case e: WvletLangException =>
       e.statusCode
     } shouldBe Some(StatusCode.QUERY_CANCELLED)
+  }
+
+  test("should name a corrupt data file in the query error, though its name needs encoding") {
+    val tables = Seq(
+      (web, "/t", table, encode),
+      (bucket, "/bucket/s", "s3://bucket/s", identity[String])
+    )
+    for
+      (root, folder, path, urlName) <- tables
+      (name, bytes) <- files(root).filter((n, _) => n.startsWith("data/") && !n.contains("deletes"))
+      damaged       <- Seq("pages", "footer")
+    do
+      fresh()
+      val end     = bytes.length - 8
+      val footer  = end - ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(end)
+      val corrupt = bytes.clone()
+      if damaged == "pages" then
+        java.util.Arrays.fill(corrupt, 4, footer, 0xff.toByte)
+      else
+        java.util.Arrays.fill(corrupt, footer, end, 0xff.toByte)
+      server.put(
+        s"${folder}/${urlName(name).replace(
+            "=",
+            if root == bucket then
+              "%3D"
+            else
+              "="
+          )}",
+        corrupt,
+        Some(s"\"${name.hashCode}\"")
+      )
+      val error =
+        fails(StatusCode.QUERY_EXECUTION_FAILURE) {
+          run(s"from '${path}' select id, place")
+        }
+      if !error.contains(urlName(name)) && !error.contains(name) then
+        fail(s"Damaged the ${damaged} of ${name}, and the error was: ${error}")
+    end for
   }
 
   test("should read an Iceberg table folder on S3") {

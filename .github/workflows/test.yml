@@ -1,25 +1,33 @@
 name: CI
 
+# main moves only to commits tested here: a pull request into main, or a push to develop. Pull
+# requests into develop run develop.yml instead. See design/testing.md
 on:
   pull_request:
-  push:
     branches:
       - main
+  push:
+    branches:
+      - develop
   workflow_dispatch:
 
-# Cancel a pull request's older run when a new commit (e.g., a rebase) arrives; other runs get a
-# group of their own (run_id), so pushes to main and tags are never cancelled or held back.
+# Cancel a pull request's older run when a new commit (e.g., a rebase) arrives. develop has one run
+# at a time: GitHub keeps only the newest waiting run, which tests everything merged meanwhile (the
+# path filters compare develop with main, not with the previous push).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       pull-requests: read
     outputs:
       src: ${{ steps.filter.outputs.src }}
+      docs: ${{ steps.filter.outputs.docs }}
+      lstore: ${{ steps.filter.outputs.lstore }}
       highlighters: ${{ steps.filter.outputs.highlighters }}
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +57,22 @@ jobs:
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
               - 'website/docs/for-ai-agents.md'
+              # FlowDocExamplesTest runs its examples
+              - 'website/docs/syntax/flow.md'
+            # DocExamplesTest runs every ```wvlet run block of the docs and the blog on the browser engine
+            docs:
+              - 'website/docs/**'
+              - 'website/blog/**'
+            lstore:
+              - '.github/workflows/test.yml'
+              - 'project/**'
+              - '**.sbt'
+              - SCALA_VERSION
+              - 'wvlet-lstore/**'
+              - 'wvlet-runner/.jvm/src/**/*FlowRunStore*'
+              - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/**'
+              - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
+              - 'wvlet-engine/**/distributed/**'
             highlighters:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'
@@ -58,16 +82,28 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/sbt-cache
       - name: scalafmt
         run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck"
   test_scala_3:
-    name: Scala 3
+    name: Scala 3 (${{ matrix.shard }})
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [engine, engine-io, others]
+    env:
+      # engine-io runs these engine packages, engine runs the rest of the engine, and others
+      # runs every JVM project's tests outside wvlet.lang.engine
+      ENGINE_IO: >-
+        wvlet.lang.engine.distributed.* wvlet.lang.engine.catalog.* wvlet.lang.engine.exec.*
+        wvlet.lang.engine.logictest.* wvlet.lang.engine.generated.*
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -77,23 +113,39 @@ jobs:
       - uses: ./.github/actions/sbt-cache
       - name: Scala 3.x test
         # daily-tests.yml runs the tests tagged Integration
-        run: ./sbt "projectJVM/testOnly * -- --exclude-tags integration"
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -f
+          extra=""
+          case "$SHARD" in
+            engine-io) selection="engineJVM/testOnly ${ENGINE_IO}" ;;
+            # engine-bench's tests are in wvlet.lang.engine.bench, which others leaves out
+            engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})"
+              extra="bench/testOnly wvlet.lang.engine.bench.*" ;;
+            others) selection="projectJVM/testOnly * -wvlet.lang.engine.*" ;;
+          esac
+          ./sbt "${selection} -- --exclude-tags integration" \
+            ${extra:+"${extra} -- --exclude-tags integration"}
       - name: Read the cudf version
+        if: ${{ matrix.shard == 'engine' }}
         id: cudf
         run: |
           version=$(sed -nE 's/^val CUDF_VERSION *= *"([^"]+)".*/\1/p' build.sbt)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Cache the cudf classes
+        if: ${{ matrix.shard == 'engine' }}
         id: cudf-cache
         uses: actions/cache@v6
         with:
           path: target/cudf-classes.jar
           key: cudf-classes-cuda13-${{ steps.cudf.outputs.version }}-${{ hashFiles('.github/scripts/cudf-classes.sh') }}
       - name: Download cudf and drop its native libraries
-        if: steps.cudf-cache.outputs.cache-hit != 'true'
+        if: ${{ matrix.shard == 'engine' && steps.cudf-cache.outputs.cache-hit != 'true' }}
         run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: GPU module test
+        if: ${{ matrix.shard == 'engine' }}
         # Without a GPU: compiles the module, and checks that the plans of spec/tpch still offload
         env:
           CUDF_JAR: target/cudf-classes.jar
@@ -104,14 +156,41 @@ jobs:
         if: always() # always run even if the previous step fails
         with:
           report_paths: '**/target/test-reports/TEST-*.xml'
-          check_name: Test Report Scala 3.x
+          check_name: Test Report Scala 3.x (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
+  test_doc_examples:
+    # Scala.js runs DocExamplesTest with the other tests when the source changes
+    name: Docs examples
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' && needs.changes.outputs.src != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: ./pnpm-lock.yaml
+      # The linked Scala.js code imports koffi
+      - name: Install pnpm dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run the docs' runnable examples
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest"
   test_js:
     name: Scala.js
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -141,7 +220,7 @@ jobs:
           sudo ldconfig
       - name: Scala.js test
         # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml
-        run: JVM_OPTS=-Xmx4g ./sbt "projectJS/testOnly -wvlet.lang.engine.*"
+        run: JVM_OPTS=-Xmx6g ./sbt "projectJS/testOnly -wvlet.lang.engine.*"
       - name: Packaging wvlet-cli
         run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz"
       - name: Smoke-test wvlet-cli with its jlink'd runtime
@@ -163,6 +242,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -180,13 +260,15 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Build Scala.js
-        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS"
+        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS; docsRunner/fullLinkJS"
       - name: Build playground web site
         run: pnpm run build-playground
+      - name: Build the docs runner
+        run: pnpm run build-runner
   test_native:
     name: Scala Native
     needs: changes
-    if: ${{ needs.changes.outputs.src == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}
+    if: ${{ needs.changes.outputs.src == 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     # Normally 6-10 minutes. Bounds a hang when the runner runs out of memory; see design/testing.md
     timeout-minutes: 20
@@ -219,12 +301,60 @@ jobs:
           check_name: Test Report Scala Native
           annotate_only: true
           detailed_summary: true
+  # L-Store on a real S3 API: versitygw, an S3 gateway over a local folder
+  test_lstore_s3:
+    name: L-Store on S3
+    needs: changes
+    if: ${{ needs.changes.outputs.lstore == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSITYGW_VERSION: v1.11.0
+      VERSITYGW_SHA256: 1f075c9dc92fef232f5b3c7465711ddc5e1b062b2b6df4a3bd246a4be5b35b52
+      AWS_ACCESS_KEY_ID: lstoretest
+      AWS_SECRET_ACCESS_KEY: lstoretestsecret
+      AWS_REGION: us-east-1
+      WVLET_LSTORE_S3_TEST: s3://lstore-test/ci
+      WVLET_LSTORE_S3_ENDPOINT: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - name: Start versitygw
+        run: |
+          name=versitygw_${VERSITYGW_VERSION}_Linux_x86_64
+          curl -sSfL -o /tmp/vgw.tar.gz \
+            "https://github.com/versity/versitygw/releases/download/${VERSITYGW_VERSION}/${name}.tar.gz"
+          echo "${VERSITYGW_SHA256}  /tmp/vgw.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/vgw.tar.gz -C /tmp
+          mkdir -p /tmp/vgw-root/lstore-test
+          ROOT_ACCESS_KEY="${AWS_ACCESS_KEY_ID}" ROOT_SECRET_KEY="${AWS_SECRET_ACCESS_KEY}" \
+            nohup "/tmp/${name}/versitygw" --port 127.0.0.1:7070 posix /tmp/vgw-root > /tmp/vgw.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null --aws-sigv4 "aws:amz:${AWS_REGION}:s3" \
+              --user "${AWS_ACCESS_KEY_ID}:${AWS_SECRET_ACCESS_KEY}" "${WVLET_LSTORE_S3_ENDPOINT}/lstore-test" && exit 0
+            sleep 1
+          done
+          cat /tmp/vgw.log
+          exit 1
+      - name: L-Store S3 test
+        # shell: bash adds pipefail. A skipped or missing test would mean the job checked nothing
+        shell: bash
+        run: |
+          ./sbt "engineJVM/testOnly *S3Compatible*Test" "runnerJVM/testOnly *S3Compatible*Test" | tee /tmp/lstore-s3.log
+          grep -Eq "[1-9][0-9]* tests, [1-9][0-9]* passed" /tmp/lstore-s3.log
+          grep -q "runner.S3CompatibleFlowRunStoreTest" /tmp/lstore-s3.log
+          ! grep -Eq "[1-9][0-9]* skipped" /tmp/lstore-s3.log
   # One job for both packages: each takes seconds to test, so a second runner costs more than it saves
   highlighters:
     name: Syntax highlighters
     needs: changes
     if: ${{ needs.changes.outputs.highlighters == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -278,12 +408,15 @@ jobs:
       - code_format
       - test_scala_3
       - test_js
+      - test_doc_examples
       - test_playground
       - test_native
+      - test_lstore_s3
       - doc
       - vscode
       - highlighters
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check job results
         env:

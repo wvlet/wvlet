@@ -1,0 +1,4 @@
+-- L0 and B: every campaign's current version from all landed rows
+flow cdp_campaign_catalog_full = {
+  stage publish_catalog = from cdp_current_campaigns save to cdp.main.campaign_catalog
+}

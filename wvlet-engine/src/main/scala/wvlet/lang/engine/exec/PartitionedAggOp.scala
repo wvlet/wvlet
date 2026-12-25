@@ -68,7 +68,7 @@ class PartitionedAggOp(
   override def name: String            = s"PartitionedAgg[parallelism=${runner.parallelism}]"
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(keys=[${keys.map(_.sig).mkString(", ")}], aggs=[${aggs.map(_.sig).mkString(", ")}])"
+    s"(keys=[${keys.map(_.display).mkString(", ")}], aggs=[${aggs.map(_.display).mkString(", ")}])"
 
   private var result: Iterator[Batch] = null
 
@@ -102,6 +102,17 @@ class PartitionedAggOp(
   /** Set [[longGroupTables]] */
   def withLongGroupTables(enabled: Boolean): this.type =
     longGroupTables = enabled
+    this
+
+  /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
     this
 
   /**
@@ -176,6 +187,18 @@ class PartitionedAggOp(
     this
 
   /**
+    * Whether a buffered input batch whose deferred columns take a few rows of larger sources is
+    * gathered as it is buffered (`compact_buffered_agg_input`), so that it holds and counts only
+    * its rows: buffered as is, it keeps the whole sources alive while counting only its positions
+    */
+  var compactInput: Boolean = true
+
+  /** Set [[compactInput]] */
+  def withCompactInput(enabled: Boolean): this.type =
+    compactInput = enabled
+    this
+
+  /**
     * Whether a spilled partition's rows are routed to its in-memory partitions by another hash than
     * the one that chose its file (`spilled_routing_remix`)
     */
@@ -185,6 +208,35 @@ class PartitionedAggOp(
   def withRemixSpilledRouting(enabled: Boolean): this.type =
     remixSpilledRouting = enabled
     this
+
+  /**
+    * Whether the rows of a spilled chunk that share their keys are merged before they are written
+    * (`merge_spilled_partials`, [[SpilledPartials]])
+    */
+  var mergeSpilledPartials: Boolean = true
+
+  /** Set [[mergeSpilledPartials]] */
+  def withMergeSpilledPartials(enabled: Boolean): this.type =
+    mergeSpilledPartials = enabled
+    this
+
+  private def withKernelOptions(op: HashAggOp): HashAggOp = op
+    .withFusedAccumulators(fuseAccumulators)
+    .withColumnMajorSums(columnMajorSums)
+    .withLongGroupTables(longGroupTables)
+    .withSortedGroupRuns(sortedGroupRuns)
+    .withStringKeyBytes(stringKeyBytes)
+
+  private def spilledPartials: Option[SpilledPartials] =
+    if mergeSpilledPartials then
+      SpilledPartials.of(
+        child.schema,
+        keys,
+        aggs,
+        op => withKernelOptions(op.withKeyOptions(pack = packKeys, longDecimals = longDecimalKeys))
+      )
+    else
+      None
 
   /**
     * The condition of the filter above, over this aggregation's output, that a spilled input's
@@ -213,7 +265,7 @@ class PartitionedAggOp(
   // The buffered input's reservation, released when the input spills
   private val inputMemory = memory.child()
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = aggregate()
     if result.hasNext then
@@ -247,7 +299,8 @@ class PartitionedAggOp(
       longDecimalKeys,
       memory,
       runner,
-      countCopies = countRouting
+      countCopies = countRouting,
+      partials = spilledPartials
     )
     inputMemory.release()
     var i = 0
@@ -269,7 +322,8 @@ class PartitionedAggOp(
         memory,
         runner,
         seed = 1,
-        countCopies = countRouting
+        countCopies = countRouting,
+        partials = spilledPartials
       )
       try
         f.read().foreach(sub.add)
@@ -340,10 +394,7 @@ class PartitionedAggOp(
           .withCurrent(ctx)(HashAggOp(BatchesOp(in, bs), ks, aggs, out, presize))
           // The keys are packed here from the partition's exact ranges, when they can be
           .withKeyOptions(pack = false, longDecimals = longDecimalKeys)
-          .withFusedAccumulators(fuseAccumulators)
-          .withColumnMajorSums(columnMajorSums)
-          .withLongGroupTables(longGroupTables)
-          .withSortedGroupRuns(sortedGroupRuns)
+        withKernelOptions(op)
         // The partition's table returns its groups once drained; its output counts here
         try ctx.drain(op)
         finally op.close()
@@ -383,7 +434,7 @@ class PartitionedAggOp(
     val parts  = GroupTable.partitionCount(runner.parallelism)
     val splits =
       if sortedSplits then
-        SortedAggSplits.of(input, keys, parts)
+        SortedAggSplits.of(input.toIndexedSeq, keys, parts)
       else
         None
     splits match
@@ -462,7 +513,7 @@ class PartitionedAggOp(
         if packing.isDefined then
           GroupTable(IndexedSeq(PType.Int64), 0, false)
         else
-          GroupTable(types, 0, longDecimalKeys)
+          GroupTable(types, 0, longDecimalKeys, byteKeys = stringKeyBytes)
       val out = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
       run.foreach { i =>
         // Copying each partition's rows from compact columns is cheaper than composing every
@@ -524,8 +575,9 @@ class PartitionedAggOp(
   end aggregateInput
 
   /**
-    * Every input batch, in order, with deferred columns left deferred (see [[Batch.take]]). Past
-    * the spill threshold, the rows go to [[spilled]] instead, and the result is empty
+    * Every input batch, in order, with deferred columns left deferred (see [[Batch.take]]) unless
+    * they take few rows of larger sources ([[compactInput]]). Past the spill threshold, the rows go
+    * to [[spilled]] instead, and the result is empty
     */
   private def readInput(): Array[Batch] =
     val canSpill = canSpillInput
@@ -533,10 +585,12 @@ class PartitionedAggOp(
     try
       var x = child.next()
       while x != null do
+        if compactInput && PartitionedAggOp.holdsLargerSources(x) then
+          x = x.compact()
         if spilled != null then
           spilled.add(x)
         else if !canSpill then
-          // Deferred columns count without being gathered here
+          // Deferred columns left deferred count without being gathered here
           inputMemory.reserve(x)
           b += x
         else if inputMemory.tryReserve(MemoryContext.estimatedBytes(x)) then
@@ -560,6 +614,21 @@ class PartitionedAggOp(
 end PartitionedAggOp
 
 object PartitionedAggOp:
+  /**
+    * Whether a deferred column of `b` takes its rows from a source of more than twice as many rows:
+    * holding `b` would keep the source's other rows alive, uncounted
+    */
+  private[exec] def holdsLargerSources(b: Batch): Boolean =
+    b.isDeferred && {
+      var i     = 0
+      var found = false
+      while !found && i < b.numColumns do
+        val src = b.deferredSource(i)
+        found = src != null && src.size > 2L * b.size
+        i += 1
+      found
+    }
+
   // The seed of a spilled partition's in-memory routing: not AggSpill's 0 (first files) or 1 (split)
   private[exec] final val InMemorySeed = 2
 

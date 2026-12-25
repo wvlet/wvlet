@@ -34,7 +34,8 @@ object Parallelizer:
     * batches, so that the filters, projections, and join probes above it run as morsels too. With
     * `parallelPartitioning`, partitioned aggregations route their input rows to partitions as
     * tasks. With `adaptivePartials`, the partial aggregates of two-phase aggregations stop grouping
-    * when the groups don't reduce the rows ([[PartialAggSkip]])
+    * when the groups don't reduce the rows ([[PartialAggSkip]]). With `aboveWindows`, the output of
+    * a window is a source of row ranges in the same way ([[WindowSource]])
     */
   def apply(
       op: Operator,
@@ -56,10 +57,15 @@ object Parallelizer:
       longGroupTables: Boolean = true,
       sortedGroupRuns: Boolean = true,
       unionDistinctOnce: Boolean = true,
+      parallelDistinctAggs: Boolean = true,
       anyValuePartials: Boolean = true,
       parallelOuterTail: Boolean = true,
       sliceSingleBatches: Boolean = true,
+      sliceRangeProbes: Boolean = true,
       sampleScanParts: Boolean = true,
+      parallelMergeJoin: Boolean = true,
+      boundedMergeOutput: Boolean = true,
+      aboveWindows: Boolean = true,
       configureJoin: HashJoinOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
@@ -83,10 +89,15 @@ object Parallelizer:
         longGroupTables,
         sortedGroupRuns,
         unionDistinctOnce,
+        parallelDistinctAggs,
         anyValuePartials,
         parallelOuterTail,
         sliceSingleBatches,
+        sliceRangeProbes,
         sampleScanParts,
+        parallelMergeJoin,
+        boundedMergeOutput,
+        aboveWindows,
         configureJoin
       )
       rewrite(op, runner)
@@ -114,12 +125,19 @@ object Parallelizer:
       longGroupTables: Boolean,
       sortedGroupRuns: Boolean,
       unionDistinctOnce: Boolean,
+      parallelDistinctAggs: Boolean,
       // any_value splits into two phases (`dependent_group_keys`, which emits it)
       anyValuePartials: Boolean,
       parallelOuterTail: Boolean,
       // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
       sliceSingleBatches: Boolean,
+      // A range join's probe input of few parts is read first and joined in row ranges
+      sliceRangeProbes: Boolean,
       sampleScanParts: Boolean,
+      parallelMergeJoin: Boolean,
+      boundedMergeOutput: Boolean,
+      // Pipelines start at the outputs of windows too
+      aboveWindows: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
       configureJoin: HashJoinOp => Unit
   )
@@ -224,6 +242,16 @@ object Parallelizer:
       hasWork = hasWork || work
     )
 
+    /** Its range joins test every row of the scans against `rows` build rows */
+    def withRangeRows(rows: () => Long): Pipeline = copy(segments =
+      segments.map(s =>
+        s.copy(rangeRows = Some(s.rangeRows.fold(rows)(r => () => math.max(r(), rows()))))
+      )
+    )
+
+    /** The parts are those of the scans */
+    def withoutRangeRows: Pipeline = copy(segments = segments.map(_.copy(rangeRows = None)))
+
     /** The parts of every segment in order, as one [[MorselOp]] */
     def morsels(schema: Schema, runner: TaskRunner, prepareSteps: List[() => Unit])(using
         AboveBreakers
@@ -274,19 +302,33 @@ object Parallelizer:
         // its own work); its output batches are the parts
         val source = BreakerSource(aggregate(a, runner), "Aggregate")
         Some(Pipeline.of(ScanOp(source, a.schema, None, None), List(source.close)))
+      case w: WindowOp if breakers.aboveWindows =>
+        val source = WindowSource(window(w, runner))
+        Some(
+          Pipeline
+            .of(ScanOp(source, w.schema, None, None), List(source.close))
+            .copy(done = List(() => source.finish()))
+        )
       case u: UnionAllOp if breakers.unionPipelines =>
         unionPipeline(u, runner)
       case f: FilterOp =>
         pipeline(f.child, runner).map { p =>
           SpilledGroupFilter.install(f, p.scan)
-          p.map(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f))
+          p.map(f.copies(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f)))
         }
       case s: PercentageSampleOp =>
-        pipeline(s.child, runner).map(_.map(s.withChild).copy(sampled = true))
+        pipeline(s.child, runner).map(
+          // What a sample keeps depends on the parts
+          _.withoutRangeRows.map(s.copies(s.withChild)).copy(sampled = true)
+        )
+      case m: SearchMatchOp if m.parallel =>
+        pipeline(m.child, runner).map(_.map(m.copies(m.withChild)))
+      case n: NearestOp if n.parallel =>
+        pipeline(n.child, runner).map(_.map(n.copies(n.withChild)))
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
-            x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected),
+            pr.copies(x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected)),
             // Selecting, renaming, or adding constant columns (grouping sets) is not worth a task
             work =
               !pr
@@ -314,10 +356,12 @@ object Parallelizer:
             runtimeFilters = j.runtimeFilters,
             nullsEqual = j.nullsEqual,
             exclude = j.exclude
-          ).withFlagsOf(j)
+          ).withFlagsOf(j).withStatsOf(j)
           BuildKeyMatch.bind(template, j.prefilters)
           val shared = p.copy(
-            prepare = p.prepare :+ buildStep(j.right, () => template.joinBuild.ensureBuilt()),
+            prepare =
+              p.prepare :+
+                buildStep(j.right, () => template.charge(template.joinBuild.ensureBuilt())),
             close = p.close :+ (() => template.right.close()),
             // The build is read by this pipeline's parts and tail only
             done = p.done :+ (() => template.joinBuild.free()),
@@ -428,12 +472,13 @@ object Parallelizer:
               .copy(spillTails = Seq(spillTail), spilled = spilled)
           end if
         }
-      case j: NestedLoopJoinOp if j.kind == JoinKind.Cross && j.cond.isEmpty =>
-        // A cross join (e.g. with a one-row aggregate): the right rows are computed once before
-        // the parts start, and every part joins its rows with them
+      case j: NestedLoopJoinOp if sharesRight(j) =>
+        // A cross join (e.g. with a one-row aggregate) or a range join: the right rows are
+        // computed once before the parts start, and every part joins its rows with them
         pipeline(j.left, runner).map { p =>
-          val right       = rewrite(j.right, runner)
-          var rows: Batch = null
+          val right                 = rewrite(j.right, runner)
+          var rows: Batch           = null
+          var index: LazyRangeIndex = null
           // The right rows' reservation, returned once every part has joined them
           val memory = MemoryContext.current.child()
           // Not a child: parts must not close the shared right input, released once below
@@ -443,23 +488,42 @@ object Parallelizer:
                 right.explain(indent)
               )
               override def sharedInputs: Seq[Operator] = Seq(right)
-          p.copy(
-              prepare = p.prepare :+ buildStep(j.right, () => rows = memory.materialize(right)),
+          def buildRows: Long = Option(rows).fold(0L)(_.size.toLong)
+          val probed          =
+            if breakers.sliceRangeProbes && j.searchesRanges && !p.sampled then
+              p.withRangeRows(() => buildRows)
+            else
+              p
+          probed
+            .copy(
+              prepare =
+                p.prepare :+
+                  buildStep(
+                    j.right,
+                    () =>
+                      j.charge {
+                        rows = memory.materialize(right)
+                        index = j.indexOver(rows, memory)
+                      }
+                  ),
               close = p.close :+ (() => right.close()),
               done =
                 p.done :+ { () =>
                   if memory.isTracking then
                     rows = null
+                    index = null
                     memory.release()
                 },
-              buildRows = p.buildRows :+ (() => Option(rows).fold(0L)(_.size.toLong))
+              buildRows = p.buildRows :+ (() => buildRows)
             )
             // The right rows count once, above: a copy on the calling thread must not count them
             // again under the query's context
-            .map(x =>
-              MemoryContext.withCurrent(MemoryContext.NoOp)(
-                NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema).withBoundedOutput(
-                  j.boundedOutput
+            .map(
+              j.copies(x =>
+                MemoryContext.withCurrent(MemoryContext.NoOp)(
+                  NestedLoopJoinOp(x, shared, j.cond, j.kind, j.schema)
+                    .withFlagsOf(j)
+                    .withSharedIndex(() => index)
                 )
               )
             )
@@ -575,19 +639,63 @@ object Parallelizer:
         s.source.canSplit
       case a: HashAggOp =>
         breakers.enabled && a.keys.nonEmpty
+      case _: WindowOp =>
+        breakers.aboveWindows
       case f: FilterOp =>
         startsPipeline(f.child)
       case s: PercentageSampleOp =>
         startsPipeline(s.child)
+      case m: SearchMatchOp =>
+        m.parallel && startsPipeline(m.child)
+      case n: NearestOp =>
+        n.parallel && startsPipeline(n.child)
       case p: ProjectOp =>
         startsPipeline(p.child)
       case j: HashJoinOp =>
         startsPipeline(j.left)
       case j: NestedLoopJoinOp =>
-        j.kind == JoinKind.Cross && j.cond.isEmpty && startsPipeline(j.left)
+        sharesRight(j) && startsPipeline(j.left)
       case u: UnionAllOp =>
-        breakers.unionPipelines && u.inputs.nonEmpty &&
+        // A union reads its inputs in order, so a window is computed when its turn comes; one
+        // pipeline would compute the windows of later inputs, and hold them, ahead of it
+        breakers.unionPipelines && u.inputs.nonEmpty && !u.inputs.exists(readsWindow) &&
         u.inputs.forall(i => startsPipeline(i) && (breakers.parallelOuterTail || !hasTail(i)))
+      case _ =>
+        false
+
+  /** Whether the pipeline of `op` starts at a window */
+  private def readsWindow(op: Operator): Boolean =
+    op match
+      case _: WindowOp =>
+        true
+      case f: FilterOp =>
+        readsWindow(f.child)
+      case s: PercentageSampleOp =>
+        readsWindow(s.child)
+      case m: SearchMatchOp =>
+        readsWindow(m.child)
+      case n: NearestOp =>
+        readsWindow(n.child)
+      case p: ProjectOp =>
+        readsWindow(p.child)
+      case j: HashJoinOp =>
+        readsWindow(j.left)
+      case j: NestedLoopJoinOp =>
+        readsWindow(j.left)
+      case _ =>
+        false
+
+  /**
+    * Whether the parts of a pipeline join their rows with one copy of the right rows: a cross join,
+    * or a range join that keeps no marks on the right rows. Other conditions test every pair, on
+    * one thread
+    */
+  private def sharesRight(j: NestedLoopJoinOp): Boolean =
+    j.kind match
+      case JoinKind.Cross =>
+        j.cond.isEmpty
+      case JoinKind.Inner | JoinKind.Left | JoinKind.Semi | JoinKind.Anti =>
+        j.searchesRanges
       case _ =>
         false
 
@@ -724,14 +832,24 @@ object Parallelizer:
         packKeys = o.packAggKeys
       )
     else
-      HashAggOp(r(a.child), a.keys, a.aggs, a.schema, a.expectedGroups)
+      val split =
+        if o.parallelDistinctAggs then
+          DistinctAggSplit(a, o.anyValuePartials, o.sharedPartials)
+        else
+          None
+      split match
+        case Some(s) =>
+          // The DISTINCT arguments group the rows in parallel; one row per distinct value remains
+          s.outer(aggregate(s.inner, runner))
+        case None =>
+          HashAggOp(r(a.child), a.keys, a.aggs, a.schema, a.expectedGroups)
     end if
 
   end aggregate
 
   /**
-    * The column selections and renames between `op` and the grouped aggregation at the bottom of
-    * its pipeline, over `agg` (that aggregation, rewritten) instead
+    * The column selections and renames between `op` and the grouped aggregation or window at the
+    * bottom of its pipeline, over `agg` (that operator, rewritten) instead
     */
   private def rebuildOver(op: Operator, agg: Operator): Operator =
     op match
@@ -808,7 +926,19 @@ object Parallelizer:
       case s: SetOpOp if convertsToJoin(s) =>
         rewrite(setOpJoin(s, runner), runner)
       case _ =>
-        rewriteOp(op, runner)
+        rewriteOp(op, runner).replacing(op)
+
+  private def window(w: WindowOp, runner: TaskRunner)(using AboveBreakers): WindowOp = WindowOp(
+    rewrite(w.child, runner),
+    w.calls,
+    w.schema,
+    runner,
+    topN = w.topN,
+    runningKernels = w.runningKernels,
+    sortKernels = w.sortKernels,
+    sharePartitions = w.sharePartitions,
+    streamTopN = w.streamTopN
+  ).withStatsOf(w)
 
   /**
     * The input of sample `s`, an unfiltered scan of a table under projections, over only the rows
@@ -851,7 +981,9 @@ object Parallelizer:
             // are over it
             rebuildOver(op, b.op)
           case _ =>
-            p.morsels(op.schema, runner, prepareSteps(p, runner))
+            // Joined rows that no part aggregates stream as they are found, instead of a whole
+            // range at a time
+            p.withoutRangeRows.morsels(op.schema, runner, prepareSteps(p, runner))
       case None =>
         op match
           case a: HashAggOp =>
@@ -871,6 +1003,24 @@ object Parallelizer:
             s.withChild(r(s.child))
           case s: SortOp =>
             SortOp(r(s.child), s.keys, s.limit, runner)
+          case s: SearchScoreOp =>
+            s.withChild(r(s.child))
+          case s: SearchIndexOp =>
+            s.withChildren(s.children.map(r(_)), runner)
+          case m: SearchMatchOp =>
+            m.withChild(r(m.child))
+          case n: NearestOp =>
+            n.withChild(r(n.child))
+          case n: NearestIndexOp =>
+            n.withChildren(n.children.map(r(_)), runner)
+          case w: ReachableOp =>
+            // The edges are read in parallel; with `parallel`, the node ids and the searches
+            // run as tasks too
+            w.withChild(r(w.child)).withRunner(runner)
+          case c: ConnectedComponentsOp =>
+            // The edges are read in parallel; with `parallel`, the node ids are computed in
+            // parallel too, and the components on one thread
+            c.withChild(r(c.child)).withRunner(runner)
           case d: DistinctOp if onceDistinctUnion(d, runner).isDefined =>
             // UNION (distinct) over pipelines: one two-phase distinct over the union of the
             // inputs' pipelines (nested UNION (distinct) inputs included), whose partials reduce
@@ -922,9 +1072,7 @@ object Parallelizer:
             ).withFlagsOf(j)
             BuildKeyMatch.bind(copy, j.prefilters)
           case j: NestedLoopJoinOp =>
-            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema).withBoundedOutput(
-              j.boundedOutput
-            )
+            NestedLoopJoinOp(r(j.left), r(j.right), j.cond, j.kind, j.schema).withFlagsOf(j)
           case s: SetOpOp if !s.all =>
             // INTERSECT / EXCEPT (without ALL) need only the distinct rows of each side: reduce
             // them in parallel first
@@ -938,28 +1086,74 @@ object Parallelizer:
           case s: SetOpOp =>
             SetOpOp(r(s.left), r(s.right), s.isIntersect, s.all, s.schema)
           case w: WindowOp =>
-            WindowOp(
-              r(w.child),
-              w.calls,
-              w.schema,
-              runner,
-              topN = w.topN,
-              runningKernels = w.runningKernels,
-              sortKernels = w.sortKernels,
-              sharePartitions = w.sharePartitions,
-              streamTopN = w.streamTopN
-            )
+            window(w, runner)
           // Read sequentially otherwise, where a sample would not draw per part as it does for the
           // other readers of its relation
           case u: UnnestOp if holdsSample(u) =>
             u.withChild(r(u.child))
           case j: AsOfJoinOp if holdsSample(j) =>
             j.withInputs(r(j.left), r(j.right))
+          case j: MergeJoinOp =>
+            // The inputs keep their order: parallel scans emit their parts in order
+            rangeMergeJoin(j, runner).getOrElse(j.withInputs(r(j.left), r(j.right)))
           case other =>
             other
     end match
 
   end rewriteOp
+
+  /**
+    * A merge join as tasks over ranges of its first key (`parallel_merge_join`), when each input is
+    * a scan pipeline (of filters and projections) whose source knows its row groups' key ranges
+    */
+  private def rangeMergeJoin(j: MergeJoinOp, runner: TaskRunner)(using
+      o: AboveBreakers
+  ): Option[Operator] =
+    def side(op: Operator, key: VExpr): Option[(MorselOp.Segment, String)] =
+      for
+        // Before building the pipeline, which rewrites the build inputs below other operators
+        col <- scanColumn(op, key)
+        p   <- pipeline(op, runner)
+        if p.segments.size == 1 && p.tails.isEmpty && p.prepare.isEmpty && p.close.isEmpty &&
+          !p.sampled
+      yield (p.segments.head, col)
+    if !o.parallelMergeJoin then
+      None
+    else
+      for
+        (l, lc) <- side(j.left, j.leftKeys.head)
+        (r, rc) <- side(j.right, j.rightKeys.head)
+        lp      <- l.scan.source.partRanges(lc)
+        rp      <- r.scan.source.partRanges(rc)
+        // Cut at the larger input's row groups, so that only the smaller one's are read twice
+        bounds = ParallelMergeJoinOp.bounds(
+          Seq(lp, rp).maxBy(_.map(_.rows).sum),
+          runner.parallelism
+        )
+        if bounds.nonEmpty
+      yield ParallelMergeJoinOp(j, l, lc, r, rc, bounds, runner, o.boundedMergeOutput)
+
+  /** The source column of the scan under filters and projections that `key` reads, if a column */
+  private def scanColumn(op: Operator, key: VExpr): Option[String] =
+    key match
+      case c: ColRef =>
+        op match
+          case s: ScanOp =>
+            Some(s.sourceColumnName(c.index))
+          case f: FilterOp =>
+            scanColumn(
+              f.child,
+              if f.keep == null then
+                c
+              else
+                c.copy(index = f.keep(c.index))
+            )
+          case p: ProjectOp =>
+            scanColumn(p.child, p.exprs(c.index))
+          case _ =>
+            None
+      case _ =>
+        None
 
   private def holdsSample(op: Operator): Boolean =
     op.isInstanceOf[PercentageSampleOp] || op.children.exists(holdsSample)
@@ -1010,7 +1204,7 @@ private[plan] object TwoPhaseAgg:
     val partials             = mutable.ArrayBuffer.empty[AggCall]
     val sources              = IndexedSeq.newBuilder[IndexedSeq[Int]]
     def add(c: AggCall): Int =
-      // Matched with ==, not by sig, which leaves out RowFn closures
+      // Matched with ==
       val i =
         if shared then
           partials.indexOf(c)
@@ -1029,6 +1223,9 @@ private[plan] object TwoPhaseAgg:
             c.args.headOption.map(_.ptype) match
               case Some(d: PType.Decimal) =>
                 Aggregates.resultType("sum", Seq(d))
+              // An internal sum of intervals, which avg divides as DuckDB does
+              case Some(PType.IntervalT) =>
+                PType.IntervalT
               case _ =>
                 PType.Float64
           val s = add(c.copy(name = "sum", distinct = false, ptype = sumType, order = Nil))
@@ -1059,6 +1256,8 @@ private[plan] object TwoPhaseAgg:
       else
         CastExpr(e, t)
     src match
+      case IndexedSeq(s, n) if c.ptype == PType.IntervalT =>
+        RowFns("interval_avg", Seq(s, as(n, PType.Int64)), PType.IntervalT)("interval_avg")
       case IndexedSeq(s, n) =>
         as(Arith(ArithOp.Div, as(s, PType.Float64), as(n, PType.Float64), PType.Float64), c.ptype)
       case IndexedSeq(i) =>
@@ -1102,20 +1301,37 @@ private[plan] object TwoPhaseAgg:
         PartialAggSkip()
       else
         null
-    // The partial aggregation over a tail's rows
-    def tailPartial(x: Operator): Operator = HashAggOp(x, a.keys, partialAggs, partialSchema)
-      .withKeyOptions(streamPackAggKeys, longDecimalKeys)
+    // What every copy of the partial aggregation counts for, in a profiled query
+    val counted = OperatorStats.copies(OperatorStats.forNewOperator())
+    // The tails decide apart from the parts: their rows are NULL in the join's other columns, so a key
+    // near-unique in the parts may be one group in the tails
+    val tailSkip =
+      if adaptivePartials then
+        PartialAggSkip()
+      else
+        null
+    // The partial aggregation over a tail's rows, which may be most rows (the sales without a return
+    // in a LEFT join that builds on them)
+    def tailPartial(x: Operator): Operator = HashAggOp(
+      x,
+      a.keys,
+      partialAggs,
+      partialSchema,
+      skip = tailSkip
+    ).withKeyOptions(streamPackAggKeys, longDecimalKeys)
       .withFusedAccumulators(fusedAccumulators)
       .withColumnMajorSums(a.columnMajorSums)
+      .withOneRowPartials(oneRowPartials)
       .withSelectedInputs(selectedInputs)
       .withDenseSelected(a.denseSelected)
       .withScratchBuffers(a.scratch != null)
       .withLongGroupTables(longGroupTables)
       .withSortedGroupRuns(sortedGroupRuns)
+      .withStringKeyBytes(a.stringKeyBytes)
     val partial = MorselOp(
       segments.map(s =>
         s.copy(pipeline =
-          x =>
+          counted(x =>
             HashAggOp(
               s.pipeline(x),
               a.keys,
@@ -1133,16 +1349,18 @@ private[plan] object TwoPhaseAgg:
               .withScratchBuffers(a.scratch != null)
               .withLongGroupTables(longGroupTables)
               .withSortedGroupRuns(sortedGroupRuns)
+              .withStringKeyBytes(a.stringKeyBytes)
+          )
         )
       ),
       partialSchema,
       runner,
       prepare,
       release,
-      tails.map(_.map(tailPartial)),
+      tails.map(_.map(counted(tailPartial))),
       buildRows,
       done,
-      spillTails.map(_.map(tailPartial)),
+      spillTails.map(_.map(counted(tailPartial))),
       spilled
     )
     def col(i: Int): VExpr = ColRef(i, partialSchema(i).ptype, partialSchema(i).name)

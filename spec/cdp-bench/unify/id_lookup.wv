@@ -1,0 +1,7 @@
+-- The unification job's output: every identifier with its type and canonical id. Every strategy
+-- publishes it from its identity map.
+flow cdp_unify_id_lookup = {
+  stage lookup = from cdp.main.identity_map
+    | select key_value as id, key_type as id_type, component_id as canonical_id
+  stage publish_lookup = from lookup save to cdp.main.id_lookup
+}

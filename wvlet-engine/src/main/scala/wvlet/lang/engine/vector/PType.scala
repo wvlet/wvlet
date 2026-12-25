@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.vector
 
+import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 
 /**
@@ -26,8 +27,9 @@ import wvlet.lang.model.DataType
   *   - Decimal: [[LongVec]] of unscaled values, or [[ObjVec]] of `java.math.BigDecimal` when the
   *     unscaled values do not fit in a Long
   *   - Str: [[StrVec]]
-  *   - Null (the type of an untyped NULL literal), Any (lists, maps, structs, intervals):
-  *     [[ObjVec]]
+  *   - Interval: [[ObjVec]] of [[Interval]]
+  *   - Binary (BLOB, VARBINARY): [[ObjVec]] of [[Blob]]
+  *   - Null (the type of an untyped NULL literal), Any (lists, maps, structs): [[ObjVec]]
   */
 sealed trait PType:
   def name: String
@@ -43,10 +45,24 @@ sealed trait PType:
         false
 
   def isIntegral: Boolean = this == PType.Int32 || this == PType.Int64
-  def isDecimal: Boolean  = this.isInstanceOf[PType.Decimal]
+
+  /** A scalar that a text branch of a set operation turns into text, as DuckDB does */
+  def isTextBranchPeer: Boolean =
+    isNumeric || isTimestamp || this == PType.Bool || this == PType.Date ||
+      this == PType.IntervalT || this == PType.TimeT
+
+  def isDecimal: Boolean = this.isInstanceOf[PType.Decimal]
 
   /** TIMESTAMP or TIMESTAMP WITH TIME ZONE: both hold microseconds since the epoch */
   def isTimestamp: Boolean = this == PType.Timestamp || this == PType.TimestampTz
+
+  /** Lists, maps, structs, and values of type any, which hold Scala collections at run time */
+  def isNested: Boolean =
+    this match
+      case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+        true
+      case _ =>
+        false
 
   /** The wvlet DataType used for describing the result schema */
   def toDataType: DataType =
@@ -69,8 +85,22 @@ sealed trait PType:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
       case PType.TimestampTz =>
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+      case PType.IntervalT =>
+        PType.IntervalDataType
+      case PType.BinaryT =>
+        DataType.BinaryType
+      case PType.TimeT =>
+        DataType.TimestampType(DataType.TimestampField.TIME, withTimeZone = false)
       case PType.Null =>
         DataType.NullType
+      case PType.ListT(e) =>
+        DataType.ArrayType(e.toDataType)
+      case PType.StructT(fields) =>
+        DataType.RecordType(
+          fields.map((n, t) => DataType.NamedType(Name.termName(n), t.toDataType))
+        )
+      case PType.MapT(k, v) =>
+        DataType.MapType(k.toDataType, v.toDataType)
       case PType.AnyT =>
         DataType.AnyType
 
@@ -102,6 +132,18 @@ object PType:
   case object TimestampTz extends PType:
     val name = "timestamptz"
 
+  /** A time of day (TIME): microseconds since midnight, from 0 to 24:00:00 */
+  case object TimeT extends PType:
+    val name = "time"
+
+  /** An [[Interval]]: months, days, and microseconds, as DuckDB's INTERVAL */
+  case object IntervalT extends PType:
+    val name = "interval"
+
+  /** A byte sequence (BLOB, VARBINARY), held as [[Blob]] */
+  case object BinaryT extends PType:
+    val name = "binary"
+
   case object Null extends PType:
     val name = "null"
 
@@ -111,6 +153,26 @@ object PType:
   case class Decimal(precision: Int, scale: Int) extends PType:
     def name: String = s"decimal(${precision},${scale})"
 
+  /** A list of values of type `element`. Its values are Seqs whose elements have that type */
+  case class ListT(element: PType) extends PType:
+    def name: String = s"${element.name}[]"
+
+  /**
+    * A struct of the named fields, in order. Its values are Maps from field name to a value of the
+    * field's type, in field order
+    */
+  case class StructT(fields: List[(String, PType)]) extends PType:
+    def name: String = fields.map((n, t) => s"${n} ${t.name}").mkString("struct(", ", ", ")")
+
+    /** The field named `n`, ignoring case as DuckDB does */
+    def field(n: String): Option[(String, PType)] = fields
+      .find(_._1 == n)
+      .orElse(fields.find(_._1.equalsIgnoreCase(n)))
+
+  /** A map from keys of type `key` to values of type `value`. Its values are Maps */
+  case class MapT(key: PType, value: PType) extends PType:
+    def name: String = s"map(${key.name}, ${value.name})"
+
   val MaxDecimalPrecision = 38
 
   def decimal(precision: Int, scale: Int): Decimal = Decimal(
@@ -118,8 +180,23 @@ object PType:
     math.max(0, scale)
   )
 
+  /**
+    * The type of the decimal value `d`: the decimal of its digits, or Float64 past 38 digits (an
+    * exponent literal such as 1e308)
+    */
+  def decimalOf(d: java.math.BigDecimal): PType =
+    val scale = math.max(0, d.scale)
+    val ints  = math.max(d.precision - d.scale, 0)
+    if ints + scale > MaxDecimalPrecision then
+      Float64
+    else
+      decimal(math.max(ints + scale, 1), scale)
+
   /** The type of unsigned 64-bit integers (UBIGINT) */
   val UInt64: Decimal = Decimal(20, 0)
+
+  /** The compiler's type of interval values */
+  val IntervalDataType: DataType = DataType.DurationType
 
   /** Map a compiler DataType to the engine's physical type */
   def fromDataType(dt: DataType): PType =
@@ -131,6 +208,9 @@ object PType:
       case DataType.LongType =>
         Int64
       case DataType.FloatType | DataType.RealType | DataType.DoubleType =>
+        Float64
+      // FLOAT(p), whose precision TypeCasts checks
+      case t if t.typeName.name.equalsIgnoreCase("float") =>
         Float64
       case d: DataType.DecimalType =>
         (d.precision, d.scale) match
@@ -144,6 +224,14 @@ object PType:
         Str
       case DataType.DateType =>
         Date
+      // `time` in a Wvlet query, which its parser keeps as a type name
+      case DataType.GenericType(n, Nil) if n.name.equalsIgnoreCase("time") =>
+        TimeT
+      case t: DataType.TimestampType if t.field == DataType.TimestampField.TIME =>
+        if t.withTimeZone then
+          AnyT
+        else
+          TimeT
       case t: DataType.TimestampType if t.withTimeZone =>
         TimestampTz
       case _: DataType.TimestampType =>
@@ -152,6 +240,21 @@ object PType:
         Null
       case n: DataType.NamedType =>
         fromDataType(n.dataType)
+      case DataType.DurationType =>
+        IntervalT
+      case DataType.BinaryType =>
+        BinaryT
+      case a: DataType.ArrayType =>
+        ListT(fromDataType(a.elemType))
+      case r: DataType.RecordType if r.elems.forall(_.isInstanceOf[DataType.NamedType]) =>
+        StructT(
+          r.elems
+            .collect { case n: DataType.NamedType =>
+              n.name.name -> fromDataType(n.dataType)
+            }
+        )
+      case m: DataType.MapType =>
+        MapT(fromDataType(m.keyType), fromDataType(m.valueType))
       case _ =>
         AnyT
 
@@ -200,8 +303,179 @@ object PType:
         x
       case (Str, Bool) | (Bool, Str) =>
         Bool
+      case (Str, TimeT) | (TimeT, Str) =>
+        TimeT
+      case (Str, IntervalT) | (IntervalT, Str) =>
+        IntervalT
+      case (Str, BinaryT) | (BinaryT, Str) =>
+        BinaryT
+      // Structs of one shape whose fields differ only by NULL, and maps likewise
+      case (StructT(xs), StructT(ys))
+          if xs.map(_._1) == ys.map(_._1) &&
+            xs.zip(ys).forall((x, y) => x._2 == y._2 || x._2 == Null || y._2 == Null) =>
+        StructT(
+          xs.zip(ys)
+            .map((x, y) =>
+              (
+                x._1,
+                if x._2 == Null then
+                  y._2
+                else
+                  x._2
+              )
+            )
+        )
+      case (MapT(xk, xv), MapT(yk, yv))
+          if (xk == yk || xk == Null || yk == Null) &&
+            (xv == yv || xv == Null || yv == Null) =>
+        MapT(
+          if xk == Null then
+            yk
+          else
+            xk
+          ,
+          if xv == Null then
+            yv
+          else
+            xv
+        )
+      case (x: StructT, y: StructT) =>
+        commonStruct(x, y, common).getOrElse(AnyT)
+      // Lists of numbers widen as their elements do. An empty list's element is Null
+      case (ListT(x), ListT(y)) if x == Null || y == Null || x.isNumeric && y.isNumeric =>
+        ListT(common(x, y))
+      // Other elements widen as values do (a date to a timestamp, a boolean to a number)
+      case (ListT(x), ListT(y)) if !nestedConflict(a, b) && commonValue(x, y) != AnyT =>
+        ListT(commonValue(x, y))
       case _ =>
         AnyT
+
+  /**
+    * The struct of the fields of both, by name as in DuckDB: a field of one struct only is NULL in
+    * the other. `ofFields` gives the common type of a field. None if a field is text in one and
+    * something else in the other, or has no common type
+    */
+  private def commonStruct(
+      a: StructT,
+      b: StructT,
+      ofFields: (PType, PType) => PType
+  ): Option[StructT] =
+    def widen(x: PType, y: PType): Option[PType] =
+      (x, y) match
+        case _ if x == y || y == Null =>
+          Some(x)
+        case (Null, _) =>
+          Some(y)
+        case (Str, _) | (_, Str) | (AnyT, _) | (_, AnyT) =>
+          None
+        case _ =>
+          Some(ofFields(x, y)).filter(_ != AnyT)
+    val shared = a.fields.map((n, t) => b.field(n).fold(Some(t))((_, u) => widen(t, u)).map(n -> _))
+    Option.when(shared.forall(_.isDefined))(
+      StructT(shared.flatten ++ b.fields.filter((n, _) => a.field(n).isEmpty))
+    )
+
+  /**
+    * Whether lists, structs, or maps of types `a` and `b` have no common type, as DuckDB's binder
+    * finds: an element that is text beside a number, a date beside a number, or a list beside a
+    * struct. Unknown and NULL parts combine with anything
+    */
+  def nestedConflict(a: PType, b: PType): Boolean =
+    def nested(t: PType): Boolean =
+      t match
+        case _: (ListT | StructT | MapT) =>
+          true
+        case _ =>
+          false
+    def conflict(x: PType, y: PType): Boolean =
+      (x, y) match
+        case _ if x == y =>
+          false
+        case (Null | AnyT, _) | (_, Null | AnyT) =>
+          false
+        case (ListT(p), ListT(q)) =>
+          conflict(p, q)
+        case (MapT(xk, xv), MapT(yk, yv)) =>
+          conflict(xk, yk) || conflict(xv, yv)
+        case (StructT(xs), StructT(ys)) =>
+          xs.map(_._1) == ys.map(_._1) && xs.zip(ys).exists((p, q) => conflict(p._2, q._2))
+        case _ if nested(x) || nested(y) =>
+          true
+        // Only a text literal is read as another type; text inside a list isn't
+        case (Str, _) | (_, Str) =>
+          true
+        case (Bool, n) if n.isIntegral =>
+          false
+        case (n, Bool) if n.isIntegral =>
+          false
+        case _ =>
+          common(x, y) == AnyT
+    nested(a) && nested(b) && conflict(a, b)
+
+  end nestedConflict
+
+  /**
+    * The type of a column holding values of both types (CASE, COALESCE, VALUES, ...): [[common]],
+    * except that a decimal past 38 digits keeps its integer digits and loses scale, as in DuckDB.
+    * Comparisons keep [[common]], which compares the values exactly
+    */
+  def commonValue(a: PType, b: PType): PType =
+    (a, b) match
+      // DuckDB reads the boolean as 0 or 1 beside an integer, and rejects it beside a fraction
+      case (Bool, y) if y.isIntegral =>
+        y
+      case (x, Bool) if x.isIntegral =>
+        x
+      case (x: StructT, y: StructT) if x != y =>
+        commonStruct(x, y, commonValue).getOrElse(AnyT)
+      case _ =>
+        commonDecimalValue(a, b)
+
+  /**
+    * The type of a column of a set operation (UNION, INTERSECT, EXCEPT): [[commonValue]], except
+    * that a boolean beside any number is read as 0 or 1 of the number's type, as in DuckDB
+    */
+  def setOperationValue(a: PType, b: PType): PType =
+    (a, b) match
+      // A text branch makes the column text, and the other branches print as text, as in DuckDB
+      case (Str, y) if y.isTextBranchPeer =>
+        Str
+      case (x, Str) if x.isTextBranchPeer =>
+        Str
+      // The boolean needs a digit for 1: decimal(1,1) beside it is decimal(2,1)
+      case (Bool, d: Decimal) =>
+        decimalUnion(d, Decimal(1, 0))
+      case (d: Decimal, Bool) =>
+        decimalUnion(d, Decimal(1, 0))
+      case (Bool, y) if y.isNumeric =>
+        y
+      case (x, Bool) if x.isNumeric =>
+        x
+      case _ =>
+        commonValue(a, b)
+
+  private def commonDecimalValue(a: PType, b: PType): PType =
+    common(a, b) match
+      case d: Decimal =>
+        def digits(t: PType): (Int, Int) =
+          t match
+            case x: Decimal =>
+              (x.precision - x.scale, x.scale)
+            case Int32 =>
+              (10, 0)
+            case Int64 =>
+              (19, 0)
+            case _ =>
+              (0, 0)
+        val (ai, as) = digits(a)
+        val (bi, bs) = digits(b)
+        val ints     = math.max(ai, bi)
+        if ints + math.max(as, bs) > MaxDecimalPrecision then
+          decimal(MaxDecimalPrecision, MaxDecimalPrecision - ints)
+        else
+          d
+      case t =>
+        t
 
   /**
     * The type that values are compared in: their common type, with a boolean beside a number read

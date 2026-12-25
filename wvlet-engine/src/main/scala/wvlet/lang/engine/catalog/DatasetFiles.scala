@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.ParquetDataset
@@ -41,11 +43,23 @@ private[catalog] trait FolderFiles:
   def columnRange(column: String): Option[(Long, Long)]
   def partRanges(column: String): Option[IndexedSeq[ColumnPartRange]]
 
+  /** [[TableSource.exactRange]]; None when deletes or manifests' looser bounds may make it wrong */
+  def exactRange(column: String): Option[(Long, Long)] = None
+
+  /** Whether scans emit rows in order of the column, as the writer recorded */
+  def sortedOn(column: String): Boolean = false
+
   /** Column `column` of a sample of the rows, spread over the files, for value estimates */
   def sampleColumn(column: String, samples: Int): Iterator[Batch]
 
   /** The scan cut into parts read concurrently; None for a single part */
   def scanSplits(spec: ScanSpec): Option[ScanSplits]
+
+  /** The N of the `bucket[N]` partition of `column` of every file ([[TableSource.bucketCount]]) */
+  def bucketCount(column: String): Option[Int] = None
+
+  /** The scan's parts with their buckets of `column` ([[TableSource.bucketSplits]]) */
+  def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = None
 
   /** Whether scans return only the rows of `spec.rowFilter` */
   def rowFilters: Boolean
@@ -76,7 +90,8 @@ end FolderFiles
   * part reads its file through uni's dataset reader (`withFiles`), which applies the table's
   * deletes, its field-ID column mapping and defaults, and filters rows exactly by `spec.rowFilter`.
   * Planning gets row counts, integer and date ranges, and one part range per file from the
-  * manifests' statistics
+  * manifests' statistics. With `rowGroups` (a remote table, `remote_file_scans`), each selected
+  * file that reads as a plain file splits into its row groups instead, read with a row filter
   *
   * @param dataset
   *   the listing's dataset, open while this listing is current
@@ -86,7 +101,9 @@ end FolderFiles
 private[catalog] final class DatasetFiles(
     val listing: FolderListing,
     dataset: ParquetDataset,
-    schema: Schema
+    schema: Schema,
+    rowGroups: Option[RemoteRowGroups],
+    binaryAsString: Boolean
 ) extends FolderFiles:
   private def files: IndexedSeq[DatasetFile] = dataset.files
 
@@ -169,6 +186,14 @@ private[catalog] final class DatasetFiles(
 
   end fileRanges
 
+  /** `batches` of file `f`, opened and read with query errors: a remote file's name the file */
+  private def guarded[A](f: DatasetFile, batches: => Iterator[A]): Iterator[A] =
+    rowGroups match
+      case Some(r) =>
+        RemoteFiles.guardedFileIterator(r.locationOf(f), batches)
+      case None =>
+        LocalSnapshot.guardedIterator(batches)
+
   /**
     * Column `column` of up to `samples` files spread over the table, each read until its share of
     * [[ParquetSource.ValueSampleRows]] rows, string pages as dictionary codes: data is often
@@ -180,12 +205,12 @@ private[catalog] final class DatasetFiles(
     val picked = (0 until k).map(i => (i.toLong * n / k).toInt).distinct
     val share  = math.max(1L, ParquetSource.ValueSampleRows / math.max(1, picked.size))
     val spec   = ScanSpec(Some(Seq(column)), dictionaryCodes = true)
-    val (cols, types, options) = ParquetSource.readOptions(schema, spec)
+    val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString)
     val sampled                = Vector.newBuilder[Batch]
     picked.foreach { i =>
       val ds = dataset.withFiles(Seq(files(i)))
       try
-        val it   = ds.readBatches(options)
+        val it   = guarded(files(i), ds.readBatches(options))
         var rows = 0L
         while rows < share && it.hasNext do
           val b = ParquetSource.toBatch(it.next(), cols, types, dictionaryCodes = true)
@@ -196,32 +221,89 @@ private[catalog] final class DatasetFiles(
     }
     sampled.result().iterator
 
-  /** One part per file that the partition values and statistics don't skip */
+  /**
+    * One part per file that the partition values and statistics don't skip, or with `rowGroups` one
+    * per row group of such a file that reads as a plain file
+    */
   def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-    val (cols, types, options) = ParquetSource.readOptions(schema, spec)
-    val selected               = dataset.selectFiles(options)
-    if selected.size <= 1 then
-      None
+    val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec, binaryAsString)._3)
+    if rowGroups.isEmpty then
+      Option.when(selected.size > 1)(splitsOf(spec, selected, None))
     else
-      val parts = selected.map { f => () =>
+      val s = splitsOf(spec, selected, None)
+      if s.parts.size > 1 then
+        Some(s)
+      else
+        s.close()
+        None
+
+  override def bucketCount(column: String): Option[Int] = dataset.bucketCounts.get(column)
+
+  override def bucketSplits(spec: ScanSpec, column: String): Option[ScanSplits] = dataset
+    .bucketCounts
+    .get(column)
+    .map { _ =>
+      val selected = dataset.selectFiles(ParquetSource.readOptions(schema, spec, binaryAsString)._3)
+      splitsOf(spec, selected, Some(column))
+    }
+
+  private def splitsOf(
+      spec: ScanSpec,
+      selected: IndexedSeq[DatasetFile],
+      bucketColumn: Option[String]
+  ): ScanSplits =
+    val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString)
+    def throughUni(f: DatasetFile): () => Iterator[Batch] =
+      () =>
         val ds = dataset.withFiles(Seq(f))
         ParquetSource.closing(
-          ds.readBatches(options)
-            .map(
-              ParquetSource.toBatch(
-                _,
-                cols,
-                types,
-                spec.dictionaryCodes,
-                spec.lazyStrings,
-                spec.plainStringBytes
-              )
-            ),
+          guarded(f, ds.readBatches(options)).map(
+            ParquetSource.toBatch(
+              _,
+              cols,
+              types,
+              spec.dictionaryCodes,
+              spec.lazyStrings,
+              spec.plainStringBytes,
+              spec.flatFloatLists
+            )
+          ),
           () => ds.close()
         )
+    val plain = rowGroups.fold(selected.map(_ => Option.empty[ParquetSource]))(_.sources(selected))
+    val holders = IndexedSeq.newBuilder[ParquetFolder.FileHolder]
+    // Each file's parts, with the file's bucket and the bytes that reading the part holds
+    val parts = selected
+      .zip(plain)
+      .flatMap { (f, source) =>
+        val bucket = bucketColumn.fold(-1)(c => f.buckets.getOrElse(c, -1))
+        source match
+          case Some(s) =>
+            val groups = s.selectedRowGroups(spec)
+            if groups.isEmpty then
+              IndexedSeq.empty
+            else
+              val h = ParquetFolder.FileHolder(s, spec, groups)
+              holders += h
+              h.groups
+                .map(g =>
+                  ((() => Iterator.single(h.read(g._1))): () => Iterator[Batch], bucket, g._3)
+                )
+          case None =>
+            // Read as a stream of batches, of unknown size
+            IndexedSeq((throughUni(f), bucket, 0L))
       }
-      // No part row counts: a table's deletes may remove rows the manifests count
-      Some(ScanSplits(parts, () => ()))
+    val opened = holders.result()
+    // No part row counts: a table's deletes may remove rows the manifests count
+    ScanSplits(
+      parts.map(_._1),
+      () => opened.foreach(_.close()),
+      bytes = parts.map(_._3),
+      buckets = bucketColumn.fold(IndexedSeq.empty)(_ => parts.map(_._2)),
+      remote = rowGroups.isDefined
+    )
+
+  end splitsOf
 
 end DatasetFiles
 
@@ -235,7 +317,62 @@ private[catalog] object DatasetFiles:
       None
 
   /** The files of `listing`, an Iceberg table's, read file by file through `dataset` */
-  def open(listing: FolderListing, dataset: ParquetDataset, schema: Schema): Option[DatasetFiles] =
-    Option.when(listing.files.nonEmpty)(DatasetFiles(listing, dataset, schema))
+  def open(
+      listing: FolderListing,
+      dataset: ParquetDataset,
+      schema: Schema,
+      rowGroups: Option[RemoteRowGroups],
+      binaryAsString: Boolean
+  ): Option[DatasetFiles] =
+    Option.when(listing.files.nonEmpty)(
+      DatasetFiles(listing, dataset, schema, rowGroups, binaryAsString)
+    )
 
 end DatasetFiles
+
+/**
+  * The files of a remote Iceberg table that a query reads by row groups: those that uni reads as
+  * plain files (no deletes, the table's names) and that hold the table's columns with its types,
+  * each through the version that the query pinned ([[RemoteTable.file]]). Their footers are read
+  * when the scan is split, in parallel, and only for the files the manifests didn't skip
+  *
+  * @param columns
+  *   the table's columns with their Parquet types ([[ParquetSource.columnTypes]])
+  */
+private[catalog] final class RemoteRowGroups(
+    table: RemoteTable,
+    dataset: ParquetDataset,
+    name: String,
+    columns: IndexedSeq[(String, Any)],
+    footerCache: Boolean,
+    binaryAsString: Boolean
+):
+  private val known = scala.collection.mutable.Map.empty[String, Option[ParquetSource]]
+
+  private def source(f: DatasetFile): Option[ParquetSource] =
+    known.synchronized(known.get(f.path)) match
+      case Some(s) =>
+        s
+      case None =>
+        val s =
+          if table.readsAsPlainFile(dataset, f) then
+            val s = ParquetSource.ofRemoteFile(
+              name,
+              f.path,
+              table.file(f.path),
+              footerCache,
+              binaryAsString
+            )
+            Option.when(s.columnTypes == columns)(s)
+          else
+            None
+        known.synchronized(known.getOrElseUpdate(f.path, s))
+
+  /** Where the table reads `f` from */
+  def locationOf(f: DatasetFile): RemoteLocation = table.locationOf(f.path)
+
+  /** For each file, its single-file source when it reads by row groups */
+  def sources(files: IndexedSeq[DatasetFile]): IndexedSeq[Option[ParquetSource]] =
+    RemoteCall.inParallel(files, RemoteTable.FooterParallelism)(source)
+
+end RemoteRowGroups

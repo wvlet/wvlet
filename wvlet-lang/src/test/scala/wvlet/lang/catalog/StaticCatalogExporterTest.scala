@@ -65,6 +65,12 @@ class StaticCatalogExporterTest extends UniTest:
     regenerated shouldBe source
   }
 
+  test("keep the field names of a struct column in a comment") {
+    val nested = tableDef("sales", "nested", "c" -> "row(xs array(integer))")
+    StaticCatalogExporter.generateSchemaSource("mydb", "sales", List(nested)) shouldContain
+      "c: any -- original type: row(xs:array(int))"
+  }
+
   test("backquote names that are not plain identifiers") {
     val weird  = tableDef("sales", "weird-table", "select" -> "string", "1col" -> "int")
     val source = StaticCatalogExporter.generateSchemaSource("mydb", "sales", List(weird))

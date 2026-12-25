@@ -1,0 +1,131 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import wvlet.lang.api.WvletLangException
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+import scala.util.Random
+
+class RunFileTest extends UniTest:
+  private def show(e: Versioned): String = s"${e.key.utf8}@${e.version}=${e.value.map(_.utf8)}"
+
+  private def k(i: Int): Bytes = Bytes(f"k${i}%05d")
+
+  /** Several versions per key, deletes, empty values, and values larger than a block */
+  private def history(rnd: Random, keys: Int): Vector[Versioned] = (0 until keys)
+    .toVector
+    .flatMap { i =>
+      val versions = (1 to 9).filter(_ => rnd.nextInt(4) == 0).reverse
+      versions.map { v =>
+        val value =
+          rnd.nextInt(20) match
+            case 0 =>
+              None
+            case 1 =>
+              Some(Bytes.empty)
+            case 2 =>
+              Some(Bytes("L" * 9000))
+            case n =>
+              Some(Bytes(s"v${v}-" + "x" * n * 5))
+        Versioned(k(i * 2), v, value)
+      }
+    }
+
+  private def write(dir: IOPath, entries: Seq[Versioned], cache: BlockCache, maxBytes: Long) =
+    FileRun(RunFile.write(entries.iterator, 9, dir, cache, maxBytes), 9)
+
+  test("should read as a run in memory does, across blocks, leaves, and files") {
+    val rnd   = Random(1)
+    val es    = history(rnd, 6000)
+    val cache = BlockCache(200000)
+    val run   = write(OltpTestDirs.newDir("run"), es, cache, 300000)
+    val model = SortedRun.fromSorted(es.iterator, 9)
+    (run.files.size > 3) shouldBe true
+    run.size shouldBe model.size
+    run.entries.sameElements(es.iterator) shouldBe true
+    for _ <- 0 until 3000 do
+      val key = k(rnd.nextInt(12100))
+      val v   = rnd.nextInt(10)
+      run.get(key, v).map(show) shouldBe model.get(key, v).map(show)
+    for _ <- 0 until 100 do
+      val from  = rnd.nextInt(12100)
+      val until = Option.when(rnd.nextInt(5) > 0)(k(from + rnd.nextInt(500)))
+      val v     = rnd.nextInt(10)
+      run.scan(k(from), until, v).sameElements(model.scan(k(from), until, v)) shouldBe true
+    (cache.usedBytes <= cache.maxBytes) shouldBe true
+    (cache.evictions > 0) shouldBe true
+    run.files.foreach(_.close())
+  }
+
+  test("should answer most reads of missing keys from the filter") {
+    val cache = BlockCache()
+    val es    = (0 until 5000).map(i => Versioned(k(i * 2), 1, Some(Bytes("x" * 100))))
+    val run   = write(OltpTestDirs.newDir("filter"), es, cache, 1 << 30)
+    (0 until 5000).foreach(i => run.get(k(i * 2 + 1), 1) shouldBe None)
+    val blocks = cache.fetches
+    // Each key lies inside the range of a data block, and only false positives read one
+    (blocks < 200) shouldBe true
+    run.files.foreach(_.close())
+  }
+
+  test("should reject every damaged part of a file") {
+    val dir   = OltpTestDirs.newDir("damaged")
+    val es    = (0 until 300).map(i => Versioned(k(i), 1, Some(Bytes("x" * 100))))
+    val run   = write(dir, es, BlockCache(), 1 << 30)
+    val path  = run.files.head.path
+    val bytes = FileSystem.readBytes(path)
+    run.files.foreach(_.close())
+    for at <- (0 until bytes.length by 997) ++ (bytes.length - 120 until bytes.length) do
+      val damaged = bytes.clone()
+      damaged(at) = (damaged(at) ^ 1).toByte
+      FileSystem.writeBytes(path, damaged)
+      intercept[WvletLangException] {
+        val f = RunFile.open(path, BlockCache())
+        try f.entries.foreach(_ => ())
+        finally f.close()
+      }
+  }
+
+  test("should leave no file when writing a run fails") {
+    val dir = OltpTestDirs.newDir("failed-write")
+    val es  = (0 until 100)
+      .iterator
+      .map { i =>
+        if i == 50 then
+          throw IllegalStateException("disk full")
+        Versioned(k(i), 1, Some(Bytes("x" * 100)))
+      }
+    intercept[IllegalStateException](RunFile.write(es, 1, dir, BlockCache(), maxBytes = 1000))
+    FileSystem.list(dir).toSeq shouldBe Nil
+  }
+
+  test("should keep reading after an interrupted reader closed the file's channel") {
+    val es  = (0 until 2000).map(i => Versioned(k(i), 1, Some(Bytes(s"v${i}"))))
+    val run = write(OltpTestDirs.newDir("interrupt"), es, BlockCache(0), 1 << 30)
+    var ok  = false
+    val t   = Thread { () =>
+      Thread.currentThread().interrupt()
+      ok = run.get(k(5), 1).exists(_.value.contains(Bytes("v5"))) && Thread.interrupted()
+    }
+    t.start()
+    t.join()
+    ok shouldBe true
+    run.get(k(6), 1).flatMap(_.value) shouldBe Some(Bytes("v6"))
+    run.files.foreach(_.close())
+  }
+
+end RunFileTest

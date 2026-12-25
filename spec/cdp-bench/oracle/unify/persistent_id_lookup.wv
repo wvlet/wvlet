@@ -1,0 +1,14 @@
+-- Each identifier with its group's persistent id: the group's identifier seen first, then the
+-- smallest
+with ranked as {
+  from identity_map as m
+  join first_seen as f on m.node = f.node
+  select
+    m.component_id,
+    m.node,
+    row_number() over (partition by m.component_id order by f.first_seen_sec, m.node) as pos
+}
+from identity_map as m
+join ranked as r on m.component_id = r.component_id and r.pos = 1
+select m.key_value as id, m.key_type as id_type, r.node as persistent_id
+save to persistent_id_lookup

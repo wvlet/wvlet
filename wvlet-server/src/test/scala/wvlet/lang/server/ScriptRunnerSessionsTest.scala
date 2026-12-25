@@ -13,6 +13,9 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
+import wvlet.lang.api.{StatusCode, WvletLangException}
+
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
@@ -95,6 +98,31 @@ class ScriptRunnerSessionsTest extends UniTest:
     sessions.runnerFor(Some("a")) shouldBeTheSameInstanceAs sessions.runnerFor(Some("a"))
   }
 
+  test("should give two users sending the same session id separate sessions") {
+    val alice = Principal("alice@example.com")
+    val bob   = Principal("bob@example.com")
+    val a     = sessions.runnerFor(Some("shared"), principal = alice)
+    val b     = sessions.runnerFor(Some("shared"), principal = bob)
+    (a eq b) shouldBe false
+    sessions.runnerFor(Some("shared"), principal = alice) shouldBeTheSameInstanceAs a
+
+    // `use` in alice's session leaves bob's on the first engine
+    run(a, "use second").isSuccess shouldBe true
+    run(a, "from events").toTSV shouldContain "42"
+    run(b, "from events").isSuccess shouldBe false
+  }
+
+  test("should let only admins choose another profile") {
+    val e = intercept[WvletLangException] {
+      sessions.runnerFor(Some("p"), Some("other-profile"), Principal("alice@example.com"))
+    }
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    // An admin gets past the check to the profile lookup
+    intercept[WvletLangException] {
+      sessions.runnerFor(Some("p"), Some("other-profile"), Principal.admin)
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
   test("should share the default session for requests without a session id") {
     sessions.runnerFor(None) shouldBeTheSameInstanceAs sessions.runnerFor(None)
   }
@@ -104,17 +132,15 @@ class ScriptRunnerSessionsTest extends UniTest:
     val b = sessions.runnerFor(Some("session-b"))
 
     run(a, "use second").isSuccess shouldBe true
-    // session-a now targets the second engine
-    run(a, "from second.events").toTSV shouldContain "42"
+    // session-a now resolves unqualified names on the second engine
+    run(a, "from events").toTSV shouldContain "42"
 
-    // session-b still targets the first engine, so the cross-connector guard rejects the
-    // reference — proving session-a's `use` did not leak
-    val result = run(b, "from second.events")
-    result.isSuccess shouldBe false
-    result.getError.map(_.getMessage).getOrElse("") shouldContain "use second"
+    // session-b still targets the first engine, which has no `events` table, proving
+    // session-a's `use` did not leak
+    run(b, "from events").isSuccess shouldBe false
 
     // session-a keeps its switched engine after session-b's failed attempt
-    run(a, "from second.events").toTSV shouldContain "42"
+    run(a, "from events").toTSV shouldContain "42"
   }
 
   test("should compile and run concurrently in separate sessions") {

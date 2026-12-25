@@ -1,0 +1,8 @@
+-- The customer ids and profiles of one journey's entry audience
+model cdp_journey_entries(at_journey: string) = {
+  from cdp.main.audience_members as a
+  | join cdp_journey_audiences as j on a.audience = j.entry_audience
+  | join cdp.main.profiles as p on a.profile_id = p.profile_id
+  | where j.journey = at_journey and p.customer_id is not null
+  | select distinct p.customer_id, p.profile_id
+}

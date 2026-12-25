@@ -1,0 +1,6 @@
+-- now() is the current time as a UTC wall-clock timestamp on every engine, like current_timestamp
+from [[1]] as t(now_k)
+select
+  (now().to_unixtime - current_timestamp.to_unixtime) between -5 and 5 as now_matches,
+  ((now()::timestamp).to_unixtime - current_timestamp.to_unixtime) between -5 and 5 as cast_matches
+test _.rows should be [[true, true]]

@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.ScanSpec
@@ -95,13 +96,96 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
     ids(first, "t") shouldBe Seq(9L)
   }
 
-  test("keep every table in the default schema") {
+  test("keep lists, structs and maps through every kind of write") {
+    val w                 = newWarehouse()
+    def rows(ids: String) =
+      s"""from [${ids}] as t(id)
+         |select id, [id, null] as l, {a: id, d: ['2024-01-02'::date]} as s, map {"k": id} as m"""
+        .stripMargin
+    def expect(ids: Int*)(from: String = "nested") = run(
+      w,
+      s"""from ${from}
+         |select id, l[1] as x, s.a as a, s.d[1]::string as d, m['k'] as k
+         |order by id
+         |test _.rows should be ${ids
+          .map(i => s"[${i}, ${i}, ${i}, '2024-01-02', ${i}]")
+          .mkString("[", ", ", "]")}""".stripMargin
+    )
+    run(w, s"${rows("[1], [2]")}\nsave to nested")
+    run(w, s"append to nested {\n${rows("[3], [4]")}\n}")
+    expect(1, 2, 3, 4)()
+    run(w, "from nested where id = 2\ndelete")
+    expect(1, 3, 4)()
+    run(w, s"${rows("[4], [5]")}\nappend to nested on id")
+    expect(1, 3, 4, 5)()
+    run(w, "reshape nested {\n  add more: string\n  rename s as s2\n}")
+    run(w, "reshape nested {\n  exclude more\n  rename s2 as s\n}")
+    expect(1, 3, 4, 5)()
+    run(w, "from nested\nwhere l[1] > 3\nsave to nested_copy")
+    expect(4, 5)("nested_copy")
+    LogWarehouse(w).checkNow().issues shouldBe Nil
+  }
+
+  test("refuse values in a nested column saved with only nulls or no elements") {
     val w = newWarehouse()
-    val e = intercept[WvletLangException] {
-      run(w, "create schema sales")
+    run(w, "select 1 as id, [] as l, {a: null} as s\nsave to untyped")
+    run(w, "append to untyped {\n  select 2 as id, [null] as l, {a: null} as s\n}")
+    Seq("[10] as l, {a: null} as s", "[] as l, {a: 10} as s").foreach { columns =>
+      intercept[WvletLangException](run(w, s"append to untyped {\n  select 3 as id, ${columns}\n}"))
+        .getMessage shouldContain "can't hold the value 10"
     }
-    e.getMessage shouldContain "no schemas"
+    run(w, "from untyped\ntest _.size should be 2")
+  }
+
+  test("save the arrays of a JSON file with their type") {
+    val w    = newWarehouse()
+    val file = s"${w}-files/arrays.json"
+    SourceIO.writeString(
+      file,
+      """[{"id": 1, "tags": [], "n": [1]}, {"id": 2, "tags": [], "n": []}]"""
+    )
+    run(w, s"from '${file}'\nselect id, tags, n\nsave to json_rows")
+    run(w, "append to json_rows {\n  select 3 as id, [] as tags, [5, 6] as n\n}")
+    run(w, "from json_rows\nwhere n[2] = 6\nselect id\ntest _.rows should be [[3]]")
+    // No array had an element, so the column's type is unknown until the query names one
+    intercept[WvletLangException](
+      run(w, "append to json_rows {\n  select 4 as id, ['a'] as tags, [7] as n\n}")
+    ).getMessage shouldContain "can't hold the value"
+    run(w, s"from '${file}'\nselect id, tags::array[string] as tags\nsave to typed_rows")
+    run(w, "append to typed_rows {\n  select 4 as id, ['a'] as tags\n}")
+    run(w, "from typed_rows\nwhere tags[1] = 'a'\nselect id\ntest _.rows should be [[4]]")
+  }
+
+  test("keep schemas in the connector's database") {
+    val w = newWarehouse()
     run(w, "from [[1]] as t(id)\nsave to main.k\nfrom k\ntest _.rows should be [[1]]")
+    run(
+      w,
+      """create schema sales
+        |from [[2]] as t(id)
+        |save to sales.k
+        |rename schema sales to crm
+        |""".stripMargin
+    )
+    run(
+      w,
+      """from crm.k
+        |test _.rows should be [[2]]
+        |from k
+        |test _.rows should be [[1]]
+        |show schemas
+        |where name != 'system'
+        |test _.rows should be [['wvlet', 'crm'], ['wvlet', 'main']]
+        |from system.schemas
+        |select name
+        |test _.rows should be [['main'], ['crm']]
+        |""".stripMargin
+    )
+    val wh = LogWarehouse(w)
+    wh.schemas shouldBe Seq("main", "crm")
+    wh.tables.map(_.name).sorted shouldBe Seq("crm.k", "k")
+    run(w, "drop schema crm with cascade: true")
+    LogWarehouse(w).schemas shouldBe Seq("main")
   }
 
   test("refuse a connector with both a warehouse and an lstore folder") {

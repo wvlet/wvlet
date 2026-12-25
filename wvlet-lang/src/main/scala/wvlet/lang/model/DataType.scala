@@ -129,6 +129,9 @@ object RelationType:
     // ULID.newULIDString
     s"_t${typeCount}"
 
+  /** Whether `name` is one of [[newRelationTypeName]], which queries can't refer to */
+  def isGeneratedName(name: String): Boolean = name.matches("_t[0-9]+")
+
   /**
     * The type of a column-preserving operator (add, exclude, rename, ...) that outputs `columns`
     * from `input`. Stays open when the input columns are unknown
@@ -249,6 +252,8 @@ object DataType extends LogSupport:
     t match
       case IntType | LongType =>
         "bigint"
+      case ShortType | ByteType =>
+        t.sqlExpr
       case FloatType | RealType | DoubleType =>
         dbType match
           case DBType.DuckDB =>
@@ -257,6 +262,8 @@ object DataType extends LogSupport:
             "double"
       case StringType =>
         "varchar"
+      case DurationType =>
+        DurationType.sqlExpr
       case other =>
         other.typeName.toString.toLowerCase
 
@@ -298,6 +305,23 @@ object DataType extends LogSupport:
       */
     def toSQLAttributeName: String   = name.toSQLAttributeName
     def toWvletAttributeName: String = name.toWvletAttributeName
+
+  /** `t` as a Wvlet query declares it. Unlike `wvExpr`, it keeps the time zone of a timestamp */
+  def declarationOf(t: DataType): String =
+    t match
+      case TimestampType(TimestampField.TIMESTAMP, true, None) =>
+        "timestamptz"
+      case VarArgType(elem) =>
+        s"${declarationOf(elem)}*"
+      case other if other.typeParams.nonEmpty =>
+        s"${other.typeName}[${other.typeParams.map(declarationOf).mkString(",")}]"
+      case other =>
+        other.wvExpr
+
+  /** Whether `t` is a struct with named fields, or holds one */
+  def hasNamedField(t: DataType): Boolean = t
+    .typeParams
+    .exists(p => p.isInstanceOf[NamedType] || hasNamedField(p))
 
   case class VarArgType(elemType: DataType) extends DataType(elemType.typeName, List(elemType)):
     override def isResolved: Boolean     = elemType.isResolved
@@ -383,12 +407,18 @@ object DataType extends LogSupport:
     * @param keyColumns
     *   the input columns that the keys read as is, e.g. `s` of `group by t.s as k`, which have one
     *   value in each group
+    * @param isPivot
+    *   whether the values of a pivot column are also columns, which [[fields]] doesn't list
+    * @param joinRowType
+    *   over a join, the type of a row of `_`: a struct per input
     */
   case class AggregationType(
       override val typeName: TypeName,
       groupingKeyTypes: List[NamedType],
       valueType: RelationType,
-      keyColumns: List[KeyColumn] = Nil
+      keyColumns: List[KeyColumn] = Nil,
+      isPivot: Boolean = false,
+      joinRowType: Option[RelationType] = None
   ) extends RelationType(typeName, Nil):
 
     private lazy val aggregatedFields: List[NamedType] = valueType
@@ -396,6 +426,16 @@ object DataType extends LogSupport:
       .map { nt =>
         NamedType(nt.name, ArrayType(nt.dataType))
       }
+
+    /**
+      * As aggregate functions read it: in `group by upper(s) as k`, a column k of the input hides
+      * the key
+      */
+    def ofAggregates: AggregationType = copy(groupingKeyTypes =
+      groupingKeyTypes.filterNot(k =>
+        !keyColumns.exists(_.column.name == k.name) && valueType.fields.exists(_.name == k.name)
+      )
+    )
 
     override def find(f: Name => Boolean): Option[NamedType] =
       // Resolve aggregated fields as well
@@ -405,9 +445,11 @@ object DataType extends LogSupport:
         .orElse(aggregatedFields.find(x => f(x.name)))
 
     override def fields: List[NamedType] =
-      groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(valueType))
+      groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(joinRowType.getOrElse(valueType)))
 
     override def isResolved: Boolean = groupingKeyTypes.forall(_.isResolved) && valueType.isResolved
+
+  end AggregationType
 
   /**
     * An input column read as is by a grouping key, with the relation name it was qualified with
@@ -429,6 +471,10 @@ object DataType extends LogSupport:
 
     override def fields: List[NamedType] = mergedColumns.getOrElse(inputTypes.flatMap(_.fields))
     override def isResolved: Boolean     = inputTypes.forall(_.isResolved)
+
+    override def hasUnknownColumns: Boolean          = inputTypes.exists(_.hasUnknownColumns)
+    override def unknownColumnSource: Option[String] =
+      inputTypes.flatMap(_.unknownColumnSource).headOption
 
 //  /**
 //    * Type extension
@@ -459,6 +505,11 @@ object DataType extends LogSupport:
   case class UnresolvedTypeParameter(name: String, typeBound: Option[NameExpr])
       extends TypeParameter(name):
     override def isResolved: Boolean = false
+
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = typeArgMap.getOrElse(
+      typeName,
+      this
+    )
 
   /**
     * Constant type used for arguments of varchar(n), char(n), decimal(p, q), etc.
@@ -491,12 +542,6 @@ object DataType extends LogSupport:
           GenericType(typeName, typeParams.map(_.bind(typeArgMap)))
 
     override def isResolved: Boolean = typeParams.forall(_.isResolved)
-
-  case class IntervalDayTimeType(from: String, to: String)
-      extends DataType(Name.typeName("interval"), Nil):
-    override def toString: String = s"interval from ${from} to ${to}"
-
-    override def isResolved: Boolean = true
 
   enum TimestampField:
     case TIME      extends TimestampField
@@ -536,6 +581,7 @@ object DataType extends LogSupport:
     StringType,
     JsonType,
     DateType,
+    DurationType,
     BinaryType
   )
 
@@ -588,10 +634,10 @@ object DataType extends LogSupport:
     primitiveTypeTable.map(_._1.name) ++ knownGenericTypeNames.map(_.name) ++
       // decimal and time are parsed with dedicated grammar rules, so they are not in the
       // primitive type table, but they must not be mistaken for type variables when they
-      // appear nested in type parameters, e.g., array(decimal(10,2)). record and interval
-      // have no dedicated grammar (they parse as GenericType), but recognizing the names
-      // keeps nested forms like array(record(int,string)) parseable
-      Set("array", "map", "row", "struct", "decimal", "time", "record", "interval")
+      // appear nested in type parameters, e.g., array(decimal(10,2)). record has no dedicated
+      // grammar (it parses as GenericType), but recognizing the name keeps nested forms like
+      // array(record(int,string)) parseable
+      Set("array", "map", "row", "struct", "decimal", "time", "record")
   ).toSet
 
   def isKnownTypeName(s: String): Boolean = knownTypeNames.contains(s)
@@ -630,10 +676,17 @@ object DataType extends LogSupport:
   abstract class NumericType(name: String) extends PrimitiveType(name):
     override def isResolved: Boolean = true
 
-  case object ByteType  extends NumericType("byte")
-  case object ShortType extends NumericType("short")
-  case object IntType   extends NumericType("int")
-  case object LongType  extends NumericType("long")
+  // SQL names of the integer types: DuckDB alone accepts byte, short, and long
+  case object ByteType extends NumericType("byte"):
+    override def sqlExpr: String = "tinyint"
+
+  case object ShortType extends NumericType("short"):
+    override def sqlExpr: String = "smallint"
+
+  case object IntType extends NumericType("int")
+
+  case object LongType extends NumericType("long"):
+    override def sqlExpr: String = "bigint"
 
   abstract class FractionType(name: String) extends NumericType(name):
     override def isResolved: Boolean = true
@@ -669,22 +722,57 @@ object DataType extends LogSupport:
         case _ =>
           throw IllegalArgumentException(s"Invalid DecimalType parameters (${precision}, ${scale})")
 
-  case object JsonType   extends PrimitiveType("json")
+  case object JsonType extends PrimitiveType("json")
+
+  /**
+    * A length of time, such as `'7 days':duration`. SQL engines call it INTERVAL, so SQL type names
+    * `interval` map here and generated SQL renders it as `interval`
+    */
+  case object DurationType extends PrimitiveType("duration"):
+    override def sqlExpr: String = "interval"
+
   case object BinaryType extends PrimitiveType("binary")
 
   case class ArrayType(elemType: DataType) extends DataType(Name.typeName("array"), List(elemType)):
-    override def isResolved: Boolean = elemType.isResolved
+    override def isResolved: Boolean                                 = elemType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = ArrayType(
+      elemType.bind(typeArgMap)
+    )
 
   case class FixedSizeArrayType(elemType: DataType, size: Int)
       extends DataType(Name.typeName("array"), List(elemType)):
-    override def isResolved: Boolean = elemType.isResolved
+    override def isResolved: Boolean                                 = elemType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = FixedSizeArrayType(
+      elemType.bind(typeArgMap),
+      size
+    )
 
   case class MapType(keyType: DataType, valueType: DataType)
       extends DataType(Name.typeName(s"map"), List(keyType, valueType)):
     override def isResolved: Boolean = keyType.isResolved && valueType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = MapType(
+      keyType.bind(typeArgMap),
+      valueType.bind(typeArgMap)
+    )
 
   case class RecordType(elems: List[DataType]) extends DataType(Name.typeName("record"), elems):
-    override def isResolved: Boolean = elems.forall(_.isResolved)
+    def hasField(name: String): Boolean = elems.exists {
+      case f: NamedType =>
+        f.name.name == name
+      case _ =>
+        false
+    }
+
+    /** The type of the field `name`, when known */
+    def fieldType(name: String): Option[DataType] = elems.collectFirst {
+      case f: NamedType if f.name.name == name && f.isResolved && f.dataType != AnyType =>
+        f.dataType
+    }
+
+    override def isResolved: Boolean                                 = elems.forall(_.isResolved)
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = RecordType(
+      elems.map(_.bind(typeArgMap))
+    )
 
   /**
     * For describing the type of 'select *'

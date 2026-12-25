@@ -2,7 +2,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -219,7 +219,7 @@ class EngineExpressionIdentityTest extends UniTest:
       case m: scala.collection.Map[?, ?] =>
         m.map((k, x) => s"${classed(k)}=${classed(x)}").mkString("{", ",", "}")
       case i: Interval =>
-        s"interval(${i.months},${i.micros})"
+        s"interval(${i.months},${i.days},${i.micros})"
       case x =>
         s"${x}:${x.getClass.getSimpleName}"
 

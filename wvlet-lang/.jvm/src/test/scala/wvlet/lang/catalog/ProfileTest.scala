@@ -23,27 +23,16 @@ import java.nio.file.Paths
 
 class ProfileTest extends UniTest:
 
-  private def withMockHome[A](profileFileName: String, profileContent: String)(
+  // Not by changing user.home, which other projects' tests in the same JVM read
+  private def withConfigDir[A](profileFileName: String, profileContent: String)(
       testCode: String => A
   ): A =
     val targetDir = Paths.get("target/test-temp")
     Files.createDirectories(targetDir)
-    val mockHomeDir = Files.createTempDirectory(targetDir, "mock_home")
-    val wvletDir    = mockHomeDir.resolve(".wvlet")
-    Files.createDirectories(wvletDir)
-    Files.writeString(wvletDir.resolve(profileFileName), profileContent)
-
-    val originalHome = sys.props.get("user.home")
-    try
-      sys.props("user.home") = mockHomeDir.toString
-      testCode(mockHomeDir.toString)
-    finally
-      originalHome match
-        case Some(home) =>
-          sys.props("user.home") = home
-        case None =>
-          sys.props.remove("user.home")
-      Files.walk(mockHomeDir).sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete)
+    val configDir = Files.createTempDirectory(targetDir, "profiles")
+    Files.writeString(configDir.resolve(profileFileName), profileContent)
+    try testCode(configDir.toString)
+    finally Files.walk(configDir).sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete)
 
   test("should handle missing environment variables properly") {
     val profileContent =
@@ -58,9 +47,9 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
+    withConfigDir("profiles.json", profileContent) { dir =>
       val exception = intercept[WvletLangException] {
-        Profile.getProfile("test")
+        Profile.getProfile("test", dir)
       }
 
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
@@ -82,8 +71,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("test")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("test", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe sys.env.get("USER")
     }
@@ -102,8 +91,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("simple")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("simple", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe Some("localhost")
       profile.get.defaultEngine.port shouldBe Some(5432)
@@ -123,9 +112,9 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
+    withConfigDir("profiles.json", profileContent) { dir =>
       val exception = intercept[WvletLangException] {
-        Profile.getProfile("test")
+        Profile.getProfile("test", dir)
       }
 
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
@@ -147,8 +136,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("test")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("test", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe sys.env.get("USER")
     }
@@ -167,8 +156,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("test")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("test", dir)
       profile shouldBe defined
       // $USER should be substituted; the trailing }_suffix stays literal.
       val expectedHost = sys.env.get("USER").map(_ + "}_suffix")
@@ -196,8 +185,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("with_comments")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("with_comments", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe Some("localhost")
       profile.get.defaultEngine.port shouldBe Some(5432)
@@ -208,17 +197,17 @@ class ProfileTest extends UniTest:
     val profileContent =
       """{ "profiles": [ { "name": "alt_ext", "connectors": [ { "name": "duckdb", "type": "duckdb", "host": "h" } ] } ] }"""
 
-    withMockHome("profiles.jsonc", profileContent) { _ =>
-      val profile = Profile.getProfile("alt_ext")
+    withConfigDir("profiles.jsonc", profileContent) { dir =>
+      val profile = Profile.getProfile("alt_ext", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe Some("h")
     }
   }
 
   test("should throw INVALID_ARGUMENT when only profiles.yml exists") {
-    withMockHome("profiles.yml", "profiles:\n  - name: legacy\n    type: duckdb\n") { _ =>
+    withConfigDir("profiles.yml", "profiles:\n  - name: legacy\n    type: duckdb\n") { dir =>
       val exception = intercept[WvletLangException] {
-        Profile.getProfile("legacy")
+        Profile.getProfile("legacy", dir)
       }
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       exception.message shouldContain "no longer supported"
@@ -228,9 +217,9 @@ class ProfileTest extends UniTest:
   }
 
   test("should throw INVALID_ARGUMENT when only profiles.yaml (long extension) exists") {
-    withMockHome("profiles.yaml", "profiles:\n  - name: legacy2\n    type: duckdb\n") { _ =>
+    withConfigDir("profiles.yaml", "profiles:\n  - name: legacy2\n    type: duckdb\n") { dir =>
       val exception = intercept[WvletLangException] {
-        Profile.getProfile("legacy2")
+        Profile.getProfile("legacy2", dir)
       }
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     }
@@ -249,8 +238,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("no_envs_in_comments")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("no_envs_in_comments", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe Some("localhost")
     }
@@ -269,8 +258,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("with_schema_key")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("with_schema_key", dir)
       profile shouldBe defined
       profile.get.defaultEngine.host shouldBe Some("localhost")
     }
@@ -284,9 +273,9 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
+    withConfigDir("profiles.json", profileContent) { dir =>
       val exception = intercept[WvletLangException] {
-        Profile.getProfile("td")
+        Profile.getProfile("td", dir)
       }
       exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       exception.message shouldContain "pre-2026.2.0 flat profile format"
@@ -314,8 +303,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("multi")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("multi", dir)
       profile shouldBe defined
       profile.get.connectors.size shouldBe 2
       profile.get.defaultEngine.name shouldBe "td"
@@ -337,8 +326,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("multi")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("multi", dir)
       profile shouldBe defined
       profile.get.defaultEngine.name shouldBe "local"
       // `default` omitted in JSON decodes to false
@@ -360,12 +349,11 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile(
-        Some("multi"),
-        catalog = Some("overridden"),
-        schema = Some("s2")
-      )
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile
+        .getProfile("multi", dir)
+        .get
+        .withEngineOverrides(Some("overridden"), Some("s2"))
       profile.defaultEngine.catalog shouldBe Some("overridden")
       profile.defaultEngine.schema shouldBe Some("s2")
       // Non-default connectors are untouched
@@ -389,8 +377,8 @@ class ProfileTest extends UniTest:
         |  ]
         |}""".stripMargin
 
-    withMockHome("profiles.json", profileContent) { _ =>
-      val profile = Profile.getProfile("multi")
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val profile = Profile.getProfile("multi", dir)
       profile shouldBe defined
       val td = profile.get.connectors.find(_.name == "td").get
       td.properties.get("useSSL") shouldBe Some(false)
@@ -405,6 +393,93 @@ class ProfileTest extends UniTest:
     }
     exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     exception.message shouldContain "no connectors"
+  }
+
+  test("should reject a profile whose connector uses a reserved catalog name") {
+    val profileContent =
+      """{
+        |  "profiles": [
+        |    {
+        |      "name": "test",
+        |      "connectors": [
+        |        { "name": "local", "type": "wvlet", "default": true },
+        |        { "name": "tpch", "type": "trino", "host": "localhost" }
+        |      ]
+        |    }
+        |  ]
+        |}""".stripMargin
+
+    withConfigDir("profiles.json", profileContent) { dir =>
+      val exception = intercept[WvletLangException] {
+        Profile.getProfile("test", dir)
+      }
+      exception.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      exception.message shouldContain "Connector 'tpch'"
+      exception.message shouldContain "reserved name"
+    }
+  }
+
+  test("should reject the device names gpu and cpu as connector names") {
+    List("gpu", "CPU").foreach { n =>
+      val profile = Profile("test", Seq(ConnectorConfig(name = n, `type` = "duckdb")))
+      val e       = intercept[WvletLangException](profile.checkConnectorNames())
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
+  test("should reject a connector named after a wvlet engine connector's catalog") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "local", `type` = "wvlet", default = true),
+        ConnectorConfig(name = "wvlet", `type` = "duckdb")
+      )
+    )
+    val e = intercept[WvletLangException](profile.checkConnectorNames())
+    e.message shouldContain "catalog name of wvlet engine connector 'local'"
+  }
+
+  test("should accept a connector named after a remote wvlet server's catalog") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
+        ConnectorConfig(name = "wvlet", `type` = "duckdb")
+      )
+    )
+    profile.checkConnectorNames() shouldBe profile
+  }
+
+  test("should accept an engine connector named after its own catalog") {
+    val profile = Profile.defaultWvletProfile
+    profile.checkConnectorNames() shouldBe profile
+  }
+
+  test("should give only in-process wvlet connectors without storage the default lstore") {
+    val profile = Profile(
+      "test",
+      Seq(
+        ConnectorConfig(name = "plain", `type` = "wvlet", default = true),
+        ConnectorConfig(name = "log", `type` = "wvlet", properties = Map("lstore" -> "db")),
+        ConnectorConfig(
+          name = "schemas",
+          `type` = "wvlet",
+          properties = Map("lstoreSchemas" -> "dbs")
+        ),
+        ConnectorConfig(name = "iceberg", `type` = "wvlet", properties = Map("warehouse" -> "wh")),
+        ConnectorConfig(name = "remote", `type` = "wvlet", host = Some("localhost")),
+        ConnectorConfig(name = "duckdb", `type` = "duckdb")
+      )
+    ).withDefaultLStore("/work/target/lstore")
+    profile.connectors.map(c => c.name -> c.properties) shouldBe
+      Seq(
+        "plain"   -> Map("lstoreSchemas" -> "/work/target/lstore"),
+        "log"     -> Map("lstore" -> "db"),
+        "schemas" -> Map("lstoreSchemas" -> "dbs"),
+        "iceberg" -> Map("warehouse" -> "wh"),
+        "remote"  -> Map.empty,
+        "duckdb"  -> Map.empty
+      )
   }
 
 end ProfileTest

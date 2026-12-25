@@ -4,6 +4,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
 import wvlet.uni.http.Http
@@ -53,11 +54,13 @@ object Trino extends LogSupport:
       progressMonitor: QueryProgressMonitor = QueryProgressMonitor.noOp
   ): TrinoQueryHandle =
     val client = Http.client.withBaseUri(config.baseUri).newSyncClient
+    // Captured here: later pages may be read on engine threads
+    val audit = QueryAudit.current
     try
-      val resp = sendOrThrow(client, withTrinoHeaders(startRequest(sql), config))
+      val resp = sendOrThrow(client, withTrinoHeaders(startRequest(sql), config, audit))
       val json = parseBody(resp)
       checkError(json)
-      val handle = TrinoQueryHandle(client, config, progressMonitor)
+      val handle = TrinoQueryHandle(client, config, progressMonitor, audit)
       handle.consume(json)
       handle
     catch
@@ -89,10 +92,18 @@ object Trino extends LogSupport:
   /**
     * Re-apply `X-Trino-*` headers on every request. Some gateways (e.g. Treasure Data's Presto
     * front-end) inspect the user header on every request to route to the right backend; omitting it
-    * on follow-up GETs / DELETEs fails with `PERMISSION_DENIED`.
+    * on follow-up GETs / DELETEs fails with `PERMISSION_DENIED`. With `audit`,
+    * `X-Trino-Client-Tags` names the Wvlet user and query the statement runs for.
     */
-  private[trino] def withTrinoHeaders(req: Request, config: TrinoConfig): Request =
-    val base = req.setHeader("X-Trino-User", config.user).setHeader("X-Trino-Source", config.source)
+  private[trino] def withTrinoHeaders(
+      req: Request,
+      config: TrinoConfig,
+      audit: Option[QueryAudit] = None
+  ): Request =
+    val headers = req
+      .setHeader("X-Trino-User", config.user)
+      .setHeader("X-Trino-Source", config.source)
+    val base        = audit.foldLeft(headers)((r, a) => r.setHeader("X-Trino-Client-Tags", a.text))
     val withCatalog = config.catalog.foldLeft(base)((r, c) => r.setHeader("X-Trino-Catalog", c))
     val withSchema = config.schema.foldLeft(withCatalog)((r, s) => r.setHeader("X-Trino-Schema", s))
     authorizationHeader(config).foldLeft(withSchema)((r, v) => r.setHeader("Authorization", v))
@@ -101,10 +112,11 @@ object Trino extends LogSupport:
     * The `Authorization` header for the configured credentials: `Bearer <token>` for token auth,
     * `Basic <base64(user:password)>` for password auth. Password credentials require HTTPS — Trino
     * coordinators reject them over insecure connections, so failing here gives a clearer error than
-    * the server's would. Setting both is ambiguous and rejected.
+    * the server's would. Setting both is ambiguous and rejected. An empty value counts as unset, as
+    * in a profile with `password: ""` for a server without authentication.
     */
   private[trino] def authorizationHeader(config: TrinoConfig): Option[String] =
-    (config.token, config.password) match
+    (config.token.filter(_.nonEmpty), config.password.filter(_.nonEmpty)) match
       case (Some(_), Some(_)) =>
         throw StatusCode
           .INVALID_ARGUMENT
@@ -202,10 +214,9 @@ object Trino extends LogSupport:
     * Map a Trino type string (`bigint`, `varchar(100)`, `timestamp(3) with time zone`, …) to a
     * wvlet `DataType`. We strip trailing parameters before parsing because wvlet's `DataType.parse`
     * doesn't accept the full Trino type grammar — close-enough for column metadata used by the CLI
-    * printer. Anything we still can't map (compound types like `array(bigint)`, vendor extensions,
-    * future Trino additions) falls back to `any` so column display never breaks rendering. Decimal
-    * precision/scale and the time zone of timestamps are kept, so local file exports (Parquet)
-    * write the source's column types.
+    * printer. Anything we still can't map (vendor extensions, future Trino additions) falls back to
+    * `any` so column display never breaks rendering. Decimal precision/scale and the time zone of
+    * timestamps are kept, so local file exports (Parquet) write the source's column types.
     */
   private[trino] def parseTrinoType(name: String): DataType =
     val lower = name.trim.toLowerCase
@@ -215,6 +226,8 @@ object Trino extends LogSupport:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
       else if base == "decimal" then
         Try(DataType.parse(lower)).getOrElse(DataType.parse(base))
+      else if base == "array" && lower.endsWith(")") then
+        DataType.ArrayType(parseTrinoType(lower.drop("array(".length).dropRight(1)))
       else
         DataType.parse(base)
     catch

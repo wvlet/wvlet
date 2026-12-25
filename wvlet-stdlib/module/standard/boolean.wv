@@ -13,4 +13,5 @@ trait boolean = {
 
   -- if the value is null, return the given default value
   def or_else(other:boolean): boolean = sql"coalesce(${this},${other})"
+  def null_if(v:any): boolean = sql"nullif(${this},${v})"
 }

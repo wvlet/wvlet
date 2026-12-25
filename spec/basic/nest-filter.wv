@@ -32,4 +32,4 @@ from 'person.json'
 select id, age
 group by age / 10 as age_group
 
-test _.columns = ["age_group", "arbitrary(id)", "arbitrary(age)"]
+test _.columns = ["age_group", "_"]

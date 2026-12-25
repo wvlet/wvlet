@@ -1,0 +1,8 @@
+-- The landed attribute updates no erasure removed
+model cdp_attribute_updates = {
+  from cdp.main.attribute_landing as u
+  | left join cdp.main.erasures as x on u.customer_id = x.customer_id
+  | where x.customer_id is null or u.arrival_sec > x.erased_sec
+  | select u.customer_id, u.lifecycle_stage, u.email_opt_in, u.push_opt_in, u.attr_sec,
+      u.arrival_sec
+}

@@ -1,15 +1,16 @@
 #!/bin/bash
-# Run the TPC-H queries in spec/tpch on the in-process wvlet engine through a Scala Native `wvc`
-# binary, one process per query, and report each query's wall time and peak RSS.
+# Run the TPC-H queries in spec/tpch, or with SUITE=tpcds the TPC-DS queries in spec/tpcds, on the
+# in-process wvlet engine through a Scala Native `wvc` binary, one process per query, and report
+# each query's wall time and peak RSS.
 #
-# Usage: run_native_bench.sh <wvc_binary> <data_dir> [rounds] [queries]
+# Usage: [SUITE=tpcds] run_native_bench.sh <wvc_binary> <data_dir> [rounds] [queries]
 #
 #   wvc_binary  e.g. target/out/native0.5/scala-*/wvc/wvc (build with `./sbt wvc/nativeLink`;
 #               set SCALANATIVE_MODE=release-fast and SCALANATIVE_GC=immix|boehm to compare GCs)
-#   data_dir    folder of <table>.parquet files: spec/tpch/data (tiny) or target/tpch-sf1 (made by
-#               EngineTPCHBench, see website/docs/development/benchmark.md)
+#   data_dir    folder of <table>.parquet files: spec/tpch/data (tiny) or target/tpch-sf1, or
+#               target/tpcds-sf1 for TPC-DS (made by engine-bench, see website/docs/development/benchmark.md)
 #   rounds      executions per query (default 3)
-#   queries     space-separated query names (default: q1 ... q22)
+#   queries     space-separated query names (default: every query of the suite)
 #
 # Prints a TSV row per execution: query, round, wall seconds, peak RSS in MB, exit status. A
 # non-zero status (a crash or an error) also prints the process's stderr.
@@ -17,8 +18,8 @@ set -u
 WVC="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 DATA="$(cd "$2" && pwd)"
 ROUNDS="${3:-3}"
-QUERIES="${4:-$(seq -f 'q%g' 1 22 | tr '\n' ' ')}"
-SPEC="$(cd "$(dirname "$0")/.." && pwd)"
+SPEC="$(cd "$(dirname "$0")/../../${SUITE:-tpch}" && pwd)" || exit 1
+QUERIES="${4:-$(cd "${SPEC}" && ls | grep -oE '^q[0-9]+\.wv$' | sed 's/\.wv$//' | sort -V | tr '\n' ' ')}"
 
 # A temporary work folder with the queries and a model per table bound to its Parquet file, so the
 # run needs no profile (the native CLI reads ~/.wvlet from the passwd entry, not $HOME)

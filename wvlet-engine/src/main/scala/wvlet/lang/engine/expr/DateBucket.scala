@@ -19,7 +19,7 @@ package wvlet.lang.engine.expr
   * it, as a [[RowFn]]'s name doesn't hold the unit. Buckets of one unit are equal, so that the same
   * call bound twice is one expression: a RowFn compares its name, arguments, and type too
   */
-final class DateBucket(val unit: String, f: Array[Any] => Any) extends KeyedFn:
+final class DateBucket(val unit: String, val f: Array[Any] => Any) extends KeyedFn:
   override def key: String                  = unit
   override def apply(args: Array[Any]): Any = f(args)
   override def hashCode: Int                = unit.hashCode

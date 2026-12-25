@@ -1,6 +1,10 @@
+---
+sidebar_label: TypeScript and JavaScript
+---
+
 # TypeScript/JavaScript SDK
 
-The Wvlet TypeScript SDK provides a native JavaScript implementation of the Wvlet compiler, allowing you to compile Wvlet queries to SQL directly in Node.js or browser environments.
+The Wvlet TypeScript SDK compiles Wvlet queries to SQL in Node.js or in the browser. The compiler is pure JavaScript, with no native library or server.
 
 ## Installation
 
@@ -162,7 +166,7 @@ const sql = compiler.compile(`
 const sql = compiler.compile(`
   with recent_orders as (
     from orders
-    where created_at > current_date - interval '7 days'
+    where created_at > current_date - '7 days':duration
     select *
   )
   from recent_orders

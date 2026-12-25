@@ -1,0 +1,54 @@
+-- Every condition match of the audience rules but references, which cdp_audiences_level reads
+model cdp_auto_audience_matches with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'audience_matches'
+} = {
+  from cdp_auto_profile_attributes as a
+  | join cdp.main.audience_rules as r on r.attribute = a.attribute and r.value = a.value
+  | where r.kind = 'attribute'
+  | select r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+      a.profile_id as profile_id
+  concat {
+    from cdp_auto_event_type_counts as c
+    | join cdp.main.audience_rules as r
+      on r.event_source = c.event_source and r.event_type = c.event_type
+        and r.window_sec = c.window_sec
+    | where r.kind = 'events' and r.key_type = '' and r.after_attribute = '' and c.n >= r.min_count
+    | select r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+        c.profile_id as profile_id
+  }
+  concat {
+    from cdp_auto_event_source_counts as c
+    | join cdp.main.audience_rules as r
+      on r.event_source = c.event_source and r.window_sec = c.window_sec
+    | where r.kind = 'events' and r.key_type = '' and r.after_attribute = '' and r.event_type = ''
+        and c.n >= r.min_count
+    | select r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+        c.profile_id as profile_id
+  }
+  concat {
+    from cdp_auto_attributes as c
+    | join cdp.main.audience_rules as r on r.attribute = c.attribute
+    | where r.kind = 'computed'
+        and ((r.value != '' and c.text_value = r.value)
+          or (r.value = '' and c.num_value >= r.min_count))
+    | select r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+        c.profile_id as profile_id
+  }
+  concat {
+    from cdp_auto_bounded_matches
+    | select audience, grp, cond, negate, profile_id
+  }
+  concat {
+    from cdp_auto_product_matches
+    | select audience, grp, cond, negate, profile_id
+  }
+  concat {
+    from cdp_auto_campaign_matches
+    | select audience, grp, cond, negate, profile_id
+  }
+  concat {
+    from cdp_auto_order_line_matches
+    | select audience, grp, cond, negate, profile_id
+  }
+  | select distinct audience, grp, cond, negate, profile_id
+}

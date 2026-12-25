@@ -1,0 +1,36 @@
+version: 2
+
+sources:
+  - name: jaffle_raw
+    schema: main
+    tables:
+      - name: payments
+        identifier: raw_payments
+
+models:
+  - name: customers
+    columns:
+      - name: customer_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: orders
+    columns:
+      - name: order_id
+        tests:
+          - unique
+          - not_null
+      - name: customer_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('customers')
+                field: customer_id
+      - name: amount
+        data_tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              config:
+                enabled: false

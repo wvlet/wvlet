@@ -25,8 +25,30 @@ import wvlet.lang.compiler.QueryCancel
   * @param parent
   *   The query that this one runs inside (e.g. a statement's inner read), or null
   */
-final class QueryToken private (parent: QueryToken):
-  private val owner = Thread.currentThread()
+final class QueryToken private (private val parent: QueryToken):
+  @volatile
+  private var owner = Thread.currentThread()
+
+  /**
+    * Set to have the query's operators profiled; a query inside another one is part of its profile
+    */
+  @volatile
+  private[engine] var profile: QueryProfile =
+    if parent == null then
+      null
+    else
+      parent.profile
+
+  /** Set to report the query's progress while it runs */
+  @volatile
+  private[engine] var progress: QueryProgress =
+    if parent == null then
+      null
+    else
+      parent.progress
+
+  /** Make the current thread the query's owner, for a query run in steps on several threads */
+  private[engine] def adopt(): Unit = owner = Thread.currentThread()
 
   @volatile
   private var stopped = false
@@ -34,16 +56,49 @@ final class QueryToken private (parent: QueryToken):
   @volatile
   private var interrupted = false
 
+  private val cancelHooks = scala.collection.mutable.LinkedHashSet.empty[() => Unit]
+
   /** Stop the query because it was cancelled */
   def cancel(): Unit =
     interrupted = true
     stopped = true
+    runHooks()
+
+  private def runHooks(): Unit =
+    val hooks = cancelHooks.synchronized(cancelHooks.toList)
+    hooks.foreach { h =>
+      try
+        h()
+      catch
+        case _: Throwable =>
+    }
 
   /**
-    * Stop the tasks of a query that failed. Allocates nothing, as it runs right after an
-    * OutOfMemoryError
+    * Run `hook` when this query, or a query it runs inside, is cancelled or fails, at once if it
+    * was already cancelled. A scan blocked on a remote query registers one to stop that query, as a
+    * cancelled query waits for its tasks. Closing the returned handle removes the hook
     */
-  def abandon(): Unit = stopped = true
+  def onCancel(f: () => Unit): AutoCloseable =
+    val ran              = java.util.concurrent.atomic.AtomicBoolean(false)
+    val hook: () => Unit =
+      () =>
+        if ran.compareAndSet(false, true) then
+          f()
+    val tokens = Iterator.iterate(this)(_.parent).takeWhile(_ != null).toList
+    tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks += hook))
+    if isCancelled then
+      hook()
+    () => tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks -= hook))
+
+  /**
+    * Stop the tasks of a query that failed. Allocates nothing unless hooks are registered, as it
+    * runs right after an OutOfMemoryError
+    */
+  def abandon(): Unit =
+    stopped = true
+    // Tasks blocked on remote queries would keep the failed query's close waiting
+    if cancelHooks.nonEmpty then
+      runHooks()
 
   /** Whether the query, or the one it runs inside, was cancelled */
   def isCancelled: Boolean = interrupted || (parent != null && parent.isCancelled)
@@ -63,6 +118,8 @@ final class QueryToken private (parent: QueryToken):
       cancel()
     if isStopped then
       throw error()
+    if progress != null then
+      progress.reportIfDue()
 
   private def error(): WvletLangException =
     if isCancelled then
@@ -88,13 +145,35 @@ object QueryToken:
       try body
       finally ambient.set(prev)
 
+  // Whether the current thread works for its query only while a library calls back on it
+  private val lent = ThreadLocal[java.lang.Boolean]()
+
+  /**
+    * Run `body` for query `t` on a thread of no query, such as a library's prefetch thread: a
+    * cancel of `t` stops the remote reads of `body`, while an interrupt of the thread, which the
+    * library sends when another of its reads fails, fails only `body` and doesn't cancel `t`
+    */
+  def lending[A](t: QueryToken)(body: => A): A =
+    if t == null || ambient.get() != null then
+      body
+    else
+      lent.set(true)
+      try withCurrent(t)(body)
+      finally lent.remove()
+
+  /** Whether the current thread runs [[lending]] */
+  private[exec] def isLent: Boolean = lent.get() != null
+
   /** `task`, run as part of the query of the thread calling this */
   private[exec] def inherit[A](task: () => A): () => A =
     val t = ambient.get()
     if t == null then
       task
-    else
+    else if t.profile == null then
       () => withCurrent(t)(task())
+    else
+      val counted = OperatorStats.inherit(task)
+      () => withCurrent(t)(counted())
 
   /**
     * Stop here if the current thread's query was cancelled or failed. Called per batch, and every
@@ -115,11 +194,11 @@ object QueryToken:
     var result: Option[A] = None
     while result.isEmpty do
       try
-        result = Some(wait())
+        result = Some(OperatorStats.waiting(wait()))
       catch
         case e: InterruptedException =>
           val t = ambient.get()
-          if t == null then
+          if t == null || isLent then
             throw e
           t.cancel()
           if !t.isClosing then
@@ -132,8 +211,15 @@ object QueryToken:
     */
   def asQuery[A](body: QueryToken => A): A =
     val t = QueryToken(current)
+    resume(t)(body(t))
+
+  /** A token for a query run in several steps, each through [[resume]] */
+  private[engine] def open(): QueryToken = QueryToken(current)
+
+  /** Run `body` as a step of query `t`, failing as [[asQuery]] does */
+  private[engine] def resume[A](t: QueryToken)(body: => A): A =
     try
-      val r = withCurrent(t)(body(t))
+      val r = withCurrent(t)(body)
       if t.interrupted then
         throw t.error()
       r

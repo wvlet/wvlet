@@ -27,6 +27,35 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replace("`", "") shouldBe printed.replace("`", "")
   }
 
+  test("should print partial query applications with apply") {
+    val printed = print("from t | in_segment('a') | is_adult")
+    printed shouldContain "apply in_segment('a')"
+    printed shouldContain "apply is_adult"
+    print(printed) shouldBe printed
+  }
+
+  test("should round-trip explain and explain analyze") {
+    for q <- Seq("explain from t", "explain analyze from t") do
+      val printed = print(q)
+      printed.linesIterator.next() shouldContain q.stripSuffix(" from t")
+      printed.contains("analyze") shouldBe q.contains("analyze")
+      print(printed) shouldBe printed
+  }
+
+  test("should quote names that start an operator, but not after a dot") {
+    val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
+    val printed = print(wv)
+    printed shouldContain "`agg`.test"
+    printed shouldContain "as `model`"
+    print(printed) shouldBe printed
+  }
+
+  test("should keep a step after describe parseable") {
+    val printed = print("from t\ndescribe\n| is_adult")
+    printed shouldContain "| is_adult"
+    print(printed) shouldBe printed
+  }
+
   test("should keep columns named exactly") {
     print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
   }
@@ -99,10 +128,22 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replace("`", "") shouldBe printed.replace("`", "")
       printed.linesIterator.map(_.trim).mkString(" ").replaceAll(" +", " ").replace("`", "")
     for (sql, expected) <- Seq(
-        "select a = b from t"                                              -> "select (a = b)",
-        "select a = b as c from t"                                         -> "select (a = b) as c",
-        "select a = null from t"                                           -> "select (a = (null))",
-        "select count(*) from t group by a = b"                            -> "group by (a = b)",
+        "select a = b from t"                                    -> "select (a = b)",
+        "select a from t where a not between 1 and 2"            -> "where not (a between 1 and 2)",
+        "select all a from t"                                    -> "from t select a",
+        "select count(all a) as n from t"                        -> "select count(a) as n",
+        "select a = b as c from t"                               -> "select (a = b) as c",
+        "select a = null from t"                                 -> "select (a = (null))",
+        "select count(*) from t group by a = b"                  -> "group by (a = b)",
+        "select count(*) from t group by case when p then 1 end" -> "group by (case when p then 1)",
+        "select count(*) from t group by case when p then 1 end, b" ->
+          "group by (case when p then 1), b",
+        "select count(*) from t group by not a"           -> "group by (not a)",
+        "select count(*) from t group by s not rlike 'x'" ->
+          "group by (not regexp_matches(s, 'x'))",
+        "select count(*) from t group by if(p, 1, 2)"        -> "group by if(p, 1, 2)",
+        "select case when p then 1 end, b from t"            -> "select case when p then 1, b",
+        "select a from t order by case when p then 1 end, b" -> "order by (case when p then 1), b",
         "select case when p then case when q then 1 end else 2 end from t" ->
           "case when p then (case when q then 1) else 2",
         "select case case a when 1 then 2 end when 2 then 3 end from t" ->
@@ -114,13 +155,17 @@ class WvletGeneratorTest extends UniTest:
         "select cast(cast(s as varchar) as date) from t"   -> "s::string::date",
         "select a from t where s not rlike 'x' is null"    ->
           "where (not regexp_matches(s, 'x')) is null",
-        "select a from t where s not rlike 'x'" -> "where not regexp_matches(s, 'x')",
-        "select a from t where a = b"           -> "where a = b"
+        "select a from t where s not rlike 'x'"               -> "where not regexp_matches(s, 'x')",
+        "select a from t where a not between 1 and 2 is null" ->
+          "where (not (a between 1 and 2)) is null",
+        "select a from t where not a not between 1 and 2" -> "where not (not (a between 1 and 2))",
+        "select a from t where a = b"                     -> "where a = b"
       )
     do
       val c = converted(sql)
       if !c.contains(expected) then
         fail(s"${sql}: ${c}")
+    end for
   }
 
   test("should convert SQL that Wvlet has no form of to templates") {
@@ -160,6 +205,13 @@ class WvletGeneratorTest extends UniTest:
     intercept[wvlet.lang.api.WvletLangException] {
       fromSql("select try_cast(a as row(x integer)) from t")
     }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should not convert ORDER BY with a window over a computed column") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      fromSql("select 10 - v as v from t order by sum(v) over (), id")
+    }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
+    fromSql("select v, id from t order by sum(v) over (), id") shouldContain "order by"
   }
 
   test("should preserve names of named function arguments") {
@@ -386,6 +438,35 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldContain "append to users on id, name"
   }
 
+  test("should round-trip a merge with when clauses") {
+    val src =
+      """from staged
+        |append to users on id
+        |  when matched and new.op = 'd' then delete
+        |  when matched then update visits = users.visits + new.visits
+        |  when unmatched then insert
+        |  when missing then delete""".stripMargin
+    val printed = print(src)
+    List(
+      "append to users on id",
+      "when matched and new.op = 'd' then delete",
+      "when matched then update visits = users.visits + new.visits",
+      "when unmatched then insert",
+      "when missing then delete"
+    ).foreach { s =>
+      printed shouldContain s
+      print(printed) shouldContain s
+    }
+  }
+
+  test("should reject a merge clause whose action its rows can't take") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      print("""from staged
+          |append to users on id
+          |  when missing then insert""".stripMargin)
+    }
+  }
+
   test("should round-trip SQL-equivalent create table forms") {
     val printed = print("""create table users if not exists
         |create or replace table users""".stripMargin)
@@ -395,15 +476,16 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should round-trip a database attachment") {
+    // `use '<path>' as x` is the older spelling of the import
     val printed = print("use 'archive.duckdb' as archive")
-    printed shouldContain "use 'archive.duckdb' as archive"
-    print(printed) shouldContain "use 'archive.duckdb' as archive"
+    printed shouldContain "import database 'archive.duckdb' as archive"
+    print(printed) shouldContain "import database 'archive.duckdb' as archive"
   }
 
   test("should round-trip a database attachment with options") {
-    val printed = print("use 'postgres://host/db' as pg with read_only: true")
-    printed shouldContain "use 'postgres://host/db' as pg with read_only: true"
-    print(printed) shouldContain "use 'postgres://host/db' as pg with read_only: true"
+    val printed = print("import 'postgres://host/db' as pg with read_only: true")
+    printed shouldContain "import database 'postgres://host/db' as pg with read_only: true"
+    print(printed) shouldContain "import database 'postgres://host/db' as pg with read_only: true"
   }
 
   test("should keep plain use statements as schema/connector switches") {
@@ -422,6 +504,21 @@ class WvletGeneratorTest extends UniTest:
         |  from t
         |}""".stripMargin)
     appended shouldContain "append to users(id, name)"
+  }
+
+  test("should keep the arguments of parameter types") {
+    val printed = print(
+      """model m(q: array[double], g: array[array[int]], d: decimal[10, 2] = 1.5, ts: array[timestamptz], b: array) = {
+        |  from t
+        |}
+        |def near(q: array[double], k: int) = where a > q[1]""".stripMargin
+    )
+    printed shouldContain "q:array[double]"
+    printed shouldContain "g:array[array[int]]"
+    printed shouldContain "d:decimal[10,2] = 1.5"
+    printed shouldContain "ts:array[timestamptz]"
+    printed.linesIterator.map(_.trim).contains("b:array") shouldBe true
+    print(printed) shouldBe printed
   }
 
 end WvletGeneratorTest

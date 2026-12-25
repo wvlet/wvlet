@@ -40,8 +40,12 @@ class EngineWindowRewritesTest extends UniTest:
        |where ${where}""".stripMargin
 
   /** The plan with only `o` disabled, then with everything on */
-  private def plans(query: String, o: Optimization): (String, String) =
-    val unit      = CompilationUnit.fromWvletString(query)
+  private def plans(query: String, o: Optimization, sql: Boolean = false): (String, String) =
+    val unit =
+      if sql then
+        CompilationUnit.fromSqlString(query)
+      else
+        CompilationUnit.fromWvletString(query)
     val r         = compiler.compileSingleUnit(unit)
     given Context = r.context
     val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
@@ -99,6 +103,17 @@ class EngineWindowRewritesTest extends UniTest:
          |  percent_rank() ${over} as p, cume_dist() ${over} as u, sum(o_totalprice) ${over} as s
          |""".stripMargin)
     plan shouldNotContain "Window"
+  }
+
+  test("keep RANGE frames with offsets over partitions of one row") {
+    // The frame of `2 preceding and 1 preceding` is empty, not the current row
+    val (before, after) = plans(
+      """select o_orderkey, count(*) over (partition by o_orderkey order by o_orderdate
+        |  range between 2 preceding and 1 preceding) as n from orders""".stripMargin,
+      collapse,
+      sql = true
+    )
+    after shouldBe before
   }
 
   test("keep the calls that read other rows") {

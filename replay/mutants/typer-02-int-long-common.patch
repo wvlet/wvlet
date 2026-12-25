@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala
+@@ -193,7 +193,7 @@ object TypeInference:
+           t
+         // Numeric unification - promote to wider type
+         case (IntType, LongType) | (LongType, IntType) =>
+-          LongType
++          IntType
+         case (IntType, FloatType) | (FloatType, IntType) =>
+           FloatType
+         case (IntType, DoubleType) | (DoubleType, IntType) =>

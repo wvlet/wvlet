@@ -1,0 +1,63 @@
+name: Develop
+
+# The check of a pull request into develop. Full CI (test.yml) tests develop itself after the
+# merge, one run at a time. See design/testing.md
+on:
+  pull_request:
+    # edited: moving a pull request from main to develop starts no other event
+    types: [opened, synchronize, reopened, edited]
+    branches:
+      - develop
+      # Not develop/**: git can't hold develop and develop/<name> at once
+      - 'topic/**'
+  # merge-main.yml checks its merge commit with this. A workflow_dispatch run can't stand in for it:
+  # GitHub doesn't count its check as a required one
+  push:
+    branches:
+      - 'merge-main/**'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # Always runs and skips its steps instead, so that a ruleset can require it
+  develop_check:
+    name: Develop check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          # Pull requests ignore this. A push compares its branch with develop
+          base: develop
+          filters: |
+            src:
+              - '.github/workflows/develop.yml'
+              - '.scalafmt.conf'
+              - 'project/**'
+              - '**.scala'
+              - '**.sbt'
+              - SCALA_VERSION
+            scripts:
+              - '.github/workflows/develop.yml'
+              - 'scripts/**'
+      - name: Test the scripts
+        if: ${{ steps.filter.outputs.scripts == 'true' }}
+        run: python3 -m unittest discover scripts/monitor/test
+      - uses: actions/setup-java@v6
+        if: ${{ steps.filter.outputs.src == 'true' }}
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+        if: ${{ steps.filter.outputs.src == 'true' }}
+      - name: Check the format and compile for the JVM
+        if: ${{ steps.filter.outputs.src == 'true' }}
+        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile; bench/Test/compile"

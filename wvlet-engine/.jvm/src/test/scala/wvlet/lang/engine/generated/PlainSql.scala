@@ -41,8 +41,7 @@ class PlainSql(table: (String, String) => String):
               query(x)
             case Body.SetOp(_, _, _, _) =>
               s"(${query(x)})"
-            case _
-                if x.order.nonEmpty || x.limit.nonEmpty || KnownDifferences.printsAsSelectStar(x) =>
+            case _ if x.order.nonEmpty || x.limit.nonEmpty =>
               s"(${query(x)})"
             case _ =>
               query(x)
@@ -84,33 +83,18 @@ class PlainSql(table: (String, String) => String):
     q.body match
       case Body.Aggregate(keys, aggs, having) =>
         if keys.nonEmpty then
+          lines += s"group by ${keys.map((_, e) => expr(e)).mkString(", ")}"
+        having.foreach { h =>
+          // HAVING repeats the expressions behind the output names
+          val ks = keys.toMap
+          val as = aggs.toMap
           lines +=
-            s"group by ${keys
-                .map((_, e) =>
-                  if KnownDifferences.parenthesizesGroupKey(e) then
-                    s"(${expr(e)})"
-                  else
-                    expr(e)
-                )
-                .mkString(", ")}"
-        having
-          .filterNot(h => KnownDifferences.printsHavingAsFilter(keys, h))
-          .foreach { h =>
-            // HAVING repeats the expressions behind the output names
-            val ks = keys.toMap
-            val as = aggs.toMap
-            lines +=
-              s"having ${printer(n =>
-                  ks.get(n).map(go(_)).orElse(as.get(n).map(a => (agg(a), PrimaryP)))
-                )(h)}"
-          }
+            s"having ${printer(n =>
+                ks.get(n).map(go(_)).orElse(as.get(n).map(a => (agg(a), PrimaryP)))
+              )(h)}"
+        }
       case _ =>
-    q.body match
-      case Body.Aggregate(keys, _, Some(h)) if KnownDifferences.printsHavingAsFilter(keys, h) =>
-        val grouped = query(q.copy(body = q.body.withoutHaving, order = Nil, limit = None))
-        (s"select * from (${grouped}) as h where ${expr(h)}" +: sorted(q)).mkString(" ")
-      case _ =>
-        (lines.result() ++ sorted(q)).mkString(" ")
+    (lines.result() ++ sorted(q)).mkString(" ")
 
   end printBlock
 
@@ -192,7 +176,7 @@ class PlainSql(table: (String, String) => String):
       case Lit(Some(v), T.Date) =>
         (s"date '${v}'", PrimaryP)
       case Lit(Some(v), T.Timestamp) =>
-        (KnownDifferences.timestampLiteral(v), PrimaryP)
+        (s"timestamp '${v}'", PrimaryP)
       case Lit(Some(v), t) =>
         (s"cast('${v}' as ${t.sql})", PrimaryP)
 
@@ -224,7 +208,7 @@ class PlainSql(table: (String, String) => String):
       case E.Or(l, r) =>
         (s"${at(l, OrP)} or ${at(r, OrP + 1)}", OrP)
       case E.Not(x) =>
-        (s"not ${at(x, KnownDifferences.notOperandPrecedence(NotP))}", NotP)
+        (s"not ${at(x, NotP)}", NotP)
       case E.IsNull(x, neg) =>
         (
           s"${at(x, AddP)} is ${
@@ -304,6 +288,8 @@ class PlainSql(table: (String, String) => String):
         (s"(${query(q)})", PrimaryP)
       case E.Aggregated(a) =>
         (agg(a), PrimaryP)
+      case E.Named(_, value) =>
+        goWith(named)(value)
       case E.TryCast(x, to) =>
         (s"try_cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
       case E.Window(f, args, partition, order, frame, _, ignore) =>
@@ -355,10 +341,10 @@ class PlainSql(table: (String, String) => String):
             args.map(at(_, OrP)).mkString(", ")
         val nulls =
           if ignore then
-            KnownDifferences.IgnoreNulls
+            " ignore nulls"
           else
             ""
-        (s"${f}(${a})${nulls} over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
+        (s"${f}(${a}${nulls}) over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
       case E.Cast(x, to) =>
         (s"cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
     end match

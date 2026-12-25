@@ -1,0 +1,10 @@
+-- Each profile's latest events, up to the run's activity cap
+model cdp_auto_activities with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'activities'
+} = {
+  from cdp_auto_activity_ranks as r
+  | cross join cdp.main.auto_params as p
+  | where r.activity_index <= p.activity_cap
+  | select r.profile_id as profile_id, r.activity_index as activity_index,
+      r.behavior as behavior, r.event_id as event_id, r.event_sec as event_sec
+}

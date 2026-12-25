@@ -32,6 +32,9 @@ class WindowCollector(
     known: IndexedSeq[WindowCall] = IndexedSeq.empty
 ):
   private val calls = mutable.ArrayBuffer.from(known)
+  // How many times a call of each signature over a volatile function was bound in this pass:
+  // each such call has its own draws, so the n-th binding maps to the n-th registered call
+  private val volatileSeen = mutable.Map.empty[ExprId, Int]
 
   /** The collector after the first pass: binding an unknown call fails */
   def frozen: WindowCollector = WindowCollector(input, true, calls.toIndexedSeq)
@@ -52,12 +55,20 @@ class WindowCollector(
 
   def ref(binder: Binder, e: Expression): VExpr =
     val call = toCall(binder, e)
-    val i    = calls.indexWhere(_.sig == call.sig)
-    val idx  =
+    val id   = call.id
+    val i    =
+      if (call.args ++ call.partitionBy ++ call.orderBy.map(_.expr)).exists(RowFn.callsVolatile)
+      then
+        val n = volatileSeen.getOrElse(id, 0)
+        volatileSeen(id) = n + 1
+        calls.indices.filter(calls(_).id == id).lift(n).getOrElse(-1)
+      else
+        calls.indexWhere(_.id == id)
+    val idx =
       if i >= 0 then
         i
       else if isFrozen then
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown window call: ${call.sig}")
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown window call: ${call.display}")
       else
         calls += call
         calls.size - 1
@@ -109,6 +120,10 @@ class WindowCollector(
     val ignoreNulls = nullTreatment.contains(NullTreatment.IgnoreNulls)
     if ignoreNulls && !WindowCall.ignoreNullsFunctions.contains(name) then
       unsupported("IGNORE NULLS")
+    if nullTreatment.contains(NullTreatment.RespectNulls) && Aggregates.isAggregate(name) &&
+      !Set("first", "last").contains(name)
+    then
+      unsupported("RESPECT NULLS")
     val bound = (b.receiver(f) ++ Binder.callArgs(f)).map(b.bind)
     WindowCall.checkArgCount(name, bound.size)
     val args  = ArgumentRules.check(name, bound)
@@ -141,6 +156,19 @@ class WindowCollector(
             case FrameBound.Following(n) =>
               Some(n)
         FrameSpec(fr.frameType == FrameType.RowsFrame, bound(fr.start), bound(fr.end))
+      }
+    frame
+      .filter(_.valueOffsets)
+      .foreach { _ =>
+        if orderBy.size != 1 then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("A RANGE frame with an offset must have exactly one ORDER BY expression")
+        val t = orderBy.head.expr.ptype
+        if !(t.isNumeric || t == PType.Date) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"A RANGE frame with an offset can't order by ${t}")
       }
     WindowCall(
       fname,

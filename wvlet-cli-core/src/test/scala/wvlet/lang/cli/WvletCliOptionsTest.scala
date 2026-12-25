@@ -58,6 +58,22 @@ class WvletCliOptionsTest extends UniTest:
     engine.useHttps shouldBe Some(true)
   }
 
+  test("turn HTTPS off with --no-https") {
+    val engine =
+      WvletCliRunOption(host = Some("h"), noHttps = true)
+        .applyTo(Profile.defaultWvletProfile)
+        .defaultEngine
+    engine.useHttps shouldBe Some(false)
+  }
+
+  test("reject --https with --no-https") {
+    intercept[WvletLangException] {
+      WvletCliRunOption(host = Some("h"), useHttps = true, noHttps = true).applyTo(
+        Profile.defaultWvletProfile
+      )
+    }
+  }
+
   test("compile with --catalog and --strict") {
     val sql = runCli("compile", "--catalog", "c1", "--strict", "from [[1, 'a']] as t(id, name)")
     sql shouldContain "select"

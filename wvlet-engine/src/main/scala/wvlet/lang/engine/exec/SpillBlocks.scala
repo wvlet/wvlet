@@ -26,8 +26,9 @@ import java.nio.ByteBuffer
   * as batch entries as the entries and the codes, and BigDecimal decimals as scale and unscaled
   * bytes. A column's strings are Latin-1 bytes when those read back as the same strings
   * (`latin1_spill_strings`), else UTF-16 chars, which keep any String exactly. The column types
-  * come from the schema on read. Lists, maps, structs, and intervals (`AnyT`) are not spillable
-  * ([[spillable]]).
+  * come from the schema on read. Intervals are a presence byte and 16 bytes each. Lists, maps, and
+  * structs (`AnyT`) are their [[SpillValues]] bytes: exchange pages carry them, while operators
+  * still don't spill them ([[spillable]]).
   */
 object SpillBlocks:
   private final val TBool    = 0
@@ -41,41 +42,53 @@ object SpillBlocks:
   // TStr and TEntries with the strings as Latin-1 bytes
   private final val TStrLatin1     = 8
   private final val TEntriesLatin1 = 9
+  private final val TInterval      = 10
+  private final val TAny           = 11
+  private final val TBinary        = 12
 
-  /** Whether batches of `schema` can be written as blocks */
-  def spillable(schema: Schema): Boolean = schema.types.forall(_ != PType.AnyT)
+  /** Whether operators spill batches of `schema` ([[encode]] takes any schema) */
+  def spillable(schema: Schema): Boolean = schema.types.forall(!_.isNested)
 
   /**
     * The bytes of `b`'s rows (its deferred columns gathered). With `latin1Strings`, a column's
-    * strings are written as Latin-1 bytes when they all fit
+    * strings are written as Latin-1 bytes when they all fit. The block starts after `reserve`
+    * leading bytes, left zero for the caller's header
     */
-  def encode(b: Batch, latin1Strings: Boolean = true): Array[Byte] =
+  def encode(b: Batch, latin1Strings: Boolean = true, reserve: Int = 0): Array[Byte] =
     val cols = b.columns.map(dedup)
-    // The Latin-1 bytes of each column's strings, or null for UTF-16 and other columns
-    val latin1 = cols.map(v =>
-      if latin1Strings then
-        latin1Of(v)
-      else
-        null
-    )
+    // Bytes made before the block: the Latin-1 bytes of a column's strings, the values of an any
+    // column, or null
+    val pre = cols.map {
+      case o: ObjVec if o.ptype.isNested =>
+        SpillValues.encode(o.size, o.get)
+      case v =>
+        if latin1Strings then
+          latin1Of(v)
+        else
+          null
+    }
     var bytes = 8L
     var i     = 0
     while i < cols.length do
-      bytes += columnBytes(cols(i), latin1(i))
+      bytes += columnBytes(cols(i), pre(i))
       i += 1
-    require(bytes <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
-    val buf = ByteBuffer.allocate(bytes.toInt)
+    require(bytes + reserve <= Int.MaxValue, s"A spill block of ${bytes} bytes is too large")
+    val buf = ByteBuffer.allocate(reserve + bytes.toInt)
+    buf.position(reserve)
     buf.putInt(b.size)
     buf.putInt(cols.length)
     i = 0
     while i < cols.length do
-      putColumn(buf, cols(i), latin1(i))
+      putColumn(buf, cols(i), pre(i))
       i += 1
     buf.array()
 
   /** The batch of `schema` written as `bytes` by [[encode]] */
-  def decode(schema: Schema, bytes: Array[Byte]): Batch =
-    val buf = ByteBuffer.wrap(bytes)
+  def decode(schema: Schema, bytes: Array[Byte]): Batch = decode(schema, bytes, 0, bytes.length)
+
+  /** The batch of `schema` written by [[encode]] as the `length` bytes of `bytes` from `offset` */
+  def decode(schema: Schema, bytes: Array[Byte], offset: Int, length: Int): Batch =
+    val buf = ByteBuffer.wrap(bytes, offset, length)
     val n   = buf.getInt()
     val nc  = buf.getInt()
     require(nc == schema.size, s"A spill block of ${nc} columns read as ${schema.size}")
@@ -152,7 +165,7 @@ object SpillBlocks:
       case _ =>
         null
 
-  private def columnBytes(v: Vec, latin1: Array[Byte]): Long =
+  private def columnBytes(v: Vec, pre: Array[Byte]): Long =
     val n     = v.size.toLong
     val nulls =
       if v.nulls != null then
@@ -171,11 +184,25 @@ object SpillBlocks:
           8L * n
         case s: StrVec if s.holdsEntries =>
           val e = entriesOf(s)
-          4L + strBytes(e, e.length, latin1) + 4L * n
+          4L + strBytes(e, e.length, pre) + 4L * n
         case s: StrVec =>
-          strBytes(s.values, s.size, latin1)
+          strBytes(s.values, s.size, pre)
         case o: ObjVec if o.ptype == PType.Null =>
           0L
+        case o: ObjVec if o.ptype == PType.IntervalT =>
+          17L * n
+        case o: ObjVec if o.ptype == PType.BinaryT =>
+          var total = 4L * n
+          var i     = 0
+          while i < o.size do
+            o.values(i) match
+              case b: Blob =>
+                total += b.length
+              case _ =>
+            i += 1
+          total
+        case o: ObjVec if o.ptype.isNested =>
+          4L + pre.length
         case o: ObjVec =>
           var total = 0L
           var i     = 0
@@ -216,7 +243,7 @@ object SpillBlocks:
     else
       Array.empty
 
-  private def putColumn(buf: ByteBuffer, v: Vec, latin1: Array[Byte]): Unit =
+  private def putColumn(buf: ByteBuffer, v: Vec, pre: Array[Byte]): Unit =
     val tag =
       v match
         case _: BoolVec =>
@@ -228,17 +255,23 @@ object SpillBlocks:
         case _: DoubleVec =>
           TDouble
         case s: StrVec if s.holdsEntries =>
-          if latin1 != null then
+          if pre != null then
             TEntriesLatin1
           else
             TEntries
         case _: StrVec =>
-          if latin1 != null then
+          if pre != null then
             TStrLatin1
           else
             TStr
         case o: ObjVec if o.ptype == PType.Null =>
           TNull
+        case o: ObjVec if o.ptype == PType.IntervalT =>
+          TInterval
+        case o: ObjVec if o.ptype == PType.BinaryT =>
+          TBinary
+        case o: ObjVec if o.ptype.isNested =>
+          TAny
         case _: ObjVec =>
           TBigDec
     buf.put(tag.toByte)
@@ -279,13 +312,41 @@ object SpillBlocks:
       case s: StrVec if s.holdsEntries =>
         val e = entriesOf(s)
         buf.putInt(e.length)
-        putStrings(buf, e, e.length, latin1)
+        putStrings(buf, e, e.length, pre)
         buf.asIntBuffer().put(s.codes, 0, s.size)
         skip(buf, 4L * s.size)
       case s: StrVec =>
-        putStrings(buf, s.values, s.size, latin1)
+        putStrings(buf, s.values, s.size, pre)
       case o: ObjVec if o.ptype == PType.Null =>
-      case o: ObjVec                          =>
+      case o: ObjVec if o.ptype.isNested      =>
+        buf.putInt(pre.length)
+        buf.put(pre)
+      case o: ObjVec if o.ptype == PType.BinaryT =>
+        var i = 0
+        while i < o.size do
+          o.values(i) match
+            case b: Blob =>
+              buf.putInt(b.length)
+              buf.put(b.array)
+            case _ =>
+              buf.putInt(-1)
+          i += 1
+      case o: ObjVec if o.ptype == PType.IntervalT =>
+        var i = 0
+        while i < o.size do
+          o.values(i) match
+            case iv: Interval =>
+              buf.put(1.toByte)
+              buf.putInt(iv.months)
+              buf.putInt(iv.days)
+              buf.putLong(iv.micros)
+            case _ =>
+              buf.put(0.toByte)
+              buf.putInt(0)
+              buf.putInt(0)
+              buf.putLong(0L)
+          i += 1
+      case o: ObjVec =>
         var i = 0
         while i < o.size do
           o.values(i) match
@@ -419,6 +480,34 @@ object SpillBlocks:
         StrVec.ofEntries(e, codes, nulls, n)
       case TNull =>
         Vec.nullVec(t, n)
+      case TInterval =>
+        val a = new Array[AnyRef](n)
+        var i = 0
+        while i < n do
+          val present = buf.get() != 0
+          val months  = buf.getInt()
+          val days    = buf.getInt()
+          val micros  = buf.getLong()
+          if present then
+            a(i) = Interval(months, days, micros)
+          i += 1
+        ObjVec(t, a, nulls)
+      case TBinary =>
+        val a = new Array[AnyRef](n)
+        var i = 0
+        while i < n do
+          val len = buf.getInt()
+          if len >= 0 then
+            val b = new Array[Byte](len)
+            buf.get(b)
+            a(i) = Blob.wrap(b)
+          i += 1
+        ObjVec(t, a, nulls)
+      case TAny =>
+        val len    = buf.getInt()
+        val values = SpillValues.decode(buf.array(), buf.arrayOffset() + buf.position(), len, n)
+        skip(buf, len)
+        ObjVec(t, values, nulls)
       case TBigDec =>
         val a = new Array[AnyRef](n)
         var i = 0

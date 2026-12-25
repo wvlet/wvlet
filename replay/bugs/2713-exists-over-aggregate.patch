@@ -1,7 +1,9 @@
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+index 1b117c52e..b6086a1f2 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
-@@ -354,7 +354,7 @@
-       b.join(p, body, kind, lk, rk, res.reduceOption((x, y) => AndExpr(x, y)), buildLeft)
+@@ -532,7 +532,7 @@ trait PlannerSubqueries:
+       case _ =>
      s match
        case SubqueryConjunct.Exists(sub, negate)
 -          if alwaysExists(sub, items, correlated, outer, innerSchema) =>

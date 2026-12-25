@@ -1,0 +1,12 @@
+-- L1: keep the values of the profiles outside the scope, replace the scope's with the finalized
+-- ones (dropping the profiles merged away)
+flow cdp_attributes_incremental = {
+  stage scope = from cdp.main.attribute_scope
+  stage kept = from cdp.main.profile_attributes_computed as c
+    | left join scope as s on c.profile_id = s.profile_id
+    | where s.profile_id is null
+    | select c.profile_id, c.attribute, c.num_value, c.text_value
+  stage computed = from cdp.main.attributes_finalized
+  stage next_computed = merge kept, computed
+  stage publish_computed = from next_computed save to cdp.main.profile_attributes_computed
+}

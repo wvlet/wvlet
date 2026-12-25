@@ -87,6 +87,106 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "all").size shouldBe 3
   }
 
+  test("route the rows of every case that names the same target to it") {
+    val (flow, ctx) = compileFlow("""flow SameTargetRouteFlow = {
+        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
+        |  stage gate = from src | route {
+        |    case _.c = 'us' -> na
+        |    case _.c = 'jp' -> other
+        |    case _.c = 'ca' -> na
+        |    case _.c = 'mx' -> na
+        |    else -> other
+        |  }
+        |  stage na = from gate | select id
+        |  stage other = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "na").map(_("id")).toSet shouldBe Set[Any](1L, 2L, 4L)
+    stageRows(result, "na").size shouldBe 3
+    stageRows(result, "other").map(_("id")).toSet shouldBe Set[Any](3L, 5L)
+    stageRows(result, "other").size shouldBe 2
+  }
+
+  test("route a row whose condition is null to the next matching case or else") {
+    val (flow, ctx) = compileFlow("""flow NullRouteFlow = {
+        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
+        |  stage gate = from src | route {
+        |    case _.age >= 18 -> adult
+        |    case _.c = 'd' -> special
+        |    else -> minor
+        |  }
+        |  stage adult = from gate | select id
+        |  stage special = from gate | select id
+        |  stage minor = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "adult").map(_("id")).toSet shouldBe Set[Any](1L)
+    stageRows(result, "adult").size shouldBe 1
+    stageRows(result, "special").map(_("id")).toSet shouldBe Set[Any](4L)
+    stageRows(result, "special").size shouldBe 1
+    stageRows(result, "minor").map(_("id")).toSet shouldBe Set[Any](2L, 3L)
+    stageRows(result, "minor").size shouldBe 2
+  }
+
+  test("route each row once when percentages, conditions, and null keys mix") {
+    val (flow, ctx) = compileFlow("""flow MixedRouteFlow = {
+        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
+        |  stage gate = from src | route by k {
+        |    case _.id = 5 -> pinned
+        |    case 50 -> a
+        |    case 20 -> b
+        |    case 10 -> a
+        |    case 20 -> b
+        |  }
+        |  stage pinned = from gate | select id
+        |  stage a = from gate | select id
+        |  stage b = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    stageRows(result, "pinned").map(_("id")).toSet shouldBe Set[Any](5L)
+    stageRows(result, "pinned").size shouldBe 1
+    stageRows(result, "a").map(_("id")).toSet shouldBe Set[Any](1L, 3L)
+    stageRows(result, "a").size shouldBe 2
+    stageRows(result, "b").map(_("id")).toSet shouldBe Set[Any](2L, 4L, 6L)
+    stageRows(result, "b").size shouldBe 3
+  }
+
+  test("call methods on the input columns in a sensor condition") {
+    val (flow, ctx) = compileFlow("""flow EngineSensorMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
+        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    stageRows(result, "gate").size shouldBe 2
+    stageRows(result, "bare").size shouldBe 2
+  }
+
+  test("call methods on the input columns in route cases") {
+    val (flow, ctx) = compileFlow("""flow EngineRouteMethodFlow = {
+        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
+        |  stage gate = from src | route {
+        |    case _.s.upper = 'AB' -> hit
+        |    else -> miss
+        |  }
+        |  stage hit = from gate | select id
+        |  stage miss = from gate | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    stageRows(result, "hit").map(_("id")) shouldBe Seq(1L)
+    stageRows(result, "miss").map(_("id")) shouldBe Seq(2L)
+  }
+
   test("record stage row counts and timings on the engine") {
     val registry    = FlowRunRegistry(Files.createTempDirectory("wv-engine-flow-rows"))
     val (flow, ctx) = compileFlow("""flow EngineRowsFlow = {
@@ -166,6 +266,7 @@ class EngineFlowExecutorTest extends UniTest:
         )
       )
     )
+    registry.save(past) shouldBe true
     val resumed = FlowExecutor(engine, workEnv, registry = Some(registry)).execute(
       flow,
       resumeFrom = Some(past)
@@ -253,16 +354,22 @@ class EngineFlowExecutorTest extends UniTest:
   test("deliver run notifications on the engine") {
     val sink        = RecordingSink("test_notify")
     val (flow, ctx) = compileFlow(
-      """flow EngineNotifyFlow with { on_finish: activate('test_notify') } = {
+      """flow EngineNotifyFlow with { timezone: 'Asia/Tokyo', on_finish: activate('test_notify') } = {
         |  stage src = from [[1]] as t(id)
         |}""".stripMargin
     )
     given Context = ctx
-    val result    = FlowExecutor(engine, workEnv, activationSinks = List(sink)).execute(flow)
+    val result    = FlowExecutor(engine, workEnv, activationSinks = List(sink)).execute(
+      flow,
+      runTime = Some(java.time.ZonedDateTime.parse("2026-07-01T02:00:00+09:00[Asia/Tokyo]"))
+    )
     result.isSuccess shouldBe true
     sink.delivered.size shouldBe 1
     val rows = sink.delivered.head._2
     rows.size shouldBe 1
+    rows.head shouldContain "\"run_state\":\"success\""
+    rows.head shouldContain "\"run_time\":\"2026-07-01"
+    rows.head shouldContain "02:00:00"
     rows.head shouldContain "\"stage\":\"src\""
     rows.head shouldContain "\"state\":\"success\""
   }
@@ -394,16 +501,41 @@ class EngineFlowExecutorTest extends UniTest:
     e.getMessage shouldContain "stg_orders"
   }
 
-  test("report view models as not supported on the engine") {
-    val dir = project("models.wv" -> """model v with { materialized: 'view', alias: 'eb_view' } = {
+  test("inline view models into the models that read them on the engine") {
+    val dir = project(
+      "models.wv" -> """model iv_src with { materialized: 'view', alias: 'iv_src' } = {
+          |  from [[1], [2], [3]] as t(id)
+          |}
+          |
+          |model iv_big with { materialized: 'table', alias: 'iv_big' } = {
+          |  from iv_src
+          |  where id > 1
+          |}
+          |""".stripMargin
+    )
+    val (plan, result) = buildOn(Profile.defaultWvletProfile, dir)
+    plan.graph.inlinedViews shouldBe List("iv_src")
+    result.hasError shouldBe false
+    result.stageResults.map(_.name) shouldBe List("iv_big")
+    intercept[WvletLangException] {
+      buildOn(Profile.defaultWvletProfile, dir, List("iv_src"))
+    }.getMessage shouldContain "iv_src is a view model, which the wvlet engine inlines"
+  }
+
+  test("reject a read of an inlined view by its relation name") {
+    val dir = project(
+      "models.wv" -> """model rv_src with { materialized: 'view', alias: 'rv_src' } = {
           |  from [[1]] as t(id)
           |}
-          |""".stripMargin)
-    val (_, result) = buildOn(Profile.defaultWvletProfile, dir)
-    result.hasError shouldBe true
-    val message = result.stageResult("v").get.error.get.getMessage
-    message shouldContain "not supported by the wvlet engine"
-    message shouldContain "-t duckdb"
+          |
+          |model rv_read with { materialized: 'table', alias: 'rv_read' } = {
+          |  from main.rv_src
+          |}
+          |""".stripMargin
+    )
+    intercept[WvletLangException] {
+      buildOn(Profile.defaultWvletProfile, dir)
+    }.getMessage shouldContain "Read it as `from rv_src`"
   }
 
 end EngineFlowExecutorTest

@@ -1,0 +1,39 @@
+-- L1, after the unification passes over the touched graph: each key's component is its
+-- representative's canonical id (a representative outside the graph keeps itself). identity_changes
+-- lists the keys whose component changed, identity_rebuilt the rebuilt components and the profiles
+-- they became, and identity_conflicts the touched edges whose ends still disagree.
+flow cdp_identity_incremental_finish = {
+  stage graph = from cdp.main.unify_graph
+  stage nodes = from cdp.main.unify_nodes
+  stage seed_edges = from cdp.main.unify_seed_edges
+  stage rebuilt_ids = from cdp.main.unify_rebuilt_ids
+  stage labels = from graph
+    | group by follower
+    | agg leader.min as label
+  stage next_nodes = from nodes as m
+    | left join labels as l on m.rep = l.follower
+    | select m.key_type, m.key_value, m.node, m.old_component_id, m.rebuilt,
+        if l.label is null then m.rep else l.label as component_id
+  stage next_map = from next_nodes
+    | select key_type, key_value, node, component_id
+  stage conflicts = from seed_edges as e
+    | join labels as a on e.follower = a.follower
+    | join labels as b on e.leader = b.follower
+    | where a.label != b.label
+    | select e.follower as src, e.leader as dst
+  stage changes = from next_nodes
+    | where old_component_id != component_id
+    | select node, old_component_id, component_id
+  stage rebuilt_profiles = from rebuilt_ids
+    | select component_id as profile_id
+    concat {
+      from next_nodes
+      | where rebuilt
+      | select component_id as profile_id
+    }
+    | select distinct profile_id
+  stage publish_map = from next_map save to cdp.main.identity_map
+  stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
+  stage publish_changes = from changes save to cdp.main.identity_changes
+  stage publish_rebuilt = from rebuilt_profiles save to cdp.main.identity_rebuilt
+}

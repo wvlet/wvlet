@@ -1,0 +1,15 @@
+-- A transaction block on an OLTP store: one transaction, reading its own writes
+
+append to app.ledger { from [[1, 1, 100]] as t(id, account, amount) }
+
+transaction {
+  append to app.ledger { from [[2, 1, -30], [3, 2, 30]] as t(id, account, amount) }
+  from app.ledger where account = 1
+  agg amount.sum as total
+  test _.rows should be [[70]]
+}
+
+from app.ledger
+select id, amount
+order by id
+test _.rows should be [[1, 100], [2, -30], [3, 30]]

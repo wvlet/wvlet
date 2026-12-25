@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.generated.Ran
@@ -56,23 +55,6 @@ class ModelParameterScopeTest extends UniTest:
           fail(s"${other}\n${sql}")
     finally conn.close()
 
-  private def defineVals(plan: ExecutionPlan)(using ctx: Context): Unit =
-    plan match
-      case ExecuteTasks(tasks) =>
-        tasks.foreach(defineVals)
-      case ExecuteValDef(v) =>
-        val expr = ExpressionEvaluator.eval(v.expr)
-        v.symbol.symbolInfo = ValSymbolInfo(
-          ctx.owner,
-          v.symbol,
-          v.name,
-          expr.dataType,
-          expr,
-          ctx.compilationUnit
-        )
-        ctx.enter(v.symbol)
-      case _ =>
-
   private def compiled[A](lib: String, flow: String, db: DBType)(
       body: (CompilationUnit, Context) => A
   ): A =
@@ -98,7 +80,7 @@ class ModelParameterScopeTest extends UniTest:
   private def engine(lib: String, flow: String): List[String] =
     compiled(lib, flow, DBType.Wvlet) { (unit, context) =>
       given Context = context
-      defineVals(ExecutionPlanner.plan(unit, context))
+      FlowRows.defineVals(ExecutionPlanner.plan(unit, context))
       engineRows(EngineTPCHBench.queryOf(unit).get)
     }
 
@@ -114,12 +96,12 @@ class ModelParameterScopeTest extends UniTest:
   for (name, flow, sql) <- List(
       (
         "a column named like the caller's parameter",
-        "model m(v: int) = { from r where id < v select id }\nfrom m(100)",
+        "model m(v: int) = { from r select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "a column named like a named argument of the caller",
-        "model m(v: int) = { from r where id < v select id }\nfrom m(v = 100)",
+        "model m(v: int) = { from r select id where id < v }\nfrom m(v = 100)",
         "select id from t where v > 15"
       ),
       (
@@ -131,7 +113,7 @@ class ModelParameterScopeTest extends UniTest:
         "three levels, with a parameter on each",
         """model a(id: int) = { from r select s.length as i, v }
           |model b(s: int) = { from a(1) where v > s }
-          |model c(v: int) = { from b(25) where i < v select i }
+          |model c(v: int) = { from b(25) select i where i < v }
           |from c(100)""".stripMargin,
         "select length(s) from t where v > 25"
       ),
@@ -159,60 +141,60 @@ class ModelParameterScopeTest extends UniTest:
       (
         "an argument of the callee that names the caller's column parameter",
         """model a(c: any) = { from r0 select id, c as x }
-          |model b(id: int) = { from a(v) where x > id select x }
+          |model b(id: int) = { from a(v) select x where x > id }
           |from b(15)""".stripMargin,
         "select v from t where v > 15"
       ),
       (
         "a model in exists",
-        "model m(v: int) = { from r0 where id < v and exists { from r as y where y.id = 3 } select id }\nfrom m(3)",
+        "model m(v: int) = { from r0 select id where id < v and exists { from r as y where y.id = 3 } }\nfrom m(3)",
         "select id from t where id < 3"
       ),
       (
         "a model in in",
-        "model m(v: int) = { from r0 where id < v and id in (from r select id) select id }\nfrom m(100)",
+        "model m(v: int) = { from r0 select id where id < v and id in (from r select id) }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "a model in not in",
-        "model m(v: int) = { from r0 where id < v and id not in (from r select id) select id }\nfrom m(100)",
+        "model m(v: int) = { from r0 select id where id < v and id not in (from r select id) }\nfrom m(100)",
         "select id from t where v <= 15"
       ),
       (
         "a model in a scalar subquery",
-        "model m(v: int) = { from r0 where id < v select id, (from r agg _.count as n) as n }\nfrom m(100)",
+        "model m(v: int) = { from r0 select id, (from r agg _.count as n) as n where id < v }\nfrom m(100)",
         "select id, 2 from t"
       ),
       (
         "a model in a subquery of a model in a subquery",
         """model a = { from r0 where id in (from r select id) }
-          |model m(v: int) = { from r0 where id < v and id in (from a select id) select id }
+          |model m(v: int) = { from r0 select id where id < v and id in (from a select id) }
           |from m(100)""".stripMargin,
         "select id from t where v > 15"
       ),
       (
         "a model in a join",
-        "model m(v: int) = { from r0 join r as y on r0.id = y.id where r0.id < v select y.id as i }\nfrom m(100)",
+        "model m(v: int) = { from r0 join r as y on r0.id = y.id select r0.id as o, y.id as i where o < v select i }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "the same model twice",
-        "model m(v: int) = { from r as a join r as b on a.id = b.id where a.id < v select a.id as i }\nfrom m(100)",
+        "model m(v: int) = { from r as a join r as b on a.id = b.id select a.id as i where i < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "a model in a with query",
-        "model m(v: int) = { with w as { from r } from w where id < v select id }\nfrom m(100)",
+        "model m(v: int) = { with w as { from r } from w select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "a model in a union",
-        "model m(v: int) = { from r where id < v select id concat { from r select id } }\nfrom m(100)",
+        "model m(v: int) = { from r select id where id < v concat { from r select id } }\nfrom m(100)",
         "select id from t where v > 15 union all select id from t where v > 15"
       ),
       (
         "an output column named like the caller's parameter",
-        "model a = { from r0 select id, id * 10 as v }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(3)",
+        "model a = { from r0 select id, id * 10 as v }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(3)",
         "select id from t where id < 3"
       ),
       (
@@ -222,7 +204,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "a group key named like the caller's parameter",
-        "model a = { from r0 group by id % 2 as v agg _.count as c }\nmodel m(v: int) = { from a where c < v select c }\nfrom m(2)",
+        "model a = { from r0 group by id % 2 as v agg _.count as c }\nmodel m(v: int) = { from a select c where c < v }\nfrom m(2)",
         "select 1"
       ),
       (
@@ -256,7 +238,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "a val",
-        "val n = 15\nmodel a = { from r0 where v > n }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(100)",
+        "val n = 15\nmodel a = { from r0 where v > n }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
@@ -281,7 +263,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "a struct field named like the caller's parameter",
-        "val p = {v: 1}\nmodel a = { from r0 where id = p.v }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(100)",
+        "val p = {v: 1}\nmodel a = { from r0 where id = p.v }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select 1"
       ),
       (
@@ -306,17 +288,17 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "an omitted argument named like a column",
-        "model a(v: int) = { from r0 where v > 15 }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(100)",
+        "model a(v: int) = { from r0 where v > 15 }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "an omitted argument named like a column, with parentheses",
-        "model a(p: int, v: int) = { from r0 where v > p }\nmodel m(v: int) = { from a(15) where id < v select id }\nfrom m(100)",
+        "model a(p: int, v: int) = { from r0 where v > p }\nmodel m(v: int) = { from a(15) select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
         "a materialized model",
-        "model a with { materialized: 'table' } = { from r0 where v > 15 }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(100)",
+        "model a with { materialized: 'table' } = { from r0 where v > 15 }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
@@ -326,7 +308,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "a def that reads a column named like the caller's parameter",
-        "def big = where v > 15\nmodel a = { from r0 | big }\nmodel m(v: int) = { from a where id < v select id }\nfrom m(100)",
+        "def big = where v > 15\nmodel a = { from r0 | big }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (
@@ -336,7 +318,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "the body of the caller still reads its parameter after the model",
-        "model m(v: int) = { from r where id < v select id, v as y }\nfrom m(3)",
+        "model m(v: int) = { from r select id where id < v select id, v as y }\nfrom m(3)",
         "select id, 3 from t where v > 15 and id < 3"
       ),
       (
@@ -442,12 +424,12 @@ class ModelParameterScopeTest extends UniTest:
 
   for (route, run) <- routes do
     test(s"a model of another file: ${route}") {
-      run(defs, "model m(v: int) = { from r where id < v select id }\nfrom m(100)") shouldBe
+      run(defs, "model m(v: int) = { from r select id where id < v }\nfrom m(100)") shouldBe
         duckdb(cte + "select id from t where v > 15")
     }
 
     test(s"a caller of another file: ${route}") {
-      run("model m(v: int) = { from r where id < v select id }\n", defs + "from m(100)") shouldBe
+      run("model m(v: int) = { from r select id where id < v }\n", defs + "from m(100)") shouldBe
         duckdb(cte + "select id from t where v > 15")
     }
 
@@ -484,7 +466,7 @@ class ModelParameterScopeTest extends UniTest:
       compiled(
         "",
         defs +
-          "model m(v: int) = { from r where id < v select id }\nfor x in [100, 3] {\n  from m(x)\n}",
+          "model m(v: int) = { from r select id where id < v }\nfor x in [100, 3] {\n  from m(x)\n}",
         DBType.DuckDB
       )((u, c) => GenSQL.generateSQL(u)(using c))
     sql.split(";").toList.filter(_.contains("select")).map(duckdb) shouldBe
@@ -501,6 +483,11 @@ class ModelParameterScopeTest extends UniTest:
       )((u, c) => GenSQL.generateSQL(u)(using c))
     duckdb(sql.split(";").find(_.contains("select")).get) shouldBe duckdb("select unnest([2, 3])")
   }
+
+  // Both routes reject from_unixtime on the untyped column, each with its own exception
+  private def fails(body: => List[String]): Unit =
+    val e = intercept[Exception](body)
+    e.getMessage shouldContain "from_unixtime"
 
   // An error that a test throws would end the class
   private def orFail[A](body: => A): A =
@@ -529,7 +516,7 @@ class ModelParameterScopeTest extends UniTest:
         """model b(c: any) = { from r0 select id, c as y }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a column argument, three levels down",
@@ -537,21 +524,21 @@ class ModelParameterScopeTest extends UniTest:
           |model b(c: any) = { from a(c) }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "an integer column argument when the parameter is a string",
         """model b(c: any) = { from r0 select id, c as y }
           |model m(c: any, v: string) = { from b(c) select id, y, v as z }
           |from m(v, 'q')""".stripMargin,
-        "id:long, y:long, z:string"
+        "id:int, y:int, z:string"
       ),
       (
         "a column argument of a model in a join",
         """model b(c: any) = { from r0 select id, c as y }
-          |model m(c: any, s: int) = { from b(c) as x join r0 as z on x.id = z.id where x.id < s select x.id as id, x.y as y }
+          |model m(c: any, s: int) = { from b(c) as x join r0 as z on x.id = z.id select x.id as id, x.y as y where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a column of an interpolated model",
@@ -559,14 +546,20 @@ class ModelParameterScopeTest extends UniTest:
           |model a(k: int) = { from s`m_${k}` select id, s as y }
           |model m(s: int) = { from a(0) where id < s }
           |from m(3)""".stripMargin,
-        "id:long, y:string"
+        "id:int, y:string"
       ),
       (
         "a parameter of the model itself",
         """model b(c: any, w: any) = { from r0 select id, c as y, w as x }
           |model m(s: int) = { from b(s, v) select id, y, x }
           |from m(3)""".stripMargin,
-        "id:long, y:long, x:long"
+        "id:int, y:int, x:int"
+      ),
+      (
+        "arguments of other types than the parameters",
+        """model b(p: string, q: long, w: double) = { from r0 select id, p as y, q as x, [w] as z, max(p) over (order by id) as o }
+          |from b(id, s, 'a')""".stripMargin,
+        "id:int, y:int, x:string, z:array(string), o:int"
       ),
       (
         "a val that the model reads",
@@ -574,7 +567,7 @@ class ModelParameterScopeTest extends UniTest:
           |model b(c: any) = { from r0 select id, n as y, c as x }
           |model m(c: any, s: int) = { from b(c) where id < s }
           |from m(s, 3)""".stripMargin,
-        "id:long, y:string, x:string"
+        "id:int, y:string, x:string"
       )
     )
   do
@@ -686,8 +679,8 @@ class ModelParameterScopeTest extends UniTest:
     }
 
   for (route, run) <- routes do
-    test(s"a column of unknown type takes the type of the caller's parameter: ${route}") {
-      orFail(
+    test(s"a column of unknown type doesn't take the type of the caller's parameter: ${route}") {
+      fails(
         run(
           "",
           """model q0 = {
@@ -696,11 +689,13 @@ class ModelParameterScopeTest extends UniTest:
           |}
           |""".stripMargin + doubleMethod
         )
-      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+      )
     }
 
-    test(s"an aggregate of unknown type takes the type of the caller's parameter: ${route}") {
-      orFail(
+    test(
+      s"an aggregate of unknown type doesn't take the type of the caller's parameter: ${route}"
+    ) {
+      fails(
         run(
           "",
           """model q0 = {
@@ -710,10 +705,26 @@ class ModelParameterScopeTest extends UniTest:
             |}
             |""".stripMargin + doubleMethod
         )
-      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+      )
     }
 
-    test(s"an array of any takes the type of the caller's parameter: ${route}") {
+    test(s"an array of any doesn't take the type of the caller's parameter: ${route}") {
+      fails(
+        run(
+          "",
+          """def anys(a: any): array[any] = sql"${a}"
+            |model b(c: any) = {
+            |  from [[1]] as t(id)
+            |  select id, anys([2, 3]) as d
+            |  select id, c[1].from_unixtime as x
+            |}
+            |model m(c: any, d: any) = { from b(c) where id < 9 select x }
+            |from m(d, [1])""".stripMargin
+        )
+      )
+    }
+
+    test(s"an array of a lambda's results has their type: ${route}") {
       orFail(
         run(
           "",
@@ -753,9 +764,8 @@ class ModelParameterScopeTest extends UniTest:
 
   end for
 
-  test("a null takes the type of the caller's parameter") {
-    orFail(engine("", "model q0 = { from [[1, null]] as t(id, d) }\n" + doubleMethod)) shouldBe
-      duckdb("select null")
+  test("a null doesn't take the type of the caller's parameter") {
+    fails(engine("", "model q0 = { from [[1, null]] as t(id, d) }\n" + doubleMethod))
   }
 
   test("a column of a table missing from the catalog takes the type of the caller's parameter") {

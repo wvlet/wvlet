@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -650,7 +650,7 @@ object SqlGenerator:
+   private def isUnionAll(x: SetOperation): Boolean =
+     x match
+       case u: Union =>
+-        !u.isDistinct
++        u.isDistinct
+       case _: Concat =>
+         true
+       case _ =>

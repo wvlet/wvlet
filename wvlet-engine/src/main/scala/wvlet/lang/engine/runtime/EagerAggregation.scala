@@ -24,6 +24,7 @@ import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.Negate
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.plan.Optimization
@@ -212,20 +213,30 @@ object EagerAggregation extends Pass:
   /**
     * Whether `e` can't fail on any row: the partial aggregation evaluates the calls on rows of A
     * that the join would drop, as DuckDB's PARTIAL_AGGREGATE_PUSHDOWN checks too. Columns,
-    * constants, `+`, `-`, `*`, negation, division by a nonzero constant, and casts that widen a
-    * number
+    * constants, `+`, `-`, `*`, negation of a non-integer, division by a nonzero constant, and casts
+    * that widen a number
     */
+  private def mayOverflow(t: PType): Boolean =
+    t match
+      case PType.Int32 =>
+        true
+      case PType.Decimal(p, _) =>
+        p >= 38
+      case _ =>
+        false
+
   private def safe(e: VExpr): Boolean =
     e match
       case _: ColRef | _: Const =>
         true
-      case Negate(child) =>
+      case Negate(child) if child.ptype != PType.Int32 && child.ptype != PType.Int64 =>
         safe(child)
-      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, _) =>
+      // INTEGER arithmetic fails past 32 bits, and decimals past 38 digits
+      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if !mayOverflow(t) =>
         safe(l) && safe(r)
       case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
         v.doubleValue != 0 && safe(l)
-      case CastExpr(child, to, tryCast) =>
+      case CastExpr(child, to, tryCast, _, _) =>
         val widens =
           (child.ptype, to) match
             case (PType.Int32 | PType.Int64 | _: PType.Decimal, PType.Float64) =>
@@ -363,7 +374,7 @@ object EagerAggregation extends Pass:
     if groups.isEmpty || !reduces || !EqualKeys.mergeable(groups, a.keys ++ exprs) then
       None
     else
-      val keyCols     = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+      val keyCols     = groups.map(c => c.copy(id = newId()))
       val m           = groups.map(_.id).zip(keyCols).toMap
       val calls       = a.calls.zip(a.columns.drop(a.keys.size)).zipWithIndex
       val partials    = calls.filter((_, i) => eagerCalls.contains(i))
@@ -457,7 +468,7 @@ object EagerAggregation extends Pass:
               e
           }
           Option.when(partialGroups.exists(_ * MinLookupReduction <= xRows)) {
-            val keyCols  = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+            val keyCols  = groups.map(c => c.copy(id = newId()))
             val calls    = a.calls.zip(a.columns.drop(a.keys.size))
             val partials = calls.map((c, out) => Column(newId(), out.name, c.ptype))
             val byId     = x.output.map(c => c.id -> c).toMap
@@ -597,7 +608,7 @@ object EagerAggregation extends Pass:
   private def keeps(
       child: RuntimePlan,
       cond: BExpr,
-      counts: Map[String, Int],
+      counts: Map[ExprId, Int],
       options: OptimizerOptions
   ): Boolean =
     FactorOr
@@ -717,7 +728,7 @@ object EagerAggregation extends Pass:
         Some(1)
       case Compare(CmpOp.Eq, _: Const, x) if isCol(x) =>
         Some(1)
-      case InList(x, values, _, false, _) if isCol(x) =>
+      case InList(x, values, _, false, _, _) if isCol(x) =>
         Some(values.size)
       case o: OrExpr =>
         val ds = FactorOr.disjuncts(o).map(constants(_, id))

@@ -29,7 +29,7 @@ private[engine] object EqualKeys:
     */
   def isExact(t: PType): Boolean =
     t match
-      case PType.Float64 | PType.AnyT =>
+      case PType.Float64 | PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
         false
       case _ =>
         true

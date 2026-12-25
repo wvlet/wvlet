@@ -1,0 +1,126 @@
+-- AOT cache training workload of add-jlink-runtime.sh: generated rows through common engine paths
+from [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as a(x)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as b(y)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as c(z)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as d(u)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as e(v)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as f(w)
+select (x + 10 * y + 100 * z + 1000 * u + 10000 * v + 100000 * w)::long as k
+save to 'aot-training.parquet'
+
+from 'aot-training.parquet'
+add k::string as s
+add s.to_utf8.sha256 as h
+add h.substring(1, 8).from_big_endian_64.xor(h.substring(9, 8).from_big_endian_64) as id
+add s.length as len
+add s.substring(1, 2) + '-' + (k % 10)::string as tag
+agg _.count as n, id.max as mx, id.min as mn, len.sum as total, tag.max as tmax
+
+from 'aot-training.parquet'
+add k::string.to_utf8.sha256 as h
+add h.substring(1, 8).from_big_endian_64 as id
+agg _.count as n, id.max as mx
+
+from 'aot-training.parquet'
+add k % 97 as g, k * 2 as d, k / 3.0 as r
+group by g
+agg _.count as n, d.sum as ds, r.avg as ra
+order by g
+limit 3
+
+from 'aot-training.parquet'
+add (k % 13 * 3 + k % 7) / 2.0 as r
+add ((k % 16 - k % 8) / 8)::int + k % 5 * 2 as q
+agg r.sum as rs, q.sum as qs, (r * 2 - q).max as m
+
+from 'aot-training.parquet' as a
+join {
+  from 'aot-training.parquet' select k, k * 3 as m
+} as b on a.k = b.k
+where a.k % 3 = 0
+agg _.count as n, b.m.max as mm
+
+from 'aot-training.parquet'
+where k < 2000
+select k, k % 5 as p, case k % 3 when 0 then 'a' when 1 then 'b' else 'c' as c
+order by k desc
+limit 3
+
+from 'aot-training.parquet'
+add case when k % 7 = 0 then null else k % 100 as m
+add case k % 5 when 0 then 1 when 1 then 3 when 2 then 5 else 0 as sw
+add case k % 4 when 0 then m * 2 when 1 then m + 1 when 2 then -m else k % 3 as sv
+add coalesce(m, k % 11, 0) + k % 3 as c
+add case when (k % 3 = 0 and m > 10) or not (k / 2.0 < 100.0) or m is null then 1 else 0 as b
+where (k % 9 + k % 4) * 2 > 3
+agg _.count as n, sw.sum as s1, sv.sum as s2, c.sum as s3, b.sum as s4
+
+from 'aot-training.parquet'
+add (k::string).sha256 as h
+add case h.substring(1, 1) when '0' then 0 when '1' then 1 when 'a' then 10 when 'f' then 15 else 7 as d
+add case (k % 5)::string when '0' then 'zero' when '10' then 'ten' when 'é' then 'e' else 'x' as w
+add d::string + '-' + w + '-' + h.md5.substring(2, 3) + h.sha1.substring(-2, 2) as out
+add k::string.to_utf8.sha256 as b
+add b.substring(1, 8).from_big_endian_64.xor(b.substring(9, 8).from_big_endian_64) as id
+add case when coalesce(case when k % 3 = 0 then null else w, 'n') = 'ten' or (k % 7)::string in ('1', '2') then 1 else 0 as t
+where substring(h, 2, 1) != 'z'
+agg _.count as n, out.max as mx, id.min as mn, d.sum as ds, t.sum as ts
+
+from 'aot-training.parquet'
+add (k::string).sha256 as h
+add ((h.substring(1, 1) + h.substring(2, 1)).length * 3 + (h.substring(1, 1) + h.substring(2, 1)).length) % 7 as a
+add ((k % 16 - k % 8) / 8 + (k % 16 - k % 8) / 4)::int::string + '-' + ((k % 4 - k % 2) / 2)::string as p
+group by k % 10
+agg _.count as n, a.sum as s, p.max as pm, (k % 3 * 2 + k % 5).sum as t, k.count_if(k % 7 + k % 3 > 2) as c
+
+from 'aot-training.parquet'
+add k::string.to_utf8 as u
+add (k % 97)::string + '-' + (k % 13)::string as s
+agg _.count as n, u.max as umx, u.min as umn, s.max as smx, s.min as smn
+
+from 'aot-training.parquet'
+add ' Ab-' + (k % 97)::string + case k % 3 when 0 then 'é ' else ' ' as s
+add s.upper.trim as t
+add if s.ltrim.starts_with('ab') or s.like('%é%') then s.replace('Ab', 'x').length else s.rtrim.lower.length as l
+agg _.count as n, t.max as tmx, l.sum as ls
+
+from 'aot-training.parquet'
+add date_add('day', k % 40000 - 20000, cast('2000-01-01' as date)) as d
+add to_timestamp(k * 7919 - 1000000000) as t
+add year(d) * 10000 + month(d) * 100 + day(d) + date_part('dow', d) as p
+add hour(t) * 60 + minute(t) + date_part('doy', t) as q
+agg _.count as n, p.sum as ps, q.sum as qs
+
+from 'aot-training.parquet'
+where k < 5000
+select k, (k % 6 + k % 4).sum over (partition by k % 10 order by k rows[-2,0]) as w
+order by k
+limit 3
+
+from 'aot-training.parquet' as a
+where k < 20000
+join {
+  from 'aot-training.parquet' where k < 20000 select k * 2 as m
+} as b on (a.k % 7) * 2 + a.k = b.m % 9000 + 1
+select a.k, b.m
+order by (a.k % 11) * 3 + a.k desc, b.m % 5 + b.m
+limit 3
+
+-- Text files that add-jlink-runtime.sh writes, larger than a part, so that they are read in parts
+from 'aot-training.csv'
+agg _.count as n, k.sum as ks, price.sum as ps
+
+from 'aot-training.csv'
+group by name
+agg _.count as n, price.avg as pa, day.max as dm
+order by name
+limit 3
+
+from 'aot-training.jsonl'
+agg _.count as n, k.sum as ks, price.sum as ps
+
+from 'aot-training.jsonl'
+group by item.name as name
+agg _.count as n, price.avg as pa
+order by name
+limit 3

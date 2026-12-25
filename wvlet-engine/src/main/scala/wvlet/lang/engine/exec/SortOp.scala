@@ -45,7 +45,7 @@ class SortOp(
   override protected def details =
     s"(${keys
         .map(k =>
-          s"${k.expr.sig}${
+          s"${k.expr.display}${
               if k.ascending then
                 ""
               else
@@ -54,7 +54,7 @@ class SortOp(
         )
         .mkString(", ")}${limit.map(l => s", limit=${l}").getOrElse("")})"
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = sortAll()
     if result.hasNext then

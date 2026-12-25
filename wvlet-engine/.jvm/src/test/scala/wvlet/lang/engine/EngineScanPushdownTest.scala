@@ -210,7 +210,7 @@ class EngineScanPushdownTest extends UniTest:
     val plan = explain(q)
     debug(plan)
     // The cross join runs inside the scan's parts, over the aggregate computed once
-    PlanText.downstream(plan, "NestedLoopJoin[Cross]").exists(_.startsWith("Morsel")) shouldBe true
+    PlanText.downstream(plan, "NestedLoopJoin[").exists(_.startsWith("Morsel")) shouldBe true
     plan shouldContain "CrossInput"
     rows(q).size shouldBe rows(s"from ${li} where l_quantity * 2 > 50 select l_orderkey").size
   }

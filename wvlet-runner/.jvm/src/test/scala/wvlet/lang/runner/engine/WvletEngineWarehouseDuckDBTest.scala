@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -79,7 +80,11 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
 
   // The rows DuckDB reads from a warehouse table, or None when the extension can't be loaded
   // (no network to download it)
-  private def duckdb(table: String, orderBy: String = "1"): Option[Seq[Seq[Any]]] =
+  private def duckdb(table: String, orderBy: String = "1"): Option[Seq[Seq[Any]]] = duckdbQuery(
+    s"select * from iceberg_scan('${warehouse}/${table}') order by ${orderBy}"
+  )
+
+  private def duckdbQuery(sql: String): Option[Seq[Seq[Any]]] =
     Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
       Using.resource(conn.createStatement()) { stmt =>
         val loaded =
@@ -92,9 +97,7 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
               warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
               false
         Option.when(loaded) {
-          val rs = stmt.executeQuery(
-            s"select * from iceberg_scan('${warehouse}/${table}') order by ${orderBy}"
-          )
+          val rs   = stmt.executeQuery(sql)
           val n    = rs.getMetaData.getColumnCount
           val rows = Seq.newBuilder[Seq[Any]]
           while rs.next() do
@@ -118,6 +121,20 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
       case other =>
         other
 
+  test("DuckDB reads only the columns of the last save to") {
+    run("""from [[1, 'a', 10], [2, 'b', 20]] as t(id, name, n)
+save to narrowed""")
+    run("""from [[3, 30], [4, 40]] as t(id, n)
+save to narrowed""")
+    check("main/narrowed", Seq(Seq(3L, 30L), Seq(4L, 40L)))
+    // A column that comes back has none of its old values
+    run("""from [['c', 5]] as t(name, id)
+save to narrowed""")
+    run("""from [[6]] as t(id)
+append to narrowed""")
+    check("main/narrowed", Seq(Seq("c", 5L), Seq(null, 6L)))
+  }
+
   test("DuckDB reads saved and appended tables") {
     run("""from [[1, 'a'], [2, 'b']] as t(id, name)
           |save to items
@@ -128,6 +145,61 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
     run("""from [[9, 'z']] as t(id, name)
           |save to items""".stripMargin)
     check("main/items", Seq(Seq(9L, "z")))
+  }
+
+  test("DuckDB reads lists, structs and maps after every kind of write") {
+    def rows(ids: String) =
+      s"""from [${ids}] as t(id)
+         |select id, [id, null] as l, {a: id, d: ['2024-01-02'::date]} as s, map {"k": id} as m"""
+        .stripMargin
+    def expect(ids: Int*) =
+      val q =
+        s"""from nested
+                 |select id, l[1] as x, s.a as a, s.d[1]::string as d, m['k'] as k
+                 |order by id
+                 |test _.rows should be ${ids
+            .map(i => s"[${i}, ${i}, ${i}, '2024-01-02', ${i}]")
+            .mkString("[", ", ", "]")}""".stripMargin
+      run(q)
+      duckdbQuery(s"""select id, l::varchar, s::varchar, m::varchar
+           |from iceberg_scan('${warehouse}/main/nested') order by id""".stripMargin).foreach(
+        _.map(_.map(normalize)) shouldBe
+          ids.map(i =>
+            Seq(i.toLong, s"[${i}, NULL]", s"{'a': ${i}, 'd': [2024-01-02]}", s"{k=${i}}")
+          )
+      )
+    run(s"${rows("[1], [2]")}\nsave to nested")
+    expect(1, 2)
+    run(s"${rows("[3], [4]")}\nappend to nested")
+    expect(1, 2, 3, 4)
+    run("from nested where id = 2\ndelete")
+    expect(1, 3, 4)
+    run(s"${rows("[4], [5]")}\nappend to nested on id")
+    expect(1, 3, 4, 5)
+    run("reshape nested { add more: string }")
+    expect(1, 3, 4, 5)
+    run("reshape nested { exclude more }")
+    run("""table nested_copy = {
+          |  id: long
+          |  l: array[long]
+          |}
+          |create table nested_copy
+          |
+          |from nested select id, l
+          |append to nested_copy
+          |
+          |from nested_copy where l[1] = 3
+          |test _.size should be 1""".stripMargin)
+  }
+
+  test("reject a default value of a nested column") {
+    def rejected(q: String) =
+      intercept[WvletLangException](run(q)).getMessage shouldContain "can't have a default value"
+    rejected(
+      "table with_default = {\n  id: long\n  l: array[long] = 5\n}\ncreate table with_default"
+    )
+    run("table no_default = {\n  id: long\n  l: array[long]\n}\ncreate table no_default")
+    rejected("reshape no_default { set l = 5 }")
   }
 
   test("DuckDB reads copy-on-write deletes and keyed appends") {

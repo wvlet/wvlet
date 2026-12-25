@@ -41,9 +41,11 @@ import scala.util.Using
   * Replays the traces of the Lean model of moving a LEFT join above inner joins (formal/, exported
   * by `lake exe left-join-commute-traces`) against the shipped [[ReorderJoins]] pass
   * (`commute_left_joins`). The model proves that `(A ⟕ B) ⋈ C` has the rows of `(A ⋈ C) ⟕ B` when
-  * the inner join's condition reads no column of `B`. This test checks, for each traced query, that
-  * the optimized plan moves the LEFT join above the join with the third table exactly when the
-  * model does, and that the engine returns the model's rows.
+  * the inner join's condition reads no column of `B`, and that a condition over `A` and `B` alone
+  * may filter the moved join's rows instead (`commute_filtered_left_joins`). This test checks, for
+  * each traced query, that the optimized plan moves the LEFT join above the join with the third
+  * table exactly when the model does, and that the engine returns the model's rows. With a filter,
+  * the model only allows the move, which the engine makes when the other joins add no rows.
   */
 class LeftJoinCommuteConformanceTest extends UniTest:
   import RuntimePlan.*
@@ -152,7 +154,8 @@ class LeftJoinCommuteConformanceTest extends UniTest:
   }
 
   test("move a LEFT join above an inner join as the model does, and return the model's rows") {
-    cases.size shouldBe 14
+    cases.size shouldBe 26
+    var filteredMoves = 0
     for c <- cases do
       val moves = c("commutes") == JSONBoolean(true)
       // The WHERE binds into the conditions of the inner join tree, as in TPC-DS q80
@@ -164,7 +167,11 @@ class LeftJoinCommuteConformanceTest extends UniTest:
       val p = withQuery(query)(engine.runtimePlan(_))
       debug(s"${query}\n${p.explain}")
       try
-        leftJoinAbove(p) shouldBe moves
+        if !c.contains("filtered") then
+          leftJoinAbove(p) shouldBe moves
+        else if leftJoinAbove(p) then
+          moves shouldBe true
+          filteredMoves += 1
         sorted(rowsOf(query)) shouldBe sorted(rows(c("rows")))
       catch
         case e: Throwable =>
@@ -173,6 +180,7 @@ class LeftJoinCommuteConformanceTest extends UniTest:
           )
           throw e
     end for
+    (filteredMoves > 0) shouldBe true
   }
 
 end LeftJoinCommuteConformanceTest

@@ -146,4 +146,8 @@ class TpchSource private[catalog] (val table: String, gen: TpchGen) extends Gene
   // Tables of the same name at the same scale factor hold the same rows
   override def key: Any = ("tpch", gen.sf, table)
 
+  override def descriptor: Option[SourceDescriptor] = Some(
+    SourceDescriptor.Generated(BenchmarkCatalogs.Tpch, gen.sf, table)
+  )
+
 end TpchSource

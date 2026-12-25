@@ -1,0 +1,4 @@
+customer_id,lifecycle_stage,email_opt_in,push_opt_in,updated_at,received_at
+c006,,,false,2026-03-02 10:40:00,2026-03-02 10:41:00
+c004,active,true,,2026-03-02 11:20:00,2026-03-02 11:21:00
+c004,lapsing,,,2026-03-02 11:05:00,2026-03-02 11:40:00

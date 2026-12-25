@@ -1,0 +1,9 @@
+-- The follower and leader edges of the unification graph
+model cdp_auto_identity_leaders with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_ranks as r
+  | join cdp_auto_identity_ranks as l on r.row_id = l.row_id
+  | where l.pos = 1
+  | select distinct r.node as follower, l.node as leader
+}

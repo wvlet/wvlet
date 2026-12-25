@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.exec.NearestSpec
+import wvlet.lang.engine.exec.SearchSpec
+import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.AsOfOp
@@ -23,6 +26,7 @@ import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.Batch
@@ -37,9 +41,16 @@ import scala.collection.mutable
 case class ColumnId(value: Int):
   override def toString: String = s"#${value}"
 
-/** An output column of a runtime plan node */
-case class Column(id: ColumnId, name: String, ptype: PType, qualifiers: List[String] = Nil):
-  def toField: Field            = Field(name, ptype, qualifiers)
+/** An output column of a runtime plan node; `variant` and `narrow` as in [[Field]] */
+case class Column(
+    id: ColumnId,
+    name: String,
+    ptype: PType,
+    qualifiers: List[String] = Nil,
+    variant: Boolean = false,
+    narrow: Option[String] = None
+):
+  def toField: Field            = Field(name, ptype, qualifiers, variant, narrow)
   override def toString: String = s"${name}${id}"
 
 /**
@@ -71,7 +82,7 @@ case class BExpr(expr: VExpr):
   /** The executable expression over an input whose column of id `i` is at `position(i)` */
   def lower(position: Array[Int]): VExpr = VExprs.remap(expr, position)
 
-  override def toString: String = expr.sig
+  override def toString: String = expr.display
 
 object BExpr:
   /** Bind an expression over input positions to the ids of the columns at those positions */
@@ -144,16 +155,15 @@ object AggregateCall:
   )
 
 /**
-  * A condition of a [[RuntimePlan.InnerJoins]]. `literalCounts` maps the bound signatures of the
-  * condition and its `and`/`or` sub-conditions to the number of literals each compares an
-  * expression to, when it is `x = literal` (1) or `x in (n literals)` (n) in the query, for
-  * selectivity: a bound constant may also be a folded expression or a scalar subquery result, which
-  * are estimated with the default selectivity. Rewrites that keep sub-conditions (FactorOr) keep
-  * their counts this way
+  * A condition of a [[RuntimePlan.InnerJoins]]. `literalCounts` maps the ids of the condition and
+  * its `and`/`or` sub-conditions to the number of literals each compares an expression to, when it
+  * is `x = literal` (1) or `x in (n literals)` (n) in the query, for selectivity: a bound constant
+  * may also be a folded expression or a scalar subquery result, which are estimated with the
+  * default selectivity. Rewrites that keep sub-conditions (FactorOr) keep their counts this way
   */
-case class JoinCondition(cond: BExpr, literalCounts: Map[String, Int] = Map.empty):
+case class JoinCondition(cond: BExpr, literalCounts: Map[ExprId, Int] = Map.empty):
   /** The number of literals the condition compares an expression to, if it is such a comparison */
-  def literals: Option[Int] = literalCounts.get(cond.expr.sig)
+  def literals: Option[Int] = literalCounts.get(cond.expr.id)
 
   /** A condition over a sub-condition of this one, keeping the literal counts */
   def withCond(e: VExpr): JoinCondition = copy(cond = BExpr(e))
@@ -271,9 +281,9 @@ enum RuntimePlan:
 
   /**
     * Rows of `child` for which `cond` is true. `literalCounts` keeps the literal counts of its
-    * conjuncts by bound signature, as [[JoinCondition]] does, for when they join an inner join tree
+    * conjuncts by id, as [[JoinCondition]] does, for when they join an inner join tree
     */
-  case Filter(child: RuntimePlan, cond: BExpr, literalCounts: Map[String, Int] = Map.empty)
+  case Filter(child: RuntimePlan, cond: BExpr, literalCounts: Map[ExprId, Int] = Map.empty)
 
   /** One output column per expression */
   case Project(child: RuntimePlan, exprs: IndexedSeq[BExpr], columns: IndexedSeq[Column])
@@ -365,6 +375,39 @@ enum RuntimePlan:
   case Sample(child: RuntimePlan, size: SampleSize)
 
   /**
+    * The connected components of the undirected graph of the `child` rows with non-NULL endpoints
+    * `src` and `dst` (of one type): one row per node, with the node and the smallest node of its
+    * component (`columns`). With `unionFind`, computed by a union-find, otherwise by min-label
+    * propagation; with `parallel`, the node ids are computed in parallel
+    * ([[wvlet.lang.engine.exec.ConnectedComponentsOp]])
+    */
+  case Components(
+      child: RuntimePlan,
+      src: BExpr,
+      dst: BExpr,
+      unionFind: Boolean,
+      parallel: Boolean,
+      columns: IndexedSeq[Column]
+  )
+
+  /**
+    * The walks of the directed graph of the `child` rows with non-NULL endpoints `src` → `dst` (of
+    * one type): one (origin, node, depth) row per pair linked by a path of one or more edges, with
+    * the shortest path's length, up to `maxDepth`. `seed`, over the origin column (`columns.head`),
+    * keeps the start nodes to walk from; with `parallel`, the searches run in parallel
+    * ([[wvlet.lang.engine.exec.ReachableOp]])
+    */
+  case Reach(
+      child: RuntimePlan,
+      src: BExpr,
+      dst: BExpr,
+      seed: Option[BExpr],
+      maxDepth: Option[Long],
+      parallel: Boolean,
+      columns: IndexedSeq[Column]
+  )
+
+  /**
     * Window functions over `child`: its columns, then one column per call (`columns`), computed
     * over the call's partition of the input rows
     */
@@ -381,6 +424,52 @@ enum RuntimePlan:
       keepInput: Boolean,
       outer: Boolean,
       columns: IndexedSeq[Column]
+  )
+
+  /**
+    * A user-defined table function over the rows of `child`: the rows it returns for each input
+    * row's arguments `args`, each with the input row's columns and then the function's (`columns`).
+    * Optimizers move nothing below it
+    */
+  case TableFunction(
+      child: RuntimePlan,
+      fn: UserTableFunction,
+      args: IndexedSeq[BExpr],
+      columns: IndexedSeq[Column]
+  )
+
+  /**
+    * The rows of `child` that match a full-text search over `texts`, with their BM25 scores in the
+    * column `score`. The scores depend on all rows of `child`, so no filter or limit moves below
+    * it. With `parallel`, the rows are matched in the tasks of the scan below; with `topK`, a sort
+    * by score with a limit above it leaves the rows that can't be in its result
+    * ([[wvlet.lang.engine.exec.SearchMatchOp]]). With `index`, files with a text index aren't
+    * scanned ([[wvlet.lang.engine.exec.SearchIndexOp]])
+    */
+  case SearchText(
+      child: RuntimePlan,
+      spec: SearchSpec,
+      texts: IndexedSeq[BExpr],
+      score: Column,
+      parallel: Boolean,
+      topK: Boolean,
+      index: Boolean
+  )
+
+  /**
+    * The rows of `child` whose `vector` is nearest to a query vector, nearest first, with their
+    * distances in the column `distance`. Which rows they are depends on all rows of `child`, so no
+    * filter or limit moves below it. With `parallel`, the tasks of the scan below each keep their
+    * nearest rows ([[wvlet.lang.engine.exec.NearestOp]]). With `index`, a vector index of the table
+    * may tell the rows, approximately ([[wvlet.lang.engine.exec.NearestIndexOp]])
+    */
+  case Nearest(
+      child: RuntimePlan,
+      spec: NearestSpec,
+      vector: BExpr,
+      distance: Column,
+      parallel: Boolean,
+      index: Boolean
   )
 
   /**
@@ -423,6 +512,10 @@ enum RuntimePlan:
         child.output
       case Sample(child, _) =>
         child.output
+      case Components(_, _, _, _, _, columns) =>
+        columns
+      case Reach(_, _, _, _, _, _, columns) =>
+        columns
       case Window(child, _, columns) =>
         child.output ++ columns
       case u: Unnest =>
@@ -432,6 +525,12 @@ enum RuntimePlan:
           u.columns
       case CTERef(_, columns) =>
         columns
+      case TableFunction(child, _, _, columns) =>
+        child.output ++ columns
+      case SearchText(child, _, _, score, _, _, _) =>
+        child.output :+ score
+      case Nearest(child, _, _, distance, _, _) =>
+        child.output :+ distance
 
   def children: Seq[RuntimePlan] =
     this match
@@ -461,9 +560,19 @@ enum RuntimePlan:
         Seq(child)
       case Sample(child, _) =>
         Seq(child)
+      case Components(child, _, _, _, _, _) =>
+        Seq(child)
+      case Reach(child, _, _, _, _, _, _) =>
+        Seq(child)
       case Window(child, _, _) =>
         Seq(child)
       case Unnest(child, _, _, _, _) =>
+        Seq(child)
+      case TableFunction(child, _, _, _) =>
+        Seq(child)
+      case SearchText(child, _, _, _, _, _, _) =>
+        Seq(child)
+      case Nearest(child, _, _, _, _, _) =>
         Seq(child)
 
   /**
@@ -503,10 +612,20 @@ enum RuntimePlan:
           d.copy(child = cs(0))
         case s: Sample =>
           s.copy(child = cs(0))
+        case c: Components =>
+          c.copy(child = cs(0))
+        case r: Reach =>
+          r.copy(child = cs(0))
         case w: Window =>
           w.copy(child = cs(0))
         case u: Unnest =>
           u.copy(child = cs(0))
+        case t: TableFunction =>
+          t.copy(child = cs(0))
+        case x: SearchText =>
+          x.copy(child = cs(0))
+        case n: Nearest =>
+          n.copy(child = cs(0))
     end if
 
   end withChildren
@@ -599,6 +718,12 @@ enum RuntimePlan:
         s"Sample(${p}%)"
       case Sample(_, SampleSize.Rows(n, _)) =>
         s"Sample(${n} rows)"
+      case Components(_, src, dst, _, _, _) =>
+        s"ConnectedComponents(${src}, ${dst})"
+      case Reach(_, src, dst, seed, maxDepth, _, _) =>
+        val depth = maxDepth.map(d => s", max_depth=${d}").getOrElse("")
+        val start = seed.map(s => s", origin: ${s}").getOrElse("")
+        s"Reachable(${src}, ${dst}${depth}${start})"
       case Window(_, calls, _) =>
         s"Window(${calls.mkString(", ")})"
       case Unnest(_, lists, _, outer, _) =>
@@ -610,6 +735,12 @@ enum RuntimePlan:
         s"Unnest(${lists.mkString(", ")}${o})"
       case CTERef(cte, _) =>
         s"CTERef[${cte.name}]"
+      case TableFunction(_, fn, args, _) =>
+        s"TableFunction[${fn.name}](${args.mkString(", ")})"
+      case SearchText(_, spec, _, _, _, _, _) =>
+        s"SearchText(${spec.display})"
+      case Nearest(_, spec, vector, _, _, _) =>
+        s"Nearest(${vector}, ${spec.display})"
 
 end RuntimePlan
 

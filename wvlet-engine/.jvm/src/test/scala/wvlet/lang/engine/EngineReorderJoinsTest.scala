@@ -82,7 +82,7 @@ class EngineReorderJoinsTest extends UniTest:
       eq(column(nation, "n_regionkey"), column(region, "r_regionkey")),
       eq(column(supplier, "s_nationkey"), column(nation, "n_nationkey")), {
         val asia = Compare(CmpOp.Eq, column(region, "r_name").expr, Const("ASIA", PType.Str))
-        JoinCondition(BExpr(asia), Map(asia.sig -> 1))
+        JoinCondition(BExpr(asia), Map(asia.id -> 1))
       }
     )
   )
@@ -126,6 +126,83 @@ class EngineReorderJoinsTest extends UniTest:
     val (r, ctx) = relation(query)
     val q        = off.runtimePlan(r)(using ctx)
     nodes(q).exists {
+      case j: RuntimePlan.Join if j.kind == JoinKind.Inner =>
+        nodes(j).exists {
+          case l: RuntimePlan.Join =>
+            l.kind == JoinKind.Left
+          case _ =>
+            false
+        }
+      case _ =>
+        false
+    } shouldBe true
+  }
+
+  test("move a left join filtered by its right input above the inner joins, with its filter") {
+    // TPC-DS q78's sales without a return
+    val query =
+      """from nation
+        |left join customer on n_nationkey = c_nationkey, region
+        |where c_custkey is null and n_regionkey = r_regionkey and r_name = 'ASIA'
+        |select n_name""".stripMargin
+    def joinedFirst(e: WvletEngine): Boolean =
+      val (r, ctx) = relation(query)
+      val p        = e.runtimePlan(r)(using ctx)
+      debug(p.explain)
+      nodes(p).exists {
+        case RuntimePlan.Filter(j: RuntimePlan.Join, _, _) if j.kind == JoinKind.Left =>
+          nodes(j.left).exists {
+            case i: RuntimePlan.Join =>
+              i.kind == JoinKind.Inner
+            case _ =>
+              false
+          }
+        case _ =>
+          false
+      }
+    joinedFirst(engine) shouldBe true
+    joinedFirst(
+      engine.withOptimizer(options.withDisabled(Optimization.CommuteFilteredLeftJoins))
+    ) shouldBe false
+  }
+
+  test("push a later condition below the filter of a moved left join") {
+    // The aggregation's joins are ordered before the condition on its key arrives
+    val query =
+      """from {
+        |  from nation
+        |  left join customer on n_nationkey = c_nationkey, region
+        |  where c_custkey is null and n_regionkey = r_regionkey
+        |  group by r_name
+        |  select r_name, count(*) as cnt
+        |}
+        |where r_name = 'ASIA'""".stripMargin
+    val (r, ctx) = relation(query)
+    val p        = engine.runtimePlan(r)(using ctx)
+    debug(p.explain)
+    nodes(p).exists {
+      case j: RuntimePlan.Join if j.kind == JoinKind.Left =>
+        nodes(j.left).exists {
+          case RuntimePlan.Filter(_: RuntimePlan.Scan, cond, _) =>
+            cond.toString.contains("ASIA")
+          case _ =>
+            false
+        }
+      case _ =>
+        false
+    } shouldBe true
+  }
+
+  test("keep a filtered left join in place when the other joins add rows") {
+    val query =
+      """from nation
+        |left join region on n_regionkey = r_regionkey and r_name = 'ASIA', customer
+        |where r_regionkey is null and n_nationkey = c_nationkey
+        |select c_name""".stripMargin
+    val (r, ctx) = relation(query)
+    val p        = engine.runtimePlan(r)(using ctx)
+    debug(p.explain)
+    nodes(p).exists {
       case j: RuntimePlan.Join if j.kind == JoinKind.Inner =>
         nodes(j).exists {
           case l: RuntimePlan.Join =>

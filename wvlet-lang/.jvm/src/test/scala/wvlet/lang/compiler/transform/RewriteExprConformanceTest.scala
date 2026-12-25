@@ -193,18 +193,30 @@ class RewriteExprConformanceTest extends UniTest:
 
   end shape
 
-  private def rewrite(e: Expression): Expression =
-    RewriteExpr
-      .rewriteRules
-      .foldLeft(e) { (x, rule) =>
-        rule.transformExpression(x, Context.NoContext)
-      }
+  private def rewrite(e: Expression, sql: Boolean = false): Expression =
+    val rules =
+      if sql then
+        RewriteExpr.sqlRewriteRules
+      else
+        RewriteExpr.rewriteRules
+    rules.foldLeft(e) { (x, rule) =>
+      rule.transformExpression(x, Context.NoContext)
+    }
 
   test("rewrite every traced expression to the model's expression") {
     cases.size shouldBe 254
     cases.foreach { c =>
       val input = build(c("input"))
       shape(rewrite(input)) shouldBe shape(build(c("rewritten")))
+    }
+  }
+
+  test("rewrite every traced expression in a SQL unit to the model's expression") {
+    cases.foreach { c =>
+      val input = build(c("input"))
+      shape(rewrite(input, sql = true)) shouldBe shape(build(c("sqlRewritten")))
+      val once = rewrite(input, sql = true)
+      shape(rewrite(once, sql = true)) shouldBe shape(once)
     }
   }
 

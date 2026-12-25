@@ -1,0 +1,13 @@
+-- The profile events: each accepted event of every event source it belongs to, by profile
+model cdp_auto_profile_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_event_nodes as e
+  | join cdp_event_sources as s
+    on (s.source = '' or e.source = s.source) and (s.event_type = '' or e.event_type = s.event_type)
+  | join cdp_auto_identity_map as m on e.node = m.node
+  | select s.event_source as event_source, m.component_id as profile_id, e.node as node,
+      e.event_id as event_id, e.event_type as event_type, e.product_id as product_id,
+      e.amount as amount, e.currency as currency, e.campaign_id as campaign_id,
+      e.event_sec as event_sec
+}

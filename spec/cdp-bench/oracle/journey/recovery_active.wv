@@ -1,0 +1,6 @@
+-- Recovery journey: goal, exit, and consent are those of the customer's current profile
+from recovery_state as r
+join identity_map as m on m.node = 'c:' + r.customer_id
+where r.state in ('waiting', 'nudged')
+select r.*, m.component_id as profile_id
+save to recovery_active

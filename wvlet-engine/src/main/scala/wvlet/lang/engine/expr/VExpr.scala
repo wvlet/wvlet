@@ -21,28 +21,35 @@ import java.math.MathContext
 import java.math.RoundingMode
 
 /**
-  * A compiled, bound expression evaluated one batch at a time. `sig` is a structural signature used
-  * to match an expression against grouping keys and already computed columns. Each class also
-  * defines its `id`, from every field that affects the value
+  * A compiled, bound expression evaluated one batch at a time. Each class defines its `id`, from
+  * every field that affects the value, by which expressions are matched; `display` is its text for
+  * plans and errors, and no decision reads it (`DisplayTextTest`)
   */
 trait VExpr extends Identified:
   def ptype: PType
   def eval(b: Batch): Vec
-  def sig: String
+  def display: String
   def children: Seq[VExpr] = Nil
 
   /** True when the value doesn't depend on the input rows */
   def isConstant: Boolean = children.nonEmpty && children.forall(_.isConstant)
 
-  override def toString: String = sig
+  override def toString: String = display
 
 object VExpr:
   /**
-    * A constant of a known type as signature text: as is, or quoted SQL-style when its text could
+    * Whether `a` and `b` are equal (`==`) and call nothing volatile. A volatile expression
+    * (`random()`) equals none, not even itself: two evaluations may differ, so it is never dropped
+    * as a repeat or shared. `==` compares row functions' closures by reference, so it doesn't merge
+    * calls over other subquery rows
+    */
+  def equal(a: VExpr, b: VExpr): Boolean = a == b && !RowFn.callsVolatile(a)
+
+  /**
+    * A constant of a known type as display text: as is, or quoted SQL-style when its text could
     * read as NULL, an empty value, or more than one value or expression (`'x:string),lit(y'`
-    * against `'x', 'y'`). Passes match conditions by signature (FactorOr, PushDownFilters), so the
-    * text must tell different values apart. A value whose type doesn't settle its class takes
-    * [[ValueText.typed]] instead
+    * against `'x', 'y'`), so that plans tell different values apart. A value whose type doesn't
+    * settle its class takes [[ValueText.typed]] instead
     */
   def valueSig(v: Any): String =
     v match
@@ -59,7 +66,7 @@ object VExpr:
 
   /** A constant of type `t` as signature text */
   def valueSig(v: Any, t: PType): String =
-    if t == PType.AnyT then
+    if t.isNested then
       ValueText.typed(v)
     else
       valueSig(v)
@@ -70,7 +77,7 @@ end VExpr
 case class ColRef(index: Int, ptype: PType, name: String) extends VExpr:
   def eval(b: Batch): Vec          = b.column(index)
   def id: ExprId                   = ExprId.of("col", ptype, index)
-  def sig: String                  = s"#${index}"
+  def display: String              = s"#${index}"
   override def isConstant: Boolean = false
 
 case class Const(value: Any, ptype: PType) extends VExpr:
@@ -87,7 +94,7 @@ case class Const(value: Any, ptype: PType) extends VExpr:
       cached = v
       v
 
-  def sig: String                  = s"lit(${text}:${ptype})"
+  def display: String              = s"lit(${text}:${ptype})"
   def id: ExprId                   = ExprId.of("const", ptype, IdKey.value(value))
   override def isConstant: Boolean = true
 
@@ -99,9 +106,11 @@ case class Const(value: Any, ptype: PType) extends VExpr:
   override def equals(o: Any): Boolean =
     o match
       case c: Const =>
-        (c eq this) ||
+        (
+          c eq this
+        ) ||
         c.ptype == ptype && (
-          if ptype == PType.AnyT then
+          if ptype.isNested then
             c.text == text
           else if ptype == PType.Float64 then
             // By bits: 0.0 and -0.0 are equal, but not the same constant
@@ -113,95 +122,52 @@ case class Const(value: Any, ptype: PType) extends VExpr:
         false
 
   override def hashCode: Int =
-    if ptype == PType.AnyT then
+    if ptype.isNested then
       text.hashCode
     else
       31 * value.## + ptype.hashCode
 
 end Const
 
-/** Evaluate a row-wise function: the fallback path for functions without a vector kernel */
-case class RowFn(
-    name: String,
-    args: Seq[VExpr],
+/**
+  * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
+  * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked. With `textBytes`
+  * (`integer_text_bytes`), an INTEGER or BIGINT cast to a string is written as ASCII bytes
+  * ([[IntegerTextBytes]]) instead of one String per row
+  */
+case class CastExpr(
+    child: VExpr,
     ptype: PType,
-    f: Array[Any] => Any,
-    nullSafe: Boolean = false
+    tryCast: Boolean = false,
+    checked: Boolean = false,
+    textBytes: Boolean = false
 ) extends VExpr:
-  override def children: Seq[VExpr] = args
-
-  /** Whether a call may return another value for the same arguments */
-  def isVolatile: Boolean =
-    ScalarFunctions.volatileFunctions.contains(name) || {
-      f match
-        case k: KeyedFn =>
-          k.isVolatile
-        case _ =>
-          false
-    }
-
-  // A volatile call over constants still has a value per row
-  override def isConstant: Boolean = super.isConstant && !isVolatile
-
-  // What the function holds besides its arguments, which tells expressions apart
-  private def key: String =
-    f match
-      case k: KeyedFn =>
-        s"[${k.key}]"
-      case _ =>
-        ""
-
-  def id: ExprId =
-    f match
-      case k: KeyedFn =>
-        val params = (name, Option(k.key), nullSafe, k.elementType)
-        ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !k.readsContext)
-      case _ =>
-        val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
-        ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
-
-  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
-  def eval(b: Batch): Vec =
-    val vs  = args.map(_.eval(b)).toArray
-    val out = VecBuilder(ptype, b.size)
-    val row = new Array[Any](vs.length)
-    var i   = 0
-    while i < b.size do
-      var hasNull = false
-      var j       = 0
-      while j < vs.length do
-        val v = vs(j).get(i)
-        if v == null then
-          hasNull = true
-        row(j) = v
-        j += 1
-      if hasNull && !nullSafe then
-        out.addNull()
-      else
-        out.add(f(row))
-      i += 1
-    out.result()
-
-end RowFn
-
-case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
-  def sig: String                   =
+  def display: String               =
     val name =
       if tryCast then
         "try_cast"
       else
         "cast"
-    s"${name}(${child.sig} as ${ptype})"
+    val prefix =
+      if checked then
+        "checked_"
+      else
+        ""
+    s"${prefix}${name}(${child.display} as ${ptype})"
 
-  def id: ExprId = ExprId.of("cast", ptype, tryCast, Seq(child))
+  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
 
   def eval(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
+    else if textBytes then
+      IntegerTextBytes.cast(v, ptype, tryCast, checked)
     else
-      Kernels.cast(v, ptype, tryCast)
+      Kernels.cast(v, ptype, tryCast, checked)
+
+end CastExpr
 
 enum ArithOp(val symbol: String):
   case Add    extends ArithOp("+")
@@ -213,14 +179,14 @@ enum ArithOp(val symbol: String):
 
 case class Arith(op: ArithOp, left: VExpr, right: VExpr, ptype: PType) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
-  def sig: String                   = s"(${left.sig}${op.symbol}${right.sig})"
+  def display: String               = s"(${left.display}${op.symbol}${right.display})"
   def id: ExprId                    = ExprId.of("arith", ptype, op, Seq(left, right))
   def eval(b: Batch): Vec           = Kernels.arith(op, left.eval(b), right.eval(b), ptype)
 
 case class Negate(child: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = child.ptype
-  def sig: String                   = s"-(${child.sig})"
+  def display: String               = s"-(${child.display})"
   def id: ExprId                    = ExprId.of("negate", ptype, EmptyTuple, Seq(child))
   def eval(b: Batch): Vec           = Kernels.negate(child.eval(b))
 
@@ -267,7 +233,7 @@ end CmpOp
 case class Compare(op: CmpOp, left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig}${op.symbol}${right.sig})"
+  def display: String               = s"(${left.display}${op.symbol}${right.display})"
   def id: ExprId                    = ExprId.of("compare", ptype, op, Seq(left, right))
   // Constant operands are evaluated once and compared as scalars
   private lazy val leftScalar: Option[Any]  = Kernels.scalarOf(left)
@@ -288,7 +254,7 @@ case class Compare(op: CmpOp, left: VExpr, right: VExpr) extends VExpr:
 case class NullSafeDistinct(left: VExpr, right: VExpr, negate: Boolean) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"distinct_from(${left.sig},${right.sig},${negate})"
+  def display: String               = s"distinct_from(${left.display},${right.display},${negate})"
   def id: ExprId                    = ExprId.of("distinct_from", ptype, negate, Seq(left, right))
   def eval(b: Batch): Vec           =
     val l   = left.eval(b)
@@ -312,21 +278,27 @@ case class NullSafeDistinct(left: VExpr, right: VExpr, negate: Boolean) extends 
 case class AndExpr(left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig} and ${right.sig})"
+  def display: String               = s"(${left.display} and ${right.display})"
   def id: ExprId                    = ExprId.of("and", ptype, EmptyTuple, Seq(left, right))
-  def eval(b: Batch): Vec           = Kernels.and(left.eval(b), right.eval(b))
+  // The right side matters only where the left isn't FALSE
+  def eval(b: Batch): Vec =
+    val l = Kernels.asBool(left.eval(b))
+    Kernels.and(l, Guarded(b, PType.Bool, Guarded.isNot(l, false))(right.eval))
 
 case class OrExpr(left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig} or ${right.sig})"
+  def display: String               = s"(${left.display} or ${right.display})"
   def id: ExprId                    = ExprId.of("or", ptype, EmptyTuple, Seq(left, right))
-  def eval(b: Batch): Vec           = Kernels.or(left.eval(b), right.eval(b))
+  // The right side matters only where the left isn't TRUE
+  def eval(b: Batch): Vec =
+    val l = Kernels.asBool(left.eval(b))
+    Kernels.or(l, Guarded(b, PType.Bool, Guarded.isNot(l, true))(right.eval))
 
 case class NotExpr(child: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"not(${child.sig})"
+  def display: String               = s"not(${child.display})"
   def id: ExprId                    = ExprId.of("not", ptype, EmptyTuple, Seq(child))
   def eval(b: Batch): Vec           =
     val v = Kernels.asBool(child.eval(b))
@@ -345,7 +317,7 @@ case class NotExpr(child: VExpr) extends VExpr:
 case class IsNullExpr(child: VExpr, negate: Boolean, deferred: Boolean = false) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"is_null(${child.sig},${negate})"
+  def display: String               = s"is_null(${child.display},${negate})"
   def id: ExprId                    = ExprId.of("is_null", ptype, negate, Seq(child))
   def eval(b: Batch): Vec           =
     if deferred then
@@ -372,23 +344,32 @@ case class InList(
     values: Set[Any],
     hasNullValue: Boolean,
     negate: Boolean,
-    substringRegions: Boolean = false
+    substringRegions: Boolean = false,
+    asciiBytes: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  // Passes match conditions by signature (FactorOr, PushDownFilters), so a NULL in the list is
+  // So that plans tell lists apart, a NULL in the list is
   // marked (it changes the value where no value matches), and values that could read as another
   // list are quoted: `in (1)` vs `in (1, null)`, and `in ('x,y')` vs `in ('x', 'y')`
-  def sig: String =
+  def display: String =
     val nullMarker =
       if hasNullValue then
         Iterator("null")
       else
         Iterator.empty
     val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
-    s"in(${child.sig},${vs.mkString(",")},${negate})"
+    s"in(${child.display},${vs.mkString(",")},${negate})"
 
   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
+
+  // Set.contains compares with Scala's `==`, which finds a NaN unequal to itself
+  private val nanValue: Boolean = values.exists {
+    case d: Double =>
+      d != d
+    case _ =>
+      false
+  }
 
   // The substring the values are compared against by region, when `substringRegions` applies
   private lazy val region: SubstringInList =
@@ -397,15 +378,31 @@ case class InList(
     else
       null
 
+  // The values in a table that rows held as ASCII bytes probe, when `asciiBytes` applies
+  private lazy val asciiSet: AsciiByteReaders.StringSet =
+    if asciiBytes && values.nonEmpty && values.forall(_.isInstanceOf[String]) then
+      AsciiByteReaders.StringSet.of(values)
+    else
+      null
+
   def eval(b: Batch): Vec =
     val r = region
     if r != null then
       r.eval(b, hasNullValue, negate)
     else
-      eachValue(b)
+      val v = child.eval(b)
+      val s = asciiSet
+      val o =
+        if s != null then
+          s.eval(v, b.size, hasNullValue, negate)
+        else
+          null
+      if o != null then
+        o
+      else
+        eachValue(v, b)
 
-  private def eachValue(b: Batch): Vec =
-    val v                     = child.eval(b)
+  private def eachValue(v: Vec, b: Batch): Vec =
     val o                     = new Array[Boolean](b.size)
     var nulls: Array[Boolean] = null
     val noValues              = values.isEmpty && !hasNullValue
@@ -420,7 +417,15 @@ case class InList(
             nulls = new Array[Boolean](b.size)
           nulls(i) = true
       else
-        val found = values.contains(x)
+        val found =
+          values.contains(x) ||
+            nanValue && (
+              x match
+                case d: Double =>
+                  d != d
+                case _ =>
+                  false
+            )
         if !found && hasNullValue then
           if nulls == null then
             nulls = new Array[Boolean](b.size)
@@ -430,6 +435,8 @@ case class InList(
       i += 1
     BoolVec(o, nulls)
 
+  end eachValue
+
 end InList
 
 /** `x IN (exprs...)` for non-constant lists: an OR of equalities */
@@ -437,7 +444,7 @@ case class InExprs(child: VExpr, list: Seq[VExpr], negate: Boolean) extends VExp
   override def children: Seq[VExpr] = child +: list
   def ptype: PType                  = PType.Bool
   def id: ExprId                    = ExprId.of("in_exprs", ptype, negate, children)
-  def sig: String         = s"in_exprs(${child.sig},${list.map(_.sig).mkString(",")},${negate})"
+  def display: String = s"in_exprs(${child.display},${list.map(_.display).mkString(",")},${negate})"
   def eval(b: Batch): Vec =
     val ors: VExpr = list
       .map(e => Compare(CmpOp.Eq, child, e): VExpr)
@@ -452,7 +459,7 @@ case class InExprs(child: VExpr, list: Seq[VExpr], negate: Boolean) extends VExp
 case class Materialized(v: Vec) extends VExpr:
   def ptype: PType        = v.ptype
   def eval(b: Batch): Vec = v
-  def sig: String         = s"materialized@${System.identityHashCode(v)}"
+  def display: String     = s"materialized@${System.identityHashCode(v)}"
   def id: ExprId          = ExprId.of("materialized", ptype, IdKey.reference(v))
 
 /**
@@ -463,18 +470,22 @@ case class Materialized(v: Vec) extends VExpr:
   * sales_price else null end)`). With `selectConsts` (`const_case_select`), a CASE of one WHEN
   * whose THEN and ELSE are non-NULL constants picks one of the two values per row from the
   * condition, without the branch choice's per-row source index (TPC-DS q97's `sum(case when c then
-  * 1 else 0 end)`)
+  * 1 else 0 end)`). With `lookup` (`case_lookup`), a CASE whose conditions all test one string or
+  * integer operand for equality with constants evaluates the operand once and finds each row's
+  * branch in a table ([[CaseWhen.Lookup]]), instead of one comparison pass per WHEN
   */
 case class CaseWhen(
     whens: Seq[(VExpr, VExpr)],
     elseExpr: Option[VExpr],
     ptype: PType,
     maskNulls: Boolean = false,
-    selectConsts: Boolean = false
+    selectConsts: Boolean = false,
+    lookup: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = whens.flatMap(w => Seq(w._1, w._2)) ++ elseExpr.toSeq
-  def sig: String                   =
-    s"case(${whens.map((c, r) => s"${c.sig}->${r.sig}").mkString(",")};${elseExpr.map(_.sig)})"
+  def display: String               =
+    val ws = whens.map((c, r) => s"${c.display}->${r.display}").mkString(",")
+    s"case(${ws};${elseExpr.map(_.display)})"
 
   def id: ExprId = ExprId.of("case", ptype, (whens.size, elseExpr.isDefined), children)
 
@@ -515,11 +526,30 @@ case class CaseWhen(
         case _ =>
           null
 
+  /** The branch table of the conditions when eval looks them up; otherwise null */
+  private lazy val table: CaseWhen.Lookup =
+    if lookup then
+      CaseWhen.Lookup.of(whens.map(_._1))
+    else
+      null
+
   def eval(b: Batch): Vec =
     if consts != null then
       CaseWhen.select(b, whens.head._1, consts._1, consts._2, ptype)
     else if masked then
       CaseWhen.masked(b, whens.head._1, whens.head._2, ptype)
+    else if table != null then
+      val chosen = table.choose(b)
+      if chosen == null then
+        evalBranches(b)
+      else
+        val m      = whens.size
+        val picked = new Array[Boolean](m + 1)
+        var i      = 0
+        while i < chosen.length do
+          picked(chosen(i)) = true
+          i += 1
+        fillBranches(b, chosen, picked)
     else
       evalBranches(b)
 
@@ -532,7 +562,14 @@ case class CaseWhen(
     var pending = n
     var k       = 0
     while k < m && pending > 0 do
-      val c  = Kernels.asBool(whens(k)._1.eval(b))
+      // A later condition matters only on the rows no earlier one took
+      val cond = whens(k)._1
+      val c    = Kernels.asBool(
+        if k == 0 then
+          cond.eval(b)
+        else
+          Guarded(b, PType.Bool, Guarded.rowsOf(chosen, m))(cond.eval)
+      )
       val cv = c.values
       val cn = c.nulls
       var i  = 0
@@ -544,22 +581,155 @@ case class CaseWhen(
         i += 1
       k += 1
     picked(m) = pending > 0
-    // Only the branches some row takes are evaluated. A null source yields NULL (no ELSE)
-    val srcs = new Array[Vec](m + 1)
-    k = 0
-    while k < m do
-      if picked(k) then
-        srcs(k) = CaseWhen.evalBranch(whens(k)._2, b, ptype)
-      k += 1
-    if picked(m) then
-      elseExpr.foreach(e => srcs(m) = CaseWhen.evalBranch(e, b, ptype))
-    CaseWhen.fill(ptype, n, chosen, srcs, picked)
+    fillBranches(b, chosen, picked)
 
   end evalBranches
+
+  /**
+    * The output for the branch each row takes (`chosen`, with ELSE as `whens.size`), evaluating
+    * only the branches some row takes (`picked`). A null source yields NULL (no ELSE)
+    */
+  private def fillBranches(b: Batch, chosen: Array[Int], picked: Array[Boolean]): Vec =
+    val n    = b.size
+    val m    = whens.size
+    val srcs = new Array[Vec](m + 1)
+    var k    = 0
+    while k < m do
+      if picked(k) then
+        srcs(k) = CaseWhen.evalGuarded(whens(k)._2, b, ptype, chosen, k)
+      k += 1
+    if picked(m) then
+      elseExpr.foreach(e => srcs(m) = CaseWhen.evalGuarded(e, b, ptype, chosen, m))
+    CaseWhen.fill(ptype, n, chosen, srcs, picked)
 
 end CaseWhen
 
 object CaseWhen:
+
+  /** Fewer WHENs than this are compared one pass each: a table pays off only over several */
+  private val MinLookupWhens = 3
+
+  /**
+    * The WHEN conditions `x = c1`, `x = c2`, ... of one deterministic operand `x` of type string,
+    * INTEGER, or BIGINT, as a table from each constant to the first WHEN that tests it
+    */
+  private[expr] final class Lookup(
+      operand: VExpr,
+      strs: java.util.HashMap[String, Integer],
+      longs: Array[Long],
+      longWhens: Array[Int],
+      m: Int
+  ):
+
+    /**
+      * The branch of each row (m for ELSE, and for a NULL operand, which no condition takes), or
+      * null when the operand's vector has another layout
+      */
+    def choose(b: Batch): Array[Int] =
+      val n      = b.size
+      val chosen = new Array[Int](n)
+      operand.eval(b) match
+        case v: StrVec if strs != null =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                val k = strs.get(x(i))
+                if k == null then
+                  m
+                else
+                  k.intValue
+            i += 1
+          chosen
+        case v: IntVec if longs != null =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                whenOf(x(i).toLong)
+            i += 1
+          chosen
+        case v: LongVec if longs != null && !v.ptype.isDecimal =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                whenOf(x(i))
+            i += 1
+          chosen
+        case _ =>
+          null
+      end match
+
+    end choose
+
+    private def whenOf(x: Long): Int =
+      val j = java.util.Arrays.binarySearch(longs, x)
+      if j < 0 then
+        m
+      else
+        longWhens(j)
+
+  end Lookup
+
+  object Lookup:
+    /** The table of `conds`, or null when they are not all equality tests of one operand */
+    def of(conds: Seq[VExpr]): Lookup =
+      if conds.size < MinLookupWhens then
+        return null
+      // Only literal constants: evaluating a constant expression here could fail a CASE that the
+      // comparison passes would never reach
+      val tests = conds.collect {
+        case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
+          (l, c)
+        case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
+          (r, c)
+      }
+      if tests.size < conds.size then
+        return null
+      val operand = tests.head._1
+      val t       = operand.ptype
+      if !tests.forall((x, c) => x == operand && c != null) || RowFn.callsVolatile(operand) then
+        null
+      else if t == PType.Str then
+        val strs = java.util.HashMap[String, Integer]()
+        tests
+          .zipWithIndex
+          .foreach { case ((_, c), k) =>
+            strs.putIfAbsent(c.toString, k)
+          }
+        Lookup(operand, strs, null, null, conds.size)
+      else if t == PType.Int32 || t == PType.Int64 then
+        // The first WHEN of each constant, sorted by the constant
+        val firsts = tests
+          .zipWithIndex
+          .map { case ((_, c), k) =>
+            (ValueOps.toLong(c), k)
+          }
+          .groupBy(_._1)
+          .map((c, ks) => (c, ks.map(_._2).min))
+          .toArray
+          .sortBy(_._1)
+        Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
+      else
+        null
+
+    end of
+
+  end Lookup
+
   /**
     * CASE WHEN cond THEN a ELSE b END for constants a and b (one-row vectors of the output layout):
     * a where cond is true, b elsewhere (false or NULL)
@@ -676,7 +846,8 @@ object CaseWhen:
             chosen(j) = 1
           j += 1
         fill(ptype, n, chosen, Array(v, null), Array(true, true))
-      evalBranch(value, b, ptype) match
+      // The value matters only on the rows that take it
+      Guarded(b, ptype, nulls.map(!_))(evalBranch(value, _, ptype)) match
         case null =>
           Vec.nullVec(ptype, n)
         case v if taken == n =>
@@ -708,6 +879,10 @@ object CaseWhen:
     end if
 
   end masked
+
+  /** A branch's values over the rows that take it (`chosen(i) == k`) ([[Guarded]]) */
+  private def evalGuarded(e: VExpr, b: Batch, ptype: PType, chosen: Array[Int], k: Int): Vec =
+    Guarded(b, ptype, Guarded.rowsOf(chosen, k))(evalBranch(e, _, ptype))
 
   /** A branch's values cast to ptype, or null for a NULL literal (which yields NULL rows) */
   private[expr] def evalBranch(e: VExpr, b: Batch, ptype: PType): Vec =
@@ -872,7 +1047,7 @@ end CaseWhen
 
 case class Coalesce(args: Seq[VExpr], ptype: PType) extends VExpr:
   override def children: Seq[VExpr] = args
-  def sig: String                   = s"coalesce(${args.map(_.sig).mkString(",")})"
+  def display: String               = s"coalesce(${args.map(_.display).mkString(",")})"
   def id: ExprId                    = ExprId.of("coalesce", ptype, EmptyTuple, args)
 
   // NULL literals never supply a value
@@ -897,7 +1072,13 @@ case class Coalesce(args: Seq[VExpr], ptype: PType) extends VExpr:
     var k       = 0
     // Later arguments are evaluated only while some rows are still NULL
     while k < m && pending > 0 do
-      val v  = Kernels.castTo(inputs(k).eval(b), ptype)
+      // A later argument matters only on the rows still NULL
+      val arg = inputs(k)
+      val v   =
+        if k == 0 then
+          Kernels.castTo(arg.eval(b), ptype)
+        else
+          Guarded(b, ptype, Guarded.rowsOf(chosen, m))(x => Kernels.castTo(arg.eval(x), ptype))
       val ns = v.nulls
       srcs(k) = v
       var i = 0
@@ -925,9 +1106,9 @@ case class LikeExpr(
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
   // The escape character changes what the pattern matches: `'a!%' escape '!'` matches `a%` only
-  def sig: String =
+  def display: String =
     val esc = escape.map(e => s",escape=${VExpr.valueSig(e.toString)}").getOrElse("")
-    s"like(${child.sig},${VExpr.valueSig(pattern)},${negate},${caseInsensitive}${esc})"
+    s"like(${child.display},${VExpr.valueSig(pattern)},${negate},${caseInsensitive}${esc})"
 
   def id: ExprId = ExprId.of("like", ptype, (pattern, negate, caseInsensitive, escape), Seq(child))
 
@@ -959,6 +1140,7 @@ end LikeExpr
 object LikeMatcher:
   def compile(pattern: String, caseInsensitive: Boolean, escape: Option[Char]): String => Boolean =
     val hasEscape = escape.isDefined
+    escape.foreach(checkTrailingEscape(pattern, _))
     // Fast paths for prefix/suffix/contains patterns
     if !hasEscape && !caseInsensitive && !pattern.contains('_') then
       val parts = pattern.split("%", -1)
@@ -1021,6 +1203,21 @@ object LikeMatcher:
     (s: String) => re.matcher(s).matches()
 
   end compile
+
+  /** A pattern can't end with an escape that escapes nothing, as in DuckDB */
+  private def checkTrailingEscape(pattern: String, escape: Char): Unit =
+    var i = 0
+    while i < pattern.length do
+      if pattern.charAt(i) == escape then
+        if i + 1 == pattern.length then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"LIKE pattern '${pattern}' must not end with its escape character '${escape}'"
+            )
+        i += 2
+      else
+        i += 1
 
 end LikeMatcher
 
@@ -1192,7 +1389,18 @@ object Kernels:
     else
       cast(v, to, tryCast = false)
 
-  def cast(v: Vec, to: PType, tryCast: Boolean): Vec =
+  /**
+    * `v` as type `to`. With `checked` (an explicit CAST), a value that doesn't fit a DECIMAL's
+    * precision fails, or is NULL with `tryCast`, as in DuckDB; implicit casts to a common type
+    * always fit
+    */
+  def cast(v: Vec, to: PType, tryCast: Boolean, checked: Boolean = false): Vec =
+    // Unscaled values of `d` as a vector, or the row-wise cast when some don't fit (checked)
+    def unscaled(d: PType.Decimal, u: Array[Long]): Vec =
+      if !checked || fitsPrecision(u, v.nulls, d.precision) then
+        LongVec(d, u, v.nulls)
+      else
+        genericCast(v, to, tryCast, checked)
     (v, to) match
       // Every value of an untyped NULL vector is NULL
       case _ if v.ptype == PType.Null =>
@@ -1200,9 +1408,9 @@ object Kernels:
       case (l: LongVec, d: PType.Decimal) if l.ptype.isDecimal && decimalScale(l) > d.scale =>
         val u = scaleDown(l.values, decimalScale(l) - d.scale)
         if u != null then
-          LongVec(d, u, l.nulls)
+          unscaled(d, u)
         else
-          genericCast(v, to, tryCast)
+          genericCast(v, to, tryCast, checked)
       case (l: LongVec, PType.Float64) if l.ptype.isDecimal =>
         val o = decimalToDoubles(l.values, decimalScale(l))
         if o != null then
@@ -1211,17 +1419,108 @@ object Kernels:
           genericCast(v, to, tryCast)
       case (i: IntVec, PType.Int64) if i.ptype == PType.Int32 =>
         LongVec(PType.Int64, asLongs(i), i.nulls)
+      case (d: DoubleVec, PType.Int32 | PType.Int64) =>
+        if to == PType.Int32 then
+          val o = new Array[Int](d.values.length)
+          if roundDoubles(d, ints = true, (k, r) => o(k) = r.toInt) then
+            IntVec(PType.Int32, o, d.nulls)
+          else
+            genericCast(v, to, tryCast, checked)
+        else
+          val o = new Array[Long](d.values.length)
+          if roundDoubles(d, ints = false, (k, r) => o(k) = r) then
+            LongVec(PType.Int64, o, d.nulls)
+          else
+            genericCast(v, to, tryCast, checked)
+      case (i: IntVec, PType.Str) if i.ptype == PType.Int32 =>
+        integerText(i.values.length, i.nulls, k => Integer.toString(i.values(k)))
+      case (l: LongVec, PType.Str) if l.ptype == PType.Int64 =>
+        integerText(l.values.length, l.nulls, k => java.lang.Long.toString(l.values(k)))
       case (_: IntVec | _: LongVec, PType.Float64)
           if !v.ptype.isDecimal && v.ptype != PType.Date && !v.ptype.isTimestamp =>
         DoubleVec(asDoubles(v), v.nulls)
       case (_, d: PType.Decimal) if v.ptype.isIntegral || v.ptype.isDecimal =>
         val u = asUnscaled(v, d.scale)
         if u != null then
-          LongVec(d, u, v.nulls)
+          unscaled(d, u)
         else
-          genericCast(v, to, tryCast)
+          genericCast(v, to, tryCast, checked)
       case _ =>
-        genericCast(v, to, tryCast)
+        genericCast(v, to, tryCast, checked)
+    end match
+
+  end cast
+
+  /**
+    * Stores each non-NULL double rounded half to even, as `ValueOps.toLong` rounds it; false when
+    * some value is NaN or past the long range (or the int range with `ints`), whose error the
+    * row-wise cast reports
+    */
+  private def roundDoubles(d: DoubleVec, ints: Boolean, store: (Int, Long) => Unit): Boolean =
+    val n     = d.values.length
+    val nulls = d.nulls
+    // Rounded values are whole, so these bounds are exact; NaN fails both comparisons
+    val (lo, hi) =
+      if ints then
+        (Int.MinValue.toDouble, Int.MaxValue.toDouble + 1)
+      else
+        (-9.223372036854775808e18, 9.223372036854775808e18)
+    var k = 0
+    while k < n do
+      if nulls == null || !nulls(k) then
+        val r = Math.rint(d.values(k))
+        if !(
+            r >= lo && r < hi
+          )
+        then
+          return false
+        store(k, r.toLong)
+      k += 1
+    true
+
+  /** The decimal text of integers, as `ValueOps.toStr` writes them, without boxing each one */
+  private inline def integerText(n: Int, nulls: Array[Boolean], inline text: Int => String): Vec =
+    val out = new Array[String](n)
+    var k   = 0
+    while k < n do
+      if nulls == null || !nulls(k) then
+        out(k) = text(k)
+      k += 1
+    StrVec(out, nulls)
+
+  /** Whether every non-NULL unscaled value has at most `precision` digits */
+  private def fitsPrecision(u: Array[Long], nulls: Array[Boolean], precision: Int): Boolean =
+    if precision >= 19 then
+      true
+    else
+      val limit = Pow10(precision)
+      var i     = 0
+      while i < u.length do
+        val x = u(i)
+        if (
+            x >= limit || x <= -limit
+          ) && (nulls == null || !nulls(i))
+        then
+          return false
+        i += 1
+      true
+
+  /** A decimal value past the precision of `d` (after rounding to its scale) */
+  private[engine] def decimalOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
+    x.precision() - x.scale() > d.precision - d.scale
+
+  private val Int128Max = java.math.BigInteger.ONE.shiftLeft(127)
+
+  /**
+    * A result of decimal arithmetic or SUM past its type. DECIMAL(38, 0) also holds integers past
+    * BIGINT, which DuckDB types HUGEINT: those fail past 128 bits instead
+    */
+  private[engine] def arithOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
+    if d.precision == 38 && d.scale == 0 then
+      val v = x.toBigInteger
+      v.compareTo(Int128Max) >= 0 || v.compareTo(Int128Max.negate()) < 0
+    else
+      decimalOutOfRange(x, d)
 
   private def decimalScale(v: Vec): Int =
     v.ptype match
@@ -1280,8 +1579,19 @@ object Kernels:
         k += 1
       o
 
-  private def genericCast(v: Vec, to: PType, tryCast: Boolean): Vec =
-    val b = VecBuilder(to, v.size)
+  private def genericCast(v: Vec, to: PType, tryCast: Boolean, checked: Boolean = false): Vec =
+    val b                = VecBuilder(to, v.size)
+    def one(x: Any): Any =
+      val y = ValueOps.cast(x, v.ptype, to)
+      to match
+        case d: PType.Decimal if checked && decimalOutOfRange(y.asInstanceOf[JBigDecimal], d) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
+            )
+        case _ =>
+          y
     var i = 0
     while i < v.size do
       val x = v.get(i)
@@ -1289,20 +1599,23 @@ object Kernels:
         b.addNull()
       else if tryCast then
         try
-          b.add(ValueOps.cast(x, v.ptype, to))
+          b.add(one(x))
         catch
           case _: Exception =>
             b.addNull()
       else
-        b.add(ValueOps.cast(x, v.ptype, to))
+        b.add(one(x))
       i += 1
     b.result()
 
   def negate(v: Vec): Vec =
     v match
       case i: IntVec if i.ptype == PType.Int32 =>
+        negationOverflow(i.values.length, i.nulls, j => i.values(j) == Int.MinValue)
         IntVec(PType.Int32, Vec.mapInt(i.values)(-_), i.nulls)
-      case l: LongVec if !l.ptype.isTimestamp =>
+      case l: LongVec if !l.ptype.isTimestamp && l.ptype != PType.TimeT =>
+        if l.ptype == PType.Int64 then
+          negationOverflow(l.values.length, l.nulls, j => l.values(j) == Long.MinValue)
         LongVec(l.ptype, Vec.mapLong(l.values)(-_), l.nulls)
       case d: DoubleVec =>
         DoubleVec(Vec.mapDouble(d.values)(-_), d.nulls)
@@ -1321,9 +1634,105 @@ object Kernels:
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot negate ${other.ptype}")
 
+  /** Fail when a non-NULL value is its type's minimum, which has no negation */
+  private def negationOverflow(n: Int, nulls: Array[Boolean], isMin: Int => Boolean): Unit =
+    var i = 0
+    while i < n do
+      if isMin(i) && (nulls == null || !nulls(i)) then
+        throw ArithmeticException("Overflow in negation of numeric value")
+      i += 1
+
+  /** The error of `//` or `%` by zero, as DuckDB reports it */
+  private def divisionByZero(): Nothing =
+    throw StatusCode.INVALID_ARGUMENT.newException("Division by zero")
+
+  /** 64-bit results as INTEGER values: an overflow error for one past 32 bits (not NULL) */
+  private def toInts(o: Array[Long], nulls: Array[Boolean]): Array[Int] =
+    val n   = o.length
+    val out = new Array[Int](n)
+    var i   = 0
+    while i < n do
+      val v = o(i)
+      if v != v.toInt && (nulls == null || !nulls(i)) then
+        throw ArithmeticException("integer overflow")
+      out(i) = v.toInt
+      i += 1
+    out
+
   def arith(op: ArithOp, l: Vec, r: Vec, out: PType): Vec =
     val n     = l.size
     val nulls = orNulls(l.nulls, r.nulls, n)
+    (out, l, r) match
+      case (PType.Int32, a: IntVec, b: IntVec) if op != ArithOp.Div =>
+        IntVec(PType.Int32, intArith(op, a.values, b.values, nulls), nulls)
+      case _ =>
+        arithOf(op, l, r, out, nulls)
+
+  /**
+    * INTEGER `+ - * // %` of two INTEGER vectors without widening them to longs: the results and
+    * errors of [[arithOf]]'s 64-bit path narrowed by [[toInts]]
+    */
+  private def intArith(
+      op: ArithOp,
+      a: Array[Int],
+      b: Array[Int],
+      nulls: Array[Boolean]
+  ): Array[Int] =
+    val n = a.length
+    val o = new Array[Int](n)
+    var i = 0
+    // A zero divisor fails before any overflow, as in the 64-bit path
+    if op == ArithOp.IntDiv || op == ArithOp.Mod then
+      while i < n do
+        if b(i) == 0 && (nulls == null || !nulls(i)) then
+          divisionByZero()
+        i += 1
+      i = 0
+    while i < n do
+      if nulls == null || !nulls(i) then
+        val x = a(i).toLong
+        val y = b(i).toLong
+        val v =
+          op match
+            case ArithOp.Add =>
+              x + y
+            case ArithOp.Sub =>
+              x - y
+            case ArithOp.Mul =>
+              x * y
+            case _ =>
+              if op == ArithOp.Mod then
+                x % y
+              else
+                x / y
+        if v != v.toInt then
+          throw ArithmeticException("integer overflow")
+        o(i) = v.toInt
+      i += 1
+    o
+
+  end intArith
+
+  // o(i) = fn(i) for each row not NULL in `nulls`
+  private inline def exactLoop(
+      n: Int,
+      o: Array[Long],
+      nulls: Array[Boolean],
+      inline fn: Int => Long
+  ): Unit =
+    var i = 0
+    if nulls == null then
+      while i < n do
+        o(i) = fn(i)
+        i += 1
+    else
+      while i < n do
+        if !nulls(i) then
+          o(i) = fn(i)
+        i += 1
+
+  private def arithOf(op: ArithOp, l: Vec, r: Vec, out: PType, nulls: Array[Boolean]): Vec =
+    val n = l.size
     out match
       case PType.Int64 | PType.Int32 =>
         val a           = asLongs(l)
@@ -1331,24 +1740,24 @@ object Kernels:
         val o           = new Array[Long](n)
         var resultNulls = nulls
         var i           = 0
+        // A NULL row's value is unspecified (a CASE leaves another branch's there), so it never
+        // overflows, as in intArith
         op match
           case ArithOp.Add =>
-            while i < n do
-              o(i) = Math.addExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.addExact(a(j), b(j)))
           case ArithOp.Sub =>
-            while i < n do
-              o(i) = Math.subtractExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.subtractExact(a(j), b(j)))
           case ArithOp.Mul =>
-            while i < n do
-              o(i) = Math.multiplyExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.multiplyExact(a(j), b(j)))
           case ArithOp.IntDiv | ArithOp.Div | ArithOp.Mod =>
             val mod = op == ArithOp.Mod
+            // `//` and `%` by zero fail, as in DuckDB; `/` of integers is a double in SQL
+            val failOnZero = op != ArithOp.Div
             while i < n do
               if nulls == null || !nulls(i) then
                 if b(i) == 0 then
+                  if failOnZero then
+                    divisionByZero()
                   if resultNulls eq nulls then
                     resultNulls =
                       if nulls == null then
@@ -1358,12 +1767,16 @@ object Kernels:
                   resultNulls(i) = true
                 else if mod then
                   o(i) = a(i) % b(i)
+                else if a(i) == Long.MinValue && b(i) == -1L then
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(s"Overflow in division of ${a(i)} // ${b(i)}")
                 else
                   o(i) = a(i) / b(i)
               i += 1
         end match
         if out == PType.Int32 then
-          IntVec(PType.Int32, o.map(_.toInt), resultNulls)
+          IntVec(PType.Int32, toInts(o, resultNulls), resultNulls)
         else
           LongVec(PType.Int64, o, resultNulls)
       case PType.Float64 =>
@@ -1385,25 +1798,20 @@ object Kernels:
             while i < n do
               o(i) = a(i) * b(i)
               i += 1
-          case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
-            // Decided once: comparing enum cases calls equals, which costs a call per row
-            val div    = op == ArithOp.Div
-            val intDiv = op == ArithOp.IntDiv
+          // Division by zero gives an infinity or NaN, as in DuckDB
+          case ArithOp.Div =>
             while i < n do
-              if b(i) == 0.0 then
-                if resultNulls eq nulls then
-                  resultNulls =
-                    if nulls == null then
-                      new Array[Boolean](n)
-                    else
-                      nulls.clone()
-                resultNulls(i) = true
-              else if div then
-                o(i) = a(i) / b(i)
-              else if intDiv then
-                o(i) = math.floor(a(i) / b(i))
-              else
-                o(i) = a(i) % b(i)
+              o(i) = a(i) / b(i)
+              i += 1
+          case ArithOp.Mod =>
+            while i < n do
+              o(i) = a(i) % b(i)
+              i += 1
+          case ArithOp.IntDiv =>
+            while i < n do
+              if b(i) == 0.0 && (nulls == null || !nulls(i)) then
+                divisionByZero()
+              o(i) = math.floor(a(i) / b(i))
               i += 1
         end match
         DoubleVec(o, resultNulls)
@@ -1415,7 +1823,7 @@ object Kernels:
           .newException(s"Unsupported arithmetic ${l.ptype} ${op.symbol} ${r.ptype}")
     end match
 
-  end arith
+  end arithOf
 
   private def decimalArith(
       op: ArithOp,
@@ -1444,7 +1852,12 @@ object Kernels:
                 val y = b(i)
                 val z = x + y
                 // Overflow iff both operands have the same sign and the result's sign differs
-                if ((x ^ z) & (y ^ z)) < 0 then
+                if (
+                    (
+                      x ^ z
+                    ) & (y ^ z)
+                  ) < 0
+                then
                   ok = false
                 o(i) = z
                 i += 1
@@ -1453,7 +1866,12 @@ object Kernels:
                 val x = a(i)
                 val y = b(i)
                 val z = x - y
-                if ((x ^ y) & (x ^ z)) < 0 then
+                if (
+                    (
+                      x ^ y
+                    ) & (x ^ z)
+                  ) < 0
+                then
                   ok = false
                 o(i) = z
                 i += 1
@@ -1494,7 +1912,10 @@ object Kernels:
       var resultNulls = nulls
       var i           = 0
       while i < n do
-        if (nulls == null || !nulls(i)) && a(i) != null && b(i) != null then
+        if (
+            nulls == null || !nulls(i)
+          ) && a(i) != null && b(i) != null
+        then
           val x              = a(i)
           val y              = b(i)
           val z: JBigDecimal =
@@ -1507,6 +1928,8 @@ object Kernels:
                 x.multiply(y)
               case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
                 if y.signum() == 0 then
+                  if op != ArithOp.Div then
+                    divisionByZero()
                   null
                 else
                   op match
@@ -1525,7 +1948,10 @@ object Kernels:
                   nulls.clone()
             resultNulls(i) = true
           else
-            o(i) = ValueOps.rescale(z, out.scale)
+            val r = ValueOps.rescale(z, out.scale)
+            if arithOutOfRange(r, out) then
+              throw ArithmeticException(s"Overflow in ${op.symbol} of DECIMAL")
+            o(i) = r
         end if
         i += 1
       end while
@@ -1609,6 +2035,10 @@ object Kernels:
         val y = ValueOps.toDouble(v)
         Doubles.compareScalar(op, x, y, n, o)
         BoolVec(o, a.nulls)
+      case a: StrVec
+          if vt == PType.Str && (op == CmpOp.Eq || op == CmpOp.Ne) &&
+            StrVec.asciiBytes(a) != null =>
+        IntegerTextBytes.equalTo(a, v.toString, op == CmpOp.Eq, o)
       case a: StrVec if vt == PType.Str =>
         val x     = a.values
         val y     = v.toString
@@ -1619,7 +2049,10 @@ object Kernels:
           var i  = 0
           while i < n do
             // NULL slots may hold null strings
-            o(i) = (nulls != null && nulls(i)) || (x(i).equals(y) == eq)
+            o(i) =
+              (
+                nulls != null && nulls(i)
+              ) || (x(i).equals(y) == eq)
             i += 1
         else if nulls == null then
           cmpLoop(op, n, o, i => x(i).compareTo(y))
@@ -1769,7 +2202,10 @@ object Kernels:
           val aFalse = !av(i) & !aN
           val bFalse = !bv(i) & !bN
           o(i) = av(i) & !aN & bv(i) & !bN
-          val isNull = !(aFalse | bFalse) & (aN | bN)
+          val isNull =
+            !(
+              aFalse | bFalse
+            ) & (aN | bN)
           nulls(i) = isNull
           any = any | isNull
           i += 1
@@ -1777,7 +2213,10 @@ object Kernels:
         while i < n do
           val aN = an(i)
           val bN = bn(i)
-          val t  = (av(i) & !aN) | (bv(i) & !bN)
+          val t  =
+            (
+              av(i) & !aN
+            ) | (bv(i) & !bN)
           o(i) = t
           val isNull = !t & (aN | bN)
           nulls(i) = isNull

@@ -16,6 +16,8 @@ MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.ne
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
 MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
+# kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
+MODULES="${MODULES},java.security.sasl"
 
 if [ $# -ne 2 ]; then
   echo "usage: $0 <wvlet-cli-<version>.tar.gz> <output.tar.gz>" >&2
@@ -107,6 +109,50 @@ if ! echo "${result}" | grep -q '│ *4 │'; then
   exit 1
 fi
 
+# AOT cache (JDK 25+) for faster startup and warm-up, trained on synthetic data. See design/releasing.md
+aot_cache=""
+if [ "${java_feature%%.*}" -ge 25 ]; then
+  aot_cache="${pack}/runtime/wvlet.aot"
+  training="${work}/aot-training"
+  mkdir -p "${training}/home"
+  cp "$(dirname "$0")/aot-training.wv" "${training}/"
+  # Text files for the training queries. The compiler types them, so they exist before the run
+  awk 'BEGIN { print "k,price,name,day,flag"; for (i = 0; i < 1000000; i++)
+    printf "%d,%d.%02d,item-%d,20%02d-%02d-%02d,%s\n", i, i % 900, i % 100, i % 97, i % 30,
+      i % 12 + 1, i % 28 + 1, i % 3 ? "true" : "false" }' > "${training}/aot-training.csv"
+  awk 'BEGIN { for (i = 0; i < 500000; i++)
+    printf "{\"k\":%d,\"price\":%d.%02d,\"item\":{\"name\":\"item-%d\",\"flag\":%s}}\n", i,
+      i % 900, i % 100, i % 97, i % 3 ? "true" : "false" }' > "${training}/aot-training.jsonl"
+  (cd "${training}" && JAVA_HOME=/nonexistent \
+    JAVA_OPTS="-Duser.home=${training}/home -XX:AOTCacheOutput=${aot_cache}" \
+    "${pack}/bin/wvlet" run -f aot-training.wv) > "${training}/log" 2>&1 || {
+    cat "${training}/log" >&2
+    echo "error: the AOT training run failed" >&2
+    exit 1
+  }
+  rm -rf "${training}"
+  if [ ! -f "${aot_cache}" ]; then
+    echo "error: the AOT training run wrote no ${aot_cache}" >&2
+    exit 1
+  fi
+fi
+
 # COPYFILE_DISABLE keeps macOS tar from adding ._* AppleDouble entries
 COPYFILE_DISABLE=1 tar -czf "${output}" -C "${work}" "${pack_name}"
+
+# The cache must load from the package extracted elsewhere, as an install does: -XX:AOTMode=on
+# fails instead of running without it
+if [ -n "${aot_cache}" ]; then
+  verify="${work}/verify"
+  mkdir -p "${verify}"
+  tar -xzf "${output}" -C "${verify}"
+  result=$(cd "${verify}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XX:AOTMode=on \
+    "${verify}/${pack_name}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+    echo "${result}" >&2
+    echo "error: the extracted package could not use its AOT cache" >&2
+    rm -f "${output}"
+    exit 1
+  }
+  echo "AOT cache: $(du -h "${aot_cache}" | cut -f1)"
+fi
 echo "Wrote ${output} ($(du -h "${output}" | cut -f1); runtime $(du -sh "${pack}/runtime" | cut -f1))"

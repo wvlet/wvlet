@@ -1,0 +1,81 @@
+package wvlet.standard
+
+-- Byte sequences: BLOB in DuckDB, VARBINARY in Trino. Make one from text with to_utf8, from hex
+-- text with from_hex, or from a long with to_big_endian_64
+trait binary = {
+  -- The number of bytes
+  -- @example 'é'.to_utf8.length
+  def length: long = sql"octet_length(${this})"
+  def length in trino: long = sql"length(${this})"
+  -- The SHA-256 digest of the bytes: 32 bytes
+  -- @example 'abc'.to_utf8.sha256.to_hex
+  def sha256: binary = sql"unhex(sha256(${this}))"
+  def sha256 in wvlet: binary = sql"sha256_binary(${this})"
+  def sha256 in trino: binary = sql"sha256(${this})"
+  -- The MD5 digest of the bytes: 16 bytes
+  -- @example 'abc'.to_utf8.md5.to_hex
+  def md5: binary = sql"unhex(md5(${this}))"
+  def md5 in wvlet: binary = sql"md5_binary(${this})"
+  def md5 in trino: binary = sql"md5(${this})"
+  -- The bytes from position start (1-based) for length bytes
+  -- @example 'Hello'.to_utf8.substring(2, 3).to_hex
+  def substring(start:long, length:long): binary = sql"unhex(substring(hex(${this}), 2 * ${start} - 1, 2 * ${length}))"
+  def substring(start:long, length:long) in wvlet: binary = sql"substr(${this}, ${start}, ${length})"
+  def substring(start:long, length:long) in trino: binary = sql"substr(${this}, ${start}, ${length})"
+  -- Lowercase hex text of the bytes
+  -- @example 'Hello'.to_utf8.to_hex
+  def to_hex: string = sql"lower(hex(${this}))"
+  def to_hex in trino: string = sql"lower(to_hex(${this}))"
+  -- Base64 text of the bytes
+  -- @example 'Hello'.to_utf8.to_base64
+  def to_base64: string = sql"to_base64(${this})"
+  -- URL-safe Base64 text of the bytes: - and _ in place of + and /, with = padding
+  -- @example from_hex('fbff').to_base64url
+  def to_base64url: string = sql"replace(replace(to_base64(${this}), '+', '-'), '/', '_')"
+  def to_base64url in wvlet: string = sql"to_base64url(${this})"
+  def to_base64url in trino: string = sql"to_base64url(${this})"
+  -- The signed 64-bit integer of exactly 8 bytes, most significant byte first. Use it with sha256
+  -- and substring(1, 8) for a 64-bit hash id
+  -- @example 'abc'.to_utf8.sha256.substring(1, 8).from_big_endian_64
+  def from_big_endian_64: long = sql"cast(((cast(concat('0x', hex(${this})) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint)"
+  def from_big_endian_64 in wvlet: long = sql"from_big_endian_64(${this})"
+  def from_big_endian_64 in trino: long = sql"from_big_endian_64(${this})"
+  -- The UTF-8 text of the bytes. Invalid UTF-8 is an error in DuckDB and the Wvlet engine, and
+  -- becomes U+FFFD in Trino
+  -- @example 'Hello'.to_utf8.to_utf8_string
+  def to_utf8_string: string = sql"decode(${this})"
+  def to_utf8_string in trino: string = sql"from_utf8(${this})"
+}
+
+-- The UTF-8 bytes of the string
+-- @example to_utf8('Hello').to_hex
+def to_utf8(s:string): binary = sql"encode(${s})"
+def to_utf8(s:string) in trino: binary = sql"to_utf8(${s})"
+
+-- The bytes of hex text, in either case
+-- @example from_hex('48656C6C6F').to_utf8_string
+def from_hex(s:string): binary = sql"unhex(${s})"
+def from_hex(s:string) in trino: binary = sql"from_hex(${s})"
+
+-- The signed 64-bit integer of exactly 8 bytes, most significant byte first
+-- @example from_big_endian_64(from_hex('00000000000000ff'))
+def from_big_endian_64(b:binary): long = sql"cast(((cast(concat('0x', hex(${b})) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint)"
+def from_big_endian_64(b:binary) in wvlet: long = sql"from_big_endian_64(${b})"
+def from_big_endian_64(b:binary) in trino: long = sql"from_big_endian_64(${b})"
+
+-- The 8 bytes of the long, most significant byte first
+-- @example to_big_endian_64(255).to_hex
+def to_big_endian_64(n:long): binary = sql"unhex(lpad(hex(cast(${n} as bigint)), 16, '0'))"
+def to_big_endian_64(n:long) in wvlet: binary = sql"to_big_endian_64(${n})"
+def to_big_endian_64(n:long) in trino: binary = sql"to_big_endian_64(${n})"
+
+-- Bitwise exclusive OR of two longs
+-- @example bitwise_xor(12, 10)
+def bitwise_xor(a:long, b:long): long = sql"xor(cast(${a} as bigint), cast(${b} as bigint))"
+def bitwise_xor(a:long, b:long) in trino: long = sql"bitwise_xor(${a}, ${b})"
+
+-- URL-safe Base64 text of the bytes, with = padding
+-- @example to_base64url(from_hex('fbff'))
+def to_base64url(b:binary): string = sql"replace(replace(to_base64(${b}), '+', '-'), '/', '_')"
+def to_base64url(b:binary) in wvlet: string = sql"to_base64url(${b})"
+def to_base64url(b:binary) in trino: string = sql"to_base64url(${b})"

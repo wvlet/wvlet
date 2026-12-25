@@ -24,9 +24,16 @@ import wvlet.lang.engine.runtime.PlanAcceleratorProvider
 class GpuAcceleratorProvider extends PlanAcceleratorProvider:
   override def name: String = "gpu"
 
-  override def create(): Either[String, PlanAccelerator] =
+  override def create(): Either[String, PlanAccelerator] = create(Set.empty)
+
+  override def create(disabledFeatures: Set[String]): Either[String, PlanAccelerator] =
     GpuRuntime.unavailableReason match
       case Some(why) =>
         Left(why)
       case None =>
-        Right(GpuAccelerator())
+        val config = GpuConfig.fromEnv()
+        Right(
+          GpuAccelerator(
+            config.withDisabled(config.disabled ++ GpuFeature.parse(disabledFeatures.mkString(",")))
+          )
+        )

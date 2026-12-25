@@ -22,7 +22,9 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
+import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
+import wvlet.lang.compiler.pipeline.ModelTest
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.SqlConnectorProvider
@@ -52,33 +54,21 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
   private val engineSessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
 
   // Sessions whose L-Store writes are staged until the build ends
-  private val staged   = mutable.LinkedHashSet.empty[WvletEngineSession]
-  private var building = false
+  private val staged      = mutable.LinkedHashSet.empty[WvletEngineSession]
+  private var building    = false
+  private var incremental = IncrementalBuild.empty
 
   private def engineSessionOf(config: ConnectorConfig): Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(config) then
       val session = engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
       if building && staged.add(session) then
-        session.beginBuild()
+        session.beginBuild(incremental)
       Some(session)
     else
       None
 
   /** The profile connector a model is built on: its `engine:`, or the profile's default engine */
-  private def engineOf(m: BuildModel): ConnectorConfig = m
-    .spec
-    .engine
-    .map { name =>
-      profile
-        .connectors
-        .find(_.name == name)
-        .getOrElse(
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Connector '${name}' of model ${m.name} is not defined in the profile")
-        )
-    }
-    .getOrElse(profile.defaultEngine)
+  private def engineOf(m: BuildModel): ConnectorConfig = ModelBuildPlan.engineOf(profile, m)
 
   /** Whether the target relation of a model is readable on its engine */
   private def isBuilt(m: BuildModel)(using ctx: Context): Boolean =
@@ -120,24 +110,59 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     }
 
   /** Run the save statement of a model on its engine */
-  private def buildModel(m: BuildModel, plan: ModelBuildPlan)(using ctx: Context): Unit =
-    val save   = ModelBuildPlanner.saveStatement(m, plan.graph)
-    val config = engineOf(m)
+  private def buildModel(model: BuildModel, untyped: ModelBuildPlan): Unit =
+    val plan           = untyped.withRemoteTypes(model.name).getOrElse(untyped)
+    val m              = plan.graph.get(model.name).getOrElse(model)
+    given ctx: Context = plan.context
+    val save           = ModelBuildPlanner.saveStatement(m, plan.graph)
+    val config         = engineOf(m)
     engineSessionOf(config) match
       case Some(session) =>
         workEnv.info(s"Building ${m.name} on the wvlet engine")
         session.save(save)
       case None =>
         given QueryProgressMonitor = ctx.queryProgressMonitor
+        val connector              = connectorProvider.getConnector(config)
+        def columnsOf(sql: String) =
+          connector
+            .execute(s"select * from (\n${sql}\n) as __wv_columns limit 0")
+            .columns
+            .map(_.name.name)
+            .toList
         GenSQL
-          .generateSaveSQL(save, ctx)
+          .generateSaveSQL(save, ctx, Option.when(m.spec.isSnapshot)(columnsOf))
           .foreach { sql =>
             workEnv.info(s"Building ${m.name}:\n${UrlRedaction.redact(sql)}")
-            connectorProvider.getConnector(config).execute(sql)
+            connector.execute(sql)
           }
 
+  /** Run a data test on the engine of its models */
+  private def runTest(test: ModelTest, run: ModelTestRun): StageResult =
+    val config = test
+      .engine
+      .flatMap(e => profile.connectors.find(_.name == e))
+      .getOrElse(profile.defaultEngine)
+    try
+      run.run(test) { (q, limit, ctx) =>
+        given Context = ctx
+        engineSessionOf(config) match
+          case Some(session) =>
+            session.execute(q, limit)
+          case None =>
+            given QueryProgressMonitor = ctx.queryProgressMonitor
+            val sql                    = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+            TableRows.fromCrossPlatformResult(
+              connectorProvider.getConnector(config).execute(sql),
+              limit
+            )
+      }
+      StageResult(test.name, StageState.Success, attempts = 1)
+    catch
+      case NonFatal(e) =>
+        StageResult(test.name, StageState.Failed, attempts = 1, error = Some(e))
+
   /** Build a model, retrying failed attempts as its `retries` config allows */
-  private def buildWithRetries(m: BuildModel, plan: ModelBuildPlan)(using Context): StageResult =
+  private def buildWithRetries(m: BuildModel, plan: ModelBuildPlan): StageResult =
     val config = StageExecutionConfig.fromConfigItems(m.spec.stageConfig)
     if config.timeoutMillis.isDefined then
       warn(s"timeout of model ${m.name} is not enforced by this wvlet CLI; use the JVM CLI for it")
@@ -165,23 +190,34 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     * Build the selected models of the plan in build order. Fails before building anything when an
     * unselected upstream model is not built yet. A failed model skips the models that read it. The
     * models written to an L-Store database commit together at the end, so a failed build publishes
-    * none of them
+    * none of them. An `incremental` model is skipped when its sources are unchanged, unless
+    * `fullRefresh`. `contextMicros` sets the time the models' `current_date` and `now()` read, the
+    * build's start by default. The data tests of the plan run on the built rows: a failed one skips
+    * the models built on them, and fails the build
     */
-  def build(plan: ModelBuildPlan): FlowExecutionResult =
-    given ctx: Context = plan.context
-    checkSameEngineReads(plan)
-    plan.checkUpstreamsBuilt(isBuilt)
+  def build(
+      planned: ModelBuildPlan,
+      fullRefresh: Boolean = false,
+      contextMicros: Option[Long] = None
+  ): FlowExecutionResult =
+    given ctx: Context = planned.context
+    checkSameEngineReads(planned)
+    planned.checkUpstreamsBuilt(isBuilt)
+    val plan  = planned.withRunnableTests(workEnv)(isBuilt)
+    val tests = ModelTestRun(plan, workEnv)
     building = true
+    incremental = contextMicros.foldLeft(plan.incrementalBuild(fullRefresh))(_.withContextMicros(_))
     engineSessions.keys.toSeq.foreach(engineSessionOf)
     val result =
       try
-        buildModels(plan)
+        buildModels(plan, tests)
       catch
         case e: Throwable =>
           finishBuild(commit = false)
           throw e
+    val actions = staged.toSeq.flatMap(_.buildActions).toMap
     finishBuild(commit = !result.hasError)
-    result
+    plan.withTestResults(plan.withRefreshActions(result, actions, engineOf), tests)
 
   private def finishBuild(commit: Boolean): Unit =
     building = false
@@ -189,25 +225,34 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
     staged.clear()
     WvletEngineSession.finishBuilds(sessions, commit)
 
-  private def buildModels(plan: ModelBuildPlan)(using Context): FlowExecutionResult =
+  private def buildModels(plan: ModelBuildPlan, tests: ModelTestRun): FlowExecutionResult =
     val runId = ULID.newULIDString
     workEnv.info(s"Building ${plan.selected.size} models (run: ${runId})")
-    val notBuilt = mutable.Set.empty[String]
-    val results  = plan
-      .selected
-      .map { m =>
-        if plan.graph.upstreams(m.name).exists(notBuilt.contains) then
-          notBuilt += m.name
-          StageResult(m.name, StageState.Skipped, attempts = 0)
+    // The models that aren't built and the tests that didn't pass
+    val failed = mutable.Set.empty[String]
+    def step(name: String, after: List[String])(body: => StageResult): StageResult =
+      val r =
+        if after.exists(failed.contains) then
+          StageResult(name, StageState.Skipped, attempts = 0)
         else
-          val r = buildWithRetries(m, plan)
-          if r.state != StageState.Success then
-            notBuilt += m.name
-          r
+          body
+      if r.state != StageState.Success then
+        failed += name
+      r
+    val results = plan
+      .steps
+      .map {
+        case m: BuildModel =>
+          step(m.name, plan.graph.upstreams(m.name) ++ plan.gatesOf(m).map(_.name))(
+            buildWithRetries(m, plan)
+          )
+        case t: ModelTest =>
+          step(t.name, t.upstreams.map(_.name))(runTest(t, tests))
       }
     FlowExecutionResult(ModelBuildPlanner.BuildFlowName, runId, results)
 
   override def close(): Unit =
+    engineSessions.values.foreach(_.close())
     engineSessions.clear()
     connectorProvider.close()
 

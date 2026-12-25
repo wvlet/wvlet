@@ -84,7 +84,7 @@ class SelectedInputsTest extends UniTest:
     sum(Arith(ArithOp.Div, sub(x, y), Const(2, PType.Int32), PType.Decimal(14, 6))),
     sum(Arith(ArithOp.Mul, a, Const(3L, PType.Int64), PType.Int64)),
     // Overflows a Long: computed as usual
-    sum(add(w, w)),
+    sum(Arith(ArithOp.Add, w, w, PType.Decimal(38, 0))),
     // DISTINCT reads gathered values
     AggCall("sum", Seq(w), true, None, Aggregates.resultType("sum", Seq(wide)))
   )

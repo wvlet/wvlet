@@ -59,8 +59,9 @@ class AsOfJoinOp(
 
   override def name: String      = s"AsOfJoin[${kind}]"
   override protected def details =
-    s"(${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}, ${leftValue
-        .sig} ${op} ${rightValue.sig})"
+    s"(${leftKeys.map(_.display).mkString(",")} = ${rightKeys
+        .map(_.display)
+        .mkString(",")}, ${leftValue.display} ${op} ${rightValue.display})"
 
   private var build: Batch      = null
   private var table: GroupTable = null
@@ -94,7 +95,7 @@ class AsOfJoinOp(
     }
     groupValues = groupRows.map(_.map(values.get))
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if build == null then
       buildTable()
     var out: Batch = null

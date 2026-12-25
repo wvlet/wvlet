@@ -1,0 +1,39 @@
+-- L1: for the products with a row sealed in the epoch, the greater of the current version and the
+-- epoch's rows, by cdp_product_catalog_full's order; record those products in reference_changes,
+-- even when no row of theirs wins, for the audience scope
+flow cdp_product_catalog_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage arrived = from cdp.main.product_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+        arrival_sec
+  stage changed = from arrived
+    | select distinct product_id
+  stage prior = from cdp.main.product_catalog
+  stage prior_changed = from prior as p
+    | join changed as k on p.product_id = k.product_id
+    | select p.product_id, p.category, p.brand, p.price_tier, p.list_price, p.currency,
+        p.updated_sec, p.arrival_sec
+  stage candidates = merge prior_changed, arrived
+  stage ranked = from candidates
+    | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+        arrival_sec,
+        row_number() over (
+          partition by product_id
+          order by updated_sec desc, category desc, brand desc, price_tier desc, list_price desc,
+            currency desc, arrival_sec desc
+        ) as pos
+  stage replaced = from ranked
+    | where pos = 1
+    | select product_id, category, brand, price_tier, list_price, currency, updated_sec,
+        arrival_sec
+  stage kept = from prior as p
+    | left join changed as k on p.product_id = k.product_id
+    | where k.product_id is null
+    | select p.product_id, p.category, p.brand, p.price_tier, p.list_price, p.currency,
+        p.updated_sec, p.arrival_sec
+  stage current = merge kept, replaced
+  stage publish_catalog = from current save to cdp.main.product_catalog
+  stage record = from changed
+    | select epoch as epoch, 'product' as kind, product_id as key
+    | append to cdp.main.reference_changes
+}

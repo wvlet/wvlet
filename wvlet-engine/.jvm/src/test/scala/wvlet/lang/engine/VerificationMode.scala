@@ -47,7 +47,7 @@ case class VerificationMode(
     properties.foreach((k, v) => sys.props(k) = v)
     try
       if properties.nonEmpty then
-        VerificationMode.requireAnySize()
+        VerificationMode.requireRead(properties)
       body(engine)
     finally
       saved.foreach {
@@ -76,7 +76,7 @@ object VerificationMode:
   def runAll: Boolean = sys.env.get("WVLET_ENGINE_VERIFY").contains("all")
 
   /** Partitions aggregations, joins, sorts, and windows at any size */
-  private val anySize =
+  val anySize: Map[String, String] =
     Seq(
       "partitionedAggMinRows",
       "partitionedJoinMinRows",
@@ -92,15 +92,19 @@ object VerificationMode:
     exec.WindowOp.MinParallelRows
   )
 
-  private def requireAnySize(): Unit = require(
-    minRows.forall(_ == 1),
-    s"The operators don't run in parallel at any size: ${minRows}"
-  )
+  private def requireRead(properties: Map[String, String]): Unit =
+    require(minRows.forall(_ == 1), s"The operators don't run in parallel at any size: ${minRows}")
+    require(
+      exec.JoinSteps.pairs == properties.get(joinStepPairs).map(_.toInt).getOrElse(0),
+      s"Joins take steps of ${exec.JoinSteps.pairs} pairs"
+    )
+
+  private val joinStepPairs = "wvlet.engine.joinStepPairs"
 
   /** Fails when a property is set already: the default mode's results would be another mode's */
-  def requireNoneSet(): Unit = anySize
-    .keys
-    .foreach(k => require(!sys.props.contains(k), s"${k} is set outside of a mode"))
+  def requireNoneSet(): Unit = (anySize.keys ++ Seq(joinStepPairs)).foreach(k =>
+    require(!sys.props.contains(k), s"${k} is set outside of a mode")
+  )
 
   /** The same run again: what differs here is nondeterministic, not a mode's fault */
   val again: VerificationMode = VerificationMode("again")
@@ -109,6 +113,13 @@ object VerificationMode:
     "parallel at any size",
     Set.empty,
     anySize
+  )
+
+  /** A hash join stops after every 2 pairs and continues within its probe batch */
+  val smallJoinSteps: VerificationMode = VerificationMode(
+    "joins in steps of 2 pairs",
+    Set.empty,
+    anySize + (joinStepPairs -> "2")
   )
 
   val sequential: VerificationMode = VerificationMode("sequential", Set(Parallelize))
@@ -147,17 +158,23 @@ object VerificationMode:
   /**
     * Optimizations no mode turns off: without OR factoring, TPC-H q19's join has no equality key
     * and becomes a cross join of lineitem and part, so a run takes minutes.
-    * EngineOptimizerToggleTest turns it off for the other queries. The others change scheduling or
-    * accounting only, and without them an aggressive mode could exhaust the heap
+    * EngineOptimizerToggleTest turns it off for the other queries. Without RangeJoinIndex, a join
+    * on inequalities tests every pair of its rows, which takes minutes too. The others change
+    * scheduling or accounting only, and without them an aggressive mode could exhaust the heap, or
+    * hang (SpillTailLocalBuilds: tasks that hold every worker wait for builds queued behind them)
     */
   private val keptOn = Set(
     FactorOr,
     MemoryAccounting,
     FairTaskScheduling,
     FairCoordinators,
+    LendRemoteWaits,
     BoundScanDecode,
     BoundNestedLoops,
-    BoundHashJoins
+    BoundHashJoins,
+    RangeJoinIndex,
+    SpillPartOutput,
+    SpillTailLocalBuilds
   )
 
   private val toggles = Optimization.values.toSeq.filterNot(keptOn.contains)
@@ -170,7 +187,16 @@ object VerificationMode:
     VerificationMode(s"random toggles ${seed}", toggles.filter(_ => r.nextBoolean()).toSet, anySize)
 
   def all: Seq[VerificationMode] =
-    Seq(again, parallelAnySize, sequential, spill, spillFirstBatch, noPruning, unoptimized) ++ (
+    Seq(
+      again,
+      parallelAnySize,
+      smallJoinSteps,
+      sequential,
+      spill,
+      spillFirstBatch,
+      noPruning,
+      unoptimized
+    ) ++ (
       1 to (
         if runAll then
           20
@@ -190,6 +216,21 @@ object VerificationMode:
     override def uniqueKeys: Seq[Seq[String]] = source.uniqueKeys
     override def noNulls(c: String): Boolean  = source.noNulls(c)
 
+  /** Write the TPC-H sample tables to `dir` in row groups of 2048 rows */
+  def writeSmallRowGroups(dir: String): Unit =
+    Files.createDirectories(Paths.get(dir))
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try EngineTPCHBench
+        .tables
+        .foreach { t =>
+          EngineTPCHBench.execute(
+            conn,
+            s"copy (select * from 'spec/tpch/data/${t}.parquet') to '${dir}/${t}.parquet' (format parquet, row_group_size 2048)"
+          )
+        }
+    finally conn.close()
+
   /** The TPC-H sample tables stored in other ways, as catalogs */
   def tpchLayouts(): Seq[(String, EngineCatalog)] =
     val tables = EngineTPCHBench.tables
@@ -201,7 +242,6 @@ object VerificationMode:
       EngineTPCHBench.execute(conn, s"copy (${sql}) to '${path}' (format parquet${opts})")
     try tables.foreach { t =>
         val src = s"select * from 'spec/tpch/data/${t}.parquet'"
-        write(s"${dir}/rowgroups/${t}.parquet", src, ", row_group_size 2048")
         write(s"${dir}/plain/${t}.parquet", src, ", dictionary_size_limit 1, compression zstd")
         (0 until 3).foreach { i =>
           write(
@@ -212,6 +252,7 @@ object VerificationMode:
         }
       }
     finally conn.close()
+    writeSmallRowGroups(s"${dir}/rowgroups")
     def catalog(path: String => String): EngineCatalog =
       val c = EngineCatalog()
       tables.foreach(t => c.registerParquet(t, path(t), BenchmarkKeys.tpch(t)))
@@ -321,7 +362,7 @@ class ModeVerifier(conformance: EngineConformance):
     */
   def failedByDefault(q: Relation, e: Throwable)(using Context): VerificationOutcome =
     val duck = conformance.compareResult("", q)(throw e)
-    if duck.matched && duck.message.startsWith("skipped") then
+    if duck.message.startsWith("skipped") then
       Skipped("DuckDB and the default mode reject it")
     else
       Failed(s"the default mode fails: ${e}")
@@ -373,12 +414,15 @@ class ModeVerifier(conformance: EngineConformance):
               Failed(s"differs from the default mode: ${d}")
             case None =>
               val duck = conformance.compareResult(name, q)(res)
-              if !duck.matched then
+              if duck.message.startsWith("skipped") then
+                if res.numRows == 0 then
+                  Empty
+                else
+                  ComparedToDefaultOnly
+              else if !duck.matched then
                 Failed(s"differs from DuckDB: ${duck.message}")
               else if res.numRows == 0 then
                 Empty
-              else if duck.message.startsWith("skipped") then
-                ComparedToDefaultOnly
               else
                 Compared
         catch

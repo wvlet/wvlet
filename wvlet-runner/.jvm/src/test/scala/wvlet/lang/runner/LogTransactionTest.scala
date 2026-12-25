@@ -24,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -194,12 +195,12 @@ class LogTransactionTest extends UniTest:
     given Context    = ctx
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     var attempts = 0
-    s.transaction(rollback = false) {
+    s.transaction(rollback = false) { block =>
       attempts += 1
       if attempts == 1 then
         // Commits a save to of t after the version the block started on
         other.replaceTableWithRows("t", idColumn, Seq(Seq(2L)))(using oct)
-      s.replaceTableWithRows("t", idColumn, Seq(Seq(3L), Seq(4L)))
+      block.replaceTableWithRows("t", idColumn, Seq(Seq(3L), Seq(4L)))
       true
     }
     attempts shouldBe 2
@@ -214,10 +215,10 @@ class LogTransactionTest extends UniTest:
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     var attempts = 0
     val err      = intercept[WvletLangException] {
-      s.transaction(rollback = false) {
+      s.transaction(rollback = false) { block =>
         attempts += 1
         other.replaceTableWithRows("t", idColumn, Seq(Seq(10L + attempts)))(using oct)
-        s.replaceTableWithRows("t", idColumn, Seq(Seq(3L)))
+        block.replaceTableWithRows("t", idColumn, Seq(Seq(3L)))
         true
       }
     }
@@ -227,19 +228,56 @@ class LogTransactionTest extends UniTest:
     s.rowCount("t") shouldBe Some(1L)
   }
 
+  test("read the tables of a build at the version its writes are checked against") {
+    val path         = newWarehouse()
+    val (s, ctx)     = session(path)
+    val (other, oct) = session(path)
+    given Context    = ctx
+    s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
+    s.rowCount("t") shouldBe Some(1L)
+    other.replaceTableWithRows("t", idColumn, Seq(Seq(1L), Seq(2L)))(using oct)
+    other.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))(using oct)
+    s.beginBuild()
+    try
+      val seen = s.engine.catalog.find("t").get.scan(ScanSpec())
+      seen.map(_.size).sum shouldBe 2
+      s.engine.catalog.find("u").isDefined shouldBe true
+    finally
+      s.finishBuild(publish = false)
+  }
+
   test("discard a rolled-back block") {
     val path      = newWarehouse()
     val (s, ctx)  = session(path)
     given Context = ctx
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     val before = head(path)
-    s.transaction(rollback = true) {
-      s.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))
-      s.hasTable("u") shouldBe true
+    s.transaction(rollback = true) { block =>
+      block.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))
+      block.hasTable("u") shouldBe true
+      s.hasTable("u") shouldBe false
       true
     }
     head(path) shouldBe before
     s.hasTable("u") shouldBe false
+  }
+
+  test("stop a for-loop in the block on its staged writes, and commit once") {
+    withProd { (e, prod) =>
+      val before = head(prod)
+      e.query("""transaction {
+          |  from [[0, 9]] as t(pass, changed)
+          |  save to prod.main.passes
+          |
+          |  for p in range(1, 10) until (from prod.main.passes where pass = p and changed = 0) {
+          |    from [[p, if p >= 3 then 0 else 1]] as t(pass, changed)
+          |    append to prod.main.passes
+          |  }
+          |}""".stripMargin)
+      head(prod) shouldBe before + 1
+      rows(e, "from prod.main.passes\nselect pass\norder by pass") shouldBe
+        Seq(Seq(0L), Seq(1L), Seq(2L), Seq(3L))
+    }
   }
 
 end LogTransactionTest

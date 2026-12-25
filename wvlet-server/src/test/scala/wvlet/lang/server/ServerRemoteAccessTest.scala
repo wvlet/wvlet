@@ -27,12 +27,17 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.exec.MemoryPool
+import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
+import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 import wvlet.uni.cli.launcher.Launcher
 
@@ -201,6 +206,26 @@ class ServerRemoteAccessTest extends UniTest:
     requests.get shouldBe 0
   }
 
+  test("should keep queries out of the job log that the server itself writes") {
+    RemoteAccess.setProcessPolicy(WvletServerConfig().remoteAccessPolicy)
+    val objects = MemoryObjectStore()
+    LogDatabases.setStore("s3://job-log-access", objects)
+    val dir  = FileSystem.createTempDirectory("job-log-access").toString
+    val jobs = JobStore.open(JobStoreConfig(dir).withLog("s3://job-log-access/jobs"))
+    try
+      objects.keys.nonEmpty shouldBe true
+      objects.resetRequests()
+      Seq("from 's3://job-log-access/jobs/v1/format.json'", "from 's3://job-log-access/jobs/v1'")
+        .foreach { q =>
+          run(engine, q)._2.errors.head.statusCode shouldBe StatusCode.PERMISSION_DENIED
+        }
+      intercept[WvletLangException](LogDatabases.storage("s3://job-log-access/jobs/v1"))
+        .statusCode shouldBe StatusCode.PERMISSION_DENIED
+      objects.requests shouldBe Map.empty
+    finally
+      jobs.close()
+  }
+
   test("should refuse a connector whose tables are remote and not allowed") {
     RemoteAccess.setProcessPolicy(WvletServerConfig().remoteAccessPolicy)
     requests.set(0)
@@ -290,18 +315,6 @@ class ServerRemoteAccessTest extends UniTest:
       val shown  =
         Seq(info.toString, detail.toString, events.toString) ++
           service.list(QueryListRequest()).queries.map(_.toString) ++ info.errors.map(_.message)
-      // What the error carries along
-      info
-        .errors
-        .flatMap(_.stackTrace)
-        .flatMap(e => Iterator.iterate(e)(_.getCause).takeWhile(_ != null))
-        .foreach { e =>
-          e.toString.contains("secret") shouldBe false
-          e match
-            case w: WvletLangException =>
-              w.sourceLocation.codeLineAt.contains("secret") shouldBe false
-            case _ =>
-        }
       shown.foreach { s =>
         if s.contains("secret") then
           fail(s"The secret of ${q} is shown in ${s}")

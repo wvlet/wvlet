@@ -1,0 +1,484 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server
+
+import wvlet.lang.access.Principal
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.flow.FlowApi
+import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.query.ClusterTaskStatus
+import wvlet.lang.api.v1.query.QueryDetail
+import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.catalog.Profile
+import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ClusterWorkerConfig
+import wvlet.lang.engine.distributed.ExecutionMode
+import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.server.job.JobStore
+import wvlet.uni.design.Session
+import wvlet.uni.http.RequestAttributes
+import wvlet.uni.test.UniTest
+
+import java.io.File
+
+/** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
+class WvletServerClusterTest extends UniTest:
+  private val token    = "server-cluster-token"
+  private val logDir   = File("target/server-cluster")
+  private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
+  private val query    =
+    s"from '${lineitem}' group by l_returnflag agg l_quantity.sum as q order by l_returnflag"
+
+  private def withServer[A](
+      mode: Option[ExecutionMode],
+      noWorkerMillis: Long = 300,
+      profile: Profile = Profile.defaultWvletProfile
+  )(f: (QueryService, ServerCluster) => A): A =
+    withServerJobs(mode, noWorkerMillis, profile)((service, cluster, _) => f(service, cluster))
+
+  private def withServerJobs[A](
+      mode: Option[ExecutionMode],
+      noWorkerMillis: Long = 300,
+      profile: Profile = Profile.defaultWvletProfile
+  )(f: (QueryService, ServerCluster, JobStore) => A): A =
+    val config = ServerClusterConfig(
+      "127.0.0.1",
+      0,
+      ClusterToken(token),
+      mode,
+      ClusterOptions().withLiveSizing(true).withNoWorkerMillis(noWorkerMillis)
+    )
+    WvletServer
+      .testDesign
+      .bindInstance[Profile](profile)
+      .bindInstance[ServerCluster](ServerCluster(Some(config)))
+      .onShutdown(_.close())
+      .withSession { session =>
+        val cluster = session.build[ServerCluster]
+        cluster.start()
+        f(session.build[QueryService], cluster, session.build[JobStore])
+      }
+
+  private def eventually(what: String)(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 30_000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(20)
+    if !cond then
+      fail(s"Timed out waiting for ${what}")
+
+  private def run(service: QueryService, q: String, sessionId: Option[String] = None): QueryDetail =
+    val id =
+      service
+        .enqueue(
+          // Every statement, as the CLI sends a script
+          QueryRequest(query = q, querySelection = QuerySelection.All, sessionId = sessionId)
+        )
+        .queryId
+    eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
+    service.detail(id)
+
+  private def launch(cluster: ServerCluster, n: Int) =
+    val port = cluster.cluster.get.boundPort
+    (1 to n).map { i =>
+      val c = ClusterWorkerConfig(s"http://127.0.0.1:${port}")
+        .withId(s"server-w${i}-${port}")
+        .withHost("127.0.0.1")
+        .withAdvertisedHost("127.0.0.1")
+        .withSlots(1)
+        .withSpoolDir(File(logDir, s"spool-${port}-${i}").getAbsolutePath)
+      WorkerLauncher
+        .LocalProcess(jvmOptions = Seq("-Xmx512m"))
+        .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
+    }
+
+  test("should write folders and L-Store tables on the workers, and say why others are not") {
+    val out = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-write").toRealPath()
+    withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val rows = s"from '${lineitem}' select l_orderkey, l_quantity"
+        val d    = run(service, s"${rows}\nsave to '${out}/t/' with format: 'parquet'")
+        d.errors shouldBe Nil
+        d.enginePlans.head shouldContain "Runs on the cluster"
+        coordinator.stats.resultRows.get() shouldBe 0L
+        val count = run(service, s"from '${out}/t' select _.count as n")
+        count.errors shouldBe Nil
+        run(service, s"create database '${out}/db' as w").errors shouldBe Nil
+        val returned = coordinator.stats.resultRows.get()
+        Seq("save to", "append to").foreach { write =>
+          val t = run(service, s"${rows}\n${write} w.main.t")
+          t.errors shouldBe Nil
+          t.enginePlans.exists(_.contains("Runs on the cluster")) shouldBe true
+        }
+        coordinator.stats.resultRows.get() shouldBe returned
+        val keyed = run(service, s"${rows}\nappend to w.main.t on l_orderkey")
+        keyed
+          .enginePlans
+          .exists(
+            _.contains("Runs on the local engine: workers don't delete or update rows")
+          ) shouldBe true
+        // A block's database is the first one it writes to, which this doesn't
+        run(service, s"create database '${out}/db2' as w2").errors shouldBe Nil
+        val block = run(
+          service,
+          s"""transaction {
+             |  from [[1]] as t(x) save to w.main.t if not exists
+             |  from [[1]] as t(x) save to w2.main.u
+             |}""".stripMargin
+        )
+        block.errors shouldBe Nil
+        val csv = run(service, s"${rows}\nsave to '${out}/t.csv'")
+        csv.errors shouldBe Nil
+        csv.enginePlans.head shouldContain
+          "Runs on the local engine: workers write only L-Store and Iceberg tables, and folders of Parquet files"
+      finally
+        workers.foreach(_.stop())
+      end try
+    }
+  }
+
+  test("should write the Iceberg tables of a warehouse on the workers") {
+    val dir     = java.nio.file.Files.createTempDirectory("wvlet-server-warehouse").toRealPath()
+    val default = Profile.defaultWvletProfile
+    val profile = default.copy(connectors =
+      default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
+    )
+    withServer(Some(ExecutionMode.Distributed), profile = profile) { (service, cluster) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val rows = s"from '${lineitem}' select l_orderkey, l_quantity, l_shipdate"
+        Seq("save to", "append to").foreach { write =>
+          val t = run(service, s"${rows}\n${write} items")
+          t.errors shouldBe Nil
+          t.enginePlans.exists(_.contains("Runs on the cluster")) shouldBe true
+        }
+        coordinator.stats.resultRows.get() shouldBe 0L
+        java.nio.file.Files.isDirectory(dir.resolve("main/items/metadata")) shouldBe true
+        // The table holds every row twice
+        val check = run(
+          service,
+          s"""from '${lineitem}' select l_orderkey, l_quantity, l_shipdate
+             |concat { from '${lineitem}' select l_orderkey, l_quantity, l_shipdate }
+             |except all { from items }""".stripMargin
+        )
+        check.errors shouldBe Nil
+        check.summary.resultRows shouldBe Some(0)
+      finally
+        workers.foreach(_.stop())
+    }
+  }
+
+  test("should run queries on the worker processes that joined, and say so in query details") {
+    withServerJobs(Some(ExecutionMode.Distributed)) { (service, cluster, jobs) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val d = run(service, query)
+        d.errors shouldBe Nil
+        d.summary.status shouldBe QueryStatus.FINISHED
+        d.summary.resultRows shouldBe Some(3)
+        d.enginePlans.head shouldContain "Runs on the cluster"
+        d.enginePlans.head shouldContain "Distributed["
+        coordinator.stats.tasks.get() > 0 shouldBe true
+
+        val c = d.clusterQueries.head
+        c.running shouldBe false
+        c.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
+        c.stages.last.outputRows shouldBe 3L
+        (c.stages.head.outputBytes > 0) shouldBe true
+        // The job history keeps the same stages after the server forgets the query
+        eventually("the job history")(jobs.clusterQueries(d.summary.queryId).nonEmpty)
+        jobs.clusterQueries(d.summary.queryId) shouldBe
+          d.clusterQueries.map(_.withNotableTasks(QueryEvent.MaxNotableTasks))
+
+        // What each worker's slot did, for the Cluster view
+        def spans(from: Long, to: Long)  = coordinator.taskSpans(from, to)
+        def activity(id: Option[String]) = service.clusterActivity(id, cluster.status, spans)
+        val shown                        = activity(None)
+        shown.query.map(_.queryId) shouldBe Some(d.summary.queryId)
+        shown.spans.size shouldBe c.stages.map(_.tasks).sum
+        shown.spans.forall(_.clusterQueryId == c.id) shouldBe true
+        shown.spans.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
+        shown.spans.map(_.startedMillis).min >= shown.fromMillis shouldBe true
+        shown.spans.flatMap(_.endedMillis).max <= shown.toMillis shouldBe true
+
+        // Another user sees none of it, and only anonymous tasks next to their own query
+        val other = Principal("someone-else")
+        service.clusterActivity(None, cluster.status, spans, other).query shouldBe None
+        intercept[WvletLangException] {
+          service.clusterActivity(Some(d.summary.queryId), cluster.status, spans, other)
+        }
+        val theirs = service.enqueue(QueryRequest(query = query), other).queryId
+        eventually("the other user's query")(service.detail(theirs).summary.status.isFinished)
+        val mixed = service.clusterActivity(
+          Some(theirs),
+          cluster.status,
+          // As if the first query's tasks ran at the same time
+          (_, to) => spans(0, to).map(_.copy(endedMillis = Some(to))),
+          other
+        )
+        mixed.recentQueries.map(_.queryId) shouldBe Seq(theirs)
+        val hidden = mixed.spans.filter(_.clusterQueryId.isEmpty)
+        hidden.size shouldBe shown.spans.size
+        hidden.map(s => (s.stage, s.task)).toSet shouldBe Set((-1, -1))
+        cluster.status.get.mode shouldBe "cluster"
+        cluster.status.get.workers.count(_.live) shouldBe 2
+
+        // Workers read the L-Store files of the version the server planned with
+        val db = File(logDir, s"db-${System.nanoTime()}").getAbsolutePath
+        val t  = run(
+          service,
+          s"""create database '${db}' as shop
+             |from '${lineitem}' save to shop.main.items
+             |from shop.main.items group by l_returnflag agg l_quantity.sum as q""".stripMargin
+        )
+        t.errors shouldBe Nil
+        t.summary.status shouldBe QueryStatus.FINISHED
+        t.enginePlans.last shouldContain "Runs on the cluster"
+
+        // Inline rows exist only in the server
+        val local = run(service, "from [[1], [2]] as t(x) select x.sum as s")
+        local.summary.status shouldBe QueryStatus.FINISHED
+      finally
+        workers.foreach(_.stop())
+      end try
+    }
+  }
+
+  test("should fail queries that need a cluster without workers") {
+    withServer(Some(ExecutionMode.Distributed)) { (service, _) =>
+      val d = run(service, query)
+      d.summary.status shouldBe QueryStatus.FAILED
+      d.errors.head.message shouldContain "No cluster worker is connected"
+    }
+  }
+
+  test("should stop a cancelled query on the cluster") {
+    withServerJobs(Some(ExecutionMode.Distributed), noWorkerMillis = 60_000) {
+      (service, cluster, jobs) =>
+        val id    = service.enqueue(QueryRequest(query = query)).queryId
+        val stats = cluster.cluster.get.coordinator.stats
+        eventually("the query to reach the cluster")(stats.queries.get() == 1)
+        eventually("its stages")(service.detail(id).clusterQueries.nonEmpty)
+        val waiting = service.detail(id).clusterQueries.head
+        waiting.running shouldBe true
+        waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
+        (cluster.status.get.queuedTasks > 0) shouldBe true
+        service.cancel(id)
+        // The worker slot is held until the statement returns
+        eventually("the query to stop")(service.stats.running == 0)
+        service.detail(id).summary.status shouldBe QueryStatus.CANCELED
+        eventually("the job history")(jobs.clusterQueries(id).nonEmpty)
+        val stopped = jobs.clusterQueries(id).head
+        stopped.running shouldBe false
+        stopped.stages.map(_.status).toSet shouldBe Set(ClusterTaskStatus.STOPPED)
+        stopped.stages.map(s => s.queuedTasks + s.runningTasks).sum shouldBe 0
+    }
+  }
+
+  test("should keep queries on the server in auto mode without workers") {
+    withServer(None) { (service, _) =>
+      val d = run(service, query)
+      d.summary.status shouldBe QueryStatus.FINISHED
+      d.enginePlans.head shouldContain "Runs on the local engine"
+      d.enginePlans.head shouldContain "no live worker"
+
+      // The reason is the whole query's, not that of the subquery planned before it
+      def bytes(q: String): Long =
+        val plan = run(service, q).enginePlans.last
+        "input (\\d+) bytes".r.findFirstMatchIn(plan).get.group(1).toLong
+      val region = File("spec/tpch/data/region.parquet").getAbsolutePath
+      val small  = s"from '${region}' select min(r_regionkey) as m"
+      val whole  = s"from '${lineitem}' where l_orderkey > (${small}) select max(l_orderkey) as m"
+      bytes(whole) > bytes(small) * 10 shouldBe true
+    }
+  }
+
+  test("should let a session choose where its queries run") {
+    withServer(None) { (service, _) =>
+      val a = Some("session-a")
+      val b = Some("session-b")
+      run(service, "use device cluster", a).summary.status shouldBe QueryStatus.FINISHED
+      // No worker joined, so only a query sent to the cluster fails
+      run(service, query, a).errors.head.message shouldContain "No cluster worker is connected"
+      run(service, query, b).summary.status shouldBe QueryStatus.FINISHED
+
+      run(service, "use device local", a)
+      val local = run(service, query, a)
+      local.summary.status shouldBe QueryStatus.FINISHED
+      local.enginePlans.head shouldContain "(forced)"
+    }
+    withServer(Some(ExecutionMode.Distributed)) { (service, _) =>
+      val d = run(service, s"use device auto\n${query}")
+      d.errors.map(_.message) shouldBe Nil
+      d.summary.status shouldBe QueryStatus.FINISHED
+    }
+  }
+
+  private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+
+  private val queues =
+    """{
+      |  "queues": {"here": {"target": "local"}, "there": {"target": "cluster"}},
+      |  "selectors": [
+      |    {"clientTag": "here", "queue": "here"},
+      |    {"clientTag": "there", "queue": "there"},
+      |    {"kind": "flow_run", "queue": "there"}
+      |  ]
+      |}""".stripMargin
+
+  // A server whose work folder has a flow, and the queues above
+  private def withQueues[A](cluster: Boolean)(f: Session => A): A =
+    val work = java.nio.file.Files.createTempDirectory("wvlet-server-queues").toRealPath()
+    java
+      .nio
+      .file
+      .Files
+      .writeString(
+        work.resolve("nightly.wv"),
+        s"flow nightly = {\n  stage counts = {\n    ${query}\n  }\n}\n"
+      )
+    val file   = java.nio.file.Files.writeString(work.resolve("queues.jsonc"), queues)
+    val config =
+      Option.when(cluster)(
+        ServerClusterConfig("127.0.0.1", 0, ClusterToken(token)).withOptions(
+          ClusterOptions().withLiveSizing(true).withNoWorkerMillis(300)
+        )
+      )
+    WvletServer
+      .testDesign(WvletServerConfig(workDir = work.toString, queues = Some(file.toString)))
+      // Stage tables in L-Store, as those of a deployed project: workers can't write in-memory ones
+      .bindInstance[Profile](Profile.defaultWvletProfile.withDefaultLStore(s"${work}/lstore"))
+      .bindInstance[ServerCluster](ServerCluster(config))
+      .onShutdown(_.close())
+      .withSession(f)
+
+  test("should run the jobs of a queue where its target says") {
+    withQueues(cluster = true) { session =>
+      val service = session.build[QueryService]
+      val jobs    = session.build[JobStore]
+      val cluster = session.build[ServerCluster]
+      cluster.start()
+      def submitTo(tag: String, q: String, session: String = "s") =
+        service
+          .enqueue(
+            QueryRequest(
+              query = q,
+              querySelection = QuerySelection.All,
+              sessionId = Some(session),
+              clientTag = Some(tag)
+            )
+          )
+          .queryId
+      def runIn(tag: String, q: String) =
+        val id = submitTo(tag, q)
+        eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
+        service.detail(id)
+      def targetOf(d: QueryDetail) =
+        eventually("its job")(jobs.get(d.summary.queryId).exists(_.state.isFinished))
+        jobs.get(d.summary.queryId).get.target
+
+      // A job of the cluster waits for its first worker, longer than a query without one may take
+      val early = submitTo("there", query, session = "early")
+      runIn("here", query).errors shouldBe Nil
+      Thread.sleep(1000)
+      service.admission.waitingReason(early) shouldBe Some("the cluster has no live worker")
+
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        eventually("the early query")(service.detail(early).summary.status.isFinished)
+        service.detail(early).errors shouldBe Nil
+        // Too small for the cluster by its size
+        runIn("other", query).enginePlans.head shouldContain "Runs on the local engine"
+        val there = runIn("there", query)
+        there.errors shouldBe Nil
+        there.enginePlans.head shouldContain "Runs on the cluster"
+        there.enginePlans.head shouldContain "the target of queue 'there' is cluster"
+        targetOf(there) shouldBe "cluster"
+
+        // The queue wins over the session's choice, which stays for the other queues
+        runIn("here", "use device cluster").errors shouldBe Nil
+        val here = runIn("here", query)
+        here.enginePlans.head shouldContain "Runs on the local engine"
+        here.enginePlans.head shouldContain "the target of queue 'here' is local"
+        targetOf(here) shouldBe "local"
+        runIn("other", query).enginePlans.head shouldContain "Runs on the cluster"
+        runIn("other", "use device local").errors shouldBe Nil
+        runIn("there", query).enginePlans.head shouldContain "Runs on the cluster"
+
+        // Stages follow the queue of their run
+        val before = coordinator.stats.queries.get()
+        val run    = session.build[FlowApi].startRun(FlowStartRequest("nightly"), admin)
+        eventually("the run")(jobs.get(run.runId).exists(_.state.isFinished))
+        val job = jobs.get(run.runId).get
+        (job.state, job.queue, job.target) shouldBe (JobState.FINISHED, "there", "cluster")
+        (coordinator.stats.queries.get() > before) shouldBe true
+      finally
+        workers.foreach(_.stop())
+      end try
+    }
+  }
+
+  test("should refuse a queue that targets the cluster on a server without one") {
+    val e = intercept[Exception](withQueues(cluster = false)(_.build[QueryService]))
+    Iterator
+      .iterate[Throwable](e)(_.getCause)
+      .takeWhile(_ != null)
+      .map(_.getMessage)
+      .mkString(" ") shouldContain "The target of queue 'there' is the cluster"
+  }
+
+  test("should need a token and a known mode") {
+    val c = WvletServerConfig(clusterPort = Some(0))
+    intercept[WvletLangException](c.serverClusterConfig(None)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException] {
+      c.copy(clusterMode = "remote").serverClusterConfig(Some(ClusterToken(token)))
+    }.getMessage shouldContain "auto, local, or cluster"
+    c.copy(clusterMode = "cluster")
+      .serverClusterConfig(Some(ClusterToken(token)))
+      .flatMap(_.mode) shouldBe Some(ExecutionMode.Distributed)
+    // The limit of a query in the server's process isn't one for all workers
+    val limited =
+      c.copy(maxQueryMemory = Some("2GB"), clusterMaxQueryMemory = Some("64GB"))
+        .serverClusterConfig(Some(ClusterToken(token)))
+        .get
+        .options
+    limited.queryMemoryBytes shouldBe Some(64L << 30)
+    limited.lowMemoryKillMillis shouldBe Some(5_000L)
+    val unlimited =
+      c.copy(maxQueryMemory = Some("2GB"), lowMemoryKillerDelay = Some("off"))
+        .serverClusterConfig(Some(ClusterToken(token)))
+        .get
+        .options
+    unlimited.queryMemoryBytes shouldBe None
+    unlimited.lowMemoryKillMillis shouldBe None
+    WvletServerConfig().serverClusterConfig(None) shouldBe None
+    c.serverClusterConfig(Some(ClusterToken(token))).get.toString.contains(token) shouldBe false
+  }
+
+end WvletServerClusterTest

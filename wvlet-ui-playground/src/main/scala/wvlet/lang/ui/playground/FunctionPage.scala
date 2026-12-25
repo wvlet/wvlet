@@ -54,6 +54,21 @@ object FunctionPage:
     .sections
     .find(_.category.id == categoryId)
 
+  /**
+    * What a `#function=<key>` or `#functions=<category>` link opens: the function, its category, or
+    * the first category when the link names neither, such as a bare `#function`
+    */
+  def fromLink(
+      function: Option[String],
+      functions: Option[String]
+  ): Option[Either[StdLibReferenceSection, StdLibEntry]] =
+    function.flatMap(StdLibReference.find).map(Right(_)) orElse
+      functions.flatMap(find).map(Left(_)) orElse
+      Option
+        .when(function.isDefined || functions.isDefined)(StdLibReference.sections.headOption)
+        .flatten
+        .map(Left(_))
+
   /** The examples of a function, or one starter query when it has none */
   def examplesOf(e: StdLibEntry): Seq[FunctionExample] = (0 until e.examples.size.max(1)).map(
     FunctionExample(e, _)

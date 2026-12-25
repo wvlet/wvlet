@@ -104,7 +104,7 @@ class PercentageSampleOp(val child: Operator, val percentage: Double, val seed: 
   // A row is kept when its draw of [0, 2^53) is below this
   private val below = (percentage / 100.0 * (1L << 53).toDouble).toLong
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var out: Batch = null
     var b          = child.next()
     while b != null && out == null do

@@ -9,7 +9,9 @@ The subquery is `from rs where i1 = o1 and ... and in = on and lws select agg`, 
 outer row: the aggregate over the inner rows for which its WHERE is TRUE. The correlated conditions
 must be equalities `inner = outer` (the planner rejects others); the conditions over the
 subquery's own columns (`lws`) filter its input, as `planCorrelated` splits them
-(`Decorrelate.holds_split`).
+(`Decorrelate.holds_split`). A subquery with GROUP BY or HAVING (a HAVING without GROUP BY groups
+all rows into one group) is not of this form, and the planner rejects it: its HAVING filters
+groups, not rows, and over no group SQL's value is NULL, not `agg []`.
 
 The plan groups the filtered body by the inner keys (GROUP BY: NULL keys form a group of their
 own), left-joins the outer input with the groups on the keys (NULL never matches), and, when the
@@ -24,7 +26,9 @@ A select item without an aggregate call (`select 42`, `select coalesce(d, 0)`) i
 over no rows: the subquery then has no row, and SQL's value is NULL, whatever the item evaluates to
 on a row of NULLs. The plan is the same, with `rowValue` as the group's value: the item over the
 group's `arbitrary` value of each column, which is the matching row when there is one
-(`planItem_sound`). With several, SQL raises an error and the plan doesn't, so they are excluded.
+(`planItem_sound`). With several, SQL raises an error: the plan also counts each group's rows and
+fails for an outer row whose group has more than one (`planItem_exact`). A `select distinct` item
+is not of this form: its rows are the group's distinct values, and the planner skips the check.
 -/
 import WvletFormal.Decorrelate.Rule
 
@@ -259,5 +263,41 @@ theorem planItem_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : Keys
   | [], _ => simp [rowValue]
   | [y], _ => simp [rowValue, arbitrary_singleton]
   | _ :: _ :: _, h => simp at h
+
+/-- The `count(*)` the plan computes beside an item without an aggregate call. -/
+def rowCount : Agg := fun r => .int r.length
+
+/-- The checked value of an outer row from its group's row count and the item's value: an error
+(`none`) when the group has several rows. Unmatched rows have the count 0. -/
+def checked : Value → Value → Option Value
+  | .int n, v => if n > 1 then none else some v
+  | _, v => some v
+
+/-- The plan of an item without an aggregate call: the item's value and the group's row count,
+from the same grouping and left join, checked per outer row. -/
+def planItem (ks : Keys) (item : RowItem) (body ls : Rel) : List (Row × Option Value) :=
+  ((planScalar ks rowCount body ls).zip (planScalar ks (rowValue item) body ls)).map
+    fun ((x, n), (_, v)) => (x, checked n v)
+
+/-- The checked plan gives every outer row SQL's value of a subquery without an aggregate call, and
+an error exactly for the outer rows with several matching rows. -/
+theorem planItem_exact (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : Keys) (hne : ks ≠ [])
+    (hk : ∀ k ∈ ks, (∀ c ∈ k.1.reads, c ∈ L) ∧ (∀ c ∈ k.2.reads, c ∈ R)) (lws : List Cond)
+    (hl : ∀ w ∈ lws, readsOnly w R = true) (item : RowItem) (ls rs : Rel) :
+    planItem ks item (filter (andAll lws) rs) ls =
+      ls.map fun x => (x, rowSql L (andAll (keyConds ks ++ lws)) item x rs) := by
+  unfold planItem
+  rw [planScalar_sound L R disj ks hne hk lws hl, planScalar_sound L R disj ks hne hk lws hl]
+  induction ls with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.zip_cons_cons, List.cons.injEq]
+    refine ⟨?_, ih⟩
+    simp only [scalarSql, rowSql, rowCount]
+    generalize (rs.filter fun y => (andAll (keyConds ks ++ lws)).holds (Row.merge L x y)) = m
+    match m with
+    | [] => simp [checked, rowValue]
+    | [y] => simp [checked, rowValue, arbitrary_singleton]
+    | _ :: _ :: _ => simp [checked]; omega
 
 end Wvlet.Scalar

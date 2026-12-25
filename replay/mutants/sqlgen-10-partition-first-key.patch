@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -2876,7 +2876,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+       case w: Window =>
+         val s = List.newBuilder[Doc]
+         if w.partitionBy.nonEmpty then
+-          s += wl("partition by", cl(w.partitionBy.map(x => expr(x))))
++          s += wl("partition by", cl(w.partitionBy.take(1).map(x => expr(x))))
+         if w.orderBy.nonEmpty then
+           s += wl("order by", cl(w.orderBy.map(x => expr(x))))
+         w.frame

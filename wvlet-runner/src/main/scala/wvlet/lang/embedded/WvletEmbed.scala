@@ -15,101 +15,167 @@ package wvlet.lang.embedded
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompileResult
+import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.WvletEngineFunctionNames
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.api.Span
+import wvlet.lang.model.RelationType
+import wvlet.lang.model.plan.ExtendDef
+import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.PackageDef
+import wvlet.lang.model.plan.PartialQueryDef
+import wvlet.lang.model.plan.TopLevelFunctionDef
+import wvlet.lang.model.plan.TypeAlias
+import wvlet.lang.model.plan.TypeDef
+import wvlet.lang.model.plan.ValDef
 import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.SqlConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.runner.SpooledRows
+import wvlet.lang.runner.StreamedRows
 import wvlet.uni.log.LogLevel
+
+import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Wvlet's columnar query engine embedded in the application process, the way an app embeds DuckDB
-  * or SQLite: register tables from files, then run Wvlet queries on them with no server, no
-  * database, and no SQL generation.
+  * or SQLite: run Wvlet queries on files with no server, no database, and no SQL generation. Data
+  * is managed with Wvlet statements, not API calls.
   *
   * {{{
   * val engine = WvletEmbed.open("data")
-  * engine.registerTable("orders", "orders.parquet")
+  * engine.query("model orders = { from 'orders.parquet' }")
   * val result = engine.query("from orders group by o_orderstatus agg _.count as n")
   * result.rows.foreach(println)
   * engine.close()
   * }}}
   *
-  * An engine is one session: tables written by `save to` or `create table` stay visible to later
-  * queries. Calls on one engine run one at a time; open an engine per thread to run queries in
-  * parallel.
+  * An engine is one session, like a REPL: tables written by `save to` or `create table`, the
+  * database chosen by `use`, and definitions (`model`, `type`, `val`, `def`) stay visible to later
+  * queries. A later definition of a name replaces the earlier one, and a call that fails keeps none
+  * of its definitions. Calls on one engine run one at a time; open an engine per thread to run
+  * queries in parallel.
   *
   * @param baseDir
-  *   the folder that relative file paths, in [[registerTable]] and in queries (`from 'x.parquet'`),
-  *   resolve against
+  *   the folder that relative file paths in queries (`from 'x.parquet'`) resolve against
   */
-class WvletEmbed private (val baseDir: String) extends AutoCloseable:
-  private val config  = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
-  private val profile = Profile("embedded", List(config))
+class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends AutoCloseable:
   private val workEnv = WorkEnv(baseDir, logLevel = LogLevel.WARN)
-  private val session = WvletEngineSession(config, baseDir)
+  private val backend =
+    profile match
+      case Some(p) =>
+        EmbedBackendCompat.forProfile(baseDir, workEnv, p)
+      case None =>
+        EmbedBackend.planExecutor(baseDir, workEnv, Profile("embedded", Nil))
 
-  // Compiles against the session's catalog, so registered Parquet tables are typed at compile time
+  private val session  = backend.session
+  private val executor = backend.executor
+
+  // Compiles against the session's catalog, so saved tables are typed at compile time
   private val compiler =
-    val c = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet))
+    val c = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
+        .withTypeRemoteFiles(true)
+    )
     c.setDefaultCatalog(session.catalog)
     c.setDefaultSchema(WvletEmbed.schemaName)
     c
 
-  private val connectorProvider = SqlConnectorProvider(profile)
-  private val executor          = PlanExecutor(
-    connectorProvider,
-    profile,
-    workEnv,
-    rowLimit = Int.MaxValue,
-    initialEngineSessions = Map(config -> session)
-  )
+  backend.configure(compiler, compileWithDefinitions)
+
+  private def compileWithDefinitions(unit: CompilationUnit): CompileResult = compiler
+    .compileMultipleUnits(functions.values.toList ++ definitions.values.toList, unit)
 
   private var closed = false
+
+  // The thread running the current call, so cancel() interrupts it and no other
+  private val cancelLock                   = Object()
+  private var runningThread: Thread | Null = null
+  private var interruptedByCancel          = false
+  private var closing                      = false
+
+  @volatile
+  private var resultMemoryBytes: Long = WvletEmbed.resultMemoryBytes
+
+  @volatile
+  private var resultSpillDirectory: Option[String] = None
+
+  private[lang] def setResultSpill(memoryBytes: Long, directory: Option[String]): Unit =
+    resultMemoryBytes = memoryBytes
+    resultSpillDirectory = directory
+
+  // Streamed results not closed yet; another call spools them first. Guarded by the engine's lock
+  private val openStreams = mutable.LinkedHashSet.empty[StreamedRows]
+
+  // Cursors not closed yet, closed with the engine. Guarded by itself, not the engine's lock, so
+  // that closing a cursor never waits for a running query
+  private val openCursors = mutable.Set.empty[WvletEmbedCursor]
+
+  // One unit per definition kept from earlier calls, keyed by kind and name
+  private val definitions = mutable.LinkedHashMap.empty[String, CompilationUnit]
 
   private def checkOpen(): Unit =
     if closed then
       throw StatusCode.INVALID_ARGUMENT.newException("The embedded engine is already closed")
 
+  /** Names of the tables saved by queries */
+  def tableNames: Seq[String] = synchronized(session.tableNames)
+
+  // The declarations of the user-defined functions registered on this engine, by name
+  private val functions = mutable.LinkedHashMap.empty[String, CompilationUnit]
+
   /**
-    * Register a table read from a file or folder: Parquet (a file, a glob like `*.parquet`, or a
-    * folder of files, Hive-partitioned or not), an Iceberg table's `metadata.json` or folder, JSON
-    * Lines, or CSV / TSV, optionally gzip-compressed. A relative path resolves against `baseDir`.
-    * Each name can be registered once; open a new engine to read other files under the same name.
+    * Register a user-defined function, so that later queries call it: a scalar function as
+    * `f(args)`, a table function as `apply f(args)`. A function of the same name is replaced. It
+    * runs in this process, on the engine's threads, once per batch of rows.
+    *
+    * @throws WvletLangException
+    *   PERMISSION_DENIED when user-defined functions are disabled in this process
+    *   ([[wvlet.lang.compiler.udf.UdfPolicy]]), INVALID_ARGUMENT for an invalid name or type, or a
+    *   name of a built-in function
     */
-  def registerTable(name: String, path: String): Unit = synchronized {
+  def registerFunction(f: UserFunction): Unit = synchronized {
     checkOpen()
-    // A JSON or CSV table has no compile-time schema, so replacing a typed table would leave its
-    // stale columns in the compile-time catalog
-    if session.hasTable(name) then
+    UdfPolicy.checkEnabled(f.name)
+    UserFunction.validate(f)
+    if WvletEngineFunctionNames.names.contains(f.name.toLowerCase) then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Table ${name} is already registered in this engine")
-    val resolved = session.resolvePath(path)
-    val source   = WvletEngineSession
-      .sourceOf(name, resolved, SourceIO.isDirectory(resolved))
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Unsupported data file for table ${name}: ${path}")
-      )
-    session.register(source)
+        .newException(s"Function ${f.name} is a built-in function: register it under another name")
+    functions.remove(f.name).foreach(compiler.releaseUnit)
+    functions(f.name) = CompilationUnit.ofHostFunctions(f.declaration)
+    session.engine.catalog.registerFunction(f)
+    backend.clearPlans()
   }
 
-  /** Names of the registered tables, including tables saved by queries */
-  def tableNames: Seq[String] = synchronized(session.tableNames)
+  /** Remove a user-defined function registered with [[registerFunction]]; nothing if none */
+  def unregisterFunction(name: String): Unit = synchronized {
+    checkOpen()
+    functions.remove(name).foreach(compiler.releaseUnit)
+    session.engine.catalog.dropFunction(name)
+    backend.clearPlans()
+  }
+
+  /** Names of the registered user-defined functions */
+  def functionNames: Seq[String] = synchronized(functions.keys.toSeq)
 
   /**
     * Compile and run Wvlet statements. Statements run in order (`save to`, `create table`, and
@@ -120,36 +186,400 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     *   when the query fails to compile, a statement fails, or a `test` assertion fails. The
     *   exception carries a status code and the source location
     */
-  def query(text: String): WvletEmbedResult = synchronized {
-    checkOpen()
-    val unit          = CompilationUnit.fromWvletString(text)
-    val compileResult = compiler.compileSingleUnit(unit)
-    if compileResult.hasFailures then
-      throw compileResult.failureException
-    val ctx = compileResult
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
-    val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
-    WvletEmbed.firstError(result).foreach(throw _)
-    WvletEmbed
-      .lastTable(result)
-      .map(WvletEmbedResult.fromTableRows)
-      .getOrElse(WvletEmbedResult.empty)
+  def query(text: String): WvletEmbedResult = query(text, QueryLanguage.Wvlet)
+
+  /**
+    * Compile and run statements written in `language`. SQL statements see the definitions of
+    * earlier Wvlet calls and the saved tables, but keep no definitions of their own. With
+    * [[QueryLanguage.Auto]], the language is detected by parsing, as [[QueryLanguage.Auto]]
+    * describes.
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def query(text: String, language: QueryLanguage): WvletEmbedResult = query(
+    text,
+    language,
+    () => false
+  )
+
+  /**
+    * [[query]] that fails with `QUERY_CANCELLED` before running when `cancelled` holds once the
+    * call can be cancelled, for a caller that asked to cancel it before [[cancel]] could reach it
+    */
+  private[lang] def query(
+      text: String,
+      language: QueryLanguage,
+      cancelled: () => Boolean
+  ): WvletEmbedResult =
+    execute(text, language, PlanExecutor.FinalQueryOutput.Spooled(Long.MaxValue), cancelled)
+      .toResult
+
+  /**
+    * Compile and run statements as [[query]] does, returning the rows of the last query as a
+    * cursor. Up to [[WvletEmbed.resultMemoryBytes]] of the result is held in memory, and the rest
+    * in a temporary file that [[WvletEmbedCursor.close]] deletes (only in memory on Scala.js).
+    *
+    * @param maxRows
+    *   the most rows to return, when positive: the query keeps only these, so nothing goes to disk
+    * @param stream
+    *   return once the last query's first rows are ready, and pull the rest from the running query
+    *   as the cursor is read. An error can then come from a read. The next call of this engine for
+    *   another query first moves the remaining rows to memory and disk. Queries with `test` or
+    *   `debug` and a positive `maxRows` don't stream
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def openQuery(
+      text: String,
+      language: QueryLanguage = QueryLanguage.Wvlet,
+      maxRows: Int = 0,
+      stream: Boolean = false
+  ): WvletEmbedCursor = openQuery(text, language, maxRows, stream, () => false)
+
+  /** [[openQuery]] that fails before running when `cancelled` holds, as [[query]] does */
+  private[lang] def openQuery(
+      text: String,
+      language: QueryLanguage,
+      maxRows: Int,
+      stream: Boolean,
+      cancelled: () => Boolean
+  ): WvletEmbedCursor =
+    val output =
+      if maxRows > 0 then
+        PlanExecutor.FinalQueryOutput.Head(maxRows)
+      else if stream && backend.streams then
+        PlanExecutor.FinalQueryOutput.Streamed
+      else
+        PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
+    execute(text, language, output, cancelled)
+
+  /**
+    * Compile and run statements as [[query]] does, passing the rows of the last query to `emit` as
+    * Apache Arrow: each call gets a self-contained Arrow IPC stream (schema, record batches, and
+    * the end-of-stream marker) and its row count. `emit` is called at least once, so an empty
+    * result has its schema. Types are listed in [[wvlet.lang.runner.ResultArrow]]. An exception of
+    * `emit` stops the reading and is thrown
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def queryArrow(text: String, language: QueryLanguage = QueryLanguage.Wvlet)(
+      emit: (Array[Byte], Long) => Unit
+  ): Unit =
+    val cursor = openQuery(text, language)
+    try cursor.writeArrow(emit)
+    finally cursor.close()
+
+  private def execute(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput,
+      cancelled: () => Boolean
+  ): WvletEmbedCursor = call(cancelled, spoolStreams = true)(run(text, language, output))
+
+  /**
+    * Run `body` as a call of the engine, which [[cancel]] interrupts. With `spoolStreams`, open
+    * streamed results first move their remaining rows to memory and disk, outside the call's cancel
+    */
+  private def call[A](cancelled: () => Boolean, spoolStreams: Boolean)(body: => A): A =
+    synchronized {
+      checkOpen()
+      if spoolStreams then
+        spoolOpenStreams()
+      cancelLock.synchronized {
+        if closing then
+          checkOpen()
+          throw StatusCode.INVALID_ARGUMENT.newException("The embedded engine is closing")
+        if cancelled() then
+          throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
+        runningThread = Thread.currentThread()
+      }
+      try body
+      finally cancelLock.synchronized {
+          runningThread = null
+          // A cancel landing after the call finished leaves no interrupt behind for the caller
+          if interruptedByCancel then
+            interruptedByCancel = false
+            Thread.interrupted()
+        }
+    }
+
+  /**
+    * Move the remaining rows of open streamed results to memory and disk (closing cancelled ones),
+    * before another query runs. A caller with a query timeout calls this before starting its timer
+    */
+  private[lang] def spoolOpenStreams(): Unit = synchronized {
+    openStreams
+      .toList
+      .foreach { s =>
+        if s.isCancelled then
+          closeStream(s)
+        else
+          s.spool(resultMemoryBytes, resultSpillDirectory)
+      }
+    openStreams.clear()
   }
 
-  /** Release the engine. Later calls fail */
-  override def close(): Unit = synchronized {
+  private def closeStream(s: StreamedRows): Unit = synchronized {
+    openStreams -= s
+    s.close()
+  }
+
+  /**
+    * Stop the call running on another thread, which then fails with `QUERY_CANCELLED`. Does nothing
+    * when no call runs. Statements that already ran keep their effects
+    */
+  def cancel(): Unit = cancelLock.synchronized {
+    val t = runningThread
+    if t != null && !(t eq Thread.currentThread()) then
+      interruptedByCancel = true
+      t.interrupt()
+  }
+
+  private def run(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput
+  ): WvletEmbedCursor =
+    val cached =
+      if language == QueryLanguage.Wvlet then
+        backend.cachedUnitOf(text)
+      else
+        None
+    cached match
+      case Some((unit, rootContext)) =>
+        rootContext.global.setContextUnit(Some(unit))
+        try
+          val ctx = rootContext
+            .global
+            .getContextOf(unit)
+            .withDebugRun(true)
+            .newContext(Symbol.NoSymbol)
+          executeUnit(unit, ctx, output)
+        finally
+          executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
+          compiler.releaseUnit(unit)
+      case None =>
+        compileAndRun(text, language, output)
+
+  private def compileAndRun(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput
+  ): WvletEmbedCursor =
+    val (unit, plan) = WvletEmbed.parse(text, language)
+    val newDefs      =
+      if unit.sourceFile.isSQL then
+        Nil
+      else
+        WvletEmbed.definitionsOf(plan, text)
+    val replaced = newDefs.flatMap((key, _) => definitions.remove(key).map(key -> _))
+    // Released before compiling, so the new definitions take effect within this call too
+    replaced.foreach((_, u) => compiler.releaseUnit(u))
+    try
+      val compileResult = compileWithDefinitions(unit)
+      // A broken earlier definition fails only the queries that use it
+      compileResult.reportErrorsInContextUnit
+      backend.remember(Option.when(!unit.sourceFile.isSQL)(text), unit, compileResult.context)
+      // The cache compiles another unit to check how literals bind
+      compileResult.context.global.setContextUnit(Some(unit))
+      val ctx = compileResult
+        .context
+        .global
+        .getContextOf(unit)
+        .withDebugRun(true)
+        .newContext(Symbol.NoSymbol)
+      executeUnit(
+        unit,
+        ctx,
+        output,
+        onSuccess =
+          () =>
+            newDefs.foreach((key, defText) =>
+              definitions(key) = CompilationUnit.fromWvletString(defText)
+            )
+            updateViews(compileResult.typedPlans)
+      )
+    catch
+      case e: Throwable =>
+        replaced.foreach((key, u) =>
+          definitions(key) = CompilationUnit.fromWvletString(u.sourceFile.getContentAsString)
+        )
+        throw e
+    finally
+      executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
+      compiler.releaseUnit(unit)
+    end try
+
+  end compileAndRun
+
+  /**
+    * Execute a compiled unit and return the cursor of its last query. `onSuccess` runs once every
+    * statement succeeded, before the cursor is made
+    */
+  private def executeUnit(
+      unit: CompilationUnit,
+      ctx: Context,
+      output: PlanExecutor.FinalQueryOutput,
+      onSuccess: () => Unit = () => ()
+  ): WvletEmbedCursor =
+    val result =
+      try
+        executor.setFinalQueryOutput(output).execute(ExecutionPlanner.plan(unit, ctx), ctx)
+      catch
+        case e: Throwable =>
+          executor.takeSpooled().foreach(_.close())
+          throw e
+    val spooled = executor.takeSpooled()
+    val last    = WvletEmbed.lastTable(result)
+    spooled.filterNot(s => last.exists(_ eq s)).foreach(_.close())
+    try
+      WvletEmbed.firstError(result).foreach(throw _)
+      onSuccess()
+      cursorOf(last)
+    catch
+      case e: Throwable =>
+        spooled.foreach(_.close())
+        throw e
+
+  private def cursorOf(rows: Option[QueryResult]): WvletEmbedCursor =
+    rows match
+      case Some(s: StreamedRows) =>
+        val columns                            = WvletEmbed.columnsOf(s.schema)
+        var cursorRef: WvletEmbedCursor | Null = null
+        val batches                            = Iterator
+          .continually(
+            cursorRef
+              .nn
+              .guardPull(cancelled => call(cancelled, spoolStreams = false)(s.nextBatch()))
+          )
+          .takeWhile(_ != null)
+          .flatMap(_.nn)
+        // A cancel between reads also stops the rows of the batch being read
+        def checkCancelled(): Unit =
+          if s.isCancelled then
+            closeStream(s)
+            throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
+        lazy val cursor: WvletEmbedCursor = WvletEmbedCursor(
+          columns,
+          new Iterator[IndexedSeq[Any]]:
+            def hasNext: Boolean =
+              checkCancelled()
+              batches.hasNext
+            def next(): IndexedSeq[Any] =
+              checkCancelled()
+              batches.next()
+          ,
+          () =>
+            openCursors.synchronized(openCursors -= cursor)
+            closeStream(s)
+          ,
+          () => s.cancel()
+        )
+        cursorRef = cursor
+        openStreams += s
+        openCursors.synchronized(openCursors += cursor)
+        cursor
+      case Some(s: SpooledRows) =>
+        val columns                       = WvletEmbed.columnsOf(s.schema)
+        lazy val cursor: WvletEmbedCursor = WvletEmbedCursor(
+          columns,
+          s.rows,
+          () =>
+            openCursors.synchronized(openCursors -= cursor)
+            s.close()
+          ,
+          arrowWriter = s.writeArrow(WvletEmbed.arrowBatchBytes, _)
+        )
+        openCursors.synchronized(openCursors += cursor)
+        cursor
+      case Some(t: TableRows) =>
+        val r = WvletEmbedResult.fromTableRows(t)
+        WvletEmbedCursor(
+          r.columns,
+          r.rows.iterator,
+          () => (),
+          arrowWriter = ResultArrow.encodeRows(t, WvletEmbed.arrowBatchBytes, _)
+        )
+      case _ =>
+        WvletEmbedCursor(
+          IndexedSeq.empty,
+          Iterator.empty,
+          () => (),
+          arrowWriter =
+            ResultArrow.encodeBatches(
+              Schema(IndexedSeq.empty),
+              Iterator.empty,
+              WvletEmbed.arrowBatchBytes,
+              _
+            )
+        )
+
+  // Column names and Wvlet type names of the kept models, listed as views in information_schema
+  private val modelColumns = mutable.LinkedHashMap.empty[String, Seq[(String, String)]]
+
+  private def updateViews(typedPlans: List[LogicalPlan]): Unit =
+    typedPlans.foreach { plan =>
+      val (pkg, statements) =
+        plan match
+          case p: PackageDef if p.name.nonEmpty =>
+            (s"${p.name.fullName}.", p.statements)
+          case p: PackageDef =>
+            ("", p.statements)
+          case other =>
+            ("", List(other))
+      statements.foreach {
+        case m: ModelDef if m.params.isEmpty =>
+          modelColumns(s"${pkg}${m.name.fullName}") = m
+            .relationType
+            .fields
+            .map(f => f.name.name -> f.dataType.wvExpr)
+        case _ =>
+      }
+    }
+    val kept = definitions
+      .keySet
+      .collect {
+        case k if k.startsWith("model:") =>
+          k.stripPrefix("model:")
+      }
+    modelColumns.filterInPlace((name, _) => kept.contains(name))
+    session.engine.catalog.setViews(modelColumns.toSeq)
+
+  /** Release the engine, cancelling a call running on another thread. Later calls fail */
+  override def close(): Unit =
+    // Calls waiting for the engine fail rather than run before it closes
+    cancelLock.synchronized {
+      closing = true
+    }
+    cancel()
+    closeEngine()
+
+  private def closeEngine(): Unit = synchronized {
     if !closed then
       closed = true
-      executor.close()
-      connectorProvider.close()
+      openCursors.synchronized(openCursors.toList).foreach(_.close())
+      backend.close()
   }
+
+  /** The number of statements that ran a cached plan */
+  private[lang] def cachedPlanHits: Long = synchronized(backend.cachedPlanHits)
 
 end WvletEmbed
 
 object WvletEmbed:
+  /**
+    * The bytes of a result held in memory by [[WvletEmbed.openQuery]], in the engine's columnar
+    * form; the rest of the rows go to a temporary file
+    */
+  val resultMemoryBytes: Long = 64L << 20
+
+  /** The size at which [[WvletEmbed.queryArrow]] ends an Arrow IPC stream and starts the next */
+  private val arrowBatchBytes: Long = 16L << 20
+
+  private[lang] val otherQueryRows = 100
+
   /** The schema registered tables belong to */
   val schemaName: String = "main"
 
@@ -157,7 +587,107 @@ object WvletEmbed:
   def open(): WvletEmbed = open(".")
 
   /** Open an engine that resolves relative paths against `baseDir` */
-  def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir)
+  def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir, None)
+
+  /**
+    * Open an engine that also reaches the connectors of `profile`, as `<connector>.<table>` and
+    * with `use <connector>`: on the JVM, OLTP tables (`type: oltp`) and other connector types. The
+    * in-process engine stays the default engine, unless the profile's default engine is one
+    */
+  def open(baseDir: String, profile: Profile): WvletEmbed = WvletEmbed(baseDir, Some(profile))
+
+  // Keywords that start Wvlet statements and no SQL statement
+  private val wvletOnlyKeywords = Set(
+    "from",
+    "model",
+    "val",
+    "def",
+    "type",
+    "import",
+    "package",
+    "flow",
+    "test",
+    "debug",
+    "extend",
+    "partial",
+    "agg",
+    "transaction"
+  )
+
+  /**
+    * Whether `text`'s first keyword starts only Wvlet statements: the language whose syntax error
+    * to report when neither parser accepts the text. Keywords are matched case-sensitively, as the
+    * Wvlet parser does
+    */
+  private[embedded] def looksLikeWvlet(text: String): Boolean =
+    // Skip blank lines, `--` comments, and `---` doc comment blocks
+    var inDoc = false
+    val body  = text
+      .linesIterator
+      .map(_.trim)
+      .dropWhile { l =>
+        if l == "---" then
+          inDoc = !inDoc
+          true
+        else
+          inDoc || l.isEmpty || l.startsWith("--")
+      }
+      .mkString(" ")
+    val keyword = body.takeWhile(c => c.isLetter || c == '_')
+    wvletOnlyKeywords.contains(keyword)
+
+  private def statementCount(plan: LogicalPlan): Int =
+    plan match
+      case p: PackageDef =>
+        p.statements.size
+      case _ =>
+        1
+
+  /**
+    * Parse `text` in `language`. For [[QueryLanguage.Auto]], text only one parser accepts is in
+    * that language. Text both accept is Wvlet (e.g. `select 1`, or `select s"${x}"`, which SQL
+    * reads differently), unless the Wvlet parser splits it into more statements: lowercase `select
+    * a from t` is one SQL query, but `select a` and `from t` in Wvlet
+    */
+  private[embedded] def parse(
+      text: String,
+      language: QueryLanguage
+  ): (CompilationUnit, LogicalPlan) =
+    def parseAs(unit: CompilationUnit) = (unit, ParserPhase.parseOnly(unit, isContextUnit = false))
+    def attempt(unit: CompilationUnit) =
+      try
+        Right(parseAs(unit))
+      catch
+        case e: WvletLangException =>
+          Left(e)
+        // An unchecked parser failure on the other language's text is a rejection too
+        case NonFatal(e) =>
+          Left(StatusCode.SYNTAX_ERROR.newException(Option(e.getMessage).getOrElse(e.toString), e))
+    language match
+      case QueryLanguage.Wvlet =>
+        parseAs(CompilationUnit.fromWvletString(text))
+      case QueryLanguage.Sql =>
+        parseAs(CompilationUnit.fromSqlString(text))
+      case QueryLanguage.Auto =>
+        (
+          attempt(CompilationUnit.fromSqlString(text)),
+          attempt(CompilationUnit.fromWvletString(text))
+        ) match
+          case (Right(sql), Right(wv)) if statementCount(wv._2) > statementCount(sql._2) =>
+            sql
+          case (_, Right(wv)) =>
+            wv
+          case (Right(sql), _) =>
+            sql
+          case (Left(sqlError), Left(wvletError)) =>
+            throw (
+              if looksLikeWvlet(text) then
+                wvletError
+              else
+                sqlError
+            )
+
+  end parse
 
   // Statement results nest in lists and plan results; walk them in statement order
   private def flatten(r: QueryResult): Seq[QueryResult] =
@@ -179,11 +709,61 @@ object WvletEmbed:
         StatusCode.INTERNAL_ERROR.newException(Option(e.getMessage).getOrElse(e.toString), e)
     }
 
-  private def lastTable(r: QueryResult): Option[TableRows] =
+  /**
+    * The definitions of a parsed text that the engine keeps for later calls, as (key, source text)
+    * pairs. Queries, other statements, and imports (which apply to their own text only) are not
+    * kept. A definition in a `package` keeps its package.
+    */
+  private def definitionsOf(plan: LogicalPlan, text: String): Seq[(String, String)] =
+    val (pkg, statements) =
+      plan match
+        case p: PackageDef if p.name.nonEmpty =>
+          (s"${p.name.fullName}.", p.statements)
+        case p: PackageDef =>
+          ("", p.statements)
+        case other =>
+          ("", List(other))
+    val header =
+      if pkg.isEmpty then
+        ""
+      else
+        s"package ${pkg.stripSuffix(".")}\n"
+    def entry(kind: String, name: String, span: Span): (String, String) =
+      s"${kind}:${pkg}${name}" -> (header + text.substring(span.start, span.end))
+    statements.collect {
+      case m: ModelDef =>
+        entry("model", m.name.fullName, m.span)
+      case t: TypeDef =>
+        entry("type", t.name.name, t.span)
+      case a: TypeAlias =>
+        entry("type", a.alias.fullName, a.span)
+      case e: ExtendDef =>
+        entry("type", e.name.fullName, e.span)
+      case v: ValDef =>
+        entry("val", v.name.name, v.span)
+      case f: TopLevelFunctionDef =>
+        entry("def", f.functionDef.name.name, f.span)
+      case d: PartialQueryDef =>
+        entry("def", d.name.name, d.span)
+      case f: FlowDef =>
+        entry("flow", f.name.name, f.span)
+    }
+
+  end definitionsOf
+
+  private def lastTable(r: QueryResult): Option[QueryResult] =
     flatten(r)
-      .collect { case t: TableRows =>
-        t
+      .collect {
+        case t: TableRows =>
+          t
+        case s: SpooledRows =>
+          s
+        case s: StreamedRows =>
+          s
       }
       .lastOption
+
+  private[embedded] def columnsOf(schema: RelationType): IndexedSeq[WvletEmbedColumn] =
+    schema.fields.map(f => WvletEmbedColumn(f.name.name, f.dataType.wvExpr)).toIndexedSeq
 
 end WvletEmbed

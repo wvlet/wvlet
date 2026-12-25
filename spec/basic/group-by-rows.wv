@@ -1,0 +1,33 @@
+-- group by returns the keys and the rows of each group. The rows are the column `_`
+from [[1, null], [1, 2], [2, null]] as t(g, v)
+group by g
+order by g
+test _.columns = ["g", "_"]
+test _.size = 2
+;
+
+-- A filter, order by, and limit after group by apply to the groups
+from [[1, null], [1, 2], [2, null]] as t(g, v)
+group by g
+where _.count > 1
+order by g
+limit 1
+select g
+test _.rows = [[1]]
+;
+
+-- An arbitrary value of a group is any non-NULL one
+from [[1, null], [1, 2]] as t(g, v)
+group by g
+agg v.arbitrary as a
+test _.rows = [[1, 2]]
+;
+
+-- `_ as items` names the rows, and the lists keep the order of a sorted input
+from [[1, 'a'], [1, 'b'], [2, 'c']] as t(g, v)
+order by v desc
+group by g
+select g, _ as items, v as names
+order by g
+test _.columns = ["g", "items", "names"]
+test _.size = 2

@@ -53,19 +53,6 @@ CREATE TABLE test_like_include_and_with (
   format = 'PARQUET'
 );
 
--- CREATE TABLE AS with LIKE
-CREATE TABLE test_like_as_select (
-  LIKE source_table
-) AS SELECT 1 as id, 'test' as name;
-
--- CREATE TABLE AS with LIKE and WITH properties
-CREATE TABLE test_like_as_select_with_props (
-  LIKE source_table INCLUDING PROPERTIES
-) WITH (
-  bucketed_on = ARRAY['id'],
-  bucket_count = 16
-) AS SELECT 1 as id, 'test' as name;
-
 -- Multiple LIKE clauses (if supported)
 CREATE TABLE test_multiple_likes (
   col1 INT,

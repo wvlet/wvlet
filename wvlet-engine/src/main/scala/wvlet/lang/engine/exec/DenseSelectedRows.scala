@@ -23,10 +23,11 @@ import wvlet.lang.engine.vector.*
   * kept rows of every column an expression reads costs more than computing the expression over all
   * the source rows, whose result is then deferred at the same positions.
   *
-  * Only expressions that cannot fail on a row the filter dropped qualify: column references,
-  * constants, and `+` / `-` / `*` of decimal or double values ([[Kernels.arith]] neither throws on
-  * them nor divides). Every column the expression reads must be deferred at the same positions, and
-  * at least half the source rows must be kept.
+  * Only expressions that rarely fail qualify: column references, constants, and `+` / `-` / `*` of
+  * decimal or double values. Decimals past 38 digits fail, maybe on a row the filter dropped, so a
+  * failure over the source rows gives null and the expression is evaluated as usual. Every column
+  * the expression reads must be deferred at the same positions, and at least half the source rows
+  * must be kept.
   */
 private[exec] object DenseSelectedRows:
 
@@ -75,7 +76,19 @@ private[exec] object DenseSelectedRows:
     if sel == null then
       null
     else
-      Dense(sourceValue(e, b), sel)
+      val v = overSource(sourceValue(e, b))
+      if v == null then
+        null
+      else
+        Dense(v, sel)
+
+  /** `v`, or null when it fails: maybe only on a source row the filter dropped */
+  private inline def overSource[A <: AnyRef](inline v: A): A =
+    try
+      v
+    catch
+      case scala.util.control.NonFatal(_) =>
+        null.asInstanceOf[A]
 
   /**
     * The value of qualifying `e` over the source rows; fused decimal products compute into arrays
@@ -131,14 +144,18 @@ private[exec] object DenseSelectedRows:
       a += 1
     if sel == null || hasNullRows(sel, b.size) then
       return null
-    val args =
+    val args = overSource(
       Array.tabulate(aggs.size) { a =>
         if unfiltered(a) then
           aggs(a).args.map(sourceValue(_, b, scratch)).toArray
         else
           null
       }
-    FusedArgs(args, sel)
+    )
+    if args == null then
+      null
+    else
+      FusedArgs(args, sel)
 
   end fusedArgs
 
@@ -284,7 +301,7 @@ private[exec] object DenseSelectedRows:
 
   end project
 
-  /** Whether `e` evaluates on any row without failing */
+  /** Whether `e` evaluates on any row without failing, past 38 digits of decimals aside */
   private def total(e: VExpr): Boolean =
     e match
       case _: ColRef =>
@@ -296,8 +313,12 @@ private[exec] object DenseSelectedRows:
         (a.ptype.isDecimal || a.ptype == PType.Float64) && operand(a.left.ptype, a.ptype) &&
         operand(a.right.ptype, a.ptype) && total(a.left) && total(a.right)
       case f: FusedDecimalMul =>
-        // Decimal products and sums of decimals neither throw nor divide
+        // Decimal products and sums of decimals don't divide
         total(f.x) && total(f.inner)
+      case f: FusedArith =>
+        total(f.tree)
+      case f: CompiledExpr =>
+        total(f.tree)
       case _ =>
         false
 

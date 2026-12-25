@@ -55,7 +55,7 @@ class TyperTest extends UniTest:
     val lit = LongLiteral(42, "42", Span.NoSpan)
 
     // Literals carry their statically known type from construction (issue #71)
-    lit.tpe.shouldBe(LongType)
+    lit.tpe.shouldBe(IntType)
 
     // Should be settable
     lit.tpe = DataType.DoubleType
@@ -80,7 +80,8 @@ class TyperTest extends UniTest:
     val typedBool   = TyperRules.literalRules.apply(boolLit)
     val typedNull   = TyperRules.literalRules.apply(nullLit)
 
-    typedLong.tpe shouldBe LongType
+    typedLong.tpe shouldBe IntType
+    LongLiteral(3000000000L, "3000000000", Span.NoSpan).tpe shouldBe LongType
     typedDouble.tpe shouldBe DoubleType
     typedString.tpe shouldBe StringType
     typedBool.tpe shouldBe BooleanType

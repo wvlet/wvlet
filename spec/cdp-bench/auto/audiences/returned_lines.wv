@@ -1,0 +1,8 @@
+-- The returned order lines
+model cdp_auto_returned_lines with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.order_update_landing
+  | where line_no > 0 and status = 'returned'
+  | select distinct order_id, line_no
+}

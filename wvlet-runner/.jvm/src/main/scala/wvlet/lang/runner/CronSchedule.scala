@@ -14,26 +14,15 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.transform.CronExpression
 
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 
-/**
-  * A parsed five-field cron expression (minute, hour, day-of-month, month, day-of-week) supporting
-  * `*`, values, ranges (`a-b`), steps (`*&#47;n`, `a-b/n`), and comma lists. Day-of-week accepts
-  * 0-7 with both 0 and 7 meaning Sunday. Following standard cron semantics, when both day fields
-  * are restricted a time matches if *either* field matches
-  */
-case class CronSchedule(
-    expression: String,
-    minutes: Set[Int],
-    hours: Set[Int],
-    daysOfMonth: Set[Int],
-    months: Set[Int],
-    daysOfWeek: Set[Int],
-    domRestricted: Boolean,
-    dowRestricted: Boolean
-):
+/** Finds the times at which a cron expression fires */
+case class CronSchedule(cron: CronExpression):
+  export cron.*
+
   /** True if the given time (truncated to the minute) matches this schedule */
   def matches(t: ZonedDateTime): Boolean =
     minutes.contains(t.getMinute) && hours.contains(t.getHour) &&
@@ -91,95 +80,5 @@ case class CronSchedule(
 end CronSchedule
 
 object CronSchedule:
-
   /** Parse a five-field cron expression, e.g. `0 2 * * *` */
-  def parse(expression: String): CronSchedule =
-    val fields = expression.trim.split("""\s+""").toList
-    if fields.size != 5 then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Invalid cron expression '${expression}': expected 5 fields (minute hour day month weekday), found ${fields
-              .size}"
-        )
-    val List(minF, hourF, domF, monthF, dowF) = fields: @unchecked
-    val (minutes, _)                          = parseField(expression, minF, 0, 59)
-    val (hours, _)                            = parseField(expression, hourF, 0, 23)
-    val (dom, domRestricted)                  = parseField(expression, domF, 1, 31)
-    val (months, _)                           = parseField(expression, monthF, 1, 12)
-    val (dowRaw, dowRestricted)               = parseField(expression, dowF, 0, 7)
-    // Both 0 and 7 mean Sunday
-    val dow = dowRaw.map(d =>
-      if d == 7 then
-        0
-      else
-        d
-    )
-    CronSchedule(expression, minutes, hours, dom, months, dow, domRestricted, dowRestricted)
-
-  /** Parse one cron field into its matching values and whether it restricts the field */
-  private def parseField(
-      expression: String,
-      field: String,
-      min: Int,
-      max: Int
-  ): (Set[Int], Boolean) =
-    def fail(reason: String): Nothing =
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"Invalid cron expression '${expression}': ${reason}")
-
-    def parseValue(s: String): Int =
-      val v =
-        try
-          s.toInt
-        catch
-          case _: NumberFormatException =>
-            fail(s"'${s}' is not a number")
-      if v < min || v > max then
-        fail(s"value ${v} is out of range [${min}, ${max}]")
-      v
-
-    // range part: *, a, a-b (before an optional /step)
-    def parseRange(s: String): Range =
-      s match
-        case "*" =>
-          min to max
-        case r if r.contains("-") =>
-          r.split("-", 2) match
-            case Array(a, b) =>
-              val start = parseValue(a)
-              val end   = parseValue(b)
-              if start > end then
-                fail(s"range ${s} is inverted")
-              start to end
-            case _ =>
-              fail(s"cannot parse range '${s}'")
-        case v =>
-          val value = parseValue(v)
-          value to value
-
-    val values =
-      field
-        .split(",")
-        .toList
-        .flatMap { part =>
-          part.split("/", 2) match
-            case Array(range) =>
-              parseRange(range)
-            case Array(range, step) =>
-              val s = parseValue(step)
-              if s <= 0 then
-                fail(s"step must be positive in '${part}'")
-              parseRange(range).by(s)
-            case _ =>
-              fail(s"cannot parse field part '${part}'")
-        }
-        .toSet
-    if values.isEmpty then
-      fail(s"field '${field}' matches no values")
-    (values, field != "*")
-
-  end parseField
-
-end CronSchedule
+  def parse(expression: String): CronSchedule = CronSchedule(CronExpression.parse(expression))

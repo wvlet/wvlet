@@ -1,0 +1,44 @@
+epoch,profile_id,customer_id,email,country,lifecycle_stage,email_opt_in,push_opt_in,email_opt_in_at
+1,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+1,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+1,c:c003,c003,c003@example.net,JP,new,false,true,2026-02-27 11:48:31
+1,c:c004,c004,c004@example.net,JP,lapsing,true,false,2025-06-08 23:05:17
+1,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+1,c:c006,c006,,DE,active,false,true,2025-09-14 09:12:56
+1,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
+1,d:a-e5c3,,,,,,,
+2,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+2,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+2,c:c003,c003,c003@example.net,JP,new,false,true,2026-02-27 11:48:31
+2,c:c004,c004,c004@example.net,JP,lapsing,true,false,2025-06-08 23:05:17
+2,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+2,c:c006,c006,,DE,active,false,true,2025-09-14 09:12:56
+2,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
+2,d:a-e5c3,,,,,,,
+3,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+3,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+3,c:c003,c003,c003@example.net,JP,new,false,true,2026-02-27 11:48:31
+3,c:c004,c004,c004@example.net,JP,lapsing,true,false,2025-06-08 23:05:17
+3,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+3,c:c006,c006,,DE,active,false,true,2025-09-14 09:12:56
+3,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
+3,d:a-e5c3,,,,,,,
+4,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+4,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+4,c:c003,c003,c003@example.net,JP,new,false,true,2026-02-27 11:48:31
+4,c:c004,c004,c004@example.net,JP,lapsing,true,false,2025-06-08 23:05:17
+4,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+4,c:c006,c006,,DE,active,false,false,2025-09-14 09:12:56
+4,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
+5,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+5,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+5,c:c003,c003,c007@example.com,JP,active,true,false,2026-03-01 09:00:00
+5,c:c004,c004,c004@example.net,JP,active,true,false,2026-03-02 11:20:00
+5,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+5,c:c006,c006,,DE,active,false,false,2025-09-14 09:12:56
+6,c:c001,c001,c001@example.com,US,active,true,true,2025-11-03 14:22:05
+6,c:c002,c002,c002@example.com,US,active,true,false,2025-12-19 02:10:44
+6,c:c004,c004,c004@example.net,JP,active,true,false,2026-03-02 11:20:00
+6,c:c005,c005,c005@example.org,DE,new,true,true,2026-03-01 18:30:00
+6,c:c006,c006,,DE,active,false,false,2025-09-14 09:12:56
+6,c:c007,c007,c007@example.com,JP,active,true,false,2026-03-01 09:00:00

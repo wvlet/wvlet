@@ -16,12 +16,25 @@ package wvlet.lang.engine.vector
 /**
   * A column of an operator's output. `qualifiers` are the relation names the column can be
   * referenced through (`t.c`): the table name of a scan, an alias, or the enclosing names of a join
-  * input
+  * input. `variant` marks a table column of VARIANT values, which the engine reads untyped: a
+  * TRY_CAST of it to a nested type is NULL as a whole when any part fails, as DuckDB's. `narrow` is
+  * the name of the integer type of its values when `ptype` is wider (`tinyint`), past which
+  * arithmetic fails
   */
-case class Field(name: String, ptype: PType, qualifiers: List[String] = Nil):
+case class Field(
+    name: String,
+    ptype: PType,
+    qualifiers: List[String] = Nil,
+    variant: Boolean = false,
+    narrow: Option[String] = None
+):
   def withQualifier(q: String): Field = copy(qualifiers = List(q))
   def noQualifier: Field              = copy(qualifiers = Nil)
   def withName(n: String): Field      = copy(name = n)
+
+object Field:
+  /** [[Field.narrow]] of a column of UBIGINT lists, whose elements the scan doesn't type */
+  val UnsignedLongs: String = "ubigint[]"
 
 case class Schema(fields: IndexedSeq[Field]):
   def size: Int                            = fields.size

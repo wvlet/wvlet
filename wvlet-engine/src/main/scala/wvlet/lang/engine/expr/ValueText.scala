@@ -16,8 +16,7 @@ package wvlet.lang.engine.expr
 import java.math.BigDecimal as JBigDecimal
 
 /**
-  * Values as signature text. [[VExpr.sig]] is matched by text, so equal text must mean an equal
-  * value of an equal class
+  * Values as display text, which tells values of different classes apart for readers of plans
   */
 object ValueText:
   /**

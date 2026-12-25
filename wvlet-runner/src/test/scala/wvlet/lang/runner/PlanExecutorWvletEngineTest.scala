@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -76,6 +77,42 @@ class PlanExecutorWvletEngineTest extends UniTest:
     rows.map(_("y").toString) shouldBe List("2", "4")
   }
 
+  test("should refuse use device cluster without a cluster") {
+    intercept[WvletLangException] {
+      run("use device cluster\nfrom [[1]] as t(x)")
+    }.getMessage shouldContain "--cluster-port"
+  }
+
+  test("should run the queries after use device cpu on the CPU") {
+    val rows = tables(run("use device cpu\nfrom [[1], [2]] as t(x) select x * 2 as y")).flatMap(
+      _.rows
+    )
+    rows.map(_("y").toString) shouldBe List("2", "4")
+  }
+
+  test("should reject an unknown device") {
+    intercept[WvletLangException] {
+      run("use device tpu")
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should reject a bare use naming both a device and a connector") {
+    val withGpuConnector = Profile(
+      "test",
+      List(engineConfig, engineConfig.withName("gpu").withDefault(false))
+    )
+    val e = intercept[WvletLangException] {
+      run("use gpu", withGpuConnector)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "use device gpu"
+    e.getMessage shouldContain "use connector gpu"
+    // The explicit form picks one
+    tables(run("use device cpu\nfrom [[1]] as t(x)", withGpuConnector))
+      .flatMap(_.rows)
+      .size shouldBe 1
+  }
+
   test("should say why use gpu can't run without the GPU plugin") {
     val e = intercept[WvletLangException] {
       run("use gpu")
@@ -85,9 +122,8 @@ class PlanExecutorWvletEngineTest extends UniTest:
 
   test("report an unknown method of a value instead of returning NULL") {
     Seq(
-      "from [['a']] as t(s) select s.nosuch as a"      -> "string",
-      "from [['a']] as t(s) select t.s.nosuch as a"    -> "string",
-      "from [[[1, 2]]] as t(xs) select xs.nosuch as a" -> "array"
+      "from [['a']] as t(s) select s.nosuch as a"   -> "string",
+      "from [['a']] as t(s) select t.s.nosuch as a" -> "string"
     ).foreach { (query, typeName) =>
       val e = intercept[WvletLangException] {
         run(query).getAllErrors.headOption.foreach(e => throw e)
@@ -95,6 +131,14 @@ class PlanExecutorWvletEngineTest extends UniTest:
       e.getMessage shouldContain
         s"Unknown field or function 'nosuch' for a value of type ${typeName}"
     }
+    // The compiler knows the methods of an array
+    val e = intercept[WvletLangException] {
+      run("from [[[1, 2]]] as t(xs) select xs.nosuch as a")
+        .getAllErrors
+        .headOption
+        .foreach(e => throw e)
+    }
+    e.getMessage shouldContain "has no method 'nosuch'"
   }
 
   test("execute a query on the engine") {
@@ -106,6 +150,16 @@ class PlanExecutorWvletEngineTest extends UniTest:
     t.totalRows shouldBe 2
     t.schema.fields.map(_.name.name) shouldBe List("id", "name")
     t.rows.map(_("name")) shouldBe List("b", "c")
+  }
+
+  test("list the built-in tpch and tpcds catalogs and their schemas") {
+    def names(q: String, col: String): List[String] =
+      tables(run(q)).last.rows.map(_(col).toString).toList
+    names("show catalogs", "name") shouldContain "tpch"
+    names("show catalogs", "name") shouldContain "tpcds"
+    names("show schemas in tpch", "name") shouldBe List("tiny", "sf1", "sf10", "sf100", "sf1000")
+    names("show schemas in tpcds", "name") shouldBe List("tiny", "sf1", "sf10")
+    names("show schemas", "catalog") shouldNotContain "tpch"
   }
 
   // 15000 rows
@@ -348,6 +402,91 @@ class PlanExecutorWvletEngineTest extends UniTest:
         .stripMargin
     )
     result.getError shouldBe None
+  }
+
+  test("merge rows with conditional when clauses") {
+    val result = run(
+      """from [[1, 'alice', 10], [2, 'bob', 20], [3, 'carol', 30]] as t(id, name, visits)
+        |save to merge_t
+        |
+        |from [[1, 'alice', 5, 'upsert'], [2, 'bob', 0, 'delete'], [4, 'dave', 1, 'upsert']]
+        |  as t(id, name, visits, op)
+        |append to merge_t on id
+        |  when matched and new.op = 'delete' then delete
+        |  when matched then update visits = merge_t.visits + new.visits
+        |  when unmatched and new.op != 'delete' then insert
+        |
+        |from merge_t
+        |order by id
+        |test _.rows should be [[1, 'alice', 15], [3, 'carol', 30], [4, 'dave', 1]]""".stripMargin
+    )
+    result.getError shouldBe None
+  }
+
+  test("delete table rows the incoming rows lack with when missing") {
+    val result = run("""from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
+        |save to merge_missing
+        |
+        |from [[1, 'A'], [4, 'D']] as t(id, name)
+        |append to merge_missing on id
+        |  when matched then update name = new.name
+        |  when unmatched then insert
+        |  when missing and merge_missing.id > 2 then delete
+        |
+        |from merge_missing
+        |order by id
+        |test _.rows should be [[1, 'A'], [2, 'b'], [4, 'D']]""".stripMargin)
+    result.getError shouldBe None
+  }
+
+  test("insert assigned columns with a merge, leaving the others NULL") {
+    val result = run("""from [[1, 'a', 10]] as t(id, name, score)
+        |save to merge_assign
+        |
+        |from [[2, 'b']] as t(id, name)
+        |append to merge_assign on id
+        |  when unmatched then insert id = new.id, score = 99
+        |
+        |from merge_assign
+        |order by id
+        |test _.rows should be [[1, 'a', 10], [2, null, 99]]""".stripMargin)
+    result.getError shouldBe None
+  }
+
+  test("fail a merge when several incoming rows match one table row") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+        |save to merge_dup
+        |
+        |from [[1, 'x'], [1, 'y']] as t(id, name)
+        |append to merge_dup on id
+        |  when matched then update name = new.name""".stripMargin)
+    }
+    e.getMessage shouldContain "Several incoming rows"
+  }
+
+  test("fail a merge that assigns a column the table lacks") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+          |save to merge_typo
+          |
+          |from [[1, 'x']] as t(id, name)
+          |append to merge_typo on id
+          |  when matched then update nmae = new.name""".stripMargin)
+    }
+    e.getMessage shouldContain "nmae"
+  }
+
+  test("fail a keyed append when several incoming rows match one table row") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+        |save to upsert_dup
+        |
+        |append to upsert_dup on id {
+        |  from [[1, 'x'], [1, 'y']] as t(id, name)
+        |}""".stripMargin)
+    }
+    e.getMessage shouldContain "Several incoming rows"
   }
 
   test("match keyed append columns by name, keeping unmapped columns") {

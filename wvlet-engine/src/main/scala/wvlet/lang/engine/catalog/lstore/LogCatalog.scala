@@ -14,21 +14,27 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogState
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.lstore.ParallelCalls
 import wvlet.uni.util.ULID
 
-import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 
 /**
@@ -49,31 +55,127 @@ class LogCatalog private (
     val id: String,
     committerId: String,
     maxBatch: Int,
+    backoff: CommitBackoff,
     // The opened catalogs of the database's branches, shared by all of them
-    family: mutable.Map[String, LogCatalog]
+    family: mutable.Map[String, LogCatalog],
+    // Roots after this seq are ignored; 0 ignores every root
+    maxRootSeq: Long,
+    // The features this build supports
+    support: LogProtocol.Support,
+    // What opening already read: the protocol, and `roots/latest` with its root
+    openedProtocol: Option[LogProtocol] = None,
+    rootHint: Option[CatalogRoots.RootHint] = None,
+    // Branches the opener already read, so their `branch.json` isn't read again
+    known: Seq[LogBranch] = Seq.empty
 ):
+  // This branch and its parents, each read once
+  private val lookup: String => Option[LogBranch] =
+    val read = mutable.Map.from(known.map(b => b.name -> Option(b)))
+    name => read.getOrElseUpdate(name, LogBranches.read(database, name))
+
   /** The storage of this branch: its log, and the database's other files */
-  val storage: LogStorage = LogBranches.storage(database, branch)
+  val storage: LogStorage = LogBranches.storage(database, branch, lookup)
 
-  // Tells a branch from a dropped one of the same name; empty for main
-  private val branchId: String = LogBranches.read(database, branch).fold("")(_.id)
+  /** The metadata of this branch as it opened; None for main */
+  private[lstore] val branchInfo: Option[LogBranch] =
+    Option.when(branch != LogBranches.Main)(lookup(branch)).flatten
 
-  private val relations = CatalogRelations()
-  private val state     = LogState(CatalogApplier(relations))
-  private val follower  = Follower(storage, state)
+  // Tells a branch from a dropped one of the same name
+  private[catalog] val branchId: String = branchInfo.fold(LogBranches.Main)(_.id)
+
+  /**
+    * The branches whose logs this branch reads, itself first, then its parent and so on to main:
+    * each one's id, and the versions its log holds here, after `from` up to `to`
+    */
+  private[lstore] val lineage: Seq[LogCatalog.LogRange] =
+    def up(name: String, to: Long): List[LogCatalog.LogRange] =
+      Option.when(name != LogBranches.Main)(lookup(name)).flatten match
+        case Some(b) =>
+          LogCatalog.LogRange(b.id, b.forkSeq min to, to) :: up(b.parent, b.forkSeq min to)
+        case None =>
+          List(LogCatalog.LogRange(LogBranches.Main, 0L, to))
+    up(branch, Long.MaxValue)
+
+  // The protocol this catalog checked last; commits re-read it when the log shows a newer one
+  @volatile
+  private var checked: LogProtocol = LogCatalog.readable(
+    openedProtocol.getOrElse(LogProtocol.read(database)),
+    support
+  )
+
+  // Partition sets are under the database's root, shared by its branches
+  private[lstore] val relations = CatalogRelations(StoredPartitionSets(database))
+  private val applier           = CatalogApplier(relations)
+  private val state             = LogState(applier)
+  // Reads several paths of this branch in parallel
+  private val readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = Some(paths =>
+    TaskRunner.inParallel(TaskRunner.default, paths.size)(i => storage.read(paths(i)))
+  )
+
+  private val follower = Follower(storage, state, readAll)
+
   private val committer = Committer(
     storage,
     follower,
-    CatalogRules(relations),
+    CatalogRules(relations, writable, guarded, isMain = branch == LogBranches.Main),
     committerId,
-    maxBatch = maxBatch
+    maxBatch = maxBatch,
+    backoff = backoff
   )
+
+  // The first batches after the adopted root, read together with its files
+  private val tailWindow = CatalogRoots.TailWindow(Follower.FirstWindow)
+
+  // Adopt the latest root before replaying, so only later batches are replayed
+  CatalogRoots
+    .load(
+      storage,
+      database,
+      maxRootSeq,
+      readAll,
+      rootHint,
+      Some(tailWindow),
+      OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreLazyWorkspaceChunks)
+    )
+    .foreach { (r, loaded) =>
+      state.adopt(r.seq, r.state.timeMillis) {
+        CatalogSegments.restore(loaded, relations)
+        relations.restoreRetired(r.state.retiredBytes, r.state.retiredFiles)
+        applier.restoreRevision(r.state.revision)
+      }
+      relations.adopt(r, 0L)
+    }
+
+  /** The number of paths per workspace chunk the roots this catalog writes hold */
+  @volatile
+  private[lstore] var rootChunkPaths: Int = CatalogSegments.chunkPaths
+
+  /**
+    * The number of files per root partition set, and of commits per chunk, in the roots it writes
+    */
+  @volatile
+  private[lstore] var rootSetFiles: Int = CatalogRoots.setFiles
 
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
 
   /** Applies every batch in the log now and returns the latest seq */
   def head: Long = follower.catchUp()
+
+  // Applies the tail after the adopted root by reading batches by name in parallel, when opening
+  private def openTail(): Unit =
+    val seq = follower.catchUpProbing(first = tailWindow.found)
+    // A branch has every version up to its fork, so fewer means its parent's log was truncated
+    branchInfo
+      .filter(b => maxRootSeq == Long.MaxValue && b.forkSeq > seq)
+      .foreach(b =>
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(
+            s"Branch ${branch} starts at version ${b.forkSeq}, but the log of ${b.parent} has no " +
+              s"batch ${seq + 1}, and no root after it was adopted"
+          )
+      )
 
   /** Waits for nothing: catches up and tells whether `seq` is applied, to read one's own writes */
   def catchUpTo(seq: Long): Boolean = follower.catchUpTo(seq)
@@ -87,16 +189,43 @@ class LogCatalog private (
   /** The catalog at its latest seq */
   def latest: CatalogView = CatalogView(relations, head)
 
+  /**
+    * The batches of seqs `from` to `to` of this branch (its parent's up to its fork), read in
+    * parallel windows. A missing batch, as truncation below the horizon leaves, is
+    * `UNEXPECTED_STATE`
+    */
+  def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = batchesAt(from to to)
+
+  /** The batches of `seqs`, in their order, read as [[batches]] reads a range */
+  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] =
+    seqs
+      .grouped(LogCatalog.batchWindow)
+      .flatMap { seqs =>
+        readAll
+          .get(seqs.map(LogStorage.logPath))
+          .zip(seqs)
+          .map { (bytes, seq) =>
+            val b = bytes.getOrElse(
+              throw StatusCode
+                .UNEXPECTED_STATE
+                .newException(s"Log batch ${seq} is missing; it may have been truncated")
+            )
+            seq -> LogBatchCodec.decode(b)
+          }
+      }
+      .toSeq
+
   /** A transaction of `ops`, which [[commit]] or [[commitAll]] submit */
   def transaction(
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Seq.empty,
       author: String = "wvlet",
-      txId: String = ULID.newULIDString
+      txId: String = ULID.newULIDString,
+      reads: Map[String, Long] = Map.empty
   ): LogTransaction = LogTransaction(
     txId,
     author,
-    Map.empty,
+    reads,
     conditions.map(CatalogCodec.encode),
     ops.map(CatalogCodec.encode)
   )
@@ -106,17 +235,116 @@ class LogCatalog private (
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Seq.empty,
       author: String = "wvlet"
-  ): CommitResult = committer.submit(transaction(ops, conditions, author))
+  ): CommitResult = commitAll(Seq(transaction(ops, conditions, author))).head
+
+  // What the writers of open commits check, by the submitted transaction itself: attempts of one
+  // request share its id. Not in the log, as it is up to the writer whether its commit still makes
+  // sense
+  private val guards = AtomicReference(
+    List.empty[(LogTransaction, CatalogReader => Option[String])]
+  )
+
+  private def guarded(tx: LogTransaction, state: CatalogReader): Option[String] = guards
+    .get
+    .find(_._1 eq tx)
+    .flatMap((_, guard) => guard(state))
+
+  /**
+    * Commits `tx` unless `guard` returns a reason not to, given the state right before the version
+    * that it commits at
+    */
+  private[lstore] def commitGuarded(tx: LogTransaction)(
+      guard: CatalogReader => Option[String]
+  ): CommitResult =
+    val submitted = prepare(tx).copy()
+    guards.updateAndGet((submitted, guard) :: _)
+    try committer.submitAll(Seq(submitted)).head
+    finally guards.updateAndGet(_.filterNot(_._1 eq submitted))
 
   /** Submits several transactions together, so they can share a batch; results are in order */
-  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs)
+  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))
 
-  /** New staged changes on the latest version, committed by [[StagedChanges.commit]] */
-  def begin(author: String = "wvlet"): StagedChanges = StagedChanges.begin(
-    this,
-    branch,
-    author = author
-  )
+  // ---- Protocol ----
+
+  /** The protocol of the database, as this catalog last checked it */
+  def protocol: LogProtocol = checked
+
+  /**
+    * Adds `features`, which this build must know, to the database's protocol, so builds that don't
+    * know them stop opening (reader features) or committing to (writer features) it
+    */
+  def enableFeatures(features: Set[LogFeature]): LogProtocol = synchronized {
+    checked = LogProtocol.addFeatures(database, features, support)
+    checked
+  }
+
+  /**
+    * Stops builds that can't read format 3 roots from opening the database, before its truncated
+    * log depends on one
+    */
+  private[lstore] def requireColumnarRoots(): Unit =
+    val f = Set(LogProtocol.ColumnarRoots)
+    if !checked.lists(f) then
+      enableFeatures(f)
+
+  // Fails unless this build may commit to the database, adds the features `tx` needs, and records
+  // the protocol revision the commit was checked under
+  private def prepare(tx: LogTransaction): LogTransaction =
+    val p = synchronized {
+      writableOrFail(checked)
+      val needed = support.requiredBy(tx)
+      if !checked.lists(needed) then
+        checked = LogProtocol.addFeatures(database, needed, support)
+      checked
+    }
+    if p.revision == 1 then
+      tx
+    else
+      tx.copy(reads = tx.reads + (LogProtocol.readsKey -> p.revision))
+
+  private def writableOrFail(p: LogProtocol): Unit = support
+    .cannotWrite(p)
+    .foreach(reason =>
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"This build can't commit to the database: ${reason}")
+    )
+
+  // The commit rule: a transaction checked under an older protocol than one the log has committed
+  // under commits only if this build can write the newer protocol too
+  private def writable(tx: LogTransaction): Option[String] =
+    val seen = applier.protocolRevision
+    if seen <= LogProtocol.revisionOf(tx) then
+      None
+    else
+      val p = synchronized {
+        if checked.revision < seen then
+          checked = LogProtocol.read(database)
+        checked
+      }
+      support.cannotWrite(p).map(r => s"This build can't commit to the database: ${r}")
+
+  /**
+    * New staged changes on the latest version, committed by [[StagedChanges.commit]]. With a
+    * `requestId` ([[RequestId]]), at most one changeset of that request commits: check
+    * [[committedRequest]] after this and before doing its work, so that the base never holds the
+    * request's own commit unnoticed
+    */
+  def begin(
+      author: String = "wvlet",
+      requestId: Option[String] = None,
+      metadata: Map[String, String] = Map.empty
+  ): StagedChanges = StagedChanges.begin(this, branch, author, requestId, metadata)
+
+  /**
+    * The version the transaction of request `requestId` committed at in this branch's log, or None.
+    * A request is remembered while its commit is at or above the horizon, as the commit rule counts
+    * it: for the retention period at least, and possibly not after it
+    */
+  def committedRequest(requestId: String): Option[Long] =
+    val txId = RequestId.txIdOf(requestId)
+    val view = latest
+    view.commit(txId).map(_.seq).filter(_ >= view.horizon)
 
   /**
     * Runs `body` on new staged changes and commits them when it returns; an exception discards them
@@ -132,13 +360,190 @@ class LogCatalog private (
         throw e
     staged.commit()
 
+  // ---- Roots ----
+
+  // One compaction at a time per catalog, so two writers don't build the same root
+  private val compactLock = Object()
+
+  /** The root whose statistics reads use, if any */
+  def root: Option[CatalogRoot] = relations.root
+
+  /**
+    * The log bytes of inline `AddFiles` and workspace puts and deletes applied since the root,
+    * which a reader replays until [[compact]] writes a new one
+    */
+  def inlineBytes: Long = relations.inlineBytes
+
+  /**
+    * Writes a root at the latest version, moving the statistics of files added since the last root
+    * into root partition sets, and adopts it. Not a commit: no read changes. Another process's root
+    * at the same version is adopted instead. Returns the adopted root. With `stateHash`, the root
+    * records the [[CatalogStateHash]] at its version, which reads every file entry of the catalog,
+    * so automatic compaction after writes leaves it out
+    */
+  def compact(stateHash: Boolean = false): Option[CatalogRoot] = compactLock.synchronized:
+    val started                                                    = System.currentTimeMillis()
+    val (seq, covered, time, revision, retiredBytes, retiredFiles) = state.exclusive(
+      (
+        head,
+        relations.inlineBytes,
+        state.appliedTimeMillis,
+        applier.protocolRevision,
+        relations.retiredBytes,
+        relations.retiredFiles
+      )
+    )
+    if seq == 0 || seq > maxRootSeq || relations.root.exists(_.seq >= seq) then
+      relations.root
+    else
+      // The hash reads the previous root, if any, which gives the same reads as the new one
+      val hash    = Option.when(stateHash)(CatalogStateHash.of(CatalogView(relations, seq)))
+      val pruning = RootPruning.of(relations, seq)
+      val content = CatalogSegments.build(
+        relations,
+        seq,
+        relations.root,
+        time,
+        revision,
+        retiredBytes,
+        retiredFiles,
+        database,
+        pruning,
+        rootChunkPaths,
+        rootSetFiles
+      )
+      val built = CatalogRoots
+        .build(
+          relations,
+          relations.root,
+          seq,
+          content,
+          database,
+          pruning,
+          rootSetFiles,
+          () => floor
+        )
+        .copy(stateHash = hash)
+      if pruning.horizon > 0 then
+        requireColumnarRoots()
+      val root =
+        if storage.putOwnIfAbsent(LogStorage.rootPath(seq), CatalogRoots.encode(built)) then
+          // Only soon after reading the log up to `seq`: a hint that lands later could point
+          // readers at a root whose next batches truncation already deleted
+          if System.currentTimeMillis() - started < LogStorage.GraceMillis / 2 then
+            LogRootCodec.putHint(storage, seq)
+          Some(built)
+        else
+          // An older build's root would bring the rows of its files back into memory
+          CatalogRoots.read(storage, database, seq).filter(r => r.seq == seq && r.columnar)
+      root.foreach(r => state.exclusive(relations.adopt(r, covered)))
+      relations.root
+    end if
+
+  // When this catalog last looked for a newer root, and its inline bytes then
+  @volatile
+  private var rootLookup: (Long, Long) = (System.currentTimeMillis(), 0L)
+
+  /**
+    * Adopts the latest root when another process wrote it after the one adopted here, so that a
+    * process that only reads drops the history the root covers from memory, and doesn't read files
+    * of a superseded root that garbage collection may delete. It looks for one every
+    * [[LogCatalog.RootLookupMillis]], and once the inline rows since its root take `tailBytes` of
+    * the log. Returns whether it adopted one
+    */
+  private[lstore] def followRootIfDue(
+      tailBytes: Long,
+      now: Long = System.currentTimeMillis()
+  ): Boolean =
+    // Without the lock, so that a statement waits for a running compaction only when it is due
+    def isDue: Boolean =
+      val bytes      = inlineBytes
+      val (at, seen) = rootLookup
+      // A look that found nothing newer isn't repeated for every commit after it
+      val tailIsLong = bytes > tailBytes && bytes - seen.min(bytes) > tailBytes / 4
+      maxRootSeq == Long.MaxValue && (now - at >= LogCatalog.RootLookupMillis || tailIsLong)
+    isDue &&
+    compactLock.synchronized {
+      isDue && {
+        rootLookup = (now, inlineBytes)
+        LogRootCodec
+          .hint(storage)
+          .filter(seq => seq > 0 && seq <= appliedSeq && relations.root.forall(_.seq < seq))
+          .flatMap(CatalogRoots.readOnly(storage, database, _))
+          .filter(_.columnar)
+          .exists { r =>
+            // Read before appliers are excluded, since there may be many
+            val chunks = relations.chunksNotIn(r)
+            LogCatalog.parallelCalls(chunks.size)(i => chunks(i).load())
+            state.exclusive {
+              val covered =
+                if r.seq == appliedSeq then
+                  inlineBytes
+                else
+                  relations.inlineBytesUpTo(r.seq)
+              relations.adopt(r, covered)
+            }
+            rootLookup = (now, inlineBytes)
+            true
+          }
+      }
+    }
+
+  end followRootIfDue
+
+  // ---- Retention ----
+
+  /** The database's retention policy and the floor of each branch */
+  def retention: RetentionRecord =
+    val r = RetentionRecord.latest(database, retentionSeen)
+    retentionSeen = Some(r)
+    r._2
+
+  // The latest retention record this catalog read: later ones are read past it, without listing
+  @volatile
+  private var retentionSeen: Option[(Long, RetentionRecord)] = None
+
+  /**
+    * The bytes of data files retired or dropped by the batches this catalog applied, replay
+    * included
+    */
+  def retiredBytes: Long = relations.retiredBytes
+
+  /** The data files retired or dropped by the batches this catalog applied, replay included */
+  def retiredFiles: Long = relations.retiredFiles
+
+  /** The oldest retained versions of this branch */
+  def floor: BranchFloor = retention.floorOf(branchId)
+
+  /**
+    * Expires the versions of every branch that `policy` (the recorded one when None) no longer
+    * retains, and deletes the files no retained version reads. Not a commit: no read at a retained
+    * version changes
+    */
+  def expire(
+      policy: Option[RetentionPolicy] = None,
+      now: Long = System.currentTimeMillis()
+  ): Expiry = expireLock.synchronized(CatalogExpiry.expire(this, policy, now))
+
+  /**
+    * Deletes the garbage of the database older than `graceMillis`: files nothing names, stale
+    * staged changesets, and dropped branches' logs and roots ([[CatalogOrphans]]). Not a commit
+    */
+  def removeOrphans(
+      now: Long = System.currentTimeMillis(),
+      graceMillis: Long = CatalogOrphans.DefaultGraceMillis
+  ): Orphans = expireLock.synchronized(CatalogOrphans.remove(this, now, graceMillis))
+
+  // One expiry pass at a time per catalog
+  private val expireLock = Object()
+
   /** How many times another process took the seq this catalog tried */
   def lostRaces: Long = committer.lostRaces
 
   // ---- Branches ----
 
   /** The branches of the database, `main` excluded */
-  def branches: Seq[LogBranch] = LogBranches.list(database)
+  def branches: Seq[LogBranch] = LogBranches.list(database, LogCatalog.parallelCalls)
 
   /**
     * Creates branch `name` from this branch at version `forkSeq` (the latest by default); nothing
@@ -151,81 +556,202 @@ class LogCatalog private (
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
-    LogBranches.create(database, name, branch, at)
+    checkForkable(floor, at)
+    val created = LogBranches.create(database, name, branch, at)
+    // Check again now that expiry passes find the branch: one that didn't has recorded its floors
+    // (`Reuse.lean`)
+    val f = floor
+    try
+      checkForkable(f, at)
+    catch
+      case e: WvletLangException =>
+        dropBranch(name)
+        throw e
+    // The branch starts with this branch's floors, so its reads of expired versions fail too, but
+    // for the fork, which a snapshot may retain below them
+    // Recorded even at 0, which tells passes that the creation is done
+    RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
+    created
+
+  // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
+  // snapshot retains after the log before the horizon is gone, nor before the root that stands in
+  // for that log, which a truncation may have written above the horizon
+  private def checkForkable(floor: BranchFloor, at: Long): Unit =
+    CatalogExpiry.checkAllRetained(this, floor, at)
+    val horizon = logStart(at)
+    val start   =
+      if at < horizon || horizon <= 1 then
+        horizon
+      else
+        LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
+    if at < start then
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(
+          s"A branch can't start at version ${at} of branch ${branch}: the log before version " +
+            s"${start} has expired"
+        )
+
+  // The horizon of the log that a replay up to version `at` reads, of this branch and its parents
+  private def logStart(at: Long): Long = branchInfo
+    .filter(at <= _.forkSeq)
+    .map(b => onBranch(b.parent).logStart(at))
+    .getOrElse(0L)
+    .max(latest.horizon)
 
   /** Drops branch `name` of the database; the data files and logs stay for now */
   def dropBranch(name: String): Unit = LogBranches.drop(database, name)
 
   /** Branch `name` of the same database, caught up to its latest version */
-  def onBranch(name: String): LogCatalog =
+  def onBranch(name: String): LogCatalog = onBranch(name, Seq.empty)
+
+  /** [[onBranch]], with `known` branches of the database the caller just read */
+  private[lstore] def onBranch(name: String, known: Seq[LogBranch]): LogCatalog =
     val id =
       if name == LogBranches.Main then
-        ""
+        LogBranches.Main
       else
-        LogBranches
-          .read(database, name)
+        known
+          .find(_.name == name)
+          .orElse(LogBranches.read(database, name))
           .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Branch not found: ${name}"))
           .id
-    val c = family.synchronized {
-      family.get(name) match
-        case Some(c) if c.branchId == id =>
+    def opened = family.synchronized(family.get(name).filter(_.branchId == id))
+    val c      = opened.getOrElse {
+      // Replay the tail outside the lock, and share the catalog only once it opened
+      val c = LogCatalog(
+        database,
+        name,
+        this.id,
+        committerId,
+        maxBatch,
+        backoff,
+        family,
+        maxRootSeq,
+        support,
+        known = known
+      )
+      c.openTail()
+      family.synchronized(
+        opened.getOrElse {
+          family(name) = c;
           c
-        case _ =>
-          val c = LogCatalog(database, name, this.id, committerId, maxBatch, family)
-          family(name) = c
-          c
+        }
+      )
     }
     c.head
     c
 
+  end onBranch
+
 end LogCatalog
 
 object LogCatalog:
-  val formatVersion = 1
-  val metadataPath  = "catalog.json"
+  /** How often a catalog looks for a root of another process ([[LogCatalog.followRootIfDue]]) */
+  private[lstore] val RootLookupMillis: Long = 10L * 60 * 1000
+
+  /** The versions after `from` up to `to`, held by the log of the branch with id `branchId` */
+  private[lstore] case class LogRange(branchId: String, from: Long, to: Long)
+
+  /** How many batches [[LogCatalog.batches]] reads at once */
+  val batchWindow: Int = 64
+
+  /** Runs independent storage requests, such as an object store's deletes, on the task runner */
+  val parallelCalls: ParallelCalls =
+    new ParallelCalls:
+      override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] =
+        TaskRunner.inParallel(TaskRunner.default, n)(call)
+
+  /**
+    * Runs the requests of a log outside a query, such as a server's job log: as many at a time on
+    * every host, since they wait for the network and not for a core
+    */
+  val parallelRequests: ParallelCalls =
+    new ParallelCalls:
+      override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] =
+        RemoteCall.inParallel(0 until n, MaxParallelRequests)(call)
+
+  private val MaxParallelRequests = 64
 
   /** Creates a catalog in empty `storage`; fails when one is there */
-  def create(storage: LogStorage, committerId: String = ULID.newULIDString): LogCatalog =
-    val id   = ULID.newULIDString
-    val json = s"""{"id":"${id}","format":${formatVersion}}"""
-    if !storage.putIfAbsent(metadataPath, json.getBytes(StandardCharsets.UTF_8)) then
+  def create(
+      storage: LogStorage,
+      committerId: String = ULID.newULIDString,
+      support: LogProtocol.Support = LogProtocol.current
+  ): LogCatalog =
+    if !LogProtocol.create(storage, ULID.newULIDString) then
       throw StatusCode.INVALID_ARGUMENT.newException("A catalog exists at this location already")
-    open(storage, committerId)
+    // No root yet, so opening replays without listing `roots/`
+    LogRootCodec.putHint(storage, 0)
+    RetentionRecord.create(storage)
+    open(storage, committerId, support = support)
+
+  private def readable(p: LogProtocol, support: LogProtocol.Support): LogProtocol =
+    support
+      .cannotRead(p)
+      .foreach(reason =>
+        throw StatusCode
+          .UNSUPPORTED_LOG_FORMAT
+          .newException(s"This build can't open the database: ${reason}")
+      )
+    p
 
   /** Whether `storage` holds a catalog */
-  def exists(storage: LogStorage): Boolean = storage.read(metadataPath).isDefined
+  def exists(storage: LogStorage): Boolean = LogProtocol.exists(storage)
 
-  /** Opens branch `branch` of the catalog in `storage` and replays its log */
+  /**
+    * Opens branch `branch` of the catalog in `storage` and replays its log. Fails with
+    * UNSUPPORTED_LOG_FORMAT when the database needs a format or reader feature this build lacks
+    */
   def open(
       storage: LogStorage,
       committerId: String = ULID.newULIDString,
       maxBatch: Int = 256,
-      branch: String = LogBranches.Main
+      branch: String = LogBranches.Main,
+      maxRootSeq: Long = Long.MaxValue,
+      support: LogProtocol.Support = LogProtocol.current,
+      backoff: CommitBackoff = CommitBackoff()
   ): LogCatalog =
-    val bytes = storage
-      .read(metadataPath)
-      .getOrElse(throw StatusCode.CATALOG_NOT_FOUND.newException("No catalog at this location"))
-    val (id, format) =
-      JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
-        case JSONObject(entries) =>
-          val m = entries.toMap
-          (m.get("id"), m.get("format")) match
-            case (Some(JSONString(i)), Some(JSONLong(f))) =>
-              (i, f)
-            case _ =>
-              throw StatusCode
-                .UNSUPPORTED_LOG_FORMAT
-                .newException(s"Invalid ${metadataPath}: ${String(bytes, StandardCharsets.UTF_8)}")
+    // `roots/latest` and its root are read together with the protocol
+    val prefetch = branch == LogBranches.Main && maxRootSeq == Long.MaxValue
+    val reads    =
+      parallelCalls(
+        if prefetch then
+          2
+        else
+          1
+      ) {
+        case 0 =>
+          Left(LogProtocol.read(storage))
         case _ =>
-          throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid ${metadataPath}")
-    if format != formatVersion then
-      throw StatusCode
-        .UNSUPPORTED_LOG_FORMAT
-        .newException(s"Catalog format ${format} isn't supported (expected ${formatVersion})")
+          Right(CatalogRoots.readHint(storage))
+      }
+    val protocol = readable(
+      reads
+        .collectFirst { case Left(p) =>
+          p
+        }
+        .get,
+      support
+    )
     val family  = mutable.HashMap.empty[String, LogCatalog]
-    val catalog = LogCatalog(storage, branch, id, committerId, maxBatch, family)
+    val catalog = LogCatalog(
+      storage,
+      branch,
+      protocol.id,
+      committerId,
+      maxBatch,
+      backoff,
+      family,
+      maxRootSeq,
+      support,
+      Some(protocol),
+      reads.collectFirst { case Right(h) =>
+        h
+      }
+    )
     family(branch) = catalog
-    catalog.head
+    catalog.openTail()
     catalog
 
   end open

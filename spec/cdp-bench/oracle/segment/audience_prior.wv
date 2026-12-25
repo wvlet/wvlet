@@ -1,0 +1,3 @@
+-- The membership of the previous epoch, for the changes (empty before the first)
+from audience_members
+save to audience_prior

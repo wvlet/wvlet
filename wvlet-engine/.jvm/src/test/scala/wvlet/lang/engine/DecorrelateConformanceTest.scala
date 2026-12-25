@@ -255,6 +255,21 @@ class DecorrelateConformanceTest extends UniTest:
       joinKinds(notQuery) shouldBe Seq(JoinKind.Left)
   }
 
+  test("return the model's rows and flags for a mark over other correlated conditions") {
+    val cases = arr(fixture("numberedMarks")).map(obj)
+    cases.size shouldBe 4
+    for c <- cases do
+      val e = s"exists ${sub(str(c("where")))}"
+      for cond <- arr(c("conds")).map(obj) do
+        val query = s"${outer} where ${str(cond("cond")).replace("{E}", e)}"
+        check(query, cond("rows"))
+        // The numbered rows left-joined with the numbers that the semi join matched
+        joinKinds(query) shouldBe Seq(JoinKind.Left, JoinKind.Semi)
+      val query = s"${outer} select a, b, ${e} as e"
+      check(query, c("flags"))
+      joinKinds(query) shouldBe Seq(JoinKind.Left, JoinKind.Semi)
+  }
+
   /** The bound plan, and the plan after the passes that run up to filter pushdown */
   private def pushed(query: String): (RuntimePlan, RuntimePlan) =
     withQuery(query) { r =>

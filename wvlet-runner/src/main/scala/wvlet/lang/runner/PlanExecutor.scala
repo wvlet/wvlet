@@ -63,6 +63,52 @@ class PlanExecutor(
 
   override protected def displayRowLimit: Int = currentRowLimit
 
+  override protected def executeFinalQuery(plan: LogicalPlan)(using context: Context): QueryResult =
+    import PlanExecutor.FinalQueryOutput
+    (finalQueryOutput, plan, engineSessionOf(activeConfig)) match
+      // A statement with tests reads its rows in memory
+      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session))
+          if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
+          spooledResults += rows
+          rows
+        }
+      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.openStream(session.runProcedures(q))
+          spooledResults += rows
+          rows
+        }
+      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session))
+          if !needsExactTotal && holdsFinalRows =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.executeSpooled(
+            session.runProcedures(q),
+            BasePlanExecutor.HeldRowsMemoryBytes,
+            None
+          )
+          spooledResults += rows
+          rows
+        }
+      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          session.executeInto(session.runProcedures(q), sink)
+        }
+      case (FinalQueryOutput.Consumed(_), _, _) =>
+        executeQuery(plan)
+      case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
+        executeQuery(plan, n)
+      case _ =>
+        executeQueryAllRows(plan)
+    end match
+
+  end executeFinalQuery
+
   /** Set the maximum number of rows a query returns */
   def setRowLimit(limit: Int): PlanExecutor =
     currentRowLimit = limit
@@ -73,14 +119,26 @@ class PlanExecutor(
   // against a session's catalog (WvletEmbed) run on that same session
   private val engineSessions = mutable.Map.from(initialEngineSessions)
 
+  // The session of the running transaction block, in place of its connector's
+  private var blockSession: Option[(ConnectorConfig, WvletEngineSession)] = None
+
   private def engineSessionOf(config: ConnectorConfig): Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(config) then
-      Some(engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path)))
+      blockSession
+        .collect {
+          case (c, block) if c == config =>
+            block
+        }
+        .orElse(
+          Some(engineSessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path)))
+        )
     else
       None
 
   // The connector provider (and its cached connections) is owned by the caller
-  override def close(): Unit = engineSessions.clear()
+  override def close(): Unit =
+    engineSessions.values.foreach(_.close())
+    engineSessions.clear()
 
   override protected def executeQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     executeQuery(plan, currentRowLimit)
@@ -94,7 +152,7 @@ class PlanExecutor(
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          session.execute(q, limit, exactTotal = needsExactTotal)
+          session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
@@ -128,7 +186,12 @@ class PlanExecutor(
   )(body: () => Boolean)(using context: Context): Unit =
     engineSessionOf(activeConfig) match
       case Some(session) =>
-        session.transaction(block.rollback)(body())
+        val config = activeConfig
+        session.transaction(block.rollback) { own =>
+          blockSession = Some(config -> own)
+          try withBlockCatalog(session, own)(body())
+          finally blockSession = None
+        }
       case None =>
         super.executeTransaction(block)(body)
 
@@ -142,42 +205,17 @@ class PlanExecutor(
       activeConnector.execute(sql)
     }
 
-  override protected def executeUseConnector(u: UseConnector)(using context: Context): QueryResult =
-    switchConnector(u.connector.fullName.split("\\.").toList)
+  override protected def activeEngineSession: Option[WvletEngineSession] = engineSessionOf(
+    activeConfig
+  )
 
-  override protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
-    // Connector names of the active profile shadow schema names, so `use td` switches the
-    // connector when `td` is one (same rule as the JVM QueryExecutor)
-    val parts = u.schema.fullName.split("\\.").toList
-    parts match
-      case device :: Nil
-          if WvletEngineSession.isDevice(device) && engineSessionOf(activeConfig).isDefined =>
-        // Switch before logging: info doesn't evaluate its message below the INFO level
-        val switched = engineSessionOf(activeConfig).get.useDevice(device)
-        workEnv.info(switched)
-        QueryResult.empty
-      case name :: _ if defaultProfile.connectors.exists(_.name == name) =>
-        switchConnector(parts)
-      case schema :: Nil =>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case catalogName :: schema :: Nil =>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case _ =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Invalid schema name: ${u
-                .schema
-                .fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
-          )
+  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
 
-  end executeUseSchema
+  override protected def isProfileConnector(name: String): Boolean = defaultProfile
+    .connectors
+    .exists(_.name == name)
 
-  private def switchConnector(parts: List[String])(using context: Context): QueryResult =
+  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
     val connectorName = parts.head
     val config        = defaultProfile
       .connectors
@@ -190,6 +228,7 @@ class PlanExecutor(
               s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
           )
       )
+    checkRunsQueries(config)
     val (catalogName, schemaName) =
       parts.tail match
         case Nil =>
@@ -233,9 +272,35 @@ class PlanExecutor(
       .foreach { schema =>
         context.global.defaultSchema = schema
       }
+    // Raw SQL and names without a connector prefix now reach this connection
+    context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName} (dialect: ${newDBType})")
     QueryResult.empty
 
   end switchConnector
 
 end PlanExecutor
+
+object PlanExecutor:
+  /** How the last query of a statement returns its rows */
+  enum FinalQueryOutput:
+    /** The displayed rows, at most the row limit, as the other queries */
+    case Display
+
+    /**
+      * All rows, up to `memoryBudgetBytes` in memory and the rest on disk ([[SpooledRows]]), under
+      * `directory` or the engine's spill folder
+      */
+    case Spooled(memoryBudgetBytes: Long, directory: Option[String] = None)
+
+    /** At most `rows` rows */
+    case Head(rows: Int)
+
+    /** All rows, pulled from the running query by one reader ([[StreamedRows]]) */
+    case Streamed
+
+    /**
+      * All rows of an in-process engine query, handed to `sink` while the query runs
+      * ([[ConsumedRows]]). Queries on other engines return at most the row limit, as [[Display]]
+      */
+    case Consumed(sink: ResultSink)

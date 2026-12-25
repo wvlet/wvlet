@@ -1,0 +1,7 @@
+-- When the wait expires a met goal converts, otherwise one reminder
+from journey_checked
+where state = 'waiting' and wait_until_sec <= run_cutoff
+select customer_id,
+  if goal_sec = -1 then 'reminded' else 'converted' as state,
+  entered_sec, wait_until_sec, run_cutoff as exited_sec, goal_sec
+save to journey_advanced

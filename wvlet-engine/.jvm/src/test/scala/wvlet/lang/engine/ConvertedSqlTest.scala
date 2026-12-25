@@ -159,6 +159,22 @@ class ConvertedSqlTest extends UniTest:
     "SELECT TRY_CAST(sum(d) AS INTEGER) FROM t",
     "SELECT TRY_CAST(s AS INTEGER) IS DISTINCT FROM a FROM t",
     "SELECT - TRY_CAST(s AS INTEGER) + 1 FROM t",
+    // Intervals
+    "SELECT date '1998-12-01' - interval '90' day FROM t",
+    "SELECT date '1998-12-01' + interval '3' month, date '1998-12-01' + interval 2 weeks FROM t",
+    "SELECT date '1998-12-01' + interval '-3' month, date '1998-12-01' - interval '1' quarter FROM t",
+    "SELECT date '1998-12-01' + interval '1.5' day, date '1998-12-01' + interval '1.5' second FROM t",
+    "SELECT date '1998-12-01' + interval '1 month 2 days' FROM t",
+    "SELECT date '1998-12-01' + interval '1.5 days' FROM t",
+    "SELECT date '1998-12-01' + (- interval '1 month 2 days') FROM t",
+    "SELECT date '1998-12-01' + interval '2 days 03:04:05' FROM t",
+    "SELECT date '1998-12-01' + CAST('1 year' AS INTERVAL) FROM t",
+    "SELECT date '1998-12-01' + a * interval '2' hour FROM t",
+    // Binary literals
+    "SELECT hex(X'DEADBEEF'), octet_length(x'00ff'), X'41'::VARCHAR, octet_length(X'') FROM t",
+    "SELECT a FROM t WHERE encode(s) = X'37'",
+    "SELECT a FROM t WHERE X'FF' = from_hex('ff')",
+    "SELECT X'AA'::JSON::VARCHAR FROM t",
     // Braces inside a hole
     "SELECT a FROM t WHERE a IS DISTINCT FROM (SELECT max(w) FROM (values (3)) v(w))",
     "SELECT TRY_CAST((SELECT max(w) FROM (values ('5')) v(w)) AS INTEGER) FROM t",
@@ -178,6 +194,12 @@ class ConvertedSqlTest extends UniTest:
     "SELECT p, count(*) FROM t GROUP BY p HAVING p IS DISTINCT FROM TRUE",
     "SELECT p, count(*) FROM t GROUP BY p HAVING sum(a) IS DISTINCT FROM 3",
     "SELECT a, sum(a) OVER (PARTITION BY a IS DISTINCT FROM b) IS DISTINCT FROM 3 FROM t",
+    // A star over the groups
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q ORDER BY a NULLS LAST",
+    "SELECT DISTINCT * FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT *, count(*) FROM t GROUP BY s, b, a, d, p, q",
+    "SELECT * FROM t GROUP BY s, b, a, d, p, q HAVING max(a) > 1",
     // USING
     "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y, (k JOIN v USING (m)), x",
     "WITH k AS (SELECT 1 AS m, 7 AS c UNION ALL SELECT 3, 9), v AS (SELECT 1 AS m, 5 AS e), x AS (SELECT 100 AS w), y AS (SELECT 1 AS o UNION ALL SELECT 2) SELECT o, c, e, w FROM y CROSS JOIN (k JOIN v USING (m)), x",

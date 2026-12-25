@@ -1,0 +1,19 @@
+-- The events that campaign rules count, by the campaign's current attributes
+model cdp_auto_campaign_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_events as e
+  | join cdp_auto_campaign_catalog as c on c.campaign_id = e.campaign_id
+  | join cdp.main.audience_rules as r
+    on (r.event_source = '' or r.event_source = e.event_source)
+      and (r.event_type = '' or r.event_type = e.event_type)
+  | where r.kind = 'campaign'
+      and (r.window_sec = 0
+        or (e.event_sec > now().to_unixtime - r.window_sec
+          and e.event_sec <= now().to_unixtime))
+      and ((r.attribute = 'campaign_id' and c.campaign_id = r.value)
+        or (r.attribute = 'objective' and c.objective = r.value)
+        or (r.attribute = 'category' and c.category = r.value))
+  | select distinct r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+      r.min_count as min_count, e.profile_id as profile_id, e.event_id as event_id
+}

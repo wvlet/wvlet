@@ -18,6 +18,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
 
 import scala.util.control.NonFatal
+import wvlet.lang.api.StatusCode
 
 /**
   * Compilation phase that processes a list of compilation units
@@ -53,11 +54,21 @@ abstract class Phase(
           completedUnits += run(unit, sourceContext)
           unit.setFinished(this)
         catch
+          case _: StackOverflowError =>
+            unit.setFailed(
+              StatusCode
+                .EXPRESSION_DEPTH_LIMIT_EXCEEDED
+                .newException(
+                  s"Max expression depth limit exceeded: the query is nested too deeply to compile (${name})"
+                )
+            )
           case NonFatal(e) =>
             // context.workEnv.logError(e)
             unit.setFailed(e)
 
     refineUnits(completedUnits.result())
+
+  end runOn
 
   def run(unit: CompilationUnit, context: Context): CompilationUnit
 

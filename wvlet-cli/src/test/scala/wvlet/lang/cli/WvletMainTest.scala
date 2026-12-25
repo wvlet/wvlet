@@ -63,6 +63,25 @@ class WvletMainTest extends UniTest:
     e.statusCode shouldBe StatusCode.TEST_FAILED
   }
 
+  // Each query runs for minutes without a timeout
+  Seq(
+    "wvlet" -> (
+      "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey " +
+        "and a.l_comment < b.l_comment agg _.count as c"
+    ),
+    "duckdb" ->
+      "from sql\"select count(*) as c from range(10000000) a, range(1000000) b where hash(a.range + b.range) = 1\""
+  ).foreach { (engine, query) =>
+    test(s"stop a run on ${engine} at its --timeout") {
+      val start = System.nanoTime()
+      val e     = intercept[WvletLangException] {
+        WvletMain.main(Array("run", "-t", engine, "--timeout", "1s", query))
+      }
+      e.statusCode shouldBe StatusCode.OPERATION_TIMED_OUT
+      ((System.nanoTime() - start) / 1000000000L < 30) shouldBe true
+    }
+  }
+
   test("start server test") {
     WvletMain.main("server --quit-immediately")
   }

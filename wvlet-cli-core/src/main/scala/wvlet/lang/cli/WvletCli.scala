@@ -14,6 +14,7 @@ import wvlet.lang.runner.PlanScriptRunner
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.cli.TerminalIO
+import wvlet.uni.cli.launcher.Launcher
 
 /**
   * The `wvlet` command of the npm and Native distributions: the shared [[WvletCliCommands]],
@@ -50,11 +51,18 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         WorkEnv(opt.workFolder, logLevel = wvlet.uni.log.LogLevel.WARN),
         // The CLI prints every returned row (for piping); no interactive truncation
         rowLimit = Int.MaxValue
-      )
+      ).setGroupPreview(!allRows)
       val plan = ExecutionPlanner.plan(unit, ctx)
       executor.execute(plan, ctx)
     finally
       provider.close()
+
+  /** Run a query on `profile` with every row, for commands that compare query results */
+  def runAllRows(opt: WvletCliCompileOption, profile: Profile): QueryResult = runLocally(
+    opt,
+    profile,
+    allRows = true
+  )
 
   /**
     * Builds models one at a time on the caller with the cross-platform [[ModelBuilder]]
@@ -66,7 +74,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
       workEnv: WorkEnv
   ): FlowExecutionResult =
     val builder = ModelBuilder(profile, workEnv)
-    try builder.build(plan)
+    try builder.build(plan, opt.fullRefresh)
     finally builder.close()
 
   // Run records are a JVM CLI feature
@@ -111,7 +119,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         UniTerminal(workEnv, TerminalIO.default)
       else
         HeadlessTerminal()
-    val repl = WvletREPL(runner, terminal)
+    val repl = WvletREPL(runner, terminal, opt.timeoutMillis)
     REPLCompat.runToEnd(repl.start(scripts)) {
       try repl.close()
       finally runner.close()
@@ -121,8 +129,36 @@ end WvletCli
 
 object WvletCli:
 
+  /**
+    * The launcher of the npm and Native CLIs: the shared commands and `catalog`
+    */
+  def launcher: Launcher = Launcher
+    .of[WvletCli]
+    .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
+    .addModule[WvletWorkspaceCommand](
+      "workspace",
+      "List, read, and change the files of an L-Store workspace"
+    )
+    .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
+    .addModule[WvletModelCommand](
+      "model",
+      "Propose shared models for the work that several queries repeat"
+    )
+    .addModule[WvletProjectCommand](
+      "project",
+      "List deployed projects and their revisions, or roll back"
+    )
+    .addModule[WvletJobCommand](
+      "job",
+      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
+    )
+    .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
+
   /** Commands that only the JVM CLI (`WvletMain`) has */
-  val jvmOnlyCommands: Set[String] = Set("server", "flow", "catalog")
+  val jvmOnlyCommands: Set[String] = Set("server", "flow")
+
+  /** Subcommands that only the JVM CLI has, by command */
+  val jvmOnlySubcommands: Map[String, Set[String]] = Map("catalog" -> Set("import", "diff"))
 
   // The options of WvletCliGlobalOption that take a value, so their value is not taken for the
   // command name. Update together with WvletCliGlobalOption
@@ -148,7 +184,21 @@ object WvletCli:
     * launcher's generic unknown-command error
     */
   def rejectJvmOnlyCommand(args: Array[String]): Unit = commandName(args)
-    .filter(jvmOnlyCommands.contains)
+    .flatMap { cmd =>
+      if jvmOnlyCommands.contains(cmd) then
+        Some(cmd)
+      else
+        jvmOnlySubcommands
+          .get(cmd)
+          .flatMap { subs =>
+            args
+              .dropWhile(_ != cmd)
+              .drop(1)
+              .find(!_.startsWith("-"))
+              .filter(subs.contains)
+              .map(sub => s"${cmd} ${sub}")
+          }
+    }
     .foreach { cmd =>
       throw StatusCode
         .INVALID_ARGUMENT

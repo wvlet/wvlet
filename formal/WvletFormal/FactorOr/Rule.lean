@@ -12,9 +12,11 @@ the first branch and `R i` the other conjuncts of branch `i`:
 - when some `R i` is empty, `C` alone (absorption: `C or (C and R) = C`).
 
 Both are laws of Kleene logic, NULL as unknown (`factor_sound`), provided conjuncts with the same
-key have the same value (`FaithfulOn`). The engine's key is the bound signature (`VExpr.sig`); the
-model's fixed key is the condition itself (`faithful_id`). `Necessity.lean` shows what a key that
-identifies different conditions breaks, as `InList.sig` did.
+key have the same value (`FaithfulOn`). The engine's key is the conjunct's `ValueId`, which a
+volatile conjunct has none of; `ExprIdTest` and `EngineExprIdTest` generate pairs that differ in
+one constant, type, unit, option, sign, or scale and check that their ids differ. The model's fixed
+key is the condition itself (`faithful_id`). `Necessity.lean` shows what a key that identifies
+different conditions breaks, as the old text key `InList.sig` did.
 -/
 import WvletFormal.Algebra.Bag
 

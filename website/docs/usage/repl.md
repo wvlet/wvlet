@@ -6,17 +6,17 @@ sidebar_position: 2
 
 # Interactive Shell
 
-Run `wvlet` with no arguments on a terminal (or `wvlet repl`) to launch an interactive query editor for the console. In the shell, you can write SQL queries, run them, and see the results interactively. The shell comes with every [distribution](install.md): npm and the JVM CLI, where `wv` is an alias of `wvlet repl`.
+The interactive shell is where you explore data: write a query, run it, look at the result, and refine the query line by line. Run `wvlet` with no arguments on a terminal (or `wvlet repl`) to start it. The shell comes with every [distribution](install.md): npm and the JVM CLI, where `wv` is an alias of `wvlet repl`.
+
+Type a query at the `wv>` prompt and end it with `;` to run it. A result that doesn't fit the screen opens in a `less`-style pager: use the arrow and page keys to move, and `q` to return to the prompt. While you write a query, `ctrl-j ctrl-d` shows the columns at the cursor's line and `ctrl-j ctrl-t` shows its rows, so you can check each step before you add the next one; see [Shortcut Keys](#shortcut-keys) and the [Quick Start](../syntax/quick-start.md#look-inside-a-query).
 
 ![wvlet shell](/img/demo.gif)
 
-:::note
-On the JVM CLI, line editing, history, and completion need Java 22 or later. On older JVMs, the shell reads input line by line without editing.
-:::
-
-The npm `wvlet` runs the same shell on the in-process wvlet engine, DuckDB, and Trino. Snowflake and other JDBC connectors, and flows, need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended).
+The npm `wvlet` runs the same shell on the in-process wvlet engine, DuckDB (with a system libduckdb, see [npm](install.md#npm)), and Trino. Snowflake and other JDBC connectors, and flows, need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended).
 
 Ctrl-C during a query cancels only that query on every CLI, and tables saved earlier in the session stay available. On the npm `wvlet`, the query stops at its next batch (wvlet engine), at once (DuckDB), or at its next result page (Trino, which is also asked to abort it); if a query doesn't stop, a second Ctrl-C exits `wvlet`.
+
+To stop long queries without watching them, set a timeout with `timeout 30s` (or `500ms`, `5m`, `1h`), or start the shell with `wvlet repl --timeout 30s`. A query that takes longer fails with `OPERATION_TIMED_OUT`, and the session stays usable. `timeout off` removes it, and `timeout` alone shows it. The time includes compiling the query, but not showing its result. On the npm `wvlet`, a DuckDB statement can't be stopped midway: the timeout is reported when it ends.
 
 Queries run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. Start the shell with `wvlet repl -t duckdb` to run on DuckDB instead (needed for `sql"..."` / `execute` statements and `.duckdb` files), or with `wvlet repl -p <name>` to use a [profile](cli-reference.md#profile-configuration).
 
@@ -36,6 +36,7 @@ wv> help
  clip-result: Clip the last result to the clipboard in TSV format
  rows       : Set the maximum number of query result rows to display (default: 40)
  col-width  : Set the maximum column width to display (default: 150)
+ timeout    : Stop queries that take longer, e.g., timeout 30s, or timeout off (default)
  git        : Run a git command in the shell
  gh         : Run a GitHub command in the shell
  ! (command): Run a shell command, e.g., ! ls

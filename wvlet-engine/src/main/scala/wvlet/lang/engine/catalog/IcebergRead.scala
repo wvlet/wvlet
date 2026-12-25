@@ -1,0 +1,108 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.compiler.SourceIO
+import wvlet.lang.engine.vector.Schema
+import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetField
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
+
+import scala.util.control.NonFatal
+
+/** The Iceberg table at `path` as a query read it; no state when there was no table */
+private[engine] case class IcebergRead(path: String, state: Option[IcebergState]) extends TableRead
+
+/** What tells one state of an Iceberg table's rows and columns from another */
+private[engine] case class IcebergState(
+    table: String,
+    schemaId: Option[Long],
+    snapshotId: Option[Long]
+)
+
+private[engine] object IcebergRead:
+  // `v3.metadata.json`, `v3.gz.metadata.json`, or `00003-<uuid>.metadata.json`
+  private val MetadataFile = """v?(\d+)(?:[.-].*)?\.metadata\.json""".r
+
+  /** The state of the table at the local `path`, from its newest metadata file */
+  def stateOf(path: String): Option[IcebergState] =
+    val folder = s"${path.stripSuffix("/")}/metadata"
+    val files  =
+      if SourceIO.isDirectory(folder) then
+        SourceIO.listFiles(folder)
+      else
+        Nil
+    files
+      .flatMap { f =>
+        f.split("[/\\\\]").last match
+          case MetadataFile(version) =>
+            Some(BigInt(version) -> f)
+          case _ =>
+            None
+      }
+      .maxByOption(_._1)
+      .map { (_, file) =>
+        try
+          JSON.parse(SourceIO.readAsString(file)) match
+            case m: JSONObject =>
+              def long(key: String): Option[Long] = m
+                .get(key)
+                .collect { case JSONLong(v) =>
+                  v
+                }
+              val uuid = m
+                .get("table-uuid")
+                .collect { case JSONString(v) =>
+                  v
+                }
+              IcebergState(
+                uuid.getOrElse(file),
+                long("current-schema-id"),
+                long("current-snapshot-id")
+              )
+            case _ =>
+              IcebergState(file, None, None)
+        catch
+          // Compressed, or deleted since: any later metadata file is another state
+          case NonFatal(_) =>
+            IcebergState(file, None, None)
+      }
+
+  end stateOf
+
+  /**
+    * The files that a write of rows of `schema`, made from the table `ds`, replaces. None when the
+    * table has other columns: uni removes given files only from a table that keeps its columns
+    */
+  def replacedFiles(ds: ParquetDataset, schema: Schema): Option[Seq[String]] = ds
+    .declaredSchema
+    .filter(s => sameColumns(s.fields, DataFileWriter.parquetSchemaOf(schema).fields))
+    .map(_ => ds.files.map(_.path))
+
+  private def sameColumns(a: Seq[ParquetField], b: Seq[ParquetField]): Boolean =
+    a.size == b.size &&
+      a.zip(b)
+        .forall {
+          case (x: ParquetField.Primitive, y: ParquetField.Primitive) =>
+            x.name == y.name && x.repetition == y.repetition && x.physicalType == y.physicalType &&
+            x.typeLength == y.typeLength && x.logicalType == y.logicalType
+          case (x: ParquetField.Group, y: ParquetField.Group) =>
+            x.name == y.name && x.repetition == y.repetition && x.logicalType == y.logicalType &&
+            sameColumns(x.children, y.children)
+          case _ =>
+            false
+        }
+
+end IcebergRead

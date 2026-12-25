@@ -5,10 +5,10 @@ Conformance traces for EXISTS / IN decorrelation, exported as JSON so that a Sca
 them against the engine. An outer table with NULL and duplicate rows meets an inner table with
 NULL keys, NULL values, and duplicate matches, through subqueries whose WHERE has a key equality,
 a key and a residual, a key and a local filter, only a residual, two keys, and an OR of two
-correlations. Each case gives the rows of the engine's plan (`planExists`, `planIn`, `markJoin`), which
-`Rule.lean` proves equal to SQL's. A mark case also gives each outer row with its flag, which
-`markJoin_sound` proves is SQL's EXISTS (never unknown): the value of `exists { ... }` as a select
-item.
+correlations. Each case gives the rows of the engine's plan (`planExists`, `planIn`, `markJoin`,
+`markNumbered`), which `Rule.lean` proves equal to SQL's. A mark case also gives each outer row with
+its flag, which `markJoin_sound` and `markNumbered_sound` prove is SQL's EXISTS (never unknown): the
+value of `exists { ... }` as a select item.
 
 It also exports the semi and anti join cases of the filter pushdown model (`Pushdown.place` and
 `Pushdown.rewrite`, proved by `rewrite_sound`): a WHERE conjunct next to an EXISTS or NOT EXISTS,
@@ -118,15 +118,28 @@ def markConds : List (String × (Row → Bool → Tri)) :=
 def markWhere (ks : Keys) (lws : List Cond) : List Cond :=
   ks.map (fun (o, i) => Cond.eq i o) ++ lws
 
+/-- A mark case: the subquery's WHERE, each outer row with its flag, and the rows of each
+condition over the flag. -/
+def jmarked (ws : List Cond) (marked : List (Row × Bool)) : String :=
+  jobj [ ("where", jwhere ws)
+       , ("flags", jarr (marked.map fun (x, e) =>
+            jarr (L.map (fun i => jvalue (x i)) ++ [if e then "true" else "false"])))
+       , ("conds", jarr (markConds.map fun (s, f) =>
+            jobj [ ("cond", jstr s)
+                 , ("rows", jarr ((marked.filter fun (x, e) => f x e == .true).map (jrow ·.1))) ])) ]
+
 def jmark : Keys × List Cond → String
-  | (ks, lws) =>
-    let marked := markJoin ks (filter (andAll lws) rs) ls
-    jobj [ ("where", jwhere (markWhere ks lws))
-         , ("flags", jarr (marked.map fun (x, e) =>
-              jarr (L.map (fun i => jvalue (x i)) ++ [if e then "true" else "false"])))
-         , ("conds", jarr (markConds.map fun (s, f) =>
-              jobj [ ("cond", jstr s)
-                   , ("rows", jarr ((marked.filter fun (x, e) => f x e == .true).map (jrow ·.1))) ])) ]
+  | (ks, lws) => jmarked (markWhere ks lws) (markJoin ks (filter (andAll lws) rs) ls)
+
+/-- Numbered marks: subquery WHEREs with a correlated condition other than a key equality. -/
+def numberedMarkWheres : List (List Cond) :=
+  [ [.lt b d]
+  , [.eq c a, .lt b d]
+  , [.lt b d, .not (.isNull c)]
+  , [.or (.eq c a) (.eq d b)] ]
+
+def jnumberedMark (ws : List Cond) : String :=
+  jmarked ws (markNumbered L (andAll (corrs R ws)) (filter (andAll (locals R ws)) rs) ls)
 
 /-! ### The pushdown model's semi and anti join cases -/
 
@@ -156,6 +169,8 @@ def fixture : String :=
        , ("existsAggregate", "[\n  " ++ ",\n  ".intercalate (existsWheres.map jaggregate) ++ "\n]")
        , ("in", "[\n  " ++ ",\n  ".intercalate (inCases.map jin) ++ "\n]")
        , ("marks", "[\n  " ++ ",\n  ".intercalate (markWheres.map jmark) ++ "\n]")
+       , ("numberedMarks", "[\n  " ++ ",\n  ".intercalate (numberedMarkWheres.map jnumberedMark) ++
+           "\n]")
        , ("pushdownLeft", jarr (Pushdown.Traces.leftRows.map fun r => jarr (r.map jvalue)))
        , ("pushdownRight", jarr (Pushdown.Traces.rightRows.map fun r => jarr (r.map jvalue)))
        , ("pushdown", "[\n  " ++ ",\n  ".intercalate pushdown ++ "\n]") ] ++ "\n"

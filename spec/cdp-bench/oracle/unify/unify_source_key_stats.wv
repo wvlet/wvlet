@@ -1,0 +1,21 @@
+-- Per source and key type: the rows that have the key and its distinct values
+with key_rows as {
+  from customers_live
+  select 'crm' as source, 'customer_id' as key_type, customer_id as id
+  concat {
+    from customers_live where email is not null select 'crm', 'email', email
+  }
+  concat {
+    from customers_live where phone is not null select 'crm', 'phone', phone
+  }
+  concat {
+    from events where customer_id is not null select 'events', 'customer_id', customer_id
+  }
+  concat {
+    from events where anonymous_id is not null select 'events', 'anonymous_id', anonymous_id
+  }
+}
+from key_rows
+group by source, key_type
+agg _.count as key_rows, id.count_distinct as distinct_ids
+save to unify_source_key_stats

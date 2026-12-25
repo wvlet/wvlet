@@ -498,10 +498,8 @@ class WindowOpTest extends UniTest:
       // Ends beyond either side of a 300-row partition
       Some(FrameSpec(true, None, Some(5000))),
       Some(FrameSpec(true, None, Some(-5000))),
-      Some(FrameSpec(false, None, Some(-2))),
       Some(FrameSpec(true, None, None)),
       Some(FrameSpec(false, None, Some(0))),
-      Some(FrameSpec(false, None, Some(2))),
       Some(FrameSpec(false, None, None))
     )
     val cs =

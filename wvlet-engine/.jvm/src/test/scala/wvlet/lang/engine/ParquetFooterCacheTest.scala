@@ -66,6 +66,67 @@ class ParquetFooterCacheTest extends UniTest:
     second.file.numRows shouldBe 25L
   }
 
+  test("should count the column chunks of kept footers and evict the least recent over a limit") {
+    ParquetFooterCache.clear()
+    val path = copy(nation, "chunks.parquet")
+    val f    = open(path).file
+    ParquetFooterCache.keptChunks shouldBe f.rowGroups.map(_.columns.size.toLong).sum
+    ParquetFooterCache.clear()
+    def entry(chunks: Long) = ParquetFooterCache.Entry(1L, 1L, f.metadata, chunks)
+    ParquetFooterCache.keep("a", entry(3), maxChunks = 5)
+    ParquetFooterCache.keep("b", entry(3), maxChunks = 5)
+    ParquetFooterCache.contains("a") shouldBe false
+    ParquetFooterCache.contains("b") shouldBe true
+    ParquetFooterCache.keptChunks shouldBe 3L
+    // A footer over the limit alone is still kept
+    ParquetFooterCache.keep("c", entry(9), maxChunks = 5)
+    ParquetFooterCache.contains("c") shouldBe true
+    ParquetFooterCache.keptChunks shouldBe 9L
+    ParquetFooterCache.clear()
+  }
+
+  test("should bound by files alone without parquet_footer_cache_chunks") {
+    ParquetFooterCache.limits(byChunks = true) shouldBe
+      (ParquetFooterCache.MaxEntries, ParquetFooterCache.MaxChunks)
+    ParquetFooterCache.limits(byChunks = false) shouldBe
+      (ParquetFooterCache.MaxEntriesWithoutChunks, Long.MaxValue)
+  }
+
+  test("should keep a folder's schema until one of its files changes") {
+    val folder = dir.resolve("schema-folder")
+    Files.createDirectories(folder)
+    val a = folder.resolve("a.parquet")
+    Files.copy(nation, a, StandardCopyOption.REPLACE_EXISTING)
+    a.toFile.setLastModified(minuteAgo)
+    val b = folder.resolve("b.parquet")
+    Files.copy(nation, b, StandardCopyOption.REPLACE_EXISTING)
+    b.toFile.setLastModified(minuteAgo)
+    var reads                      = 0
+    def schemaOf(enabled: Boolean) =
+      val ds = ParquetSource.openDataset(folder.toString)
+      try
+        ParquetFooterCache.datasetSchema(ds, enabled) {
+          reads += 1
+          ds.schema
+        }
+      finally ds.close()
+    ParquetFooterCache.clear()
+    val first = schemaOf(enabled = true)
+    schemaOf(enabled = true) shouldBe first
+    reads shouldBe 1
+    schemaOf(enabled = false)
+    reads shouldBe 2
+    b.toFile.setLastModified(minuteAgo - 60000)
+    schemaOf(enabled = true) shouldBe first
+    reads shouldBe 3
+    // Written just now: read again each time
+    b.toFile.setLastModified(System.currentTimeMillis())
+    schemaOf(enabled = true)
+    schemaOf(enabled = true)
+    reads shouldBe 5
+    ParquetFooterCache.clear()
+  }
+
   test("should parse again when the file size changes") {
     val path = copy(nation, "size.parquet")
     open(path).hit shouldBe false

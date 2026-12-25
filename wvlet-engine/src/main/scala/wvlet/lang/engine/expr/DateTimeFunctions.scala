@@ -52,6 +52,24 @@ object DateTimeFunctions:
   /** ISO day of week, 1 = Monday through 7 = Sunday */
   private def isoDow(day: Int): Int = Math.floorMod(day + 3, 7) + 1
 
+  /** A part of a time of day; 24:00:00 is hour 24, as DuckDB extracts it */
+  def timePart(part: String, micros: Long): Long =
+    val seconds = micros / ValueOps.MicrosPerSecond
+    part.toLowerCase match
+      case "hour" | "hours" | "h" =>
+        seconds / 3600L
+      case "minute" | "minutes" | "m" =>
+        Math.floorMod(seconds / 60L, 60L)
+      case "second" | "seconds" | "s" =>
+        Math.floorMod(seconds, 60L)
+      case "millisecond" | "milliseconds" | "ms" =>
+        Math.floorMod(micros / 1000L, 60000L)
+      case "microsecond" | "microseconds" | "us" =>
+        Math.floorMod(micros, 60L * ValueOps.MicrosPerSecond)
+      case other =>
+        val unit = other.toUpperCase
+        throw StatusCode.INVALID_ARGUMENT.newException(s"time units ${unit} not recognized")
+
   /** The full English day name (Monday, ...) */
   def dayName(micros: Long): String = dayNames(isoDow(dayOf(micros)) - 1)
 
@@ -279,12 +297,20 @@ object DateTimeFunctions:
                 else
                   1L
               pos += 1
-              set(readInt(2)) { hh =>
+              // As in DuckDB: +HH, +HHMM, or +HH:MM, each part of exactly two digits
+              def twoDigits: Option[Int] =
+                if pos + 1 < s.length && s.charAt(pos).isDigit && s.charAt(pos + 1).isDigit then
+                  pos += 2
+                  Some(s.substring(pos - 2, pos).toInt)
+                else
+                  None
+              set(twoDigits) { hh =>
                 var mm = 0
                 if pos < s.length && s.charAt(pos) == ':' then
                   pos += 1
-                if pos < s.length && s.charAt(pos).isDigit then
-                  set(readInt(2))(mm = _)
+                  set(twoDigits)(mm = _)
+                else if pos < s.length && s.charAt(pos).isDigit then
+                  set(twoDigits)(mm = _)
                 offsetSec = Some(sign * (hh * 3600L + mm * 60L))
               }
             else

@@ -1,0 +1,180 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.frontend.WorkerCluster
+import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.distributed.ClusterAccelerator
+import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterTls
+import wvlet.lang.engine.distributed.ClusterTlsConfig
+import wvlet.lang.engine.distributed.ClusterToken
+import wvlet.lang.engine.distributed.ExecutionMode
+import wvlet.lang.engine.distributed.HttpCluster
+import wvlet.lang.engine.distributed.ModeOptions
+import wvlet.lang.server.job.JobResource
+import wvlet.lang.server.job.QueueConfig
+import wvlet.uni.log.LogSupport
+
+import scala.concurrent.duration.FiniteDuration
+
+/**
+  * The cluster a server coordinates.
+  *
+  * @param token
+  *   The secret workers and the coordinator send each other
+  * @param tls
+  *   The certificate files to encrypt the cluster's connections with; None for plain HTTP
+  * @param mode
+  *   Where wvlet-engine queries run; None chooses for each query by its input size
+  */
+case class ServerClusterConfig(
+    host: String,
+    port: Int,
+    token: ClusterToken,
+    mode: Option[ExecutionMode] = None,
+    options: ClusterOptions = ClusterOptions().withLiveSizing(true),
+    tls: Option[ClusterTlsConfig] = None
+):
+  def withHost(host: String): ServerClusterConfig               = copy(host = host)
+  def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
+  def withToken(token: ClusterToken): ServerClusterConfig       = copy(token = token)
+  def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
+  def noMode(): ServerClusterConfig                             = copy(mode = None)
+  def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)
+
+  def withTls(tls: ClusterTlsConfig): ServerClusterConfig = copy(tls = Some(tls))
+  def noTls(): ServerClusterConfig                        = copy(tls = None)
+
+  /** Limits of the memory queries hold on the workers ([[ClusterOptions]]); None for no limit */
+  def withMemoryLimits(
+      maxQueryMemory: Option[Long],
+      lowMemoryKillerDelay: Option[FiniteDuration]
+  ): ServerClusterConfig = withOptions(
+    options.copy(
+      queryMemoryBytes = maxQueryMemory,
+      lowMemoryKillMillis = lowMemoryKillerDelay.map(_.toMillis)
+    )
+  )
+
+  override def toString: String = s"ServerClusterConfig(${host}:${port}, mode: ${mode})"
+
+end ServerClusterConfig
+
+object ServerClusterConfig:
+  /** The name of a mode as in `--cluster-mode` */
+  def modeName(mode: ExecutionMode): String =
+    mode match
+      case ExecutionMode.Distributed =>
+        "cluster"
+      case other =>
+        other.toString.toLowerCase
+
+  /** Parse `--cluster-mode`; None for `auto` */
+  def parseMode(s: String): Option[ExecutionMode] =
+    val placement = QueryPlacement
+      .of(s)
+      .getOrElse {
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid --cluster-mode: ${s} (use auto, local, or cluster)")
+      }
+    ModeOptions().withPlacement(placement).mode
+
+/**
+  * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config
+  */
+class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable with LogSupport:
+  // Written under this object's lock. Read without it, as job admission does under a lock of its own
+  @volatile
+  private var running: Option[(HttpCluster, ClusterAccelerator)] = None
+
+  def start(): Unit = synchronized {
+    if running.isEmpty then
+      config.foreach { c =>
+        val cluster = HttpCluster(
+          WvletEngine(),
+          c.options,
+          c.host,
+          c.port,
+          c.token,
+          c.tls.map(ClusterTls(_))
+        )
+        val accelerator = ClusterAccelerator(
+          cluster,
+          c.mode.fold(ModeOptions())(ModeOptions().withMode(_))
+        )
+        running = Some((cluster, accelerator))
+        val scheme =
+          if c.tls.isDefined then
+            "https"
+          else
+            "http"
+        info(s"Cluster workers join at ${scheme}://${c.host}:${cluster.boundPort}")
+      }
+  }
+
+  /** `queues`, unless one of them sends its jobs to a cluster that this server doesn't have */
+  def checked(queues: QueueConfig): QueueConfig =
+    queues
+      .targets
+      .collectFirst {
+        case (queue, QueryPlacement.Cluster) if config.isEmpty =>
+          queue
+      }
+      .foreach { queue =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The target of queue '${queue}' is the cluster, but this server has none: start it " +
+              "with --cluster-port"
+          )
+      }
+    queues
+
+  /** The running cluster */
+  def cluster: Option[HttpCluster] = running.map(_._1)
+
+  /** The workers and tasks of the running cluster */
+  def status: Option[WorkerCluster] = cluster.map(
+    _.coordinator.status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))
+  )
+
+  /** What the workers lack for another job of the cluster, each with the reason to show for it */
+  def shortage: Map[JobResource, String] =
+    val coordinator = cluster.map(_.coordinator)
+    if config.isEmpty then
+      Map.empty
+    // One that hasn't started yet has no worker either
+    else if coordinator.forall(_.liveWorkers == 0) then
+      Map(JobResource.Workers -> "the cluster has no live worker")
+    else if coordinator.exists(_.isShortOfMemory) then
+      Map(JobResource.WorkerMemory -> "the cluster's workers are short of memory")
+    else
+      Map.empty
+
+  /** What engine sessions offer their queries to; starts the cluster */
+  def accelerator: Option[ClusterAccelerator] = synchronized {
+    start()
+    running.map(_._2)
+  }
+
+  override def close(): Unit = synchronized {
+    running.foreach(_._1.close())
+    running = None
+  }
+
+end ServerCluster

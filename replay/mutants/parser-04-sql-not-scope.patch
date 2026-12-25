@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -2459,7 +2459,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
+     t.token match
+       case SqlToken.EXCLAMATION | SqlToken.NOT =>
+         consume(t.token)
+-        Not(nestedExpression(notExpression()), spanFrom(t))
++        Not(nestedExpression(andExpression()), spanFrom(t))
+       case _ =>
+         valueExpression()
+ 

@@ -1,0 +1,215 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.distributed
+
+import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.vector.*
+import wvlet.uni.log.LogSupport
+
+/**
+  * Runs the plans the planner lowers on `cluster` as distributed queries: the planner offers the
+  * root of each plan first, and this takes all of it. Shared CTE reads compute the CTE body in the
+  * stages that read it ([[StageCutter]]), so the planner doesn't compute CTEs at plan time to
+  * re-plan their joins.
+  *
+  * With `distributed_mode_selection`, [[ModeSelector]] decides by `modes` whether each plan runs on
+  * the cluster at all ([[offers]]): a plan it keeps on the local engine is lowered as if there were
+  * no cluster. Without it, every plan runs on the cluster. By default `modes` sends every plan to
+  * the cluster too ([[ModeOptions.distributed]]). With `distributed_race_local` too, a plan near
+  * the threshold runs on both ([[RaceOp]])
+  */
+class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions.distributed)
+    extends PlanAccelerator
+    with LogSupport:
+  def name: String = "cluster"
+
+  // A cluster sized by its live workers has other threads for each query
+  private def selector: Option[ModeSelector] =
+    Option.when(cluster.optimizer.isEnabled(Optimization.DistributedModeSelection))(
+      ModeSelector(
+        modes,
+        localThreads = TaskRunner.default.parallelism,
+        clusterThreads = cluster.threads,
+        hasExchangeStore = cluster.hasExchangeStore,
+        footerCache = cluster.optimizer.isEnabled(Optimization.ParquetFooterCache),
+        races = cluster.optimizer.isEnabled(Optimization.DistributedRaceLocal)
+      )
+    )
+
+  // What was decided while a thread plans one query, as concurrent queries share this accelerator:
+  // the planner asks again for the same plan before lowering it
+  private final class Planning:
+    val decisions = java.util.IdentityHashMap[RuntimePlan, ModeDecision]()
+    // Why the cluster doesn't accept a plan
+    val declined = java.util.IdentityHashMap[RuntimePlan, Seq[String]]()
+
+  private val planning = ThreadLocal[Planning]()
+
+  override def reportPlacement(monitor: QueryProgressMonitor)(
+      plan: => (Operator, Option[RuntimePlan])
+  ): Operator =
+    val outer = planning.get()
+    val p     = Planning()
+    planning.set(p)
+    try
+      val (op, root) = plan
+      root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
+      clusterOps(op).foreach { c =>
+        // Not the operator, which holds the plan
+        val progress = c.progress
+        monitor.clusterQueryPlanned(() => progress.current)
+      }
+      op
+    finally
+      if outer == null then
+        planning.remove()
+      else
+        planning.set(outer)
+
+  private def clusterOps(o: Operator): Seq[ClusterOp] =
+    o match
+      case c: ClusterOp =>
+        Seq(c)
+      case r: RaceOp =>
+        Seq(r.remote)
+      case _ =>
+        (o.children ++ o.sharedInputs).flatMap(clusterOps).distinct
+
+  private def placement(p: Planning, root: RuntimePlan, op: Operator): Option[String] =
+    val decided = Option(p.decisions.get(root))
+    val why     = decided.fold("")(d => s": ${d.explain}")
+    val cannot  =
+      Option(p.declined.get(root))
+        .filter(_.nonEmpty)
+        .fold("")(r => s": a worker can't run ${r.mkString(", ")}")
+    op match
+      case _: ClusterOp =>
+        Some(s"the cluster${why}")
+      case _: RaceOp =>
+        Some(s"the cluster and the local engine at once${why}")
+      case _ if clusterOps(op).nonEmpty =>
+        Some(s"the cluster in part${cannot}")
+      case _ if decided.exists(_.mode == ExecutionMode.Local) =>
+        Some(s"the local engine${why}")
+      case _ =>
+        Some(s"the local engine${cannot}")
+
+  end placement
+
+  /** The decision for `root`, or None without `distributed_mode_selection` */
+  def decision(root: RuntimePlan): Option[ModeDecision] = selector.map { s =>
+    val p = Option(planning.get())
+    p.flatMap(q => Option(q.decisions.get(root)))
+      .getOrElse {
+        val d = s.decide(root)
+        debug(s"Mode of a plan of ${root.schema.size} columns: ${d.explain}")
+        p.foreach(_.decisions.put(root, d))
+        d
+      }
+  }
+
+  override def withPlacement(p: QueryPlacement): ClusterAccelerator = ClusterAccelerator(
+    cluster,
+    modes.withPlacement(p)
+  )
+
+  override def recomputesSharedCTEs: Boolean = true
+
+  override def joinsScalarSubqueries: Boolean = true
+
+  override def pinsLocalFiles: Boolean = cluster
+    .optimizer
+    .isEnabled(Optimization.DistributedLocalVersions)
+
+  override def offers(root: RuntimePlan): Boolean = decision(root).forall(
+    _.mode != ExecutionMode.Local
+  )
+
+  override def races(root: RuntimePlan): Boolean = decision(root).exists(
+    _.mode == ExecutionMode.Race
+  )
+
+  // A root the cluster doesn't accept was lowered in parts: only the CPU plan runs
+  override def race(cpu: Operator, accelerated: Operator): Operator =
+    accelerated match
+      case c: ClusterOp =>
+        RaceOp(cpu, c)
+      case _ =>
+        cpu
+
+  def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
+    val prepared = cluster.prepare(p)
+    val plan     = decision(p).flatMap(_.durability).fold(prepared)(prepared.withDurability)
+    val accepted = cluster.accepts(plan)
+    if !accepted then
+      Option(planning.get()).foreach(_.declined.put(p, plan.processBound.values.toSeq.distinct))
+    Option.when(accepted)(ClusterOp(cluster, plan, p.schema))
+
+end ClusterAccelerator
+
+/**
+  * The rows of a distributed query, run on `cluster` when first read. The whole result is read
+  * before the first batch is returned, so that a query run again after a lost worker returns each
+  * row once
+  */
+class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
+    extends WritingOperator:
+  private var rows: Iterator[Batch] = null
+  private var result: SpooledResult = null
+
+  /** The stages of this query while and after it runs */
+  val progress: ClusterProgress = ClusterProgress()
+
+  override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
+
+  override protected def extraInputs(indent: Int): Seq[String] = Seq(
+    plan.explain.linesIterator.map(l => s"${"  " * indent}${l}").mkString("\n")
+  )
+
+  protected def nextBatch(): Batch =
+    if rows == null then
+      result = execute()
+      rows = result.batches
+    if rows.hasNext then
+      rows.next()
+    else
+      null
+
+  private def execute(): SpooledResult = cancellable(cluster.run(plan, _))
+
+  def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
+    cluster.write(plan, ClusterWrite(sink, commit), _)
+  )
+
+  // Cancelling the enclosing query stops the cluster's tasks
+  private def cancellable[A](f: ClusterCancel => A): A =
+    val cancel = ClusterCancel(progress)
+    val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
+    try f(cancel)
+    finally hook.foreach(_.close())
+
+  override def close(): Unit =
+    rows = Iterator.empty
+    if result != null then
+      result.close()
+
+end ClusterOp

@@ -20,7 +20,7 @@ import wvlet.lang.api.v1.frontend.FrontendApi.{
   QueryResponse,
   ServerStatus
 }
-import wvlet.lang.api.v1.frontend.ClusterInfo
+import wvlet.lang.api.v1.frontend.{ClusterActivity, ClusterActivityRequest, ClusterInfo}
 import wvlet.lang.api.v1.query.{
   QueryDetail,
   QueryDetailRequest,
@@ -38,7 +38,8 @@ import wvlet.uni.surface.Surface
   * Hand-written RPC client for [[FrontendApi]]. Mirrors the shape of
   * `wvlet.uni.http.codegen.client.RPCClientGenerator` output so it can be regenerated later by
   * uni's codegen without affecting consumers. Replaces the previous airframe-codegen'd FrontendRPC.
-  * Covers status/submitQuery/getQueryInfo/cancelQuery/listQueries/getQueryDetail/getClusterInfo.
+  * Covers status/submitQuery/getQueryInfo/cancelQuery/listQueries/getQueryDetail/getClusterInfo/
+  * getClusterActivity.
   */
 object FrontendApiClient:
   private val rpc = RPCClient.build(Surface.of[FrontendApi], Surface.methodsOf[FrontendApi])
@@ -77,6 +78,12 @@ object FrontendApiClient:
 
     def getClusterInfo: ClusterInfo = rpc.callSync(client, "getClusterInfo", Seq.empty)
 
+    def getClusterActivity(request: ClusterActivityRequest): ClusterActivity = rpc.callSync(
+      client,
+      "getClusterActivity",
+      Seq(request)
+    )
+
   end SyncClient
 
   class AsyncClient(client: HttpAsyncClient):
@@ -112,6 +119,12 @@ object FrontendApiClient:
     )
 
     def getClusterInfo: Rx[ClusterInfo] = rpc.callAsync(client, "getClusterInfo", Seq.empty)
+
+    def getClusterActivity(request: ClusterActivityRequest): Rx[ClusterActivity] = rpc.callAsync(
+      client,
+      "getClusterActivity",
+      Seq(request)
+    )
 
   end AsyncClient
 

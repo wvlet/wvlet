@@ -23,15 +23,9 @@ This directory contains the VS Code extension for Wvlet language support.
 - `syntaxes/wvlet.tmLanguage.json` - TextMate grammar for syntax highlighting
 - `test.wv` - Sample Wvlet file for testing
 
-## Building from Monaco Editor
+## Keeping highlighting in sync
 
-This extension was created by converting the Monaco Editor language definition from:
-- `wvlet-ui/src/main/scala/wvlet/lang/ui/component/monaco/WvletLanguage.ts`
-
-The conversion process involved:
-1. Converting Monaco's IMonarchLanguage to TextMate grammar format
-2. Adapting language configuration for VS Code
-3. Setting up proper file associations and scope names
+The TextMate grammar was converted from the playground's former Monaco grammar. The web editors now color Wvlet with `wvlet-ui/src/main/scala/wvlet/lang/ui/component/editor/WvletSyntax.scala`; add new keywords to both.
 
 ## Versioning and releases
 

@@ -1,0 +1,8 @@
+-- The profile events, each once whatever its event sources
+model cdp_auto_distinct_profile_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_events
+  | select distinct profile_id, event_id, event_type, product_id, campaign_id, amount, currency,
+      event_sec, node
+}

@@ -25,15 +25,16 @@ trait SourceIOCompat:
 
   def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
 
+  /** The first `bytes` bytes of the inflated text of a file, or all of them if it has fewer */
+  def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = Gunzip.prefixOf(filePath, bytes)
+
   def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
 
-  def isDirectory(path: String): Boolean =
-    val p = IOPath.parse(path)
-    IO.exists(p) && IO.isDirectory(p)
+  def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
 
   def listFiles(path: String): List[String] =
     val p = IOPath.parse(path)
-    if IO.exists(p) && IO.isDirectory(p) then
+    if IO.isDirectory(p) then
       IO.list(p, ListOptions.default).map(_.path).toList
     else
       Nil
@@ -44,6 +45,17 @@ trait SourceIOCompat:
       IO.info(p).lastModified.map(_.toEpochMilli).getOrElse(0L)
     else
       0L
+
+  /**
+    * The time of the last change of the entries of a folder. None for a link, whose own time says
+    * nothing about the folder it leads to
+    */
+  def folderUpdatedAt(path: String): Option[Long] =
+    val info = IO.info(IOPath.parse(path))
+    if info.isSymbolicLink then
+      None
+    else
+      info.lastModified.map(_.toEpochMilli)
 
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
 

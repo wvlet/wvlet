@@ -15,6 +15,9 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.runtime.CommonSubexpressions
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.udf.UserFunctionExpr
+import wvlet.lang.engine.udf.UserScalarFunction
 import wvlet.lang.engine.vector.*
 
 import java.math.BigDecimal as JBigDecimal
@@ -112,7 +115,9 @@ object ExprSamples:
             case PType.Bool =>
               // A comparison of the engine's has operands of one type
               val u = pick(types.filterNot(_ == PType.AnyT))
-              r.nextInt(10) match
+              r.nextInt(11) match
+                case 10 =>
+                  BetweenExpr(gen(u), gen(u), gen(u), u, u, r.nextBoolean())
                 case 0 =>
                   Compare(pick(CmpOp.values.toSeq), gen(u), gen(u))
                 case 1 =>
@@ -265,17 +270,45 @@ object ExprSamples:
             x.copy(args = x.args :+ Const(null, PType.Str)),
             x.copy(args = x.args.map(otherChild) :+ Const(1L, PType.Int64))
           ) ++ of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
-          of("f.key")(keyed(key + "a"), keyed(key + "b")) ++
-          of("f.isVolatile")(keyed(key + "c", v = true)) ++
-          of("f.readsContext")(keyed(key + "d", rows = true)) ++
-          of("f.elementType")(
-            keyed(key + "c", t = PType.Int64),
-            keyed(key + "c", t = PType.Int32)
-          ) ++ of("nullSafe")(x.copy(nullSafe = !x.nullSafe))
+          of("nullSafe")(x.copy(nullSafe = !x.nullSafe)) ++ (
+            x.ref match
+              // A function no reference makes is told apart by the function itself
+              case FnRef.Opaque(_) =>
+                of("f.key")(keyed(key + "a"), keyed(key + "b")) ++
+                  of("f.isVolatile")(keyed(key + "c", v = true)) ++
+                  of("f.readsContext")(keyed(key + "d", rows = true)) ++
+                  of("f.elementType")(
+                    keyed(key + "c", t = PType.Int64),
+                    keyed(key + "c", t = PType.Int32)
+                  ) ++ of("ref")(x.copy(ref = FnRef.Named("to_list", Nil)))
+              // Otherwise the reference makes the function: a near miss is another reference, with
+              // the function it makes
+              case ref @ FnRef.Scalar(n, a, i) =>
+                def remade(r: FnRef.Scalar) =
+                  scala.util.Try(x.copy(f = FnRef.resolve(r), ref = r)).toOption
+                val others =
+                  a.indices
+                    .collect {
+                      case k if a(k).isInstanceOf[Const] =>
+                        val c = a(k).asInstanceOf[Const]
+                        otherValues(c.value, c.ptype)
+                          .take(2)
+                          .flatMap(v => remade(FnRef.Scalar(n, a.updated(k, Const(v, c.ptype)), i)))
+                    }
+                    .flatten
+                of("ref")(others*) ++ of("f")(x.copy(f = FnRef.resolve(ref)))
+              case ref @ FnRef.Named(entry, params) =>
+                of("ref")(
+                  x.copy(ref = FnRef.Named(entry + "_2", params)),
+                  x.copy(ref = FnRef.Named(entry, params :+ "x"))
+                ) ++ of("f")(x.copy(f = FnRef.resolve(ref)))
+          )
       case x: CastExpr =>
         of("child")(x.copy(child = otherChild(x.child))) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
-          of("tryCast")(x.copy(tryCast = !x.tryCast))
+          of("tryCast")(x.copy(tryCast = !x.tryCast)) ++
+          of("checked")(x.copy(checked = !x.checked)) ++
+          of("textBytes")(x.copy(textBytes = !x.textBytes))
       case x: Arith =>
         of("op")(ops(ArithOp.values, x.op).map(o => x.copy(op = o))*) ++
           of("left")(x.copy(left = otherChild(x.left))) ++
@@ -287,6 +320,12 @@ object ExprSamples:
         of("op")(ops(CmpOp.values, x.op).map(o => x.copy(op = o))*) ++
           of("left")(x.copy(left = otherChild(x.left))) ++
           of("right")(x.copy(right = otherChild(x.right)))
+      case x: BetweenExpr =>
+        of("child")(x.copy(child = otherChild(x.child))) ++
+          of("lo")(x.copy(lo = otherChild(x.lo))) ++ of("hi")(x.copy(hi = otherChild(x.hi))) ++
+          of("loType")(otherTypes(x.loType).map(t => x.copy(loType = t))*) ++
+          of("hiType")(otherTypes(x.hiType).map(t => x.copy(hiType = t))*) ++
+          of("negate")(x.copy(negate = !x.negate))
       case x: NullSafeDistinct =>
         of("left")(x.copy(left = otherChild(x.left))) ++
           of("right")(x.copy(right = otherChild(x.right))) ++
@@ -316,7 +355,8 @@ object ExprSamples:
           of("values order")(Option.when(x.values.size > 1)(x.copy(values = reversed)).toSeq*) ++
           of("hasNullValue")(x.copy(hasNullValue = !x.hasNullValue)) ++
           of("negate")(x.copy(negate = !x.negate)) ++
-          of("substringRegions")(x.copy(substringRegions = !x.substringRegions))
+          of("substringRegions")(x.copy(substringRegions = !x.substringRegions)) ++
+          of("asciiBytes")(x.copy(asciiBytes = !x.asciiBytes))
       case x: InExprs =>
         of("child")(x.copy(child = otherChild(x.child))) ++
           of("list")(
@@ -340,7 +380,8 @@ object ExprSamples:
                 x.copy(elseExpr = Some(v))
           ) ++ of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
           of("maskNulls")(x.copy(maskNulls = !x.maskNulls)) ++
-          of("selectConsts")(x.copy(selectConsts = !x.selectConsts))
+          of("selectConsts")(x.copy(selectConsts = !x.selectConsts)) ++
+          of("lookup")(x.copy(lookup = !x.lookup))
       case x: Coalesce =>
         of("args")(
           x.copy(args = x.args.reverse :+ otherChild(x.args.head)),
@@ -373,6 +414,20 @@ object ExprSamples:
             )
           ) ++ of("innerLeft")(x.copy(innerLeft = !x.innerLeft)) ++
           of("ptype")(x.copy(ptype = PType.Decimal(38, 4)))
+      case x: FusedArith =>
+        of("tree")(x.copy(tree = Negate(x.tree)))
+      case x: CompiledExpr =>
+        of("tree")(x.copy(tree = Negate(x.tree)))
+      case x: CompiledExpr.TempRef =>
+        of("k")(x.copy(k = x.k + 1)) ++
+          of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
+      case x: CompiledOutput =>
+        of("tree")(x.copy(tree = Negate(x.tree))) ++
+          of("layer")(
+            x.copy(layer = CompiledLayer(x.layer.outputs, x.layer.temps, anchored = true))
+          ) ++ of("j")(x.copy(j = x.j + 1))
+      case x: TempColumn =>
+        of("tree")(x.copy(tree = Negate(x.tree))) ++ of("layer")(x.copy(layer = layerOf(x.tree)))
       case x: CommonSubexpressions.SharedRef =>
         of("k")(x.copy(k = x.k + 1)) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
@@ -384,6 +439,14 @@ object ExprSamples:
         of("inner")(x.copy(inner = NotExpr(x.inner))) ++
           of("column")(x.copy(column = x.column + 1)) ++
           of("local")(x.copy(local = otherChild(x.local)))
+      case x: wvlet.lang.engine.distributed.InKeyBloom =>
+        val more = wvlet.lang.engine.distributed.KeyBloom(x.bloom.words.clone())
+        more.add(2L)
+        of("child")(x.copy(child = otherChild(x.child))) ++ of("bloom")(x.copy(bloom = more))
+      case x: UserFunctionExpr =>
+        of("fn")(x.copy(fn = udf("other_len"))) ++
+          of("args")(x.copy(args = x.args.map(otherChild))) ++
+          of("ptype")(x.copy(ptype = PType.Int32))
       case other =>
         throw IllegalArgumentException(s"ExprSamples.changes doesn't know ${cls}")
     end match
@@ -393,15 +456,21 @@ object ExprSamples:
   /** The fields that aren't part of an id, each with the reason */
   val excluded: Map[String, String] = Map(
     "ColRef.name"               -> "the index is the column",
+    "RowFn.f"                   -> "made again of its reference",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
+    "InList.asciiBytes"         -> "a way to evaluate",
     "InList.values order"       -> "a set",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
+    "CaseWhen.lookup"           -> "a way to evaluate",
     "PerDictEntry.column"       -> "inner has the value",
     "PerDictEntry.local"        -> "inner has the value",
     "PerSharedDictEntry.column" -> "inner has the value",
-    "PerSharedDictEntry.local"  -> "inner has the value"
+    "PerSharedDictEntry.local"  -> "inner has the value",
+    "CompiledOutput.layer"      -> "tree has the value",
+    "CompiledOutput.j"          -> "tree has the value",
+    "TempColumn.layer"          -> "a way to evaluate"
   )
 
   /**
@@ -436,6 +505,11 @@ object ExprSamples:
         }
 
   /** One expression of every class, not evaluated by the tests that use it */
+  private def keyBloom: wvlet.lang.engine.distributed.KeyBloom =
+    val bloom = wvlet.lang.engine.distributed.KeyBloom.empty(1024)
+    bloom.add(1L)
+    bloom
+
   def oneOfEach: Seq[VExpr] =
     val s     = col(PType.Str)
     val b     = col(PType.Bool)
@@ -450,12 +524,13 @@ object ExprSamples:
     Seq(
       s,
       Const("x", PType.Str),
-      RowFn("f", Seq(s), PType.Int64, KeyedFn("k")(_ => 1L)),
+      call("date_trunc", str("month"), col(PType.Timestamp)),
       CastExpr(s, PType.Int64),
       Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
       Negate(d),
       Compare(CmpOp.Eq, s, s),
       NullSafeDistinct(s, s, negate = false),
+      BetweenExpr(s, s, s, PType.Str, PType.Str, negate = false),
       AndExpr(b, b),
       OrExpr(b, b),
       NotExpr(b),
@@ -467,11 +542,46 @@ object ExprSamples:
       Coalesce(Seq(s, Const("x", PType.Str)), PType.Str),
       like,
       FusedDecimalMul(d, inner, innerLeft = false, PType.Decimal(21, 4)),
+      FusedArith(
+        Arith(
+          ArithOp.Mul,
+          Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
+          col(PType.Int64),
+          PType.Int64
+        )
+      ),
+      CompiledExpr(
+        Arith(
+          ArithOp.Sub,
+          Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
+          col(PType.Int64),
+          PType.Int64
+        )
+      ),
+      CompiledExpr.TempRef(0, PType.Int64), {
+        val t = Arith(ArithOp.Mod, col(PType.Int64), Const(7L, PType.Int64), PType.Int64)
+        CompiledOutput(layerOf(t), 0, t)
+      },
+      TempColumn(Arith(ArithOp.Div, col(PType.Int64), Const(3L, PType.Int64), PType.Int64)),
       CommonSubexpressions.SharedRef(0, PType.Str),
       PerDictEntry(like, 0, like),
-      PerSharedDictEntry(like, 0, like)
+      PerSharedDictEntry(like, 0, like),
+      wvlet.lang.engine.distributed.InKeyBloom(col(PType.Int64), keyBloom),
+      UserFunctionExpr(udf("len"), Seq(s), PType.Int64)
     )
 
   end oneOfEach
+
+  // A layer of one output over no temporaries
+  private def layerOf(t: VExpr): CompiledLayer = CompiledLayer(
+    IndexedSeq(t),
+    IndexedSeq.empty,
+    anchored = false
+  )
+
+  private def udf(name: String): UserScalarFunction =
+    UserFunction.scalarRows(name, Seq("s" -> "string"), "long", deterministic = true)(args =>
+      Option(args(0)).map(_.toString.length.toLong).orNull
+    )
 
 end ExprSamples

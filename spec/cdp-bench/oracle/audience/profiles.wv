@@ -1,0 +1,94 @@
+-- Unified profiles: one per component; each attribute's non-null value across the live CRM
+-- records (event time and arrival: created_at) and the kept sealed updates (event time: updated_at,
+-- arrival: received_at), by the merge policy: the latest by event time (event_time), the latest by
+-- arrival (arrival), or an update before a CRM record, then the latest by event time
+-- (source_priority). The greatest value wins a tie, and the value's time is the latest event time
+-- among the records giving it
+with members as {
+  from identity_map
+  where key_type = 'customer_id'
+  select component_id as profile_id, key_value as customer_id
+}
+with crm_values as {
+  from customers_live
+  select customer_id, 'email' as attribute, email as value, created_sec as attr_sec
+  concat { from customers_live select customer_id, 'country', country, created_sec }
+  concat { from customers_live select customer_id, 'lifecycle_stage', lifecycle_stage, created_sec }
+  concat {
+    from customers_live select customer_id, 'email_opt_in', email_opt_in.to_string, created_sec
+  }
+  concat {
+    from customers_live select customer_id, 'push_opt_in', push_opt_in.to_string, created_sec
+  }
+}
+with update_values as {
+  from sealed_updates
+  select customer_id, 'lifecycle_stage' as attribute, lifecycle_stage as value, attr_sec,
+    arrival_sec
+  concat {
+    from sealed_updates
+    select customer_id, 'email_opt_in', email_opt_in.to_string, attr_sec, arrival_sec
+  }
+  concat {
+    from sealed_updates
+    select customer_id, 'push_opt_in', push_opt_in.to_string, attr_sec, arrival_sec
+  }
+}
+with attribute_values as {
+  from crm_values
+  select customer_id, attribute, value, attr_sec, 0 as priority, attr_sec as order_sec
+  concat {
+    from update_values
+    select customer_id, attribute, value, attr_sec,
+      if run_merge_policy = 'source_priority' then 1 else 0,
+      if run_merge_policy = 'arrival' then arrival_sec else attr_sec
+  }
+}
+with ranked as {
+  from members as m
+  join attribute_values as v on m.customer_id = v.customer_id
+  where v.value is not null
+  select m.profile_id, v.attribute, v.value, v.attr_sec,
+    row_number() over (
+      partition by m.profile_id, v.attribute
+      order by v.priority desc, v.order_sec desc, v.value desc, v.attr_sec desc
+    ) as rn
+}
+with latest as {
+  from ranked where rn = 1 select profile_id, attribute, value, attr_sec
+}
+from { from identity_map select distinct component_id as profile_id } as p
+select
+  p.profile_id,
+  { from members as m where m.profile_id = p.profile_id select min(m.customer_id) } as customer_id,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'email'
+    select l.value
+  } as email,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'country'
+    select l.value
+  } as country,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'lifecycle_stage'
+    select l.value
+  } as lifecycle_stage,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'email_opt_in'
+    select l.value = 'true'
+  } as email_opt_in,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'push_opt_in'
+    select l.value = 'true'
+  } as push_opt_in,
+  {
+    from latest as l
+    where l.profile_id = p.profile_id and l.attribute = 'email_opt_in'
+    select l.attr_sec
+  } as email_opt_in_sec
+save to profiles

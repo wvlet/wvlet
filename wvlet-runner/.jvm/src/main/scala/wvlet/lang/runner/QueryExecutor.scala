@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
@@ -24,6 +26,7 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.transform.ExpressionEvaluator
@@ -36,13 +39,35 @@ import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.Connector
+import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.LocalFileExport
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.runner.connector.SourceTableStaging
+import wvlet.lang.runner.connector.KeyAccess
+import wvlet.lang.runner.connector.KeyFilters
+import wvlet.lang.runner.connector.SharedKeyedTransaction
+import wvlet.lang.runner.connector.KeyedWrites
+import wvlet.lang.connector.KeyedTable
+import wvlet.lang.connector.KeyedTableStore
+import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.runner.connector.ConnectorCatalogs
+import wvlet.lang.runner.connector.RemoteFragmentSource
+import wvlet.lang.runner.connector.RemoteEstimate
+import wvlet.lang.runner.connector.RemotePartStats
+import wvlet.lang.runner.connector.RemoteRowBudget
+import wvlet.lang.runner.federation.FederationAggregation
+import wvlet.lang.runner.federation.FederationOption
+import wvlet.lang.runner.federation.FederationOptions
+import wvlet.lang.runner.federation.FederationPart
+import wvlet.lang.runner.federation.FederationParts
+import wvlet.lang.runner.federation.FederationShipping
+import wvlet.lang.runner.federation.FederationSplit
+import wvlet.lang.runner.federation.InlineRows
+import wvlet.lang.runner.federation.PartEstimator
+import wvlet.lang.runner.federation.PinnedCopies
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -54,15 +79,30 @@ import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.sql.SQLException
-import scala.collection.immutable.ListMap
+import java.util.IdentityHashMap
 import scala.util.Try
 
 case class QueryExecutorConfig(
     rowLimit: Int = 40,
     finalQueryAllRows: Boolean = false,
     taskQueue: Option[TaskQueue] = None,
-    itemStore: Option[ItemStore] = None
+    itemStore: Option[ItemStore] = None,
+    oltpBlockRetries: Int = 0,
+    commandRunner: Option[CommandRunner] = None
 ):
+  /** Runs the commands of `sh"..."` stages of `run flow` */
+  def withCommandRunner(runner: CommandRunner): QueryExecutorConfig = copy(commandRunner =
+    Some(runner)
+  )
+
+  def noCommandRunner(): QueryExecutorConfig = copy(commandRunner = None)
+
+  /**
+    * Run a `transaction { … }` block of only OLTP statements again when its commit conflicts, up to
+    * `n` times. With 0, the default, the conflict goes to the caller
+    */
+  def withOltpBlockRetries(n: Int): QueryExecutorConfig = copy(oltpBlockRetries = n)
+
   /** Return every row of a statement's last query; its other queries keep the row limit */
   def withFinalQueryAllRows(b: Boolean): QueryExecutorConfig = copy(finalQueryAllRows = b)
 
@@ -78,7 +118,45 @@ class QueryExecutor(
     private var config: QueryExecutorConfig = QueryExecutorConfig()
 ) extends BasePlanExecutor(workEnv):
 
-  override protected def finalQueryAllRows: Boolean = config.finalQueryAllRows
+  override protected def finalQueryAllRows: Boolean =
+    config.finalQueryAllRows || super.finalQueryAllRows
+
+  // The spool of the final query, taken by the query when it runs on the wvlet engine
+  private var finalSpool: Option[PlanExecutor.FinalQueryOutput.Spooled] = None
+
+  /**
+    * Spool the final query when it runs on the wvlet engine. It doesn't stream: the tables a query
+    * stages are dropped when it returns, so a streamed query reads every row in memory
+    */
+  override protected def executeFinalQuery(plan: LogicalPlan)(using Context): QueryResult =
+    import PlanExecutor.FinalQueryOutput
+    (finalQueryOutput, needsExactTotal) match
+      case (s: FinalQueryOutput.Spooled, false) =>
+        withFinalSpool(s)(executeQueryAllRows(plan))
+      case (FinalQueryOutput.Consumed(_), false) if holdsFinalRows =>
+        withFinalSpool(FinalQueryOutput.Spooled(BasePlanExecutor.HeldRowsMemoryBytes))(
+          executeQuery(plan)
+        )
+      case (FinalQueryOutput.Consumed(sink), false) =>
+        // Other engines return at most the row limit, as rows
+        finalSink = Some(sink)
+        try executeQuery(plan)
+        finally finalSink = None
+      case (FinalQueryOutput.Head(n), false) =>
+        val savedConfig = config
+        config = config.copy(rowLimit = n)
+        try executeQuery(plan)
+        finally config = savedConfig
+      case _ =>
+        super.executeFinalQuery(plan)
+
+  // The sink of the final query, taken by the query when it runs on the wvlet engine
+  private var finalSink: Option[ResultSink] = None
+
+  private def withFinalSpool[A](s: PlanExecutor.FinalQueryOutput.Spooled)(body: => A): A =
+    finalSpool = Some(s)
+    try body
+    finally finalSpool = None
 
   override protected def displayRowLimit: Int = config.rowLimit
 
@@ -96,7 +174,7 @@ class QueryExecutor(
     config
   )
 
-  def getConnector(config: ConnectorConfig): Connector = dbConnectorProvider.getConnector(config)
+  def getConnector(config: ConnectorConfig): Connector = connectorOf(config)
 
   /** True when the config names a SQL-engine connector (as opposed to a source connector) */
   def isEngineConnector(config: ConnectorConfig): Boolean = dbConnectorProvider.isEngineType(
@@ -109,16 +187,28 @@ class QueryExecutor(
   // server does by building one script runner per client session (ScriptRunnerSessions, #1867)
   private var activeEngine: ConnectorConfig = defaultProfile.defaultEngine
 
+  // The connector of the running transaction block's own session, in place of the shared one. Flow
+  // stages read it on their own threads
+  @volatile
+  private var blockConnector: Option[(ConnectorConfig, WvletEngineConnector)] = None
+
+  private def connectorOf(config: ConnectorConfig): Connector = blockConnector
+    .collect {
+      case (c, block) if c == config =>
+        block
+    }
+    .getOrElse(dbConnectorProvider.getConnector(config))
+
   private def activeDBConnector: DBConnector = dbConnectorProvider.getDBConnector(activeEngine)
 
   // The active connector: a SQL engine, or the in-process wvlet engine
-  private def activeConnector: Connector = dbConnectorProvider.getConnector(activeEngine)
+  private def activeConnector: Connector = connectorOf(activeEngine)
 
   // The in-process engine session when the active connector is a `wvlet` engine, which runs
   // typed plans directly instead of SQL
-  private def activeEngineSession: Option[WvletEngineSession] =
+  override protected def activeEngineSession: Option[WvletEngineSession] =
     if WvletEngineSession.isInProcess(activeEngine) then
-      dbConnectorProvider.getConnector(activeEngine) match
+      connectorOf(activeEngine) match
         case w: WvletEngineConnector =>
           Some(w.session)
         case _ =>
@@ -126,9 +216,11 @@ class QueryExecutor(
     else
       None
 
-  // The in-process engine session for local file reads on engines that can't read local files
+  // The profile's in-process engine session (its first in-process wvlet connector, or the default
+  // one): it holds the L-Store databases imported while a SQL connector is active, and reads local
+  // files on engines that can't
   private def localEngineSession: WvletEngineSession =
-    dbConnectorProvider.getConnector(Profile.defaultWvletProfile.defaultEngine) match
+    connectorOf(engineConfig) match
       case w: WvletEngineConnector =>
         w.session
       case other =>
@@ -136,12 +228,12 @@ class QueryExecutor(
           .UNEXPECTED_STATE
           .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
 
-  // Resolve a profile connector name to a live connector, for per-stage `on <connector>` in
+  // Resolve a profile connector name to a live connector, for per-stage `in <connector>` in
   // flows and cross-connector staging
   private def profileEngineResolver(name: String): Connector = defaultProfile
     .connectors
     .find(_.name == name)
-    .map(dbConnectorProvider.getConnector)
+    .map(connectorOf)
     .getOrElse(
       throw StatusCode
         .INVALID_ARGUMENT
@@ -156,7 +248,7 @@ class QueryExecutor(
     * plan and execute on the selected connector, and its catalog drives name resolution and the SQL
     * dialect
     */
-  private def switchConnector(parts: List[String])(using context: Context): QueryResult =
+  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
     val connectorName = parts.head
     val config        = defaultProfile
       .connectors
@@ -169,6 +261,7 @@ class QueryExecutor(
               s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
           )
       )
+    checkRunsQueries(config)
     val (catalogName, schemaName) =
       parts.tail match
         case Nil =>
@@ -199,15 +292,12 @@ class QueryExecutor(
       )
     // Resolve the connector and its catalog BEFORE committing any state, so a connection
     // failure leaves the previous engine fully active
-    val newCatalog = ConnectorCatalogs.catalogOf(
-      dbConnectorProvider.getConnector(config),
-      config,
-      catalog,
-      schema
-    )
+    val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
     context.global.defaultCatalog = newCatalog
     context.global.defaultSchema = schema
+    // Raw SQL and names without a connector prefix now reach this connection
+    context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName}")
     QueryResult.empty
 
@@ -217,25 +307,58 @@ class QueryExecutor(
   // stage outputs through its MCP-shaped tools (e.g. activate('slack', tool: 'post_message'))
   private def profileActivationSinks: List[ActivationSink] =
     FlowExecutor.defaultActivationSinks ++
-      defaultProfile
-        .connectors
-        .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c)))
+      defaultProfile.connectors.map(c => ConnectorActivationSink(c.name, () => connectorOf(c)))
 
   /**
-    * Materialize tables of source connectors (non-engine connectors like Slack) referenced by the
-    * plan into session tables on the active engine, and point the plan at them
+    * Make tables of other connectors (e.g. Slack) referenced by the plan readable as session tables
+    * on the active engine, and point the plan at them: typed sources read when the wvlet engine
+    * scans them, or copies on a SQL engine
     */
-  private def stageSourceTables(plan: LogicalPlan): (LogicalPlan, List[String]) =
-    val staged    = scala.collection.mutable.Map.empty[(String, String), String]
-    val rewritten = plan.transformUp {
+  private def stageSourceTables(plan: LogicalPlan)(using Context): (LogicalPlan, List[String]) =
+    val staged = scala.collection.mutable.Map.empty[(String, String), String]
+    // Keyed tables (OLTP) read only the key range of the filter right above their scan, when the
+    // statement scans the table once; every scan of one store shares one transaction
+    val scans   = scala.collection.mutable.Map.empty[(String, String), Int].withDefaultValue(0)
+    val filters = scala.collection.mutable.Map.empty[(String, String), Expression]
+    plan.traverse {
+      case Filter(t @ TableScan(_, _, _, _, Some(src), _), cond, _) =>
+        filters((src, t.name.name)) = cond
+      case t @ TableScan(_, _, _, _, Some(src), _) =>
+        scans((src, t.name.name)) += 1
+    }
+    val keyedTxns = scala.collection.mutable.Map.empty[String, SharedKeyedTransaction]
+    def keyedOf(source: Connector, src: String, table: String) = source
+      .keyedTables
+      .flatMap { store =>
+        store
+          .table(table)
+          .map { t =>
+            val txn = keyedTxns.getOrElseUpdate(
+              src,
+              SharedKeyedTransaction(store, statementKeyedTxn(src, store))
+            )
+            val access = filters
+              .get((src, table))
+              .filter(_ => scans((src, table)) == 1)
+              .map(KeyFilters.accessOf(_, t))
+              .getOrElse(KeyAccess.all)
+            (t, txn, access)
+          }
+      }
+    // Copies into a SQL engine hold their store's transaction until every table is copied, so
+    // they read one version
+    val copyTxns = scala.collection.mutable.Set.empty[SharedKeyedTransaction]
+    def stage(p: LogicalPlan): LogicalPlan = p.transformUp {
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
+        // The scan is replaced here, so the check before execution no longer sees it
+        AccessCheck.assertScansChecked(t)
         val stagingTable = staged.getOrElseUpdate(
           (sourceName, t.name.name), {
             val source = profileEngineResolver(sourceName)
             // ULID-suffixed so concurrent queries staging the same source never collide;
             // the table is dropped when this query finishes
             val staging =
-              s"__wv_src_${sourceName}_${t.name.name}_${wvlet
+              s"${AccessCheck.StagedSourcePrefix}${sourceName}_${t.name.name}_${wvlet
                   .uni
                   .util
                   .ULID
@@ -249,18 +372,40 @@ class QueryExecutor(
                     List(t.name.name),
                     session,
                     staging,
-                    t.schema.fields
+                    t.schema.fields,
+                    keyedOf(source, sourceName, t.name.name).map((_, txn, access) => (txn, access))
                   )
                 case None =>
-                  SourceTableStaging.stageTable(
-                    source,
-                    List(t.name.name),
-                    activeDBConnector,
-                    activeEngine.name,
-                    staging,
-                    t.schema.fields
-                  )
-            workEnv.info(s"Staged ${sourceName}.${t.name.name} (${rowCount} rows) as ${staging}")
+                  keyedOf(source, sourceName, t.name.name) match
+                    case Some((table, txn, access)) =>
+                      if copyTxns.add(txn) then
+                        txn.acquire()
+                      Some(
+                        SourceTableStaging.stageKeyedTable(
+                          table,
+                          txn,
+                          access,
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
+                    case None =>
+                      Some(
+                        SourceTableStaging.stageTable(
+                          source,
+                          List(t.name.name),
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
+            logStatement(
+              SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
+            )
+            AccessCheck.allowOwnTable(staging)
             staging
           }
         )
@@ -271,6 +416,9 @@ class QueryExecutor(
           t.span
         )
     }
+    val rewritten =
+      try stage(plan)
+      finally copyTxns.foreach(_.release())
     (rewritten, staged.values.toList)
 
   end stageSourceTables
@@ -297,16 +445,75 @@ class QueryExecutor(
     result
 
   override protected def executeDDL(ddl: TopLevelStatement)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites("a DDL statement")
     activeEngineSession match
       case Some(session) =>
         session.ddl(ddl)
+        // Reads under a SQL connector go to localEngineSession, so only its databases are named
+        if session eq localEngineSession then
+          registerEngineDatabase(ddl, session)
+        QueryResult.empty
+      case None if importsOnEngine(ddl) =>
+        val session = localEngineSession
+        session.ddl(ddl)
+        registerEngineDatabase(ddl, session)
+        workEnv.info(s"Opened the L-Store database on the in-process wvlet engine")
         QueryResult.empty
       case None =>
         super.executeDDL(ddl)
 
+  // L-Store databases live on the in-process engine whichever connector is active. DuckDB attaches
+  // `import database '<path>' as x` itself, and a remote wvlet server opens databases on its own side
+  private def importsOnEngine(ddl: TopLevelStatement): Boolean =
+    activeEngine.dbType != DBType.Wvlet && (
+      ddl match
+        case _: CreateDatabase =>
+          true
+        case _: AttachDatabase =>
+          activeEngine.dbType != DBType.DuckDB && activeEngine.dbType != DBType.Generic
+        case _ =>
+          false
+    )
+
+  // Name the imported database in the compiler, so `<alias>.<schema>.<table>` resolves to it after
+  // `use <connector>` too
+  private def registerEngineDatabase(ddl: TopLevelStatement, session: WvletEngineSession)(using
+      context: Context
+  ): Unit =
+    val alias =
+      ddl match
+        case a: AttachDatabase =>
+          Some(a.alias.leafName)
+        case c: CreateDatabase =>
+          Some(c.alias.leafName)
+        case _ =>
+          None
+    alias.foreach(a => context.global.addEngineDatabase(a, session.databaseCatalog(a)))
+
+  /** The database imported on the engine that a leaf reads from, if any */
+  private def engineDatabaseOf(r: Relation)(using context: Context): Option[String] =
+    r match
+      case t: TableScan if t.connectorName.isEmpty =>
+        t.name.catalog.filter(context.isEngineDatabase)
+      case t: TableRef =>
+        // Left unresolved when imported earlier in the same unit
+        val parts = t.name.fullName.split("\\.").toList
+        parts.headOption.filter(h => parts.size > 1 && context.isEngineDatabase(h))
+      case _ =>
+        None
+
+  /** The column names of a SQL query on the active connector, without reading its rows */
+  private def queryColumns(sql: String): List[String] =
+    try
+      activeDBConnector.queryColumns(sql)
+    catch
+      case e: SQLException =>
+        throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
+
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
       throw WvletEngineSession.sqlNotSupported(sqls)
+    checkOnlyKeyedWrites("a SQL statement")
     sqls.foreach: sql =>
       workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
       debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
@@ -317,16 +524,169 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
-  override protected def executeTransaction(
-      block: TransactionBlock
-  )(body: () => Boolean)(using context: Context): Unit =
+  override protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
+      context: Context
+  ): Unit =
+    lazy val mayRunAgain      = readsAndWritesOnlyKeyedTables(block)
+    def run(rerun: Int): Unit =
+      // The rejected commit of this run. Any other error, also a conflict, ends the block
+      var rejected: Option[Throwable] = None
+      try
+        runTransaction(block, e => rejected = Some(e))(body)
+      catch
+        case e: Throwable
+            if rejected.exists(_ eq e) && rerun < config.oltpBlockRetries && mayRunAgain =>
+          debug(s"Running the transaction block again after a conflict: ${e.getMessage}")
+          QueryExecutor.waitBeforeRerun(rerun)
+          run(rerun + 1)
+    run(0)
+
+  /** Runs `block` once, passing the error of a commit rejected by a conflict to `onRejected` */
+  private def runTransaction(block: TransactionBlock, onRejected: Throwable => Unit)(
+      body: () => Boolean
+  )(using context: Context): Unit =
+    def commitBlock(keyed: KeyedBlock): Unit =
+      try
+        keyed.commit()
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+          onRejected(e)
+          throw e
     activeEngineSession match
       case Some(session) =>
-        session.transaction(block.rollback)(body())
+        val engine = activeEngine
+        session.transaction(block.rollback) { blockSession =>
+          // Each run of the block reads OLTP stores afresh
+          val keyed = KeyedBlock()
+          keyedBlock = Some(keyed)
+          blockConnector = Some(engine -> WvletEngineConnector(engine, blockSession))
+          try
+            val commit = withBlockCatalog(session, blockSession)(body()) && !block.rollback
+            if commit then
+              keyed.checkOneStore(blockSession.writesDatabase)
+              commitBlock(keyed)
+            commit
+          finally
+            keyedBlock = None
+            blockConnector = None
+            keyed.rollback()
+        }
       case None =>
-        super.executeTransaction(block)(body)
+        // SQL engines run each statement on a connection of their own, so a block there holds
+        // only OLTP transactions, and its other writes fail (checkOnlyKeyedWrites)
+        val keyed = KeyedBlock(onlyKeyedWrites = true)
+        keyedBlock = Some(keyed)
+        try
+          if body() && !block.rollback then
+            commitBlock(keyed)
+        finally
+          keyedBlock = None
+          keyed.rollback()
+    end match
+
+  end runTransaction
+
+  /**
+    * Fails a write that isn't to an OLTP table inside a `transaction { … }` block that started
+    * while a SQL engine was active: the engine can't hold a transaction across its statements
+    */
+  private def checkOnlyKeyedWrites(what: String): Unit =
+    if keyedBlock.exists(_.onlyKeyedWrites) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"A transaction block started on ${activeEngine.name} writes only OLTP tables, but " +
+            s"this one runs ${what}: write other tables in a block on the in-process wvlet " +
+            "engine with an L-Store database, or in SQL (BEGIN TRANSACTION ... COMMIT)"
+        )
+
+  // Every log line takes the log file's lock, which the statements of concurrent transaction
+  // blocks would queue for
+  private def logStatement(message: => String): Unit =
+    if keyedBlock.isDefined then
+      workEnv.debug(message)
+    else
+      workEnv.info(message)
+
+  /**
+    * The OLTP transactions of a running `transaction { … }` block, one per store, begun when the
+    * block first reads or writes the store. Every statement of the block reads and writes in it, so
+    * the block sees its own writes and commits them at its end. A conflict fails that run of the
+    * block with `COMMIT_CONFLICT`
+    */
+  private class KeyedBlock(val onlyKeyedWrites: Boolean = false):
+    private val txns    = scala.collection.mutable.LinkedHashMap.empty[String, KeyedTransaction]
+    private val written = scala.collection.mutable.LinkedHashSet.empty[String]
+
+    def txnOf(connector: String, store: KeyedTableStore): KeyedTransaction = txns.getOrElseUpdate(
+      connector,
+      store.begin()
+    )
+
+    /** The transaction of a write to `connector`, which must be the only store the block writes */
+    def writeTxnOf(connector: String, store: KeyedTableStore, database: Option[String])(using
+        context: Context
+    ): KeyedTransaction =
+      written += connector
+      checkOneStore(database)
+      txnOf(connector, store)
+
+    /** Fails when the block writes to more than one store: OLTP connectors or L-Store databases */
+    def checkOneStore(database: Option[String]): Unit =
+      val stores =
+        written.toSeq.map(c => s"OLTP connector ${c}") ++
+          database.map(d => s"L-Store database ${d}")
+      if stores.size > 1 then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A transaction block writes to one store, but this one writes to ${stores.mkString(
+                " and "
+              )}: split it into one block per store"
+          )
+
+    def commit(): Unit = txns.foreach { (connector, txn) =>
+      val version = commitKeyed(txn, s"The transaction block's writes to ${connector}")
+      if written.contains(connector) then
+        workEnv.info(
+          s"Committed the transaction block's writes to ${connector} at version ${version}"
+        )
+    }
+
+    def rollback(): Unit = txns.values.foreach(_.rollback())
+
+  end KeyedBlock
+
+  // The OLTP transactions of the running transaction block, if any
+  private var keyedBlock: Option[KeyedBlock] = None
+
+  /**
+    * The transaction a statement reads store `connector` in: the running write statement's or the
+    * block's. None outside both, where each statement reads in a transaction of its own
+    */
+  private def statementKeyedTxn(
+      connector: String,
+      store: KeyedTableStore
+  ): Option[KeyedTransaction] = keyedWriteTxns
+    .get(connector)
+    .orElse(keyedBlock.map(_.txnOf(connector, store)))
+
+  /** Commits `txn`, reporting a conflict as one the caller can run again */
+  private def commitKeyed(txn: KeyedTransaction, what: String): Long =
+    try
+      txn.commit()
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"${what} conflicted with a concurrent commit and were discarded; run it again (${e
+                .getMessage})",
+            e
+          )
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites("a flow")
     scala
       .util
       .Using
@@ -339,51 +699,128 @@ class QueryExecutor(
           defaultEngineName = activeEngine.name,
           activationSinks = profileActivationSinks,
           taskQueue = config.taskQueue,
-          itemStore = config.itemStore
+          itemStore = config.itemStore,
+          commandRunner = config.commandRunner
         )
         flowExecutor.execute(flow)
       }
 
-  override protected def executeUseConnector(u: UseConnector)(using context: Context): QueryResult =
-    switchConnector(u.connector.fullName.split("\\.").toList)(using context)
+  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
 
-  override protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
-    // Update the global context with the new schema/catalog. Connector names of the active
-    // profile shadow schema names, so `use td` switches the connector when `td` is one.
-    val schemaName = u.schema
-    val fullName   = schemaName.fullName
-    val parts      = fullName.split("\\.").toList
-    parts match
-      case device :: Nil if WvletEngineSession.isDevice(device) && activeEngineSession.isDefined =>
-        // Switch before logging: info doesn't evaluate its message below the INFO level
-        val switched = activeEngineSession.get.useDevice(device)
-        workEnv.info(switched)
-        QueryResult.empty
-      case name :: rest if defaultProfile.connectors.exists(_.name == name) =>
-        switchConnector(parts)(using context)
-      case schema :: Nil =>
-        // use schema <schema_name>
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case catalogName :: schema :: Nil =>
-        // use schema <catalog_name>.<schema_name>
-        // For now, we only update the schema since catalog switching requires more complex handling
-        context.global.defaultSchema = schema
-        workEnv.info(s"Switched to schema: ${schema}")
-        QueryResult.empty
-      case _ =>
-        throw StatusCode
-          .SYNTAX_ERROR
-          .newException(
-            s"Invalid schema name: ${fullName}. Expected format: <schema_name> or <catalog_name>.<schema_name>"
-          )
-
-  end executeUseSchema
+  override protected def isProfileConnector(name: String): Boolean = defaultProfile
+    .connectors
+    .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
     workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
+    keyedTargetOf(save) match
+      case Some((connector, store, table)) =>
+        executeKeyedSave(save, connector, store, table)
+      case None =>
+        executeSaveOnActive(save)
+
+  private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
+    save0 match
+      case v: CreateView =>
+        checkViewInputs(v)
+        saveOnActive(v)
+      case _ =>
+        remoteQueries.clear()
+        val inlined = withSaveInputs(save0)(withModelsInlined)
+        if savesRemoteParts(inlined) then
+          saveWithRemoteParts(inlined)
+        else
+          saveWithStagedSources(
+            if readsOtherConnectors(inlined) then
+              inlined
+            else
+              save0
+          )
+
+  private def withSaveInputs(save: Save)(f: LogicalPlan => LogicalPlan): Save = save
+    .transformChildren { case r: Relation =>
+      f(r)
+    }
+    .asInstanceOf[Save]
+
+  private def saveWithStagedSources(save: Save)(using context: Context): QueryResult =
+    withStagedSources(save)(staged => saveOnActive(staged.asInstanceOf[Save]))
+
+  /**
+    * Whether the rows of `save` come from SQL connectors other than the active in-process engine.
+    * An update or delete names its rows by filters over the target table, so its plan stays whole
+    */
+  private def savesRemoteParts(save: Save)(using Context): Boolean =
+    save match
+      case _: UpdateColumns | _: Delete =>
+        false
+      // Nothing to save, so nothing to ship or estimate
+      case s: SaveTo if s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName)) =>
+        false
+      case _ =>
+        // Remote parts are registered on the profile's engine session
+        activeEngineSession.exists(_ eq engineSession) &&
+        placementOf(save.child) != Placement.Active
+
+  /**
+    * Save a query whose tables are on other connectors to the active engine: its parts run on their
+    * connectors as in a federated query, and the engine writes the rows. Like flow stages, a save
+    * may copy a whole table, so `maxRemoteRows` doesn't apply
+    */
+  private def saveWithRemoteParts(save: Save)(using context: Context): QueryResult =
+    val mark    = copies.size
+    val limited = limitsRemoteRows
+    limitsRemoteRows = false
+    try
+      withRegisteredParts(shipPinnedInputs(save.child), Some(runShipper)) { (cut, parts) =>
+        logParts(parts)
+        saveWithStagedSources(withSaveInputs(save)(_ => withColumnNamesOf(save.child, cut)))
+      }
+    finally
+      limitsRemoteRows = limited
+      dropCopies(mark)
+
+  // A join that runs in one part returns the columns of the same name under distinct names, which
+  // must not become the names of the saved columns
+  private def withColumnNamesOf(query: Relation, cut: LogicalPlan): LogicalPlan =
+    val names = query.relationType.fields.map(_.name)
+    cut match
+      case r: Relation if names.distinct.size < names.size =>
+        AliasedRelation(
+          r,
+          UnquotedIdentifier("_wv_saved", query.span),
+          Some(names.map(NamedType(_, DataType.UnknownType)).toList),
+          query.span
+        )
+      case _ =>
+        cut
+
+  /** A view keeps its query, not rows, so it can't read tables staged for one statement */
+  private def checkViewInputs(view: CreateView)(using context: Context): Unit =
+    val site                        = leafSiteOf(sourcesOnActive = false)
+    def isOwn(r: Relation): Boolean =
+      r match
+        case t: TableScan if t.connectorName.isDefined =>
+          t.connectorName.contains(activeEngine.name)
+        case _ =>
+          site(r) == activeSite
+    FederationSplit
+      .connectorReads(withModelsInlined(view.child))
+      .find(!isOwn(_))
+      .foreach { r =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"View ${view.targetName} can't read ${inputName(r)}: a view on ${activeEngine
+                .name} reads only that connector's tables. Use `save to ${view
+                .targetName}` to store the rows, or a model to read them each time",
+            view.sourceLocation
+          )
+      }
+
+  private def saveOnActive(save: Save)(using context: Context): QueryResult =
     (save, activeEngineSession) match
       case (_, Some(session)) =>
         session.save(save)
@@ -392,9 +829,206 @@ class QueryExecutor(
         // Engines without local file output (e.g. Trino) hand the rows to the engine's writers
         executeSaveToLocalFile(s)
       case _ =>
-        val statements = GenSQL.generateSaveSQL(save, context)
+        val statements = GenSQL.generateSaveSQL(save, context, Some(queryColumns))
         runStatements(statements)
         QueryResult.empty
+
+  // The transactions of keyed-table stores (by connector) that the running write statement reads
+  // and writes in: its scans of those stores are staged in them, so they read the version it
+  // commits at, and its own writes
+  private var keyedWriteTxns: Map[String, KeyedTransaction] = Map.empty
+
+  private def keyedStoreOf(connector: String): Option[KeyedTableStore] = connectorConfig(connector)
+    .filterNot(c => isEngineConnector(c) || WvletEngineSession.isInProcess(c))
+    .flatMap(c => getConnector(c).keyedTables)
+
+  /**
+    * Whether `statement` is a query or a write whose every table is a table of a keyed-table store,
+    * and that reads nothing else but inline rows, or a `transaction { … }` block of only such
+    * statements. Those stores fix their tables' schemas, so its plan stays valid while the process
+    * runs
+    */
+  def touchesOnlyKeyedTables(statement: LogicalPlan): Boolean =
+    statement match
+      case b: TransactionBlock =>
+        b.body.nonEmpty && b.body.forall(touchesOnlyKeyedTables)
+      case _ =>
+        touchesOnlyKeyedTablesIn(statement)
+
+  /**
+    * Whether every statement of `block` is a query or a write on keyed-table stores alone, so that
+    * running it again repeats no other effect. Unlike [[touchesOnlyKeyedTables]], which is about
+    * reusing plans, its statements may hold subqueries
+    */
+  private def readsAndWritesOnlyKeyedTables(block: TransactionBlock): Boolean =
+    block.body.nonEmpty && block.body.forall(touchesOnlyKeyedTablesIn(_, allowSubqueries = true))
+
+  private def touchesOnlyKeyedTablesIn(
+      statement: LogicalPlan,
+      allowSubqueries: Boolean = false
+  ): Boolean =
+    var only = statement.isInstanceOf[Query] || statement.isInstanceOf[Save]
+    def keyedTable(source: String, table: String): Boolean = keyedStoreOf(source).exists(
+      _.table(table).isDefined
+    )
+    statement.traverse {
+      case s: Save =>
+        only &&= scala.util.Try(keyedTargetOf(s)).toOption.flatten.isDefined
+      case t @ TableScan(_, _, _, _, source, _) =>
+        only &&= source.exists(keyedTable(_, t.name.name))
+      case _: Values                         =>
+      case r: Relation if r.children.isEmpty =>
+        only = false
+    }
+    statement.traverseExpressions {
+      case e if !allowSubqueries && e.productIterator.exists(_.isInstanceOf[LogicalPlan]) =>
+        only = false
+    }
+    only
+
+  /** The connector, store, and table of a save whose target is a table of a keyed-table store */
+  private def keyedTargetOf(save: Save): Option[(String, KeyedTableStore, KeyedTable)] =
+    save.target match
+      case q: QualifiedName if q.nameParts.size == 2 || q.nameParts.size == 3 =>
+        val parts = q.nameParts
+        keyedStoreOf(parts.head).map { store =>
+          val table = store
+            .table(parts.last)
+            .getOrElse(
+              throw StatusCode
+                .TABLE_NOT_FOUND
+                .newException(s"Table ${q.fullName} not found in connector ${parts.head}")
+            )
+          (parts.head, store, table)
+        }
+      case _ =>
+        None
+
+  /**
+    * `append`, `update`, or `delete` on a table of a keyed-table store (an OLTP connector), as one
+    * transaction of the store whichever engine is active. The engine computes the rows to write,
+    * reading the store in the same transaction; a conflict with a concurrent commit fails the
+    * statement with `COMMIT_CONFLICT`, and nothing is written
+    */
+  private def executeKeyedSave(
+      save: Save,
+      connector: String,
+      store: KeyedTableStore,
+      table: KeyedTable
+  )(using context: Context): QueryResult =
+    keyedBlock match
+      case Some(block) =>
+        val database = activeEngineSession.flatMap(_.writesDatabase)
+        val n = writeKeyed(save, connector, block.writeTxnOf(connector, store, database), table)
+        workEnv.debug(s"Staged ${n} rows for ${connector}.${table.name} in the transaction block")
+      case None =>
+        val txn   = store.begin()
+        val saved = keyedWriteTxns
+        keyedWriteTxns = saved + (connector -> txn)
+        try
+          val n       = writeKeyed(save, connector, txn, table)
+          val version = commitKeyed(txn, s"The writes to ${connector}.${table.name}")
+          workEnv.info(s"Wrote ${n} rows to ${connector}.${table.name} at version ${version}")
+        finally
+          keyedWriteTxns = saved
+          txn.rollback()
+    QueryResult.empty
+
+  end executeKeyedSave
+
+  // Writes the rows of `save` in `txn` and returns their number
+  private def writeKeyed(save: Save, connector: String, txn: KeyedTransaction, table: KeyedTable)(
+      using context: Context
+  ): Int =
+    save match
+      case a: AppendTo if a.isMerge =>
+        val sourceColumns =
+          val fields = a.child.relationType.fields.map(_.name.name)
+          if fields.nonEmpty then
+            fields
+          else
+            engineRowsOf(a.child)._1
+        val plan = wvlet
+          .lang
+          .compiler
+          .transform
+          .MergePlan
+          .relation(
+            {
+              val tpe = SchemaType(
+                None,
+                Name.typeName(table.name),
+                table.columns.map((n, t) => NamedType(Name.termName(n), t)).toList
+              )
+              TableScan(
+                wvlet.lang.catalog.Catalog.TableName(None, None, table.name),
+                tpe,
+                tpe.fields,
+                a.span,
+                connectorName = Some(connector)
+              )
+            },
+            a.mergeAlias,
+            a.child,
+            a.keyColumns.map(_.leafName),
+            a.mergeClauses,
+            table.columns.map(_._1),
+            sourceColumns,
+            table.key
+          )
+        val (names, rows) = engineRowsOf(plan)
+        KeyedWrites.merge(
+          txn,
+          table,
+          names,
+          rows,
+          a.keyColumns.map(_.leafName),
+          a.mergeClauses,
+          sourceColumns
+        )
+      case a: AppendTo =>
+        val (names, rows) = engineRowsOf(a.child)
+        KeyedWrites.append(
+          txn,
+          table,
+          names,
+          rows,
+          a.columns.map(_.leafName),
+          a.keyColumns.map(_.leafName)
+        )
+      case u: UpdateColumns =>
+        val set = u
+          .assignments
+          .zipWithIndex
+          .map((a, i) => SingleColumn(NameExpr.fromString(s"__wv_set_${i}"), a.expr, a.span))
+        val (names, rows) = engineRowsOf(AddColumnsToRelation(u.child, set, u.span))
+        KeyedWrites.update(txn, table, names, rows, u.assignments.map(_.target.leafName))
+      case d: Delete =>
+        val (names, rows) = engineRowsOf(d.child)
+        KeyedWrites.delete(txn, table, names, rows)
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${other.nodeName} is not supported on ${connector}.${table.name}, a table of " +
+              s"an OLTP connector: use append, append … on ${table
+                  .key
+                  .mkString(", ")}, update, or delete",
+            context.sourceLocationAt(other.span)
+          )
+
+  /** The column names and all rows of `input`, computed on the in-process engine */
+  private def engineRowsOf(input: Relation)(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try
+          val result = engineSession.head(staged.asInstanceOf[Relation], Int.MaxValue)
+          (result.schema.names, result.toExternalRows())
+        finally
+          tables.foreach(t => Try(engineSession.dropTemporary(t)))
+      }
+    }
 
   /**
     * `save to '<local file>'` on engines that can't write local files (e.g. Trino, Snowflake):
@@ -465,11 +1099,12 @@ class QueryExecutor(
               defaultEngineName = activeEngine.name,
               activationSinks = profileActivationSinks,
               taskQueue = config.taskQueue,
-              itemStore = config.itemStore
+              itemStore = config.itemStore,
+              commandRunner = config.commandRunner
             ).execute(flow, args = rf.args)
           }
 
-      val summaryTable = s"__wv_flow_run_${flowResult.runId.toLowerCase}"
+      val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
       writeSummaryTable(
         summaryTable,
         List(
@@ -548,64 +1183,109 @@ class QueryExecutor(
             .INVALID_ARGUMENT
             .newException(s"Tool '${toolName}' arguments must be literal values, found: ${other}")
 
-    q.transformUp { case ct: CallTool =>
-        val connectorName = ct.connectorName.fullName
-        val toolName      = ct.toolName.fullName
-        val config        = defaultProfile
-          .connectors
-          .find(_.name == connectorName)
-          .getOrElse(
+    def databaseSession(ct: CallTool): Option[WvletEngineSession] =
+      ct.qualifier match
+        case None =>
+          Some(
+            activeEngineSession.getOrElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"${ct.toolName.fullName} is not supported by the ${activeEngine
+                      .dbType
+                      .toString
+                      .toLowerCase} catalog of connector ${activeEngine.name}: only an " +
+                    "L-Store database has it",
+                  ct.sourceLocation(using context)
+                )
+            )
+          )
+        case Some(q) =>
+          val name    = q.fullName
+          val session = activeEngineSession
+            .filter(_.isDatabase(name))
+            .orElse(Some(localEngineSession).filter(_.isDatabase(name)))
+          if session.isDefined && isProfileConnector(name) then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
-                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'",
+                s"${name} names both an imported database and a connector of the profile: " +
+                  "import the database with another alias (as <alias>) to call its procedures",
                 ct.sourceLocation(using context)
               )
-          )
-        val target = dbConnectorProvider.getConnector(config)
-        if !target.tools.exists(_.name == toolName) then
+          session
+
+    def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
+      val config = defaultProfile
+        .connectors
+        .find(_.name == connectorName)
+        .getOrElse(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
-                  .tools
-                  .map(_.name)
-                  .mkString(", ")})",
+              if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+                s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                  "database imported on the wvlet engine has it"
+              else
+                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
+              ,
               ct.sourceLocation(using context)
             )
-        val args = ct
-          .args
-          .map { arg =>
-            val name = arg
-              .name
-              .getOrElse(
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(
-                    s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
-                    ct.sourceLocation(using context)
-                  )
-              )
-            name.name -> jsonArgValue(toolName, arg.value)
-          }
-        val result = target.invoke(toolName, JSON.JSONObject(args))
-        val status =
-          if result.isError then
-            "error"
-          else
-            "ok"
-        val content =
-          result.content match
-            case s: JSON.JSONString =>
-              s.v
-            case other =>
-              other.toJSON
+        )
+      val target = connectorOf(config)
+      if !target.tools.exists(_.name == toolName) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${connectorName}' has no tool '${toolName}' (available: ${target
+                .tools
+                .map(_.name)
+                .mkString(", ")})",
+            ct.sourceLocation(using context)
+          )
+      val args = ct
+        .args
+        .map { arg =>
+          val name = arg
+            .name
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Tool arguments must be named, e.g. ${toolName}(channel: '#general')",
+                  ct.sourceLocation(using context)
+                )
+            )
+          name.name -> jsonArgValue(toolName, arg.value)
+        }
+      val result = target.invoke(toolName, JSON.JSONObject(args))
+      val status =
+        if result.isError then
+          "error"
+        else
+          "ok"
+      val content =
+        result.content match
+          case s: JSON.JSONString =>
+            s.v
+          case other =>
+            other.toJSON
+      List(connectorName, toolName, status, content)
+    end callConnectorTool
 
-        val summaryTable = s"__wv_call_${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+    q.transformUp { case ct: CallTool =>
+        val row =
+          databaseSession(ct) match
+            case Some(session) =>
+              session.callProcedure(ct)
+            case None =>
+              callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
+        val summaryTable =
+          s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
-          List(List(connectorName, toolName, status, content))
+          List(row)
         )
         TableRef(DoubleQuotedIdentifier(summaryTable, ct.span), ct.span)
       }
@@ -615,14 +1295,16 @@ class QueryExecutor(
 
   /**
     * Write a summary table (of `run flow` or a tool call) on the active engine as a temporary
-    * table: a temp table on SQL engines, an in-memory table (never in the warehouse) on the wvlet
-    * engine. Values are String, Long, or null
+    * table: a temp table on DuckDB and Snowflake, a table in the current schema on Trino and Hive,
+    * an in-memory table (never in the warehouse) on the wvlet engine. Values are String, Long, or
+    * null
     */
   private def writeSummaryTable(
       table: String,
       columns: List[(String, DataType)],
       rows: List[List[Any]]
   )(using context: Context): Unit =
+    AccessCheck.allowOwnTable(table)
     activeEngineSession match
       case Some(session) =>
         val schema = StringRows.schemaOf(columns)
@@ -645,44 +1327,1113 @@ class QueryExecutor(
             case _ =>
               "varchar"
         val columnDefs = columns.map((n, t) => s""""${n}" ${sqlType(t)}""").mkString(", ")
-        activeDBConnector.execute(s"""create or replace temp table "${table}" (${columnDefs})""")
+        activeDBConnector.dbType match
+          case DBType.DuckDB | DBType.Generic | DBType.InMemory | DBType.Snowflake =>
+            activeDBConnector.execute(
+              s"""create or replace temp table "${table}" (${columnDefs})"""
+            )
+          case _ =>
+            // Trino and Hive have no temporary tables: a regular table in the current schema
+            activeDBConnector.execute(s"""drop table if exists "${table}"""")
+            activeDBConnector.execute(s"""create table "${table}" (${columnDefs})""")
         if rows.nonEmpty then
           val values = rows.map(_.map(lit).mkString("(", ", ", ")")).mkString(", ")
           activeDBConnector.execute(s"""insert into "${table}" values ${values}""")
+    end match
 
   end writeSummaryTable
 
-  override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
-    // Tables resolved through a profile connector name must live on the engine active when
-    // this query runs (an in-file `use <connector>` earlier in the unit has already switched
-    // activeEngine by now) — except source connectors (Slack etc.), whose tables are staged
-    // into the active engine below
-    val foreignEngines = scala.collection.mutable.Set.empty[String]
-    plan0.traverse { case t: TableScan =>
-      t.connectorName
-        .filter(_ != activeEngine.name)
-        // Classified from the config type: instantiating the connector here would open a
-        // connection just to reject the query
-        .filter(name =>
-          defaultProfile
-            .connectors
-            .find(_.name == name)
-            .forall(c => dbConnectorProvider.isEngineType(c.`type`))
-        )
-        .foreach(foreignEngines += _)
+  /**
+    * The pushdowns into remote parts; from `wvlet.federation.disabled` /
+    * `WVLET_FEDERATION_DISABLED` unless set
+    */
+  private var federationOptionsOverride: Option[FederationOptions] = None
+
+  private def federationOptions: FederationOptions = federationOptionsOverride.getOrElse(
+    FederationOptions.fromSystem()
+  )
+
+  /** Set which pushdowns into remote parts run, instead of reading them from the system */
+  def setFederationOptions(options: FederationOptions): Unit =
+    federationOptionsOverride = Some(options)
+
+  private var remoteStats: RemotePartStats = RemotePartStats(RemotePartStats.defaultTimeout)
+
+  /** Set how estimates of remote parts are fetched, e.g. with another timeout */
+  def setRemoteStats(stats: RemotePartStats): Unit = remoteStats = stats
+
+  private var partEstimator: PartEstimator = PartEstimator.none
+
+  /** Set the estimates of remote parts that decide where a partial aggregation runs */
+  def setPartEstimator(estimator: PartEstimator): Unit = partEstimator = estimator
+
+  /**
+    * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
+    * context. Set by the script runner, which owns the compiler
+    */
+  private var recompiler
+      : Option[(CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]] = None
+
+  // The last unit compiled again, so a script's federated statements share one recompile
+  private var recompiled: Option[(CompilationUnit, DBType, Option[(ExecutionPlan, Context)])] = None
+
+  /**
+    * Compile statements again with `f` when they run on a site with another dialect. `f` returns
+    * None when the unit doesn't compile for that dialect; the statement then runs as compiled
+    */
+  def setRecompiler(
+      f: (CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]
+  ): Unit = recompiler = Some(f)
+
+  private def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
+    .connectors
+    .find(_.name == name)
+
+  private def engineConfig: ConnectorConfig = defaultProfile
+    .connectors
+    .find(WvletEngineSession.isInProcess)
+    .getOrElse(Profile.defaultWvletProfile.defaultEngine)
+
+  private def siteOf(config: ConnectorConfig): String =
+    if WvletEngineSession.isInProcess(config) then
+      FederationSplit.engine
+    else
+      config.name
+
+  private def activeSite: String = siteOf(activeEngine)
+
+  /**
+    * The site reading the tables of a profile connector. Tables of source connectors (Slack) are
+    * read by the engine, or copied into an active DuckDB when the statement runs there whole
+    */
+  private def connectorSite(name: String, sourcesOnActive: Boolean): String =
+    connectorConfig(name) match
+      case Some(c) if WvletEngineSession.isInProcess(c) =>
+        FederationSplit.engine
+      // Classified from the config type, so that labeling opens no connection
+      case Some(c) if !dbConnectorProvider.isEngineType(c.`type`) =>
+        if sourcesOnActive && activeSite != FederationSplit.engine &&
+          activeEngine.dbType == DBType.DuckDB
+        then
+          activeSite
+        else
+          FederationSplit.engine
+      case _ =>
+        name
+
+  private def dialectOf(site: String): DBType =
+    if site == FederationSplit.engine then
+      DBType.Wvlet
+    else
+      connectorConfig(site).map(_.dbType).getOrElse(DBType.Generic)
+
+  private def readsLocalFiles(site: String): Boolean =
+    site == FederationSplit.engine || {
+      val t =
+        if site == activeSite then
+          activeDBConnector.dbType
+        else
+          dialectOf(site)
+      t == DBType.DuckDB || t == DBType.Generic
     }
-    if foreignEngines.nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Query references connector(s) ${foreignEngines.mkString(
-              ", "
-            )} but the active engine is '${activeEngine
-              .name}'. Cross-connector queries are not supported yet; run `use ${foreignEngines
-              .head}` first to execute on that connector"
+
+  /** Where a statement runs */
+  private enum Placement:
+    case Active
+    case Whole(site: String)
+    case Federated
+
+  private def placementOf(plan: LogicalPlan)(using Context): Placement =
+    checkPinned(plan)
+    val leafSite = leafSiteOf(sourcesOnActive = true)
+    val sites    = scala.collection.mutable.LinkedHashSet.empty[String]
+    var files    = false
+    plan.traverse {
+      case _: FileScan | _: FileRef =>
+        files = true
+      case r: Relation if FederationSplit.readsConnector(r) =>
+        sites += leafSite(r)
+    }
+    // Only the engine's process holds user-defined functions, also for a statement reading only
+    // files or values
+    if UdfCalls.inPlan(plan) then
+      sites += FederationSplit.engine
+    // A statement reading only files keeps today's choice of engine (see executeQueryPlan)
+    if sites.isEmpty then
+      Placement.Active
+    else
+      if files && !sites.forall(readsLocalFiles) then
+        sites += FederationSplit.engine
+      sites.toList match
+        case s :: Nil if s == activeSite =>
+          Placement.Active
+        case s :: Nil =>
+          Placement.Whole(s)
+        case _ =>
+          Placement.Federated
+
+  /**
+    * Parts pinned with `in <connector>` name a profile connector that runs SQL, and a pinned model
+    * reads only what its connector holds: delivering other inputs to it comes with small-side
+    * shipping
+    */
+  private def checkPinned(plan: LogicalPlan)(using context: Context): Unit = plan.traverse {
+    case r: Relation if FederationSplit.pinnedConnector(r).isDefined =>
+      val name   = FederationSplit.pinnedConnector(r).get
+      val config = connectorConfig(name).getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Unknown connector '${name}' in `in ${name}`. Connectors of profile " +
+              s"'${defaultProfile.name}': ${profileConnectorNames.mkString(", ")}",
+            r.sourceLocation
+          )
+      )
+      if !WvletEngineSession.isInProcess(config) && !dbConnectorProvider.isEngineType(config.`type`)
+      then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${name}' (${config.`type`}) doesn't run SQL, so nothing can run on it " +
+              s"with `in ${name}`",
+            r.sourceLocation
+          )
+      r match
+        case m: ModelScan =>
+          checkModelInputs(m, siteOf(config))
+        case _ =>
+  }
+
+  /**
+    * The inputs of a pinned model's body that are on another site than `site`, with their sites, in
+    * the expanded body
+    */
+  private def modelInputs(m: ModelScan, site: String)(using
+      context: Context
+  ): (Relation, List[(Relation, String)]) =
+    def inputSite(r: Relation): String =
+      r match
+        case _: FileScan | _: FileRef =>
+          if readsLocalFiles(site) then
+            site
+          else
+            FederationSplit.engine
+        case _ if engineDatabaseOf(r).isDefined =>
+          FederationSplit.engine
+        case t: TableScan =>
+          t.connectorName.map(connectorSite(_, sourcesOnActive = false)).getOrElse(site)
+        case other =>
+          FederationSplit
+            .pinnedConnector(other)
+            .map(connectorSite(_, sourcesOnActive = false))
+            .getOrElse(site)
+    val body   = GenSQL.expand(m.copy(connector = None), context)
+    val inputs = List.newBuilder[(Relation, String)]
+    body.traverse {
+      case r: Relation
+          if FederationSplit.readsConnector(r) || r.isInstanceOf[FileScan] ||
+            r.isInstanceOf[FileRef] =>
+        val from = inputSite(r)
+        if from != site then
+          inputs += r -> from
+    }
+    (body, inputs.result())
+
+  end modelInputs
+
+  /**
+    * A pinned model's inputs on other sites ship into its query as inline `VALUES` (checked for
+    * size when the statement runs), so each must be allowed to leave its site
+    */
+  private def checkModelInputs(m: ModelScan, site: String)(using context: Context): Unit =
+    modelInputs(m, site)
+      ._2
+      .foreach { (r, from) =>
+        if !mayShip(r) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"model ${m.name.name} runs on ${m.connector.get}, but its input ${inputName(
+                  r
+                )} is on ${from}, whose rows don't leave it: set `shipRows: true` on connector " +
+                s"${shipOwner(r).getOrElse(from)} to send them to ${m.connector.get}, read the " +
+                s"input from ${m.connector.get}, or remove `in ${m.connector.get}` to let the " +
+                "engine join it",
+              m.sourceLocation
+            )
+      }
+
+  /**
+    * A pinned model whose inputs on other sites are inlined into its body as `VALUES`, as raw SQL
+    * on its connector. Fails with the input, its row count, and the limits when an input doesn't
+    * fit
+    */
+  private def shipModelInputs(m: ModelScan)(using context: Context): Relation =
+    val name           = m.connector.get
+    val site           = siteOf(connectorConfig(name).get)
+    val (body, inputs) = modelInputs(m, site)
+    if inputs.isEmpty then
+      m
+    else
+      val replacements = IdentityHashMap[LogicalPlan, Relation]()
+      inputs
+        .zipWithIndex
+        .foreach { case ((r, from), i) =>
+          val qualifier =
+            r match
+              case t: TableScan =>
+                t.name.name
+              case _ =>
+                s"_wv_input${i + 1}"
+          if !FederationShipping.shipsTypes(dialectOf(site), r) then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
+                  s"has a column type that can't be sent as inline VALUES " +
+                  s"(${r
+                      .relationType
+                      .fields
+                      .map(_.toString)
+                      .mkString(", ")}). Select the columns " +
+                  s"it needs with portable types, or remove `in ${name}` to let the engine join it",
+                m.sourceLocation
+              )
+          val rows = deliverInput(m, site, r, from)
+          replacements.put(
+            r,
+            AliasedRelation(
+              rows,
+              UnquotedIdentifier(qualifier, r.span),
+              Some(FederationShipping.columnNames(r.relationType.fields)),
+              r.span
+            )
+          )
+        }
+      val shipped = body.transformUp {
+        case r: Relation if replacements.containsKey(r) =>
+          replacements.get(r)
+      }
+      val sql = GenSQL.generateFragmentSQL(shipped.asInstanceOf[Relation], dialectOf(site))
+      AliasedRelation(
+        RawSQL(
+          InterpolatedString(
+            UnquotedIdentifier("sql", m.span),
+            List(StringPart(s"(${sql})", m.span)),
+            DataType.UnknownType,
+            false,
+            m.span
+          ),
+          m.span,
+          Some(name)
+        ),
+        UnquotedIdentifier(m.name.name, m.span),
+        None,
+        m.span
+      )
+    end if
+
+  end shipModelInputs
+
+  /**
+    * The delivery ladder for one input of a pinned model on `site`: inline `VALUES` when the rows
+    * fit the connector's inline limits, else a temporary copy on the connector when it takes
+    * copies, else an error naming the input, its row count, the limits, and what would enable a
+    * copy
+    */
+  private def deliverInput(m: ModelScan, site: String, r: Relation, from: String)(using
+      Context
+  ): InlineRows =
+    val name                = m.connector.get
+    val (maxRows, maxBytes) = shipLimits(site)
+    val staging             = copyTarget(site)
+    val copyMax             = copyMaxRows(site)
+    val keep                = staging.map(_ => math.max(copyMax, maxRows)).getOrElse(maxRows)
+    val evaluated           = engineRows(r, keep)
+    val inline              = evaluated.flatMap(rows => inlineRowsOf(site, r, rows))
+    inline.foreach { rows =>
+      workEnv.info(
+        f"Shipping ${rows.rows}%,d rows of ${inputName(r)} into model ${m
+            .name
+            .name} on ${name} (${rows.bytes}%,d bytes)"
+      )
+    }
+    inline
+      .orElse(
+        evaluated
+          .filter(_.size <= copyMax)
+          .flatMap(rows => staging.map(s => copyInput(m, site, s, r, rows)))
+      )
+      .getOrElse {
+        val counted = evaluated
+          .map(_.size.toLong)
+          .orElse(inputRows(r, from))
+          .map { n =>
+            if n > QueryExecutor.countedInputRows then
+              f"more than ${QueryExecutor.countedInputRows}%,d rows"
+            else
+              f"${n}%,d rows"
+          }
+          .getOrElse("rows that couldn't be counted")
+        val limits =
+          f"over the inline limits of ${name} (shipMaxRows ${maxRows}%,d, shipMaxBytes " +
+            f"${maxBytes}%,d)"
+        val copies =
+          if staging.isDefined then
+            f" and its copy limit (copyMaxRows ${copyMax}%,d). Filter the input, raise the limits"
+          else if PinnedCopies.needsStagingSchema(dialectOf(site)) then
+            s", and ${name} has no stagingSchema for a temporary copy. Set `stagingSchema` on " +
+              s"connector ${name} to a schema it can write, filter the input"
+          else
+            s", and ${name} (${dialectOf(site)}) takes no temporary copies. Filter the input"
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"model ${m.name.name} runs on ${name}, but its input ${inputName(r)} on ${from} " +
+              s"has ${counted}, ${limits}${copies}, read it from ${name}, or remove " +
+              s"`in ${name}` to let the engine join it",
+            m.sourceLocation
+          )
+      }
+
+  end deliverInput
+
+  /**
+    * Where `site` takes temporary copies: Some(schema) (None for its current schema) on DuckDB, and
+    * on Trino and Snowflake only with `stagingSchema`; None when it takes none
+    */
+  private def copyTarget(site: String): Option[Option[String]] =
+    val dbType = dialectOf(site)
+    val schema = connectorConfig(site)
+      .flatMap(_.properties.get("stagingSchema"))
+      .map(_.toString.trim)
+      .filter(_.nonEmpty)
+    if !PinnedCopies.takesCopies(dbType) then
+      None
+    else if PinnedCopies.needsStagingSchema(dbType) then
+      schema.map(Some(_))
+    else
+      Some(schema)
+
+  /** The rows a temporary copy on `site` may hold: its connector's `copyMaxRows` */
+  private def copyMaxRows(site: String): Int =
+    // One more row is read to tell whether an input fits
+    math.min(connectorLimit(site, "copyMaxRows", PinnedCopies.DefaultMaxRows), Int.MaxValue - 1)
+
+  /**
+    * Temporary copies (connector site, table) created by the running statement, dropped at its end
+    */
+  private val copies = scala.collection.mutable.ListBuffer.empty[(String, String)]
+
+  /** The tables of temporary copies that the last statement created */
+  def lastCopies: List[String] = lastCopyTables
+
+  private var lastCopyTables: List[String] = Nil
+
+  /**
+    * Copy evaluated rows of a pinned model's input into a new table on its connector, as inline
+    * rows reading the table. The table is dropped when the statement ends, whether it succeeds,
+    * fails, or is cancelled ([[dropCopies]])
+    */
+  private def copyInput(
+      m: ModelScan,
+      site: String,
+      schema: Option[String],
+      r: Relation,
+      rows: Seq[IndexedSeq[Any]]
+  ): InlineRows =
+    val dbType              = dialectOf(site)
+    val (maxRows, maxBytes) = shipLimits(site)
+    val types               = r.relationType.fields.map(_.dataType)
+    val table               = PinnedCopies.tableName(schema, wvlet.uni.util.ULID.newULIDString)
+    val create              = PinnedCopies
+      .createTable(dbType, table, types)
+      .getOrElse(
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"No ${dbType} column types for ${inputName(r)}")
+      )
+    val db                     = dbConnectorProvider.getDBConnector(connectorConfig(site).get)
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    // Registered before the create, so that a create that ran but failed to report is dropped too
+    copies += site -> table
+    lastCopyTables = lastCopyTables :+ table
+    db.execute(create)
+    PinnedCopies
+      .inserts(dbType, table, types, rows, maxRows, maxBytes)
+      .foreach { sql =>
+        checkCancelled()
+        db.execute(sql)
+      }
+    workEnv.info(
+      f"Copied ${rows.size}%,d rows of ${inputName(r)} into ${table} on ${m
+          .connector
+          .get} for model ${m.name.name}"
+    )
+    InlineRows(PinnedCopies.read(table), FederationShipping.schemaOf(r), rows.size, r.span)
+
+  end copyInput
+
+  /** Stop a copy between batches when the statement was cancelled */
+  private def checkCancelled(): Unit =
+    wvlet.lang.engine.exec.QueryToken.check()
+    if Thread.currentThread().isInterrupted then
+      throw QueryCancel.cancelled()
+
+  /**
+    * Drop the temporary copies created since `mark`, also after a cancelled statement; a failed
+    * drop is logged, not thrown
+    */
+  private def dropCopies(mark: Int): Unit =
+    if copies.size > mark then
+      try
+        given QueryProgressMonitor = QueryProgressMonitor.noOp
+        QueryCancel.runCleanup {
+          copies
+            .drop(mark)
+            .reverse
+            .foreach { (site, table) =>
+              Try(
+                dbConnectorProvider
+                  .getDBConnector(connectorConfig(site).get)
+                  .execute(PinnedCopies.dropTable(table))
+              ).failed
+                .foreach(e => warn(s"Failed to drop the temporary copy ${table} on ${site}: ${e}"))
+            }
+        }
+      finally
+        copies.remove(mark, copies.size - mark)
+
+  /** The plan with each pinned model's inputs from other sites inlined into it */
+  private def shipPinnedInputs(plan: LogicalPlan)(using context: Context): LogicalPlan =
+    if !FederationSplit.hasPinned(plan) then
+      plan
+    else
+      plan.transformUp {
+        case m: ModelScan if m.connector.isDefined =>
+          shipModelInputs(m)
+      }
+
+  /** Whether a connector allows its rows to leave it (`shipRows: true`) */
+  private def shipRowsOf(name: String): Boolean = connectorConfig(name).exists(c =>
+    WvletEngineSession.isInProcess(c) ||
+      c.properties.get("shipRows").exists(v => v.toString.trim.equalsIgnoreCase("true"))
+  )
+
+  /** The connector whose `shipRows` lets a leaf's rows leave their site, if it needs one */
+  private def shipOwner(r: Relation)(using Context): Option[String] =
+    r match
+      case _ if engineDatabaseOf(r).isDefined =>
+        None
+      case _: Values | _: FileScan | _: FileRef =>
+        None
+      case t: TableScan if t.connectorName.isDefined =>
+        t.connectorName
+      case other =>
+        FederationSplit
+          .pinnedConnector(other)
+          .orElse(Option.when(FederationSplit.readsConnector(other))(activeEngine.name))
+          .filter(n => !connectorConfig(n).exists(WvletEngineSession.isInProcess))
+
+  /**
+    * The data boundary of small-side shipping: engine tables, imported databases, files, and
+    * `values` may ship; rows of a source connector or another SQL connector only with that
+    * connector's `shipRows: true`
+    */
+  private def mayShip(input: Relation)(using Context): Boolean =
+    var ok = true
+    input.traverse {
+      case r: Relation if r.children.isEmpty =>
+        r match
+          case _: RunFlow | _: CallTool =>
+            ok = false
+          case _ =>
+            shipOwner(r).foreach(n => ok &&= shipRowsOf(n))
+    }
+    ok
+
+  /** The inline limits of a site: `shipMaxRows` and `shipMaxBytes` of its connector */
+  private def shipLimits(site: String): (Int, Int) = (
+    // One more row is read to tell whether an input fits
+    math.min(
+      connectorLimit(site, "shipMaxRows", FederationShipping.DefaultMaxRows),
+      Int.MaxValue - 1
+    ),
+    connectorLimit(site, "shipMaxBytes", FederationShipping.DefaultMaxBytes)
+  )
+
+  /** A non-negative number property of a site's connector, or `default` when unset */
+  private def connectorLimit(site: String, key: String, default: Int): Int =
+    connectorConfig(site).flatMap(_.properties.get(key)) match
+      case Some(v) =>
+        Try(v.toString.toDouble.toInt)
+          .toOption
+          .filter(_ >= 0)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"${key} of connector '${site}' must be a non-negative number: ${v}")
+          )
+      case None =>
+        default
+
+  /**
+    * The rows of `input`, evaluated on the engine (reading its remote parts, if any), as inline
+    * `VALUES` for `site`; None when a column's type can't be written for the site's dialect or the
+    * rows don't fit its limits
+    */
+  private def inlineRows(site: String, input: Relation)(using Context): Option[InlineRows] =
+    val (maxRows, _) = shipLimits(site)
+    if !FederationShipping.shipsTypes(dialectOf(site), input) then
+      None
+    else
+      engineRows(input, maxRows).flatMap(rows => inlineRowsOf(site, input, rows))
+
+  /** Evaluated rows of `input` as inline `VALUES` for `site`, if they fit its limits */
+  private def inlineRowsOf(
+      site: String,
+      input: Relation,
+      rows: Seq[IndexedSeq[Any]]
+  ): Option[InlineRows] =
+    val (maxRows, maxBytes) = shipLimits(site)
+    val types               = input.relationType.fields.map(_.dataType)
+    if rows.size > maxRows then
+      None
+    else
+      FederationShipping
+        .render(dialectOf(site), types, rows)
+        .map(sql => InlineRows(sql, FederationShipping.schemaOf(input), rows.size, input.span))
+        .filter(_.bytes <= maxBytes)
+
+  /**
+    * The rows of `input` evaluated on the engine (reading its remote parts, if any), or None when
+    * it has more than `keep` rows
+    */
+  private def engineRows(input: Relation, keep: Int)(using Context): Option[Seq[IndexedSeq[Any]]] =
+    val columns = input.relationType.fields.size
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try
+          val result = engineSession.head(staged.asInstanceOf[Relation], keep + 1)
+          Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
+            result.toExternalRows()
+          )
+        finally
+          tables.foreach(t => Try(engineSession.dropTemporary(t)))
+      }
+    }
+
+  end engineRows
+
+  private def inputName(r: Relation): String =
+    r match
+      case t: TableScan =>
+        t.connectorName.map(c => s"${c}.${t.name.name}").getOrElse(t.name.fullName)
+      case t: TableRef =>
+        t.name.fullName
+      case f: FileScan =>
+        s"'${f.filePath}'"
+      case f: FileRef =>
+        s"'${f.filePath}'"
+      case s: RawSQL =>
+        "sql\"...\"" + s.connector.map(c => s" in ${c}").getOrElse("")
+      case other =>
+        other.nodeName
+
+  /**
+    * The rows of an input on its site for error messages, counted up to one past
+    * [[QueryExecutor.countedInputRows]]; None when they can't be counted
+    */
+  private def inputRows(r: Relation, site: String)(using context: Context): Option[Long] =
+    val limit = QueryExecutor.countedInputRows + 1
+    Try {
+      if site == FederationSplit.engine then
+        engineSession
+          .execute(Limit(r, LongLiteral(limit, limit.toString, r.span), r.span), rowLimit = 1)
+          .totalRows
+          .toLong
+      else
+        val config = connectorConfig(site).get
+        val sql    = GenSQL.generateFragmentSQL(r, config.dbType)
+        dbConnectorProvider
+          .getDBConnector(config)
+          .runQuery(
+            s"select count(*) from (select 1 from (${sql}) as _wv_input limit ${limit}) as _wv_rows"
+          ) { rs =>
+            rs.next()
+            rs.getLong(1)
+          }
+    }.toOption
+
+  /** The split rules of the statements of the active connector */
+  private def federationSites(using Context): FederationSplit.Sites = FederationParts
+    .sitesOf(leafSiteOf(sourcesOnActive = false), dialectOf)
+    .copy(partialAgg =
+      (e, _) =>
+        FederationAggregation.worthPushing(
+          dialectOf(e.site),
+          partEstimator.estimate(e.site, e.input, e.keys)
         )
+    )
+
+  // Tables of databases imported on the engine carry no connector name; their first name part
+  // names the database
+  private def leafSiteOf(sourcesOnActive: Boolean)(using context: Context): Relation => String =
+    val base = FederationSplit.leafSite(activeSite, connectorSite(_, sourcesOnActive))
+    r =>
+      if engineDatabaseOf(r).isDefined then
+        FederationSplit.engine
+      else
+        base(r)
+
+  private def onSite[A](site: String)(body: => A): A =
+    val saved = activeEngine
+    activeEngine =
+      if site == FederationSplit.engine then
+        engineConfig
+      else
+        connectorConfig(site).getOrElse(
+          throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${site}")
+        )
+    try body
+    finally activeEngine = saved
+
+  /**
+    * The statement compiled for `dbType`: stdlib functions are inlined for the dialect that runs
+    * them, so a statement leaving its connector is compiled again
+    */
+  private def forDialect(plan: LogicalPlan, dbType: DBType)(using
+      context: Context
+  ): (LogicalPlan, Context) =
+    val unit = context.compilationUnit
+    if context.dbType == dbType || unit.isEmpty then
+      (plan, context)
+    else
+      val compiled =
+        recompiled match
+          case Some((u, d, c)) if (u eq unit) && d == dbType =>
+            c
+          case _ =>
+            val c = recompiler
+              .flatMap(_(unit, dbType, context))
+              .map { (newUnit, newContext) =>
+                (ExecutionPlanner.plan(newUnit, newContext), newContext)
+              }
+            recompiled = Some((unit, dbType, c))
+            c
+      compiled
+        .flatMap { (executionPlan, newContext) =>
+          def find(e: Any): Option[LogicalPlan] =
+            e match
+              case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
+                Some(p)
+              case _: LogicalPlan =>
+                None
+              case e: ExecutionPlan =>
+                e.productIterator.flatMap(find).nextOption()
+              case s: Iterable[?] =>
+                s.iterator.flatMap(find).nextOption()
+              case _ =>
+                None
+          find(executionPlan).map(_ -> newContext)
+        }
+        .getOrElse {
+          debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
+          (plan, context)
+        }
+    end if
+
+  end forDialect
+
+  // Off while a save runs, also for the inputs it ships
+  private var limitsRemoteRows = true
+
+  /** The row budget of a statement's remote parts on a connector, from `maxRemoteRows` */
+  private def rowBudgetOf(config: ConnectorConfig): Option[RemoteRowBudget] =
+    val limit: Option[Long] =
+      config.properties.get("maxRemoteRows") match
+        case Some(v) =>
+          Try(v.toString.toDouble.toLong)
+            .toOption
+            .orElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"maxRemoteRows of connector '${config.name}' must be a number: ${v}")
+            )
+        case None =>
+          config.dbType match
+            case DBType.Trino | DBType.Snowflake =>
+              Some(QueryExecutor.defaultMaxRemoteRows)
+            case _ =>
+              None
+    limit.filter(_ > 0).map(RemoteRowBudget(config.name, _))
+
+  /** A remote part: the connector it runs on and its SQL */
+  private case class RemotePart(site: String, sql: String)
+
+  /**
+    * Cut a statement into remote parts, pushing filters, columns, and limits into them as
+    * [[FederationOptions]] allow. `part` makes the leaf that reads a part on the engine. Each
+    * part's SQL is generated for its connector's dialect
+    */
+  private def cutStatement(plan: LogicalPlan, shipper: Option[FederationShipping.Shipper])(
+      part: (RemotePart, FederationPart) => Relation
+  )(using Context): LogicalPlan =
+    FederationParts.split(plan, federationSites, federationOptions, shipper) { p =>
+      val config = connectorConfig(p.site).getOrElse(
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown connector: ${p.site}")
+      )
+      part(RemotePart(p.site, GenSQL.generateFragmentSQL(p.body, config.dbType)), p)
+    }
+
+  // Script functions run on the active engine, or on the profile's engine when placed there
+  private def stopScriptFunctions(): Unit =
+    try
+      activeEngineSession.foreach(_.stopScriptFunctions())
+      engineSession.stopScriptFunctions()
+    catch
+      case scala.util.control.NonFatal(e) =>
+        debug(s"Failed to stop script functions: ${e.getMessage}")
+
+  private def engineSession: WvletEngineSession =
+    connectorOf(engineConfig) match
+      case w: WvletEngineConnector =>
+        w.session
+      case other =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Expected the wvlet engine connector, but got ${other.connectorType}")
+
+  /** A remote part registered on the engine session for one statement */
+  private case class RegisteredPart(
+      part: RemotePart,
+      estimate: () => RemoteEstimate,
+      budget: Option[RemoteRowBudget]
+  )
+
+  /**
+    * Cut a statement spanning connectors into remote parts, register each on the engine session as
+    * a table read from its connector when the engine scans it, and run `body` over the cut
+    * statement. The parts are dropped afterwards. Each part's estimate is fetched from its
+    * connector while the statement is cut, once per (connector, sql), except for parts holding
+    * `explain`'s placeholder rows
+    */
+  private def withRegisteredParts[A](
+      plan: LogicalPlan,
+      shipper: Option[FederationShipping.Shipper],
+      placeholders: Boolean = false
+  )(body: (LogicalPlan, Seq[RegisteredPart]) => A)(using Context): A =
+    val budgets    = scala.collection.mutable.Map.empty[String, Option[RemoteRowBudget]]
+    val parts      = List.newBuilder[RegisteredPart]
+    val registered = List.newBuilder[String]
+    val stats      = remoteStats.forStatement()
+    val session    = engineSession
+    try
+      val cut =
+        cutStatement(plan, shipper) { (p, fp) =>
+          val body   = fp.body
+          val config = connectorConfig(p.site).get
+          val db     = dbConnectorProvider.getDBConnector(config)
+          val name   =
+            s"${AccessCheck.RemotePartPrefix}${p.site}_${wvlet
+                .uni
+                .util
+                .ULID
+                .newULIDString
+                .toLowerCase}"
+          val estimate =
+            if federationOptions.isEnabled(FederationOption.RemoteStats) &&
+              !(placeholders && FederationShipping.hasInlineRows(body))
+            then
+              stats.of(db, p.sql)
+            else
+              () => RemoteEstimate.unknown
+          val budget =
+            if limitsRemoteRows then
+              budgets.getOrElseUpdate(p.site, rowBudgetOf(config))
+            else
+              None
+          val source = RemoteFragmentSource.ofSQL(
+            db,
+            name,
+            p.sql,
+            fp.fields,
+            budget,
+            estimate,
+            parquet = federationOptions.isEnabled(FederationOption.ParquetTransport)
+          )
+          session.registerTemporary(source)
+          registered += name
+          AccessCheck.allowOwnTable(name)
+          remoteQueries += p.site -> p.sql
+          parts += RegisteredPart(p, estimate, budget)
+          TableRef(DoubleQuotedIdentifier(name, body.span), body.span)
+        }
+      body(cut, parts.result())
+    finally
+      stats.close()
+      // Dropping a part closes its source, which stops any remote query still open
+      registered
+        .result()
+        .foreach { name =>
+          try
+            session.dropTemporary(name)
+          catch
+            case scala.util.control.NonFatal(e) =>
+              debug(s"Failed to drop remote part ${name}: ${e.getMessage}")
+        }
+    end try
+
+  end withRegisteredParts
+
+  /**
+    * Fail before any remote query starts when the estimated rows of a connector's parts exceed its
+    * row budget (`maxRemoteRows`). Parts without an estimate pass, and the run-time count still
+    * applies to them
+    */
+  private def checkEstimatedRows(parts: Seq[RegisteredPart]): Unit = parts
+    .groupBy(_.part.site)
+    .foreach { (site, onSite) =>
+      onSite
+        .head
+        .budget
+        .foreach { budget =>
+          val estimated = onSite.map(p => p -> p.estimate().rows)
+          val total     = estimated.flatMap(_._2).sum
+          if total > budget.limit then
+            val sqls = estimated
+              .collect { case (p, Some(rows)) =>
+                s"-- ~${rows} rows\n${UrlRedaction.redact(p.part.sql)}"
+              }
+              .mkString("\n")
+            throw StatusCode
+              .RESOURCE_EXHAUSTED
+              .newException(
+                s"The statement would read about ${total} rows from connector '${site}', more " +
+                  s"than its limit of ${budget.limit}. Add a filter, or raise maxRemoteRows in " +
+                  s"the connector's profile entry\n[sql]\n${sqls}"
+              )
+        }
+    }
+
+  /** The name of a shipped input for messages: the tables it reads */
+  private def shippedName(input: Relation): String =
+    val leaves = List.newBuilder[String]
+    input.traverse {
+      case r: Relation if r.children.isEmpty =>
+        leaves += inputName(r)
+    }
+    leaves.result().distinct.mkString(", ")
+
+  /** Small inputs evaluated and inlined into remote parts as the statement runs */
+  private def runShipper(using Context): FederationShipping.Shipper =
+    // shipMaxBytes bounds all rows inlined into one connector's queries of a statement
+    val inlinedBytes = scala.collection.mutable.Map.empty[String, Long].withDefaultValue(0L)
+    FederationShipping.Shipper(
+      mayShip = mayShip(_),
+      inline =
+        (site, input) =>
+          val rows = inlineRows(site, input).filter(r =>
+            inlinedBytes(site) + r.bytes <= shipLimits(site)._2
+          )
+          rows.foreach { r =>
+            inlinedBytes(site) += r.bytes
+            workEnv.info(
+              f"Shipping ${r.rows}%,d rows of ${shippedName(input)} into ${site} (${r
+                  .bytes}%,d bytes)"
+            )
+          }
+          rows
+    )
+
+  private val remoteQueries = scala.collection.mutable.ListBuffer.empty[(String, String)]
+
+  /**
+    * The remote queries (connector, SQL) of the last federated statement, including those that read
+    * inputs to ship
+    */
+  def lastRemoteQueries: List[(String, String)] = remoteQueries.toList
+
+  /**
+    * Run a statement spanning connectors on the wvlet engine: each remote part becomes a table of
+    * the engine session, read from its connector when the engine scans it, and dropped after the
+    * statement
+    */
+  private def executeFederated(plan: LogicalPlan)(using context: Context): QueryResult =
+    withRegisteredParts(plan, Some(runShipper)) { (cut, parts) =>
+      checkEstimatedRows(parts)
+      logParts(parts)
+      onSite(FederationSplit.engine)(executeOnActive(cut))
+    }
+
+  private def logParts(parts: Seq[RegisteredPart]): Unit = parts.foreach { p =>
+    workEnv.info(
+      s"Reading from ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction.redact(p.part.sql)}"
+    )
+  }
+
+  /** The `explain` lines of a statement's federation, if it leaves the active connector */
+  private def explainFederation(plan0: LogicalPlan)(using Context): Option[String] =
+    val plan                                                        = withModelsInlined(plan0)
+    val ships                                                       = List.newBuilder[String]
+    def shipLine(input: String, into: String, site: String): String =
+      val (maxRows, maxBytes) = shipLimits(site)
+      f"-- ships ${input} into ${into} as inline VALUES when it has at most ${maxRows}%,d rows " +
+        f"and ${maxBytes}%,d bytes of SQL"
+    plan.traverse {
+      case m: ModelScan if m.connector.isDefined =>
+        val site = siteOf(connectorConfig(m.connector.get).get)
+        modelInputs(m, site)
+          ._2
+          .foreach { (r, _) =>
+            ships += shipLine(inputName(r), s"model ${m.name.name} on ${m.connector.get}", site)
+          }
+    }
+    val placement                                     = placementOf(plan)
+    def withShips(lines: Seq[String]): Option[String] = Some(
+      (ships.result() ++ lines).mkString("\n")
+    )
+    placement match
+      case Placement.Active =>
+        val s = ships.result()
+        Option.when(s.nonEmpty)(s.mkString("\n"))
+      case Placement.Whole(site) =>
+        withShips(List(s"-- runs whole on ${site}"))
+      case Placement.Federated =>
+        // Rows are read and inlined only when the statement runs
+        val shipper = FederationShipping.Shipper(
+          mayShip = mayShip(_),
+          inline =
+            (site, input) =>
+              val name = shippedName(input)
+              Option.when(FederationShipping.shipsTypes(dialectOf(site), input)) {
+                ships += shipLine(name, site, site) + "; otherwise the engine joins it"
+                InlineRows(
+                  s"(values /* rows of ${name}, read at run time */)",
+                  FederationShipping.schemaOf(input),
+                  0,
+                  input.span
+                )
+              }
+        )
+        withRegisteredParts(plan, Some(shipper), placeholders = true) { (cut, parts) =>
+          val lines = parts
+            .zipWithIndex
+            .map { (p, i) =>
+              s"-- part ${i + 1} on ${p.part.site} (${p.estimate().describe}):\n${UrlRedaction
+                  .redact(p.part.sql)}"
+            }
+          val enginePlan =
+            cut match
+              case r: Relation =>
+                Try(onSite(FederationSplit.engine)(engineSession.explain(r))) match
+                  case scala.util.Success(p) =>
+                    Some(s"-- engine plan:\n${p}")
+                  case scala.util.Failure(e) =>
+                    debug(s"Failed to plan the federated statement on the engine: ${e.getMessage}")
+                    None
+              case _ =>
+                None
+          withShips(("-- federated: the wvlet engine joins the parts below" +: lines) ++ enginePlan)
+        }
+    end match
+
+  end explainFederation
+
+  override protected def runsOnEngine(r: Relation)(using context: Context): Boolean =
+    super.runsOnEngine(r) && {
+      val plan = withModelsInlined(r)
+      placementOf(plan) == Placement.Active && !readsOtherConnectors(plan)
+    }
+
+  override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
+    cmd match
+      case e: ExplainPlan =>
+        val result =
+          try super.executeCommand(cmd)
+          finally
+            if UdfCalls.inPlan(e.child) then
+              stopScriptFunctions()
+        explainFederation(e.child).foreach(printOutput)
+        result
+      case other =>
+        super.executeCommand(other)
+
+  override protected def executeQuery(plan0: LogicalPlan)(using context: Context): QueryResult =
+    val mark = copies.size
+    if mark == 0 then
+      lastCopyTables = Nil
+    try
+      executeQueryOnSites(plan0)
+    finally
+      dropCopies(mark)
+      if UdfCalls.inPlan(plan0) then
+        stopScriptFunctions()
+
+  private def executeQueryOnSites(plan0: LogicalPlan)(using context: Context): QueryResult =
+    remoteQueries.clear()
+    val inlined                                                   = withModelsInlined(plan0)
+    def inlinedFor(plan: LogicalPlan)(using Context): LogicalPlan =
+      if plan eq plan0 then
+        inlined
+      else
+        withModelsInlined(plan)
+    placementOf(inlined) match
+      case Placement.Active =>
+        executeOnActive(
+          shipPinnedInputs(
+            if readsOtherConnectors(inlined) then
+              inlined
+            else
+              plan0
+          )
+        )
+      case Placement.Whole(site) =>
+        val (plan, ctx) = forDialect(plan0, dialectOf(site))
+        logStatement(s"Running on ${site}, which holds every table of the statement")
+        onSite(site)(
+          executeOnActive(shipPinnedInputs(inlinedFor(plan)(using ctx))(using ctx))(using ctx)
+        )
+      case Placement.Federated =>
+        val (plan, ctx) = forDialect(plan0, DBType.Wvlet)
+        executeFederated(shipPinnedInputs(inlinedFor(plan)(using ctx))(using ctx))(using ctx)
+
+  /**
+    * The plan with model bodies in place of model scans, so that each table a model reads gets the
+    * site of its connector. Inlining would drop a pinned model's `in <connector>`, so a plan with
+    * one is left as it is
+    */
+  private def withModelsInlined(plan: LogicalPlan)(using context: Context): LogicalPlan =
+    var hasModel  = false
+    var hasPinned = false
+    plan.traverse { case m: ModelScan =>
+      hasModel = true
+      hasPinned ||= m.connector.isDefined
+    }
+    plan match
+      case r: Relation if hasModel && !hasPinned =>
+        GenSQL.expand(r, context)
+      case other =>
+        other
+
+  /** Whether `plan` scans a table of a connector other than the active engine */
+  private def readsOtherConnectors(plan: LogicalPlan): Boolean =
+    var found = false
+    plan.traverse { case TableScan(_, _, _, _, Some(source), _) =>
+      found ||= source != activeEngine.name
+    }
+    found
+
+  private def executeOnActive(plan0: LogicalPlan)(using context: Context): QueryResult =
+    withStagedSources(plan0)(executeQueryPlan)
+
+  /** Run `body` on `plan0` with its tables of other connectors staged on the active engine */
+  private def withStagedSources(plan0: LogicalPlan)(body: LogicalPlan => QueryResult)(using
+      Context
+  ): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
-    try executeQueryPlan(plan)
+    try body(plan)
     finally
       // Staged source tables are per-query scratch space; drop them so persistent engine
       // databases do not accumulate them
@@ -692,12 +2443,14 @@ class QueryExecutor(
             case Some(session) =>
               session.dropTemporary(staging)
             case None =>
-              activeDBConnector.execute(s"""drop table if exists "${staging}"""")
+              QueryCancel.runCleanup(
+                activeDBConnector.execute(s"""drop table if exists "${staging}"""")
+              )
         catch
           case scala.util.control.NonFatal(e) =>
             debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
       }
-  end executeQuery
+  end withStagedSources
 
   override protected def executeQueryAllRows(plan: LogicalPlan)(using
       context: Context
@@ -720,9 +2473,21 @@ class QueryExecutor(
           other
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
-        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        logStatement(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        val spool = finalSpool
+        val sink  = finalSink
+        finalSpool = None
+        finalSink = None
         sending(TestedError.Sent.Engine) {
-          session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          (spool, sink) match
+            case (_, Some(sink)) =>
+              session.executeInto(q, sink)
+            case (Some(PlanExecutor.FinalQueryOutput.Spooled(budget, dir)), _) =>
+              val rows = session.executeSpooled(q, budget, dir)
+              spooledResults += rows
+              rows
+            case _ =>
+              session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         // A query reading only local files runs on the in-process wvlet engine when the active
@@ -751,57 +2516,15 @@ class QueryExecutor(
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
           return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
-        workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
+        logStatement(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${UrlRedaction.redact(generatedSQL.sql)}")
         try
           given monitor: QueryProgressMonitor = context.queryProgressMonitor
           val connector                       = activeDBConnector
 
-          val result =
-            connector.sqlConnector match
-              case Some(sc) =>
-                // Engines that execute over HTTP instead of JDBC (Trino) return rows as
-                // `Seq[Option[String]]` per column — no JDBC ResultSet, no `JDBCCodec`. DuckDB
-                // deliberately stays on the JDBC branch below even though it has a stateful
-                // `asSqlConnector` view: the cross-platform rows are varchar-coerced, and the
-                // JDBC path preserves typed values for `test _.rows` assertions and the web UI.
-                TableRows.fromCrossPlatformResult(sc.execute(generatedSQL.sql), config.rowLimit)
-              case None =>
-                sending(TestedError.Sent.Database) {
-                  connector.runQuery(generatedSQL.sql) { rs =>
-                    val metadata = rs.getMetaData
-                    val fields   =
-                      for i <- 1 to metadata.getColumnCount
-                      yield NamedType(
-                        Name.termName(metadata.getColumnName(i)),
-                        Try(DataType.parse(metadata.getColumnTypeName(i))).getOrElse {
-                          UnresolvedType(metadata.getColumnTypeName(i))
-                        }
-                      )
-                    val outputType = SchemaType(None, Name.NoTypeName, fields.toList)
-                    trace(outputType)
-
-                    val codec    = JDBCCodec(rs)
-                    val rowCodec = summon[Weaver[ListMap[String, Any]]]
-                    var rowCount = 0
-                    val it       = codec.mapMsgPackMapRows { msgpack =>
-                      if rowCount <= config.rowLimit then
-                        rowCodec.unweave(msgpack)
-                      else
-                        null
-                    }
-
-                    val rows = Seq.newBuilder[ListMap[String, Any]]
-                    while it.hasNext do
-                      val row = it.next()
-                      rowCount += 1
-                      if row != null && rowCount <= config.rowLimit then
-                        rows += row
-
-                    TableRows(outputType, rows.result(), rowCount, valueSource = ValueSource.Jdbc)
-                  }
-                }
-          result
+          sending(TestedError.Sent.Database) {
+            SqlTableRows.query(connector, generatedSQL.sql, config.rowLimit)
+          }
         catch
           case e: SQLException =>
             // Preserve existing error shape including the SQL text
@@ -816,3 +2539,30 @@ class QueryExecutor(
   end executeQueryPlan
 
 end QueryExecutor
+
+object QueryExecutor:
+  /**
+    * Wait before running a conflicting block again, for a random time whose bound doubles with each
+    * run, so that blocks on the same rows spread out. A cancel ends the wait and the query
+    */
+  private def waitBeforeRerun(rerun: Int): Unit =
+    val boundMicros = 500L << rerun.min(6)
+    try
+      Thread.sleep(
+        java
+          .time
+          .Duration
+          .ofNanos(java.util.concurrent.ThreadLocalRandom.current().nextLong(boundMicros) * 1000L)
+      )
+    catch
+      case _: InterruptedException =>
+        throw QueryCancel.cancelled()
+
+  /**
+    * Rows a statement may read from a Trino or Snowflake connector into the wvlet engine, unless
+    * the connector's profile entry sets `maxRemoteRows` (0 turns the limit off)
+    */
+  val defaultMaxRemoteRows: Long = 1000000L
+
+  /** Error messages count an input's rows up to this many */
+  val countedInputRows: Long = 1000000L

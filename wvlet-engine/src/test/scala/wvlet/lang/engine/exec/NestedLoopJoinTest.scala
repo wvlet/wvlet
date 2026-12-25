@@ -97,7 +97,7 @@ class NestedLoopJoinTest extends UniTest:
       (JoinKind.Anti, None, left, 0L)
     )
   do
-    test(s"should join ${kind} ${cond.map(_.sig).getOrElse("without a condition")}") {
+    test(s"should join ${kind} ${cond.map(_.display).getOrElse("without a condition")}") {
       drain(join(3000, 2000, cond, kind, schema))._1 shouldBe expected
     }
 

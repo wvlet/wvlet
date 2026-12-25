@@ -101,7 +101,7 @@ class StatsTest extends UniTest:
   private val k   = Column(ColumnId(7), "k", PType.Int64)
   private val eq3 =
     val e = Compare(CmpOp.Eq, ColRef(7, PType.Int64, "k"), Const(3L, PType.Int64))
-    JoinCondition(BExpr(e), Map(e.sig -> 1))
+    JoinCondition(BExpr(e), Map(e.id -> 1))
 
   test("estimate a read of a computed CTE from its result's statistics") {
     val ref = RuntimePlan.CTERef(Computed(Some(50), Some(4)), IndexedSeq(k))
@@ -147,7 +147,7 @@ class StatsTest extends UniTest:
     val dim   = RuntimePlan.Filter(
       RuntimePlan.CTERef(Computed(Some(1000), None), IndexedSeq(d)),
       BExpr(dimEq),
-      Map(dimEq.sig -> 1)
+      Map(dimEq.id -> 1)
     )
     RuntimePlan.Join(
       fact,

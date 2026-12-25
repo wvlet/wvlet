@@ -65,6 +65,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
         .withOtherEngines(false)
+        .copy(projectFolder = sourceFolder)
     )
     c.setDefaultCatalog(session.catalog)
     c.setDefaultSchema("main")
@@ -134,7 +135,7 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
         EditorResponse(status = "cancelled", outputs = outputs.toList)
       case NonFatal(e) =>
         val error = withLocation(
-          located.foldLeft(EditorOutput.error(e))(_ at _),
+          located.foldLeft(EditorOutput.error(e))(_.at(_)),
           docPath,
           current.orElse(position.map(p => startOfQueryAt(text, p).getOrElse(p)))
         )
@@ -174,7 +175,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
   private def otherUnits(docPath: String): List[CompilationUnit] = sourceFolder
     .toList
     .flatMap { folder =>
-      CompilationUnit.fromPath(folder) ++ CompilationUnit.fromCatalogPath(s"${folder}/catalog")
+      CompilationUnit.fromWorkFolder(folder) ++
+        CompilationUnit.fromCatalogPath(s"${folder}/catalog")
     }
     .distinctBy(_.sourceFile.file.path)
     .filterNot(u => EditorSession.samePath(u.sourceFile.file.path, docPath))
@@ -461,7 +463,6 @@ object EditorOutput:
   def of(result: QueryResult): Option[EditorOutput] =
     result match
       case t: TableRows =>
-        val rows = t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq))
         Some(
           EditorOutput(
             kind = "table",
@@ -470,7 +471,7 @@ object EditorOutput:
                 .fields
                 .map(f => EditorColumn(f.name.name, f.dataType.typeDescription, f.isNumeric))
                 .toList,
-            rows = rows.map(_.map(display).toList).toList,
+            rows = t.valueRows.map(_.map(display).toList).toList,
             rowCount = t.rowCountText,
             truncated = t.isTruncated
           )

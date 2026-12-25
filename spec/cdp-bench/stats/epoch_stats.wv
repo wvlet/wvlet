@@ -1,0 +1,97 @@
+-- ---------------------------------------------------------------------------------------------
+-- Statistics of an epoch, read from the tables after its journeys. The eager strategies append
+-- them every epoch (cdp_stats); the lazy one reads the model when it needs them.
+-- ---------------------------------------------------------------------------------------------
+
+model cdp_epoch_stats(at_epoch: int, at_cutoff: long) = {
+  from cdp.main.events
+  | agg _.count as value
+  | select at_epoch as epoch, 'events_total' as metric, value
+  concat {
+    from cdp.main.landing
+    | where arrival_sec <= at_cutoff
+    | agg _.count as value
+    | select at_epoch as epoch, 'arrivals_sealed' as metric, value
+  }
+  concat {
+    from cdp.main.events
+    | where is_late
+    | agg _.count as value
+    | select at_epoch as epoch, 'late_events' as metric, value
+  }
+  concat {
+    from cdp.main.cart_customers
+    | agg _.count as value
+    | select at_epoch as epoch, 'cart_customers' as metric, value
+  }
+  concat {
+    from cdp.main.journey_state
+    | group by state
+    | agg _.count as value
+    | select at_epoch as epoch, state as metric, value
+  }
+  concat {
+    from cdp.main.intents
+    | agg _.count as value
+    | select at_epoch as epoch, 'intents_total' as metric, value
+  }
+  concat {
+    from cdp.main.profiles
+    | agg _.count as value
+    | select at_epoch as epoch, 'profiles_total' as metric, value
+  }
+  concat {
+    from cdp_audience_names as n
+    | left join cdp.main.audience_members as a on n.audience = a.audience
+    | select n.audience as name, a.profile_id
+    | group by name
+    | agg profile_id.count as value
+    | select at_epoch as epoch, 'audience_' + name as metric, value
+  }
+  concat {
+    from cdp_audience_names as n
+    | left join cdp.main.audience_changes as c
+      on n.audience = c.audience and c.epoch = at_epoch and c.change = 'entered'
+    | select n.audience as name, c.profile_id
+    | group by name
+    | agg profile_id.count as value
+    | select at_epoch as epoch, 'audience_entered_' + name as metric, value
+  }
+  concat {
+    from cdp_audience_names as n
+    | left join cdp.main.audience_changes as c
+      on n.audience = c.audience and c.epoch = at_epoch and c.change = 'exited'
+    | select n.audience as name, c.profile_id
+    | group by name
+    | agg profile_id.count as value
+    | select at_epoch as epoch, 'audience_exited_' + name as metric, value
+  }
+  concat {
+    from cdp.main.identity_map
+    | agg _.count as value
+    | select at_epoch as epoch, 'identity_keys' as metric, value
+  }
+  concat {
+    from cdp.main.identity_map
+    | select distinct component_id
+    | agg _.count as value
+    | select at_epoch as epoch, 'identity_components' as metric, value
+  }
+  concat {
+    from cdp.main.recovery_state
+    | group by state
+    | agg _.count as value
+    | select at_epoch as epoch, 'recovery_' + state as metric, value
+  }
+  concat {
+    from cdp.main.recovery_intents
+    | group by status
+    | agg _.count as value
+    | select at_epoch as epoch, 'recovery_' + status as metric, value
+  }
+  concat {
+    from cdp.main.erasures
+    | agg _.count as value
+    | select at_epoch as epoch, 'erased_customers' as metric, value
+  }
+}

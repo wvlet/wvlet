@@ -33,6 +33,17 @@ from ddl3_accounts
 where id = 2
 test _.rows should be [[2, 'bobby', 'active']]
 
+-- Merge: when clauses decide what each row does, in order
+from [[1, 'alice', 'gone'], [3, 'carol', 'vip'], [4, 'dave', 'new']] as t(id, name, status)
+append to ddl3_accounts on id
+  when matched and new.status = 'gone' then delete
+  when matched then update status = new.status
+  when unmatched then insert
+
+from ddl3_accounts
+order by id
+test _.rows should be [[2, 'bobby', 'active'], [3, 'carol', 'vip'], [4, 'dave', 'new']]
+
 -- An unfiltered update touches every row
 from ddl3_accounts
 update status = 'archived'
@@ -42,3 +53,15 @@ where status = 'archived'
 test _.size should be 3
 
 drop table ddl3_accounts
+
+-- Updated columns whose names SQL has to quote
+from [[1, 10, 5, 0], [2, 20, 6, 0]] as t(id, `a b`, `order`, `Select`)
+save to ddl3_quoted
+
+from ddl3_quoted
+where id = 2
+update `a b` = 21, `order` = `order` + 1, `Select` = 7
+
+from ddl3_quoted
+order by id
+test _.rows should be [[1, 10, 5, 0], [2, 21, 7, 7]]

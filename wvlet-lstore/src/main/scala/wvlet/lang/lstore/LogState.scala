@@ -29,6 +29,12 @@ trait LogApplier:
     */
   def applyBatch(batch: LogBatch, seq: Long): Unit = batch.transactions.foreach(apply(_, seq))
 
+  /**
+    * Reads what applying the batch at `seq` needs, before it changes anything: a failure here
+    * leaves the state as it was, so the batch can be applied again
+    */
+  def prepare(batch: LogBatch, seq: Long): Unit = ()
+
 /**
   * The state replayed from a log. Batches are applied in seq order, and `appliedSeq` is published
   * only after every relation has the batch, so a reader that takes `appliedSeq` once and reads at
@@ -41,8 +47,31 @@ class LogState(applier: LogApplier):
   @volatile
   private var failure: Throwable = null
 
+  @volatile
+  private var lastTime = Long.MinValue
+
   /** The last seq whose batch is fully applied; 0 before the first batch */
   def appliedSeq: Long = applied
+
+  /** The time of the batch at [[appliedSeq]]; Long.MinValue before the first batch */
+  def appliedTimeMillis: Long = lastTime
+
+  /** Runs `body` while no batch is being applied */
+  def exclusive[A](body: => A): A = synchronized(body)
+
+  /**
+    * Starts the state at `seq`, whose batch had time `timeMillis`, after `load` filled every
+    * relation with the state at `seq` (a root). Only before any batch is applied
+    */
+  def adopt(seq: Long, timeMillis: Long)(load: => Unit): Unit = synchronized {
+    if applied != 0 || failure != null then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"A root can't be adopted after seq ${applied} is applied")
+    load
+    lastTime = timeMillis
+    applied = seq
+  }
 
   /**
     * Applies the batch at `seq` if it is the next one. Returns false when `seq` is already applied,
@@ -64,12 +93,14 @@ class LogState(applier: LogApplier):
         .UNEXPECTED_STATE
         .newException(s"Batch ${seq} applied before batch ${applied + 1}")
     else
+      applier.prepare(batch, seq)
       try
         applier.applyBatch(batch, seq)
       catch
         case e: Throwable =>
           failure = e
           throw e
+      lastTime = batch.timeMillis
       applied = seq
       true
   }

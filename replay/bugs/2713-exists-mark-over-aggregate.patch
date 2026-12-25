@@ -1,9 +1,9 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
-@@ -651,7 +651,7 @@
-     val outerSchema                = b.op(outer).schema
+@@ -932,7 +932,7 @@ trait PlannerSubqueries:
      val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
      val innerSchema                = b.op(inner).schema
+     checkExistsItems(sub, items, outerSchema)
 -    if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
 +    if false && alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
        return alwaysMarked(b, outer)

@@ -16,6 +16,7 @@ package wvlet.lang.compiler.typer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.MethodSymbolInfo
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.FunctionInliner
@@ -63,12 +64,43 @@ object TyperRules:
 
   /**
     * Catch-all rule so that the materialization above runs for expression classes that no dedicated
-    * typing rule matches
+    * typing rule matches. A type that follows from the children is set again on every pass, since a
+    * model's argument may have another type than the parameter it replaces
     */
   private def materializeStructuralTypeRules: PartialFunction[Expression, Expression] = {
     case e: Expression =>
+      e.refreshStructuralType()
       e
   }
+
+  /**
+    * The declared type of the enclosing model's or flow's parameter of the name, unknown for `any`.
+    * A flow has the parameters `run_time` and `run_date` without declaring them
+    */
+  private[compiler] def enclosingParameterType(name: Name)(using ctx: Context): Option[DataType] =
+    ctx
+      .outersIterator
+      .map(_.owner.tree)
+      .collectFirst {
+        case m: ModelDef =>
+          m.params.find(_.name == name).map(_.dataType)
+        case f: FlowDef =>
+          f.params.find(_.name == name).map(_.dataType).orElse(flowRunParameters.get(name.name))
+      }
+      .flatten
+      .map {
+        case DataType.AnyType =>
+          // The argument decides the type
+          DataType.UnknownType
+        case t =>
+          t
+      }
+
+  // As FlowExecutor.runTimeBindings binds them
+  private val flowRunParameters: Map[String, DataType] = Map(
+    "run_time" -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false),
+    "run_date" -> DataType.StringType
+  )
 
   /**
     * All typing rules for relations. Sets tpe field from relationType.
@@ -80,7 +112,7 @@ object TyperRules:
     */
   def literalRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case lit: LongLiteral =>
-      lit.tpe = LongType
+      lit.tpe = lit.integerType
       lit
 
     case lit: DoubleLiteral =>
@@ -137,38 +169,24 @@ object TyperRules:
             case _ =>
               false
         )
-      // Only types of values: a null, any, or an unbound A says no more than the argument does
-      def hasKnownType(t: DataType): Boolean =
-        t match
-          case AnyType | NullType =>
-            false
-          case _: PrimitiveType | _: DecimalType | _: TimestampType =>
-            t.isResolved
-          case ArrayType(elemType) =>
-            hasKnownType(elemType)
-          case FixedSizeArrayType(elemType, _) =>
-            hasKnownType(elemType)
-          case MapType(keyType, valueType) =>
-            hasKnownType(keyType) && hasKnownType(valueType)
-          case _ =>
-            false
+      def modelParam: Option[DataType]    = enclosingParameterType(id.toTermName)
+      def columnOrParam: Option[DataType] = inputColumn.map(_.dataType).orElse(modelParam)
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
-          val shadowingColumn =
-            if isFunctionDef(sym) then
-              inputColumn
-            else if isModelArgument(sym) then
-              // Whatever the parameters of the models that read this one are called
-              inputColumn.filter(c => hasKnownType(c.dataType))
+          val shadowingType =
+            if isFunctionDef(sym) || isModelArgument(sym) then
+              // GenSQL rejects a model's parameter named like a column of its input, so an argument
+              // seen beside a column belongs to a model that reads this one, which mustn't type it
+              columnOrParam
+            else if sym.tree.isInstanceOf[ValDef] then
+              modelParam
             else
               None
-          shadowingColumn match
-            case Some(column) =>
-              // A column of the input relation shadows a function definition of the same
-              // name: a bare identifier in a query denotes the column (function calls use
-              // parentheses), so an imported engine function named like a column (e.g. age)
-              // must not steal its typing
-              id.tpe = column.dataType
+          shadowingType match
+            case Some(tpe) =>
+              // A bare identifier denotes the column or the parameter, not a function of the same
+              // name, such as an imported engine function named like a column (e.g. age)
+              id.tpe = tpe
               id
             case None =>
               id.symbol = sym // Attach symbol for named reference
@@ -188,10 +206,9 @@ object TyperRules:
               id
 
         case None =>
-          // Check input relation for column
-          inputColumn match
-            case Some(field) =>
-              id.tpe = field.dataType
+          columnOrParam match
+            case Some(tpe) =>
+              id.tpe = tpe
               id
             case None =>
               // Unresolved identifier
@@ -210,7 +227,13 @@ object TyperRules:
       op.tpe = unaryType(op.child.tpe)
       op
     case op: ArithmeticBinaryExpr =>
-      op.tpe = arithmeticType(op.exprType, op.left.tpe, op.right.tpe)
+      op.tpe = arithmeticType(
+        op.exprType,
+        op.left.tpe,
+        op.right.tpe,
+        ctx.compilationUnit.isSQL,
+        ctx.dbType.hasExactDivision
+      )
       op
     case op: Eq =>
       op.tpe = equalityType(op.left.tpe, op.right.tpe)
@@ -247,10 +270,17 @@ object TyperRules:
     * The result type of an arithmetic binary expression `leftTpe op rightTpe`. The stages run in a
     * fixed order so that no later rule can hide an earlier one: operand errors propagate, then an
     * operand that is not typed yet defers the result, and only then do the value rules apply. The
-    * Lean model proves that the result does not depend on operand order and that numeric arithmetic
-    * types as [[TypeInference.unify]]
+    * Lean model proves that the result does not depend on operand order, except for subtraction and
+    * division, and that numeric arithmetic types as [[TypeInference.unify]], but for an exact `/`
+    * ([[DBType.hasExactDivision]]), which is a floating-point number
     */
-  def arithmeticType(op: BinaryExprType, leftTpe: Type, rightTpe: Type): Type =
+  def arithmeticType(
+      op: BinaryExprType,
+      leftTpe: Type,
+      rightTpe: Type,
+      sql: Boolean = false,
+      exactDivision: Boolean = false
+  ): Type =
     (op, leftTpe, rightTpe) match
       // Propagate operand errors
       case (_, e: ErrorType, _) =>
@@ -261,23 +291,119 @@ object TyperRules:
       // symbol rather than a value type) - defer
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
+      // SQL's + has no string concatenation, as in DuckDB
+      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) if sql =>
+        ErrorType(
+          s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}: cast the text, or concatenate with concat()"
+        )
+      // A date or a timestamp takes an interval or days, never a string to concatenate
+      case (BinaryExprType.Add, l, StringType) if isInstant(l) =>
+        ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+      case (BinaryExprType.Add, StringType, r) if isInstant(r) =>
+        ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+      case (BinaryExprType.Divide, l, r)
+          if exactDivision && isNumberOrNull(l) && isNumberOrNull(r) =>
+        if (l == FloatType || r == FloatType) && l != DoubleType && r != DoubleType then
+          FloatType
+        else
+          DoubleType
+      case (_, l, r) =>
+        temporalType(op, l, r).getOrElse(otherArithmeticType(op, l, r))
+
+  private def otherArithmeticType(op: BinaryExprType, leftTpe: Type, rightTpe: Type): Type =
+    (op, leftTpe, rightTpe) match
       // Numeric arithmetic promotes to the wider type; NULL takes the other operand's type
       case (_, l, r) if isNumericOrNull(l) && isNumericOrNull(r) =>
         TypeInference.unify(l, r)
       // Decimal arithmetic: the smallest decimal holding both operands
       case (_, l: DecimalType, r: DecimalType) =>
         decimalLub(l, r)
+      // FLOAT with a decimal stays FLOAT (32-bit), as in DuckDB
+      case (_, _: DecimalType, FloatType) | (_, FloatType, _: DecimalType) =>
+        FloatType
+      case (_, _: DecimalType, DoubleType) | (_, DoubleType, _: DecimalType) =>
+        DoubleType
       case (_, d: DecimalType, r) if isNumericOrNull(r) =>
         d
       case (_, l, d: DecimalType) if isNumericOrNull(l) =>
         d
-      // String concatenation for Add: a string operand absorbs the other side, which is
+      // A flow's string concatenation for Add: a string operand absorbs the other side, which is
       // coerced to string (see RewriteExpr.RewriteStringConcat)
       case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) =>
         StringType
       // Type error between two resolved, incompatible operand types
       case _ =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+
+  private def isInstant(t: Type): Boolean =
+    t match
+      case DateType | TimestampType(TimestampField.TIMESTAMP, _, _) =>
+        true
+      case _ =>
+        false
+
+  /** A time of day without a time zone, of any precision */
+  private def isTime(t: Type): Boolean =
+    t match
+      case TimestampType(TimestampField.TIME, false, _) =>
+        true
+      case _ =>
+        false
+
+  private def isTemporal(t: Type): Boolean = isInstant(t) || isTime(t) || t == DurationType
+
+  private def isNumberOrNull(t: Type): Boolean = t.isInstanceOf[DecimalType] || isNumericOrNull(t)
+
+  private def isDays(t: Type): Boolean = t == IntType || t == LongType
+
+  private val plainTimestamp: Type = TimestampType(TimestampField.TIMESTAMP, withTimeZone = false)
+
+  /**
+    * Date arithmetic: days added to a date, the days between two dates, the duration between two
+    * points in time, durations added to them and to a time of day, the timestamp of a date and a
+    * time, and durations scaled by a number. NULL takes the other operand's type
+    */
+  private def temporalType(op: BinaryExprType, l: Type, r: Type): Option[Type] =
+    val add                        = op == BinaryExprType.Add
+    val sub                        = op == BinaryExprType.Subtract
+    def isNumber(t: Type): Boolean = isNumberOrNull(t) && t != NullType
+    if op == BinaryExprType.Multiply &&
+      (l == DurationType && isNumber(r) || isNumber(l) && r == DurationType)
+    then
+      Some(DurationType)
+    else if op == BinaryExprType.Divide && l == DurationType && isNumber(r) then
+      Some(DurationType)
+    else if !add && !sub then
+      None
+    else if l == NullType && isTemporal(r) then
+      Some(r)
+    else if r == NullType && isTemporal(l) then
+      Some(l)
+    else if l == DateType && isDays(r) || add && isDays(l) && r == DateType then
+      Some(DateType)
+    else if sub && l == DateType && r == DateType then
+      Some(LongType)
+    else if sub && isInstant(l) && isInstant(r) then
+      Some(DurationType)
+    else if isInstant(l) && r == DurationType || add && l == DurationType && isInstant(r) then
+      Seq(l, r)
+        .collectFirst { case t: TimestampType =>
+          t
+        }
+        .orElse(Some(plainTimestamp))
+    else if l == DurationType && r == DurationType then
+      Some(DurationType)
+    else if isTime(l) && r == DurationType then
+      Some(l)
+    else if add && l == DurationType && isTime(r) then
+      Some(r)
+    else if add && (l == DateType && isTime(r) || isTime(l) && r == DateType) then
+      Some(plainTimestamp)
+    else
+      None
+    end if
+
+  end temporalType
 
   /**
     * The largest decimal precision of the supported engines
@@ -341,6 +467,13 @@ object TyperRules:
       // String comparisons
       case (StringType, StringType) =>
         BooleanType
+      // Dates and timestamps compare with each other, and like times with strings that hold them
+      case (l, r) if isInstant(l) && isInstant(r) =>
+        BooleanType
+      case (l, StringType) if isInstant(l) || isTime(l) =>
+        BooleanType
+      case (StringType, r) if isInstant(r) || isTime(r) =>
+        BooleanType
       // Same types (for custom types that support ordering)
       case (l, r) if l == r && l != BooleanType =>
         BooleanType
@@ -385,7 +518,7 @@ object TyperRules:
   }
 
   /**
-    * Rules for typing Case/When expressions
+    * Rules for typing Case/When and if expressions
     */
   def caseExprRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case caseExpr: CaseExpr =>
@@ -404,6 +537,11 @@ object TyperRules:
         caseExpr.tpe = commonType
 
       caseExpr
+    case ifExpr: IfExpr =>
+      val branches = List(ifExpr.onTrue.tpe, ifExpr.onFalse.tpe).filter(_ != NoType)
+      if branches.nonEmpty then
+        ifExpr.tpe = findCommonType(branches)
+      ifExpr
   }
 
   /**
@@ -453,6 +591,14 @@ object TyperRules:
     case dotRef: DotRef =>
       val qualifierType =
         (dotRef.qualifier, dotRef.qualifier.tpe) match
+          case (row: ContextInputRef, _: ErrorType) =>
+            // `_.x` is the column x of the input row
+            List(row.dataType, ctx.inputType)
+              .collectFirst {
+                case r: RelationType if r.fields.exists(_.name.name == dotRef.name.leafName) =>
+                  r
+              }
+              .getOrElse(row.tpe)
           case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
             // Not a column: the qualifier may name a relation in the input, which hides a function
             RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
@@ -470,6 +616,17 @@ object TyperRules:
           case _: WvletLangException =>
             None
 
+      // `t.s` of `from x as t`, where x also has a column t
+      def relationColumn: Option[DataType] =
+        dotRef.qualifier match
+          case id: Identifier =>
+            RelationType
+              .findRelation(ctx.inputType, id.unquotedValue)
+              .flatMap(_.fields.find(_.name.name == fieldName))
+              .map(_.dataType)
+          case _ =>
+            None
+
       qualifierType match
         case schema: RelationType =>
           // Look up field in schema
@@ -480,6 +637,9 @@ object TyperRules:
               dotRef.tpe = methodReturnType.getOrElse(
                 ErrorType(s"Field $fieldName not found in schema")
               )
+
+        case r: DataType.RecordType if r.fieldType(fieldName).isDefined =>
+          dotRef.tpe = relationColumn.orElse(r.fieldType(fieldName)).get
 
         case NoType =>
           // Qualifier not typed yet; a method reference may still resolve from the legacy
@@ -494,9 +654,10 @@ object TyperRules:
 
         case _ =>
           // A non-schema qualifier supports method references (e.g. primitive methods)
-          dotRef.tpe = methodReturnType.getOrElse(
-            ErrorType(s"Type ${qualifierType} does not support field access via '.'")
-          )
+          dotRef.tpe = methodReturnType
+            .orElse(relationColumn)
+            .getOrElse(ErrorType(s"Type ${qualifierType} does not support field access via '.'"))
+      end match
 
       dotRef
   }
@@ -524,6 +685,20 @@ object TyperRules:
             BuiltinFunctions.returnTypeOf(d.name.leafName, funcApply.args)
           case _ =>
             None
+
+      // A column or a parameter of the function's name doesn't hide it in a call
+      funcApply.base match
+        case id: Identifier if id.tpe.isInstanceOf[DataType] =>
+          ctx
+            .findSymbolByName(id.toTermName)
+            .filterNot(_.isCompleting)
+            .map(_.symbolInfo)
+            .foreach {
+              case m: MethodSymbolInfo =>
+                id.tpe = m.ft
+              case _ =>
+            }
+        case _ =>
 
       // The type of a function application is the function's return type
       funcApply.base.tpe match

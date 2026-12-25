@@ -43,10 +43,15 @@ object WvletREPLMain extends LogSupport:
   def main(argLine: String): Unit     = wrap(launcher.execute(argLine))
 
 @command(usage = "wv [options]", description = "Wvlet REPL (an alias of wvlet repl)")
-class WvletREPLMain(cliOption: WvletCliGlobalOption, replOpts: WvletREPLOption) extends LogSupport:
+class WvletREPLMain(
+    cliOption: WvletCliGlobalOption,
+    replOpts: WvletREPLOption,
+    udfOpts: WvletUdfOption = WvletUdfOption()
+) extends LogSupport:
 
   @command(description = "Start REPL shell", isDefault = true)
   def repl(): Unit =
+    udfOpts.configure()
     val inputScripts = replOpts.inputScripts
     replDesign(isInteractive = inputScripts.isEmpty).build[WvletREPL] { repl =>
       repl.start(inputScripts)
@@ -80,7 +85,7 @@ class WvletREPLMain(cliOption: WvletCliGlobalOption, replOpts: WvletREPLOption) 
     terminalDesign
       .bindProvider[WvletScriptRunner, REPLTerminal, WvletREPL] {
         (runner: WvletScriptRunner, terminal: REPLTerminal) =>
-          WvletREPL(runner, terminal)
+          WvletREPL(runner, terminal, replOpts.timeoutMillis)
       }
       .bindInstance[Profile](currentProfile)
       .bindInstance[WorkEnv](WorkEnv(path = replOpts.workFolder, logLevel = cliOption.logLevel))
@@ -101,7 +106,7 @@ class WvletREPLMain(cliOption: WvletCliGlobalOption, replOpts: WvletREPLOption) 
             currentProfile,
             workEnv,
             QueryExecutorConfig().withItemStore(itemStore)
-          )
+          ).setGroupPreview(true)
       }
       .bindInstance[WvletScriptRunnerConfig](
         WvletScriptRunnerConfig(

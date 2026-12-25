@@ -58,9 +58,59 @@ class TyperDiagnosticsTest extends UniTest:
     compileErrors("select 'v=' + 42 as v") shouldBe Nil
   }
 
+  test("type date and timestamp arithmetic and comparisons") {
+    val d  = "date '2024-01-02'"
+    val ts = "timestamp '2024-01-02 03:04:05'"
+    val i  = "interval '1' day"
+    Seq(
+      s"${d} + 5",
+      s"5 + ${d}",
+      s"${d} - 5",
+      s"${d} - ${d}",
+      s"${ts} - ${ts}",
+      s"${d} - ${ts}",
+      s"${d} + ${i}",
+      s"${ts} - ${i}",
+      s"${i} + ${ts}",
+      s"${d} > '2024-01-01'",
+      s"'2024-01-01' <= ${ts}",
+      s"${d} < ${ts}",
+      s"(${ts} - ${ts}) + ${i}",
+      s"${d} + ${i} * 2",
+      s"${ts} - 1.5 * ${i}",
+      s"${d} - ${i} / 2"
+    ).foreach { e =>
+      (e, compileSqlErrors(s"select ${e} as v")) shouldBe (e, Nil)
+    }
+  }
+
+  test("report date and timestamp arithmetic that no engine has") {
+    val d  = "date '2024-01-02'"
+    val ts = "timestamp '2024-01-02 03:04:05'"
+    val i  = "interval '1' day"
+    Seq(
+      s"${d} * 2",
+      s"${d} > 5",
+      s"${ts} + 5",
+      s"${d} + ${d}",
+      s"5 - ${d}",
+      s"${ts} / 2",
+      // A date plus an interval is a timestamp
+      s"(${d} + ${i}) * 2"
+    ).foreach { e =>
+      val mismatches = compileSqlErrors(s"select ${e} as v").collect { case t: TypeMismatch =>
+        t
+      }
+      (e, mismatches.nonEmpty) shouldBe (e, true)
+    }
+  }
+
   test("not report mismatches for unresolved operands") {
     // unknown_col cannot resolve, so the arithmetic and comparison must stay silent
-    compileErrors("from [[1]] as t(id) | where unknown_col + 1 > 2") shouldBe Nil
+    // about types. The missing column itself is a warning
+    compileErrors("from [[1]] as t(id) | where unknown_col + 1 > 2").map(e =>
+      (e.severity, e.message)
+    ) shouldBe List((TyperError.Severity.Warning, "Column not found: unknown_col (available: id)"))
   }
 
   test("report type mismatches with error severity") {

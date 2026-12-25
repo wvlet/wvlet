@@ -1,9 +1,15 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
+import wvlet.lang.server.auth.Authenticator
+import wvlet.uni.http.RequestAttributes
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
+import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryDetailRequest
+import wvlet.lang.api.v1.query.QueryList
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryStatus
@@ -66,7 +72,14 @@ class QueryMonitorTest extends UniTest:
   )
 
   private val service = QueryService(duckdbSessions)
-  private val api     = FrontendApiImpl(service, workEnv)
+  private val impl    = FrontendApiImpl(service, workEnv, ServerCluster(None))
+
+  // The calls as the RPC dispatcher makes them on a server without authenticators
+  private object api:
+    private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+    def listQueries(r: QueryListRequest): QueryList        = impl.listQueries(r, admin)
+    def getQueryDetail(r: QueryDetailRequest): QueryDetail = impl.getQueryDetail(r, admin)
+    def getClusterInfo                                     = impl.getClusterInfo
 
   override def afterAll: Unit =
     service.close()

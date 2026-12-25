@@ -14,6 +14,7 @@
 package wvlet.lang.engine.expr
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -115,10 +116,12 @@ class SelectionTest extends UniTest:
     val batch = Batch(Array(IntVec(PType.Int32, Array(0, 1, 2, 0), null)), 4)
     val cond  = AndExpr(Compare(CmpOp.Gt, a, int(0)), failsOnZero)
     selected(cond, batch, reorder = true) shouldBe Seq(1, 2)
-    // Over the whole batch, the row function sees the zeros
-    intercept[Exception] {
-      cond.eval(batch)
+    // The row function alone fails on the zeros, which AND guards
+    intercept[WvletLangException] {
+      failsOnZero.eval(batch)
     }
+    val v = Kernels.asBool(cond.eval(batch))
+    (0 until 4).map(v.get) shouldBe Seq(false, true, true, false)
   }
 
   test("should not evaluate a disjunct on rows an earlier disjunct accepted") {

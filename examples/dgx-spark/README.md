@@ -7,6 +7,7 @@ Baseline for the GPU executor plan in [`plans/2026-11-24-gpu-engine-executor.md`
 - On the Spark: `./run_bench.sh 10` (scale factor 10, 3 iterations, all 22 queries).
 - From a laptop: `HOST=spark ./run_bench.sh 10` copies this folder to `~/wvlet-gpu-bench/scripts` and runs it there.
 - Arguments: `./run_bench.sh <sf> <iterations> <queries>`, e.g. `./run_bench.sh 10 5 1,6,14`.
+- With `WVLET_REPO=<wvlet checkout on the Spark>`, it also runs Wvlet's engine with and without the GPU on the same files: `engine-bench tpch --gpu --ab gpu_offload` from `./sbt engineGpu/pack` in that checkout, written to `results/.../wvlet/`.
 - Requirements: an NVIDIA driver (CUDA 12 or 13), `python3` with `venv`, io_uring enabled, and network access to install `duckdb==2.0.1` and the `sirius` extension (~700 MB, on first `LOAD`).
 
 ## What it does
@@ -57,7 +58,7 @@ Same setup, with [`sirius-sf100.yaml`](sirius-sf100.yaml) (70% of memory for the
 | DuckDB + Sirius, pinned | 0.92 | 3.53 | 3.8x |
 | DuckDB + Sirius, reading Parquet per query | 10.31 | 3.53 | 0.34x |
 
-- The best hot runs add up to 0.81 s for Sirius pinned (0.82 s on 2026-11-24) and 3.29 s for its DuckDB run. With `WVLET_ENGINE_BENCH_AB=gpu_offload` (best of 7), the engine takes 0.61 s with the GPU and 3.37 s without.
+- The best hot runs add up to 0.81 s for Sirius pinned (0.82 s on 2026-11-24) and 3.29 s for its DuckDB run. With `engine-bench --ab gpu_offload` (best of 7), the engine takes 0.61 s with the GPU and 3.37 s without.
 - `coalesce` on the GPU (#2717) brings q13's top projection back to the GPU: q13 takes 0.58-0.61x the time, and the suite 0.93x. With it, `outer_count_pushdown` (#2641), which added the `coalesce`, makes q13 0.73x.
 - All 22 queries offload. With the declared keys, the window parts of q2 and q17 (and a cross join of q2) run on the CPU. Row contents match DuckDB's on all 22 (q11 orders ties differently).
 - Compare the Wvlet and Sirius rows only roughly: the Wvlet rows include reading every result row and their DuckDB run uses the benchmark's settings (footer cache, no insertion order), while the Sirius rows time `execute()` only, against DuckDB's defaults.
@@ -100,21 +101,21 @@ History, best of 3 hot runs on 2026-11-24, against 3.43 s for DuckDB on the CPU 
 - Since #2366, q1 went from 127 to 67-70 ms. The filter that keeps 59M of 60M rows became a group key instead of a copy, `avg` became an exact sum and count, and its string keys group on dictionary codes. q18 went from 65 to 45 ms with a sorted group-by on `l_orderkey`, and q6 and q12 dropped 4-7 ms each from filter comparisons fused into one cudf AST kernel. The CPU engine's 7.98 s is from the same JVM as this GPU run.
 - The gains over the first version came from DECIMAL64 arithmetic and sums chosen by the data's value bounds, filtering join inputs by the other side's keys, predicates implied by OR filters, pruning unread join columns, and bringing q13, q16, and q22 onto the GPU. The CPU engine's 7.56 s comes from the same JVM as the GPU run and includes later CPU engine changes (#2364, #2365); the earlier 10.99 s came from a separate run.
 - Results match DuckDB on spec/tpch and at SF10 (`WVLET_GPU_TEST_DATA=target/tpch-sf10 ./sbt "engineGpu/testOnly *GpuTPCHTest"`).
-- Each optimization is a `GpuFeature`: `WVLET_GPU_DISABLE=<name>,...` turns features off, and `WVLET_GPU_BENCH_AB=<name>,...` compares them on and off in one JVM. `WVLET_GPU_PROFILE=1` logs the device time of each plan node.
+- Each optimization is a `GpuFeature`: `WVLET_GPU_DISABLE=<name>,...` turns features off, and `engine-bench tpch --gpu-ab <name>,...` compares them on and off in one JVM. `WVLET_GPU_PROFILE=1` logs the device time of each plan node.
 
 ### SF100 (2026-11-24)
 
 The same bench at SF100, GPU on and off in one JVM, best of 2 hot runs:
 
 ```sh
-WVLET_GPU_TEST_HEAP=28g WVLET_ENGINE_BENCH_SF=100 WVLET_ENGINE_BENCH_RUNS=2 \
-  WVLET_GPU_POOL_FRACTION=0.7 WVLET_GPU_CACHE_FRACTION=0.6 WVLET_ENGINE_BENCH_TIMEOUT=900 \
-  WVLET_ENGINE_BENCH_AB=gpu_offload ./sbt "engineGpu/testOnly *GpuTPCHBench"
+WVLET_GPU_POOL_FRACTION=0.7 WVLET_GPU_CACHE_FRACTION=0.6 \
+  wvlet-engine-gpu/target/pack/bin/engine-bench tpch --sf 100 --runs 2 --heap 28g --timeout 900 \
+  --gpu --ab gpu_offload
 ```
 
 - All 22 queries run on the GPU, with row counts matching the CPU engine and no CPU fallback: 9.17 s against 99.3 s on the CPU engine (10.8x), and 5.10 s for DuckDB + Sirius with pinned tables (DuckDB on the CPU: 25.94 s).
 - Faster than Sirius pinned on q2, q18, q20, and q22, and within 10% on q21. The largest gaps are q1 (1.41 vs 0.58 s), q13 (1.18 vs 0.35 s), q19 (0.74 vs 0.13 s), and q12 (0.65 vs 0.14 s): they stream lineitem or orders through the GPU in 32M-row ranges, because their columns don't fit in the pool whole or their strings exceed cudf's 2 GB column limit. See [the design](../../design/engine.md#accelerators-gpu-offload).
-- Before chunked scans, q1, q12, q13, and q19 failed on the device and then ran on the CPU (17-37 s each), and q7, q18, and q19 ran out of the CPU engine's 16 GB heap. `WVLET_GPU_TEST_HEAP=28g` sets the test JVM's heap; with the pool at 0.7 of free memory (74 GiB), both fit in the GB10's 128 GB.
+- Before chunked scans, q1, q12, q13, and q19 failed on the device and then ran on the CPU (17-37 s each), and q7, q18, and q19 ran out of the CPU engine's 16 GB heap. `--heap 28g` sets the JVM's heap; with the pool at 0.7 of free memory (74 GiB), both fit in the GB10's 128 GB.
 
 | query | Wvlet engine + GPU (ms) | Wvlet engine, CPU (ms) | DuckDB + Sirius, pinned (ms) |
 | --- | ---: | ---: | ---: |
@@ -142,16 +143,19 @@ WVLET_GPU_TEST_HEAP=28g WVLET_ENGINE_BENCH_SF=100 WVLET_ENGINE_BENCH_RUNS=2 \
 | q22 | 106 | 1,265 | 127 |
 | **total** | **9.17 s** | 99.3 s | 5.10 s |
 
-To run it on a Spark (JDK 17+ and this repository checked out there):
+To run it on a Spark (JDK 24+ and this repository checked out there):
 
 ```sh
 ln -s ~/wvlet-gpu-bench/tpch-sf10 target/tpch-sf10     # or let the bench generate it
 ./sbt "engineGpu/testOnly *GpuTPCHTest"                # conformance, with the GPU subtrees per query
-WVLET_ENGINE_BENCH_SF=10 WVLET_ENGINE_BENCH_RUNS=3 WVLET_ENGINE_BENCH_AB=gpu_offload \
-  ./sbt "engineGpu/testOnly *GpuTPCHBench"             # writes target/engine-bench/tpch-gpu-sf10-ab.tsv
+./sbt engineGpu/pack
+wvlet-engine-gpu/target/pack/bin/engine-bench tpch --sf 10 --runs 3 --gpu --ab gpu_offload
+                                                       # writes target/engine-bench/tpch-gpu-sf10-ab.tsv
 ```
 
-`CUDF_CLASSIFIER` picks the cudf build (default `cuda13-arm64`; `cuda12` for x86_64 with CUDA 12). `WVLET_GPU_POOL_FRACTION` (default 0.8 of free device memory) and `WVLET_GPU_CACHE_FRACTION` (default 0.5 of the pool) size the memory pool and the column cache. `WVLET_GPU_STREAM_ROWS` (default 100M), `WVLET_GPU_STREAM_FRACTION` (default 0.9), and `WVLET_GPU_CHUNK_ROWS` (default 32M) decide which scans stream and how many rows each range has.
+`WVLET_REPO=<this checkout> ./run_bench.sh 10` runs the same command after DuckDB and Sirius, on their data (see [Run](#run)).
+
+`CUDF_CLASSIFIER` picks the cudf build (default `cuda13-arm64`; `cuda12` for x86_64 with CUDA 12). The `WVLET_GPU_*` variables are the GPU executor's runtime settings, which the CLI reads too, so they stay environment variables. `WVLET_GPU_POOL_FRACTION` (default 0.8 of free device memory) and `WVLET_GPU_CACHE_FRACTION` (default 0.5 of the pool) size the memory pool and the column cache. `WVLET_GPU_STREAM_ROWS` (default 100M), `WVLET_GPU_STREAM_FRACTION` (default 0.9), and `WVLET_GPU_CHUNK_ROWS` (default 32M) decide which scans stream and how many rows each range has.
 
 ## GB10 notes
 

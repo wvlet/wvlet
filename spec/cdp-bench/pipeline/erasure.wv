@@ -1,0 +1,22 @@
+-- ---------------------------------------------------------------------------------------------
+-- Erasure: a customer's first deletion request, received at erased_sec, erases the records
+-- received at or before it: its CRM record, its attribute updates, its event deliveries, and the
+-- anonymous deliveries of the devices it was seen on in those deliveries. Later records are kept.
+-- Every strategy runs cdp_erasure first; inputs stay as they are, and readers leave the erased
+-- records out by the erasures ledger.
+-- ---------------------------------------------------------------------------------------------
+
+-- The epoch's erasures (batch_erasures), added to the ledger of every erasure so far (erasures)
+flow cdp_erasure(prev_cutoff: long, cutoff: long) = {
+  stage requests = from cdp.main.deletion_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | group by customer_id
+    | agg arrival_sec.min as erased_sec
+  stage prior = from cdp.main.erasures
+  stage first_requests = from requests as q
+    | left join prior as p on q.customer_id = p.customer_id
+    | where p.customer_id is null
+    | select q.customer_id, q.erased_sec
+  stage publish_batch = from first_requests save to cdp.main.batch_erasures
+  stage publish_ledger = from first_requests append to cdp.main.erasures
+}

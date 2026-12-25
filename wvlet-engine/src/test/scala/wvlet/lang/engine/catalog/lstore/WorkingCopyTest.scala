@@ -1,0 +1,395 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
+import wvlet.lang.engine.catalog.lstore.WorkingCopy.*
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+import java.nio.charset.StandardCharsets
+
+class WorkingCopyTest extends UniTest:
+  private val base = s"target/working-copy/${System.nanoTime()}"
+  private var n    = 0
+
+  // A database with workspace docs holding a.md, notes/b.md, and img.png
+  private def database(): String =
+    n += 1
+    val root = s"${base}/db${n}"
+    FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
+    val w = LogWarehouse(root)
+    w.createWorkspace("docs", Map.empty, ifNotExists = false)
+    w.putFiles(
+      "docs",
+      Seq(
+        upload("a.md", "one\ntwo\nthree\nfour\nfive\n"),
+        upload("notes/b.md", "# B\n"),
+        Upload("img.png", Array[Byte](1, 2, 3))
+      ),
+      Some("first")
+    )
+    root
+
+  private def upload(path: String, s: String): Upload = Upload(
+    path,
+    s.getBytes(StandardCharsets.UTF_8)
+  )
+
+  // Another writer of the database
+  private def writer(root: String): LogWarehouse = new LogWarehouse(root, LogWarehouse.open(root))
+
+  private def folder(): IOPath = IOPath.parse(s"${base}/wc${n}-${System.nanoTime()}")
+
+  private def read(dir: IOPath, path: String): String = FileSystem.readString(dir / path)
+
+  private def write(dir: IOPath, path: String, s: String): Unit = FileSystem.writeString(
+    dir / path,
+    s
+  )
+
+  private def headText(root: String, path: String): String =
+    val w = writer(root)
+    String(w.readFile("docs", path, w.catalog.head)._2, StandardCharsets.UTF_8)
+
+  test("should clone a workspace's files and metadata") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    read(dir, "a.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    read(dir, "notes/b.md") shouldBe "# B\n"
+    FileSystem.readBytes(dir / "img.png").toSeq shouldBe Seq[Byte](1, 2, 3)
+    FileSystem.isFile(dir / ".wvlet/workspace.json") shouldBe true
+    wc.status().changes shouldBe Nil
+    wc.base shouldBe writer(root).catalog.head
+    // Opening from a subfolder finds the working copy
+    WorkingCopy.open(dir / "notes").status().changes shouldBe Nil
+    intercept[WvletLangException](WorkingCopy.clone(root, "docs", dir)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should show local changes and commit them as one commit") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "one\nTWO\nthree\nfour\nfive\n")
+    write(dir, "c.md", "new\n")
+    FileSystem.delete(dir / "notes/b.md")
+    wc.status().changes shouldBe
+      Seq(
+        Change("a.md", ChangeKind.Modified),
+        Change("c.md", ChangeKind.Added),
+        Change("notes/b.md", ChangeKind.Deleted)
+      )
+    val d = wc.diff()
+    d shouldContain "--- a/a.md\n+++ b/a.md\n@@ -1,5 +1,5 @@\n one\n-two\n+TWO\n"
+    d shouldContain "--- /dev/null\n+++ b/c.md\n@@ -0,0 +1 @@\n+new\n"
+    d shouldContain "--- a/notes/b.md\n+++ /dev/null\n"
+    wc.diff(Seq("c.md")) shouldNotContain "a.md"
+    val r = wc.commit(Some("edit"))
+    r.version shouldBe Some(writer(root).catalog.head)
+    r.committed.size shouldBe 3
+    wc.status().changes shouldBe Nil
+    wc.base shouldBe r.version.get
+    headText(root, "a.md") shouldBe "one\nTWO\nthree\nfour\nfive\n"
+    wc.commit(Some("again")).version shouldBe None
+    val log = writer(root).workspaceLog("docs", "log")
+    log.scan(wvlet.lang.engine.catalog.ScanSpec()).toSeq.map(_.size).sum shouldBe 2
+  }
+
+  test("should bring other writers' changes of untouched paths into the folder on commit") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(upload("notes/b.md", "# B2\n"), upload("d.md", "d\n")))
+    write(dir, "a.md", "local\n")
+    val r = wc.commit(Some("mine"))
+    r.updated shouldBe Seq("d.md", "notes/b.md")
+    read(dir, "notes/b.md") shouldBe "# B2\n"
+    read(dir, "d.md") shouldBe "d\n"
+    wc.status().changes shouldBe Nil
+    wc.base shouldBe r.version.get
+  }
+
+  test("should refuse a commit of a path another writer changed, and merge it on pull") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(upload("a.md", "one\ntwo\nthree\nfour\nFIVE\n")))
+    write(dir, "a.md", "ONE\ntwo\nthree\nfour\nfive\n")
+    val e = intercept[WvletLangException](wc.commit(Some("mine")))
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    e.getMessage shouldContain "a.md"
+    e.getMessage shouldContain "pull"
+    val p = wc.pull()
+    p.merged shouldBe Seq("a.md")
+    p.conflicts shouldBe Nil
+    read(dir, "a.md") shouldBe "ONE\ntwo\nthree\nfour\nFIVE\n"
+    wc.status().changes shouldBe Seq(Change("a.md", ChangeKind.Modified))
+    wc.commit(Some("mine")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "ONE\ntwo\nthree\nfour\nFIVE\n"
+  }
+
+  test("should leave conflict markers on overlapping edits until resolved") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(upload("a.md", "one\ntheirs\nthree\nfour\nfive\n")))
+    write(dir, "a.md", "one\nours\nthree\nfour\nfive\n")
+    val p = wc.pull()
+    p.conflicts shouldBe Seq(Conflict("a.md", ConflictReason.Text))
+    read(dir, "a.md") shouldBe
+      "one\n<<<<<<< ours\nours\n||||||| base\ntwo\n=======\ntheirs\n>>>>>>> theirs\nthree\nfour\nfive\n"
+    intercept[WvletLangException](wc.commit(Some("x"))).statusCode shouldBe
+      StatusCode.COMMIT_CONFLICT
+    intercept[WvletLangException](wc.pull()).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    intercept[WvletLangException](wc.resolve(Seq("a.md"))).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    // The conflict survives reopening the folder
+    WorkingCopy.open(dir).conflicted.map(_.path) shouldBe Seq("a.md")
+    write(dir, "a.md", "one\nboth\nthree\nfour\nfive\n")
+    wc.resolve(Seq("a.md"))
+    wc.conflicted shouldBe Nil
+    wc.commit(Some("merged")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "one\nboth\nthree\nfour\nfive\n"
+  }
+
+  test("should keep the local version of a binary conflict, or take theirs on resolve") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(Upload("img.png", Array[Byte](9))))
+    FileSystem.writeBytes(dir / "img.png", Array[Byte](7, 7))
+    wc.pull().conflicts shouldBe Seq(Conflict("img.png", ConflictReason.Binary))
+    FileSystem.readBytes(dir / "img.png").toSeq shouldBe Seq[Byte](7, 7)
+    wc.resolve(Seq("img.png"), theirs = true)
+    FileSystem.readBytes(dir / "img.png").toSeq shouldBe Seq[Byte](9)
+    wc.status().changes shouldBe Nil
+  }
+
+  test("should report a file deleted locally and changed on the branch as a conflict") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(upload("notes/b.md", "# B2\n")))
+    FileSystem.delete(dir / "notes/b.md")
+    wc.pull().conflicts shouldBe Seq(Conflict("notes/b.md", ConflictReason.Deleted))
+    wc.status().changes shouldBe Seq(Change("notes/b.md", ChangeKind.Deleted))
+    wc.resolve(Seq("notes/b.md"))
+    wc.commit(Some("delete")).version.isDefined shouldBe true
+    writer(root).workspaceIdAt("docs", writer(root).catalog.head).isDefined shouldBe true
+  }
+
+  test("should take the branch's changes of unedited paths on pull") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    val w    = writer(root)
+    w.putFiles("docs", Seq(upload("e/f.md", "f\n")))
+    w.removeFiles("docs", Seq("notes/"))
+    val p = wc.pull()
+    p.updated shouldBe Seq("notes/b.md", "e/f.md")
+    read(dir, "e/f.md") shouldBe "f\n"
+    FileSystem.exists(dir / "notes") shouldBe false
+    wc.status().changes shouldBe Nil
+    wc.base shouldBe writer(root).catalog.head
+  }
+
+  test("should not overwrite an untracked ignored file on pull") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, ".wvletignore", "*.log\n")
+    write(dir, "run.log", "mine\n")
+    wc.status().changes shouldBe Seq(Change(".wvletignore", ChangeKind.Added))
+    writer(root).putFiles("docs", Seq(upload("run.log", "theirs\n")))
+    wc.pull().conflicts shouldBe Seq(Conflict("run.log", ConflictReason.Folder))
+    read(dir, "run.log") shouldBe "mine\n"
+  }
+
+  test("should ignore untracked files that .wvletignore names, but not tracked ones") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, ".wvletignore", "# outputs\nbuild/\n*.md\n!keep.md\n")
+    FileSystem.createDirectoryIfNotExists(dir / "build")
+    write(dir, "build/out.txt", "x")
+    write(dir, "skip.md", "x")
+    write(dir, "keep.md", "x")
+    write(dir, "a.md", "changed\n")
+    FileSystem.createDirectoryIfNotExists(dir / ".git")
+    write(dir, ".git/HEAD", "x")
+    wc.status().changes.map(_.path) shouldBe Seq(".wvletignore", "a.md", "keep.md")
+  }
+
+  test("should notice an edit that keeps a file's size right after a clone") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "notes/b.md", "# C\n")
+    wc.status().changes shouldBe Seq(Change("notes/b.md", ChangeKind.Modified))
+  }
+
+  test("should never write workspace paths under .wvlet/ into the folder") {
+    val root = database()
+    writer(root).putFiles("docs", Seq(upload(".wvlet/index.json", "{}")))
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    wc.status().changes shouldBe Nil
+    writer(root).putFiles("docs", Seq(upload(".wvlet/workspace.json", "{}")))
+    wc.pull()
+    WorkingCopy.open(dir).status().changes shouldBe Nil
+  }
+
+  test("should switch branches only without local changes") {
+    val root = database()
+    val w    = writer(root)
+    w.catalog.createBranch("exp")
+    w.useBranch("exp")
+    w.putFiles("docs", Seq(upload("exp.md", "exp\n")))
+    w.removeFiles("docs", Seq("img.png"))
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "edit\n")
+    intercept[WvletLangException](wc.checkout("exp")).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    write(dir, "a.md", "one\ntwo\nthree\nfour\nfive\n")
+    val r = wc.checkout("exp")
+    r.updated shouldBe Seq("img.png", "exp.md")
+    wc.branch shouldBe "exp"
+    read(dir, "exp.md") shouldBe "exp\n"
+    FileSystem.exists(dir / "img.png") shouldBe false
+    write(dir, "a.md", "on exp\n")
+    wc.commit(Some("exp edit")).version.isDefined shouldBe true
+    val main = writer(root)
+    String(main.readFile("docs", "a.md", main.catalog.head)._2, StandardCharsets.UTF_8) shouldBe
+      "one\ntwo\nthree\nfour\nfive\n"
+    WorkingCopy.open(dir).branch shouldBe "exp"
+  }
+
+  test("should refuse a folder whose branch was dropped and created again") {
+    val root = database()
+    val w    = writer(root)
+    w.catalog.createBranch("exp")
+    val dir = folder()
+    WorkingCopy.clone(root, "docs", dir, branch = "exp")
+    w.catalog.dropBranch("exp")
+    w.catalog.createBranch("exp")
+    val e = intercept[WvletLangException](WorkingCopy.open(dir).pull())
+    e.getMessage shouldContain "clone it again"
+  }
+
+  private def rows(t: wvlet.lang.engine.catalog.MemTable): Int =
+    t.scan(wvlet.lang.engine.catalog.ScanSpec()).toSeq.map(_.size).sum
+
+  test("should start a branch at the folder's version and commit local edits to it") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "edit\n")
+    writer(root).putFiles("docs", Seq(upload("later.md", "later\n")))
+    wc.startBranch("exp")
+    wc.branch shouldBe "exp"
+    wc.base shouldBe 2
+    wc.commit(Some("on exp")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    val exp = writer(root)
+    exp.useBranch("exp")
+    String(exp.readFile("docs", "a.md", exp.catalog.head)._2, StandardCharsets.UTF_8) shouldBe
+      "edit\n"
+    exp
+      .catalog
+      .at(exp.catalog.head)
+      .entry(exp.workspaceIdAt("docs", exp.catalog.head).get, "later.md") shouldBe None
+    WorkingCopy.open(dir).branch shouldBe "exp"
+    intercept[WvletLangException](wc.startBranch("exp")).getMessage shouldContain "exp"
+  }
+
+  test("should merge a branch into the folder's branch and pull the result") {
+    val root = database()
+    val w    = writer(root)
+    w.catalog.createBranch("exp")
+    w.useBranch("exp")
+    w.putFiles("docs", Seq(upload("exp.md", "exp\n"), upload("a.md", "one\ntwo\nthree\nfour\n5\n")))
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "1\ntwo\nthree\nfour\nfive\n")
+    val (o, pulled) = wc.merge("exp", Some("take exp"))
+    o shouldMatch { case _: StagedMerges.Outcome.Merged =>
+    }
+    pulled.get.merged shouldBe Seq("a.md")
+    read(dir, "exp.md") shouldBe "exp\n"
+    read(dir, "a.md") shouldBe "1\ntwo\nthree\nfour\n5\n"
+    headText(root, "exp.md") shouldBe "exp\n"
+    wc.merge("exp", None)._1 shouldBe StagedMerges.Outcome.UpToDate
+    wc.commit(Some("mine")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "1\ntwo\nthree\nfour\n5\n"
+  }
+
+  test("should list the commits of the folder's branch, or of one path") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "notes/b.md", "# B2\n")
+    wc.commit(Some("b"))
+    write(dir, "a.md", "a\n")
+    wc.commit(Some("a"))
+    rows(wc.log(None)) shouldBe 3
+    rows(wc.log(Some("notes"))) shouldBe 2
+    rows(wc.log(Some("notes/b.md"))) shouldBe 2
+    rows(wc.log(Some("note"))) shouldBe 0
+    rows(wc.log(Some("a.md"))) shouldBe 2
+    rows(wc.log(Some("./notes/"))) shouldBe 2
+    rows(wc.log(Some("."))) shouldBe 3
+  }
+
+  test("should commit a renamed or copied file by naming the object it already has") {
+    val root   = database()
+    val dir    = folder()
+    val wc     = WorkingCopy.clone(root, "docs", dir)
+    val w      = writer(root)
+    val id     = w.workspaceIdAt("docs", w.catalog.head).get
+    val before = w.catalog.at(w.catalog.head).entry(id, "notes/b.md").get
+    write(dir, "c.md", "# B\n")
+    write(dir, "d.md", "# B\n")
+    FileSystem.delete(dir / "notes/b.md")
+    write(dir, "e.md", "new\n")
+    val v     = wc.commit(Some("rename")).version.get
+    val after = writer(root).catalog.at(v)
+    after.entry(id, "c.md").get.objectPath shouldBe before.objectPath
+    after.entry(id, "d.md").get.objectPath shouldBe before.objectPath
+    after.entry(id, "c.md").get.contentType shouldBe Some("text/markdown")
+    (after.entry(id, "e.md").get.objectPath == before.objectPath) shouldBe false
+    after.entry(id, "notes/b.md") shouldBe None
+    headText(root, "c.md") shouldBe "# B\n"
+    WorkingCopy.open(dir).status().changes shouldBe Nil
+  }
+
+  test("should upload a renamed file's bytes when another writer removed the original") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    val w    = writer(root)
+    val id   = w.workspaceIdAt("docs", w.catalog.head).get
+    val old  = w.catalog.at(w.catalog.head).entry(id, "img.png").get.objectPath
+    w.removeFiles("docs", Seq("img.png"))
+    FileSystem.writeBytes(dir / "pic.png", Array[Byte](1, 2, 3))
+    val v = wc.commit(None).version.get
+    (writer(root).catalog.at(v).entry(id, "pic.png").get.objectPath == old) shouldBe false
+  }
+
+end WorkingCopyTest

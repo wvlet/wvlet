@@ -1,8 +1,9 @@
 name: VS Code
 
-# Called by test.yml (CI) on pull requests and pushes to main, so its jobs report to the single
-# required check "CI passed"; release tags and dispatches run it directly. No concurrency block:
-# a called workflow shares the caller's github.workflow, so the same group would cancel the caller.
+# Called by test.yml (CI) on pull requests into main and pushes to develop, so its jobs report to
+# the single required check "CI passed"; release tags and dispatches run it directly. No
+# concurrency block: a called workflow shares the caller's github.workflow, so the same group would
+# cancel the caller.
 on:
   workflow_call:
   push:
@@ -30,6 +31,7 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       # Tag pushes always build (the path filter has no base to diff against on a tag)
       vscode: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || steps.filter.outputs.vscode }}
@@ -62,6 +64,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.vscode == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       publish: ${{ steps.release_plan.outputs.publish }}
       type: ${{ steps.release_version.outputs.type }}

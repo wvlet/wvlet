@@ -1,0 +1,5 @@
+sources:
+  - name: shop
+    schema: main
+    tables:
+      - name: customers

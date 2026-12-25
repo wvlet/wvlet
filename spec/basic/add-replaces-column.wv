@@ -1,0 +1,72 @@
+-- A new column with the name of an existing one takes its place, and later lines read the new one
+from [[1, 10, 'a'], [2, 20, 'b']] as t(id, k, s)
+add k + 1 as k, k * 2 as m
+order by id
+test _.columns should be ['id', 'k', 's', 'm']
+test _.rows should be [[1, 11, 'a', 20], [2, 21, 'b', 40]]
+
+from [[1, 10, 'a'], [2, 20, 'b']] as t(id, k, s)
+add to left 0 as z, k + 1 as k
+order by id
+test _.columns should be ['z', 'id', 'k', 's']
+test _.rows should be [[0, 1, 11, 'a'], [0, 2, 21, 'b']]
+
+from [[1, 10], [2, 20]] as t(id, k)
+add k + 1 as k
+add k + 1 as k
+where k > 12
+select k, id
+test _.rows should be [[22, 2]]
+
+-- The type changes too
+from [[1, 10]] as t(id, k)
+add 'abc' as k
+add k.length as n
+test _.rows should be [[1, 'abc', 3]]
+
+from [[1, 'a'], [2, 'a'], [5, 'b']] as t(k, s)
+group by s
+agg k.sum as k
+add k + 1 as k
+order by s
+test _.rows should be [['a', 4], ['b', 6]]
+
+-- A join whose inputs share another name
+from [[1, 10]] as a(id, k)
+join [[1, 20]] as b(id, v)
+  on a.id = b.id
+add k + 1 as k
+select k, v
+test _.rows should be [[11, 20]]
+
+from [[1, 10]] as a(id, k)
+join [[1, 20]] as b(id, v)
+  on a.id = b.id
+add a.id + 1 as id
+test _.rows should be [[2, 10, 20]]
+
+from [[1, 10], [2, 20]] as t(id, k)
+select *, 1 as m
+add k + m as k, m + 1 as m
+order by id
+test _.columns should be ['id', 'k', 'm']
+test _.rows should be [[1, 11, 2], [2, 21, 2]]
+
+-- A pivot's values name its columns
+from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)
+pivot on s
+group by id
+agg k.sum as total
+select *, 1 as m
+add m + 1 as m
+test _.rows should be [[1, 10, 20, 2]]
+
+with p as {
+  from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)
+  pivot on s
+  group by id
+  agg k.sum as total
+}
+from p
+add id + 1 as id, 5 as total
+test _.rows should be [[2, 10, 20, 5]]

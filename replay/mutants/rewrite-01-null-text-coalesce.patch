@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/RewriteExpr.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/RewriteExpr.scala
+@@ -94,7 +94,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
+     * The text of an expression as a string that is never NULL: NULL becomes ''
+     */
+   private def toText(e: Expression): Expression =
+-    if nonNull(e) then
++    if !nonNull(e) then
+       asVarchar(e)
+     else
+       call("coalesce", List(asVarchar(e), StringLiteral.fromString("", e.span)), e.span)

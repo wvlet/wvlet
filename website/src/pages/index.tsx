@@ -33,7 +33,13 @@ const heroRows: [string, string, string][] = [
   ['5-LOW', '693', '93,976,264.81'],
 ];
 
-const engines = ['DuckDB', 'Trino', 'Snowflake', 'Hive'];
+// Hive has no connector, so it links to the page on generating SQL
+const engines = [
+  {name: 'DuckDB', to: '/docs/engines/duckdb'},
+  {name: 'Trino', to: '/docs/engines/trino'},
+  {name: 'Snowflake', to: '/docs/engines/snowflake'},
+  {name: 'Hive', to: '/docs/usage/cli'},
+];
 
 /** Soft, slowly drifting color blobs behind a section. */
 function Aurora(): React.ReactNode {
@@ -209,7 +215,7 @@ function HomepageHero(): React.ReactNode {
           <em className={styles.shimmer}>in the order data flows</em>
         </h1>
         <p className={styles.lede}>
-          Wvlet is a <Link to="/docs/syntax/">flow-style query language</Link> with its own
+          Wvlet is a <Link to="/docs/syntax/how-queries-work">flow-style query language</Link> with its own
           columnar query engine. Run queries in-process on the JVM, as a native binary, in Node.js,
           or in the browser, or compile them to SQL for DuckDB, Trino, Snowflake, and Hive.
         </p>
@@ -255,7 +261,7 @@ function EngineStrip(): React.ReactNode {
         <span className={styles.kicker}>Built-in engine</span>
         <ul>
           <li className={styles.ownEngine}>
-            Wvlet engine
+            <Link to="/docs/engines/wvlet-engine">Wvlet engine</Link>
             <small>JVM · Node.js · Browser · Native</small>
           </li>
         </ul>
@@ -264,7 +270,9 @@ function EngineStrip(): React.ReactNode {
         <span className={styles.kicker}>Compiles to SQL for</span>
         <ul>
           {engines.map((e) => (
-            <li key={e}>{e}</li>
+            <li key={e.name}>
+              <Link to={e.to}>{e.name}</Link>
+            </li>
           ))}
         </ul>
       </div>
@@ -338,7 +346,11 @@ function FlowSection(): React.ReactNode {
         </p>
       </div>
       <Window title="wv — interactive REPL">
-        <img className={styles.demo} src={useBaseUrl('/img/demo.gif')} alt="Wvlet REPL demo query" />
+        <img
+          className={styles.demo}
+          src={useBaseUrl('/img/demo.gif')}
+          alt="Building a query line by line in the Wvlet shell, checking rows midway, and saving the result to Parquet"
+        />
       </Window>
     </section>
   );
@@ -398,21 +410,22 @@ const engineCards: EngineCard[] = [
   },
 ];
 
-const embedSnippet = `import duckdb
-from wvlet import compile
+const embedSnippet = `import wvlet
 
-sql = compile("""
-from 'sales.parquet'
-group by region
-agg amount.sum as total
-""", target="duckdb")
-
-duckdb.connect().execute(sql).fetchdf()`;
+with wvlet.connect() as conn:
+    r = conn.query("""
+    from 'sales.parquet'
+    group by region
+    agg amount.sum as total
+    """)
+    print(r.to_dicts())`;
 
 const bindings = [
   {name: 'Python', detail: 'pip install wvlet'},
-  {name: 'TypeScript / JavaScript', detail: 'npm install wvlet'},
-  {name: 'C API', detail: 'libwvlet native library'},
+  {name: 'Java / Scala', detail: 'WvletEmbed.open(dir)'},
+  {name: 'JDBC', detail: 'jdbc:wvlet:/path/to/data'},
+  {name: 'C / C++ / Rust', detail: 'libwvlet + wvlet.h'},
+  {name: 'TypeScript (to SQL)', detail: 'npm install @wvlet/wvlet'},
 ];
 
 /** One query language, a choice of engines to run it on. */
@@ -431,6 +444,9 @@ function EnginesSection(): React.ReactNode {
             and apps, a GPU suits heavy joins and aggregations, and a warehouse suits data that
             already lives there. Wvlet gives you all of these choices in one language, so each
             workload can run where it runs best.
+          </p>
+          <p className={styles.readMore}>
+            <Link to="/docs/engines/">Run Wvlet anywhere →</Link>
           </p>
         </div>
         <figure className={styles.quote}>
@@ -464,9 +480,9 @@ function EnginesSection(): React.ReactNode {
           <p className={styles.kicker}>Embedded</p>
           <h3>Call Wvlet from your own code</h3>
           <p>
-            Wvlet is also a library. Compile queries inside your application with the Python and
-            TypeScript SDKs, or call the C-compatible native library from other languages, then run
-            the SQL on the engine your app already uses.
+            Wvlet is also a library. Run queries on the Wvlet engine inside your Python, JVM, or
+            native application, like DuckDB or SQLite, with no server to start. JDBC tools such as
+            DBeaver connect the same way, and the SDKs also compile queries to SQL for other engines.
           </p>
           <ul className={styles.bindings}>
             {bindings.map((b) => (

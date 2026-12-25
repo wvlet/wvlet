@@ -1,0 +1,25 @@
+-- ---------------------------------------------------------------------------------------------
+-- Cart customers, audiences, and membership changes
+-- ---------------------------------------------------------------------------------------------
+
+-- Audiences are data: each row of audience_rules (loaded at init with the run's rules) is one
+-- value of one condition. An audience is an Or of its groups (`grp`), a group is an And of its
+-- conditions (`cond`), and a condition matches when any of its rows does:
+--   attribute: the profile's `attribute` (lifecycle_stage, country, email_opt_in, push_opt_in, as
+--              text) equals `value`
+--   events:    at least `min_count` profile events of `event_source` ('' for any source, each event
+--              once) and `event_type` ('' for any type) in (cutoff - window_sec, cutoff], or ever
+--              when window_sec is 0; when set, only events whose identity key is of `key_type`
+--              (customer_id or anonymous_id), and only events later than the time of the
+--              profile's `after_attribute` value (email_opt_in; every event when it has none)
+--   computed:  the profile's computed attribute `attribute` (see computed_attribute_defs) has
+--              the text value `value`, or when `value` is '', a number of at least `min_count`
+--   audience:  the profile is a member of `ref`
+-- `negate` flips a condition. Every group has a positive condition, and `ref` names only audiences
+-- without references, so groups are evaluated in two levels without the whole population.
+
+-- Every audience the audience flows write, so statistics report an empty audience as 0
+model cdp_audience_names = {
+  from cdp.main.audience_rules
+  | select distinct audience
+}

@@ -1,10 +1,12 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala
-@@ -563,7 +563,7 @@
+@@ -571,8 +571,8 @@ object PushDownFilters extends Pass:
+     e match
        case Compare(_, a, b) =>
          isColumnOf(a, cols) || isColumnOf(b, cols)
-       case InList(c, values, hasNullValue, _, _) =>
+-      case InList(c, values, hasNullValue, _, _, _) =>
 -        isColumnOf(c, cols) && (values.nonEmpty || hasNullValue)
++      case InList(c, _, _, _, _, _) =>
 +        isColumnOf(c, cols)
        case NotExpr(c) =>
          strict(c, cols)

@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.RemoteTooLargeException
@@ -33,11 +34,10 @@ import wvlet.uni.http.Request
 import wvlet.uni.http.Response
 
 /** One version of a remote object: every read of a query must find it unchanged */
-private[catalog] case class ObjectVersion(
-    size: Long,
-    etag: Option[String],
-    lastModified: Option[String]
-):
+case class ObjectVersion(size: Long, etag: Option[String], lastModified: Option[String]):
+  /** Whether a later version can be told from this one, also when it has the same size */
+  def isPinned: Boolean = etag.isDefined || lastModified.isDefined
+
   /** The ETag, when it is a strong one: equal ones promise equal bytes */
   val strongETag: Option[String] = etag.filter(e =>
     e.length > 2 && e.startsWith("\"") && e.endsWith("\"")
@@ -109,16 +109,21 @@ private[catalog] object RemoteHttp:
           throw e
     attempt(0)
 
-  /** Send a request to `from`, following redirects the policy allows; the answer and its origin */
+  /**
+    * Send a request to `from`, following redirects that the process's policy, and `within`, allow;
+    * the answer and its origin
+    */
   def follow(
       from: RemoteLocation,
       method: HttpMethod,
       headers: Seq[(String, String)],
       bodyLimit: Response => Option[Int],
-      onBytes: Int => Unit = _ => ()
+      onBytes: Int => Unit = _ => (),
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
   ): (Response, RemoteLocation) =
     def hop(l: RemoteLocation, redirects: Int): (Response, RemoteLocation) =
       RemoteAccess.check(l)
+      RemoteAccess.check(l, within)
       val req =
         headers.foldLeft(Request(method, l.url).setHeader("Accept-Encoding", "identity"))((r, h) =>
           r.setHeader(h._1, h._2)
@@ -152,13 +157,17 @@ private[catalog] object RemoteHttp:
     }
 
   /** The current version of `loc`, and where its redirects lead */
-  def probe(loc: RemoteLocation): (ObjectVersion, RemoteLocation) =
+  def probe(
+      loc: RemoteLocation,
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
+  ): (ObjectVersion, RemoteLocation) =
     val (head, at) = follow(
       loc,
       HttpMethod.HEAD,
       Nil,
       // Where a body is encoded, it is opened even if there is none
-      r => Option.when(!isEncoded(r))(0)
+      r => Option.when(!isEncoded(r))(0),
+      within = within
     )
     def version(r: Response, size: Long) = ObjectVersion(
       size,
@@ -179,7 +188,7 @@ private[catalog] object RemoteHttp:
       case _ if head.isSuccessful || Set(400, 401, 403, 405, 501)(head.statusCode) =>
         val (r, at) = (
           try
-            follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"), noBody)
+            follow(loc, HttpMethod.GET, Seq("Range" -> "bytes=0-0"), noBody, within = within)
           catch
             case _: RemoteTooLargeException =>
               throw noRanges(loc)
@@ -221,12 +230,13 @@ private[catalog] object RemoteHttp:
       from: RemoteLocation,
       version: ObjectVersion,
       offset: Long,
-      length: Int
+      length: Int,
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
   ): (Response, RemoteLocation) =
     val headers =
       Seq("Range" -> rangeHeader(offset, length)) ++ version.strongETag.map("If-Match" -> _)
     try
-      follow(from, HttpMethod.GET, headers, rangeLimit(from, version, length))
+      follow(from, HttpMethod.GET, headers, rangeLimit(from, version, length), within = within)
     catch
       case _: RemoteTooLargeException =>
         throw failed(from, s"asked for ${length} bytes at ${offset}, but got more")
@@ -241,7 +251,8 @@ private[catalog] object RemoteHttp:
       loc: RemoteLocation,
       max: Int,
       onBytes: Int => Unit,
-      what: String = TextFile
+      what: String = TextFile,
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
   ): Array[Byte] =
     val (r, _) =
       try
@@ -257,7 +268,8 @@ private[catalog] object RemoteHttp:
                 throw tooLarge(loc, max, what)
             Some(max)
           ,
-          onBytes
+          onBytes,
+          within
         )
       catch
         case _: RemoteTooLargeException =>

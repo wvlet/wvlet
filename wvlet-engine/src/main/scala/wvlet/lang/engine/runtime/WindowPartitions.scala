@@ -76,7 +76,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
         case r: ColRef =>
           ks.exists(k => injectiveIn(k).contains(r.index))
         case _ =>
-          ks.contains(e) ||
+          ks.exists(VExpr.equal(_, e)) ||
           bucketOf(e).exists((c, unit) =>
             ks.exists(k => bucketOf(k).exists((kc, ku) => kc == c && nests(ku, unit)))
           )
@@ -168,7 +168,7 @@ private[runtime] object WindowPartitions:
     e match
       case c: ColRef =>
         Some(c.index)
-      case CastExpr(x, PType.Int64, false) if x.ptype == PType.Int32 =>
+      case CastExpr(x, PType.Int64, false, _, _) if x.ptype == PType.Int32 =>
         injectiveIn(x)
       case Arith(ArithOp.Add, x, c: Const, PType.Int32 | PType.Int64) if c.value != null =>
         integer(x)
@@ -189,11 +189,11 @@ private[runtime] object WindowPartitions:
   /** The date or timestamp column and the unit, when `e` is the column's calendar bucket */
   private def bucketOf(e: VExpr): Option[(ColRef, String)] =
     e match
-      case RowFn(_, Seq(c: ColRef), _, b: DateBucket, _)
+      case RowFn(_, Seq(c: ColRef), _, b: DateBucket, _, _)
           if isDate(c.ptype) && unitOrder.contains(b.unit) &&
             (c.ptype != PType.Date || unitOrder.indexOf(b.unit) >= unitOrder.indexOf("day")) =>
         Some((c, b.unit))
-      case CastExpr(c: ColRef, PType.Date, false) if c.ptype == PType.Timestamp =>
+      case CastExpr(c: ColRef, PType.Date, false, _, _) if c.ptype == PType.Timestamp =>
         Some((c, "day"))
       case _ =>
         None

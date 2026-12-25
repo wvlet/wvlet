@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -225,7 +225,7 @@ object SqlGenerator:
+           !hasOrderBy && !hasGroup && !isDistinct && !hasHaving && !hasWhere &&
+           (!hasSelect || scopeSafe)
+         case FoldOp.Limit =>
+-          !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
++          !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOffset &&
+           !hasLimit && !windowed
+         case FoldOp.Offset =>
+           !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&

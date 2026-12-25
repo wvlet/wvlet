@@ -1,0 +1,11 @@
+-- Every event delivery so far: the snapshot's and the landed arrivals'
+model cdp_auto_deliveries with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp.main.snapshot_events
+  | select anonymous_id, customer_id, arrival_sec
+  concat {
+    from cdp.main.landing
+    | select anonymous_id, customer_id, arrival_sec
+  }
+}

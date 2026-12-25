@@ -151,16 +151,7 @@ object TSVFormat extends QueryResultFormat:
   def printTableRows(tableRows: TableRows): String =
     val fieldNames = tableRows.schema.fields.map(_.name.name).toIndexedSeq
     val header     = fieldNames.mkString("\t")
-    val data       = tableRows
-      .rows
-      .map { row =>
-        fieldNames
-          .map { fieldName =>
-            row.get(fieldName).map(x => printElem(x)).getOrElse("")
-          }
-          .mkString("\t")
-      }
-      .mkString("\n")
+    val data       = tableRows.valueRows.map(_.map(printElem).mkString("\t")).mkString("\n")
     s"${header}\n${data}"
 
 end TSVFormat
@@ -176,6 +167,12 @@ object QueryResultPrinter extends LogSupport:
         print(result, format)
       case t: TableRows =>
         s"${format.printTableRows(t)}\n"
+      case s: SpooledRows =>
+        s.toString
+      case s: StreamedRows =>
+        s.toString
+      case c: ConsumedRows =>
+        c.toString
       case w: WarningResult =>
         val msg = s"[warn]: ${w.msg}"
         msg
@@ -199,8 +196,12 @@ object QueryResultPrinter extends LogSupport:
         val stages = f
           .stageResults
           .map { s =>
-            val err = s.error.map(e => s": ${e.getMessage}").getOrElse("")
-            s"  stage ${s.name}: ${s.state.stateName} (attempts: ${s.attempts})${err}"
+            val err    = s.error.map(e => s": ${e.getMessage}").getOrElse("")
+            val action = s.action.map(a => s", ${a}").getOrElse("")
+            if s.isTest then
+              s"  test ${s.name}: ${s.state.stateName}${action}${err}"
+            else
+              s"  stage ${s.name}: ${s.state.stateName} (attempts: ${s.attempts})${action}${err}"
           }
           .mkString("\n")
         s"flow ${f.flowName} (run: ${f.runId}):\n${stages}"
@@ -227,16 +228,7 @@ class PrettyBoxFormat(maxWidth: Option[Int], maxColWidth: Int)
             _.dataType.typeDescription
           }
 
-      var rowCount = 0
-      tableRows
-        .rows
-        .foreach { row =>
-          val sanitizedRow = row.map { (k, v) =>
-            Option(v).map(v => printElem(v)).getOrElse("")
-          }
-          rowCount += 1
-          rows += sanitizedRow.toSeq
-        }
+      tableRows.valueRows.foreach(row => rows += row.map(printElem))
       rows.result()
 
     val maxColSize: IndexedSeq[Int] =

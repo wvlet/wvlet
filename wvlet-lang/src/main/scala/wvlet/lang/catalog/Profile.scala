@@ -44,6 +44,47 @@ case class ConnectorConfig(
 ):
   def dbType: DBType = DBType.fromString(`type`)
 
+  /**
+    * Whether this is a catalog that a service hosts, such as an Iceberg REST catalog. It runs no
+    * query: the profile's in-process wvlet engine reads its tables
+    */
+  def isHostedCatalog: Boolean = ConnectorConfig.hostedCatalogTypes.contains(`type`.toLowerCase)
+
+  /**
+    * The hosted catalogs whose tables this in-process engine reads (`Profile.withHostedCatalogs`)
+    */
+  def hostedCatalogs: Seq[ConnectorConfig] =
+    properties.get(ConnectorConfig.HostedCatalogsKey) match
+      case Some(cs: Seq[?]) =>
+        cs.collect { case c: ConnectorConfig =>
+          c
+        }
+      case _ =>
+        Nil
+
+  /** The file that defines the tables of this `oltp` connector, by its `schema` property */
+  def schemaFile: Option[String] =
+    Option
+      .when(`type`.equalsIgnoreCase(ConnectorConfig.Oltp))(properties.get("schema").map(_.toString))
+      .flatten
+
+  /**
+    * The catalogs the `catalogs` property lists, as a list or a comma-separated string: the other
+    * catalogs this connection serves under an access policy
+    */
+  def listedCatalogs: Seq[String] =
+    val names =
+      properties.get("catalogs") match
+        case Some(s: String) =>
+          s.split(",").toSeq
+        case Some(xs: Iterable[?]) =>
+          xs.map(_.toString).toSeq
+        case Some(other) =>
+          Seq(other.toString)
+        case None =>
+          Nil
+    names.map(_.trim).filter(_.nonEmpty)
+
   def withName(name: String): ConnectorConfig          = copy(name = name)
   def withType(connectorType: String): ConnectorConfig = copy(`type` = connectorType)
   def withDefault(default: Boolean): ConnectorConfig   = copy(default = default)
@@ -68,22 +109,164 @@ case class ConnectorConfig(
 
 end ConnectorConfig
 
+object ConnectorConfig:
+  /** The connector type of an Iceberg REST catalog */
+  val IcebergRest: String = "iceberg_rest"
+
+  /** The connector type of a Unity Catalog */
+  val Unity: String = "unity"
+
+  /** The connector type of an OLTP store */
+  val Oltp: String = "oltp"
+
+  val hostedCatalogTypes: Set[String] = Set(IcebergRest, Unity)
+
+  // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
+  private[catalog] val HostedCatalogsKey: String = "$hostedCatalogs"
+
 /**
   * A named environment activating a set of connectors simultaneously. Selected with `--profile`;
   * one connector (explicit `default: true`, or the first one) is the default engine that queries
   * compile against.
   */
 case class Profile(name: String, connectors: Seq[ConnectorConfig]):
+  /** The connectors' schema files, which a compiler of a folder that has them must skip */
+  def schemaFiles: Seq[String] = connectors.flatMap(_.schemaFile)
+
   /**
     * The engine queries compile and execute against: the connector marked `default: true`, or the
-    * first connector when none is marked.
+    * first connector when none is marked. A hosted catalog runs no query, so it is never the first
     */
   def defaultEngine: ConnectorConfig = connectors
     .find(_.default)
+    .orElse(connectors.find(!_.isHostedCatalog))
     .orElse(connectors.headOption)
     .getOrElse(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Profile '${name}' has no connectors")
     )
+
+  /**
+    * Give the profile's hosted catalogs to its in-process wvlet engines, which read their tables. A
+    * profile without such an engine gets one, last, so that it is the default only when the profile
+    * has no other engine
+    */
+  def withHostedCatalogs(): Profile =
+    val hosted = connectors.filter(_.isHostedCatalog)
+    hosted
+      .find(_.default)
+      .foreach { c =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${c.name}' of profile '${name}' can't be the default: a catalog of type " +
+              s"${c.`type`} runs no queries. The profile's wvlet connector reads its tables"
+          )
+      }
+    hosted
+      .groupBy(_.name.toLowerCase)
+      .find(_._2.size > 1)
+      .foreach { (_, cs) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Profile '${name}' has two catalogs named '${cs.head.name}'")
+      }
+    if hosted.isEmpty then
+      this
+    else
+      def isEngine(c: ConnectorConfig) =
+        c.`type`.equalsIgnoreCase(Profile.wvletType) && c.host.isEmpty
+      val withEngine =
+        if connectors.exists(isEngine) then
+          connectors
+        else
+          val engineName =
+            Iterator
+              .iterate(Profile.wvletType)(n => s"${n}_engine")
+              .find(n => !connectors.exists(_.name.equalsIgnoreCase(n)))
+              .get
+          connectors :+ ConnectorConfig(name = engineName, `type` = Profile.wvletType)
+      copy(connectors =
+        withEngine.map { c =>
+          if isEngine(c) then
+            c.withProperty(ConnectorConfig.HostedCatalogsKey, hosted)
+          else
+            c
+        }
+      )
+
+  end withHostedCatalogs
+
+  /**
+    * Reject connector names that would collide with other catalog names in qualified table names
+    * (`<name>.<schema>.<table>`): the built-in catalogs, the devices of `use gpu` / `use cpu`, and
+    * the catalog of another in-process wvlet engine connector of this profile. Returns this profile
+    */
+  def checkConnectorNames(): Profile =
+    val engineCatalogs = connectors
+      .filter(c => c.`type`.equalsIgnoreCase(Profile.wvletType) && c.host.isEmpty)
+      .map(c => c.name -> c.catalog.getOrElse(Profile.wvletType).toLowerCase)
+    connectors.foreach { c =>
+      val n = c.name.toLowerCase
+      if Profile.reservedConnectorNames.contains(n) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${c.name}' of profile '${name}' uses a reserved name (" +
+              s"${Profile.reservedConnectorNames.mkString(", ")}): rename the connector"
+          )
+      engineCatalogs
+        .find((engine, catalog) => engine != c.name && catalog == n)
+        .foreach { (engine, _) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Connector '${c.name}' of profile '${name}' has the catalog name of wvlet engine " +
+                s"connector '${engine}': rename the connector"
+            )
+        }
+    }
+    this
+
+  end checkConnectorNames
+
+  /**
+    * The catalogs each Snowflake or Trino connector serves under an access policy, by connector
+    * name: its configured catalog and those its `catalogs` property lists (Snowflake databases or
+    * Trino catalogs). One service credential reaches more catalogs than these; the rest are absent
+    * to non-admins
+    */
+  def servedCatalogs: Map[String, Set[String]] =
+    connectors
+      .filter(c => c.dbType == DBType.Trino || c.dbType == DBType.Snowflake)
+      // A connector without a catalog is registered under its own name (ConnectorCatalogs.register)
+      .map(c =>
+        c.name -> (c.listedCatalogs :+ c.catalog.getOrElse(c.name)).map(_.toLowerCase).toSet
+      )
+      .toMap
+
+  /**
+    * Reject two Snowflake or Trino connectors serving the same catalog name, so that a grant on a
+    * catalog reaches one connection. Checked when a server starts with an access policy. Returns
+    * this profile
+    */
+  def checkServedCatalogs(): Profile =
+    servedCatalogs
+      .toSeq
+      .flatMap((conn, catalogs) => catalogs.map(_ -> conn))
+      .groupMap(_._1)(_._2)
+      .collectFirst {
+        case (catalog, conns) if conns.size > 1 =>
+          (catalog, conns.sorted)
+      }
+      .foreach { (catalog, conns) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connectors ${conns.mkString(", ")} of profile '${name}' both serve catalog " +
+              s"'${catalog}': a catalog must belong to one connection under an access policy"
+          )
+      }
+    this
 
   def withName(name: String): Profile                           = copy(name = name)
   def withConnectors(connectors: Seq[ConnectorConfig]): Profile = copy(connectors = connectors)
@@ -101,15 +284,16 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
       }
 
   /**
-    * Give every in-process `wvlet` connector (type `wvlet` without a host) that has no `warehouse`
-    * property this `warehouse` folder, so its tables persist there. Connectors with their own
-    * `warehouse` keep it
+    * Give every in-process `wvlet` connector (type `wvlet` without a host) that sets no storage
+    * (`lstore`, `lstoreSchemas`, or `warehouse`) this `lstoreSchemas` folder, so its tables persist
+    * in one L-Store database per schema there. Connectors with their own storage keep it
     */
-  def withDefaultWarehouse(warehouse: String): Profile = copy(connectors =
+  def withDefaultLStore(lstoreSchemas: String): Profile = copy(connectors =
     connectors.map { c =>
-      if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty && !c.properties.contains("warehouse")
+      if c.`type`.equalsIgnoreCase("wvlet") && c.host.isEmpty &&
+        !Seq("lstore", "lstoreSchemas", "warehouse").exists(c.properties.contains)
       then
-        c.withProperty("warehouse", warehouse)
+        c.withProperty("lstoreSchemas", lstoreSchemas)
       else
         c
     }
@@ -139,6 +323,14 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
 end Profile
 
 object Profile extends LogSupport:
+
+  private val wvletType = "wvlet"
+
+  /**
+    * Names a connector can't take: the built-in catalogs `system`, `tpch`, and `tpcds`, and the
+    * devices of `use gpu` / `use cpu`
+    */
+  val reservedConnectorNames: List[String] = List("system", "tpch", "tpcds", "gpu", "cpu")
 
   // Matches both $VAR and ${VAR} forms anywhere in the file text.
   // Groups: 1 = bare $VAR; 2 = ${VAR}.
@@ -205,7 +397,8 @@ object Profile extends LogSupport:
         default
       }
 
-    currentProfile.withEngineOverrides(catalog, schema)
+    // --catalog can give the engine a catalog name that another connector has
+    currentProfile.withEngineOverrides(catalog, schema).checkConnectorNames()
 
   end getProfile
 
@@ -218,7 +411,10 @@ object Profile extends LogSupport:
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
       case Some(configPath) =>
-        readProfileConfig(configPath).profiles.find(_.name == profile)
+        readProfileConfig(configPath)
+          .profiles
+          .find(_.name == profile)
+          .map(_.withHostedCatalogs().checkConnectorNames())
       case None =>
         None
 

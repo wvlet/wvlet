@@ -195,7 +195,7 @@ object LateColumns extends Pass:
       .map { (scan, keyCols, late) =>
         // A second scan of the key and the late columns, by their first copies at the sort
         val reread = (keyCols ++ late).distinctBy(_._2.pos)
-        val fresh  = reread.map((c, o) => o.pos -> Column(newId(), c.name, c.ptype, c.qualifiers))
+        val fresh  = reread.map((c, o) => o.pos -> c.copy(id = newId()))
         val copyOf = fresh.toMap
         val again  = Scan(
           scan.source,

@@ -1,0 +1,987 @@
+=== unclosed parenthesis of a call
+from t select count(a
+=>
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.wv:1:20
+   |
+ 1 | from t select count(a
+   |                    ^ opened here
+   = hint: add ')' after a
+
+=== unclosed parenthesis before the next operator
+from t
+select count(a
+where b = 1
+=>
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.wv:2:13
+   |
+ 2 | select count(a
+   |             ^ opened here
+   = hint: add ')' after a
+
+=== unclosed parenthesis in a condition
+from t
+where (a = 1 and b = 2
+select a
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.wv:2:7
+   |
+ 2 | where (a = 1 and b = 2
+   |       ^ opened here
+   = hint: add ')' after 2
+
+=== unclosed list
+from t
+where a in (1, 2
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.wv:2:12
+   |
+ 2 | where a in (1, 2
+   |            ^ opened here
+   = hint: add ')' after 2
+
+=== unclosed bracket
+from [[1, 2], [3, 4] as t(a, b)
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after ']', but found 'as'
+  --> query.wv:1:22
+   |
+ 1 | from [[1, 2], [3, 4] as t(a, b)
+   |                      ^^ in 'from'
+
+=== unclosed row
+from [[1, 2
+=>
+[SYNTAX_ERROR] Missing ']' to close '['
+  --> query.wv:1:7
+   |
+ 1 | from [[1, 2
+   |       ^ opened here
+   = hint: add ']' after 2
+
+=== unclosed model body
+model m = {
+  from t
+  select a
+=>
+[SYNTAX_ERROR] Missing '}' to close '{'
+  --> query.wv:1:11
+   |
+ 1 | model m = {
+   |           ^ opened here
+   = hint: add '}' after a
+
+=== unclosed expression in a string
+from sql"select ${x"
+=>
+[SYNTAX_ERROR] Unclosed string
+  --> query.wv:1:20
+   |
+ 1 | from sql"select ${x"
+   |                    ^ opened here
+
+=== extra closing parenthesis
+from t select a)
+=>
+[SYNTAX_ERROR] ')' closes nothing: no bracket is open here
+  --> query.wv:1:16
+   |
+ 1 | from t select a)
+   |                ^
+
+=== extra closing brace
+from t
+select a
+}
+=>
+[SYNTAX_ERROR] '}' closes nothing: no bracket is open here
+  --> query.wv:3:1
+   |
+ 3 | }
+   | ^
+
+=== wrong closing bracket
+from t select count(a]
+=>
+[SYNTAX_ERROR] Expected ')' after 'a', but found ']'
+  --> query.wv:1:22
+   |
+ 1 | from t select count(a]
+   |                      ^ in 'select'
+
+=== unclosed double quote
+from t
+where a = "abc
+select a
+=>
+[SYNTAX_ERROR] Unclosed string literal
+  --> query.wv:2:11
+   |
+ 2 | where a = "abc
+   |           ^ opened here
+
+=== unclosed single quote
+from t
+where a = 'abc
+select a
+=>
+[SYNTAX_ERROR] Unclosed string literal
+  --> query.wv:2:11
+   |
+ 2 | where a = 'abc
+   |           ^ opened here
+
+=== unclosed backquote
+from t select `a
+=>
+[SYNTAX_ERROR] Unclosed quoted name
+  --> query.wv:1:15
+   |
+ 1 | from t select `a
+   |               ^ opened here
+
+=== unclosed multi-line string
+from t
+where a = """abc
+=>
+[SYNTAX_ERROR] Unclosed multi-line string literal
+  --> query.wv:2:11
+   |
+ 2 | where a = """abc
+   |           ^ opened here
+
+=== unclosed interpolated string
+from sql"""select 1
+=>
+[SYNTAX_ERROR] Unclosed string
+  --> query.wv:1:9
+   |
+ 1 | from sql"""select 1
+   |         ^ opened here
+
+=== unclosed comment
+from t
+/* a note
+select a
+=>
+[SYNTAX_ERROR] Unclosed comment
+  --> query.wv:2:1
+   |
+ 2 | /* a note
+   | ^ opened here
+
+=== unclosed doc comment
+from t
+--- a note
+select a
+=>
+[SYNTAX_ERROR] Unclosed doc comment
+  --> query.wv:2:1
+   |
+ 2 | --- a note
+   | ^ opened here
+
+=== number with a trailing separator
+from t limit 10_
+=>
+[SYNTAX_ERROR] A number can't end with '_'
+  --> query.wv:1:16
+   |
+ 1 | from t limit 10_
+   |                ^
+
+=== curly quotes
+from t where a = “abc”
+=>
+[SYNTAX_ERROR] Unexpected character '“' (U+201C)
+  --> query.wv:1:18
+   |
+ 1 | from t where a = “abc”
+   |                  ^
+
+=== no-break space
+from t select a
+=>
+[SYNTAX_ERROR] Unexpected character U+00A0
+  --> query.wv:1:7
+   |
+ 1 | from t select a
+   |       ^
+
+=== name with an accent
+from t select café
+=>
+[SYNTAX_ERROR] A name with 'é' must be in backquotes
+  --> query.wv:1:18
+   |
+ 1 | from t select café
+   |                  ^
+
+=== two commas
+from t select a, , b
+=>
+[SYNTAX_ERROR] Nothing between two commas
+  --> query.wv:1:18
+   |
+ 1 | from t select a, , b
+   |                  ^
+   = hint: remove one of them
+
+=== operator with no items
+from t
+add
+=>
+[SYNTAX_ERROR] 'add' needs at least one item after it
+  --> query.wv:2:1
+   |
+ 2 | add
+   | ^^^
+
+=== select with no items
+from t
+select
+limit 1
+=>
+[SYNTAX_ERROR] 'select' needs at least one item after it
+  --> query.wv:2:1
+   |
+ 2 | select
+   | ^^^^^^
+
+=== where with no condition
+from t
+where
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but the query ends here
+  --> query.wv:2:6
+   |
+ 2 | where
+   |      ^ in 'where'
+
+=== where before another operator
+from t
+where
+select a
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but found 'select'
+  --> query.wv:3:1
+   |
+ 3 | select a
+   | ^^^^^^ in 'where'
+
+=== comparison with no right side
+from t where a >
+=>
+[SYNTAX_ERROR] Expected a value after '>', but the query ends here
+  --> query.wv:1:17
+   |
+ 1 | from t where a >
+   |                 ^ in 'where'
+
+=== arithmetic with no right side
+from t select a +
+=>
+[SYNTAX_ERROR] Expected a value after '+', but the query ends here
+  --> query.wv:1:18
+   |
+ 1 | from t select a +
+   |                  ^ in 'select'
+
+=== double equals
+from t where a == 1
+=>
+[SYNTAX_ERROR] There is no operator '=='
+  --> query.wv:1:16
+   |
+ 1 | from t where a == 1
+   |                ^^
+   = hint: write '='
+
+=== not equal in SQL
+from t where a <> 1
+=>
+[SYNTAX_ERROR] There is no operator '<>'
+  --> query.wv:1:16
+   |
+ 1 | from t where a <> 1
+   |                ^^
+   = hint: write '!='
+
+=== logical and of a programming language
+from t where a = 1 && b = 2
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:20
+   |
+ 1 | from t where a = 1 && b = 2
+   |                    ^^
+   = hint: write 'and'
+
+=== logical or of a programming language
+from t where a = 1 || b = 2
+=>
+[SYNTAX_ERROR] There is no operator '||'
+  --> query.wv:1:20
+   |
+ 1 | from t where a = 1 || b = 2
+   |                    ^^
+   = hint: write 'or' for conditions, or '+' to join text
+
+=== not without an operator
+from t where a not 1
+=>
+[SYNTAX_ERROR] Expected 'like', 'in', or 'between' after 'not', but found '1'
+  --> query.wv:1:20
+   |
+ 1 | from t where a not 1
+   |                    ^ in 'where'
+
+=== between without and
+from t where a between 1 or 2
+=>
+[SYNTAX_ERROR] Expected 'and' after '1', but found 'or'
+  --> query.wv:1:26
+   |
+ 1 | from t where a between 1 or 2
+   |                          ^^ in 'where'
+
+=== group without by
+from t group a
+=>
+[SYNTAX_ERROR] Expected 'by' after 'group', but found 'a'
+  --> query.wv:1:14
+   |
+ 1 | from t group a
+   |              ^ in 'group by'
+   = hint: write 'group by a'
+
+=== order without by
+from t order a
+=>
+[SYNTAX_ERROR] Expected 'by' after 'order', but found 'a'
+  --> query.wv:1:14
+   |
+ 1 | from t order a
+   |              ^ in 'order by'
+   = hint: write 'order by a'
+
+=== order with no key
+from t order by
+=>
+[SYNTAX_ERROR] Expected a value after 'by', but the query ends here
+  --> query.wv:1:16
+   |
+ 1 | from t order by
+   |                ^ in 'order by'
+
+=== limit with no number
+from t limit
+=>
+[SYNTAX_ERROR] Expected a value after 'limit', but the query ends here
+  --> query.wv:1:13
+   |
+ 1 | from t limit
+   |             ^ in 'limit'
+
+=== join with no table
+from t join
+=>
+[SYNTAX_ERROR] Expected a table, a model, a file, or a query after 'join', but the query ends here
+  --> query.wv:1:12
+   |
+ 1 | from t join
+   |            ^
+
+=== join with no word join
+from t left u on t.id = u.id
+=>
+[SYNTAX_ERROR] Expected 'join' after 'left', but found 'u'
+  --> query.wv:1:13
+   |
+ 1 | from t left u on t.id = u.id
+   |             ^
+
+=== join with no condition after on
+from t join u on
+=>
+[SYNTAX_ERROR] Expected a value after 'on', but the query ends here
+  --> query.wv:1:17
+   |
+ 1 | from t join u on
+   |                 ^ in the join condition
+
+=== having
+from t group by a having count(*) > 1
+=>
+[SYNTAX_ERROR] Wvlet has no 'having'
+  --> query.wv:1:19
+   |
+ 1 | from t group by a having count(*) > 1
+   |                   ^^^^^^
+   = hint: use 'where' after 'group by'
+
+=== if without then
+from t select if a > 1 'x' else 'y'
+=>
+[SYNTAX_ERROR] Expected 'then' after '1', but found 'x'
+  --> query.wv:1:24
+   |
+ 1 | from t select if a > 1 'x' else 'y'
+   |                        ^^^ in 'select'
+
+=== if without else
+from t select if a > 1 then 'x'
+=>
+[SYNTAX_ERROR] 'if' needs an 'else'
+  --> query.wv:1:32
+   |
+ 1 | from t select if a > 1 then 'x'
+   |                                ^
+   = hint: add 'else null' if there is no other value
+
+=== reserved word as a table
+from select
+=>
+[SYNTAX_ERROR] 'select' needs at least one item after it
+  --> query.wv:1:6
+   |
+ 1 | from select
+   |      ^^^^^^
+
+=== from with no table
+from
+=>
+[SYNTAX_ERROR] Expected a table, a model, a file, or a query after 'from', but the query ends here
+  --> query.wv:1:5
+   |
+ 1 | from
+   |     ^ in 'from'
+
+=== rename without as
+from t rename a b
+=>
+[SYNTAX_ERROR] Expected 'as' after 'a', but found 'b'
+  --> query.wv:1:17
+   |
+ 1 | from t rename a b
+   |                 ^
+
+=== shift to a wrong side
+from t shift to top a
+=>
+[SYNTAX_ERROR] Expected 'left' or 'right' after 'to', but found 'top'
+  --> query.wv:1:17
+   |
+ 1 | from t shift to top a
+   |                 ^^^ in 'shift'
+
+=== sample with a wrong method
+from t sample magic(10)
+=>
+[SYNTAX_ERROR] Unknown sampling method 'magic'. Use one of reservoir, system, bernoulli, rendezvous
+  --> query.wv:1:15
+   |
+ 1 | from t sample magic(10)
+   |               ^
+
+=== sample with no size
+from t sample
+=>
+[SYNTAX_ERROR] Expected a number of rows, a percentage, or a sampling method after 'sample', but the query ends here
+  --> query.wv:1:14
+   |
+ 1 | from t sample
+   |              ^ in 'sample'
+
+=== pivot without on
+from t pivot a
+=>
+[SYNTAX_ERROR] Expected 'on' after 'pivot', but found 'a'
+  --> query.wv:1:14
+   |
+ 1 | from t pivot a
+   |              ^ in 'pivot'
+
+=== unpivot without for
+from t unpivot v k in (a, b)
+=>
+[SYNTAX_ERROR] Expected 'for' after 'v', but found 'k'
+  --> query.wv:1:18
+   |
+ 1 | from t unpivot v k in (a, b)
+   |                  ^ in 'unpivot'
+
+=== model with no name
+model = from t
+=>
+[SYNTAX_ERROR] Expected a name after 'model', but found '='
+  --> query.wv:1:7
+   |
+ 1 | model = from t
+   |       ^ in the model definition
+
+=== model with no body
+model m
+=>
+[SYNTAX_ERROR] Expected '=' after 'm', but the query ends here
+  --> query.wv:1:8
+   |
+ 1 | model m
+   |        ^ in the model definition
+
+=== model parameter with no type
+model m(a) = from t
+=>
+[SYNTAX_ERROR] Expected ':' after 'a', but found ')'
+  --> query.wv:1:10
+   |
+ 1 | model m(a) = from t
+   |          ^ in the model definition
+
+=== val with no value
+val x
+=>
+[SYNTAX_ERROR] Expected '=' after 'x', but the query ends here
+  --> query.wv:1:6
+   |
+ 1 | val x
+   |      ^ in the 'val' definition
+
+=== val with no name
+val = 1
+=>
+[SYNTAX_ERROR] Expected a name after 'val', but found '='
+  --> query.wv:1:5
+   |
+ 1 | val = 1
+   |     ^ in the 'val' definition
+
+=== type field with no type
+type t = {
+  a
+}
+=>
+[SYNTAX_ERROR] Expected ':' after 'a', but found '}'
+  --> query.wv:3:1
+   |
+ 3 | }
+   | ^ in the type definition
+
+=== import with no name
+import
+=>
+[SYNTAX_ERROR] Expected a name after 'import', but the query ends here
+  --> query.wv:1:7
+   |
+ 1 | import
+   |       ^ in 'import'
+
+=== save with no target
+from t
+save to
+=>
+[SYNTAX_ERROR] Expected a name after 'to', but the query ends here
+  --> query.wv:2:8
+   |
+ 2 | save to
+   |        ^
+
+=== save without to
+from t
+save x
+=>
+[SYNTAX_ERROR] Expected 'to' after 'save', but found 'x'
+  --> query.wv:2:6
+   |
+ 2 | save x
+   |      ^
+
+=== append without to
+from t
+append x
+=>
+[SYNTAX_ERROR] Expected 'to' after 'append', but found 'x'
+  --> query.wv:2:8
+   |
+ 2 | append x
+   |        ^
+
+=== drop with no kind
+drop
+=>
+[SYNTAX_ERROR] Expected a name after 'drop', but the query ends here
+  --> query.wv:1:5
+   |
+ 1 | drop
+   |     ^ in 'drop'
+
+=== create with no kind
+create
+=>
+[SYNTAX_ERROR] Expected a name after 'create', but the query ends here
+  --> query.wv:1:7
+   |
+ 1 | create
+   |       ^ in 'create'
+
+=== show an unknown thing
+show everything
+=>
+[SYNTAX_ERROR] Unknown argument for 'show': everything
+  --> query.wv:1:6
+   |
+ 1 | show everything
+   |      ^
+
+=== literal called as a function
+from t select 1(2)
+=>
+[SYNTAX_ERROR] '1' is not the name of a function
+  --> query.wv:1:15
+   |
+ 1 | from t select 1(2)
+   |               ^
+
+=== dot with no name
+from t select a.
+=>
+[SYNTAX_ERROR] Expected a name after '.', but the query ends here
+  --> query.wv:1:17
+   |
+ 1 | from t select a.
+   |                 ^ in 'select'
+
+=== cast to nothing
+from t select a::
+=>
+[SYNTAX_ERROR] Expected a name after '::', but the query ends here
+  --> query.wv:1:18
+   |
+ 1 | from t select a::
+   |                  ^ in 'select'
+
+=== word that starts no statement
+)
+=>
+[SYNTAX_ERROR] ')' closes nothing: no bracket is open here
+  --> query.wv:1:1
+   |
+ 1 | )
+   | ^
+
+=== struct with no value
+from t select {a: }
+=>
+[SYNTAX_ERROR] Expected a value after ':', but found '}'
+  --> query.wv:1:19
+   |
+ 1 | from t select {a: }
+   |                   ^ in the struct value
+
+=== test with no expression
+from t
+test
+=>
+[SYNTAX_ERROR] Expected a value after 'test', but the query ends here
+  --> query.wv:2:5
+   |
+ 2 | test
+   |     ^ in 'test'
+
+=== should with no comparison
+from t
+test a should 1
+=>
+[SYNTAX_ERROR] Expected 'be' or 'contain' after 'a', but found 'should'
+  --> query.wv:2:8
+   |
+ 2 | test a should 1
+   |        ^^^^^^ in 'test'
+
+=== stage outside of a flow name
+flow = {}
+=>
+[SYNTAX_ERROR] Expected a name after 'flow', but found '='
+  --> query.wv:1:6
+   |
+ 1 | flow = {}
+   |      ^ in the flow definition
+
+=== only an operator
+where a = 1
+=>
+[SYNTAX_ERROR] Expected a statement, such as 'from t', but found 'where'
+  --> query.wv:1:1
+   |
+ 1 | where a = 1
+   | ^^^^^
+
+=== order by within the arguments of a call
+from t select string_agg(name, ',' order by name)
+=>
+[SYNTAX_ERROR] Expected ')' after ',', but found 'order'
+  --> query.wv:1:36
+   |
+ 1 | from t select string_agg(name, ',' order by name)
+   |                                    ^^^^^ in 'select'
+
+=== no value before the end within parentheses
+from t where (a =
+=>
+[SYNTAX_ERROR] Expected a value after '=', but the query ends here
+  --> query.wv:1:18
+   |
+ 1 | from t where (a =
+   |                  ^ in 'where'
+
+=== misspelled from
+form 'x.parquet'
+=>
+[SYNTAX_ERROR] Unexpected 'form'
+  --> query.wv:1:1
+   |
+ 1 | form 'x.parquet'
+   | ^^^^
+   = hint: did you mean 'from'?
+
+=== misspelled model
+modle m = { from t }
+=>
+[SYNTAX_ERROR] Unexpected 'modle'
+  --> query.wv:1:1
+   |
+ 1 | modle m = { from t }
+   | ^^^^^
+   = hint: did you mean 'model'?
+
+=== select before from in braces
+from { select a from t }
+=>
+[SYNTAX_ERROR] 'from' comes before 'select' in Wvlet
+  --> query.wv:1:17
+   |
+ 1 | from { select a from t }
+   |                 ^^^^
+   = hint: write 'from t select a'
+
+=== reserved word as a selected column
+from t select order
+=>
+[SYNTAX_ERROR] 'select' needs at least one item after it
+  --> query.wv:1:8
+   |
+ 1 | from t select order
+   |        ^^^^^^
+   = hint: 'order' is a reserved word. To use it as a name, write `order`
+
+=== reserved word in a list
+from t select a, group, b
+=>
+[SYNTAX_ERROR] Expected 'by' after 'group', but found ','
+  --> query.wv:1:23
+   |
+ 1 | from t select a, group, b
+   |                       ^ in 'group by'
+   = hint: 'group' is a reserved word. To use it as a name, write `group`
+
+=== reserved word in a condition
+from t where limit = 1
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but found 'limit'
+  --> query.wv:1:14
+   |
+ 1 | from t where limit = 1
+   |              ^^^^^ in 'where'
+   = hint: 'limit' is a reserved word. To use it as a name, write `limit`
+
+=== reserved word as a table name
+from order select a
+=>
+[SYNTAX_ERROR] Expected a table, a model, a file, or a query after 'from', but found 'order'
+  --> query.wv:1:6
+   |
+ 1 | from order select a
+   |      ^^^^^ in 'from'
+   = hint: 'order' is a reserved word. To use it as a name, write `order`
+
+=== having with an alias
+from t group by a having n > 1
+=>
+[SYNTAX_ERROR] Wvlet has no 'having'
+  --> query.wv:1:19
+   |
+ 1 | from t group by a having n > 1
+   |                   ^^^^^^
+   = hint: use 'where' after 'group by'
+
+=== and as in other languages
+from t where a > 1 && b = 2
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:20
+   |
+ 1 | from t where a > 1 && b = 2
+   |                    ^^
+   = hint: write 'and'
+
+=== double equals as a column
+from t select ==
+=>
+[SYNTAX_ERROR] There is no operator '=='
+  --> query.wv:1:15
+   |
+ 1 | from t select ==
+   |               ^^
+   = hint: write '='
+
+=== logical and as a column
+from t select a, &&
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:18
+   |
+ 1 | from t select a, &&
+   |                  ^^
+   = hint: write 'and'
+
+=== logical or as an alias
+from t select a as ||
+=>
+[SYNTAX_ERROR] There is no operator '||'
+  --> query.wv:1:20
+   |
+ 1 | from t select a as ||
+   |                    ^^
+   = hint: write 'or' for conditions, or '+' to join text
+
+=== not equal in SQL as a table
+from <>
+=>
+[SYNTAX_ERROR] There is no operator '<>'
+  --> query.wv:1:6
+   |
+ 1 | from <>
+   |      ^^
+   = hint: write '!='
+
+=== an operator that no language has
+from t where a =!= 1
+=>
+[SYNTAX_ERROR] Unexpected '=!=' after 'a'
+  --> query.wv:1:16
+   |
+ 1 | from t where a =!= 1
+   |                ^^^
+
+=== no space before a minus
+from t where a =-1
+=>
+[SYNTAX_ERROR] There is no operator '=-'
+  --> query.wv:1:16
+   |
+ 1 | from t where a =-1
+   |                ^^
+   = hint: write '= -', with a space
+
+=== no comma in a list
+from t select [1 2]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after '1', but found '2'
+  --> query.wv:1:18
+   |
+ 1 | from t select [1 2]
+   |                  ^ in the list
+   = hint: add ',' after 1
+
+=== no comma between rows
+from [[1] [2]]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after ']', but found '['
+  --> query.wv:1:11
+   |
+ 1 | from [[1] [2]]
+   |           ^ in 'from'
+   = hint: add ',' after ]
+
+=== no comma in an in list
+from t where a in ('x' 'y')
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'x', but found 'y'
+  --> query.wv:1:24
+   |
+ 1 | from t where a in ('x' 'y')
+   |                        ^^^ in 'where'
+   = hint: add ',' after 'x'
+
+=== no comma in a struct
+from t select {a: 1 b: 2}
+=>
+[SYNTAX_ERROR] Expected ',' or '}' after '1', but found 'b'
+  --> query.wv:1:21
+   |
+ 1 | from t select {a: 1 b: 2}
+   |                     ^ in the struct value
+   = hint: add ',' after 1
+
+=== no comma in a map
+from t select map {a: 1 b: 2}
+=>
+[SYNTAX_ERROR] Expected ',' or '}' after '1', but found 'b'
+  --> query.wv:1:25
+   |
+ 1 | from t select map {a: 1 b: 2}
+   |                         ^ in the map value
+   = hint: add ',' after 1
+
+=== no comma between arguments of a definition
+def f(a: int b: int): int = a
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'int', but found 'b'
+  --> query.wv:1:14
+   |
+ 1 | def f(a: int b: int): int = a
+   |              ^ in the 'def' definition
+   = hint: add ',' after int
+
+=== no comma between column names
+from [[1, 2]] as t(a b)
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'a', but found 'b'
+  --> query.wv:1:22
+   |
+ 1 | from [[1, 2]] as t(a b)
+   |                      ^ in 'from'
+   = hint: add ',' after a
+
+=== no comma between type parameters
+from t select a::decimal[15 2]
+=>
+[SYNTAX_ERROR] Expected ',' or ']' after '15', but found '2'
+  --> query.wv:1:29
+   |
+ 1 | from t select a::decimal[15 2]
+   |                             ^ in 'select'
+   = hint: add ',' after 15
+
+=== no comma between pivot values
+from t pivot on a in ('x' 'y')
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'x', but found 'y'
+  --> query.wv:1:27
+   |
+ 1 | from t pivot on a in ('x' 'y')
+   |                           ^^^ in 'pivot'
+   = hint: add ',' after 'x'
+
+=== unclosed list before the next operator
+from t where a in (1, 2 limit 1
+=>
+[SYNTAX_ERROR] Missing ')' to close '('
+  --> query.wv:1:19
+   |
+ 1 | from t where a in (1, 2 limit 1
+   |                   ^ opened here
+   = hint: add ')' after 2

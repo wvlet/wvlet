@@ -1,0 +1,9 @@
+-- The behavior table of event source `web`
+model cdp_auto_behavior_web with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'behavior_web'
+} = {
+  from cdp_auto_profile_events
+  | where event_source = 'web'
+  | select profile_id, node, event_id, event_type, product_id, amount, currency, campaign_id,
+      event_sec
+}

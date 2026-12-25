@@ -6,27 +6,35 @@ package wvlet.standard
 -- Functions whose return type follows the value's own type (abs, ceil, floor, mod,
 -- truncate, or_else, between) stay defined per type.
 trait numeric = {
-  -- Round to the given number of decimal places
+  -- Round to the given number of decimal places (0 by default), rounding ties away from zero
   -- @example 3.14159.round(2)
   def round(decimal:int=0): double = sql"round(${this},${decimal})"
 
+  -- Square root
   -- @example 16.sqrt
   def sqrt: double = sql"sqrt(${this})"
+  -- Cube root
   -- @example 27.cbrt
   def cbrt: double = sql"cbrt(${this})"
+  -- e raised to the power of this value
   -- @example 1.exp
   def exp: double = sql"exp(${this})"
+  -- Natural logarithm
   -- @example 1.ln
   def ln: double = sql"ln(${this})"
+  -- Base-10 logarithm
   -- @example 1000.log10
   def log10: double = sql"log10(${this})"
   def log10 in snowflake: double = sql"log(10,${this})"
+  -- Base-2 logarithm
   -- @example 8.log2
   def log2: double = sql"log2(${this})"
   def log2 in snowflake: double = sql"log(2,${this})"
   def log2 in bigquery: double = sql"log(${this}, 2)"
+  -- This value raised to the given exponent
   -- @example 2.power(10)
   def power(exponent:double): double = sql"power(${this},${exponent})"
+  -- -1, 0, or 1 for a negative, zero, or positive value
   -- @example (-5).sign
   def sign: int = sql"sign(${this})"
 
@@ -38,26 +46,30 @@ trait numeric = {
   def from_unixtime in snowflake: timestamp = sql"to_timestamp_ntz(${this})"
   def from_unixtime in bigquery: timestamp = sql"timestamp_micros(cast(${this} * 1000000 as int64))"
 
-  -- Hyperbolic sine, cosine, and tangent
+  -- Hyperbolic sine
   -- @example 1.0.sinh
   def sinh: double = sql"sinh(${this})"
   def sinh in hive: double = sql"((exp(cast(${this} as double)) - exp(-cast(${this} as double))) / 2)"
+  -- Hyperbolic cosine
   -- @example 1.0.cosh
   def cosh: double = sql"cosh(${this})"
   def cosh in hive: double = sql"((exp(cast(${this} as double)) + exp(-cast(${this} as double))) / 2)"
+  -- Hyperbolic tangent
   -- @example 1.0.tanh
   def tanh: double = sql"tanh(${this})"
   def tanh in hive: double = sql"(1 - 2 / (exp(2 * cast(${this} as double)) + 1))"
-  -- Inverse hyperbolic sine, cosine (NaN below 1), and tangent (NaN outside -1..1, infinite at -1 and 1)
+  -- Inverse hyperbolic sine
   -- @example 1.0.asinh
   def asinh: double = sql"asinh(${this})"
   def asinh in trino: double = sql"(sign(cast(${this} as double)) * ln(abs(cast(${this} as double)) + sqrt(cast(${this} as double) * cast(${this} as double) + 1)))"
   def asinh in hive: double = sql"(sign(cast(${this} as double)) * ln(abs(cast(${this} as double)) + sqrt(cast(${this} as double) * cast(${this} as double) + 1)))"
+  -- Inverse hyperbolic cosine (NaN below 1)
   -- @example 2.0.acosh
   def acosh in duckdb: double = sql"acosh(${this})"
   def acosh in trino: double = sql"ln(cast(${this} as double) + sqrt(cast(${this} as double) - 1) * sqrt(cast(${this} as double) + 1))"
   def acosh in snowflake: double = sql"acosh(${this})"
   def acosh in bigquery: double = sql"acosh(${this})"
+  -- Inverse hyperbolic tangent (NaN outside -1..1, infinite at -1 and 1)
   -- @example 0.5.atanh
   def atanh in duckdb: double = sql"atanh(${this})"
   def atanh in trino: double = sql"(0.5 * ln((1 + cast(${this} as double)) / (1 - cast(${this} as double))))"
@@ -69,7 +81,7 @@ trait numeric = {
   def cot in trino: double = sql"(1 / tan(${this}))"
   def cot in hive: double = sql"(1 / tan(${this}))"
 
-  -- Round to an integer, or to the given number of decimal places, rounding ties to the even neighbor (banker's rounding)
+  -- Round to an integer, or to the given number of decimal places, rounding ties to the even neighbor (banker's rounding: 2.5 -> 2, 3.5 -> 4)
   -- @example 2.5.round_half_even
   def round_half_even in duckdb: double = sql"round_even(${this},0)"
   def round_half_even in hive: double = sql"bround(${this},0)"
@@ -77,31 +89,54 @@ trait numeric = {
   def round_half_even(decimal:int) in duckdb: double = sql"round_even(${this},${decimal})"
   def round_half_even(decimal:int) in hive: double = sql"bround(${this},${decimal})"
 
+  -- True if this value equals one of the given values (SQL in)
   -- @example 2.in(1, 2, 3)
   def in(v:any*): boolean = sql"${this} in (${v})"
+  -- True if this value equals none of the given values (SQL not in)
   -- @example 5.not_in(1, 2, 3)
   def not_in(v:any*): boolean = sql"${this} not in (${v})"
 
-  -- Read this number as a data size in the given unit (of 1024s)
+  -- Read this number as a data size in bytes
   -- @example 1073741824.bytes.pretty
   def bytes: data_size = sql"${this}"
+  -- Read this number as a data size in kilobytes (1kB is 1024 bytes)
   def kilobytes: data_size = sql"(cast(${this} as double) * 1024e0)"
+  -- Read this number as a data size in megabytes (1MB is 1024 kB)
   def megabytes: data_size = sql"(cast(${this} as double) * 1048576e0)"
+  -- Read this number as a data size in gigabytes (1GB is 1024 MB)
   def gigabytes: data_size = sql"(cast(${this} as double) * 1073741824e0)"
+  -- Read this number as a data size in terabytes (1TB is 1024 GB)
   def terabytes: data_size = sql"(cast(${this} as double) * 1099511627776e0)"
+  -- Read this number as a data size in petabytes (1PB is 1024 TB)
   def petabytes: data_size = sql"(cast(${this} as double) * 1125899906842624e0)"
-  -- Read this number as an elapsed time in the given unit
+  -- Read this number as an elapsed time in nanoseconds
   def nanos: duration = sql"(cast(${this} as double) / 1e9)"
+  -- Read this number as an elapsed time in microseconds
   def micros: duration = sql"(cast(${this} as double) / 1e6)"
+  -- Read this number as an elapsed time in milliseconds
   def millis: duration = sql"(cast(${this} as double) / 1e3)"
+  -- Read this number as an elapsed time in seconds
   -- @example 5400.seconds.pretty
   def seconds: duration = sql"cast(${this} as double)"
+  -- Read this number as an elapsed time in minutes
   def minutes: duration = sql"(cast(${this} as double) * 60e0)"
+  -- Read this number as an elapsed time in hours
   def hours: duration = sql"(cast(${this} as double) * 3600e0)"
+  -- Read this number as an elapsed time in days
   def days: duration = sql"(cast(${this} as double) * 86400e0)"
 }
 
 trait numeric in duckdb = {
+  -- Read this number as an elapsed time in the given unit, an INTERVAL of whole microseconds. NaN,
+  -- infinity, and values past the INTERVAL range give NULL
+  def nanos: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e-3) < 9.2e18 then cast(${this} as double) * 1e-3 end) as bigint))"
+  def micros: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e0) < 9.2e18 then cast(${this} as double) * 1e0 end) as bigint))"
+  def millis: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e3) < 9.2e18 then cast(${this} as double) * 1e3 end) as bigint))"
+  def seconds: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 1e6) < 9.2e18 then cast(${this} as double) * 1e6 end) as bigint))"
+  def minutes: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 6e7) < 9.2e18 then cast(${this} as double) * 6e7 end) as bigint))"
+  def hours: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 3.6e9) < 9.2e18 then cast(${this} as double) * 3.6e9 end) as bigint))"
+  def days: duration = sql"to_microseconds(cast(round(case when abs(cast(${this} as double) * 8.64e10) < 9.2e18 then cast(${this} as double) * 8.64e10 end) as bigint))"
+
   -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
   -- quadrillions (Q), with two decimals unless the value is whole
   -- @example 1500000.pretty_count
@@ -109,6 +144,16 @@ trait numeric in duckdb = {
 }
 
 trait numeric in trino = {
+  -- Read this number as an elapsed time in the given unit, an INTERVAL of milliseconds. NaN,
+  -- infinity, and values past the INTERVAL range give NULL
+  def nanos: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 1e-6) < 9.2e18 then cast(${this} as double) * 1e-6 end))"
+  def micros: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 1e-3) < 9.2e18 then cast(${this} as double) * 1e-3 end))"
+  def millis: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 1e0) < 9.2e18 then cast(${this} as double) * 1e0 end))"
+  def seconds: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 1e3) < 9.2e18 then cast(${this} as double) * 1e3 end))"
+  def minutes: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 6e4) < 9.2e18 then cast(${this} as double) * 6e4 end))"
+  def hours: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 3.6e6) < 9.2e18 then cast(${this} as double) * 3.6e6 end))"
+  def days: duration = sql"(interval '0.001' second * round(case when abs(cast(${this} as double) * 8.64e7) < 9.2e18 then cast(${this} as double) * 8.64e7 end))"
+
   -- Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or
   -- quadrillions (Q), with two decimals unless the value is whole
   def pretty_count: string = sql"case when abs(cast(${this} as double)) > cast('1e308' as double) then null when abs(cast(${this} as double)) >= 1000000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000000e0) * 100 + 0.500000001e0) / 100) end, 'Q') when abs(cast(${this} as double)) >= 1000000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000000e0) = floor((abs(cast(${this} as double)) / 1000000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000000e0) * 100 + 0.500000001e0) / 100) end, 'T') when abs(cast(${this} as double)) >= 1000000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000000e0) = floor((abs(cast(${this} as double)) / 1000000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000000e0) * 100 + 0.500000001e0) / 100) end, 'B') when abs(cast(${this} as double)) >= 1000000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000000e0) = floor((abs(cast(${this} as double)) / 1000000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000000e0) * 100 + 0.500000001e0) / 100) end, 'M') when abs(cast(${this} as double)) >= 1000e0 then concat(case when cast(${this} as double) < 0 then '-' else '' end, case when (abs(cast(${this} as double)) / 1000e0) = floor((abs(cast(${this} as double)) / 1000e0)) then format('%.0f',(abs(cast(${this} as double)) / 1000e0)) else format('%.2f',floor((abs(cast(${this} as double)) / 1000e0) * 100 + 0.500000001e0) / 100) end, 'K') when abs(cast(${this} as double)) >= 0 then concat(case when cast(${this} as double) <= -0.005e0 then '-' else '' end, case when abs(cast(${this} as double)) = floor(abs(cast(${this} as double))) then format('%.0f',abs(cast(${this} as double))) else format('%.2f',floor(abs(cast(${this} as double)) * 100 + 0.500000001e0) / 100) end, '') end"

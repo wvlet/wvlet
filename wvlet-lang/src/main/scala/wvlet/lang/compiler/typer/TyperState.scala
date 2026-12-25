@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.typer
 
+import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
@@ -25,11 +26,20 @@ import wvlet.lang.model.Type
   *   The input relation type for typing expressions (e.g., columns available in scope)
   * @param errors
   *   Accumulated typing errors
+  * @param fragmentColumns
+  *   Columns missing where a fragment is applied, shared like the errors
+  * @param importedQueries
+  *   Places of references to query files, shared like the errors
   */
 case class TyperState(
     inputType: RelationType = EmptyRelationType,
     private val errors: scala.collection.mutable.ListBuffer[TyperError] =
-      scala.collection.mutable.ListBuffer.empty
+      scala.collection.mutable.ListBuffer.empty,
+    private val fragmentColumns: scala.collection.mutable.ListBuffer[
+      MissingColumnCheck.InFragment
+    ] = scala.collection.mutable.ListBuffer.empty,
+    private val importedQueries: scala.collection.mutable.Set[Span] =
+      scala.collection.mutable.Set.empty
 ):
 
   /**
@@ -66,6 +76,18 @@ case class TyperState(
     * Get errors in order they were added
     */
   def errorsInOrder: List[TyperError] = errors.toList
+
+  private[typer] def addMissingInFragment(m: MissingColumnCheck.InFragment): Unit =
+    if !fragmentColumns.exists(x => x.at.span == m.at.span && x.column.isSameAs(m.column)) then
+      fragmentColumns += m
+
+  /** Remember the place of a reference to a query file, which its plan replaces */
+  private[typer] def addImportedQuery(at: Span): Unit = importedQueries += at
+
+  private[typer] def isImportedQuery(at: Span): Boolean = importedQueries.contains(at)
+
+  private[typer] def missingInFragments: List[MissingColumnCheck.InFragment] =
+    fragmentColumns.toList
 
 end TyperState
 

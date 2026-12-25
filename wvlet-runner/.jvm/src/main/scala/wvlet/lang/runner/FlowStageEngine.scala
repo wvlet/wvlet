@@ -29,6 +29,8 @@ import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Save
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.runner.connector.LocalFileExport
+import wvlet.lang.runner.connector.RemoteEstimate
+import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -74,18 +76,21 @@ private[runner] trait FlowStageEngine:
   def dropTable(table: String): Unit
 
   /**
-    * Create or replace the table with the given columns and rows. Values are String, Int, Long, or
-    * null; columns are StringType, IntType, or LongType
+    * Create or replace the table with the given columns and rows. Values are String, Int, Long,
+    * Instant, or null; columns are StringType, IntType, LongType, or a timestamp
     */
   def replaceTableWithRows(table: String, columns: List[(String, DataType)], rows: List[List[Any]])(
       using Context
   ): Unit
 
+  /** At most `rowLimit` rows of the query, with the count of all */
+  def query(query: Relation, rowLimit: Int)(using Context): TableRows
+
   /** Whether the query returns at least one row */
   def hasRows(query: Relation)(using Context): Boolean
 
-  /** The values of a column of the table, as strings (None for NULL) */
-  def columnValues(table: String, column: String)(using Context): List[Option[String]]
+  /** The values of some columns of each row, as strings (None for NULL) */
+  def rowValues(table: String, columns: List[String])(using Context): List[List[Option[String]]]
 
   /** Whether the table exists and is readable */
   def tableExists(table: String): Boolean
@@ -97,8 +102,9 @@ private[runner] trait FlowStageEngine:
   def rowCount(table: String): Option[Long]
 
   /**
-    * Copy the table `qualifiedName` of another connector into `stagingTable` on this engine, with
-    * the compile-time columns `schemaFields`. Returns the number of staged rows
+    * Make the table `qualifiedName` of another connector readable as `stagingTable` on this engine,
+    * with the compile-time columns `schemaFields`: a copy, or a table read from the connector when
+    * scanned. Returns the number of rows when known
     */
   def stageForeignTable(
       source: Connector,
@@ -106,7 +112,23 @@ private[runner] trait FlowStageEngine:
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long
+  ): Option[Long]
+
+  /**
+    * Register `sql`, a part of a stage's query that runs on the connector `source`, as
+    * `stagingTable`, read from the connector when the stage scans it. Only the wvlet engine reads
+    * parts; SQL engines copy whole tables with [[stageForeignTable]]. `parquet` reads DuckDB parts
+    * through a temporary Parquet file
+    */
+  def stageRemotePart(
+      source: DBConnector,
+      stagingTable: String,
+      sql: String,
+      fields: Seq[NamedType],
+      estimate: () => RemoteEstimate,
+      parquet: Boolean
+  ): Unit =
+    throw StatusCode.NOT_IMPLEMENTED.newException(s"Stages on ${dbType} can't read remote parts")
 
 end FlowStageEngine
 
@@ -173,7 +195,11 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
     db.executeCancellable(ddl, hooks.register, hooks.deregister)
 
   override def save(save: Save, hooks: StatementHooks)(using ctx: Context): Unit = GenSQL
-    .generateSaveSQL(save, ctx)
+    .generateSaveSQL(
+      save,
+      ctx,
+      Some(db.queryColumnsCancellable(_, hooks.register, hooks.deregister))
+    )
     .foreach { stmt =>
       debug(s"Saving:\n${stmt}")
       db.executeCancellable(stmt, hooks.register, hooks.deregister)
@@ -187,6 +213,10 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         "integer"
       case DataType.LongType =>
         "bigint"
+      case t: DataType.TimestampType if t.withTimeZone && db.dbType != DBType.Hive =>
+        "timestamp with time zone"
+      case _: DataType.TimestampType =>
+        "timestamp"
       case _ =>
         "varchar"
 
@@ -248,26 +278,37 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
         // A count could scan the whole table on other engines (e.g. Trino, Hive)
         None
 
+  override def query(query: Relation, rowLimit: Int)(using ctx: Context): TableRows =
+    val sql = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
+    SqlTableRows.query(db, sql, rowLimit)(using ctx.queryProgressMonitor)
+
   override def hasRows(query: Relation)(using Context): Boolean =
     val sql  = GenSQL.generateSQLFromRelation(query, addHeader = false).sql
     val poll = s"""select 1 from (\n${sql}\n) as "__wv_sensor" limit 1"""
     debug(s"Sensor poll:\n${poll}")
     db.queryJsonRows(poll).nonEmpty
 
-  override def columnValues(table: String, column: String)(using Context): List[Option[String]] = db
-    .queryJsonRows(s"""select "${column}" from ${quoted(table)}""")
+  override def rowValues(table: String, columns: List[String])(using
+      Context
+  ): List[List[Option[String]]] = db
+    .queryJsonRows(
+      s"""select ${columns.map(c => s"\"${c}\"").mkString(", ")} from ${quoted(table)}"""
+    )
     .map { row =>
-      JSON.parse(row) match
-        case o: JSONObject =>
-          o.get(column) match
-            case Some(JSONString(s)) =>
-              Some(s)
-            case Some(JSONNull) | None =>
-              None
-            case Some(other) =>
-              Some(other.toJSON)
-        case _ =>
-          None
+      val json = JSON.parse(row)
+      columns.map { column =>
+        json match
+          case o: JSONObject =>
+            o.get(column) match
+              case Some(JSONString(s)) =>
+                Some(s)
+              case Some(_: JSONNull) | None =>
+                None
+              case Some(other) =>
+                Some(other.toJSON)
+          case _ =>
+            None
+      }
     }
 
   override def tableExists(table: String): Boolean =
@@ -285,13 +326,8 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long = SourceTableStaging.stageTable(
-    source,
-    qualifiedName,
-    db,
-    engineName,
-    stagingTable,
-    schemaFields
+  ): Option[Long] = Some(
+    SourceTableStaging.stageTable(source, qualifiedName, db, engineName, stagingTable, schemaFields)
   )
 
 end SqlStageEngine
@@ -361,32 +397,39 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
 
   override def createTableAs(table: String, query: Relation, hooks: StatementHooks)(using
       Context
-  ): Unit = locked(withHooks(hooks)(session.createTableAs(table, query)))
+  ): Unit = locked(withHooks(hooks)(session.scratch(session.createTableAs(table, query))))
 
   override def save(save: Save, hooks: StatementHooks)(using Context): Unit = locked(
     withHooks(hooks)(session.save(save))
   )
 
-  override def dropTable(table: String): Unit = locked(session.dropTable(table))
+  override def dropTable(table: String): Unit = locked(session.scratch(session.dropTable(table)))
 
   override def replaceTableWithRows(
       table: String,
       columns: List[(String, DataType)],
       rows: List[List[Any]]
-  )(using Context): Unit = locked(session.replaceTableWithRows(table, columns, rows))
+  )(using Context): Unit = locked(
+    session.scratch(session.replaceTableWithRows(table, columns, rows))
+  )
+
+  override def query(query: Relation, rowLimit: Int)(using Context): TableRows = locked(
+    session.execute(query, rowLimit)
+  )
 
   override def hasRows(query: Relation)(using Context): Boolean = locked(
     session.execute(query, rowLimit = 1).rows.nonEmpty
   )
 
-  override def columnValues(table: String, column: String)(using Context): List[Option[String]] =
-    locked(
-      session
-        .execute(tableRef(table), rowLimit = Int.MaxValue)
-        .rows
-        .map(row => row.get(column).flatMap(Option(_)).map(_.toString))
-        .toList
-    )
+  override def rowValues(table: String, columns: List[String])(using
+      Context
+  ): List[List[Option[String]]] = locked(
+    session
+      .execute(tableRef(table), rowLimit = Int.MaxValue)
+      .rows
+      .map(row => columns.map(c => row.get(c).flatMap(Option(_)).map(_.toString)))
+      .toList
+  )
 
   override def tableExists(table: String): Boolean = locked(session.hasTable(table))
 
@@ -400,9 +443,8 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       stagingTable: String,
       schemaFields: Seq[NamedType],
       engineName: String
-  ): Long =
-    // Not locked: the fetch from the source can be long, and registering the staged table locks
-    // the session by itself
+  ): Option[Long] =
+    // Not locked: registering the staged table locks the session by itself
     SourceTableStaging.stageTableOnEngine(
       source,
       qualifiedName,
@@ -410,6 +452,17 @@ private[runner] class WvletStageEngine(engineConnector: WvletEngineConnector)
       stagingTable,
       schemaFields
     )
+
+  override def stageRemotePart(
+      source: DBConnector,
+      stagingTable: String,
+      sql: String,
+      fields: Seq[NamedType],
+      estimate: () => RemoteEstimate,
+      parquet: Boolean
+  ): Unit = session.registerTemporary(
+    RemoteFragmentSource.ofSQL(source, stagingTable, sql, fields, budget = None, estimate, parquet)
+  )
 
   override def activationSource(using ctx: Context): ActivationSource =
     new ActivationSource:

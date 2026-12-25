@@ -17,6 +17,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
@@ -191,6 +192,41 @@ class WindowFoldingTest extends UniTest:
     check(1, "order by id desc", "select id, sum(v) over (order by id) as s")()
   }
 
+  // Trino, Snowflake, and Hive drop the ORDER BY of a subquery, so the windows carry the order
+  private val trino = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString), dbType = DBType.Trino)
+  )
+
+  private def trinoSqlOf(query: String): String =
+    val unit      = CompilationUnit.fromWvletString(query)
+    val r         = trino.compileSingleUnit(unit)
+    given Context = r.context
+    GenSQL.generateSQLFromRelation(EngineTPCHBench.queryOf(unit).get, addHeader = false).sql
+
+  test("number sorted rows where a subquery drops its order") {
+    Seq(
+      "row_number() over ()",
+      "v.lag over ()",
+      "v.first_value over (partition by g)",
+      "v.last_value over (partition by g)",
+      "sum(v) over (rows[,0])",
+      "rank() over ()",
+      "sum(v) over ()"
+    ).foreach { w =>
+      for ops <- Seq(
+          Seq("order by id desc, g, v", s"select id, ${w} as s"),
+          Seq("order by id desc, g, v", "where v > 1", s"select id, ${w} as s"),
+          Seq("order by id desc, g, v", "limit 6", s"select id, ${w} as s")
+        )
+      do
+        val sql      = trinoSqlOf(s"from '${input}'\n${ops.mkString("\n")}")
+        val expected = stepwise(ops).sorted
+        val actual   = rows(sql).sorted
+        if actual != expected then
+          fail(s"${ops.mkString(" | ")}\n${sql}\nexpected ${expected}\nactual   ${actual}")
+    }
+  }
+
   test("order by a window") {
     // The engine has no windows in sort keys
     def byWindow(blocks: Int, ops: String*): Unit =
@@ -207,6 +243,34 @@ class WindowFoldingTest extends UniTest:
     byWindow(1, sum, key)
     // SQL requires the key of a SELECT DISTINCT to be in its select list
     byWindow(1, "select distinct v, sum(v) over () as s", "order by sum(v) over (), v")
+  }
+
+  test("order by a window over computed columns") {
+    // The window reads the computed v, as running one operator at a time does
+    check(2, "select id, g, 10 - v as v", "order by sum(v) over (partition by g), id")(ordered =
+      true
+    )
+    check(1, "select id, g, v", "order by sum(v) over (partition by g), id")(ordered = true)
+    check(
+      2,
+      "select id, g, 10 - v as v, row_number() over (order by id) as rn",
+      "order by sum(v) over (partition by g), id"
+    )(ordered = true)
+  }
+
+  test("keep the meaning of SQL's ORDER BY, whose windows read the input") {
+    val sql = s"select id, g, 10 - v as v from '${input}' order by sum(v) over (partition by g), id"
+    val expected  = rows(sql)
+    val unit      = CompilationUnit.fromSqlString(sql)
+    val r         = compiler.compileSingleUnit(unit)
+    given Context = r.context
+    val q         = EngineTPCHBench.queryOf(unit).get
+    rows(GenSQL.generateSQLFromRelation(q, addHeader = false).sql) shouldBe expected
+    engine
+      .execute(GenSQL.expand(q, summon[Context]))
+      .rows
+      .map(_.map(text).mkString(","))
+      .toList shouldBe expected
   }
 
   test("fold the operators that SQL evaluates after the window") {

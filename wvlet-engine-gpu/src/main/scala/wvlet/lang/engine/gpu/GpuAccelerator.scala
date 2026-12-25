@@ -2444,7 +2444,7 @@ class GpuOp(plan: RuntimePlan, plans: () => GpuPlans, cpu: () => Operator, confi
 
   override protected def details: String = s"[${GpuOp.describe(plan)}]"
 
-  override def next(): Batch =
+  protected def nextBatch(): Batch =
     if fallback != null then
       fallback.next()
     else

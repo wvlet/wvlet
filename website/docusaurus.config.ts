@@ -4,6 +4,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 import {execSync} from 'node:child_process';
 import vscodePackage from '../vscode-wvlet/package.json';
 import sidebars from './sidebars';
+import wvletResults from './src/remark/wvletResults.mjs';
 
 // The current Wvlet release for structured data: the latest stable release tag. Releases are cut by
 // tags alone (see design/releasing.md), so package.json's version is only a fallback for checkouts
@@ -42,6 +43,7 @@ function sidebarDocIds(items: unknown[]): string[] {
 }
 const llmsIncludeOrder = [
   'docs/for-ai-agents.md',
+  ...sidebarDocIds(sidebars.bookSidebar as unknown[]).map((id) => `docs/${id}.md`),
   ...sidebarDocIds(sidebars.tutorialSidebar as unknown[]).map((id) => `docs/${id}.md`),
 ];
 
@@ -51,6 +53,16 @@ const docRedirects = [
   {from: '/docs/usage/duckdb', to: '/docs/engines/duckdb'},
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
+  {from: '/docs/syntax/query-syntax', to: '/docs/syntax/'},
+  {from: '/docs/syntax/stdlib-reference', to: '/docs/syntax/stdlib'},
+  {from: '/docs/book/each-line-returns-a-table', to: '/docs/book/table-flow/'},
+  {from: '/docs/book/every-value-has-a-type', to: '/docs/book/common-concepts/'},
+  {from: '/docs/book/groups-hold-rows', to: '/docs/book/aggregation/'},
+  {from: '/docs/book/windows-keep-rows', to: '/docs/book/window-functions/'},
+  {from: '/docs/book/joins-pair-rows', to: '/docs/book/combining-tables/'},
+  {from: '/docs/book/values-in-values', to: '/docs/book/arrays-and-structs/'},
+  {from: '/docs/book/names-stand-for-queries', to: '/docs/book/naming-queries/'},
+  {from: '/docs/book/types-describe-tables', to: '/docs/book/types-and-traits/'},
 ];
 
 // Site-wide structured data for search engines and AI search.
@@ -141,7 +153,11 @@ const config: Config = {
     mermaid: true,
   },
   themes: ['@docusaurus/theme-mermaid'],
-  clientModules: ['./src/clientModules/diagramGradients.ts'],
+  clientModules: [
+    './src/clientModules/diagramGradients.ts',
+    './src/clientModules/reloadOnStaleChunk.ts',
+    './src/clientModules/imageZoom.ts',
+  ],
 
   plugins: [
     ['@docusaurus/plugin-client-redirects', {redirects: docRedirects}],
@@ -172,6 +188,8 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
+          // Shows the result of each ```wvlet run block before a reader clicks Run
+          beforeDefaultRemarkPlugins: [wvletResults],
           // Read last-update dates from git; the sitemap uses them for <lastmod>.
           // CI checks out full history (fetch-depth: 0) so these are accurate.
           showLastUpdateTime: true,
@@ -182,6 +200,7 @@ const config: Config = {
         },
         blog: {
           showReadingTime: true,
+          beforeDefaultRemarkPlugins: [wvletResults],
           feedOptions: {
             type: ['rss', 'atom'],
             xslt: true,
@@ -228,9 +247,20 @@ const config: Config = {
           label: 'Documentation',
         },
         {
+          type: 'docSidebar',
+          sidebarId: 'bookSidebar',
+          position: 'left',
+          label: 'Book',
+        },
+        {
+          to: '/docs/engines/',
+          position: 'left',
+          label: 'Run Anywhere',
+        },
+        {
           href: '/docs/syntax/',
           position: 'left',
-          label: 'Query Syntax',
+          label: 'Syntax',
         },
         {
           to: '/docs/for-ai-agents',
@@ -265,6 +295,14 @@ const config: Config = {
             {
               label: 'Documentation',
               to: '/docs/',
+            },
+            {
+              label: 'Quick Start',
+              to: '/docs/syntax/quick-start',
+            },
+            {
+              label: 'Run Wvlet Anywhere',
+              to: '/docs/engines/',
             },
             {
               href: 'https://github.com/wvlet/wvlet/releases',

@@ -1,9 +1,13 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.QueryTimeout
+import wvlet.lang.compiler.ProjectVariables
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
@@ -63,6 +67,46 @@ case class WvletCliGlobalOption(
 end WvletCliGlobalOption
 
 /**
+  * Options of script functions (`def f(...): T = native '<path>'`), for the commands that run
+  * queries. Scripts run only from folders given with `--allow-udf-dir`
+  */
+case class WvletUdfOption(
+    @option(
+      prefix = "--allow-udf-dir",
+      description = "Run script functions (= native '<path>') found in this folder (repeatable)"
+    )
+    allowUdfDirs: List[String] = List.empty,
+    @option(
+      prefix = "--udf-env",
+      description = "Pass this environment variable to script functions (repeatable)"
+    )
+    udfEnv: List[String] = List.empty,
+    @option(
+      prefix = "--udf-launcher",
+      description = "Run script functions under this command, e.g. an OS sandbox (split at spaces)"
+    )
+    udfLauncher: Option[String] = None
+):
+  def withAllowUdfDirs(dirs: List[String]): WvletUdfOption = copy(allowUdfDirs = dirs)
+  def withUdfEnv(names: List[String]): WvletUdfOption      = copy(udfEnv = names)
+  def withUdfLauncher(command: String): WvletUdfOption     = copy(udfLauncher = Some(command))
+  def noUdfLauncher(): WvletUdfOption                      = copy(udfLauncher = None)
+
+  /** The process's policy of user-defined functions with these options */
+  def policy: UdfPolicy = UdfPolicy
+    .default
+    .withAllowedDirs(allowUdfDirs)
+    .withEnv(udfEnv)
+    .withLauncher(udfLauncher.toSeq.flatMap(_.trim.split("\\s+")).filter(_.nonEmpty))
+
+  /** Set the process's policy of user-defined functions, when any of these options is given */
+  def configure(): Unit =
+    if allowUdfDirs.nonEmpty || udfEnv.nonEmpty || udfLauncher.isDefined then
+      UdfPolicy.configureProcess(policy)
+
+end WvletUdfOption
+
+/**
   * Input and profile options shared by `compile`, `to_wvlet`, and `run`.
   */
 case class WvletCliCompileOption(
@@ -84,8 +128,16 @@ case class WvletCliCompileOption(
     catalog: Option[String] = None,
     @option(prefix = "--schema", description = "Context database schema to use")
     schema: Option[String] = None,
-    @option(prefix = "--strict", description = "Fail compilation on typing errors")
-    strict: Boolean = false
+    @option(
+      prefix = "--strict",
+      description = "Fail compilation on typing errors and missing columns"
+    )
+    strict: Boolean = false,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
   def withWorkFolder(folder: String): WvletCliCompileOption   = copy(workFolder = folder)
   def withFile(file: String): WvletCliCompileOption           = copy(file = Some(file))
@@ -101,6 +153,10 @@ case class WvletCliCompileOption(
   def withSchema(schema: String): WvletCliCompileOption       = copy(schema = Some(schema))
   def noSchema(): WvletCliCompileOption                       = copy(schema = None)
   def withStrict(strict: Boolean): WvletCliCompileOption      = copy(strict = strict)
+  def withVariables(variables: List[String]): WvletCliCompileOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
 
   /**
     * The profile to compile and run with:
@@ -140,13 +196,30 @@ case class WvletCliRunOption(
     @option(
       prefix = "--port",
       description =
-        "Port of --host (default: 443 with --https, else 8080 for Trino and 9090 for a wvlet server)"
+        "Port of --host (default: 443 for Trino unless --no-https, then 8080; for a wvlet server 9090, or 443 with --https)"
     )
     port: Option[Int] = None,
     @option(prefix = "--user", description = "User name for Trino")
     user: Option[String] = None,
     @option(prefix = "--https", description = "Use HTTPS to reach --host")
-    useHttps: Boolean = false
+    useHttps: Boolean = false,
+    @option(prefix = "--no-https", description = "Use HTTP to reach a Trino --host")
+    noHttps: Boolean = false,
+    @option(
+      prefix = "--timeout",
+      description = "Stop the query after this time, e.g. 500ms, 30s, 5m, or 1h"
+    )
+    timeout: Option[String] = None,
+    @option(
+      prefix = "-q,--queue",
+      description = "Queue of the wvlet server to wait in, when the server's rules allow it"
+    )
+    queue: Option[String] = None,
+    @option(
+      prefix = "--client-tag",
+      description = "A tag that the queue rules of the wvlet server can match"
+    )
+    clientTag: Option[String] = None
 ):
   def withFormat(format: String): WvletCliRunOption      = copy(format = format)
   def withHost(host: String): WvletCliRunOption          = copy(host = Some(host))
@@ -156,13 +229,25 @@ case class WvletCliRunOption(
   def withUser(user: String): WvletCliRunOption          = copy(user = Some(user))
   def noUser(): WvletCliRunOption                        = copy(user = None)
   def withUseHttps(useHttps: Boolean): WvletCliRunOption = copy(useHttps = useHttps)
+  def withNoHttps(noHttps: Boolean): WvletCliRunOption   = copy(noHttps = noHttps)
+  def withQueue(queue: String): WvletCliRunOption        = copy(queue = Some(queue))
+  def noQueue(): WvletCliRunOption                       = copy(queue = None)
+  def withClientTag(tag: String): WvletCliRunOption      = copy(clientTag = Some(tag))
+  def noClientTag(): WvletCliRunOption                   = copy(clientTag = None)
+  def withTimeout(timeout: String): WvletCliRunOption    = copy(timeout = Some(timeout))
+  def noTimeout(): WvletCliRunOption                     = copy(timeout = None)
+
+  /** `--timeout` in milliseconds */
+  def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
 
   /**
-    * Apply the connection flags to the profile's default engine. `--https` is a Boolean flag that
-    * can't distinguish "false" from "not given", so the profile's setting applies unless it is set.
+    * Apply the connection flags to the profile's default engine. The profile's `useHttps` applies
+    * unless `--https` or `--no-https` is given.
     */
   def applyTo(profile: Profile): Profile =
-    if host.isEmpty && port.isEmpty && user.isEmpty && !useHttps then
+    if useHttps && noHttps then
+      throw StatusCode.INVALID_ARGUMENT.newException("Use either --https or --no-https, not both")
+    if host.isEmpty && port.isEmpty && user.isEmpty && !useHttps && !noHttps then
       profile
     else
       profile.updateDefaultEngine { engine =>
@@ -173,6 +258,8 @@ case class WvletCliRunOption(
           useHttps =
             if useHttps then
               Some(true)
+            else if noHttps then
+              Some(false)
             else
               engine.useHttps
         )
@@ -200,7 +287,12 @@ case class WvletREPLOption(
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
     @option(prefix = "--schema", description = "Context database schema to use")
-    schema: Option[String] = None
+    schema: Option[String] = None,
+    @option(
+      prefix = "--timeout",
+      description = "Stop each query after this time, e.g. 500ms, 30s, 5m, or 1h"
+    )
+    timeout: Option[String] = None
 ):
   def withProfile(profile: String): WvletREPLOption         = copy(profile = Some(profile))
   def noProfile(): WvletREPLOption                          = copy(profile = None)
@@ -214,6 +306,11 @@ case class WvletREPLOption(
   def noCatalog(): WvletREPLOption                          = copy(catalog = None)
   def withSchema(schema: String): WvletREPLOption           = copy(schema = Some(schema))
   def noSchema(): WvletREPLOption                           = copy(schema = None)
+  def withTimeout(timeout: String): WvletREPLOption         = copy(timeout = Some(timeout))
+  def noTimeout(): WvletREPLOption                          = copy(timeout = None)
+
+  /** `--timeout` in milliseconds */
+  def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
 
   /**
     * The profile the REPL runs with: `-t` alone picks the engine's default profile, and without
@@ -254,8 +351,18 @@ case class WvletBuildOption(
       description = "Models to build (comma-separated): m, m+ (with downstream), +m (with upstream)"
     )
     select: Option[String] = None,
-    @option(prefix = "--dry-run", description = "Print the build order and SQL without running")
+    @option(
+      prefix = "--dry-run",
+      description = "Print the build order, SQL, and incremental model actions without running"
+    )
     dryRun: Boolean = false,
+    @option(
+      prefix = "--full-refresh",
+      description = "Rebuild incremental models fully, even when their sources are unchanged"
+    )
+    fullRefresh: Boolean = false,
+    @option(prefix = "--skip-tests", description = "Build without running the models' data tests")
+    skipTests: Boolean = false,
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
     @option(
@@ -270,31 +377,49 @@ case class WvletBuildOption(
     @option(
       prefix = "--run-store",
       description =
-        "JVM CLI only: run store type: file (default), sqlite, or postgres (connection via WVLET_FLOW_STORE_PG_* env)"
+        "JVM CLI only: run store type: file (default), sqlite, postgres (connection via WVLET_FLOW_STORE_PG_* env), or lstore (location via WVLET_FLOW_STORE_URL env)"
     )
-    runStore: Option[String] = None
+    runStore: Option[String] = None,
+    @option(
+      prefix = "--var",
+      description = "Set a variable of wvlet.json for this command: name=value. Can be repeated"
+    )
+    variables: List[String] = Nil
 ):
-  def withWorkFolder(folder: String): WvletBuildOption   = copy(workFolder = folder)
-  def withSelect(select: String): WvletBuildOption       = copy(select = Some(select))
-  def noSelect(): WvletBuildOption                       = copy(select = None)
-  def withDryRun(dryRun: Boolean): WvletBuildOption      = copy(dryRun = dryRun)
-  def withProfile(profile: String): WvletBuildOption     = copy(profile = Some(profile))
-  def noProfile(): WvletBuildOption                      = copy(profile = None)
-  def withTargetDBType(dbType: String): WvletBuildOption = copy(targetDBType = Some(dbType))
-  def noTargetDBType(): WvletBuildOption                 = copy(targetDBType = None)
-  def withCatalog(catalog: String): WvletBuildOption     = copy(catalog = Some(catalog))
-  def noCatalog(): WvletBuildOption                      = copy(catalog = None)
-  def withSchema(schema: String): WvletBuildOption       = copy(schema = Some(schema))
-  def noSchema(): WvletBuildOption                       = copy(schema = None)
-  def withRunStore(storeType: String): WvletBuildOption  = copy(runStore = Some(storeType))
-  def noRunStore(): WvletBuildOption                     = copy(runStore = None)
+  def withWorkFolder(folder: String): WvletBuildOption         = copy(workFolder = folder)
+  def withSelect(select: String): WvletBuildOption             = copy(select = Some(select))
+  def noSelect(): WvletBuildOption                             = copy(select = None)
+  def withDryRun(dryRun: Boolean): WvletBuildOption            = copy(dryRun = dryRun)
+  def withFullRefresh(fullRefresh: Boolean): WvletBuildOption  = copy(fullRefresh = fullRefresh)
+  def withSkipTests(skip: Boolean): WvletBuildOption           = copy(skipTests = skip)
+  def withProfile(profile: String): WvletBuildOption           = copy(profile = Some(profile))
+  def noProfile(): WvletBuildOption                            = copy(profile = None)
+  def withTargetDBType(dbType: String): WvletBuildOption       = copy(targetDBType = Some(dbType))
+  def noTargetDBType(): WvletBuildOption                       = copy(targetDBType = None)
+  def withCatalog(catalog: String): WvletBuildOption           = copy(catalog = Some(catalog))
+  def noCatalog(): WvletBuildOption                            = copy(catalog = None)
+  def withSchema(schema: String): WvletBuildOption             = copy(schema = Some(schema))
+  def noSchema(): WvletBuildOption                             = copy(schema = None)
+  def withRunStore(storeType: String): WvletBuildOption        = copy(runStore = Some(storeType))
+  def noRunStore(): WvletBuildOption                           = copy(runStore = None)
+  def withVariables(variables: List[String]): WvletBuildOption = copy(variables = variables)
+
+  /** `--var` by variable name */
+  def variableValues: Map[String, String] = ProjectVariables.parseOverrides(variables)
+
+  /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
+  lazy val project: WvletProject = WvletProject.discover(workFolder)
+
+  /** The project's root, the work folder of the build */
+  def root: String = project.root
 
   /**
     * The profile of the build: `-p`, `-t`, or the in-process wvlet engine, whose tables persist in
-    * the work folder's `target/warehouse`
+    * the work folder's L-Store databases `target/lstore/<schema>`. `--catalog` and `--schema` win
+    * over the `target` of `wvlet.json`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
-    workFolder,
+    project,
     profile,
     targetDBType,
     catalog,
@@ -305,3 +430,101 @@ case class WvletBuildOption(
   def selectors: List[String] = select.toList
 
 end WvletBuildOption
+
+/**
+  * The wvlet server of `wvlet deploy`, `project`, `job`, `queue`, and `login`: `--server <url>`
+  * with the token from `WVLET_SERVER_TOKEN`, else the profile's wvlet-server connector (host, port,
+  * and `token`, as `wvlet run -t wvlet` reads them). Without a token, the saved `wvlet login` of
+  * that server is used. Tokens never come from flags
+  */
+case class WvletProjectServerOption(
+    @option(prefix = "-w", description = "Project folder (default: the nearest wvlet.json upward)")
+    workFolder: String = ".",
+    @option(
+      prefix = "--server",
+      description = "URL of the wvlet server, e.g. http://localhost:9090"
+    )
+    server: Option[String] = None,
+    @option(
+      prefix = "-p,--profile",
+      description = "Profile whose wvlet-server connector to use, when --server is not given"
+    )
+    profile: Option[String] = None
+):
+  def withWorkFolder(folder: String): WvletProjectServerOption = copy(workFolder = folder)
+  def withServer(url: String): WvletProjectServerOption        = copy(server = Some(url))
+  def noServer(): WvletProjectServerOption                     = copy(server = None)
+  def withProfile(profile: String): WvletProjectServerOption   = copy(profile = Some(profile))
+  def noProfile(): WvletProjectServerOption                    = copy(profile = None)
+
+  /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
+  lazy val project: WvletProject = WvletProject.discover(workFolder)
+
+  /** The server's URL and bearer token */
+  def endpoint: (String, Option[String]) =
+    val (url, token) = configured
+    (url, token.orElse(ServerLogin.savedToken(url)))
+
+  /** The server's URL */
+  def baseUri: String = configured._1
+
+  // The URL and the token of the environment (--server) or the profile, without a saved sign-in
+  private def configured: (String, Option[String]) =
+    server match
+      case Some(url) =>
+        (url.stripSuffix("/"), sys.env.get(WvletProjectServerOption.TokenEnv).filter(_.nonEmpty))
+      case None =>
+        val engine =
+          Profile.getProfile(profile, default = Profile.defaultGenericProfile).defaultEngine
+        if !(engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "Give the wvlet server with --server <url>, or -p with a profile whose connector " +
+                "is a wvlet server (type wvlet, with a host)"
+            )
+        (WvletCliCommands.serverBaseUri(engine), engine.properties.get("token").map(_.toString))
+
+  /** The project to act on: `explicit` (`--project`), else the `name` of `wvlet.json` */
+  def projectName(explicit: Option[String]): String = explicit
+    .orElse(project.name)
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"No project name: add a ${WvletProject
+              .ManifestFileName} with a name, or pass --project <name>"
+        )
+    )
+
+end WvletProjectServerOption
+
+object WvletProjectServerOption:
+  /** The environment variable holding the server's bearer token with `--server` */
+  val TokenEnv: String = "WVLET_SERVER_TOKEN"
+
+/** What `wvlet deploy` records with the revision */
+case class WvletDeployOption(
+    @option(
+      prefix = "--commit",
+      description =
+        "Git commit to record (default: GITHUB_SHA, CI_COMMIT_SHA, or git rev-parse HEAD)"
+    )
+    commit: Option[String] = None,
+    @option(
+      prefix = "--deployer",
+      description = "Deployer to record (default: GITHUB_ACTOR, GITLAB_USER_LOGIN, or USER)"
+    )
+    deployer: Option[String] = None,
+    @option(prefix = "-m,--message", description = "A note to keep with the revision")
+    message: Option[String] = None,
+    @option(prefix = "--no-activate", description = "Store the revision without making it active")
+    noActivate: Boolean = false
+):
+  def withCommit(commit: String): WvletDeployOption     = copy(commit = Some(commit))
+  def noCommit(): WvletDeployOption                     = copy(commit = None)
+  def withDeployer(deployer: String): WvletDeployOption = copy(deployer = Some(deployer))
+  def noDeployer(): WvletDeployOption                   = copy(deployer = None)
+  def withMessage(message: String): WvletDeployOption   = copy(message = Some(message))
+  def noMessage(): WvletDeployOption                    = copy(message = None)
+  def withNoActivate(b: Boolean): WvletDeployOption     = copy(noActivate = b)

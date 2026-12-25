@@ -18,8 +18,12 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.pipeline.ModelBuildSpec
+import wvlet.lang.compiler.pipeline.ModelKeys
+import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
@@ -29,12 +33,27 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.expr.TypedExpression
+import wvlet.lang.model.expr.WindowApply
+import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.analyzer.TableBindings
+import wvlet.lang.compiler.analyzer.TypeClasses
+import wvlet.lang.compiler.analyzer.ValTableTypes
+import wvlet.lang.compiler.TypeClassMapping
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
+import wvlet.lang.model.expr.ArithmeticUnaryExpr
+import wvlet.lang.model.expr.CaseExpr
+import wvlet.lang.model.expr.IfExpr
+import wvlet.lang.model.expr.ParenthesizedExpression
+import wvlet.lang.model.expr.BinaryExprType
 import wvlet.lang.model.expr.ConditionalExpression
 import wvlet.lang.model.expr.ContextInputRef
 import wvlet.lang.model.expr.DotRef
@@ -42,7 +61,10 @@ import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LambdaExpr
+import wvlet.lang.model.expr.LongLiteral
+import wvlet.lang.model.expr.NativeExpression
 import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.SortItem
 import wvlet.lang.model.expr.Window
 import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.expr.NotInRelation
@@ -51,12 +73,14 @@ import wvlet.lang.model.expr.TupleInRelation
 import wvlet.lang.model.expr.TupleNotInRelation
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
+import wvlet.lang.model.DataType.AggregationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.ColumnDef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.QualifiedName
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.Type
@@ -77,7 +101,8 @@ object Typer extends Phase("typer") with LogSupport:
 
   /**
     * The maximum number of function-resolution rounds per relation. Each round resolves at least
-    * one link of a chained method call, so chains longer than this are exceedingly unlikely
+    * one link of a chained method call, so chains longer than this are exceedingly unlikely. Defs
+    * that call each other in lambdas take a round for each level, which comes on top
     */
   private inline val maxFunctionResolutionRounds = 10
 
@@ -97,6 +122,7 @@ object Typer extends Phase("typer") with LogSupport:
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     trace(s"Running new typer on ${unit.sourceFile.fileName}")
 
+    unit.savedTableTypes = Map.empty
     // Phase 1: Pre-scan to register symbols
     val preScanCtx = preScan(unit.unresolvedPlan)(using context)
 
@@ -125,15 +151,13 @@ object Typer extends Phase("typer") with LogSupport:
         }
       // Warnings (e.g., duplicate type definitions) never fail the compilation, even in
       // strict mode
-      if context.global.compilerOptions.failOnTypeErrors then
-        preScanCtx
-          .typerErrors
-          .find(_.severity == TyperError.Severity.Error)
-          .foreach { first =>
-            throw StatusCode
-              .TYPE_ERROR
-              .newException(first.message, first.sourceLocation(using context))
-          }
+      val strict = context.global.compilerOptions.failOnTypeErrors
+      preScanCtx
+        .typerErrors
+        .find(e => e.isFatal || (strict && e.severity == TyperError.Severity.Error))
+        .foreach { first =>
+          throw first.statusCode.newException(first.message, first.sourceLocation(using context))
+        }
 
     // Store the typed plan in CompilationUnit
     unit.resolvedPlan = typed
@@ -145,18 +169,85 @@ object Typer extends Phase("typer") with LogSupport:
     * Returns true for a concrete scalar SQL type. Type-mismatch diagnostics only fire when both
     * operands are concrete scalars: aggregation contexts type their columns as virtual arrays by
     * design, and unbound generic parameters can slip through isResolved, so anything beyond plain
-    * scalars would produce false diagnostics. Dates and timestamps are left out too: the operator
-    * rules have no type for valid SQL such as `date + 5`, `ts1 - ts2`, or `date > '2024-01-01'`
+    * scalars would produce false diagnostics
     */
   private def isConcreteScalar(t: DataType): Boolean =
     t match
       case DataType.IntType | DataType.LongType | DataType.FloatType | DataType.DoubleType |
-          DataType.StringType | DataType.BooleanType | DataType.NullType | DataType.JsonType =>
+          DataType.StringType | DataType.BooleanType | DataType.NullType | DataType.JsonType |
+          DataType.DateType =>
         true
+      case t: DataType.TimestampType =>
+        t.field == DataType.TimestampField.TIMESTAMP
       case d: DataType.DecimalType =>
         d.isResolved
       case _ =>
         false
+
+  /**
+    * An array, whose methods are all known. A scalar is not: a method call on it may name a
+    * function of the target that the catalogs take other types for (`v.acos` of a decimal). Nor is
+    * a struct, which has no type of its own yet
+    */
+  private def hasNoMembers(t: Type): Boolean =
+    t match
+      // A source without types (a JSON file) may read a struct as array(any)
+      case a: DataType.ArrayType =>
+        a.elemType.isResolved && a.elemType != DataType.AnyType
+      case _ =>
+        false
+
+  /** The values of a struct column in a group. A sampled file may not show all of its fields */
+  private def isGroupOfStructs(t: Type): Boolean =
+    t match
+      case DataType.ArrayType(_: DataType.RecordType) =>
+        true
+      case _ =>
+        false
+
+  /** A function of this name that could take a value of type `t` as its first argument */
+  private def hasFunctionFor(name: String, t: Type)(using ctx: Context): Boolean =
+    def accepts(param: DataType): Boolean =
+      !param.isInstanceOf[DataType.PrimitiveType] && !param.isInstanceOf[DataType.SchemaType] ||
+        param == DataType.AnyType || param == DataType.UnknownType
+    ctx
+      .findAllSymbolsByName(Name.termName(name))
+      .map(_.symbolInfo)
+      .exists {
+        case m: MethodSymbolInfo if !m.owner.isTypeSymbol =>
+          m.ft.args.headOption.forall(a => accepts(a.dataType))
+        case _ =>
+          false
+      }
+
+  // `(d + d) + 'x'`: a parenthesized operand doesn't carry its error
+  private def hasError(e: Expression): Boolean =
+    e.tpe.isInstanceOf[Type.ErrorType] || e.children.exists(hasError)
+
+  private def isStringAddedToInstant(op: ArithmeticBinaryExpr): Boolean =
+    def isInstant(t: DataType): Boolean =
+      t match
+        case DataType.DateType | DataType.TimestampType(DataType.TimestampField.TIMESTAMP, _, _) =>
+          true
+        case _ =>
+          false
+    val (l, r) = (op.left.dataType, op.right.dataType)
+    op.exprType == BinaryExprType.Add &&
+    (isInstant(l) && r == DataType.StringType || l == DataType.StringType && isInstant(r))
+
+  private def unknownMember(d: DotRef, grouped: Boolean)(using ctx: Context): Nothing =
+    val name = d.name.leafName
+    val hint =
+      if grouped then
+        " (after group by, a column holds the values of a group: aggregate them first)"
+      else
+        ""
+    throw StatusCode
+      .FUNCTION_NOT_FOUND
+      .newException(
+        s"${d.qualifier.tpe} has no method '${name}'${hint}",
+        ctx.sourceLocationAt(d.span)
+      )
 
   /**
     * Report type mismatches remaining in the fully typed tree. A binary operation whose result type
@@ -171,7 +262,52 @@ object Typer extends Phase("typer") with LogSupport:
     def isErrorOrigin(op: Expression): Boolean =
       !op.children.exists(_.tpe.isInstanceOf[Type.ErrorType])
 
+    // A relation alias may carry the type of the values it names (`from [[1, [2]]] as t(id, xs)`)
+    lazy val aliases: Set[String] =
+      val names = Set.newBuilder[String]
+      plan.traverse { case a: AliasedRelation =>
+        names += a.alias.leafName
+      }
+      names.result()
+
+    def isAlias(e: Expression): Boolean =
+      e match
+        case i: Identifier =>
+          aliases.contains(i.leafName)
+        case _ =>
+          false
+
+    // A target that takes any function name may have a function its catalog lacks
+    // (`xs.list_sum()` on DuckDB), called with the method syntax of its SQL
+    val calls = java.util.IdentityHashMap[Expression, Expression]()
+    if !ctx.dbType.checksFunctionNames then
+      plan.traverseExpressions { case f: FunctionApply =>
+        calls.put(f.base, f.base)
+      }
+    lazy val grouped =
+      var found = false
+      plan.traverse { case _: GroupBy =>
+        found = true
+      }
+      found
+
     plan.traverseExpressions {
+      case d: DotRef
+          if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
+            !calls.containsKey(d) && !isAlias(d.qualifier) &&
+            !(grouped && isGroupOfStructs(d.qualifier.tpe)) &&
+            !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
+        unknownMember(d, grouped)
+      case op: ArithmeticBinaryExpr
+          if op.tpe.isInstanceOf[Type.ErrorType] && !op.children.exists(hasError) &&
+            !ctx.compilationUnit.isSQL && isStringAddedToInstant(op) =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${op.left.dataType} + ${op.right.dataType} is not supported: add a duration " +
+              s"(1.days or '1 day':duration), or convert to a string first (d::string + 'x')",
+            ctx.sourceLocationAt(op.span)
+          )
       case op: ArithmeticBinaryExpr if op.tpe.isInstanceOf[Type.ErrorType] && isErrorOrigin(op) =>
         if isConcreteScalar(op.left.dataType) && isConcreteScalar(op.right.dataType) then
           ctx.addTyperError(TypeMismatch(op.left.dataType, op.right.dataType, op))
@@ -186,6 +322,8 @@ object Typer extends Phase("typer") with LogSupport:
             )
           )
     }
+
+  end collectTypeMismatches
 
   // ============================================
   // Phase 1: Pre-scanning for symbol registration
@@ -271,10 +409,12 @@ object Typer extends Phase("typer") with LogSupport:
         typeModelDef(m)
       // Handle FlowDef - resolve stage bodies with previously-defined stages in scope
       case f: FlowDef =>
-        resolveFlowDef(f)
+        resolveFlowDef(f)(using ctx.newContext(f.symbol))
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
-        resolveRelation(r)
+        val resolved = resolveRelation(r)
+        MissingColumnCheck.report(resolved)
+        resolved
       // Handle ForLoop - types the body once with the loop variable in scope
       case f: ForLoop =>
         typeForLoop(f)
@@ -285,28 +425,87 @@ object Typer extends Phase("typer") with LogSupport:
         // A case-class copy does not carry over the mutable symbol/comment fields
         typed.copyMetadataFrom(t)
         typed
-      // Handle ValDef - resolve native function references in the bound expression so it can be
-      // evaluated once at execution time (e.g. val id = ulid_string)
+      // Handle ValDef - evaluate native function references in the bound expression once, since a
+      // val names one value (e.g. val id = ulid_string)
       case v: ValDef =>
-        val newExpr = v
-          .expr
-          .transformUpExpression {
+        // A lambda draws again for every element of its list
+        def evalNatives(e: Expression): Expression =
+          e match
+            case l: LambdaExpr =>
+              l
+            case n: NativeExpression =>
+              ExpressionEvaluator.eval(n)(using ctx)
+            case other =>
+              other.mapChildExpressions(evalNatives)
+        val declared =
+          (v.dataType, v.expr) match
+            case (s: SchemaType, rows: ArrayConstructor) =>
+              ValTableTypes.convert(rows, s) { m =>
+                throw StatusCode
+                  .TYPE_ERROR
+                  .newException(m.message, m.value.sourceLocation(using ctx))
+              }
+            case _ =>
+              v.expr
+        // The name in `uuid()` is inlined with its call below
+        val calledNames = List.newBuilder[Expression]
+        declared.traverseExpressions { case f: FunctionApply =>
+          calledNames += f.base
+        }
+        val called  = calledNames.result()
+        val newExpr = evalNatives(
+          declared.transformUpExpression {
             case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
               FunctionInliner
                 .findNativeFunction(ctx, id.fullName)
-                .orElse(FunctionInliner.inlineBareFunction(id)(using ctx))
+                .orElse(
+                  if called.exists(_ eq id) then
+                    None
+                  else
+                    FunctionInliner.inlineBareFunction(id)(using ctx)
+                )
                 .getOrElse(id)
+            // ulid_string()
+            case f: FunctionApply if f.args.isEmpty && f.base.isInstanceOf[NativeExpression] =>
+              f.base
           }
+        )
         val typedValDef =
-          if newExpr eq v.expr then
+          // The inlined functions may call native ones, too
+          val resolved = evalNatives(resolveCalls(newExpr))
+          if resolved eq v.expr then
             v
           else
-            val copied = v.copy(expr = newExpr)
+            val copied = v.copy(expr = resolved)
             // A case-class copy does not carry over the mutable symbol/comment fields
             copied.copyMetadataFrom(v)
             copied
         TyperRules.typeStatement(typedValDef)
-        typedValDef
+        // A bare def call in the bound expression is typed now: cast it to its declared type
+        val castExpr = typedValDef
+          .expr
+          .transformUpExpression {
+            case TypedExpression(l: LongLiteral, t, _, _) if l.dataType == t =>
+              l
+            case t: TypedExpression =>
+              FunctionInliner.declaredReturnCast(t).getOrElse(t)
+          }
+        val done =
+          if castExpr eq typedValDef.expr then
+            typedValDef
+          else
+            val copied = typedValDef.copy(expr = castExpr)
+            copied.copyMetadataFrom(typedValDef)
+            TyperRules.typeStatement(copied)
+            copied
+        // Where the val is read, its methods are looked up by its type
+        done.symbol.symbolInfo match
+          case info: ValSymbolInfo
+              if !info.dataType.isResolved && !info.dataType.isInstanceOf[SchemaType] &&
+                done.expr.dataType.isResolved =>
+            done.symbol.symbolInfo = info.copy(tpe = done.expr.dataType)
+          case _ =>
+        done
       case u: UseSchema =>
         // The name in `use <schema>` is a namespace reference, not a value expression: mark it
         // typed so it doesn't surface as an unresolved expression
@@ -314,6 +513,12 @@ object Typer extends Phase("typer") with LogSupport:
         typeNode(u)
       case u: UseConnector =>
         markNamespaceRef(u.connector)
+        typeNode(u)
+      case u: UseDatabase =>
+        markNamespaceRef(u.name)
+        typeNode(u)
+      case u: UseDevice =>
+        markNamespaceRef(u.device)
         typeNode(u)
       // `create table <name>` action (Wvlet sources only): the columns come from the `table`
       // declaration in scope. SQL sources may legitimately have column-less CREATE TABLE forms
@@ -367,13 +572,14 @@ object Typer extends Phase("typer") with LogSupport:
             markNamespaceRef(a.alias)
           case c: CreateDatabase =>
             markNamespaceRef(c.alias)
-          case p: PinDatabase =>
-            markNamespaceRef(p.alias)
           case c: CreateSnapshot =>
             markNamespaceRef(c.name)
           case c: CloneTable =>
             markNamespaceRef(c.table)
             markNamespaceRef(c.source)
+          case r: RestoreTable =>
+            markNamespaceRef(r.table)
+            r.as.foreach(markNamespaceRef)
           case a: AlterTable =>
             markNamespaceRef(a.table)
             if !a.ifExists then
@@ -403,7 +609,7 @@ object Typer extends Phase("typer") with LogSupport:
         typeNode(t)
       // Default: bottom-up typing for other nodes
       case other =>
-        val withTypedChildren = other.mapChildren(typePlan)
+        val withTypedChildren = other.mapChildrenOutermost(typePlan)
         typeNode(withTypedChildren)
 
   /**
@@ -414,7 +620,7 @@ object Typer extends Phase("typer") with LogSupport:
     */
   def typeModelDef(m: ModelDef)(using ctx: Context): ModelDef =
     // Reject invalid `with { materialized: ... }` configs at compile time
-    ModelBuildSpec.of(m)
+    val spec     = ModelBuildSpec.of(m)
     val modelCtx = ctx.newContext(m.symbol)
     // Register parameters in input type
     val paramTypes = m.params.map(p => NamedType(p.name, p.dataType))
@@ -423,8 +629,19 @@ object Typer extends Phase("typer") with LogSupport:
       typeName = Name.typeName(s"${m.name.name}_params"),
       columnTypes = paramTypes
     )
-    val bodyCtx       = modelCtx.withInputType(inputType)
-    val typedChild    = typePlan(m.child)(using bodyCtx)
+    // The body of `model m in <connector>` resolves tables and stdlib variants as the connector
+    m.connector.foreach(markNamespaceRef)
+    val pinned = m
+      .connector
+      .flatMap(c => ctx.connectorCatalog(c.fullName))
+      .filter(_.site == CatalogSite.Connector)
+    val bodyCtx = pinned.foldLeft(modelCtx.withInputType(inputType))(_.withPinnedCatalog(_))
+    val body    =
+      if spec.isSnapshot then
+        SnapshotModel.withValidity(m.child, spec.snapshot)
+      else
+        m.child
+    val typedChild    = typePlan(body)(using bodyCtx)
     val typedModelDef =
       typedChild match
         case q: Query =>
@@ -435,8 +652,14 @@ object Typer extends Phase("typer") with LogSupport:
         case _ =>
           // Should not happen for well-formed ModelDef
           m
+    if m.parents.nonEmpty then
+      ModelKeys.check(m, typedModelDef.child)
+    if spec.isSnapshot then
+      SnapshotModel.check(typedModelDef, spec.snapshot)
     TyperRules.typeStatement(typedModelDef)
     typedModelDef
+
+  end typeModelDef
 
   private def hasUnresolvedUnderscore(r: Relation): Boolean =
     var found = false
@@ -457,6 +680,44 @@ object Typer extends Phase("typer") with LogSupport:
   def resolveRelation(r: Relation)(using ctx: Context): Relation = resolveRelation(r, Map.empty)
 
   /**
+    * Type a statement again when it runs, with the tables that the catalog has by then: those of a
+    * database that an earlier statement opened weren't known when the script compiled
+    */
+  def retype(statement: LogicalPlan)(using Context): LogicalPlan = typePlan(statement)
+
+  /**
+    * Inline the function and method calls of an expression that reads no columns, as a query does,
+    * and type it
+    */
+  private def resolveCalls(e: Expression)(using ctx: Context): Expression =
+    val hasCalls = (e :: e.collectSubExpressions).exists {
+      case _: FunctionApply | _: DotRef | _: SubQueryExpression | _: InRelation | _: NotInRelation |
+          _: TupleInRelation | _: TupleNotInRelation =>
+        true
+      case _ =>
+        false
+    }
+    if !hasCalls then
+      // The parser knows no type for these
+      val isUntyped = (e :: e.collectSubExpressions).exists {
+        case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression | _: ArithmeticBinaryExpr |
+            _: TypedExpression | _: Identifier | _: ArithmeticUnaryExpr =>
+          true
+        case _ =>
+          false
+      }
+      if isUntyped then
+        typeExpression(e)
+      e
+    else
+      val item = SingleColumn(NameExpr.EmptyName, e, e.span)
+      resolveRelation(Project(EmptyRelation(e.span), List(item), e.span)) match
+        case Project(_, List(c: SingleColumn), _) =>
+          c.expr
+        case _ =>
+          e
+
+  /**
     * Scope-taking variant of resolveRelation. The scope carries locally-defined relation names
     * (e.g. flow stage names) visible only within the enclosing definition, so their references are
     * typed in place without symbol registration
@@ -474,9 +735,17 @@ object Typer extends Phase("typer") with LogSupport:
     // to a fixpoint
     var current = prepared
     if needsFunctionResolution(current) then
-      var continue = true
-      var rounds   = 0
-      while continue && rounds < maxFunctionResolutionRounds do
+      var continue         = true
+      var rounds           = 0
+      def lambdaDepth: Int =
+        var depth = 0
+        current.traverseExpressions { case l: LambdaExpr =>
+          depth = depth.max(l.inlinePath.size)
+        }
+        depth
+      while continue &&
+        (rounds < maxFunctionResolutionRounds || rounds < maxFunctionResolutionRounds + lambdaDepth)
+      do
         rounds += 1
         // Inline function applications, bare member references, and native function
         // references in a single bottom-up pass. A FunctionApply and its base DotRef are
@@ -486,9 +755,30 @@ object Typer extends Phase("typer") with LogSupport:
         // resolves only to a no-arg variant
         // A bare zero-argument def expands only where the input columns are all known: with an
         // unknown schema (e.g. a table missing from the catalog), the identifier may be a column
-        var expandBareDefs                        = true
+        var expandBareDefs = true
+        // f(x) over (...): the declared type of f applies to the windowed value
+        def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = t.copy(child =
+          w.copy(base = t.child)
+        )
+        // The defs that the visited expression was inlined from in the earlier rounds
+        var inlinePath: List[Symbol] = Nil
+        // A bare integer or val as written is a position, but the result of a def is a value
+        def inlineKey(key: Expression): Expression =
+          inlineExpr(key) match
+            case k @ (_: LongLiteral | _: Identifier) if !(k eq key) =>
+              ParenthesizedExpression(k, k.span)
+            case k =>
+              k
         def inlineExpr(e: Expression): Expression =
           e match
+            case l: LambdaExpr if l.inlinePath.nonEmpty && !(l.inlinePath eq inlinePath) =>
+              val enclosing = inlinePath
+              inlinePath = l.inlinePath
+              try inlineExpr(l)
+              finally inlinePath = enclosing
+            case w @ WindowApply(t: TypedExpression, _, _, _) =>
+              // Before the children, which would cast the body inside the window
+              inlineExpr(hoistDeclaredType(w, t))
             case f: FunctionApply =>
               val newBase =
                 f.base match
@@ -533,7 +823,7 @@ object Typer extends Phase("typer") with LogSupport:
                   f.copy(base = newBase, args = newArgs, window = newWindow, filter = newFilter)
                 else
                   f
-              FunctionInliner.resolveFunctionApply(fa)
+              FunctionInliner.resolveFunctionApply(fa, FunctionInliner.inlinePathOf(fa, inlinePath))
             case d: DotRef =>
               val q  = inlineExpr(d.qualifier)
               val nd =
@@ -543,7 +833,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d.copy(qualifier = q)
               FunctionInliner.findFunctionDef(nd, bareMember = true) match
                 case Some(m) =>
-                  FunctionInliner.inlineFunctionBody(nd, m, Nil)
+                  FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath)
                 case _ =>
                   nd
             case c: SingleColumn =>
@@ -555,6 +845,18 @@ object Typer extends Phase("typer") with LogSupport:
                 val nc = c.copy(expr = e)
                 nc.copyMetadataFrom(c)
                 nc
+            case s: SortItem =>
+              val k = inlineKey(s.sortKey)
+              if k eq s.sortKey then
+                s
+              else
+                s.copy(sortKey = k)
+            case g: UnresolvedGroupingKey if g.name.isEmpty =>
+              val k = inlineKey(g.child)
+              if k eq g.child then
+                g
+              else
+                g.copy(child = k)
             case other =>
               val mapped =
                 try
@@ -574,11 +876,16 @@ object Typer extends Phase("typer") with LogSupport:
                     .findNativeFunction(ctx, id.fullName)
                     .orElse {
                       if expandBareDefs then
-                        FunctionInliner.inlineBareFunction(id)(using ctx)
+                        FunctionInliner.inlineBareFunction(id, inlinePath)(using ctx)
                       else
                         None
                     }
                     .getOrElse(id)
+                case t: TypedExpression =>
+                  // The body was typed in the round after it was inlined
+                  FunctionInliner.declaredReturnCast(t).getOrElse(t)
+                case w @ WindowApply(t: TypedExpression, _, _, _) =>
+                  hoistDeclaredType(w, t)
                 case done =>
                   done
           end match
@@ -602,9 +909,15 @@ object Typer extends Phase("typer") with LogSupport:
         if aggResolved eq current then
           continue = false
         else
-          // Re-type so the inlined bodies get tpe assigned for the next round
-          typeRelation(aggResolved)
-          current = aggResolved
+          // Re-type so the inlined bodies get tpe assigned for the next round. The rewrites above
+          // may have read the relation types of nodes they rewrote, which keep them, untyped
+          val known = java.util.IdentityHashMap[LogicalPlan, Unit]()
+          current.traverse { case p =>
+            known.put(p, ())
+          }
+          val renewed = aggResolved.renewed(known.containsKey(_)).asInstanceOf[Relation]
+          typeRelation(renewed)
+          current = renewed
       end while
     end if
     current
@@ -618,6 +931,9 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def prepareRelation(r: Relation)(using ctx: Context): Relation = prepare(r, Map.empty)
     .asInstanceOf[Relation]
+
+  private def localRelation(ref: TableRef, scope: Map[String, RelationType]): Option[RelationType] =
+    scope.get(ref.name.fullName).orElse(scope.get(ref.name.fullName.toLowerCase))
 
   /**
     * Recursive worker for prepareRelation. The scope argument carries locally-defined relation
@@ -635,10 +951,12 @@ object Typer extends Phase("typer") with LogSupport:
         val newDefs  = w
           .queryDefs
           .map { d =>
-            val resolved = prepare(d, cteScope).asInstanceOf[AliasedRelation]
+            val resolved = resolveRelation(d, cteScope).asInstanceOf[AliasedRelation]
             if !(resolved eq d) then
               changed = true
-            cteScope += resolved.alias.fullName -> resolved.relationType
+            // Engines ignore the case of CTE names
+            cteScope += resolved.alias.fullName             -> resolved.relationType
+            cteScope += resolved.alias.fullName.toLowerCase -> resolved.relationType
             resolved
           }
         val newBody      = prepare(w.queryBody, cteScope).asInstanceOf[Relation]
@@ -651,10 +969,10 @@ object Typer extends Phase("typer") with LogSupport:
             w
         typeRelationNode(resolvedWith)
         resolvedWith
-      case ref: TableRef if scope.contains(ref.name.fullName) =>
+      case ref: TableRef if localRelation(ref, scope).isDefined =>
         // A reference to a locally-defined relation (CTE alias or flow stage). The node stays a
         // TableRef so that generated SQL keeps referencing the alias; only its type is assigned
-        ref.tpe = scope(ref.name.fullName)
+        localRelation(ref, scope).foreach(t => ref.tpe = t)
         typeRelationNode(ref)
         ref
       case r: RunFlow =>
@@ -694,10 +1012,19 @@ object Typer extends Phase("typer") with LogSupport:
         result.tpe = typedChild.relationType
         typeRelationNode(result)
         result
+      case s: FlowShell =>
+        val result = s.copy(child = prepare(s.child, scope).asInstanceOf[Relation])
+        typeRelationNode(result)
+        result
       case other =>
-        val withChildren = other.mapChildren(c => prepare(c, scope))
+        val withChildren = other.mapChildrenOutermost(c => prepare(c, scope))
         val resolved     = structuralResolutionRule.applyOrElse(withChildren, identity[LogicalPlan])
         resolved match
+          case agg: AggSelect if AggregationResolver.hasNamedGroupingKeys(agg) =>
+            // The operators above look the keys up by name, not by _1
+            val keyed = AggregationResolver.resolveGroupingKeyIndexes(agg)
+            typeRelationNode(keyed)
+            keyed
           case rel: Relation =>
             typeRelationNode(rel)
             rel
@@ -705,21 +1032,46 @@ object Typer extends Phase("typer") with LogSupport:
             o
 
   /**
+    * Resolve the conditions of route cases as a `where` over the route's input does. A route case
+    * is neither an expression nor a plan, so [[resolveRelation]] doesn't reach them
+    */
+  private def resolveRouteCases(body: Relation, stageScope: Map[String, RelationType])(using
+      ctx: Context
+  ): Relation =
+    var hasCondition = false
+    body.traverse { case r: FlowRoute =>
+      hasCondition ||= r.cases.exists(_.condition.isDefined)
+    }
+    if !hasCondition then
+      body
+    else
+      body
+        .transformUp { case r: FlowRoute =>
+          val input = UnquotedIdentifier("__route_input", r.span)
+          val scope = stageScope + (input.fullName -> r.child.relationType)
+          def resolve(cond: Expression): Expression =
+            resolveRelation(Filter(TableRef(input, r.span), cond, cond.span), scope) match
+              case f: Filter =>
+                f.filterExpr
+              case _ =>
+                cond
+          val routed = r.copy(cases =
+            r.cases.map(c => c.copy(condition = c.condition.map(resolve)))
+          )
+          routed.copyMetadataFrom(r)
+          routed.tpe = r.tpe
+          routed
+        }
+        .asInstanceOf[Relation]
+
+  /**
     * Resolve and type the body of each flow stage, making previously-defined stage names resolvable
     * from subsequent stages (e.g. `stage output = from entry | ...`)
     */
   private def resolveFlowDef(f: FlowDef)(using ctx: Context): FlowDef =
+    FlowCheck.check(f)
     var stageScope = Map.empty[String, RelationType]
     var changed    = false
-
-    def stateRefsOf(t: StageTrigger): List[NameExpr] =
-      t match
-        case StatePredicate(stageName, _, _) =>
-          List(stageName)
-        case TriggerAnd(left, right, _) =>
-          stateRefsOf(left) ::: stateRefsOf(right)
-        case TriggerOr(left, right, _) =>
-          stateRefsOf(left) ::: stateRefsOf(right)
 
     def requireStage(ref: NameExpr, usage: String, stageName: TermName): Unit =
       if !stageScope.contains(ref.fullName) then
@@ -733,19 +1085,7 @@ object Typer extends Phase("typer") with LogSupport:
 
     // All stage names of the flow, including fork-nested stages. Route targets may reference
     // stages defined later in the flow (forward references), unlike triggers and merge sources
-    val allStageNames: Set[String] =
-      val names = Set.newBuilder[String]
-      f.stages
-        .foreach { s =>
-          names += s.name.name
-          s.body
-            .foreach {
-              _.traverse { case fork: FlowFork =>
-                fork.stages.foreach(ns => names += ns.name.name)
-              }
-            }
-        }
-      names.result()
+    val allStageNames: Set[String] = f.allStages.map(_.name.name).toSet
 
     def requireRouteTarget(ref: NameExpr, stageName: TermName): Unit =
       if !allStageNames.contains(ref.fullName) then
@@ -762,12 +1102,23 @@ object Typer extends Phase("typer") with LogSupport:
       .map { s =>
         // Triggers and merge sources reference stage states, so they must refer to stages
         // defined earlier in the flow
-        s.trigger.foreach(t => stateRefsOf(t).foreach(ref => requireStage(ref, "trigger", s.name)))
+        s.trigger.foreach(t => t.stageRefs.foreach(ref => requireStage(ref, "trigger", s.name)))
         s.body
           .foreach {
             _.traverse {
               case m: FlowMerge =>
                 m.sources.foreach(ref => requireStage(ref, "merge sources", s.name))
+                m.joinCondition
+                  .foreach { cond =>
+                    throw StatusCode
+                      .NOT_IMPLEMENTED
+                      .newException(
+                        s"merge doesn't support an on condition (stage '${s.name.name}'). merge " +
+                          "returns the rows of all of its sources. To join stages, use: " +
+                          "from a | join b on a.id = b.id",
+                        cond.sourceLocation
+                      )
+                  }
               case r: FlowRoute =>
                 r.cases.foreach(c => requireRouteTarget(c.target, s.name))
                 r.elseTarget.foreach(t => requireRouteTarget(t, s.name))
@@ -775,8 +1126,13 @@ object Typer extends Phase("typer") with LogSupport:
           }
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
-        val newBody = s.body.map(b => resolveRelation(b, stageScope))
-        // The engine name in `stage x on <connector>` is a namespace reference
+        val newBody = s.body.map(b => resolveRouteCases(resolveRelation(b, stageScope), stageScope))
+        newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
+        (s.body, newBody) match
+          case (Some(_: FlowShell), Some(command: FlowShell)) =>
+            ShellStage.check(s, command, f.params.map(_.name.name).toSet)
+          case _ =>
+        // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =
           (newBody, s.body) match
@@ -805,6 +1161,54 @@ object Typer extends Phase("typer") with LogSupport:
   end resolveFlowDef
 
   /**
+    * Type the expressions of a relation over its input. After `group by k | agg ...`, an
+    * aggregation in `order by` (`n.sum`, `n.abs.sum`) aggregates the grouped rows, as in `agg`,
+    * unless it aggregates an output column of `agg`
+    */
+  private def typeChildExpressions(rel: Relation)(using ctx: Context): Unit =
+    (rel, rel.children.headOption) match
+      case (s: Sort, Some(agg: Agg)) if agg.inputRelationType.isInstanceOf[AggregationType] =>
+        val items = s.orderBy
+        // Grouping keys are columns of both the output and the rows
+        val outputs = agg.aggExprs.map(_.nameExpr.leafName.toLowerCase).toSet
+        def aggregatesRows(e: Expression): Boolean =
+          var aggregates  = false
+          var namesOutput = false
+          e.traverseExpressions {
+            case x if AggregationFunctions.operandsOf(x).isDefined =>
+              aggregates = true
+            case i: Identifier if outputs.contains(i.leafName.toLowerCase) =>
+              namesOutput = true
+          }
+          aggregates && !namesOutput
+        items.foreach { item =>
+          if aggregatesRows(item.sortKey) then
+            typeExpression(item)(using ctx.withInputType(agg.inputRelationType))
+          else
+            typeExpression(item)
+        }
+      case (agg: Agg, _) =>
+        val (keyCtx, aggCtx) =
+          ctx.inputType match
+            case a: DataType.AggregationType =>
+              // The keys share their nodes with those of the group by, which read the rows
+              (ctx.withInputType(a.valueType), ctx.withInputType(a.ofAggregates))
+            case _ =>
+              (ctx, ctx)
+        agg
+          .keys
+          .foreach {
+            case key @ SingleColumn(_, i: Identifier, _) if i.leafName.startsWith("_") =>
+              // _1, not replaced by the key yet
+              typeExpression(key)
+            case key =>
+              typeExpression(key)(using keyCtx)
+          }
+        agg.aggExprs.foreach(typeExpression(_)(using aggCtx))
+      case _ =>
+        rel.childExpressions.foreach(typeExpression)
+
+  /**
     * Type the direct child expressions of a single relation node (the node's children are expected
     * to be typed already) and assign its own tpe
     */
@@ -815,11 +1219,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Test expressions are an assertion DSL over the tested query's result
         typeTestExpression(t.testExpr)(using exprCtx)
       case _ =>
-        rel
-          .childExpressions
-          .foreach { expr =>
-            typeExpression(expr)(using exprCtx)
-          }
+        typeChildExpressions(rel)(using exprCtx)
     rel.tpe = rel.relationType
     // Type name expressions of aliases and local references as the relation type they denote
     rel match
@@ -829,11 +1229,49 @@ object Typer extends Phase("typer") with LogSupport:
         n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
+      case g: GroupBy if !g.isSql =>
+        GroupedRows
+          .keyItems(g, _.toString)
+          .find(_.nameExpr.leafName == GroupedRows.ColumnName)
+          .foreach { key =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                "A key of group by can't have the name _, which is the rows of each group: give it " +
+                  "another name, as in `group by _ as items`",
+                g.sourceLocation
+              )
+          }
+      case s: TextSearch =>
+        checkTextSearch(s)
+      case n: Nearest =>
+        checkNearest(n)
+      case r: Reachable
+          if r.src.dataType.isResolved && r.dst.dataType.isResolved &&
+            r.src.dataType.typeDescription != r.dst.dataType.typeDescription =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${Reachable.name} needs both columns of one type, not " +
+              s"${r.src.dataType.typeDescription} and ${r.dst.dataType.typeDescription}: cast one",
+            r.sourceLocation
+          )
+      case c: ConnectedComponents
+          if c.src.dataType.isResolved && c.dst.dataType.isResolved &&
+            c.src.dataType.typeDescription != c.dst.dataType.typeDescription =>
+        // Both endpoints are nodes of one graph, and the output has one node column
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${ConnectedComponents.name} needs both columns of one type, not " +
+              s"${c.src.dataType.typeDescription} and ${c.dst.dataType.typeDescription}: cast one",
+            c.sourceLocation
+          )
       case tf: TableFunctionCall if !tf.relationType.isResolved =>
         // Table functions with a derivable schema, e.g. unnest(array(T)) yields one column
         // of the element type T
         BuiltinFunctions
-          .returnTypeOf(tf.name.fullName, tf.args)
+          .rowTypeOf(tf.name.fullName, tf.args)
           .foreach { elem =>
             tf.tpe = SchemaType(
               parent = None,
@@ -843,6 +1281,7 @@ object Typer extends Phase("typer") with LogSupport:
           }
       case _ =>
         ()
+    end match
 
   end typeRelationNode
 
@@ -856,6 +1295,8 @@ object Typer extends Phase("typer") with LogSupport:
   ): PartialFunction[LogicalPlan, LogicalPlan] =
     case ref: TableRef if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableRef(ref)
+    case s: Show if s.inExpr.nonEmpty =>
+      RelationRefResolver.resolveConnectorShow(s).getOrElse(s)
     case ref: TableFunctionCall if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableFunctionCall(ref)
     case m: ModelScan if !m.resolved =>
@@ -866,20 +1307,177 @@ object Typer extends Phase("typer") with LogSupport:
       RemoteAccess.checkReference(f.filePath)
       // Data files (json/jsonl/csv/tsv/parquet, optionally compressed); other paths stay as-is
       RelationRefResolver.resolveDataFileRef(f).getOrElse(f)
+    case c: CastAs =>
+      val mappings = TypeClasses.mappingsNamed(c.target)
+      if mappings.isEmpty then
+        throw StatusCode
+          .TYPE_CLASS_MAPPING_NOT_FOUND
+          .newException(
+            s"No mapping named ${c.target.fullName}: define one with " +
+              s"extend ${c.target.fullName} as <type class>[A] = { ... }",
+            c.sourceLocation
+          )
+      mappings.foreach(checkMapping(_, c.child, "cast as"))
+      c
+    case p: PartialQueryApply if p.args.forall(isOptionArg(p, _)) && isTypeClassOperator(p) =>
+      val name = p.partialQueryRef.leafName
+      val tc   = TypeClasses.ofOperator(name).get
+      val m    = TypeClasses
+        .mappingOf(p.child, tc)
+        .getOrElse {
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${name} takes ${tc.members.length} columns, " +
+                s"${name}(${tc.members.mkString(", ")}), or rows with an ${tc.name} mapping: " +
+                s"extend X as ${tc.name}[A] = { ${tc
+                    .members
+                    .map(m => s"def ${m} = ...")
+                    .mkString("; ")} }, " + s"where X is the table, or cast as X before ${name}",
+              p.sourceLocation
+            )
+        }
+      checkMapping(m, p.child, name)
+      val args = tc
+        .members
+        .map(member => m.definition.defs.find(_.name.name == member).flatMap(_.expr).get)
+      prepareRelation(FunctionInliner.resolvePartialQuery(p.copy(args = args ++ p.args)))
     case p: PartialQueryApply =>
       // The inlined body is spliced above the already-resolved child and is not revisited by
       // the enclosing bottom-up traversal, so resolve and type the body recursively
-      prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      val inlined = prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      MissingColumnCheck.recordFragment(p, inlined)
+      inlined
     case u: UnaryRelation if hasUnresolvedUnderscore(u) =>
       val contextType = u.inputRelation.relationType
       u.transformChildExpressions { case expr: Expression =>
         expr.transformExpression {
+          case item @ SingleColumn(_, ref: ContextInputRef, _) if !ref.dataType.isResolved =>
+            // The rows of a group, a column of the grouping, rather than the receiver of `_.count`
+            val rows = contextType.find(_.name == GroupedRows.ColumnName).map(_.dataType)
+            item.copy(expr = ContextInputRef(rows.getOrElse(contextType), ref.span))
           case ref: ContextInputRef if !ref.dataType.isResolved =>
             ContextInputRef(givenDataType = contextType, ref.span)
         }
       }
 
   end structuralResolutionRule
+
+  private def checkTextSearch(s: TextSearch)(using ctx: Context): Unit =
+    def isText(e: Expression): Boolean =
+      e.dataType match
+        case DataType.StringType | DataType.NullType | DataType.AnyType =>
+          true
+        case _: DataType.VarcharType | _: DataType.CharType =>
+          true
+        case t =>
+          !t.isResolved
+    if !isText(s.query) then
+      throw StatusCode
+        .TYPE_ERROR
+        .newException(
+          s"The query of ${TextSearch.name} must be a string, not " +
+            s.query.dataType.typeDescription,
+          s.sourceLocation
+        )
+    s.columns
+      .zip(s.fieldNames)
+      .find((c, _) => !isText(c))
+      .foreach { (c, name) =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${TextSearch.name} reads text, but ${name} is ${c.dataType.typeDescription}: " +
+              s"cast it with ${name}::string",
+            s.sourceLocation
+          )
+      }
+    if s.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(TextSearch.scoreColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${TextSearch.name} adds a column ${TextSearch.scoreColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${TextSearch
+                .scoreColumn} as old_score",
+          s.sourceLocation
+        )
+
+  end checkTextSearch
+
+  private def checkNearest(n: Nearest)(using ctx: Context): Unit =
+    def isOpen(t: DataType): Boolean =
+      !t.isResolved || t == DataType.AnyType || t == DataType.NullType
+    def check(dataType: DataType, what: String): Unit =
+      dataType match
+        case DataType.ArrayType(t) if t.isNumeric || isOpen(t) =>
+          ()
+        case t if isOpen(t) =>
+          ()
+        case t =>
+          throw StatusCode
+            .TYPE_ERROR
+            .newException(
+              s"${what} of ${Nearest.name} must be an array of numbers, not ${t.typeDescription}",
+              n.sourceLocation
+            )
+    check(n.column.dataType, "The column")
+    n.vectorQuery.map(_.relationType.fields) match
+      case Some(Seq(vector)) =>
+        check(vector.dataType, "The query vector")
+      case Some(_) =>
+        ()
+      case None =>
+        check(n.query.dataType, "The query vector")
+    if n.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(Nearest.distanceColumn)) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${Nearest.name} adds a column ${Nearest.distanceColumn}, which its input has " +
+            s"already: rename that one first, such as rename ${Nearest
+                .distanceColumn} as old_distance",
+          n.sourceLocation
+        )
+
+  end checkNearest
+
+  /** An argument other than the columns, such as `max_depth = n` of `reachable` */
+  private def isOptionArg(p: PartialQueryApply, e: Expression): Boolean =
+    e match
+      case a: FunctionArg =>
+        a.name
+          .orElse(a.paramName)
+          .exists(n => TypeClasses.optionsOf(p.partialQueryRef.leafName).contains(n.name))
+      case _ =>
+        false
+
+  /** A call of a built-in operator that can take its columns from a type-class mapping */
+  private def isTypeClassOperator(p: PartialQueryApply)(using ctx: Context): Boolean =
+    val name = p.partialQueryRef.leafName
+    TypeClasses.ofOperator(name).isDefined && !FunctionInliner.isDefinedInScope(name)
+
+  private def checkMapping(m: TypeClassMapping, input: Relation, at: String)(using
+      ctx: Context
+  ): Unit =
+    val inputType = input.relationType
+    TypeClasses.check(m, inputType, at) { e =>
+      typeExpression(e)(using ctx.withInputType(inputType))
+    }
+
+  /**
+    * Remove `cast as X` nodes once the operators that take their columns from X are inlined: the
+    * cast changes no rows, so SQL generation and the engine never see it
+    */
+  private def removeCasts(plan: LogicalPlan): LogicalPlan =
+    var hasCast = false
+    plan.traverse { case _: CastAs =>
+      hasCast = true
+    }
+    if hasCast then
+      plan.transformUp { case c: CastAs =>
+        c.child
+      }
+    else
+      plan
 
   // Namespace references (schema/connector names in `use`) carry no value type; NullType marks
   // them resolved for typing-coverage purposes
@@ -1006,6 +1604,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
           case PackageDef(_, List(rel: Relation), _, _) =>
+            ctx.typerState.addImportedQuery(r.span)
             BracedRelation(rel, r.span)
           case other =>
             throw StatusCode
@@ -1019,9 +1618,10 @@ object Typer extends Phase("typer") with LogSupport:
   private def typeStatements(statements: List[LogicalPlan], startCtx: Context): List[LogicalPlan] =
     var currentCtx = startCtx
     statements.map { stmt =>
-      val typedStmt = typePlan(stmt)(using currentCtx)
+      val typedStmt = removeCasts(typePlan(stmt)(using currentCtx))
       // Update context for imports
       currentCtx = updateContextForStatement(typedStmt, currentCtx)
+      RelationRefResolver.recordSavedTable(typedStmt)(using currentCtx)
       // Point the symbol to the typed tree so later references (e.g. ModelScan) see it
       typedStmt match
         case m: ModelDef =>
@@ -1045,6 +1645,8 @@ object Typer extends Phase("typer") with LogSupport:
       }
       typedStmt
     }
+
+  end typeStatements
 
   /**
     * Type a for-loop: the iterable is typed in the enclosing context, and the body once in a child
@@ -1087,6 +1689,7 @@ object Typer extends Phase("typer") with LogSupport:
       f.iterable match
         case s: SubQueryExpression =>
           val q = s.copy(query = resolveRelation(s.query))
+          MissingColumnCheck.report(q.query)
           q.copyMetadataFrom(s)
           q
         case constant if isConstantArray(constant) =>
@@ -1166,7 +1769,17 @@ object Typer extends Phase("typer") with LogSupport:
     // Add rather than enter: the loop variable shadows a same-named outer symbol
     bodyCtx.scope.add(f.variable, f.symbol)
     f.body.foldLeft(bodyCtx)(preScanStatement)
-    val typedLoop = f.copy(iterable = typedIterable, body = typeStatements(f.body, bodyCtx))
+    val typedBody = typeStatements(f.body, bodyCtx)
+    // The stop condition sees the loop variable and the tables the body writes
+    val typedUntil = f
+      .until
+      .map { s =>
+        val q = s.copy(query = resolveRelation(s.query)(using bodyCtx))
+        MissingColumnCheck.report(q.query)(using bodyCtx)
+        q.copyMetadataFrom(s)
+        q
+      }
+    val typedLoop = f.copy(iterable = typedIterable, until = typedUntil, body = typedBody)
     // A case-class copy does not carry over the mutable symbol/comment fields
     typedLoop.copyMetadataFrom(f)
     f.symbol.tree = typedLoop
@@ -1220,13 +1833,18 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def typeRelation(r: Relation)(using ctx: Context): Unit =
     // First type children (bottom-up) - in place
-    r.children
-      .foreach {
-        case child: Relation =>
-          typeRelation(child)
-        case child: LogicalPlan =>
-          typePlan(child)
-      }
+    val inputs =
+      r match
+        case w: WithQuery =>
+          w.queryDefs :+ w.queryBody
+        case _ =>
+          r.children
+    inputs.foreach {
+      case child: Relation =>
+        typeRelation(child)
+      case child: LogicalPlan =>
+        typePlan(child)
+    }
 
     // Get input type from children (now typed)
     val inputType = r.inputRelationType
@@ -1238,10 +1856,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Test expressions are an assertion DSL over the tested query's result
         typeTestExpression(t.testExpr)(using exprCtx)
       case _ =>
-        r.childExpressions
-          .foreach { expr =>
-            typeExpression(expr)(using exprCtx)
-          }
+        typeChildExpressions(r)(using exprCtx)
 
     // Set tpe from relationType
     r.tpe = r.relationType
@@ -1306,12 +1921,32 @@ object Typer extends Phase("typer") with LogSupport:
         typeLambda(l, l.args.map(_.dataType))
       case _ if GroupedOperands.typeAggregation(expr, (e, c) => typeExpression(e)(using c)) =>
         ()
+      case _: SubQueryExpression =>
+        // typeRelation typed the query's expressions over its input: typing them again here
+        // would repeat each nested level once more per level above it
+        ()
+      case i: InRelation =>
+        typeExpression(i.a)
+      case i: NotInRelation =>
+        typeExpression(i.a)
+      case i: TupleInRelation =>
+        typeExpression(i.tuple)
+      case i: TupleNotInRelation =>
+        typeExpression(i.tuple)
       case _ =>
         // Bottom-up: type children first - in place
         expr.children.foreach(typeExpression)
 
     // Apply expression rules - modifies tpe field in place, returns same instance
-    TyperRules.exprRules.applyOrElse(expr, identity[Expression])
+    TyperRules.exprRules.applyOrElse(expr, identity[Expression]) match
+      case f: FunctionApply =>
+        f.tpe match
+          case t: DataType =>
+            f.tpe = FunctionInliner.lambdaResultType(t, f)
+          case _ =>
+        f
+      case other =>
+        other
 
   end typeExpression
 

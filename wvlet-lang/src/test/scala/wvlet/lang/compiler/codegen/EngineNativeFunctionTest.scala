@@ -118,10 +118,10 @@ class EngineNativeFunctionTest extends UniTest:
     withDef shouldBe baseline
   }
 
-  test("keep evaluating compiler-implemented native functions at compile time") {
+  test("write a per-row expression for ulid_string") {
     val sql = generateSQL("select ulid_string as id\n")
-    // The generated ULID literal replaces the function reference
     sql shouldNotContain "ulid_string"
+    sql shouldContain "random()"
   }
 
   test("prefer the definition of the first source file for duplicated def names") {

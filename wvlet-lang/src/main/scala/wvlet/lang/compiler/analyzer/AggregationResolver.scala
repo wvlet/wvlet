@@ -24,6 +24,7 @@ import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -47,9 +48,9 @@ object AggregationResolver extends ContextLogSupport:
   /**
     * Select an aggregation-shorthand definition for the member reference `d` with the given call
     * arguments: the name must be a member of the array type, and must not be a member of the
-    * qualifier's own type (e.g. map.size, string.split), which resolves through the typed member
-    * path with dialect selection instead. `knownArgs` is None for a bare member, which resolves
-    * only to a no-arg variant.
+    * qualifier's own type (e.g. map.size, string.split, or a struct's field), which resolves
+    * through the typed member path with dialect selection instead. `knownArgs` is None for a bare
+    * member, which resolves only to a no-arg variant.
     */
   private def findAggShorthand(
       aggFunctions: List[Symbol],
@@ -60,6 +61,7 @@ object AggregationResolver extends ContextLogSupport:
 
     def hasOwnMember: Boolean =
       val qualType = d.qualifier.dataType
+      knownArgs.isEmpty && FunctionInliner.isStructField(d.qualifier, d.name) ||
       qualType.isResolved &&
       ctx
         .findSymbolByName(qualType.typeName)
@@ -81,19 +83,7 @@ object AggregationResolver extends ContextLogSupport:
     * `t.count` of a relation t counts its rows, as `_.count` does. A column of the name comes first
     */
   private def rowCounts(input: Relation, e: Expression): Expression =
-    def names(p: LogicalPlan): List[String] =
-      p match
-        case a: AliasedRelation =>
-          List(a.alias.leafName)
-        case t: TableRef =>
-          List(t.name.leafName)
-        case t: TableScan =>
-          List(t.name.name)
-        case m: ModelScan =>
-          List(m.name.name)
-        case other =>
-          other.children.flatMap(names)
-    lazy val relations = names(input).toSet
+    lazy val relations = relationNames(input) -- columnsOf(input)
 
     def unwrap(e: Expression): Expression =
       e match
@@ -107,14 +97,28 @@ object AggregationResolver extends ContextLogSupport:
         unwrap(qualifier) match
           case c: ContextInputRef if !(c eq qualifier) =>
             d.copy(qualifier = c)
-          case i: Identifier
-              if relations.contains(i.leafName) && !columnsOf(input).contains(i.leafName) =>
+          case i: Identifier if relations.contains(i.leafName) =>
             d.copy(qualifier = ContextInputRef(input.relationType, i.span))
           case _ =>
             d
     }
 
   end rowCounts
+
+  private def relationNames(input: Relation): Set[String] =
+    def names(p: LogicalPlan): List[String] =
+      p match
+        case a: AliasedRelation =>
+          List(a.alias.leafName)
+        case t: TableRef =>
+          List(t.name.leafName)
+        case t: TableScan =>
+          List(t.name.name)
+        case m: ModelScan =>
+          List(m.name.name)
+        case other =>
+          other.children.flatMap(names)
+    names(input).toSet
 
   /** The columns that an operator above `input` reads, also those of grouped rows */
   private def columnsOf(input: Relation): Set[String] =
@@ -155,9 +159,8 @@ object AggregationResolver extends ContextLogSupport:
           None
         case DataType.IntType | DataType.LongType if fractionalAggregations.contains(m.name.name) =>
           Some(DataType.DoubleType)
-        case DataType.BooleanType | DataType.DateType | _: DataType.TimestampType =>
-          // The operator rules have no date or timestamp difference, so typing the operands of
-          // ts.max - ts.min would report a type mismatch
+        case DataType.BooleanType =>
+          // The sum of booleans is a number
           None
         case t =>
           Some(t)
@@ -264,6 +267,7 @@ object AggregationResolver extends ContextLogSupport:
       aggFunctions: List[Symbol],
       grouped: Boolean,
       e: Expression,
+      relations: => Set[String],
       windowBase: Boolean = false
   )(using ctx: Context): Expression =
     // The operands of an aggregation are evaluated for each row. A window call reads the rows after
@@ -273,7 +277,7 @@ object AggregationResolver extends ContextLogSupport:
       case f @ FunctionApply(d: DotRef, _, _, _, _, _) =>
         // Resolve the apply and its base member as a unit; only the qualifier is a free
         // expression
-        val q       = resolveAggregationExpr(aggFunctions, inner, d.qualifier)
+        val q       = resolveAggregationExpr(aggFunctions, inner, d.qualifier, relations)
         val newBase =
           if q eq d.qualifier then
             d
@@ -282,7 +286,7 @@ object AggregationResolver extends ContextLogSupport:
         val newArgs = f
           .args
           .map { a =>
-            resolveAggregationExpr(aggFunctions, inner, a) match
+            resolveAggregationExpr(aggFunctions, inner, a, relations) match
               case fa: FunctionArg =>
                 fa
               case _ =>
@@ -291,7 +295,7 @@ object AggregationResolver extends ContextLogSupport:
         val newWindow = f
           .window
           .map { w =>
-            resolveAggregationExpr(aggFunctions, inner, w) match
+            resolveAggregationExpr(aggFunctions, inner, w, relations) match
               case nw: Window =>
                 nw
               case _ =>
@@ -315,21 +319,34 @@ object AggregationResolver extends ContextLogSupport:
           case _ =>
             nf
       case d: DotRef =>
-        val q  = resolveAggregationExpr(aggFunctions, inner, d.qualifier)
+        val q  = resolveAggregationExpr(aggFunctions, inner, d.qualifier, relations)
         val nd =
           if q eq d.qualifier then
             d
           else
             d.copy(qualifier = q)
+        // `p.first` of a table p whose columns aren't known is more likely a column than its first row
+        def isColumnOfRelation: Boolean =
+          (nd.name.leafName == "first" || nd.name.leafName == "last") && (
+            nd.qualifier match
+              case i: Identifier =>
+                relations.contains(i.leafName)
+              case _ =>
+                false
+          )
         findAggShorthand(aggFunctions, nd, None)
+          .filterNot(_ => isColumnOfRelation)
           .map(m => FunctionInliner.inlineFunctionBody(nd, m, Nil))
           .getOrElse(nd)
+      case l: LambdaExpr if !FunctionInliner.isTyped(l) =>
+        // A lambda of a def inlined in this round: its methods depend on the parameters' types
+        l
       case w: WindowApply =>
         w.mapChildExpressions(c =>
-          resolveAggregationExpr(aggFunctions, inner, c, windowBase = c eq w.base)
+          resolveAggregationExpr(aggFunctions, inner, c, relations, windowBase = c eq w.base)
         )
       case other =>
-        other.mapChildExpressions(e => resolveAggregationExpr(aggFunctions, inner, e))
+        other.mapChildExpressions(e => resolveAggregationExpr(aggFunctions, inner, e, relations))
     end match
   end resolveAggregationExpr
 
@@ -359,8 +376,9 @@ object AggregationResolver extends ContextLogSupport:
               // Resolve within each direct expression of this node only; nested relations are
               // rewritten by their own transformUp visit, and test expressions stay as written
               // because TestRelation is not a GeneralSelection
+              lazy val relations = relationNames(s.child) -- columnsOf(s.child)
               s.transformChildExpressions { case e: Expression =>
-                  resolveAggregationExpr(aggFunctions, grouped, rowCounts(s.child, e))
+                  resolveAggregationExpr(aggFunctions, grouped, rowCounts(s.child, e), relations)
                 }
                 .asInstanceOf[Relation]
             case _ =>
@@ -388,6 +406,23 @@ object AggregationResolver extends ContextLogSupport:
         None
 
   /**
+    * Whether the names of the grouping keys are known before method calls are inlined: `s.length`
+    * is a call, whose key has no name, or a column `length` of a relation `s`
+    */
+  def hasNamedGroupingKeys(p: AggSelect): Boolean =
+    def isNamed(input: RelationType)(k: GroupingKey): Boolean =
+      k.name.nonEmpty || (
+        k.child match
+          case DotRef(relation: Identifier, _, _, _) =>
+            RelationType.findRelation(input, relation.unquotedValue).isDefined
+          case _: DotRef =>
+            false
+          case _ =>
+            true
+      )
+    findAggregate(p.child).exists(g => g.groupingKeys.forall(isNamed(g.child.relationType)))
+
+  /**
     * Replace grouping key indexes (_1, _2, ...) in select clauses with the referenced grouping keys
     */
   def resolveGroupingKeyIndexes(p: AggSelect)(using ctx: Context): Relation =
@@ -396,10 +431,12 @@ object AggregationResolver extends ContextLogSupport:
     else
       findAggregate(p.child) match
         case Some(agg) =>
-          val resolved = p.transformChildExpressions {
+          // Those of a rollup, a cube, or grouping sets are the expressions in it
+          val groupingKeys = GroupedRows.keysOf(agg.groupingKeys)
+          val resolved     = p.transformChildExpressions {
             case attr: SingleColumn if attr.nameExpr.isGroupingKeyIndex =>
               val index = attr.nameExpr.fullName.stripPrefix("_").toInt - 1
-              if index >= agg.groupingKeys.length then
+              if index >= groupingKeys.length then
                 throw StatusCode
                   .SYNTAX_ERROR
                   .newException(
@@ -407,8 +444,27 @@ object AggregationResolver extends ContextLogSupport:
                     SourceLocator.locationOf(attr)
                   )
 
-              val referencedGroupingKey = agg.groupingKeys(index)
-              SingleColumn(referencedGroupingKey.name, expr = referencedGroupingKey, attr.span)
+              val referencedGroupingKey = groupingKeys(index)
+              // A qualified key (group by l.node) is named by its column, as in SQL, unless
+              // another key has the same column name (group by l.id, r.id)
+              def leafName(k: GroupingKey): NameExpr =
+                (k.name, k.child) match
+                  case (n, d: DotRef) if n.isEmpty =>
+                    d.name
+                  case (n, _) =>
+                    n
+              val name   = leafName(referencedGroupingKey)
+              val shared =
+                groupingKeys.count(k => leafName(k).leafName.equalsIgnoreCase(name.leafName)) > 1
+              SingleColumn(
+                if shared then
+                  referencedGroupingKey.name
+                else
+                  name
+                ,
+                expr = referencedGroupingKey,
+                attr.span
+              )
           }
           resolved.asInstanceOf[Relation]
         case None =>

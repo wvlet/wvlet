@@ -1,5 +1,8 @@
 -- explain raw sql
 explain sql"""
+with
+  customer(c_custkey) as (values (1), (2)),
+  orders(o_orderkey, o_custkey, o_comment) as (values (10, 1, 'special requests'), (11, 2, 'other'))
 select
   c_count,
   count(*) as custdist
@@ -11,7 +14,7 @@ from
     from
       customer left outer join orders on
         c_custkey = o_custkey
-        and o_comment not like ''%special%requests%''
+        and o_comment not like '%special%requests%'
     group by
       c_custkey
   ) as c_orders

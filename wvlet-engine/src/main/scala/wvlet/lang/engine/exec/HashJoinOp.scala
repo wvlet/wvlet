@@ -126,6 +126,8 @@ final class JoinBuild(
         flat = null
         matched = null
         excluded = null
+        if hasLargeBloom then
+          filters.foreach(_.dropRowFilter())
       }
       memory.release()
 
@@ -166,6 +168,13 @@ final class JoinBuild(
   /** The row with the same key after `row`, or -1 */
   inline def nextMatch(row: Int): Int = chain(row)
 
+  /** The next build row of the same key by row (-1: none), or null when no key repeats */
+  private[exec] def chainOrNull: Array[Int] =
+    if uniqueKeys then
+      null
+    else
+      chain
+
   /**
     * Whether a dense single integer key may use a direct index (`join_direct_index`); set before
     * the build is made
@@ -200,6 +209,12 @@ final class JoinBuild(
   var largeRowFilters: Boolean = true
 
   /**
+    * Whether a build with more than [[RowKeyFilter.MaxKeys]] rows whose key range fits no bitmap
+    * sets a Bloom filter, filled in tasks (`large_build_bloom_filter`)
+    */
+  var largeBloomFilters: Boolean = true
+
+  /**
     * Whether a spilled build past [[RowKeyFilter.MaxKeys]] rows sets the bitmap an in-memory one
     * would, filled while it routes its rows (`spilled_build_row_filter`)
     */
@@ -217,8 +232,17 @@ final class JoinBuild(
     */
   var unspillUnevicted: Boolean = true
 
+  /** Whether a RIGHT SEMI / ANTI join marks a key's rows once (`mark_join_keys_once`) */
+  var markKeysOnce: Boolean = true
+
   /** Whether narrow flat entries fit the row number in fewer bits (`narrow_join_entries`) */
   var narrowEntries: Boolean = true
+
+  /**
+    * Whether the hash tables of string keys held as ASCII bytes hash and keep their bytes
+    * (`string_key_bytes`, [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
 
   /**
     * Whether a flat table of one-Long entries may take twice [[LongJoinTable.MaxSlots]] slots
@@ -396,7 +420,20 @@ final class JoinBuild(
     if spilled == null then
       filters
         .groupBy(_.key)
-        .foreach((k, fs) => RuntimeFilter.setAll(fs, rawKeys(k), valid, nv, steps, largeRowFilters))
+        .foreach((k, fs) =>
+          RuntimeFilter.setAll(
+            fs,
+            rawKeys(k),
+            valid,
+            nv,
+            steps,
+            largeRowFilters,
+            if largeBloomFilters && largeRowFilters then
+              reserveBloom(rows)
+            else
+              null
+          )
+        )
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
@@ -454,6 +491,19 @@ final class JoinBuild(
       memory.reserve(structure - rows * JoinBuild.IndexBytesPerRow)
 
   end buildTable
+
+  // Counts a large Bloom filter until the build is freed. False past the spill threshold or a limit,
+  // with the table over the `rows` rows still to come: the query can do without the filter, but not
+  // without the table
+  private def reserveBloom(rows: Long)(bytes: Long): Boolean =
+    val fits =
+      memory.spillHeadroom >= bytes && memory.room >= bytes + rows * JoinBuild.HashedBytesPerRow &&
+        memory.reserveIfRoom(bytes)
+    if fits then
+      hasLargeBloom = true
+    fits
+
+  private var hasLargeBloom = false
 
   /** The bytes of the build's chains, tables or direct index, and match marks */
   private def structureBytes: Long =
@@ -673,7 +723,7 @@ final class JoinBuild(
       if parts == 1 then
         Array(java.util.Arrays.copyOf(valid, nv))
       else
-        hasher = GroupTable(types)
+        hasher = GroupTable(types, byteKeys = stringKeyBytes)
         val h     = hasher.keyHashes(keyVecs.map(_.gather(valid, nv)), nv)
         val byPos = GroupTable.partitionRows(h, nv, parts)
         hashesOf = new Array[Array[Int]](parts)
@@ -697,7 +747,11 @@ final class JoinBuild(
       val rows = rowsOf(p)
       val n    = rows.length
       // A partition has at most one group per row
-      val table   = GroupTable(types, math.min(n, GroupTable.MaxPresizeGroups))
+      val table = GroupTable(
+        types,
+        math.min(n, GroupTable.MaxPresizeGroups),
+        byteKeys = stringKeyBytes
+      )
       val partKey = keyVecs.map(_.gather(rows, n))
       // Hashes passed in, so the table, which lives through the probes, keeps no hash buffer
       val hashes =
@@ -719,6 +773,7 @@ final class JoinBuild(
       tables(p) = table
       heads(p) = head
       uniqueParts(p) = table.numGroups == n
+    end buildPart
     if parts == 1 then
       buildPart(0)
     else
@@ -837,7 +892,7 @@ object JoinBuild:
     * Bytes per build row reserved before the build for the row chains (4) and the hash tables or
     * direct index (~8 at their load factors); raised to the index's real size once built
     */
-  private[exec] val IndexBytesPerRow = 12L
+  val IndexBytesPerRow = 12L
 
   /** Bytes per row of hashed tables: slots at half load, group hashes, and the stored keys */
   private[exec] val HashedBytesPerRow = 24L
@@ -945,8 +1000,10 @@ class HashJoinOp(
   // `hashed` marks `join_direct_index` disabled, as `eager` marks `late_gather`. Whether a build
   // actually uses a direct index depends on its key range, known only once it is built
   override protected def details =
-    s"(${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}${residual
-        .map(r => s", residual=${r.sig}")
+    s"(${leftKeys.map(_.display).mkString(",")} = ${rightKeys
+        .map(_.display)
+        .mkString(",")}${residual
+        .map(r => s", residual=${r.display}")
         .getOrElse("")}${BuildExclusions.tag(exclude)}${Operator.eagerTag(lateGather)}${
         if directIndex then
           ""
@@ -997,6 +1054,7 @@ class HashJoinOp(
   ).withLateGather(lateGather)
     .withUnmatchedOnly(unmatchedOnly)
     .withBoundedOutput(boundedOutput, outputRows)
+    .withStatsOf(this)
 
   override def close(): Unit =
     probing = null
@@ -1045,6 +1103,8 @@ class HashJoinOp(
   // The pairs after which a batch is emitted, unless the probe batch has more rows (set by tests)
   private[exec] var outputRows: Int = HashJoinProbe.OutputRows
 
+  private val stepPairs: Int = HashJoinProbe.StepPairs
+
   // The probe batch whose pairs are being emitted, when they take several batches
   private var probing: HashJoinProbe = null
 
@@ -1068,6 +1128,11 @@ class HashJoinOp(
     joinBuild.parallelBloomFill = enabled
     this
 
+  /** Whether builds past `RowKeyFilter.MaxKeys` rows may set Bloom filters */
+  def withLargeBloomFilters(enabled: Boolean): this.type =
+    joinBuild.largeBloomFilters = enabled
+    this
+
   /** Whether builds past `RowKeyFilter.MaxKeys` rows may set bitmaps (`large_build_row_filter`) */
   def withLargeRowFilters(enabled: Boolean): this.type =
     joinBuild.largeRowFilters = enabled
@@ -1086,6 +1151,11 @@ class HashJoinOp(
   /** Whether builds that evicted nothing return to memory (`unspill_unevicted_build`) */
   def withUnspillUnevicted(enabled: Boolean): this.type =
     joinBuild.unspillUnevicted = enabled
+    this
+
+  /** Whether RIGHT SEMI / ANTI joins mark a key's rows once (`mark_join_keys_once`) */
+  def withMarkKeysOnce(enabled: Boolean): this.type =
+    joinBuild.markKeysOnce = enabled
     this
 
   def withMissFilter(enabled: Boolean): this.type =
@@ -1194,7 +1264,7 @@ class HashJoinOp(
   private var nextPartition        = 0
   private var partJoin: HashJoinOp = null
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !built then
       buildTable()
     var out: Batch = null
@@ -1236,7 +1306,7 @@ class HashJoinOp(
     end while
     out
 
-  end next
+  end nextBatch
 
   private def probeOrRoute(probe: Batch): Batch =
     val s = joinBuild.spillState
@@ -1360,11 +1430,17 @@ class HashJoinOp(
       // A semi / anti join without a residual only asks whether a match exists: the first one
       // answers it, without walking the chain of build rows sharing the key
       return ProbeRows.exists(probe, first, kind == JoinKind.Semi, lateGather)
+    if joinBuild.markKeysOnce && residual.isEmpty && exclude.isEmpty && kind.outputsBuildOnly then
+      HashJoinOp.markKeys(first, buildMatched, joinBuild.chainOrNull)
+      return null
     if unmatchedOnly then
       return ProbeRows.unmatched(probe, build, first, lateGather)
     val maxPairs =
       if boundedOutput then
-        math.max(probe.size, outputRows)
+        if stepPairs > 0 then
+          stepPairs
+        else
+          math.max(probe.size, outputRows)
       else
         Int.MaxValue
     joinPairs(HashJoinProbe(probe, first, maxPairs))
@@ -1380,8 +1456,13 @@ class HashJoinOp(
     val first = p.first
     val n     = probe.size
     // Matching pairs, sized for one match per probe row and doubled on overflow
-    var lIdx = new Array[Int](n)
-    var rIdx = new Array[Int](n)
+    val firstSize =
+      if joinBuild.uniqueKeys then
+        n
+      else
+        math.min(n, p.maxPairs)
+    var lIdx = new Array[Int](firstSize)
+    var rIdx = new Array[Int](firstSize)
     var np   = 0
     var i    = p.row
     var more = false
@@ -1532,6 +1613,28 @@ class HashJoinOp(
 end HashJoinOp
 
 object HashJoinOp:
+  /**
+    * Marks every build row whose key a probe row has: `first` is each probe row's first match (-1:
+    * none), and `chain` leads to the others of its key. A marked first match means that the key's
+    * rows were marked, or that another copy of the join is marking them. Returns the rows marked
+    */
+  private[exec] def markKeys(first: Array[Int], marked: Array[Boolean], chain: Array[Int]): Int =
+    var count = 0
+    var i     = 0
+    while i < first.length do
+      var r = first(i)
+      if r >= 0 && !marked(r) then
+        while r >= 0 do
+          marked(r) = true
+          count += 1
+          r =
+            if chain == null then
+              -1
+            else
+              chain(r)
+      i += 1
+    count
+
   /** Positions 0 until n where mask is true */
   private[exec] def trueRows(mask: Array[Boolean], n: Int): Array[Int] = positionsOf(mask, n, true)
 

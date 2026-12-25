@@ -42,6 +42,7 @@
   --ifm-code-border-radius: 0.3rem;
   --ifm-pre-background: var(--wv-code-bg);
   --ifm-pre-line-height: 1.4;
+  --ifm-table-cell-padding: 0.25rem 0.65rem;
   /* Use Consolas as the first choice for Windows for pretty-printed tables */
   --ifm-font-family-monospace: Consolas, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
   --docusaurus-highlighted-code-line-bg: hsl(var(--wv-primary) / 0.12);
@@ -172,6 +173,14 @@ html.plugin-blog.blog-post-page h1 {
   font-size: 2.2rem;
 }
 
+html.plugin-docs .markdown h1:first-child {
+  --ifm-h1-font-size: 2.25rem;
+}
+
+html.plugin-docs .markdown > h2 {
+  --ifm-h2-font-size: 1.65rem;
+}
+
 /* Slide embeds; kept in CSS so the doc source stays plain HTML in the generated llms files. */
 .speakerdeck-iframe {
   width: 98%;
@@ -236,4 +245,46 @@ html.plugin-blog.blog-post-page h1 {
   background-color: hsl(var(--wv-bg)) !important;
   color: hsl(var(--wv-ink-2)) !important;
   border-radius: 4px;
+}
+
+/* Markdown tables, which have no class: rows about as high as those of a query result */
+.markdown table:not([class]) {
+  line-height: 1.45;
+}
+
+/* The Syntax page (docs/syntax/index.md): compact tables for scanning */
+.wv-syntax-tables table {
+  font-size: 0.9rem;
+}
+
+.wv-syntax-tables th,
+.wv-syntax-tables td {
+  padding: 0.3rem 0.65rem;
+  line-height: 1.45;
+}
+
+/* Keep each navbar item on one line */
+.navbar__item,
+.navbar__link {
+  white-space: nowrap;
+}
+
+/* Full-size view of a clicked page image (src/clientModules/imageZoom.ts) */
+.wv-image-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: rgba(0, 0, 0, 0.8);
+  cursor: zoom-out;
+}
+
+.wv-image-zoom img {
+  max-width: 100%;
+  max-height: 100%;
+  background: white;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
 }

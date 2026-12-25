@@ -31,6 +31,8 @@ import java.math.BigDecimal as JBigDecimal
   *     expression with literals compares the expression itself, with the literals converted to its
   *     type, when every literal converts exactly. With `round_unwrapped_literals`, a cast that only
   *     adds fraction digits also unwraps, with an inexact literal rounded ([[rounded]]).
+  *   - `unwrap_date_casts` ([[unwrapDateCompare]], [[unwrapDateInList]]): a date cast to a
+  *     timestamp compared with timestamp literals compares the date with date literals.
   */
 object BoundExprSimplifier:
 
@@ -75,17 +77,72 @@ object BoundExprSimplifier:
     */
   def unwrapCompare(op: CmpOp, l: VExpr, r: VExpr, round: Boolean = false): VExpr =
     (l, r) match
-      case (CastExpr(x, t, false), Const(v, kt)) if v != null && kt == t =>
+      case (CastExpr(x, t, false, false, _), Const(v, kt)) if v != null && kt == t =>
         unwrapped(op, x, t, v, round)
           .map(c => Compare(op, x, Const(c, x.ptype)))
           .getOrElse(Compare(op, l, r))
-      case (Const(v, kt), CastExpr(x, t, false)) if v != null && kt == t =>
+      case (Const(v, kt), CastExpr(x, t, false, false, _)) if v != null && kt == t =>
         // `k op x` is `x op' k` with the operator flipped
         unwrapped(op.flip, x, t, v, round)
           .map(c => Compare(op, Const(c, x.ptype), x))
           .getOrElse(Compare(op, l, r))
       case _ =>
         Compare(op, l, r)
+
+  /**
+    * `cast(d as timestamp) op k` for a date `d` and a timestamp literal `k` as `d op k'` with a
+    * date literal k'. A date is a timestamp at midnight, so k' is k's day when k is midnight;
+    * otherwise `d > k` and `d <= k` use k's day, and `d >= k` and `d < k` the next day. Equality
+    * with a literal off midnight stays cast
+    */
+  def unwrapDateCompare(op: CmpOp, l: VExpr, r: VExpr): Option[VExpr] =
+    (l, r) match
+      case (CastExpr(x, PType.Timestamp, false, _, _), Const(v: Long, PType.Timestamp))
+          if x.ptype == PType.Date =>
+        dateOf(op, v).map(k => Compare(op, x, Const(k, PType.Date)))
+      case (Const(v: Long, PType.Timestamp), CastExpr(x, PType.Timestamp, false, _, _))
+          if x.ptype == PType.Date =>
+        dateOf(op.flip, v).map(k => Compare(op, Const(k, PType.Date), x))
+      case _ =>
+        None
+
+  /**
+    * `cast(d as timestamp) [not] in (values)` for a date `d` as `d [not] in (days)`: a midnight
+    * value is its day, and a value off midnight equals no date, so it is dropped (`not in` is true
+    * for it, as for any value not in the list). A list left empty stays cast, since an empty
+    * [[InList]] is FALSE for a NULL `d` too
+    */
+  def unwrapDateInList(
+      target: VExpr,
+      values: Set[Any],
+      hasNull: Boolean,
+      negate: Boolean
+  ): Option[VExpr] =
+    target match
+      case CastExpr(x, PType.Timestamp, false, _, _)
+          if x.ptype == PType.Date && values.forall(_.isInstanceOf[Long]) =>
+        val days = values.flatMap(v => dateOf(CmpOp.Eq, v.asInstanceOf[Long]): Option[Any])
+        Option.when(days.nonEmpty)(InList(x, days, hasNull, negate))
+      case _ =>
+        None
+
+  /**
+    * The date a date `d` compares with for `d op micros` to equal `cast(d as timestamp) op micros`
+    */
+  private def dateOf(op: CmpOp, micros: Long): Option[Int] =
+    val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
+    val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
+    val d        =
+      op match
+        case _ if midnight =>
+          Some(day)
+        case CmpOp.Gt | CmpOp.Le =>
+          Some(day)
+        case CmpOp.Ge | CmpOp.Lt =>
+          Some(day + 1)
+        case _ =>
+          None
+    d.filter(x => x.isValidInt).map(_.toInt)
 
   private def unwrapped(op: CmpOp, x: VExpr, t: PType, v: Any, round: Boolean): Option[Any] =
     narrowed(x.ptype, t, v).orElse(
@@ -154,7 +211,7 @@ object BoundExprSimplifier:
       negate: Boolean
   ): Option[VExpr] =
     target match
-      case CastExpr(x, t, false) if x.ptype.isIntegral =>
+      case CastExpr(x, t, false, _, _) if x.ptype.isIntegral =>
         val converted = values.toSeq.map(v => narrowed(x.ptype, t, v))
         Option.when(converted.forall(_.isDefined)) {
           InList(x, converted.flatten.toSet, hasNull, negate)

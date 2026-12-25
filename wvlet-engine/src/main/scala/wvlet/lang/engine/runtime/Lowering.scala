@@ -13,12 +13,25 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.KeyFilter
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.JoinOrderOptimizer
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.AsciiBytesKernel
+import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
+import wvlet.lang.engine.expr.CompiledExpr
+import wvlet.lang.engine.expr.FusedArith
+import wvlet.lang.engine.expr.SubstringKernel
+import wvlet.lang.engine.expr.IntegerTextBytes
+import wvlet.lang.engine.expr.AsciiByteReaders
+import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
@@ -41,11 +54,16 @@ object Lowering:
     * Parquet scans on their probe side the range of their build keys ([[RuntimeFilter]]), and with
     * `rowJoinFilters` a per-row test of their keys too ([[wvlet.lang.engine.exec.RowKeyFilter]]).
     * With `buildSideJoinFilters`, the filters also reach scans on the build sides of joins below
-    * the probe side that keep the rows of that side ([[scanColumns]]). With `inSet`, p's consumer
-    * reads only its distinct rows ([[ReduceSemiJoins.childContexts]]). With `footerCache`, Parquet
-    * scans reuse cached footers ([[wvlet.lang.engine.catalog.ParquetFooterCache]]). With
-    * `windowTopN`, a filter bounding the rank of a window keeps only the top rows of each partition
-    * ([[WindowOp.topNOf]]). With `windowKernels`, running window aggregates fold primitive values
+    * the probe side that keep the rows of that side ([[scanColumns]]). With `remoteKeyFilters`,
+    * they also reach scans of sources that take the build keys ([[TableSource.takesKeyFilters]])
+    * when the build is small ([[remoteKeys]]); with `remoteStringKeyFilters`, so do string keys, to
+    * the string columns such sources take ([[TableSource.takesStringKeys]]). With
+    * `keyedJoinFilters`, both reach scans of keyed tables ([[TableSource.takesKeyRanges]]) from a
+    * build of any size. With `inSet`, p's consumer reads only its distinct rows
+    * ([[ReduceSemiJoins.childContexts]]). With `footerCache`, Parquet scans reuse cached footers
+    * ([[wvlet.lang.engine.catalog.ParquetFooterCache]]). With `windowTopN`, a filter bounding the
+    * rank of a window keeps only the top rows of each partition ([[WindowOp.topNOf]]). With
+    * `windowKernels`, running window aggregates fold primitive values
     * ([[WindowOp.runningPrimitive]]). With `windowSortKernels`, window partitions ordered by one
     * integer or date key sort packed longs ([[WindowOp.sortByPrimitiveKey]]). With
     * `scanRowFilters`, the conjuncts of a filter over a scan that its source evaluates exactly move
@@ -55,15 +73,19 @@ object Lowering:
     * ([[ScanOp.dictionaryCodes]]); with `dictionaryEntries`, such rows are read as their dictionary
     * entries only ([[ScanOp.dictionaryEntries]]); with `lazyStrings`, such vectors hold only their
     * codes and entries ([[ScanOp.lazyStrings]]); with `plainStringBytes`, PLAIN strings are held as
-    * their bytes ([[ScanOp.plainStringBytes]]). With `maskedCaseWhen`, a CASE of one WHEN without
-    * ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window calls with
-    * the same PARTITION BY and ORDER BY are partitioned and sorted once ([[WindowOp.callGroups]]).
-    * With `constCaseSelect`, a CASE of one WHEN with constant THEN and ELSE picks one per row
-    * ([[MaskCaseWhen]]). With `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE
-    * aggregates its THEN value with the condition as FILTER ([[CaseAggFilters]]). With
-    * `dictionaryAggFilters`, aggregate FILTERs over one string column run once per dictionary entry
+    * their bytes ([[ScanOp.plainStringBytes]]), and with `flatFloatLists`, lists of floats as
+    * primitive arrays ([[ScanOp.flatFloatLists]]). With `maskedCaseWhen`, a CASE of one WHEN
+    * without ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window
+    * calls with the same PARTITION BY and ORDER BY are partitioned and sorted once
+    * ([[WindowOp.callGroups]]). With `constCaseSelect`, a CASE of one WHEN with constant THEN and
+    * ELSE picks one per row ([[MaskCaseWhen]]). With `caseLookup`, a CASE whose conditions test one
+    * operand for equality with constants looks each row's branch up in a table ([[MaskCaseWhen]]).
+    * With `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE aggregates its THEN
+    * value with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`,
+    * aggregate FILTERs over one string column run once per dictionary entry
     * ([[AggCall.dictionaryFilter]]); with `routedAggFilters`, several such FILTERs over one column
-    * route each row by its code in one pass ([[AggCall.routedFilter]]). With `substringInLists`,
+    * route each row by its code in one pass ([[AggCall.routedFilter]]). With `byteMinMax`, MIN and
+    * MAX compare rows held as bytes in place ([[AggCall.byteMinMax]]). With `substringInLists`,
     * `substring(s, k, n) IN (strings)` compares string regions with the values
     * ([[SubstringInLists]]). With `windowTopNStream`, a window under a rank bound keeps each input
     * chunk's top rows as it reads them ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With
@@ -72,16 +94,24 @@ object Lowering:
     * takes the per-column filters implied by a multi-column `or` conjunct
     * ([[ScanFilters.columnImplied]]). With `deferredNullChecks`, IS NULL of a column not gathered
     * yet reads the column's positions and source nulls ([[DeferredNullChecks]]). With
-    * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]])
+    * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]]). With
+    * `fusedArith`, numeric operator trees of projections and filters evaluate in one pass per
+    * batch, after common subexpressions are shared ([[FusedArith]]). With `compiledExprs`, the
+    * expressions of projections and filters compile into programs over chunk-sized registers
+    * instead, after common subexpressions are shared ([[CompiledExpr]])
     */
   def apply(
       p: RuntimePlan,
       joinFilters: Boolean = false,
       rowJoinFilters: Boolean = false,
       buildSideJoinFilters: Boolean = false,
+      remoteKeyFilters: Boolean = false,
+      remoteStringKeyFilters: Boolean = false,
+      keyedJoinFilters: Boolean = false,
       presizeAggs: Boolean = false,
       inSet: Boolean = false,
       accelerator: Option[PlanAccelerator] = None,
+      estimates: Option[OptimizerOptions] = None,
       footerCache: Boolean = false,
       windowTopN: Boolean = false,
       windowKernels: Boolean = false,
@@ -93,13 +123,16 @@ object Lowering:
       dictionaryEntries: Boolean = false,
       lazyStrings: Boolean = false,
       plainStringBytes: Boolean = false,
+      flatFloatLists: Boolean = false,
       selectiveRowFilters: Boolean = false,
       maskedCaseWhen: Boolean = false,
       windowSharePartitions: Boolean = false,
       constCaseSelect: Boolean = false,
+      caseLookup: Boolean = false,
       caseAggFilters: Boolean = false,
       dictionaryAggFilters: Boolean = false,
       routedAggFilters: Boolean = false,
+      byteMinMax: Boolean = false,
       substringInLists: Boolean = false,
       windowTopNStream: Boolean = false,
       windowTopNPrefix: Boolean = false,
@@ -107,15 +140,34 @@ object Lowering:
       columnImpliedRowFilters: Boolean = false,
       deferredNullChecks: Boolean = false,
       fusedDecimalArith: Boolean = false,
+      fusedArith: Boolean = false,
+      compiledExprs: Boolean = false,
       semiAntiOneProbe: Boolean = false,
-      cseHashedKeys: Boolean = false
+      cseHashedKeys: Boolean = false,
+      cseFunctionIds: Boolean = false,
+      vectorSubstring: Boolean = false,
+      vectorUtf8: Boolean = false,
+      integerTextBytes: Boolean = false,
+      asciiByteReaders: Boolean = false,
+      concatBytes: Boolean = false,
+      substringBytes: Boolean = false,
+      caseMapBytes: Boolean = false,
+      mergeJoin: Boolean = false,
+      mergeAnyKey: Boolean = false,
+      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
+      rangeJoins: Boolean = false,
+      rangeJoinExpressions: Boolean = false
   ): Operator =
     val l = Lower(
       joinFilters,
       rowJoinFilters,
       buildSideJoinFilters,
+      remoteKeyFilters,
+      remoteStringKeyFilters,
+      keyedJoinFilters,
       presizeAggs,
       accelerator,
+      estimates,
       footerCache,
       windowTopN,
       windowKernels,
@@ -127,13 +179,16 @@ object Lowering:
       dictionaryEntries,
       lazyStrings,
       plainStringBytes,
+      flatFloatLists,
       selectiveRowFilters,
       maskedCaseWhen,
       windowSharePartitions,
       constCaseSelect,
+      caseLookup,
       caseAggFilters,
       dictionaryAggFilters,
       routedAggFilters,
+      byteMinMax,
       substringInLists,
       windowTopNStream,
       windowTopNPrefix,
@@ -141,8 +196,23 @@ object Lowering:
       columnImpliedRowFilters,
       deferredNullChecks,
       fusedDecimalArith,
+      fusedArith,
+      compiledExprs,
       semiAntiOneProbe,
-      cseHashedKeys
+      cseHashedKeys,
+      cseFunctionIds,
+      vectorSubstring,
+      vectorUtf8,
+      integerTextBytes,
+      asciiByteReaders,
+      concatBytes,
+      substringBytes,
+      caseMapBytes,
+      mergeJoin,
+      mergeAnyKey,
+      mergeMinBuildRows,
+      rangeJoins,
+      rangeJoinExpressions
     )
     if inSet then
       l.markInSet(p)
@@ -166,8 +236,13 @@ object Lowering:
       joinFilters: Boolean,
       rowJoinFilters: Boolean,
       buildSideJoinFilters: Boolean,
+      remoteKeyFilters: Boolean,
+      remoteStringKeyFilters: Boolean,
+      keyedJoinFilters: Boolean,
       presizeAggs: Boolean,
       accelerator: Option[PlanAccelerator],
+      // Set for a profiled query: record the expected rows of each operator
+      estimates: Option[OptimizerOptions],
       footerCache: Boolean,
       windowTopN: Boolean,
       windowKernels: Boolean,
@@ -179,13 +254,16 @@ object Lowering:
       dictionaryEntries: Boolean,
       lazyStrings: Boolean,
       plainStringBytes: Boolean,
+      flatFloatLists: Boolean,
       selectiveRowFilters: Boolean,
       maskedCaseWhen: Boolean,
       windowSharePartitions: Boolean,
       constCaseSelect: Boolean,
+      caseLookup: Boolean,
       caseAggFilters: Boolean,
       dictionaryAggFilters: Boolean,
       routedAggFilters: Boolean,
+      byteMinMax: Boolean,
       substringInLists: Boolean,
       windowTopNStream: Boolean,
       windowTopNPrefix: Boolean,
@@ -193,8 +271,23 @@ object Lowering:
       columnImpliedRowFilters: Boolean,
       deferredNullChecks: Boolean,
       fusedDecimalArith: Boolean,
+      fusedArith: Boolean,
+      compiledExprs: Boolean,
       semiAntiOneProbe: Boolean,
-      cseHashedKeys: Boolean
+      cseHashedKeys: Boolean,
+      cseFunctionIds: Boolean,
+      vectorSubstring: Boolean,
+      vectorUtf8: Boolean,
+      integerTextBytes: Boolean,
+      asciiByteReaders: Boolean,
+      concatBytes: Boolean,
+      substringBytes: Boolean,
+      caseMapBytes: Boolean,
+      mergeJoin: Boolean,
+      mergeAnyKey: Boolean,
+      mergeMinBuildRows: Double,
+      rangeJoins: Boolean,
+      rangeJoinExpressions: Boolean
   ):
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
@@ -204,6 +297,8 @@ object Lowering:
     // Windows under a rank bound: lowered without shared subexpressions, which would wrap the
     // WindowOp that takes the bound in a projection
     private val topNWindows = java.util.IdentityHashMap[RuntimePlan, Boolean]()
+    // The searches below a sort by their score, and the sort's limit
+    private val searchTops = java.util.IdentityHashMap[RuntimePlan, java.lang.Long]()
 
     /** Lower p as read only for its distinct rows */
     def markInSet(p: RuntimePlan): Unit = setNodes.put(p, true)
@@ -232,19 +327,30 @@ object Lowering:
               footerCache = footerCache,
               commonSubexpressions = commonSubexpressions,
               cseHashedKeys = cseHashedKeys,
+              cseFunctionIds = cseFunctionIds,
               foldConstants = foldConstants,
               scanRowFilters = scanRowFilters,
               dictionaryCodes = dictionaryCodes,
               dictionaryEntries = dictionaryEntries,
               lazyStrings = lazyStrings,
               plainStringBytes = plainStringBytes,
+              flatFloatLists = flatFloatLists,
               selectiveRowFilters = selectiveRowFilters,
               maskedCaseWhen = maskedCaseWhen,
               constCaseSelect = constCaseSelect,
+              caseLookup = caseLookup,
               caseAggFilters = caseAggFilters,
               dictionaryAggFilters = dictionaryAggFilters,
               routedAggFilters = routedAggFilters,
+              byteMinMax = byteMinMax,
               substringInLists = substringInLists,
+              vectorSubstring = vectorSubstring,
+              vectorUtf8 = vectorUtf8,
+              integerTextBytes = integerTextBytes,
+              asciiByteReaders = asciiByteReaders,
+              concatBytes = concatBytes,
+              substringBytes = substringBytes,
+              caseMapBytes = caseMapBytes,
               valueSelectivity = valueSelectivity,
               columnImpliedRowFilters = columnImpliedRowFilters,
               deferredNullChecks = deferredNullChecks
@@ -254,13 +360,26 @@ object Lowering:
         case Some(op) =>
           op
         case None =>
-          lowerNode(p, inSet)
+          val op = lowerNode(p, inSet)
+          estimates.foreach { options =>
+            if op.stats != null then
+              QueryProfile
+                .current
+                .estimate(Stats.expectedRows(p, options))
+                .foreach(op.stats.estimatedRows = _)
+          }
+          op
       end match
 
     end lower
 
-    /** A bound expression over an input whose column of id `i` is at `pos(i)`, folded if enabled */
-    private def expr(e: BExpr, pos: Array[Int]): VExpr =
+    /**
+      * A bound expression over an input whose column of id `i` is at `pos(i)`, folded if enabled.
+      * `compiled`: a projection's, filter's, aggregate's, or window's, whose operator trees
+      * `compiledExprs` compiles without the special kernels' rewrites
+      * ([[CompiledExpr.outsideCompiled]])
+      */
+    private def expr(e: BExpr, pos: Array[Int], compiled: Boolean = false): VExpr =
       val x      = e.lower(pos)
       val folded =
         if foldConstants then
@@ -272,30 +391,143 @@ object Lowering:
           FuseDecimalArith(folded)
         else
           folded
-      val masked  = MaskCaseWhen(fused, mask = maskedCaseWhen, consts = constCaseSelect)
+      val masked = MaskCaseWhen(
+        fused,
+        mask = maskedCaseWhen,
+        consts = constCaseSelect,
+        lookup = caseLookup
+      )
       val regions =
         if substringInLists then
           SubstringInLists(masked)
         else
           masked
+      val producers =
+        if compiled && compiledExprs then
+          CompiledExpr.outsideCompiled(regions, specialKernels)
+        else
+          specialKernels(regions)
       if deferredNullChecks then
-        DeferredNullChecks(regions)
+        DeferredNullChecks(producers)
       else
-        regions
+        producers
+
+    end expr
+
+    /** A sort or join key, its operator trees compiled with `compiledExprs` ([[CompiledExpr]]) */
+    private def keyExpr(e: BExpr, pos: Array[Int]): VExpr =
+      val x = e.lower(pos)
+      if compiledExprs then
+        CompiledExpr.rewrite(x)
+      else
+        x
+
+    /** Calls evaluated by the special string and binary kernels, where enabled */
+    private def specialKernels(e: VExpr): VExpr =
+      val substrings =
+        if vectorSubstring then
+          SubstringKernel.rewrite(e, bytes = substringBytes)
+        else
+          e
+      val kernels =
+        if vectorUtf8 then
+          Utf8Kernel.rewrite(substrings)
+        else
+          substrings
+      val texts =
+        if integerTextBytes then
+          IntegerTextBytes.rewrite(kernels)
+        else
+          kernels
+      val readers =
+        if asciiByteReaders then
+          AsciiByteReaders.rewrite(texts)
+        else
+          texts
+      AsciiBytesKernel.rewrite(readers, concat = concatBytes, caseMap = caseMapBytes)
 
     /**
       * The input with the common subexpressions of `exprs` appended ([[CommonSubexpressions]]), and
-      * the expressions over it
+      * the expressions over it. With `fuse`, they compile with `compiledExprs` ([[CompiledExpr]]),
+      * below the top-level ANDs and ORs of a `condition`; else their numeric operator trees are
+      * fused with `fusedArith` ([[FusedArith]]). With `conditions` (an aggregate's or window's
+      * inputs, true for a FILTER), they compile with `compiledExprs` only, a FILTER as a
+      * `condition`, and the shared ones in programs ([[CompiledLayer]])
       */
-    private def shared(input: Operator, exprs: IndexedSeq[VExpr]): (Operator, IndexedSeq[VExpr]) =
-      if commonSubexpressions then
-        CommonSubexpressions.share(input, exprs, cseHashedKeys)
+    private def shared(
+        input: Operator,
+        exprs: IndexedSeq[VExpr],
+        fuse: Boolean = false,
+        condition: Boolean = false,
+        conditions: IndexedSeq[Boolean] = null
+    ): (Operator, IndexedSeq[VExpr]) =
+      if conditions != null then
+        if !compiledExprs then
+          shared(input, exprs)
+        else
+          val (in, es) =
+            if commonSubexpressions then
+              CommonSubexpressions.share(
+                input,
+                exprs,
+                cseHashedKeys,
+                cseFunctionIds,
+                CompiledExpr.rewrite,
+                Some(identity),
+                programs = true
+              )
+            else
+              (input, exprs)
+          (
+            in,
+            es.indices
+              .map(i =>
+                if conditions(i) then
+                  CompiledExpr.rewriteCondition(es(i))
+                else
+                  CompiledExpr.rewrite(es(i))
+              )
+          )
       else
-        (input, exprs)
+        sharedExprs(input, exprs, fuse, condition)
+
+    private def sharedExprs(
+        input: Operator,
+        exprs: IndexedSeq[VExpr],
+        fuse: Boolean,
+        condition: Boolean
+    ): (Operator, IndexedSeq[VExpr]) =
+      val finish: VExpr => VExpr =
+        if fuse && compiledExprs then
+          CompiledExpr.rewrite
+        else if fuse && fusedArith then
+          FusedArith.rewrite
+        else
+          identity
+      // Shared columns are computed by a projection; only the condition's own top-level ANDs and
+      // ORs are left to Selection
+      val finishRoot =
+        Option.when(fuse && compiledExprs && condition)(CompiledExpr.rewriteCondition)
+      if commonSubexpressions then
+        CommonSubexpressions.share(
+          input,
+          exprs,
+          cseHashedKeys,
+          cseFunctionIds,
+          finish,
+          finishRoot,
+          programs = fuse && compiledExprs,
+          rootsInPrograms = fuse && compiledExprs && !condition,
+          condition = condition
+        )
+      else
+        (input, exprs.map(finishRoot.getOrElse(finish)))
+
+    end sharedExprs
 
     /** Rows of `in` for which `cond` is true, with its common subexpressions computed once */
     private def filterOver(in: Operator, cond: VExpr): Operator =
-      val (input, conds) = shared(in, IndexedSeq(cond))
+      val (input, conds) = shared(in, IndexedSeq(cond), fuse = true, condition = true)
       if input eq in then
         FilterOp(in, conds.head)
       else
@@ -310,6 +542,7 @@ object Lowering:
             .withDictionaryEntries(dictionaryEntries)
             .withLazyStrings(lazyStrings)
             .withPlainStringBytes(plainStringBytes)
+            .withFlatFloatLists(flatFloatLists)
         case Values(columns, rows) if columns.isEmpty && rows.size == 1 =>
           // One row without columns (a query without FROM), as the planner plans it
           SingleRowOp()
@@ -350,7 +583,7 @@ object Lowering:
         case Filter(s: Scan, cond, _) if scanRowFilters && s.source.supportsRowFilter =>
           lower(s) match
             case scan: ScanOp =>
-              val conds = ScanFilters.conjuncts(expr(cond, positions(s)))
+              val conds = ScanFilters.conjuncts(expr(cond, positions(s), compiled = true))
               val name  = (i: Int) => Some(scan.sourceColumnName(i)).filter(s.source.canRowFilterOn)
               val (exactMoved, exactKept) = conds.partitionMap(c =>
                 ScanFilters.exact(c, name).map(f => (c, f)).toLeft(c)
@@ -377,7 +610,7 @@ object Lowering:
                 !selectiveRowFilters || moved.isEmpty ||
                   passRate <= ScanFilters.MaxRowFilterSelectivity
               if !selective then
-                filterOver(scan, expr(cond, positions(s)))
+                filterOver(scan, expr(cond, positions(s), compiled = true))
               else
                 val in =
                   if moved.isEmpty then
@@ -389,20 +622,69 @@ object Lowering:
                     )
                 kept.reduceOption(AndExpr(_, _)).map(filterOver(in, _)).getOrElse(in)
             case other =>
-              filterOver(other, expr(cond, positions(s)))
+              filterOver(other, expr(cond, positions(s), compiled = true))
+        case Filter(j @ Join(left, _, JoinKind.Cross, _, _, None, _), cond, _) if rangeJoins =>
+          // The join planner makes an inner join on inequalities a filter over a cross join. The
+          // join takes the conjuncts its index searches by, and the filter keeps the others
+          val pos      = positions(j)
+          val conds    = ScanFilters.conjuncts(cond.expr)
+          val searched = RangeJoinIndex.searchedBy(
+            conds.map(BExpr(_).lower(pos)),
+            left.schema.size,
+            rangeJoinExpressions
+          )
+          def allOf(es: List[VExpr]): Option[BExpr] = es.reduceOption(AndExpr(_, _)).map(BExpr(_))
+          lower(j) match
+            case x: NestedLoopJoinOp if x.cond.isEmpty && searched.positions.nonEmpty =>
+              val (in, rest) = conds.zipWithIndex.partition((_, i) => searched.positions(i))
+              val join       = NestedLoopJoinOp(
+                x.left,
+                x.right,
+                allOf(in.map(_._1)).map(_.lower(pos)),
+                JoinKind.Inner,
+                x.schema
+              ).withSearchOnly(searched.canThrow)
+              if searched.canThrow then
+                filterOver(join, expr(cond, pos, compiled = true))
+              else
+                allOf(rest.map(_._1)).fold(join)(c =>
+                  filterOver(join, expr(c, pos, compiled = true))
+                )
+            case other =>
+              filterOver(other, expr(cond, pos, compiled = true))
         case Filter(child, cond, _) =>
-          filterOver(lower(child), expr(cond, positions(child)))
+          filterOver(lower(child), expr(cond, positions(child), compiled = true))
         case Project(child, exprs, _) =>
           val pos         = positions(child)
-          val (input, es) = shared(lower(child), exprs.map(expr(_, pos)))
+          val (input, es) = shared(
+            lower(child),
+            exprs.map(expr(_, pos, compiled = true)),
+            fuse = true
+          )
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)
-          SortOp(lower(child), keys.map(_.lower(pos)), limit)
+          limit.foreach(k => topScores(child, keys).foreach(searchTops.put(_, k)))
+          SortOp(lower(child), keys.map(k => k.lower(pos).copy(expr = keyExpr(k.expr, pos))), limit)
         case Limit(child, limit, offset) =>
           LimitOp(lower(child), limit, offset)
         case j: Join if semiAntiOneProbe && SemiAntiProbe.of(j).isDefined =>
           lowerFused(SemiAntiProbe.of(j).get)
+        case j @ Join(left, right, kind, lk, rk, residual, _)
+            if mergeJoin && MergeJoins.key(j, mergeAnyKey, mergeMinBuildRows).isDefined =>
+          val k = MergeJoins.key(j, mergeAnyKey, mergeMinBuildRows).get
+          // The merged pair first
+          def merged(keys: IndexedSeq[BExpr], pos: Array[Int]) = (keys(k) +: keys.patch(k, Nil, 1))
+            .map(keyExpr(_, pos))
+          MergeJoinOp(
+            lower(left),
+            lower(right),
+            merged(lk, positions(left)),
+            merged(rk, positions(right)),
+            kind,
+            residual.map(_.lower(positions(j.inputs))),
+            p.schema
+          )
         case j @ Join(left, right, kind, lk, rk, residual, buildLeft) =>
           val lpos = positions(left)
           val rpos = positions(right)
@@ -416,8 +698,8 @@ object Lowering:
             lower(left),
             lower(right),
             kind,
-            lk.map(_.lower(lpos)),
-            rk.map(_.lower(rpos)),
+            lk.map(keyExpr(_, lpos)),
+            rk.map(keyExpr(_, rpos)),
             residual.map(_.lower(positions(j.inputs))),
             buildLeft,
             p.schema,
@@ -429,8 +711,8 @@ object Lowering:
           AsOfJoinOp(
             lower(left),
             lower(right),
-            lk.map(_.lower(lpos)),
-            rk.map(_.lower(rpos)),
+            lk.map(keyExpr(_, lpos)),
+            rk.map(keyExpr(_, rpos)),
             lv.lower(lpos),
             rv.lower(rpos),
             op,
@@ -439,11 +721,14 @@ object Lowering:
           )
         case Aggregate(child, keys, calls, _) =>
           val pos = positions(child)
-          val ks  = keys.map(expr(_, pos))
+          val ks  = keys.map(expr(_, pos, compiled = true))
           val cs  = calls.map { c =>
             val l = c
               .lower(pos)
-              .copy(args = c.args.map(expr(_, pos)), filter = c.filter.map(expr(_, pos)))
+              .copy(
+                args = c.args.map(expr(_, pos, compiled = true)),
+                filter = c.filter.map(expr(_, pos, compiled = true))
+              )
             val c2 =
               if caseAggFilters then
                 CaseAggFilters(l)
@@ -451,13 +736,20 @@ object Lowering:
                 l
             c2.copy(
               dictionaryFilter = dictionaryAggFilters && c2.filter.nonEmpty,
-              routedFilter = routedAggFilters && c2.filter.nonEmpty
+              routedFilter = routedAggFilters && c2.filter.nonEmpty,
+              byteMinMax = byteMinMax
             )
           }
           // Keys, then each call's arguments and filter
-          val (input, es) = shared(lower(child), ks ++ cs.flatMap(c => c.args ++ c.filter))
-          val it          = es.iterator.drop(ks.size)
-          val calls2      = cs.map { c =>
+          val (input, es) = shared(
+            lower(child),
+            ks ++ cs.flatMap(c => c.args ++ c.filter),
+            conditions =
+              ks.map(_ => false) ++
+                cs.flatMap(c => c.args.map(_ => false) ++ c.filter.map(_ => true))
+          )
+          val it     = es.iterator.drop(ks.size)
+          val calls2 = cs.map { c =>
             val args = c.args.map(_ => it.next())
             c.copy(args = args, filter = c.filter.map(_ => it.next()))
           }
@@ -487,14 +779,37 @@ object Lowering:
           PercentageSampleOp(lower(child), p, seed)
         case Sample(child, SampleSize.Rows(n, seed)) =>
           SampleOp(lower(child), n, seed)
+        case Components(child, src, dst, unionFind, parallel, _) =>
+          val pos = positions(child)
+          ConnectedComponentsOp(
+            lower(child),
+            expr(src, pos),
+            expr(dst, pos),
+            unionFind,
+            p.schema,
+            parallel
+          )
+        case Reach(child, src, dst, seed, maxDepth, parallel, columns) =>
+          val pos = positions(child)
+          ReachableOp(
+            lower(child),
+            expr(src, pos),
+            expr(dst, pos),
+            seed.map(s => expr(s, positions(columns.take(1)))),
+            maxDepth,
+            p.schema,
+            parallel
+          )
         case Window(child, calls, _) =>
           val pos = positions(child)
           val ws  = calls.map { c =>
             c.lower(pos)
               .copy(
-                args = c.args.map(expr(_, pos)),
-                partitionBy = c.partitionBy.map(expr(_, pos)),
-                orderBy = c.orderBy.map(k => k.lower(pos).copy(expr = expr(k.expr, pos)))
+                args = c.args.map(expr(_, pos, compiled = true)),
+                partitionBy = c.partitionBy.map(expr(_, pos, compiled = true)),
+                orderBy = c
+                  .orderBy
+                  .map(k => k.lower(pos).copy(expr = expr(k.expr, pos, compiled = true)))
               )
           }
           // Each call's arguments, partition keys, and sort keys
@@ -502,9 +817,15 @@ object Lowering:
           val exprs       = ws.flatMap(w => w.args ++ w.partitionBy ++ w.orderBy.map(_.expr))
           val (input, es) =
             if topNWindows.containsKey(p) then
-              (in, exprs)
+              (
+                in,
+                if compiledExprs then
+                  exprs.map(CompiledExpr.rewrite)
+                else
+                  exprs
+              )
             else
-              shared(in, exprs)
+              shared(in, exprs, conditions = exprs.map(_ => false))
           val it     = es.iterator
           val calls2 = ws.map { w =>
             w.copy(
@@ -556,6 +877,100 @@ object Lowering:
           UnnestOp(lower(child), lists.map(_.lower(pos)), keepInput, p.schema, outer)
         case CTERef(cte, _) =>
           cte.reader(p.schema, None, inSet)
+        case TableFunction(child, fn, args, _) =>
+          val pos = positions(child)
+          UserTableFunctionOp(lower(child), fn, args.map(expr(_, pos)), p.schema)
+        case SearchText(child, spec, texts, _, parallel, _, index) =>
+          val pos     = positions(child)
+          val columns = texts.map(expr(_, pos))
+          val top     = Option(searchTops.get(p)).map(_.longValue)
+          val input   = lower(child)
+          val indexed =
+            if index then
+              SearchIndexOp.of(input, spec, columns, p.schema, parallel, top)
+            else
+              None
+          indexed.getOrElse {
+            val statistics = SearchStatisticsSum(spec)
+            val matches    = SearchMatchOp(
+              input,
+              spec,
+              columns,
+              statistics,
+              child.output.indices.toArray,
+              parallel
+            )
+            SearchScoreOp(matches, spec, statistics, p.schema, top)
+          }
+        case n @ Nearest(child, spec, _, distance, _, _) =>
+          val rows = nearestByIndex(n).getOrElse(exactNearest(n, lower(child)))
+          val key  = ColRef(rows.schema.size - 1, PType.Float64, distance.name)
+          SortOp(rows, Seq(SortKey(key, ascending = true, nullsFirst = false)), Some(spec.k))
+
+    private def exactNearest(n: Nearest, input: Operator): NearestOp = NearestOp(
+      input,
+      n.spec,
+      expr(n.vector, positions(n.child)),
+      n.child.output.indices.toArray,
+      n.parallel,
+      n.distance.toField
+    )
+
+    /** `n` over a scan, or a filter of one, of an L-Store table with a vector index */
+    private def nearestByIndex(n: Nearest): Option[Operator] =
+      // `p` over other files of the same table
+      def over(p: RuntimePlan, source: TableSource): RuntimePlan =
+        p match
+          case s: Scan =>
+            s.copy(source = source)
+          case f: Filter =>
+            f.copy(child = over(f.child, source))
+          case x: Project =>
+            x.copy(child = over(x.child, source))
+          case other =>
+            other
+      if !n.index then
+        None
+      else
+        for
+          (s, cond, idOf) <- IndexedNearest.trace(n.child)
+          if s.source.isInstanceOf[WarehouseTable]
+          pos = positions(s)
+          ids = n.child.output.map(_.id.value)
+          case vector: ColRef <- Some(n.vector.expr)
+          id <- idOf(vector.index)
+          columns = ids.flatMap(idOf(_)).map(pos(_))
+          if columns.size == ids.size
+          case scan: ScanOp <- Some(lower(s))
+          op <-
+            NearestIndexOp.of(
+              scan,
+              cond.map(expr(_, pos, compiled = true)),
+              pos(id),
+              columns.toArray,
+              n.spec,
+              n.distance.toField
+            )(source => exactNearest(n, lower(over(n.child, source))))
+        yield op
+
+    end nearestByIndex
+
+    /** The search with `topK` whose score decides first in the sort, highest first */
+    private def topScores(child: RuntimePlan, keys: Seq[OrderKey]): Option[SearchText] =
+      @scala.annotation.tailrec
+      def trace(p: RuntimePlan, e: VExpr): Option[SearchText] =
+        (p, e) match
+          case (s: SearchText, c: ColRef) if s.topK && c.index == s.score.id.value =>
+            Some(s)
+          case (Project(child, exprs, columns), c: ColRef) =>
+            columns.indexWhere(_.id.value == c.index) match
+              case -1 =>
+                None
+              case i =>
+                trace(child, exprs(i).expr)
+          case _ =>
+            None
+      keys.headOption.filter(!_.ascending).flatMap(k => trace(child, k.expr.expr))
 
     /** One RIGHT SEMI join probing T once for an EXISTS and a NOT EXISTS ([[SemiAntiProbe]]) */
     private def lowerFused(f: SemiAntiProbe.Fused): Operator =
@@ -570,8 +985,8 @@ object Lowering:
       JoinOrderOptimizer.semiJoinOp(
         lower(f.build),
         lower(f.probe),
-        f.buildKeys.map(_.lower(positions(f.build))),
-        f.probeKeys.map(_.lower(positions(f.probe))),
+        f.buildKeys.map(keyExpr(_, positions(f.build))),
+        f.probeKeys.map(keyExpr(_, positions(f.probe))),
         JoinKind.Semi,
         f.matches.map(_.lower(inputs)),
         buildLeft = true,
@@ -599,18 +1014,60 @@ object Lowering:
             (j.left, j.leftKeys, j.rightKeys)
           else
             (j.right, j.rightKeys, j.leftKeys)
+        val build =
+          if left then
+            j.right
+          else
+            j.left
+        lazy val small = remoteKeys(build, probe)
+        // Whether a source that takes build keys gets those of this join
+        def takes(remote: Boolean)(source: TableSource): Boolean =
+          if source.takesKeyRanges then
+            keyedJoinFilters
+          else
+            remote && small
+        // A row's value fits the build's wider type, so no range filter or cast of the keys
+        def ofNarrowerColumn(k: Int, id: Int): Seq[RuntimeFilter] = scanColumns(
+          probe,
+          id,
+          buildSideJoinFilters,
+          s => s.takesKeyRanges && keyedJoinFilters,
+          sourceKeysOnly = true
+        ).map { (id, column) =>
+          val f = RuntimeFilter(k, column, (_, _) => None, rows = rowJoinFilters)
+          pending(id) = f :: pending.getOrElse(id, Nil)
+          f
+        }
         probeKeys
           .indices
           .flatMap { k =>
             probeKeys(k).expr match
               case c: ColRef if c.ptype == buildKeys(k).ptype && rangeType(c.ptype) =>
-                scanColumns(probe, c.index, buildSideJoinFilters).map { (id, column) =>
-                  val f = RuntimeFilter(
-                    k,
-                    column,
-                    rangeFilter(column, c.ptype),
-                    rows = rowJoinFilters
-                  )
+                scanColumns(probe, c.index, buildSideJoinFilters, takes(remoteKeyFilters)).map {
+                  (id, column) =>
+                    val f = RuntimeFilter(
+                      k,
+                      column,
+                      rangeFilter(column, c.ptype),
+                      rows = rowJoinFilters
+                    )
+                    pending(id) = f :: pending.getOrElse(id, Nil)
+                    f
+                }
+              case CastExpr(c: ColRef, PType.Int64, _, _, _)
+                  if c.ptype == PType.Int32 && buildKeys(k).ptype == PType.Int64 =>
+                ofNarrowerColumn(k, c.index)
+              case c: ColRef if c.ptype == PType.Str && buildKeys(k).ptype == PType.Str =>
+                // Only sources that take build keys take strings: no row-group filter or row test
+                scanColumns(
+                  probe,
+                  c.index,
+                  buildSideJoinFilters,
+                  takes(remoteStringKeyFilters),
+                  sourceKeysOnly = true,
+                  strings = true
+                ).map { (id, column) =>
+                  val f = RuntimeFilter(k, column, (_, _) => None)
                   pending(id) = f :: pending.getOrElse(id, Nil)
                   f
                 }
@@ -662,6 +1119,19 @@ object Lowering:
         (lo, hi) => ScanFilters.range(column, t, lo, hi)
 
   /**
+    * Whether a join building on `build` gives its keys to remote probe scans
+    * (`remote_key_filters`): such a scan's query waits for the build instead of starting with it,
+    * so only when the build is estimated at most [[KeyFilter.MaxKeys]] rows, and the probe at least
+    * [[RemoteKeyFilterRatio]] times as many (an unknown source counts as 1M rows)
+    */
+  private def remoteKeys(build: RuntimePlan, probe: RuntimePlan): Boolean =
+    val b = Stats.rows(build)
+    b <= KeyFilter.MaxKeys && Stats.rows(probe) >= RemoteKeyFilterRatio * b
+
+  /** How many times the build's rows a remote probe's must be estimated at to take its keys */
+  val RemoteKeyFilterRatio: Double = 10.0
+
+  /**
     * The Parquet columns of the scans that column `id` of `p` reads, with the id of each scan's
     * column, when each row of `p` holds the value of the scan row it comes from, so that dropping
     * scan rows by that column only drops rows of `p` with those values: through filters, plain
@@ -670,18 +1140,41 @@ object Lowering:
     * drop them by their matches (the left input of LEFT, semi, and anti joins building on it, the
     * right input of RIGHT joins building on it): a row of `p` from a build row comes with that
     * row's value too. Inner joins' builds are left out: a morsel pipeline mostly prepares them
-    * before the build above, so the filter came too late and only cost time (TPC-DS q04, q76)
+    * before the build above, so the filter came too late and only cost time (TPC-DS q04, q76). With
+    * `takes`, also the columns of the sources it accepts among those taking key filters; with
+    * `sourceKeysOnly`, only those, and with `strings` their string columns
+    * ([[TableSource.takesStringKeys]])
     */
-  private def scanColumns(p: RuntimePlan, id: Int, buildSides: Boolean): Seq[(Int, String)] =
+  private def scanColumns(
+      p: RuntimePlan,
+      id: Int,
+      buildSides: Boolean,
+      takes: TableSource => Boolean,
+      sourceKeysOnly: Boolean = false,
+      strings: Boolean = false
+  ): Seq[(Int, String)] =
     p match
-      case s @ Scan(source, columns, _, _) if source.supportsFilter =>
+      case s @ Scan(source, columns, _, _) if source.supportsFilter && !sourceKeysOnly =>
         columns.indexWhere(_.id.value == id) match
           case -1 =>
             Nil
           case i =>
             Seq(s.sourceColumnName(i)).filter(source.canFilterOn).map(id -> _)
+      case s @ Scan(source, columns, _, _) if source.takesKeyFilters && takes(source) =>
+        columns.indexWhere(_.id.value == id) match
+          case -1 =>
+            Nil
+          case i =>
+            Seq(s.sourceColumnName(i))
+              .filter(
+                if strings then
+                  source.takesStringKeys
+                else
+                  source.canRowFilterOn
+              )
+              .map(id -> _)
       case Filter(child, _, _) =>
-        scanColumns(child, id, buildSides)
+        scanColumns(child, id, buildSides, takes, sourceKeysOnly, strings)
       case Project(child, exprs, columns) =>
         columns.indexWhere(_.id.value == id) match
           case -1 =>
@@ -689,7 +1182,7 @@ object Lowering:
           case i =>
             exprs(i).expr match
               case c: ColRef =>
-                scanColumns(child, c.index, buildSides)
+                scanColumns(child, c.index, buildSides, takes, sourceKeysOnly, strings)
               case _ =>
                 Nil
       // Each output row is a row of one input. An input column cast to a wider type is skipped
@@ -701,7 +1194,7 @@ object Lowering:
             inputs.flatMap { in =>
               val c = in.output(i)
               if c.ptype == columns(i).ptype then
-                scanColumns(in, c.id.value, buildSides)
+                scanColumns(in, c.id.value, buildSides, takes, sourceKeysOnly, strings)
               else
                 Nil
             }
@@ -713,7 +1206,7 @@ object Lowering:
           else
             right
         if passesFilter(kind, buildLeft, fromLeft, buildSides) then
-          scanColumns(input, id, buildSides)
+          scanColumns(input, id, buildSides, takes, sourceKeysOnly, strings)
         else
           Nil
       case _ =>

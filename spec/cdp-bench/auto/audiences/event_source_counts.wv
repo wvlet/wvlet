@@ -1,0 +1,8 @@
+-- Events per profile, event source, and rule window, of any type
+model cdp_auto_event_source_counts with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_event_type_counts
+  | group by profile_id, event_source, window_sec
+  | agg n.sum as n
+}

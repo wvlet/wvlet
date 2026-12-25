@@ -8,8 +8,10 @@ This page owns what an engine operator must do about memory: count what it holds
 - An operator that holds rows or state in proportion to the data reserves them, from the estimates of `MemoryContext`. It captures `MemoryContext.current` in a field at construction and takes no context parameter. An operator that builds operators at run time, outside the planner, must run that under its own context, as `PartitionedAggOp` does: otherwise they count nothing, without an error.
 - Reserve through a `child()`, and `release()` it once the rows are dropped. Anything else stays reserved until the query ends.
 - A String counts once, where it was decoded or built. A gather that repeats or reorders another vector's Strings, or group keys taken from one, sets `StrVec.sharesStrings`; a filter or compaction doesn't, as it owns the Strings once its source is dropped.
+- A deferred batch counts its positions, but holds its whole source vectors. A holder that buffers batches must gather those that take few rows of larger sources, as `PartitionedAggOp` does (`compact_buffered_agg_input`). Otherwise a selective join under a single-threaded aggregation in a distributed task holds every probe page it read, uncounted.
 - A parallel join's copies never free their shared build: the `MorselOp`'s `done` hooks do, after the last part and tail. A new pipeline shape over a join must run them (`Parallelizer`).
 - A shared CTE result drops its rows once the scans counted by `Planner.armSharedReads` have finished. A new kind of reader must be counted there or keep the result: a read after the release fails with UNEXPECTED_STATE. Stats over a released or spilled result are None.
+- A parallel merge join's key ranges buffer their output for the caller in the query's context, each up to its share of a quarter of the spill threshold, and their tasks stop while the query is past the threshold (`bounded_merge_join_output`, `ParallelMergeJoinOp.KeyRange`).
 - Not counted, so a query can run out of heap under its limit:
   - Batches in flight in scans and pipelines, and morsel outputs waiting for the consumer. They are bounded by the parallelism. `ScanDecodeBudget` bounds the Parquet row groups being decoded, process-wide, as a gauge that counts toward no limit or threshold.
   - The groups that a `BreakerSource` holds for the pipeline above an aggregation, which grow with the data.
@@ -17,7 +19,7 @@ This page owns what an engine operator must do about memory: count what it holds
 
 ## Failing and stopping
 
-- A failed, killed, or cancelled query must leave no task running and nothing held. `runQuery` marks it failed before its operators close, so its tasks stop at their next check. An operator that submits tasks waits for them in `close()`, as `MorselOp` does: `Operator.close` closes only children, and `Handle.cancel` drops only tasks that haven't started. Waits during closing go on when interrupted; any other wait throws at once on a cancel, with the task it waited for still running.
+- A failed, killed, or cancelled query must leave no task running and nothing held. `runQuery` marks it failed before its operators close, so its tasks stop at their next check. An operator that submits tasks waits for them in `close()`, as `MorselOp` does: `Operator.close` closes only children, and `Handle.cancel` drops only tasks that haven't started. Waits during closing go on when interrupted; any other wait throws at once on a cancel, with the task it waited for still running. A task blocked outside the engine (a remote query a source reads) never reaches a check, so its source registers `QueryToken.onCancel` to stop that query.
 - Tasks must not wait for tasks of the same runner. The query's thread or a coordinator (`TaskRunner.coordinate`) waits with `TaskRunner.runAll`, which starts no more after a failure. Code that may run inside a task uses `TaskRunner.inParallel` or `ComputeOnce`, which run an unstarted task on the caller, or works on its own thread, as a spill tail's builds do.
 - Call `QueryToken.check()` once per batch or block in a new loop over a whole input, but not inside sort loops, where a check costs 10% or more. A sort stops between its tasks.
 - A plan-time fallback that catches `NonFatal` rethrows when `MemoryContext.exceededLimit` is true, or it would plan around the query's memory limit.
@@ -34,14 +36,16 @@ A holder asks with `tryReserve`. False means that the query would pass its spill
 | Sort | Sorted runs, merged | `SortSpill` |
 | Window | Input rows by the PARTITION BY keys that all calls share | `WindowSpill` |
 
-What doesn't spill: `HashAggOp` (global aggregates, morsel partials, and grouping on one thread), `DistinctOp`, INTERSECT and EXCEPT (`SetOpOp`), the query's result, nested-loop and as-of joins, windows without a shared key, streamed window top-N, and any holder with an `AnyT` column.
+What doesn't spill: `HashAggOp` (global aggregates, morsel partials, and grouping on one thread), `DistinctOp`, INTERSECT and EXCEPT (`SetOpOp`), the query's result (except the embedded engine's cursors, which spool it past their budget or stream it: [embedding](embedding.md#result-contract)), nested-loop and as-of joins, windows without a shared key, streamed window top-N, and any holder with an `AnyT` column.
 
 Rules for a holder that spills:
 
 - **Same rows.** Spilling changes no plan and no result, including the order of a sort's ties. Runtime filters of a spilled join build come from every build key, not only from the partitions kept in memory.
 - **Progress.** Other holders may take the whole threshold, so aggregation waves and sort runs have a minimum size of their own. A partition of an aggregation, join, or window that is too large is split once, by another seed; deeper, it runs anyway and meets the query limit.
 - **Hashes.** The hash that picks a spill file must not also pick the in-memory partition or the split: all rows of a file would land in one.
+- **Merged partials.** A spilling aggregation merges equal keys within a chunk before writing it (`merge_spilled_partials`) only for aggregates that `SpilledPartials.of` accepts: their result must be the same when some of the input is already merged.
 - **Files.** No task may read or write after the query's spill files close: wait for them on failure too.
+- **Full heap.** Code that ends a wait (a pool taking a task, `ComputeOnce` recording a failure) must not depend on an allocation: if it fails, the waiting query never ends.
 - **Settled state.** `JoinBuild.spilled` is assigned once, when reading ends. A build refused memory for a moment that wrote nothing out is an in-memory build.
 
 A pipeline above an aggregation reads it through `BreakerSource`, which drains every group before any part runs. `SpilledGroupFilter` drops groups that the filter directly above would drop, and takes only the condition forms listed in `movable`: they are tested twice, so they must not fail or draw random values. Reserving the rest would only change the error; streaming it needs a byte bound in `MorselOp`, as streaming on one thread is much slower.

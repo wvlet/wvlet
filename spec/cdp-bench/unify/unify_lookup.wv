@@ -1,0 +1,22 @@
+-- The identity map from the unification graph: each identifier's canonical id is the smallest of
+-- its leaders (one leader at the fixpoint; a graph cut off by a pass cap can still have several).
+-- identity_conflicts lists the identity edges whose ends got different canonical ids: empty at the
+-- fixpoint, and the unconverged edges of a capped run.
+flow cdp_unify_lookup = {
+  stage graph = from cdp.main.unify_graph
+  stage canonical = from graph
+    | group by follower
+    | agg leader.min as canonical_id
+  stage nodes = from cdp_identity_nodes
+  stage edges = from cdp_identity_edges
+  stage id_map = from nodes as n
+    | join canonical as c on n.node = c.follower
+    | select n.key_type, n.key_value, n.node, c.canonical_id as component_id
+  stage conflicts = from edges as e
+    | join id_map as a on e.src = a.node
+    | join id_map as b on e.dst = b.node
+    | where a.component_id != b.component_id
+    | select e.src, e.dst
+  stage publish_map = from id_map save to cdp.main.identity_map
+  stage publish_conflicts = from conflicts save to cdp.main.identity_conflicts
+}

@@ -48,35 +48,55 @@ object ModelBuildLauncher extends LogSupport:
 
   /**
     * Execute a build plan, after checking that unselected upstream models are built. The models
-    * written to an L-Store database commit together at the end, so a failed build publishes none
+    * written to an L-Store database commit together at the end, so a failed build publishes none.
+    * An `incremental` model is skipped when its sources are unchanged, unless `fullRefresh`. The
+    * data tests of the plan run on the built rows: a failed one skips the models built on them, and
+    * fails the build
     */
   def execute(
       plan: BuildPlan,
       profile: Profile,
       workEnv: WorkEnv,
-      store: FlowRunStore
+      store: FlowRunStore,
+      fullRefresh: Boolean = false
   ): FlowExecutionResult =
-    Control.withResource(ConnectorProvider(workEnv)) { provider =>
-      // Probe each upstream on the engine it is built on
-      checkUpstreamsBuilt(
-        plan,
-        m =>
-          m.spec
-            .engine
-            .flatMap(e => profile.connectors.find(_.name == e))
-            .map(provider.getConnector)
-            .filter(FlowStageEngine.canRunStages)
-            .getOrElse(provider.getConnector(profile.defaultEngine))
-      )
-    }
-    FlowRunLauncher.executeFlowDef(
-      plan.flow,
+    val runnable =
+      Control.withResource(ConnectorProvider(workEnv)) { provider =>
+        // Probe each upstream on the engine it is built on
+        def connectorFor(m: BuildModel): Connector = m
+          .spec
+          .engine
+          .flatMap(e => profile.connectors.find(_.name == e))
+          .map(provider.getConnector)
+          .filter(FlowStageEngine.canRunStages)
+          .getOrElse(provider.getConnector(profile.defaultEngine))
+        checkUpstreamsBuilt(plan, connectorFor)
+        plan.withRunnableTests(workEnv)(m =>
+          FlowStageEngine.of(connectorFor(m)).tableExists(m.targetName)
+        )
+      }
+    val tests             = ModelTestRun(runnable, workEnv)
+    val (result, actions) = FlowRunLauncher.runFlowDef(
+      runnable.flowWithTests,
       plan.unit,
       plan.compileResult,
       profile,
       workEnv,
       store,
-      oneTransaction = true
+      oneTransaction = true,
+      incremental = plan.incrementalBuild(fullRefresh),
+      typeStage = (_, model) => plan.withRemoteTypes(model).map(p => p.flow -> p.context),
+      stageTests =
+        runnable
+          .tests
+          .map(t => t.name -> ((query: ModelTestRun.TestQuery) => tests.run(t)(query)))
+          .toMap
     )
+    runnable.withTestResults(
+      plan.withRefreshActions(result, actions, ModelBuildPlan.engineOf(profile, _)),
+      tests
+    )
+
+  end execute
 
 end ModelBuildLauncher

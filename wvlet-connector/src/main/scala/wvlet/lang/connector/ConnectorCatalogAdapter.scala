@@ -51,7 +51,12 @@ class ConnectorCatalogAdapter(override val catalogName: String, provider: Catalo
   override def createSchema(schema: Catalog.TableSchema, createMode: Catalog.CreateMode): Unit =
     readOnly
 
-  override def listTableNames(schemaName: String): Seq[String] = provider.listTables.map(_.name)
+  override def listTableNames(schemaName: String): Seq[String] =
+    if schemaExists(schemaName) then
+      provider.listTables.map(_.name)
+    else
+      Nil
+
   override def listTables(schemaName: String): Seq[Catalog.TableDef] = provider
     .listTables
     .flatMap(t => findTable(schemaName, t.name))

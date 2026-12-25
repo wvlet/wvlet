@@ -180,7 +180,7 @@ class EngineDictionaryFiltersTest extends UniTest:
       case AndExpr(p: PerDictEntry, _: Compare) =>
         p.column shouldBe 1
       case other =>
-        fail(s"Unexpected ${other.sig}")
+        fail(s"Unexpected ${other.display}")
     // ANDs and ORs over one column stay outside, so Selection can short-circuit them
     val col = ColRef(0, PType.Str, "s")
     DictionaryPredicates.wrap(
@@ -188,7 +188,7 @@ class EngineDictionaryFiltersTest extends UniTest:
     ) match
       case OrExpr(_: PerDictEntry, _: PerDictEntry) =>
       case other                                    =>
-        fail(s"Unexpected ${other.sig}")
+        fail(s"Unexpected ${other.display}")
     // Codes: "ab" = 0, "b" = 1; row 3 is NULL and row 5 a PLAIN value
     val s = StrVec(
       Array("ab", "b", "ab", null, "b", "ax", "ab", "b"),

@@ -6,7 +6,15 @@ sidebar_position: 1
 
 # Installation
 
-Install `wvlet` with Homebrew. It is the full command-line tool: the [REPL](repl.md), `run`, `build`, [flows](../syntax/flow.md), the [Web UI](ui.md), and the JDBC connectors.
+Install `wvlet` to run queries from a terminal. Choose an option:
+
+- **Homebrew**, on Apple silicon Macs and Linux: the recommended install.
+- **A release package**, for example on Windows or Intel Macs.
+- **npm**, on machines that have Node.js but no Homebrew. It runs the Wvlet engine, but not flows, `wvlet server`, or the JDBC connectors.
+
+To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
+
+The Homebrew `wvlet` is the full command-line tool: the [REPL](repl.md), `run`, `build`, [flows](../syntax/flow.md), the [Web UI](ui.md), and the JDBC connectors.
 
 ## Homebrew (recommended)
 
@@ -22,7 +30,30 @@ This installs the `wvlet` command and its `wv` alias (`wvlet repl`) on Apple sil
 Without Homebrew, for example on Windows, download a package from the [release page](https://github.com/wvlet/wvlet/releases) and add its `bin` folder to your `PATH`:
 
 - `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
-- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
+- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 24 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
+
+## Container image
+
+`ghcr.io/wvlet/wvlet:<version>` has the `wvlet` command for x64 and arm64 Linux. See [Deploying a Cluster](../engines/wvlet-engine-cluster-deploy.md#container-image).
+
+## npm
+
+`wvlet` is also on npm, for machines that have Node.js 22+ but no Homebrew:
+
+```bash
+npm install -g @wvlet/cli
+```
+
+It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet-engine.md): the [REPL](repl.md), `run`, `compile`, and `build` (one model at a time). `flow`, `catalog`, `server`, and the JDBC connectors need the Homebrew or release-package `wvlet`. It runs on macOS, Linux, and Windows on x64 and arm64; `pnpm add -g` and `bun add -g` work too.
+
+- **Updates**: once a day it checks for a new release in the background and prints a one-line notice; `wvlet upgrade` reinstalls with the package manager you used. Set `WVLET_NO_UPDATE_CHECK=1` to turn the check off.
+- **DuckDB**: the npm `wvlet` bundles no DuckDB. For `-t duckdb`, install DuckDB's shared library (`brew install duckdb`, or `libduckdb` from a [DuckDB release](https://github.com/duckdb/duckdb/releases)), or set `WVLET_LIBDUCKDB` to the absolute path of `libduckdb.dylib`, `libduckdb.so`, or `duckdb.dll`. Without it, a DuckDB query fails with these steps.
+- **With Homebrew too**: the first `wvlet` on your `PATH` is the one that runs; check with `which wvlet`.
+- **Troubleshooting**: a warning that npm skipped `koffi`'s install script is harmless.
+
+## Add database drivers and the GPU accelerator
+
+Every `wvlet` runs queries on the Wvlet engine as installed. Add a driver only to run queries on DuckDB or Snowflake, and the GPU plugin only to run joins and aggregations on an NVIDIA GPU.
 
 ### Adding DuckDB or Snowflake
 
@@ -52,25 +83,6 @@ Without network access, copy the driver jar of the pinned version (`wvlet instal
 ### Adding the GPU accelerator
 
 On Linux with an NVIDIA GPU, the JVM `wvlet` can run the [Wvlet engine](../engines/wvlet-engine.md)'s joins and aggregations on the GPU. The CLI package carries the plugin, and `wvlet install gpu` downloads [cudf](https://github.com/rapidsai/cudf) (300–700 MB) for your CUDA version and CPU; see [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
-
-## npm
-
-`wvlet` is also on npm, for machines that have Node.js 22+ but no Homebrew:
-
-```bash
-npm install -g @wvlet/cli
-```
-
-It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet-engine.md): the [REPL](repl.md), `run`, `compile`, and `build` (one model at a time). `flow`, `catalog`, `server`, and the JDBC connectors need the Homebrew or release-package `wvlet`. It runs on macOS, Linux, and Windows on x64 and arm64; `pnpm add -g` and `bun add -g` work too.
-
-- **Updates**: once a day it checks for a new release in the background and prints a one-line notice; `wvlet upgrade` reinstalls with the package manager you used. Set `WVLET_NO_UPDATE_CHECK=1` to turn the check off.
-- **With Homebrew too**: the first `wvlet` on your `PATH` is the one that runs; check with `which wvlet`.
-- **Troubleshooting**: a warning that npm skipped `koffi`'s install script is harmless.
-
-## Quick Start
-
-After installing Wvlet, follow the [Quick Start](../syntax/quick-start.md) to run your first queries.
-
 
 ## Language SDKs
 
@@ -106,8 +118,12 @@ Install directly from the [VS Code Marketplace](https://marketplace.visualstudio
 
 The extension supports both stable and pre-release versions. Pre-release versions allow early access to new features.
 
-For full details, including troubleshooting and development guides, please see the [VS Code Extension documentation](./vscode.md).
+For troubleshooting and development guides, see the [VS Code Extension documentation](./vscode.md).
 
 ## Building From Source
 
 See [Building Wvlet](../development/build.md) for instructions on building it from source.
+
+## Next steps
+
+After installing Wvlet, follow the [Quick Start](../syntax/quick-start.md) to run your first queries. To use Wvlet with DuckDB, Trino, Snowflake, or your own application, see [Run Wvlet Anywhere](../engines/index.md).

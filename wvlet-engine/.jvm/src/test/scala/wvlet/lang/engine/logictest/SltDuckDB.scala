@@ -14,7 +14,8 @@
 package wvlet.lang.engine.logictest
 
 import wvlet.lang.engine.generated.Rows
-import wvlet.lang.engine.plan.Interval
+import wvlet.lang.engine.vector.Blob
+import wvlet.lang.engine.vector.Interval
 
 import java.util.regex.Pattern
 import scala.util.matching.Regex
@@ -90,7 +91,7 @@ object DuckDBDialect extends SltDialect:
       "index_scan_.*|.*_threshold|max_vacuum_tasks|max_execution_time|" +
       "read_ahead_depth|.*variant_.*shredding.*|lambda_syntax|late_materialization_max_rows|" +
       "prefer_range_joins|async_threads|(enable|disable)_progress_bar|storage_compatibility_version|" +
-      "max_expression_depth|operator_memory_limit|delim_join_as_cte|experimental_metadata_reuse|" +
+      "operator_memory_limit|delim_join_as_cte|experimental_metadata_reuse|" +
       "table_info|show_tables|database_list|storage_info|parquet_.*|enable_external_access|" +
       "enable_object_cache|enable_external_file_cache|autoload_known_extensions|version|database_size|" +
       "autoinstall_known_extensions|allowed_.*|secret_directory|perfect_ht_.*|enable_checkpoint.*"
@@ -133,8 +134,10 @@ object DuckDBDialect extends SltDialect:
   def logs(sql: String): Boolean = Logs.findFirstIn(sql).isDefined
 
   // What the settings are anyway
-  private val Default =
-    ("(?i)(calendar\\W+gregorian|timezone\\W+UTC|default_null_order\\W+nulls_last)[\'\"\\s]*$").r
+  private val Default = (
+    "(?i)(calendar\\W+gregorian|timezone\\W+UTC|default_null_order\\W+nulls_last|" +
+      "max_expression_depth(\\W+|\\s+to\\s+)1000)[\'\"\\s;]*$"
+  ).r
 
   // Possessive, since Java's regexes recurse. A doubled quote is two strings side by side
   // In one pass: a comment's start in a string isn't one, nor a quote in a comment
@@ -221,13 +224,13 @@ object DuckDBDialect extends SltDialect:
         Some(s"${q.types.length} columns expected, but DuckDB has ${width}")
       case Expected.Lines(lines) =>
         val rowwise  = (width > 1 && lines.size == rows.size) || lines.forall(_.contains('\t'))
+        val split    = lines.map(valuesOf(_, width))
         val expected =
           if rowwise then
-            // An empty value at the end doesn't count
-            lines.flatMap(_.stripSuffix("\t").split("\t", -1))
+            split.flatten
           else
             lines
-        if rowwise && lines.exists(_.stripSuffix("\t").split("\t", -1).size != width) then
+        if rowwise && split.exists(_.size != width) then
           Some(s"a line that isn't of ${width} values")
         else if expected.size != values.size then
           Some(s"${expected.size} values expected, but DuckDB has ${values.size}")
@@ -239,6 +242,17 @@ object DuckDBDialect extends SltDialect:
     end match
 
   end compare
+
+  /**
+    * The values of a line. An empty one at the end doesn't count, nor does any in a line of too
+    * many values: the files write an empty text as (empty), and some have two tabs between values
+    */
+  private def valuesOf(line: String, width: Int): Seq[String] =
+    val values = line.stripSuffix("\t").split("\t", -1).toSeq
+    if values.size > width then
+      values.filter(_.nonEmpty)
+    else
+      values
 
   private def shown(v: String, t: String): String =
     (v, t) match
@@ -271,21 +285,28 @@ object DuckDBDialect extends SltDialect:
 
   // JDBC has no text for a blob, and the engine has fewer names of types
   def typed(rows: Rows, types: Seq[String], text: Seq[Seq[String]]): Rows =
-    val classes = rows
-      .types
-      .map(
-        _.map {
-          case "utinyint" | "usmallint" | "uinteger" =>
-            "integer"
-          case "ubigint" | "uhugeint" =>
-            "hugeint"
-          case "timestamp with time zone" =>
-            "timestamptz"
-          case c =>
-            c
-        }
-      )
-    val values = rows
+    def scalar(c: String): String =
+      c match
+        case "utinyint" | "usmallint" | "uinteger" =>
+          "integer"
+        case "ubigint" | "uhugeint" =>
+          "hugeint"
+        case "timestamp with time zone" | "timestamptz_ns" =>
+          "timestamptz"
+        // The engine holds these as microseconds, rounded to the unit
+        case "timestamp_s" | "timestamp_ms" | "timestamp_ns" =>
+          "timestamp"
+        case c =>
+          c
+    // The elements of a list by the same names
+    def named(c: String): String =
+      val i = c.indexOf('[')
+      if i < 0 then
+        scalar(c)
+      else
+        scalar(c.substring(0, i)) + c.substring(i)
+    val classes = rows.types.map(_.map(named))
+    val values  = rows
       .rows
       .zip(text)
       .map((r, t) =>
@@ -306,7 +327,7 @@ object DuckDBDialect extends SltDialect:
   private val IntervalPart = "(-?\\d+) (year|month|day)s?".r
   private val IntervalTime = "(-?)(\\d+):(\\d\\d):(\\d\\d)(?:\\.(\\d+))?".r.unanchored
 
-  /** DuckDB keeps days apart from the time, the engine doesn't */
+  /** Days and the time as one count of microseconds, as equal intervals compare */
   def interval(text: String): Any =
     val parts = IntervalPart.findAllMatchIn(text).map(m => m.group(2) -> m.group(1).toLong).toMap
     val time  =
@@ -329,15 +350,19 @@ object DuckDBDialect extends SltDialect:
   private def interval(months: Long, micros: Long): Any =
     ("interval", s"${months} months ${micros} microseconds")
 
-  def withIntervals(rows: Rows, values: Seq[Seq[Any]]): Rows = rows.copy(rows =
+  /** The engine's intervals and binary values as [[typed]] gives DuckDB's */
+  def withEngineValues(rows: Rows, values: Seq[Seq[Any]]): Rows = Rows(
+    rows.types.map(_.map(_.replaceFirst("^binary\\b", "blob"))),
     rows
       .rows
       .zip(values)
       .map((r, vs) =>
         r.zip(vs)
           .map {
-            case (_, Interval(months, micros)) =>
-              interval(months, micros)
+            case (_, Interval(months, days, micros)) =>
+              interval(months, days * 86400000000L + micros)
+            case (_, b: Blob) =>
+              ("blob", b.toString)
             case (v, _) =>
               v
           }
@@ -352,12 +377,16 @@ object DuckDBDialect extends SltDialect:
     (t.endsWith("]") || t.startsWith("STRUCT") || t.startsWith("MAP") || t.startsWith("TUPLE")) &&
       NoText.findFirstIn(t.replaceAll("\"[^\"]*\"|'[^']*'", "x")).isDefined
 
+  private val ownTimeLimit = "expects DuckDB's max_execution_time to stop it"
+
   /** Queries whose result is of the machine, so that no entry of the list can hold it */
   private val unstable: Map[String, (String, String)] = Map(
     "aggregate/aggregates/test_skewness.test:131" -> (
       "skewness",
       "rounding decides whether it is NaN, other on x64 than on aarch64 (a bug, filed)"
-    )
+    ),
+    "settings/max_execution_time.test:48" -> ("range(100000000) t1", ownTimeLimit),
+    "settings/max_execution_time.test:98" -> ("range(100000000) t(i) GROUP BY 1", ownTimeLimit)
   )
 
   /** Only the query that was meant: lines move when the files are updated */
@@ -368,11 +397,14 @@ object DuckDBDialect extends SltDialect:
         reason
     }
 
+  /**
+    * Skipped queries that end their file: the next ones also expect DuckDB's time limit, and fill
+    * the heap of a worker without it
+    */
+  val endsFile: Set[String] = Set("settings/max_execution_time.test:98")
+
   /** Files that aren't run, with the reason: their queries are skipped */
   val excluded: Map[String, String] = Map(
-    "filter/between_nested_exponential.test"   -> "compiling doesn't end (a bug, filed)",
-    "filter/test_columns_filter.test"          -> "compiling runs out of heap (a bug, filed)",
-    "parser/test_deep_expression_nesting.test" -> "compiling doesn't end (a bug, filed)",
     "function/string/test_levenshtein_interrupt.test" -> "takes too long",
     "join/inner/null_safe_runtime_filter_plan.test"   -> "takes too long",
     "optimizer/plan/test_filter_pushdown_large.test"  -> "fills a heap of 2 GB or not",

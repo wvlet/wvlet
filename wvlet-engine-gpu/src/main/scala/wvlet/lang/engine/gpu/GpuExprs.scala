@@ -99,7 +99,7 @@ object GpuExprs:
         isBool(c) && supports(c)
       case IsNullExpr(c, _, _) =>
         supports(c)
-      case InList(c, values, _, _, _) =>
+      case InList(c, values, _, _, _, _) =>
         supports(c) && inListType(c.ptype) && values.forall(v => v != null)
       case l: LikeExpr =>
         !l.caseInsensitive && l.escape.isEmpty && l.child.ptype == PType.Str && supports(l.child)
@@ -133,6 +133,13 @@ object GpuExprs:
       case _ =>
         None
 
+  private def nonZeroConst(e: VExpr): Boolean =
+    e match
+      case Const(v: Number, _) =>
+        v.doubleValue != 0
+      case _ =>
+        false
+
   private def arithSupported(a: Arith): Boolean =
     a.ptype match
       case PType.Decimal(_, s) =>
@@ -148,14 +155,25 @@ object GpuExprs:
           case _ =>
             false
       case PType.Float64 =>
-        a.left.ptype.isNumeric && a.right.ptype.isNumeric && a.op != ArithOp.Mod
+        a.left.ptype.isNumeric && a.right.ptype.isNumeric && a.op != ArithOp.Mod &&
+        (a.op != ArithOp.IntDiv || nonZeroConst(a.right))
       case PType.Int32 | PType.Int64 =>
         // + - * overflow raises an error on the CPU (Math.addExact) but wraps in cudf: offload them
         // only over constants whose exact result fits (e.g. `1 + 10` in TPC-H q19)
         a.left.ptype.isIntegral && a.right.ptype.isIntegral && {
           a.op match
-            case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
+            // INTEGER MIN // -1 fails on the CPU but wraps in cudf
+            case ArithOp.IntDiv if a.ptype == PType.Int32 =>
+              a.right match
+                case Const(v: Number, _) =>
+                  v.longValue() != -1 && nonZeroConst(a.right)
+                case _ =>
+                  false
+            case ArithOp.Div =>
               true
+            // `//` and `%` by zero fail on the CPU: offload them only by a nonzero constant
+            case ArithOp.IntDiv | ArithOp.Mod =>
+              nonZeroConst(a.right)
             case op =>
               (a.left, a.right) match
                 case (Const(x: Number, _), Const(y: Number, _)) =>
@@ -244,7 +262,7 @@ object GpuExprs:
     e match
       case Const(n: (Int | Long | Short | Byte), _) =>
         Some(n.asInstanceOf[Number].longValue())
-      case CastExpr(c: Const, p, false)
+      case CastExpr(c: Const, p, false, _, _)
           if p.isIntegral && cfg.isEnabled(GpuFeature.ConstantCasts) =>
         constLong(c)
       case _ =>
@@ -341,7 +359,7 @@ object GpuExprs:
               cv.isNull()
           )
         }
-      case InList(c, values, hasNull, negate, _) =>
+      case InList(c, values, hasNull, negate, _, _) =>
         inList(c, values, hasNull, negate, input, rows)
       case l: LikeExpr =>
         withColumn(eval(l.child, input, rows), rows) { cv =>
@@ -393,7 +411,7 @@ object GpuExprs:
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"Unsupported expression on the GPU: ${other.sig}")
+          .newException(s"Unsupported expression on the GPU: ${other.display}")
 
   /**
     * Evaluate the predicate `e` as a BOOL8 column. With `ast`, its conjuncts that compare
@@ -797,18 +815,19 @@ object GpuExprs:
                 binary(l, r, BinaryOp.SUB, out, rows)
               case ArithOp.Mul =>
                 binary(l, r, BinaryOp.MUL, out, rows)
+              // A double divided by zero is an infinity or NaN, as on the CPU
+              case ArithOp.Div if floating =>
+                binary(l, r, BinaryOp.TRUE_DIV, out, rows)
               case op =>
                 val bop =
                   op match
-                    case ArithOp.Div if floating =>
-                      BinaryOp.TRUE_DIV
                     case ArithOp.IntDiv if floating =>
                       BinaryOp.FLOOR_DIV
                     case ArithOp.Mod =>
                       BinaryOp.MOD
                     case _ =>
                       BinaryOp.DIV
-                // x / 0 is NULL, as on the CPU
+                // x / 0 of integers is NULL, as on the CPU; `//` and `%` come only with nonzero constants
                 withOperand(binary(l, r, bop, out, rows)) { q =>
                   val zero  = LitOperand(scalarOf(0, a.ptype).get)
                   val equal =

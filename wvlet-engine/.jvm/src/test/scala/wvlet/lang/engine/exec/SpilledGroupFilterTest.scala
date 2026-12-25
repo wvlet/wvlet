@@ -236,11 +236,11 @@ class SpilledGroupFilterTest extends UniTest:
         Arith(ArithOp.Mul, Const(0.5, PType.Float64), dbl, PType.Float64)
       )
     )
-    yes.foreach(e => (e.sig -> SpilledGroupFilter.movable(e)) shouldBe (e.sig -> true))
-    def fn(name: String, e: VExpr) = RowFn(name, Seq(e), PType.Int64, a => a(0))
+    yes.foreach(e => (e.display -> SpilledGroupFilter.movable(e)) shouldBe (e.display -> true))
+    def fn(name: String, e: VExpr) = TestRowFn(name, Seq(e), PType.Int64, a => a(0))
     val no                         = Seq[VExpr](
       // Functions, listed or not: random() draws another value, others may fail
-      Compare(CmpOp.Lt, RowFn("random", Nil, PType.Float64, _ => 0.5), zeroD),
+      Compare(CmpOp.Lt, TestRowFn("random", Nil, PType.Float64, _ => 0.5), zeroD),
       Compare(CmpOp.Gt, fn("length", str), zero),
       // Casts and arithmetic that can fail
       Compare(CmpOp.Gt, CastExpr(str, PType.Int64), zero),
@@ -259,7 +259,7 @@ class SpilledGroupFilterTest extends UniTest:
       OrExpr(Compare(CmpOp.Gt, long, zero), Compare(CmpOp.Gt, fn("abs", long), zero)),
       Materialized(BoolVec(Array(true), null))
     )
-    no.foreach(e => (e.sig -> SpilledGroupFilter.movable(e)) shouldBe (e.sig -> false))
+    no.foreach(e => (e.display -> SpilledGroupFilter.movable(e)) shouldBe (e.display -> false))
   }
 
   test("should move a filter only through column selections") {
@@ -273,7 +273,7 @@ class SpilledGroupFilterTest extends UniTest:
         ThreadPoolRunner(2)
       )
       SpilledGroupFilter.install(f, ScanOp(BreakerSource(a, "Aggregate"), outSchema, None, None))
-      Option(a.groupFilter).map(_.sig)
+      Option(a.groupFilter).map(_.display)
     def over(i: Int) = Compare(CmpOp.Gt, intCol(i, "c"), Const(1L, PType.Int64))
     set(FilterOp(agg, over(3))) shouldBe Some("(#3>lit(1:long))")
     def select(op: Operator, is: Int*) = ProjectOp(
@@ -499,7 +499,7 @@ class SpilledGroupFilterTest extends UniTest:
           val own =
             op match
               case a: PartitionedAggOp if a.groupFilter != null =>
-                Seq((below, a.groupFilter.sig))
+                Seq((below, a.groupFilter.display))
               case _ =>
                 Nil
           own ++ (op.children ++ op.sharedInputs).flatMap(collect(_, op.isInstanceOf[ProjectOp]))

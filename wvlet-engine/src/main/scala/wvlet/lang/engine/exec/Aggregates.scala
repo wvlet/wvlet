@@ -57,7 +57,8 @@ case class SortDir(ascending: Boolean, nullsFirst: Boolean)
   * the values. With `dictionaryFilter` (`dictionary_agg_filters`), the FILTER's parts over one
   * string column run once per dictionary entry ([[DictionaryPredicates.wrapShared]]). With
   * `routedFilter` (`routed_agg_filters`), such FILTERs over one column route each row to the
-  * aggregate whose FILTER its code passes, in one pass ([[RoutedAggFilters]])
+  * aggregate whose FILTER its code passes, in one pass ([[RoutedAggFilters]]). With `byteMinMax`
+  * (`byte_min_max`), MIN, MAX, and any_value compare rows held as bytes in place ([[ByteMinMax]])
   */
 case class AggCall(
     name: String,
@@ -67,9 +68,11 @@ case class AggCall(
     ptype: PType,
     order: Seq[SortDir] = Nil,
     dictionaryFilter: Boolean = false,
-    routedFilter: Boolean = false
+    routedFilter: Boolean = false,
+    byteMinMax: Boolean = false
 ) extends Identified:
-  def id: ExprId = ExprId.of(
+  // Kept: binding compares each aggregate of a query with all the ones before it
+  lazy val id: ExprId = ExprId.of(
     "agg",
     ptype,
     (name, distinct, order.map(d => (d.ascending, d.nullsFirst)), filter.isDefined),
@@ -86,13 +89,13 @@ case class AggCall(
   /** The aggregated value arguments, without the ORDER BY keys */
   def valueArgs: Seq[VExpr] = args.dropRight(order.size)
 
-  def sig: String =
+  def display: String =
     s"agg:${name}(${
         if distinct then
           "distinct "
         else
           ""
-      }${valueArgs.map(_.sig).mkString(",")}${
+      }${valueArgs.map(_.display).mkString(",")}${
         if order.isEmpty then
           ""
         else
@@ -100,7 +103,7 @@ case class AggCall(
             .takeRight(order.size)
             .zip(order)
             .map((k, d) =>
-              s"${k.sig}${
+              s"${k.display}${
                   if d.ascending then
                     ""
                   else
@@ -113,24 +116,54 @@ case class AggCall(
                 }"
             )
             .mkString(" order by ", ",", "")
-      })${filter.map(f => s" filter ${f.sig}").getOrElse("")}"
+      })${filter.map(f => s" filter ${f.display}").getOrElse("")}"
 
   def newAccumulator(): Accumulator =
     val vs  = valueArgs.map(_.ptype)
-    val acc = Aggregates.accumulator(name, vs, ptype)
-    val a   =
-      if distinct then
+    val acc = Aggregates
+      .descendingQuantile(name, order, ptype)
+      .getOrElse(Aggregates.accumulator(name, vs, ptype, byteMinMax))
+    // DuckDB compares the texts and the keys of string_agg(DISTINCT x ORDER BY k): 1 and '1' in a
+    // VARIANT have one text, and the key keeps them apart
+    val distinctKeys = distinct && order.nonEmpty && Aggregates.isStringAgg(name)
+    val a            =
+      if distinct && !distinctKeys then
         DistinctAccumulator(acc)
       else
         acc
     if order.isEmpty then
       a
+    else if distinctKeys then
+      DistinctAccumulator(OrderedAccumulator(a, vs, order))
     else
       OrderedAccumulator(a, vs, order)
 
 end AggCall
 
 object Aggregates:
+
+  def isStringAgg(name: String): Boolean =
+    name.toLowerCase match
+      case "string_agg" | "listagg" | "group_concat" =>
+        true
+      case _ =>
+        false
+
+  /**
+    * DuckDB's `quantile_cont(x, q ORDER BY k DESC)`: one descending key, whatever it is, takes the
+    * quantile from the largest value; other ORDER BY clauses leave a quantile as it is
+    */
+  def descendingQuantile(name: String, order: Seq[SortDir], ptype: PType): Option[Accumulator] =
+    if order.size != 1 || order.head.ascending then
+      None
+    else
+      name match
+        case "quantile_cont" =>
+          Some(Quantile(ptype, None, continuous = true, descending = true))
+        case "quantile_disc" =>
+          Some(Quantile(ptype, None, continuous = false, descending = true))
+        case _ =>
+          None
 
   /** The numbers of arguments of each aggregate function, without the ORDER BY keys */
   private val argCounts: Map[String, ArgCount] = Map(
@@ -202,6 +235,10 @@ object Aggregates:
   /** Every aggregate function name the engine binds, lowercase */
   def aggregateNames: Set[String] = names
 
+  private def noMatch(name: String, t: PType) = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"No function matches ${name}(${t})")
+
   /** Result type of an aggregate over the given argument types (DuckDB rules) */
   def resultType(name: String, argTypes: Seq[PType]): PType =
     name.toLowerCase match
@@ -210,6 +247,14 @@ object Aggregates:
         PType.Int64
       case "sum" | "sum_if" =>
         argTypes.headOption match
+          case Some(
+                t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT | PType.Str)
+              ) =>
+            throw noMatch(name, t)
+          case Some(PType.IntervalT) =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"${name}(interval) is not supported; use sum(epoch(x)) instead")
           case Some(PType.Int32 | PType.Int64 | PType.Bool) =>
             PType.Int64
           case Some(d: PType.Decimal) =>
@@ -223,18 +268,39 @@ object Aggregates:
       case "avg" | "mean" | "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" |
           "var_pop" | "quantile_cont" | "median" =>
         argTypes.headOption match
-          case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz)
-              if name.toLowerCase == "median" =>
+          // A median of values without a midpoint is the lower middle value, as quantile_disc
+          case Some(t @ (PType.Bool | PType.Str)) if name.toLowerCase == "median" =>
+            t
+          case Some(PType.Bool) =>
+            throw noMatch(name, PType.Bool)
+          case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz) | Some(
+                PType.TimeT
+              ) if name.toLowerCase == "median" =>
             argTypes.head
-          case _ =>
-            PType.Float64
+          case Some(PType.IntervalT) if Set("avg", "mean").contains(name.toLowerCase) =>
+            PType.IntervalT
+          case Some(PType.IntervalT) =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"${name}(interval) is not supported; use ${name}(epoch(x)) instead")
+          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT))
+              if !Set("avg", "mean", "quantile_cont", "median").contains(name.toLowerCase) =>
+            throw noMatch(name, t)
+          case Some(PType.Str) if !Set("quantile_cont", "median").contains(name.toLowerCase) =>
+            throw noMatch(name, PType.Str)
+          case t =>
+            DecimalQuantile.resultType(name, t).getOrElse(PType.Float64)
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |
           "quantile" | "approx_quantile" | "mode" =>
         argTypes.headOption.getOrElse(PType.Null)
       case "max_by" | "min_by" | "arg_max" | "arg_min" =>
         argTypes.headOption.getOrElse(PType.Null)
       case "bool_and" | "bool_or" | "every" =>
-        PType.Bool
+        argTypes.headOption match
+          case Some(t) if t != PType.Bool && t != PType.Null =>
+            throw noMatch(name, t)
+          case _ =>
+            PType.Bool
       case "corr" | "covar_pop" | "covar_samp" | "regr_slope" | "regr_intercept" | "regr_r2" |
           "kurtosis" | "skewness" =>
         PType.Float64
@@ -252,12 +318,23 @@ object Aggregates:
               .newException(s"${name} of ${other} is not supported in the engine; pass an integer")
       case "string_agg" | "listagg" | "group_concat" =>
         PType.Str
-      case "array_agg" | "list" | "histogram" =>
-        PType.AnyT
+      case "array_agg" | "list" =>
+        argTypes.headOption match
+          case Some(t) if t != PType.AnyT && t != PType.Null =>
+            PType.ListT(t)
+          case _ =>
+            PType.AnyT
+      case "histogram" =>
+        PType.MapT(argTypes.headOption.getOrElse(PType.Null), PType.Int64)
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported aggregate function: ${other}")
 
-  def accumulator(name: String, argTypes: Seq[PType], out: PType): Accumulator =
+  def accumulator(
+      name: String,
+      argTypes: Seq[PType],
+      out: PType,
+      byteMinMax: Boolean = false
+  ): Accumulator =
     name.toLowerCase match
       case "count_star" =>
         CountStar()
@@ -271,6 +348,8 @@ object Aggregates:
         DistinctAccumulator(CountNonNull())
       case "sum" =>
         out match
+          case PType.IntervalT =>
+            IntervalSum()
           case PType.Int64 =>
             SumLong()
           case d: PType.Decimal =>
@@ -281,18 +360,22 @@ object Aggregates:
         SumIf(accumulator("sum", argTypes.take(1), out))
       case "product" =>
         Product()
+      case "avg" | "mean" if out == PType.IntervalT =>
+        IntervalAvg()
       case "avg" | "mean" =>
         Avg()
       case "min" =>
-        MinMax(out, isMax = false)
+        MinMax(out, isMax = false, bytes = byteMinMax)
       case "max" =>
-        MinMax(out, isMax = true)
+        MinMax(out, isMax = true, bytes = byteMinMax)
       case "any_value" =>
         // The first non-NULL value in primitive arrays: dependent_group_keys carries its
         // dropped keys this way
-        MinMax(out, isMax = false, keepFirst = true)
-      case "arbitrary" | "first" =>
-        First(out)
+        MinMax(out, isMax = false, keepFirst = true, bytes = byteMinMax)
+      case "arbitrary" =>
+        First(out, skipNulls = true)
+      case "first" =>
+        First(out, skipNulls = false)
       case "last" =>
         Last(out)
       case "max_by" | "arg_max" =>
@@ -306,7 +389,7 @@ object Aggregates:
       case "string_agg" | "listagg" | "group_concat" =>
         StringAgg()
       case "array_agg" | "list" =>
-        ListAgg()
+        ListAgg(out)
       case "stddev" | "stddev_samp" =>
         Moments(Moments.StddevSamp)
       case "stddev_pop" =>
@@ -316,7 +399,7 @@ object Aggregates:
       case "var_pop" =>
         Moments(Moments.VarPop)
       case "median" =>
-        Quantile(out, Some(0.5), continuous = true)
+        Quantile(out, Some(0.5), continuous = out != PType.Bool && out != PType.Str)
       case "quantile_cont" =>
         Quantile(out, None, continuous = true)
       case "quantile_disc" | "quantile" | "approx_quantile" =>
@@ -324,7 +407,7 @@ object Aggregates:
       case "mode" =>
         Mode(out)
       case "histogram" =>
-        Histogram()
+        Histogram(out)
       case "corr" =>
         CoMoments(CoMoments.Corr)
       case "covar_pop" =>
@@ -633,7 +716,11 @@ object Aggregates:
         if !seen(g) then
           b.addNull()
         else if big(g) != null then
-          b.addBig(big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale)))
+          val x = big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale))
+          // A sum past the 38 digits of its type fails, as in DuckDB
+          if Kernels.decimalOutOfRange(x, ptype) then
+            throw ArithmeticException("Overflow in SUM of DECIMAL")
+          b.addBig(x)
         else
           b.addUnscaled(sums(g))
         g += 1
@@ -746,14 +833,20 @@ object Aggregates:
     * The min or max of each group, or with `keepFirst` its first non-NULL value (any_value), held
     * as longs, doubles or objects by type
     */
-  final class MinMax(val ptype: PType, isMax: Boolean, keepFirst: Boolean = false)
-      extends SeenAccumulator:
+  final class MinMax(
+      val ptype: PType,
+      isMax: Boolean,
+      keepFirst: Boolean = false,
+      bytes: Boolean = false
+  ) extends SeenAccumulator:
     private var longs: Array[Long]     = null
     private var doubles: Array[Double] = null
     private var objs: Array[Any]       = null
+    private lazy val scratch           = ByteMinMax.Scratch()
     private val mode: Int              =
       ptype match
-        case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz | PType
+              .TimeT =>
           0
         case PType.Float64 =>
           1
@@ -819,14 +912,18 @@ object Aggregates:
               if !seen(g) ||
                 !keepFirst && (
                   if isMax then
-                    x > doubles(g)
+                    Doubles.above(x, doubles(g))
                   else
-                    x < doubles(g)
+                    Doubles.below(x, doubles(g))
                 )
               then
                 doubles(g) = x
                 seen(g) = true
             i += 1
+        case _
+            if bytes &&
+              ByteMinMax.update(scratch, objs, seen, capacity, groups, n, v, isMax, keepFirst) =>
+          ()
         case _ if keepFirst =>
           // Read a row's value only until its group has one
           var i = 0
@@ -891,9 +988,9 @@ object Aggregates:
               if !seen(g) ||
                 !keepFirst && (
                   if isMax then
-                    x > doubles(g)
+                    Doubles.above(x, doubles(g))
                   else
-                    x < doubles(g)
+                    Doubles.below(x, doubles(g))
                 )
               then
                 doubles(g) = x
@@ -943,7 +1040,8 @@ object Aggregates:
       System.arraycopy(values, 0, o, 0, values.length)
       values = o
 
-  final class First(val ptype: PType) extends ObjAccumulator:
+  /** The first value of each group, or with `skipNulls` its first non-NULL value */
+  final class First(val ptype: PType, skipNulls: Boolean) extends ObjAccumulator:
     private var seen: Array[Boolean]               = new Array[Boolean](0)
     override protected def grow(newCap: Int): Unit =
       super.grow(newCap)
@@ -956,8 +1054,8 @@ object Aggregates:
         val g = groups(i)
         if !seen(g) then
           val x = v.get(i)
-          if x != null then
-            values(g) = x
+          if x != null || !skipNulls then
+            values(g) = FlatDoubles.detach(x)
             seen(g) = true
         i += 1
 
@@ -968,7 +1066,7 @@ object Aggregates:
       val v = args(0)
       var i = 0
       while i < n do
-        values(groups(i)) = v.get(i)
+        values(groups(i)) = FlatDoubles.detach(v.get(i))
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(ptype, values.take(numGroups).toSeq)
@@ -987,7 +1085,8 @@ object Aggregates:
       var i = 0
       while i < n do
         val key = k.get(i)
-        if key != null then
+        // As in DuckDB, rows with a NULL value or key are skipped
+        if key != null && !v.isNull(i) then
           val g   = groups(i)
           val cur = keys(g)
           if cur == null || (
@@ -998,10 +1097,12 @@ object Aggregates:
             )
           then
             keys(g) = key
-            values(g) = v.get(i)
+            values(g) = FlatDoubles.detach(v.get(i))
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(ptype, values.take(numGroups).toSeq)
+
+  end ByKey
 
   final class BoolAgg(isAnd: Boolean) extends ObjAccumulator:
     def ptype: PType                                               = PType.Bool
@@ -1068,8 +1169,7 @@ object Aggregates:
 
   end StringAgg
 
-  final class ListAgg extends ObjAccumulator:
-    def ptype: PType                                               = PType.AnyT
+  final class ListAgg(val ptype: PType) extends ObjAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
       var i = 0
@@ -1078,15 +1178,15 @@ object Aggregates:
         values(g) match
           case null =>
             val b = mutable.ArrayBuffer.empty[Any]
-            b += v.get(i)
+            b += FlatDoubles.detach(v.get(i))
             values(g) = b
           case b: mutable.ArrayBuffer[Any] @unchecked =>
-            b += v.get(i)
+            b += FlatDoubles.detach(v.get(i))
           case _ =>
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(
-      PType.AnyT,
+      ptype,
       values
         .take(numGroups)
         .toSeq
@@ -1098,8 +1198,8 @@ object Aggregates:
         )
     )
 
-  final class Histogram extends ObjAccumulator:
-    def ptype: PType                                               = PType.AnyT
+  /** The count of each value, as a map sorted by value as DuckDB's */
+  final class Histogram(val ptype: PType) extends ObjAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
       var i = 0
@@ -1117,11 +1217,18 @@ object Aggregates:
                 m
               case _ =>
                 null
-          m(x) = m.getOrElse(x, 0L) + 1
+          // Scala's == never matches NaN, which DuckDB counts as one value
+          val k =
+            x match
+              case d: Double if d.isNaN =>
+                Histogram.NaNKey
+              case _ =>
+                x
+          m(k) = m.getOrElse(k, 0L) + 1
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(
-      PType.AnyT,
+      ptype,
       values
         .take(numGroups)
         .toSeq
@@ -1129,11 +1236,29 @@ object Aggregates:
           if x == null then
             null
           else
-            x.asInstanceOf[mutable.LinkedHashMap[Any, Long]].toMap
+            scala
+              .collection
+              .immutable
+              .ListMap
+              .from(
+                x.asInstanceOf[mutable.LinkedHashMap[Any, Long]]
+                  .toSeq
+                  .map((k, n) =>
+                    if k == Histogram.NaNKey then
+                      (Double.NaN, n)
+                    else
+                      (k, n)
+                  )
+                  .sortWith((a, b) => ValueOps.compare(a._1, b._1) < 0)
+              )
         )
     )
 
   end Histogram
+
+  private object Histogram:
+    /** The key of NaN values */
+    object NaNKey
 
   object Moments:
     val VarSamp    = 0
@@ -1314,7 +1439,10 @@ object Aggregates:
     * fewer than 4 (kurtosis) or 3 (skewness) values, or when all values are equal
     */
   final class PowerSums(isKurtosis: Boolean) extends Accumulator:
-    private var n: Array[Long]            = new Array[Long](0)
+    private var n: Array[Long] = new Array[Long](0)
+    // Each group's first value, subtracted before summing powers: the moments don't change, and
+    // nearly equal values keep their precision (1000000, 1000000, 1000000.001)
+    private var shift: Array[Double]      = new Array[Double](0)
     private var s1: Array[Double]         = new Array[Double](0)
     private var s2: Array[Double]         = new Array[Double](0)
     private var s3: Array[Double]         = new Array[Double](0)
@@ -1322,6 +1450,7 @@ object Aggregates:
     def ptype: PType                      = PType.Float64
     protected def grow(newCap: Int): Unit =
       n = java.util.Arrays.copyOf(n, newCap)
+      shift = java.util.Arrays.copyOf(shift, newCap)
       s1 = java.util.Arrays.copyOf(s1, newCap)
       s2 = java.util.Arrays.copyOf(s2, newCap)
       s3 = java.util.Arrays.copyOf(s3, newCap)
@@ -1335,8 +1464,10 @@ object Aggregates:
       var i = 0
       while i < size do
         if !v.isNull(i) then
-          val g  = groups(i)
-          val x  = a(i)
+          val g = groups(i)
+          if n(g) == 0 then
+            shift(g) = a(i)
+          val x  = a(i) - shift(g)
           val x2 = x * x
           n(g) += 1
           s1(g) += x
@@ -1471,8 +1602,12 @@ object Aggregates:
     * Exact quantiles over collected values. The fraction is the second argument, a constant
     * (`ArgumentRules`); a negative one counts from the largest value
     */
-  final class Quantile(val ptype: PType, fixed: Option[Double], continuous: Boolean)
-      extends ObjAccumulator:
+  final class Quantile(
+      val ptype: PType,
+      fixed: Option[Double],
+      continuous: Boolean,
+      descending: Boolean = false
+  ) extends ObjAccumulator:
     private var fraction: Option[Double]                           = fixed
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
@@ -1504,24 +1639,45 @@ object Aggregates:
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
             val sorted =
-              if signed < 0 then
+              if (signed < 0) != descending then
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
-            if continuous && ptype == PType.Float64 then
+            if continuous && (ptype.isTimestamp || ptype == PType.TimeT) then
+              // Micros, interpolated exactly: doubles lose micros past year 2255
+              val pos = BigDecimal(q) * (sorted.size - 1)
+              val lo  = pos.setScale(0, BigDecimal.RoundingMode.FLOOR).toInt
+              val lv  = sorted(lo).asInstanceOf[Long]
+              if lo == sorted.size - 1 || pos == lo then
+                b.add(lv)
+              else
+                val hv = sorted(lo + 1).asInstanceOf[Long]
+                b.add(
+                  (BigDecimal(lv) + (BigDecimal(hv) - BigDecimal(lv)) * (pos - lo))
+                    .setScale(0, BigDecimal.RoundingMode.HALF_UP)
+                    .toLong
+                )
+            else if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
               val lo  = math.floor(pos).toInt
               val hi  = math.ceil(pos).toInt
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
               b.add(lv + (hv - lv) * (pos - lo))
+            else if continuous && ptype.isInstanceOf[PType.Decimal] then
+              val d = ptype.asInstanceOf[PType.Decimal]
+              b.add(DecimalQuantile.at(sorted, q * (sorted.size - 1), d))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))
           case _ =>
             b.addNull()
+        end match
         g += 1
+      end while
       b.result()
+
+    end result
 
   end Quantile
 
@@ -1650,9 +1806,9 @@ final class DistinctAccumulator(inner: Accumulator) extends Accumulator:
     while i < n do
       val key: Any =
         if args.length == 1 then
-          (groups(i), args(0).get(i))
+          (groups(i), Doubles.boxedKey(args(0).get(i)))
         else
-          (groups(i), args.toSeq.map(_.get(i)))
+          (groups(i), args.toSeq.map(a => Doubles.boxedKey(a.get(i))))
       if seen.add(key) then
         keep(k) = i
         k += 1

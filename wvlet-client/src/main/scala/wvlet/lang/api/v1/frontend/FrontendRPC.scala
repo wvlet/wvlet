@@ -14,9 +14,15 @@
 package wvlet.lang.api.v1.frontend
 
 import wvlet.lang.api.v1.frontend.client.{
+  AccessApiClient,
   FileApiClient,
   FlowApiClient,
   FrontendApiClient,
+  JobApiClient,
+  MachineApiClient,
+  MonitorApiClient,
+  ProjectApiClient,
+  QueueApiClient,
   TaskApiClient
 }
 import wvlet.uni.http.{HttpAsyncClient, HttpSyncClient}
@@ -39,6 +45,12 @@ object FrontendRPC:
     val FileApi: FileApiClient.SyncClient         = new FileApiClient.SyncClient(http)
     val FlowApi: FlowApiClient.SyncClient         = new FlowApiClient.SyncClient(http)
     val TaskApi: TaskApiClient.SyncClient         = new TaskApiClient.SyncClient(http)
+    val ProjectApi: ProjectApiClient.SyncClient   = new ProjectApiClient.SyncClient(http)
+    val AccessApi: AccessApiClient.SyncClient     = new AccessApiClient.SyncClient(http)
+    val JobApi: JobApiClient.SyncClient           = new JobApiClient.SyncClient(http)
+    val QueueApi: QueueApiClient.SyncClient       = new QueueApiClient.SyncClient(http)
+    val MonitorApi: MonitorApiClient.SyncClient   = new MonitorApiClient.SyncClient(http)
+    val MachineApi: MachineApiClient.SyncClient   = new MachineApiClient.SyncClient(http)
     override def close(): Unit                    = http.close()
   end RPCSyncClient
 
@@ -47,6 +59,12 @@ object FrontendRPC:
     val FileApi: FileApiClient.AsyncClient         = new FileApiClient.AsyncClient(http)
     val FlowApi: FlowApiClient.AsyncClient         = new FlowApiClient.AsyncClient(http)
     val TaskApi: TaskApiClient.AsyncClient         = new TaskApiClient.AsyncClient(http)
+    val ProjectApi: ProjectApiClient.AsyncClient   = new ProjectApiClient.AsyncClient(http)
+    val AccessApi: AccessApiClient.AsyncClient     = new AccessApiClient.AsyncClient(http)
+    val JobApi: JobApiClient.AsyncClient           = new JobApiClient.AsyncClient(http)
+    val QueueApi: QueueApiClient.AsyncClient       = new QueueApiClient.AsyncClient(http)
+    val MonitorApi: MonitorApiClient.AsyncClient   = new MonitorApiClient.AsyncClient(http)
+    val MachineApi: MachineApiClient.AsyncClient   = new MachineApiClient.AsyncClient(http)
     override def close(): Unit                     = http.close()
   end RPCAsyncClient
 

@@ -1,0 +1,24 @@
+{
+  "generatedBy": "formal: lake exe fusion-traces (do not edit by hand)",
+  "t": [[1, 1, 10], [1, 2, 10], [2, null, 20], [2, 1, null], [null, 1, 30], [3, 2, 40], [3, null, 40], [4, 1, 50], [null, null, null], [5, 2, 60]],
+  "filters": ["a < 3", "a = 2 or b = 1", "not (b = 1)", "a = 9"],
+  "cases": [
+    {"agg": "count_star", "masks": true, "rows": [4, 5, 3, 0], "fused": [4, 5, 3, 0], "filtered": [4, 5, 3, 0]},
+    {"agg": "count", "masks": true, "rows": [3, 4, 3, 0], "fused": [3, 4, 3, 0], "filtered": [3, 4, 3, 0]},
+    {"agg": "count_distinct", "masks": true, "rows": [2, 4, 3, 0], "fused": [2, 4, 3, 0], "filtered": [2, 4, 3, 0]},
+    {"agg": "sum", "masks": true, "rows": [40, 110, 110, null], "fused": [40, 110, 110, null], "filtered": [40, 110, 110, null]},
+    {"agg": "min", "masks": true, "rows": [10, 10, 10, null], "fused": [10, 10, 10, null], "filtered": [10, 10, 10, null]},
+    {"agg": "max", "masks": true, "rows": [20, 50, 60, null], "fused": [20, 50, 60, null], "filtered": [20, 50, 60, null]},
+    {"agg": "avg", "masks": true, "rows": [[40, 3], [110, 4], [110, 3], null], "fused": [[40, 3], [110, 4], [110, 3], null], "filtered": [[40, 3], [110, 4], [110, 3], null]},
+    {"agg": "array_agg", "masks": false, "rows": [[10, 10, 20, null], [10, 20, null, 30, 50], [10, 40, 60], []], "fused": [[10, 10, 20, null, null, null, null, null], [10, null, 20, null, 30, null, 50, null], [null, 10, null, null, null, 40, null, 60], [null, null, null, null, null, null, null, null]], "filtered": [[10, 10, 20, null], [10, 20, null, 30, 50], [10, 40, 60], []]}
+  ],
+  "d": [[1, 1], [2, 0], [3, 1], [null, 1], [5, null]],
+  "joins": [
+    {"agg": "count_star", "rows": [2, 6], "fused": [2, 6]},
+    {"agg": "count", "rows": [1, 5], "fused": [1, 5]},
+    {"agg": "sum", "rows": [10, 120], "fused": [10, 120]},
+    {"agg": "min", "rows": [10, 10], "fused": [10, 10]},
+    {"agg": "max", "rows": [10, 40], "fused": [10, 40]},
+    {"agg": "avg", "rows": [[10, 1], [120, 5]], "fused": [[10, 1], [120, 5]]}
+  ]
+}

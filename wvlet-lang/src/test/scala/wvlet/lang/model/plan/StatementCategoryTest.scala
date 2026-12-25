@@ -140,14 +140,12 @@ class StatementCategoryTest extends UniTest:
     val upsert = Upsert(UnquotedIdentifier("table1", NoSpan), Nil, EmptyRelation(NoSpan), NoSpan)
     upsert.category shouldBe StatementCategory.DML
 
-    val merge = Merge(
-      UnquotedIdentifier("table1", NoSpan),
-      None,
+    val merge = AppendTo(
       EmptyRelation(NoSpan),
-      UnquotedIdentifier("true", NoSpan),
-      None,
-      None,
-      NoSpan
+      UnquotedIdentifier("table1", NoSpan),
+      span = NoSpan,
+      keyColumns = List(UnquotedIdentifier("id", NoSpan)),
+      mergeClauses = List(MergeClause(MergeKind.Matched, None, MergeAction.Delete, NoSpan))
     )
     merge.category shouldBe StatementCategory.DML
   }

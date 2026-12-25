@@ -1,46 +1,44 @@
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/SortOp.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/SortOp.scala
+@@ -17,7 +17,7 @@ import wvlet.lang.engine.expr.*
+ import wvlet.lang.engine.vector.*
+ 
+ case class SortKey(expr: VExpr, ascending: Boolean, nullsFirst: Boolean) extends Identified:
+-  def id: ExprId = ExprId.of("sort_key", expr.ptype, (ascending, nullsFirst), Seq(expr))
++  def id: ExprId = ExprId.of("sort_key", expr.ptype, ascending, Seq(expr))
+ 
+ /**
+   * Full sort; with a limit only the top rows are kept. Inputs of at least `minParallelRows` rows
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/exec/WindowOp.scala
-@@ -52,19 +52,9 @@ case class WindowCall(
-                 ""
-               else
-                 " desc"
--            }${
--              if k.nullsFirst then
--                " nulls first"
--              else
--                ""
-             }"
-         )
--        .mkString(",")};${frame})${
--        if ignoreNulls then
--          " ignore nulls"
--        else
--          ""
--      }"
-+        .mkString(",")};${frame})"
+@@ -41,7 +41,7 @@ case class WindowCall(
+   def id: ExprId = ExprId.of(
+     "window",
+     ptype,
+-    (name, args.size, partitionBy.size, frame, ignoreNulls),
++    (name, args.size, partitionBy.size, frame),
+     args ++ partitionBy ++ orderBy
+   )
  
- end WindowCall
+--- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/RowFn.scala
++++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/RowFn.scala
+@@ -107,7 +107,7 @@ case class RowFn private[expr] (
+           (k.elementType, k.readsContext)
+         case _ =>
+           (PType.AnyT: PType, false)
+-    val params = (name, FnRef.idKey(ref, f), nullSafe, elementType)
++    val params = (name, nullSafe, elementType)
+     ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !readsContext)
  
+   def display: String     = s"${name}${key}(${args.map(_.display).mkString(",")})"
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -157,7 +157,7 @@ case class RowFn(
-         val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
-         ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
+@@ -156,7 +156,7 @@ case class CastExpr(
+         ""
+     s"${prefix}${name}(${child.display} as ${ptype})"
  
--  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
-+  def sig: String         = s"${name}(${args.map(_.sig).mkString(",")})"
+-  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
++  def id: ExprId = ExprId.of("cast", ptype, (checked, textBytes), Seq(child))
+ 
    def eval(b: Batch): Vec =
-     val vs  = args.map(_.eval(b)).toArray
-     val out = VecBuilder(ptype, b.size)
-@@ -185,10 +185,7 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extend
-   override def children: Seq[VExpr] = Seq(child)
-   def sig: String                   =
-     val name =
--      if tryCast then
--        "try_cast"
--      else
--        "cast"
-+      "cast"
-     s"${name}(${child.sig} as ${ptype})"
- 
-   def id: ExprId = ExprId.of("cast", ptype, tryCast, Seq(child))
+     val v = child.eval(b)

@@ -34,22 +34,11 @@ object Tokens:
 
   def isNumberSeparator(ch: Char): Boolean = ch == '_'
 
-  /**
-    * Convert a character to an integer value using the given base. Returns -1 upon failures
-    */
-  def digit2int(ch: Char, base: Int): Int =
-    val num =
-      if ch <= '9' then
-        ch - '0'
-      else if 'a' <= ch && ch <= 'z' then
-        ch - 'a' + 10
-      else if 'A' <= ch && ch <= 'Z' then
-        ch - 'A' + 10
-      else
-        -1
-    if 0 <= num && num < base then
-      num
+  /** The digits of a number without the separators */
+  def removeUnderscore(number: String): String =
+    if number.indexOf('_') < 0 then
+      number
     else
-      -1
+      number.replace("_", "")
 
 end Tokens

@@ -40,6 +40,31 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
     unit.resolvedPlan = newPlan
     unit
 
+  // `left lateral view explode(expr) alias as columns`
+  private def explode(
+      left: Relation,
+      expr: Expression,
+      alias: NameExpr,
+      columnAliases: Seq[NameExpr],
+      span: wvlet.lang.api.Span
+  ): LateralView = LateralView(
+    child = left,
+    exprs = Seq(
+      FunctionApply(
+        NameExpr.fromString("explode"),
+        List(FunctionArg(None, expr, false, Nil, NoSpan)),
+        None,
+        None,
+        None,
+        NoSpan
+      )
+    ),
+    tableAlias = alias,
+    columnAliases = columnAliases,
+    isOuter = false,
+    span = span
+  )
+
   private object rewriteUnnestToLateralView extends RewriteRule:
     override def apply(context: Context): RewriteRule.PlanRewriter =
       // Handle aliased UNNEST
@@ -56,26 +81,29 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
         if u.columns.size == 1 && columnNamesOpt.exists(_.size == 1) then
           val expr          = u.columns.head
           val columnAliases = columnNamesOpt.get.map(nt => NameExpr.fromString(nt.name.toString))
-          LateralView(
-            child = left,
-            exprs = Seq(
-              FunctionApply(
-                NameExpr.fromString("explode"),
-                List(FunctionArg(None, expr, false, Nil, NoSpan)),
-                None,
-                None,
-                None,
-                NoSpan
-              )
-            ),
-            tableAlias = alias,
-            columnAliases = columnAliases,
-            isOuter = false,
-            span = span
-          )
+          explode(left, expr, alias, columnAliases, span)
         else
           // Multi-column unnest or mismatched column alias count not supported yet
           j
+
+      // Wvlet's `cross join unnest(arr) as u(x)` is a table function call
+      case Join(
+            joinType,
+            left,
+            AliasedRelation(t: TableFunctionCall, alias, Some(List(column)), _),
+            _,
+            _,
+            span
+          )
+          if joinType == CrossJoin && t.name.leafName.equalsIgnoreCase("unnest") &&
+            t.args.size == 1 =>
+        explode(
+          left,
+          t.args.head.value,
+          alias,
+          Seq(NameExpr.fromString(column.name.toString)),
+          span
+        )
 
       // Handle non-aliased UNNEST (fallback for compatibility)
       case j @ Join(joinType, left, u: Unnest, cond, asof, span) if joinType == CrossJoin =>
@@ -84,23 +112,7 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
           val expr        = u.columns.head
           val tableAlias  = NameExpr.fromString("unnest_table")
           val columnAlias = NameExpr.fromString("unnest_col")
-          LateralView(
-            child = left,
-            exprs = Seq(
-              FunctionApply(
-                NameExpr.fromString("explode"),
-                List(FunctionArg(None, expr, false, Nil, NoSpan)),
-                None,
-                None,
-                None,
-                NoSpan
-              )
-            ),
-            tableAlias = tableAlias,
-            columnAliases = Seq(columnAlias),
-            isOuter = false,
-            span = span
-          )
+          explode(left, expr, tableAlias, Seq(columnAlias), span)
         else
           // Multi-column unnest not supported yet
           j

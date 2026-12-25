@@ -1,0 +1,1079 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobList
+import wvlet.lang.api.v1.job.JobListRequest
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.TaskLabels
+import wvlet.lang.api.v1.job.TaskSpec
+import wvlet.lang.api.v1.query.ClusterQuery
+import wvlet.lang.api.v1.query.ClusterStage
+import wvlet.lang.engine.catalog.lstore.LogCatalog
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.ObjectCommitLog
+import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.StoreLock
+import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.mirror.MirrorConfig
+import wvlet.lang.oltp.mirror.MirrorSubscriber
+import wvlet.lang.oltp.mirror.MirrorTable
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ThreadUtil
+import wvlet.uni.weaver.Weaver
+
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import scala.util.control.NonFatal
+
+/**
+  * Settings of a [[JobStore]].
+  *
+  * @param dir
+  *   the store's folder (durable server state, `<work>/.wvlet/jobs` by default)
+  * @param retention
+  *   how long finished jobs are kept, counted from their creation
+  * @param mirrorInterval
+  *   how often new job changes are mirrored into the `wvlet_server` L-Store database
+  * @param sweepInterval
+  *   how often expired jobs are deleted
+  * @param log
+  *   a folder on an object store (`s3://bucket/jobs`) that holds the store's commit log instead of
+  *   `dir`, which then keeps only the mirror
+  */
+case class JobStoreConfig(
+    dir: String,
+    retention: Duration = JobStoreConfig.DefaultRetention,
+    mirrorInterval: Duration = Duration.ofSeconds(5),
+    sweepInterval: Duration = Duration.ofHours(1),
+    log: Option[String] = None
+):
+  def withDir(d: String): JobStoreConfig              = copy(dir = d)
+  def withRetention(d: Duration): JobStoreConfig      = copy(retention = d)
+  def withMirrorInterval(d: Duration): JobStoreConfig = copy(mirrorInterval = d)
+  def withSweepInterval(d: Duration): JobStoreConfig  = copy(sweepInterval = d)
+  def withLog(uri: String): JobStoreConfig            = copy(log = Some(uri))
+  def noLog(): JobStoreConfig                         = copy(log = None)
+
+object JobStoreConfig:
+  val DefaultRetention: Duration = Duration.ofDays(90)
+
+/** A change to the job store, applied by [[JobStore.write]] */
+enum JobWrite:
+  /** Records a new job; rejected when the id exists */
+  case Create(job: JobInfo)
+
+  /**
+    * QUEUED → RUNNING, for the job's current attempt only. `target` is the machine a task starts on
+    */
+  case Start(jobId: String, attemptId: String, at: Instant, target: Option[String] = None)
+
+  /** Ends a job that isn't finished, for its current attempt only */
+  case Finish(
+      jobId: String,
+      attemptId: String,
+      state: JobState,
+      at: Instant,
+      statusCode: Option[String] = None,
+      error: Option[String] = None,
+      resultRows: Option[Long] = None,
+      clusterQueries: Seq[ClusterQuery] = Nil,
+      exitCode: Option[Int] = None
+  )
+
+  /** Records that a running task is to stop, once, for its current attempt only */
+  case RequestCancel(jobId: String, attemptId: String, at: Instant)
+
+  /**
+    * Lets a QUEUED job wait again, in `queue` with its target and under a new attempt, so that no
+    * report of the old one applies: one that a stopped server left, or a task whose runner was lost
+    * before it started
+    */
+  case Requeue(
+      jobId: String,
+      attemptId: String,
+      newAttemptId: String,
+      queue: String,
+      target: String
+  )
+
+end JobWrite
+
+/**
+  * One stage a job ran on the cluster, as `job_stages` holds it. `part` counts the job's cluster
+  * queries from 0; the fields up to `queryMillis` are of that cluster query
+  */
+case class JobStage(
+    jobId: String,
+    part: Long,
+    clusterQueryId: String,
+    attempt: Int,
+    queryMillis: Long,
+    stage: ClusterStage
+)
+
+/** What `job_tasks` holds of a task beside its job's row. `machine` is None until it starts */
+case class JobTask(jobId: String, machine: Option[String], task: TaskSpec, exitCode: Option[Int])
+
+/** The name of a task, under [[TaskLabels.NameKey]], or one of its labels, as in `job_labels` */
+case class JobLabel(jobId: String, key: String, value: String)
+
+/** One state change of a job, as `job_events` holds it */
+case class JobEvent(
+    jobId: String,
+    seq: Long,
+    at: Instant,
+    state: JobState,
+    attemptId: String,
+    statusCode: Option[String] = None,
+    message: Option[String] = None
+)
+
+/**
+  * The server's durable job store: an OLTP store in `<dir>/store`, mirrored into the L-Store
+  * database `<dir>/wvlet_server` (tables `jobs`, the current row per job, `job_events`, its state
+  * changes, `job_stages`, the cluster stages of finished jobs, `job_tasks`, what tasks asked for,
+  * and `job_labels`, their names and labels).
+  *
+  *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
+  *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
+  *   - `<dir>/format.json` records [[JobStore.FormatVersion]]. A store of another version, or one
+  *     that fails to open, moves aside with its mirror to `<dir>/unreadable-<time>/`, and an empty
+  *     store starts.
+  *   - One process owns the folder (`<dir>/LOCK`).
+  *   - With [[JobStoreConfig.log]], every commit is an object under `<log>/v1` instead, and the
+  *     mirror is `<dir>/object-log-v1/<log id>/wvlet_server`. A server that opens the log takes it
+  *     over from the one before, which then records nothing more.
+  */
+class JobStore private (
+    val config: JobStoreConfig,
+    store: OltpStore,
+    lock: StoreLock,
+    mirror: Option[MirrorSubscriber],
+    /** The L-Store database the jobs are mirrored into */
+    val mirrorPath: String,
+    val movedAside: Option[String]
+) extends AutoCloseable
+    with LogSupport:
+  import JobStore.*
+
+  private val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
+    1,
+    ThreadUtil.newDaemonThreadFactory("wvlet-job-store")
+  )
+
+  @volatile
+  private var closed = false
+
+  /** Starts the mirror and retention timers */
+  def start(): Unit =
+    val m = config.mirrorInterval.toMillis.max(10L)
+    timers.scheduleWithFixedDelay(() => quietly("mirror")(cut()), m, m, TimeUnit.MILLISECONDS)
+    val s = config.sweepInterval.toMillis.max(10L)
+    timers.scheduleWithFixedDelay(
+      () =>
+        quietly("retention sweep")(sweep(Instant.now()))
+        if !closed then
+          quietly("mirror expiry")(expireMirror())
+      ,
+      0,
+      s,
+      TimeUnit.MILLISECONDS
+    )
+
+  private def quietly(what: String)(body: => Unit): Unit =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        warn(s"Job store ${what} failed: ${e.getMessage}")
+
+  /**
+    * Applies `writes` in one transaction, in order, and returns whether each one applied. A write
+    * that the job's state or attempt rejects is skipped; the others still apply
+    */
+  def write(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
+    writes.map(applyWrite(tx, _))
+  }
+
+  private def applyWrite(tx: Transaction, w: JobWrite): Boolean =
+    w match
+      case JobWrite.Create(job) =>
+        checkId(job.jobId)
+        if tx.get(rowKey(job.jobId)).isDefined then
+          false
+        else
+          tx.put(indexKey(job), Bytes.empty)
+          job.spec.flowRunId.foreach(id => tx.put(runKey(id), Bytes(job.jobId)))
+          for
+            task         <- job.spec.task
+            (key, value) <- task.name.map(TaskLabels.NameKey -> _) ++ task.labels
+          do
+            val label = JobLabel(job.jobId, key, value)
+            tx.put(labelKey(job.jobId, key), Bytes(labelWeaver.toJson(label)))
+          put(tx, job, None)
+          true
+      case JobWrite.Start(jobId, attemptId, at, target) =>
+        update(tx, jobId, attemptId) { j =>
+          Option.when(j.state == JobState.QUEUED)(
+            j.copy(
+              state = JobState.RUNNING,
+              startedAt = Some(at),
+              target = target.getOrElse(j.target)
+            )
+          )
+        }
+      case JobWrite.RequestCancel(jobId, attemptId, at) =>
+        update(tx, jobId, attemptId, Some(at -> "Asked to stop")) { j =>
+          Option.when(j.state == JobState.RUNNING && j.cancelRequestedAt.isEmpty)(
+            j.copy(cancelRequestedAt = Some(at))
+          )
+        }
+      case JobWrite.Finish(
+            jobId,
+            attemptId,
+            state,
+            at,
+            code,
+            error,
+            rows,
+            clusterQueries,
+            exitCode
+          ) =>
+        require(state.isFinished, s"Not a final state: ${state}")
+        val applied =
+          update(tx, jobId, attemptId) { j =>
+            Option.when(!j.state.isFinished)(
+              j.copy(
+                state = state,
+                finishedAt = Some(at),
+                statusCode = code,
+                error = error,
+                resultRows = rows,
+                exitCode = exitCode
+              )
+            )
+          }
+        if applied then
+          for
+            (q, part) <- clusterQueries.zipWithIndex
+            stage     <- q.stages
+          do
+            val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
+            tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
+        applied
+      case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue, target) =>
+        update(tx, jobId, attemptId) { j =>
+          Option.when(j.state == JobState.QUEUED)(
+            j.copy(attemptId = newAttemptId, queue = queue, target = target)
+          )
+        }
+
+  // `event` is the time and message of a change that isn't a change of the state
+  private def update(
+      tx: Transaction,
+      jobId: String,
+      attemptId: String,
+      event: Option[(Instant, String)] = None
+  )(f: JobInfo => Option[JobInfo]): Boolean =
+    readJob(tx, jobId).filter(_.attemptId == attemptId).flatMap(f) match
+      case Some(next) =>
+        put(tx, next, event.map(_._2).orElse(next.error), event.map(_._1))
+        true
+      case None =>
+        false
+
+  // Writes the job's row, its active-job entry, and an event of its new state
+  private def put(
+      tx: Transaction,
+      job: JobInfo,
+      message: Option[String],
+      eventAt: Option[Instant] = None
+  ): Unit =
+    tx.put(rowKey(job.jobId), Bytes(jobWeaver.toJson(job)))
+    job
+      .spec
+      .task
+      .foreach { t =>
+        val machine = job.startedAt.map(_ => job.target)
+        tx.put(
+          taskKey(job.jobId),
+          Bytes(taskWeaver.toJson(JobTask(job.jobId, machine, t, job.exitCode)))
+        )
+      }
+    if job.state.isFinished then
+      tx.delete(activeKey(job.jobId))
+    else
+      tx.put(activeKey(job.jobId), Bytes.empty)
+    val seq = tx.scanPrefix(eventPrefix(job.jobId)).size.toLong
+    val at  = eventAt.orElse(job.finishedAt).orElse(job.startedAt).getOrElse(job.createdAt)
+    val e   = JobEvent(job.jobId, seq, at, job.state, job.attemptId, job.statusCode, message)
+    tx.put(eventKey(job.jobId, seq), Bytes(eventWeaver.toJson(e)))
+
+  /** The job `jobId`, if the store holds it */
+  def get(jobId: String): Option[JobInfo] = reading(readJob(_, jobId))
+
+  /** The newest job of flow run `runId`, if the store holds it */
+  def latestJobOfRun(runId: String): Option[JobInfo] = reading { tx =>
+    tx.get(runKey(runId)).flatMap(id => readJob(tx, id.utf8))
+  }
+
+  /** The stored changes of queue settings */
+  def queueLimits: Map[QueuePath, StoredLimits] = reading { tx =>
+    tx.scanPrefix(QueuePrefix)
+      .map((k, v) =>
+        QueuePath.parse(k.slice(QueuePrefix.length, k.length).utf8) -> limitsWeaver.fromJson(v.utf8)
+      )
+      .toMap
+  }
+
+  /** Stores the changed settings of a queue, or forgets them */
+  def setQueueLimits(queue: QueuePath, limits: Option[StoredLimits]): Unit = withTransaction { tx =>
+    val key = QueuePrefix ++ Bytes(queue.toString)
+    limits match
+      case Some(l) =>
+        tx.put(key, Bytes(limitsWeaver.toJson(l)))
+      case None =>
+        tx.delete(key)
+  }
+
+  /** What job `jobId` ran on the cluster, in order; empty until it finishes */
+  def clusterQueries(jobId: String): Seq[ClusterQuery] =
+    val stages = reading { tx =>
+      tx.scanPrefix(stagePrefix(jobId)).map((_, v) => stageWeaver.fromJson(v.utf8))
+    }
+    stages
+      .groupBy(_.part)
+      .toSeq
+      .sortBy(_._1)
+      .map { (_, ss) =>
+        val q = ss.head
+        ClusterQuery(
+          q.clusterQueryId,
+          q.attempt,
+          running = false,
+          q.queryMillis,
+          ss.map(_.stage).toSeq
+        )
+      }
+
+  /** The state changes of job `jobId`, oldest first */
+  def events(jobId: String): Seq[JobEvent] = reading { tx =>
+    tx.scanPrefix(eventPrefix(jobId)).map((_, v) => eventWeaver.fromJson(v.utf8))
+  }
+
+  /**
+    * The jobs matching `request` that `visible` accepts, newest first. The page token names the
+    * last job of the page, so pages stay stable while jobs arrive
+    */
+  def list(request: JobListRequest, visible: JobInfo => Boolean): JobList =
+    val limit = request.limit.max(1).min(JobListRequest.MaxLimit)
+    val start = request
+      .pageToken
+      .map(t => successor(parseToken(t)))
+      .orElse(request.createdBefore.map(olderThan))
+      .getOrElse(IndexPrefix)
+    val until = request
+      .createdAfter
+      .map(a => IndexPrefix ++ Bytes.ofLong(descending(a)))
+      .orElse(Bytes.prefixEnd(IndexPrefix))
+    def isInRange(k: Bytes) = k >= start && until.forall(k < _)
+    if request.states.nonEmpty && request.states.forall(!_.isFinished) then
+      // Clients poll for these, and they are few beside the history
+      val found = active()
+        .map(j => indexKey(j) -> j)
+        .filter((k, j) => isInRange(k) && matches(request, j) && visible(j))
+        .sortBy(_._1)
+      val page = found.take(limit)
+      JobList(
+        page.map(_._2),
+        page.lastOption.filter(_ => found.size > limit).map(l => tokenOf(l._1))
+      )
+    else
+      listHistory(request, visible, start, until, limit)
+
+  end list
+
+  private def listHistory(
+      request: JobListRequest,
+      visible: JobInfo => Boolean,
+      start: Bytes,
+      until: Option[Bytes],
+      limit: Int
+  ): JobList = reading { tx =>
+    val out      = IndexedSeq.newBuilder[JobInfo]
+    var n        = 0
+    var scanned  = 0
+    var from     = start
+    var lastKey  = Option.empty[Bytes]
+    var finished = false
+    // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
+    // whole history per call: the page then ends early with a token to continue from
+    while !finished && n < limit && scanned < MaxListScan do
+      val page = tx.scan(from, until, ListScanBatch)
+      page.foreach { (k, _) =>
+        if n < limit && scanned < MaxListScan then
+          scanned += 1
+          lastKey = Some(k)
+          readJob(tx, jobIdOfIndex(k))
+            .filter(j => matches(request, j) && visible(j))
+            .foreach { j =>
+              out += j
+              n += 1
+            }
+      }
+      if page.size < ListScanBatch then
+        finished = true
+      else
+        from = successor(page.last._1)
+    val next = lastKey.filter(_ => !finished || n == limit).map(tokenOf)
+    JobList(out.result(), next)
+  }
+
+  end listHistory
+
+  private def matches(r: JobListRequest, j: JobInfo): Boolean =
+    (r.kinds.isEmpty || r.kinds.contains(j.kind)) &&
+      (r.states.isEmpty || r.states.contains(j.state)) && r.queue.forall(_ == j.queue) && (
+        r.labels.isEmpty ||
+          j.spec.task.exists(t => r.labels.forall((k, v) => t.labels.get(k).contains(v)))
+      )
+
+  /** Jobs that are not finished, such as those a stopped server left */
+  def active(): Seq[JobInfo] = reading { tx =>
+    tx.scanPrefix(ActivePrefix).flatMap((k, _) => readJob(tx, k.slice(2, k.length).utf8))
+  }
+
+  /**
+    * Ends the jobs a previous server process left, except for queued flow runs, which can still
+    * run, and tasks, whose runners go on without the server ([[MachineTasks]] takes them up).
+    * Queries and statements depend on its in-memory sessions and results, so they are FAILED, and a
+    * flow run that had started is LOST: it can be resumed, but never goes on by itself. Returns how
+    * many were ended
+    */
+  def recover(at: Instant): Int =
+    val ends = active().flatMap { j =>
+      val end =
+        (j.kind, j.state) match
+          case (JobKind.FLOW_RUN, JobState.QUEUED) | (JobKind.TASK, _) =>
+            None
+          case (JobKind.FLOW_RUN, _) =>
+            Some(JobState.LOST -> "The server stopped while the run was in progress")
+          case _ =>
+            Some(JobState.FAILED -> "The server restarted before the job finished")
+      end.map((state, message) =>
+        JobWrite.Finish(
+          j.jobId,
+          j.attemptId,
+          state,
+          at,
+          Some(StatusCode.SERVER_RESTARTED.name),
+          Some(message)
+        )
+      )
+    }
+    if ends.nonEmpty then
+      write(ends)
+      info(s"Ended ${ends.size} jobs that the previous server process left")
+    ends.size
+
+  /**
+    * Deletes finished jobs created before `now` minus the retention, with their events and stages.
+    * The mirror carries the deletes into `wvlet_server`. Returns how many were deleted
+    */
+  def sweep(now: Instant): Int =
+    val cutoff  = now.minus(config.retention)
+    var from    = olderThan(cutoff)
+    var deleted = 0
+    var more    = true
+    while more && !closed do
+      val (scanned, n) = withTransaction { tx =>
+        val page = tx.scan(from, Bytes.prefixEnd(IndexPrefix), SweepBatch)
+        var n    = 0
+        page.foreach { (k, _) =>
+          val jobId = jobIdOfIndex(k)
+          // A job still active is kept until it ends
+          val job = readJob(tx, jobId)
+          if !job.exists(!_.state.isFinished) then
+            job
+              .flatMap(_.spec.flowRunId)
+              .map(runKey)
+              .filter(rk => tx.get(rk).exists(_.utf8 == jobId))
+              .foreach(tx.delete)
+            tx.delete(k)
+            tx.delete(rowKey(jobId))
+            tx.delete(activeKey(jobId))
+            if job.exists(_.spec.task.isDefined) then
+              tx.delete(taskKey(jobId))
+              tx.scanPrefix(labelPrefix(jobId)).foreach((lk, _) => tx.delete(lk))
+            tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
+            tx.scanPrefix(stagePrefix(jobId)).foreach((sk, _) => tx.delete(sk))
+            n += 1
+        }
+        (page, n)
+      }
+      deleted += n
+      more = scanned.size == SweepBatch
+      scanned.lastOption.foreach(e => from = successor(e._1))
+    if deleted > 0 then
+      info(s"Deleted ${deleted} jobs older than ${config.retention}")
+    deleted
+
+  end sweep
+
+  /** Deletes the files of `wvlet_server` that only its expired versions read */
+  def expireMirror(now: Long = System.currentTimeMillis()): Unit = mirror.foreach { m =>
+    val e = m.expire(now)
+    if e.files > 0 then
+      info(s"Deleted ${e.files} files (${e.bytes} bytes) of expired versions of the job history")
+  }
+
+  /** Mirrors the job changes not yet in `wvlet_server`; the version mirrored, if any */
+  def cut(): Option[Long] = mirror.flatMap(_.cut())
+
+  /** Waits until the mirror's running compactions finished */
+  private[job] def awaitMirror(): Unit = mirror.foreach(_.awaitCompaction())
+
+  /** The OLTP version of the newest change */
+  def version: Long = store.currentVersion
+
+  override def close(): Unit =
+    if !closed then
+      closed = true
+      // Not shutdownNow: a running cut or sweep finishes, and close's own cut never overlaps it
+      timers.shutdown()
+      if !timers.awaitTermination(60, TimeUnit.SECONDS) then
+        warn("A job store mirror cut or sweep is still running at close")
+      try
+        quietly("mirror")(cut())
+        mirror.foreach(_.close())
+      finally
+        try store.close()
+        finally lock.release()
+
+  private def readJob(tx: Transaction, jobId: String): Option[JobInfo] = tx
+    .get(rowKey(jobId))
+    .map(v => jobWeaver.fromJson(v.utf8))
+
+  private def reading[A](body: Transaction => A): A =
+    val tx = store.begin()
+    try body(tx)
+    finally tx.rollback()
+
+  private def withTransaction[A](body: Transaction => A): A =
+    var attempt = 0
+    while true do
+      val tx = store.begin()
+      try
+        val result = body(tx)
+        tx.commit()
+        return result
+      catch
+        case e: WvletLangException
+            if e.statusCode == StatusCode.COMMIT_CONFLICT && attempt < MaxRetries =>
+          attempt += 1
+          tx.rollback()
+        case e: Throwable =>
+          tx.rollback()
+          throw e
+    throw IllegalStateException("unreachable")
+
+end JobStore
+
+object JobStore extends LogSupport:
+  /** The version of the store's layout and row encoding; another version moves the store aside */
+  val FormatVersion: Int = 6
+
+  // The versions before have the same mirrored columns, and lack only optional fields and the keys
+  // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
+  // and history marks. The mirror adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, 5, FormatVersion)
+
+  /** The folder name of the L-Store database the jobs are mirrored into */
+  val MirrorDatabase: String = "wvlet_server"
+
+  /** The folder under [[JobStoreConfig.log]] and its layout version */
+  val LogFolder: String = s"v${ObjectCommitLog.LayoutVersion}"
+
+  /** The folder in [[JobStoreConfig.dir]] with the mirrors of the logs on an object store */
+  val LogMirrors: String = s"object-log-${LogFolder}"
+
+  /** What `format.json` of a log on an object store names as its content */
+  val LogContent: String = logContentOf(FormatVersion)
+
+  private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
+
+  // Logs on an object store came with version 3
+  private val ReadableLogContents = Set(3, 4, 5).map(logContentOf)
+
+  /** The OLTP source id of the mirror */
+  val SourceId: String = "wvlet_server.jobs"
+
+  private val MaxRetries     = 8
+  private val ListScanBatch  = 256
+  private val MaxListScan    = 10000
+  private val SweepBatch     = 500
+  private val RowPrefix      = Bytes("j/")
+  private val RunPrefix      = Bytes("r/")
+  private val QueuePrefix    = Bytes("q/")
+  private val EventPrefix    = Bytes("e/")
+  private val StagePrefix    = Bytes("s/")
+  private val TaskPrefix     = Bytes("t/")
+  private val LabelPrefix    = Bytes("l/")
+  private val IndexPrefix    = Bytes("c/")
+  private val ActivePrefix   = Bytes("a/")
+  private val jobWeaver      = Weaver.of[JobInfo]
+  private val eventWeaver    = Weaver.of[JobEvent]
+  private val stageWeaver    = Weaver.of[JobStage]
+  private val taskWeaver     = Weaver.of[JobTask]
+  private val labelWeaver    = Weaver.of[JobLabel]
+  private val limitsWeaver   = Weaver.of[StoredLimits]
+  private val formatWeaver   = Weaver.of[StoreFormat]
+  private val asideTimestamp = DateTimeFormatter
+    .ofPattern("yyyyMMdd_HHmmss_SSS")
+    .withZone(ZoneOffset.UTC)
+
+  private case class StoreFormat(version: Int)
+
+  private def checkId(jobId: String): Unit =
+    if jobId.isEmpty || jobId.contains('/') then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid job id: ${jobId}")
+
+  private def rowKey(jobId: String): Bytes    = RowPrefix ++ Bytes(jobId)
+  private def runKey(runId: String): Bytes    = RunPrefix ++ Bytes(runId)
+  private def activeKey(jobId: String): Bytes = ActivePrefix ++ Bytes(jobId)
+
+  private def taskKey(jobId: String): Bytes = TaskPrefix ++ Bytes(jobId)
+
+  private def labelPrefix(jobId: String): Bytes = LabelPrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def labelKey(jobId: String, key: String): Bytes = labelPrefix(jobId) ++ Bytes(key)
+
+  // Newest first: the index key orders by the creation time, descending
+  private def descending(at: Instant): Long = Long.MaxValue - at.toEpochMilli.max(0L)
+
+  private def indexKey(job: JobInfo): Bytes =
+    IndexPrefix ++ Bytes.ofLong(descending(job.createdAt)) ++ Bytes(job.jobId)
+
+  private def jobIdOfIndex(k: Bytes): String = k.slice(IndexPrefix.length + 8, k.length).utf8
+
+  private def eventPrefix(jobId: String): Bytes = EventPrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def eventKey(jobId: String, seq: Long): Bytes = eventPrefix(jobId) ++ Bytes.ofLong(seq)
+
+  private def stagePrefix(jobId: String): Bytes = StagePrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def stageKey(jobId: String, part: Long, stage: Long): Bytes =
+    stagePrefix(jobId) ++ Bytes.ofLong(part) ++ Bytes.ofLong(stage)
+
+  // The first index key of the jobs created before `at`
+  private def olderThan(at: Instant): Bytes =
+    val k = IndexPrefix ++ Bytes.ofLong(descending(at))
+    Bytes.prefixEnd(k).getOrElse(k)
+
+  // The smallest key after `k`
+  private def successor(k: Bytes): Bytes = k ++ Bytes(Array[Byte](0))
+
+  private def tokenOf(indexKey: Bytes): String = java
+    .util
+    .HexFormat
+    .of()
+    .formatHex(indexKey.slice(IndexPrefix.length, indexKey.length).toArray)
+
+  private def parseToken(token: String): Bytes =
+    try
+      IndexPrefix ++ Bytes(java.util.HexFormat.of().parseHex(token))
+    catch
+      case e: IllegalArgumentException =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid page token: ${token}", e)
+
+  private def micros(at: Instant): Long = at.toEpochMilli * 1000L
+
+  /** The `jobs` table of `wvlet_server`: one row per job */
+  val jobsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("job_id", PType.Str),
+      Field("kind", PType.Str),
+      Field("state", PType.Str),
+      Field("queue", PType.Str),
+      Field("target", PType.Str),
+      Field("attempt_id", PType.Str),
+      Field("owner_user", PType.Str),
+      Field("owner_org", PType.Str),
+      Field("owner_admin", PType.Bool),
+      Field("request_id", PType.Str),
+      Field("session_id", PType.Str),
+      Field("profile", PType.Str),
+      Field("statement", PType.Str),
+      Field("language", PType.Str),
+      Field("project", PType.Str),
+      Field("revision", PType.Int64),
+      Field("flow", PType.Str),
+      Field("created_at", PType.TimestampTz),
+      Field("started_at", PType.TimestampTz),
+      Field("finished_at", PType.TimestampTz),
+      Field("status_code", PType.Str),
+      Field("error", PType.Str),
+      Field("result_rows", PType.Int64)
+    )
+  )
+
+  /** The `job_events` table of `wvlet_server`: one row per state change */
+  val jobEventsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("event_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("seq", PType.Int64),
+      Field("at", PType.TimestampTz),
+      Field("state", PType.Str),
+      Field("attempt_id", PType.Str),
+      Field("status_code", PType.Str),
+      Field("message", PType.Str)
+    )
+  )
+
+  /** The `job_stages` table of `wvlet_server`: one row per cluster stage of a finished job */
+  val jobStagesSchema: Schema = Schema(
+    IndexedSeq(
+      Field("stage_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("part", PType.Int64),
+      Field("cluster_query_id", PType.Str),
+      Field("attempt", PType.Int64),
+      Field("query_millis", PType.Int64),
+      Field("stage", PType.Int64),
+      Field("label", PType.Str),
+      Field("inputs", PType.Str),
+      Field("status", PType.Str),
+      Field("tasks", PType.Int64),
+      Field("finished_tasks", PType.Int64),
+      Field("retries", PType.Int64),
+      Field("output_rows", PType.Int64),
+      Field("output_bytes", PType.Int64),
+      Field("median_task_millis", PType.Int64),
+      Field("max_task_millis", PType.Int64),
+      Field("median_input_bytes", PType.Int64),
+      Field("max_input_bytes", PType.Int64)
+    )
+  )
+
+  /** The `job_tasks` table of `wvlet_server`: one row per task */
+  val jobTasksSchema: Schema = Schema(
+    IndexedSeq(
+      Field("job_id", PType.Str),
+      Field("machine", PType.Str),
+      Field("command", PType.Str),
+      Field("folder", PType.Str),
+      Field("cpus", PType.Int64),
+      Field("memory_bytes", PType.Int64),
+      Field("time_limit_seconds", PType.Int64),
+      Field("exclusive", PType.Bool),
+      Field("exit_code", PType.Int64)
+    )
+  )
+
+  /** The `job_labels` table of `wvlet_server`: one row per label of a task, its name included */
+  val jobLabelsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("label_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("key", PType.Str),
+      Field("value", PType.Str)
+    )
+  )
+
+  private def orNull[A](o: Option[A]): Any = o.getOrElse(null)
+
+  private val jobsTable = MirrorTable(
+    "jobs",
+    RowPrefix,
+    jobsSchema,
+    "job_id",
+    pk => pk.utf8,
+    (_, v) =>
+      val j = jobWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        j.jobId,
+        j.kind.label,
+        j.state.toString,
+        j.queue,
+        j.target,
+        j.attemptId,
+        j.ownerUser,
+        orNull(j.ownerOrg),
+        j.ownerAdmin,
+        orNull(j.requestId),
+        orNull(j.spec.sessionId),
+        orNull(j.spec.profile),
+        orNull(j.spec.statement),
+        orNull(j.spec.language),
+        orNull(j.spec.project),
+        orNull(j.spec.revision.map(_.toLong)),
+        orNull(j.spec.flow),
+        micros(j.createdAt),
+        orNull(j.startedAt.map(micros)),
+        orNull(j.finishedAt.map(micros)),
+        orNull(j.statusCode),
+        orNull(j.error),
+        orNull(j.resultRows)
+      )
+  )
+
+  // An event's primary key is the job id, '/', and the 8-byte sequence number
+  private def eventIdOf(pk: Bytes): String =
+    s"${pk.slice(0, pk.length - 9).utf8}/${Bytes.readLong(pk, pk.length - 8)}"
+
+  private val jobEventsTable = MirrorTable(
+    "job_events",
+    EventPrefix,
+    jobEventsSchema,
+    "event_id",
+    eventIdOf,
+    (pk, v) =>
+      val e = eventWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        eventIdOf(pk),
+        e.jobId,
+        e.seq,
+        micros(e.at),
+        e.state.toString,
+        e.attemptId,
+        orNull(e.statusCode),
+        orNull(e.message)
+      )
+  )
+
+  // A stage's primary key is the job id, '/', and the 8-byte part and stage numbers
+  private def stageIdOf(pk: Bytes): String =
+    val n = pk.length
+    s"${pk.slice(0, n - 17).utf8}/${Bytes.readLong(pk, n - 16)}/${Bytes.readLong(pk, n - 8)}"
+
+  private val jobStagesTable = MirrorTable(
+    "job_stages",
+    StagePrefix,
+    jobStagesSchema,
+    "stage_id",
+    stageIdOf,
+    (pk, v) =>
+      val j = stageWeaver.fromJson(v.utf8)
+      val s = j.stage
+      IndexedSeq(
+        stageIdOf(pk),
+        j.jobId,
+        j.part,
+        j.clusterQueryId,
+        j.attempt.toLong,
+        j.queryMillis,
+        s.id.toLong,
+        s.label,
+        s.inputs.mkString(","),
+        s.status.toString,
+        s.tasks.toLong,
+        s.finishedTasks.toLong,
+        s.retries.toLong,
+        s.outputRows,
+        s.outputBytes,
+        s.medianTaskMillis,
+        s.maxTaskMillis,
+        s.medianInputBytes,
+        s.maxInputBytes
+      )
+  )
+
+  private val jobTasksTable = MirrorTable(
+    "job_tasks",
+    TaskPrefix,
+    jobTasksSchema,
+    "job_id",
+    pk => pk.utf8,
+    (_, v) =>
+      val t = taskWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        t.jobId,
+        orNull(t.machine),
+        t.task.command,
+        orNull(t.task.folder),
+        t.task.cpus.toLong,
+        t.task.memoryBytes,
+        t.task.timeLimitSeconds,
+        t.task.exclusive,
+        orNull(t.exitCode.map(_.toLong))
+      )
+  )
+
+  private val jobLabelsTable = MirrorTable(
+    "job_labels",
+    LabelPrefix,
+    jobLabelsSchema,
+    "label_id",
+    pk => pk.utf8,
+    (pk, v) =>
+      val l = labelWeaver.fromJson(v.utf8)
+      IndexedSeq(pk.utf8, l.jobId, l.key, l.value)
+  )
+
+  /** The mirror of the store's tables into `wvlet_server` */
+  val mirrorConfig: MirrorConfig = MirrorConfig(
+    SourceId,
+    Seq(jobsTable, jobEventsTable, jobStagesTable, jobTasksTable, jobLabelsTable)
+  ).withAuthor("wvlet-server")
+
+  /**
+    * Opens the store in `config.dir`, or the one whose log is at `config.log`, creating it when
+    * missing, and holds the folder's lock until [[JobStore.close]]. Call [[JobStore.start]] to run
+    * the mirror and retention timers
+    */
+  def open(config: JobStoreConfig): JobStore =
+    config.log match
+      case Some(uri) =>
+        openLog(config, uri)
+      case None =>
+        openLocal(config)
+
+  // Upgrades the label of a log that an older readable version wrote; otherwise moves or deletes
+  // nothing, on the object store or in the folder's local store
+  private def openLog(config: JobStoreConfig, uri: String): JobStore =
+    val ((log, store), lock) =
+      StoreLock.openWith(config.dir) {
+        val log = ObjectCommitLog.open(
+          LogDatabases.operatorStorage(s"${uri.stripSuffix("/")}/${LogFolder}"),
+          LogContent,
+          upgrades = ReadableLogContents,
+          parallel = LogCatalog.parallelRequests
+        )
+        (log, OltpStore(OltpConfig(), log, LsmStore.inMemory()))
+      }
+    info(s"Jobs are recorded in ${uri} (log ${log.format.id}, version ${store.currentVersion})")
+    val mirrorDir = s"${config.dir}/${LogMirrors}/${log.format.id}"
+    JobStore(
+      config,
+      store,
+      lock,
+      openMirror(store, mirrorDir),
+      s"${mirrorDir}/${MirrorDatabase}",
+      None
+    )
+
+  private def openLocal(config: JobStoreConfig): JobStore =
+    val dir = IOPath.parse(config.dir)
+    FileSystem.createDirectoryIfNotExists(dir)
+    val (opened, lock) =
+      StoreLock.openWith(config.dir) {
+        val aside =
+          if !FileSystem.exists(dir / "store") then
+            // A move aside that a crash cut short: a mirror can't follow another store
+            Option.when(FileSystem.exists(dir / MirrorDatabase))(
+              moveAside(dir, "its mirror was left without the store")
+            )
+          else
+            val version = readFormat(dir)
+            Option.when(!version.exists(ReadableVersions.contains))(
+              moveAside(
+                dir,
+                s"format version ${version.map(_.toString).getOrElse("unknown")}, " +
+                  s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
+              )
+            )
+        val (store, aside2) =
+          try
+            (OltpStore.open(dir / "store"), aside)
+          catch
+            case NonFatal(e) =>
+              val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
+              (OltpStore.open(dir / "store"), aside.orElse(Some(moved)))
+        FileSystem.writeString(dir / "format.json", formatWeaver.toJson(StoreFormat(FormatVersion)))
+        (store, aside2)
+      }
+    val (store, aside) = opened
+    JobStore(
+      config,
+      store,
+      lock,
+      openMirror(store, config.dir),
+      s"${config.dir}/${MirrorDatabase}",
+      aside
+    )
+
+  end openLocal
+
+  // The mirror of `store` in folder `dir`; None, with a warning, when it can't be opened
+  private def openMirror(store: OltpStore, dir: String): Option[MirrorSubscriber] =
+    try
+      val root         = s"${dir}/${MirrorDatabase}"
+      def subscriber() = MirrorSubscriber(
+        store,
+        new LogWarehouse(root, LogWarehouse.openOrCreate(root)),
+        mirrorConfig
+      )
+      val found = subscriber()
+      val m     =
+        found.mismatch match
+          case Some(reason) =>
+            // The store was replaced by an older copy; the next cut seeds a new mirror from it
+            found.close()
+            moveAside(IOPath.parse(dir), reason, Seq(MirrorDatabase))
+            subscriber()
+          case None =>
+            found
+      m.resume()
+      Some(m)
+    catch
+      case NonFatal(e) =>
+        warn(s"Job history won't be mirrored into ${MirrorDatabase}: ${e.getMessage}")
+        None
+
+  private def readFormat(dir: IOPath): Option[Int] =
+    val f = dir / "format.json"
+    if FileSystem.exists(f) then
+      try
+        Some(formatWeaver.fromJson(FileSystem.readString(f)).version)
+      catch
+        case NonFatal(_) =>
+          Some(-1)
+    else
+      None
+
+  // Moves `names`, by default the OLTP store and its mirror, to unreadable-<time>/, and returns that
+  // folder
+  private def moveAside(
+      dir: IOPath,
+      reason: String,
+      names: Seq[String] = Seq("store", MirrorDatabase, "format.json")
+  ): String =
+    val aside = dir / s"unreadable-${asideTimestamp.format(Instant.now())}"
+    FileSystem.createDirectoryIfNotExists(aside)
+    val moved = names.filter(name => FileSystem.exists(dir / name))
+    moved.foreach(name => FileSystem.move(dir / name, aside / name))
+    warn(s"Moved ${moved.mkString(", ")} of the job store aside to ${aside} (${reason})")
+    aside.toString
+
+end JobStore

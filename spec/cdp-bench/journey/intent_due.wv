@@ -1,0 +1,16 @@
+-- Measurement, not workload: when each intent of an epoch became due, for the journeys' reaction
+-- time. A reminder ends the reminder journey's wait; a recovery push or email ends the first wait
+-- (entry + wait) and a final email the second (next_sec, which completion keeps).
+model cdp_intent_due(at_epoch: int, at_wait: long) = {
+  from cdp.main.intents as i
+  | join cdp.main.journey_state as s on i.customer_id = s.customer_id
+  | where i.epoch = at_epoch
+  | select 'journey' as journey, s.wait_until_sec as due_sec
+  concat {
+    from cdp.main.recovery_intents as i
+    | join cdp.main.recovery_state as s on i.customer_id = s.customer_id
+    | where i.epoch = at_epoch
+    | select 'recovery' as journey,
+        if i.action = 'final_email' then s.next_sec else s.entered_sec + at_wait as due_sec
+  }
+}

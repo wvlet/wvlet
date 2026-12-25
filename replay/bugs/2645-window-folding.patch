@@ -1,6 +1,6 @@
 --- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
-@@ -147,7 +147,7 @@
+@@ -188,7 +188,7 @@ object SqlGenerator:
      private def hasLimit: Boolean   = limit.nonEmpty
  
      /** True if the select list has window functions, which read every row of their input */
@@ -9,16 +9,16 @@
  
      /**
        * Whether an operator applied before every clause of this block can join it. It can when no
-@@ -964,7 +964,7 @@
-       case l: Limit if block.accepts(FoldOp.Limit) =>
-         relation(l.child, block.copy(limit = Some(l.limit)))
-       case s: Sort if block.accepts(sortOp(s, block)) =>
--        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = computesWindows(s)))
-+        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = false))
-       case h: PartitioningHint =>
-         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
-         if dbType == DBType.Hive then
-@@ -983,7 +983,7 @@
+@@ -1605,7 +1605,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+           s.child,
+           block.copy(
+             orderBy = s.orderBy,
+-            windowOrder = computesWindows(s),
++            windowOrder = false,
+             orderReadsInput = s.readsInput
+           )
+         )
+@@ -1627,7 +1627,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
          )
        case d: Distinct =>
          val op =
@@ -27,16 +27,16 @@
              FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems))
            else
              FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))
-@@ -1036,7 +1036,7 @@
-         aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
+@@ -1692,7 +1692,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
        case s: Selection =>
-         val op =
--          if s.selectItems.exists(hasWindow) then
+         val items = selectItemsOf(s)
+         val op    =
+-          if items.exists(hasWindow) then
 +          if false then
-             FoldOp.Window(whereOnPartitions(block, s.selectItems))
+             FoldOp.Window(whereOnPartitions(block, items), windowOrderScopeSafe(block, items))
            else
-             FoldOp.Project(whereScopeSafe(block, s.selectItems))
-@@ -1866,7 +1866,7 @@
+             FoldOp.Project(whereScopeSafe(block, items) && windowOrderScopeSafe(block, items))
+@@ -2823,7 +2823,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
      val windowsKeepOrder =
        !dbType.keepsSubqueryOrder || !block.selectItems.exists(hasInputOrderedWindow)
      val safe = windowsKeepOrder && s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems))

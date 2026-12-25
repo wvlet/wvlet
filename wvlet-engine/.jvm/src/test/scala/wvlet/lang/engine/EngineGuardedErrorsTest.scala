@@ -1,0 +1,101 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.uni.test.UniTest
+
+/**
+  * An error in a row that CASE, AND, OR, COALESCE, or if() excludes doesn't fail the query: as in
+  * DuckDB, a guarded expression runs only on the rows that reach it (rule 1 of SQL semantics)
+  */
+class EngineGuardedErrorsTest extends UniTest:
+  private val runner = DifferentialRunner()
+
+  private def check(queries: String*): Unit =
+    val failures = queries.flatMap { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    if failures.nonEmpty then
+      fail(failures.mkString("\n"))
+
+  private val t   = "(values (1::bigint, 0), (-5::bigint, 2)) t(a, b)"
+  private val big = "9223372036854775807"
+
+  test("CASE evaluates a branch only on the rows that take it") {
+    check(
+      s"select case when b <> 0 then a + ${big} else 0 end as x from ${t}",
+      s"select case when b = 0 then 0 else a + ${big} end as x from ${t}",
+      s"select case when b <> 0 then a + ${big} end as x from ${t}",
+      s"select case when b = 0 then 'z' when a + ${big} > 0 then 'p' else 'n' end as x from ${t}",
+      s"select case when b <> 0 then a + ${big} when b = 0 then a * 2 end as x from ${t}"
+    )
+  }
+
+  test("AND and OR evaluate the right side only where the left doesn't decide") {
+    check(
+      s"select a from ${t} where b <> 0 and a + ${big} > 0",
+      s"select a from ${t} where b = 0 or a + ${big} > 0 order by a",
+      s"select b <> 0 and a + ${big} > 0 as x from ${t}",
+      s"select b = 0 or a + ${big} > 0 as x from ${t}",
+      // Shared subexpressions don't move a right side that can fail below the guard
+      s"select a from ${t} where b <> 0 and (a + ${big})::varchar <> '' and (a + ${big})::varchar <> '0'"
+    )
+  }
+
+  test("COALESCE and if() evaluate an argument only where it is needed") {
+    check(
+      s"select coalesce(b, a + ${big}) as x from ${t}",
+      s"select coalesce(nullif(b, 0), a + ${big}) as x from (values (1::bigint, 3), (-5::bigint, null)) t(a, b)",
+      s"select if(b <> 0, a + ${big}, 0) as x from ${t}"
+    )
+  }
+
+  test("nested guards plan in linear time and fail promptly on an error in a needed row") {
+    val ladder = (1 to 60).foldRight(s"a + ${big}")((k, e) => s"if(b <> ${k}, ${e}, ${k})")
+    val (_, e) = runner.results(
+      KnownDifferences.Entry(
+        "ladder",
+        "",
+        KnownDifferences.Language.Sql,
+        s"select ${ladder} as x from ${t}",
+        "",
+        ""
+      )
+    )
+    e shouldContain "out of the range"
+  }
+
+  test("an error in a row the guard selects still fails") {
+    Seq(
+      s"select case when b = 0 then a + ${big} else 0 end as x from ${t}",
+      s"select case when b = 0 then 0 when a < 0 then a else a + ${big} end as x from (values (1::bigint, 1)) t(a, b)",
+      s"select coalesce(nullif(b, 0), a + ${big}) as x from ${t}",
+      // DuckDB folds `a + c > 0` into `a > -c`, so the guarded part reads the sum as text
+      s"select b = 0 and (a + ${big})::varchar <> '' as x from ${t}",
+      s"select b <> 0 or (a + ${big})::varchar <> '' as x from ${t}"
+    ).foreach { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      d shouldContain "Overflow"
+      e shouldContain "out of the range"
+    }
+  }
+
+end EngineGuardedErrorsTest

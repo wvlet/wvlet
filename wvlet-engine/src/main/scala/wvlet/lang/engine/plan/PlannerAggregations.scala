@@ -14,6 +14,11 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.analyzer.AggregationFunctions.followsOrder
+import wvlet.lang.compiler.analyzer.GroupedRows
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -35,15 +40,15 @@ trait PlannerAggregations:
 
   /**
     * Plan an aggregation of `input` (a GROUP BY, possibly with HAVING, or a global aggregation)
-    * selecting `items`, whose input is planned with `plan`. With grouping sets, one aggregation per
-    * set reads a shared evaluation of the input, and a union combines them. A correlated scalar
+    * selecting `selected`, whose input is planned with `plan`. With grouping sets, one aggregation
+    * per set reads a shared evaluation of the input, and a union combines them. A correlated scalar
     * subquery (or EXISTS) in a select item is a left join over the aggregation's output
     * (`rewriteSubqueries`), so that its outer references read the group's keys, NULL in a grouping
     * set without them; `filter` plans the subquery's conditions
     */
   private[engine] def aggregation[P](
       input: Relation,
-      items: Option[List[Attribute]],
+      selected: Option[List[Attribute]],
       defaultItems: Boolean,
       plan: Relation => P,
       filter: Filter => P,
@@ -57,7 +62,26 @@ trait PlannerAggregations:
           (Some(g), Some(cond))
         case _ =>
           (None, None)
-    val source           = groupBy.map(_.child).getOrElse(input)
+    // A star over groups that are only shown is their keys and samples, not their rows
+    val isPreview =
+      groupBy.exists(_.isPreview) && selected.forall(_.exists(_.isInstanceOf[AllColumns]))
+    val items =
+      if isPreview then
+        selected
+      else
+        groupBy.fold(selected)(g => selected.map(GroupedRows.expandStars(_, g, exprName)))
+    // A `group by` without a selection, or one with `_`, returns the rows of each group. Their
+    // order also matters to the lists of columns and to aggregates such as string_agg
+    val rowsOf =
+      if (defaultItems && items.isEmpty) || isPreview ||
+        (items.getOrElse(Nil) ++ having).exists(GroupedRows.readsRowList)
+      then
+        groupBy.map(g => GroupedRows.sourceOf(g.child))
+      else if groupBy.exists(g => readsOrder(items.getOrElse(Nil) ++ having, g)) then
+        groupBy.map(g => GroupedRows.sourceOf(g.child)).filter(_.order.nonEmpty)
+      else
+        None
+    val source           = rowsOf.map(_.child).orElse(groupBy.map(_.child)).getOrElse(input)
     val hiddenSeqAtStart = hiddenSeq
     // A filter `key in (subquery)` whose subquery aggregates the same input: the input is planned
     // without it, and the groups are filtered instead (`share_in_subquery_groups`)
@@ -71,7 +95,7 @@ trait PlannerAggregations:
     // An IN subquery grouping one of the input's tables by the join key: the table is replaced by
     // the subquery's groups, whose totals the aggregation merges (`reuse_in_subquery_aggregates`)
     val reused =
-      if inShare.isEmpty && enabled(Optimization.ReuseInSubqueryAggregates) then
+      if inShare.isEmpty && rowsOf.isEmpty && enabled(Optimization.ReuseInSubqueryAggregates) then
         for
           g   <- groupBy
           its <- items
@@ -102,7 +126,12 @@ trait PlannerAggregations:
     val inOp                    = builder.op(in)
     val scope                   = BindScope(inOp.schema)
     val binder                  = Binder(this, scope)
-    val (keyDefs, groupingSets) = expandGroupingSets(groupBy.map(_.groupingKeys).getOrElse(Nil))
+    val (keyDefs, expandedSets) = expandGroupingSets(groupBy.map(_.groupingKeys).getOrElse(Nil))
+    val groupingSets            =
+      if groupBy.exists(_.distinct) then
+        expandedSets.map(_.distinct)
+      else
+        expandedSets
     // Grouping keys; `group by 1` and `group by <select alias>` refer to select items
     val baseKeyExprs =
       keyDefs
@@ -149,23 +178,35 @@ trait PlannerAggregations:
       scope,
       keyExprs.map(_._1),
       keyExprs.map(_._2),
-      groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size)
+      groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size),
+      // SQL rejects a column outside aggregates; flow takes an arbitrary value, except for a
+      // HAVING without GROUP BY
+      strict = sqlNames || groupBy.exists(_.groupingKeys.isEmpty),
+      keySources =
+        if groupingSets.isDefined then
+          // An ordinal key (`1`) names a select item, not the literal
+          keyDefs
+            .map { k =>
+              k.child match
+                case _: LongLiteral if items.isDefined =>
+                  ""
+                case other =>
+                  SourceKey.of(other)
+            }
+            .toIndexedSeq
+        else
+          IndexedSeq.empty
+      ,
+      groupedRow = rowsOf.map(r =>
+        r.joinRow.foreach(GroupedRows.checkFieldNames(_, SourceLocation.NoSourceLocation))
+        groupedRow(inOp.schema, r.joinRow.toList.flatMap(_.inputs.map(_.name)))
+      ),
+      listOrder = sortKeys(binder, rowsOf.toList.flatMap(_.order), inOp.schema)
     )
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {
-      // GroupBy without a selection: keys, then an arbitrary value of every input column
-      val keyItems =
-        baseKeyExprs
-          .indices
-          .map(i =>
-            SingleColumn(
-              NameExpr.fromString(baseKeyExprs(i)._1),
-              UnquotedIdentifier(baseKeyExprs(i)._1, NoSpan),
-              NoSpan
-            )
-          )
-          .toList
-      keyItems
+      // GroupBy without a selection: the keys, then the rows of the group
+      List(AllColumns(Wildcard(NoSpan), None, NoSpan))
     }
     // Bind select items in aggregation mode
     def bindSelectItems(
@@ -179,14 +220,65 @@ trait PlannerAggregations:
           baseKeyExprs
             .indices
             .foreach(i =>
-              boundItems +=
-                ((aggCtx.keyRef(i), Field(baseKeyExprs(i)._1, baseKeyExprs(i)._2.ptype)))
+              boundItems += (
+                (
+                  aggCtx.keyRef(i),
+                  Field(
+                    baseKeyExprs(i)._1,
+                    baseKeyExprs(i)._2.ptype,
+                    variant = aggCtx.variantAt(aggCtx.keyRef(i)),
+                    narrow = aggCtx.narrowAt(aggCtx.keyRef(i))
+                  )
+                )
+              )
             )
+        case s: SingleColumn if sqlStarQualifier(s.expr).isDefined =>
+          // SQL's `select *` (or `t.*`) over a grouping: each column must be a group key
+          val qualifier = sqlStarQualifier(s.expr).get
+          val scope     = aggCtx.input
+          qualifier.foreach { q =>
+            if !scope.schema.fields.exists(_.qualifiers.exists(_.equalsIgnoreCase(q))) then
+              throw ColumnNotFound(s"Table not found: ${q}")
+          }
+          scope
+            .schema
+            .fields
+            .zipWithIndex
+            .foreach { (f, i) =>
+              starName(f, qualifier).foreach { name =>
+                val k = aggCtx
+                  .keys
+                  .indexWhere {
+                    case c: ColRef =>
+                      c.index == scope.offset + i
+                    case _ =>
+                      false
+                  }
+                if k < 0 then
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(
+                      s"Column ${name} must appear in the GROUP BY clause or be used in an aggregate function"
+                    )
+                boundItems += ((aggCtx.keyRef(k), f.withName(name)))
+              }
+            }
         case attr =>
           val e = b.bind(attr)
-          boundItems += ((e, Field(nameOf(attr), e.ptype)))
+          boundItems += (
+            (
+              e,
+              Field(
+                nameOf(attr),
+                e.ptype,
+                variant = aggCtx.variantAt(e),
+                narrow = aggCtx.narrowAt(e)
+              )
+            )
+          )
       }
       boundItems.toIndexedSeq
+    end bindSelectItems
     val hasWindow = selectItems.exists(a => Binder.containsWindow(a))
     val saved     = windowCollector
     // Window functions over aggregated rows: the first pass registers window calls (and the
@@ -222,21 +314,29 @@ trait PlannerAggregations:
       finally
         windowCollector = saved
     val extraItems = mutable.ArrayBuffer.empty[(VExpr, Field)]
-    if defaultItems && items.isEmpty then
-      // arbitrary(c) for every input column
-      inOp
-        .schema
-        .fields
-        .indices
-        .foreach { i =>
-          val f = inOp.schema(i)
-          if !isHidden(f) then
-            val c = ColRef(i, f.ptype, f.name)
-            val e = aggCtx.addCall(
-              AggCall("arbitrary", Seq(c), distinct = false, filter = None, f.ptype)
-            )
-            extraItems += ((e, Field(s"arbitrary(${f.name})", f.ptype)))
-        }
+    if isPreview && rowsOf.isDefined then
+      val shown                   = inOp.schema.fields.zipWithIndex.filterNot((f, _) => isHidden(f))
+      val inputs                  = rowsOf.toList.flatMap(_.joinRow).flatMap(_.inputs.map(_.name))
+      def label(f: Field): String =
+        val isUnique = shown.count(_._1.name.equalsIgnoreCase(f.name)) == 1
+        inputs
+          .find(n => !isUnique && f.qualifiers.exists(_.equalsIgnoreCase(n)))
+          .fold(f.name)(n => s"${n}.${f.name}")
+      shown.foreach { (f, i) =>
+        val e = aggCtx.addCall(
+          AggCall(
+            "arbitrary",
+            Seq(ColRef(i, f.ptype, f.name)),
+            distinct = false,
+            filter = None,
+            f.ptype
+          )
+        )
+        extraItems +=
+          ((e, Field(s"arbitrary(${label(f)})", f.ptype, variant = f.variant, narrow = f.narrow)))
+      }
+    else if items.isEmpty then
+      aggCtx.rows.foreach(list => extraItems += ((list, Field(GroupedRows.ColumnName, list.ptype))))
     // The groups, computed at plan time when scalar subqueries of the condition total them
     // (`having_totals_from_groups`), with the number of calls they compute
     val computedGroups =
@@ -454,6 +554,91 @@ trait PlannerAggregations:
         None
 
   /**
+    * Whether any of `exprs` over the groups of `g` may depend on the order of the rows in each: it
+    * has a column list, or an aggregate that follows the order
+    */
+  private def readsOrder(exprs: Seq[Expression], g: GroupBy): Boolean =
+    lazy val keys = GroupedRows.keysOf(g.groupingKeys).map(k => (k, SourceKey.of(k.child)))
+    def isKey(x: Expression): Boolean =
+      lazy val source = SourceKey.of(x)
+      keys.exists { (k, keySource) =>
+        keySource == source || (
+          x match
+            case i: Identifier =>
+              k.name.leafName.equalsIgnoreCase(i.leafName)
+            case _ =>
+              false
+        )
+      }
+    def reads(x: Expression): Boolean =
+      x match
+        case s: InterpolatedString if Binder.isSqlTemplate(s) =>
+          s.parts
+            .exists {
+              case p: StringPart =>
+                """(\w+)\s*\(""".r.findAllMatchIn(p.value).exists(m => followsOrder(m.group(1)))
+              case _ =>
+                false
+            } || (!SqlGenerator.isAggregateCall(s) && s.parts.exists(reads))
+        case f: FunctionApply =>
+          val isCall = f.base.isInstanceOf[Identifier]
+          (isCall && followsOrder(f.base.asInstanceOf[Identifier].leafName)) || (
+            !SqlGenerator.isAggregateCall(f) && (
+              (
+                if isCall then
+                  Nil
+                else
+                  List(f.base)
+              ) ++ f.args.map(_.value)
+            ).exists(reads)
+          )
+        case _ if isKey(x) || SqlGenerator.isAggregateCall(x) =>
+          false
+        case c: SingleColumn =>
+          reads(c.expr)
+        case a: Alias =>
+          reads(a.expr)
+        case _: Identifier | _: DotRef =>
+          true
+        case _: SubQueryExpression =>
+          false
+        case other =>
+          other.children.exists(reads)
+    exprs.exists(reads)
+
+  end readsOrder
+
+  /**
+    * A row of `schema` as a struct of its columns or, with the names of the inputs of a join, of a
+    * struct per input
+    */
+  private def groupedRow(schema: Schema, joinInputs: List[String]): VExpr =
+    def struct(fields: Seq[(String, VExpr)]): VExpr =
+      val names = fields.map(_._1).toList
+      RowFns(
+        "struct",
+        fields.map(_._2),
+        PType.StructT(names.zip(fields.map(_._2.ptype))),
+        nullSafe = true
+      )("struct", names)
+    def columns(p: Field => Boolean): Seq[(String, VExpr)] = schema
+      .fields
+      .zipWithIndex
+      .collect {
+        case (f, i) if !isHidden(f) && p(f) =>
+          f.name -> ColRef(i, f.ptype, f.name)
+      }
+    def isOf(f: Field, input: String) = f.qualifiers.exists(_.equalsIgnoreCase(input))
+    if joinInputs.isEmpty then
+      struct(columns(_ => true))
+    else
+      struct(
+        joinInputs.map(n => n -> struct(columns(isOf(_, n)))) ++
+          // Columns that operators after the join added
+          columns(f => !joinInputs.exists(isOf(f, _)))
+      )
+
+  /**
     * The groups of an aggregation whose input has a filter `target in (sub)` ([[inSubqueryShare]]),
     * where `target` is a grouping key: the groups of the input without the filter (`in`), computed
     * at plan time, which `sub`'s aggregations of the same input merge ([[groupsFromShared]]), then
@@ -607,7 +792,7 @@ trait PlannerAggregations:
     val numKeys        = aggCtx.keys.size
     // Whether the value of a subquery over the aggregation's input totals over its groups
     def totalsOverGroups(item: Attribute): Boolean =
-      val ctx = AggContext(aggCtx.input, aggCtx.keyNames, aggCtx.keys, aggCtx.groupingId)
+      val ctx = aggCtx.fresh
       try
         val value = Binder(this, BindScope(ctx.outputSchema), Some(ctx)).bind(item)
         val refs  = mutable.BitSet.empty
@@ -877,5 +1062,19 @@ trait PlannerAggregations:
       builder.project(agg, keyExprs ++ callExprs, out)
 
   end groupByVaryingKeys
+
+  /** The qualifier of SQL's `*` (None) or `t.*` (Some(t)) select item, if `e` is one */
+  private def sqlStarQualifier(e: Expression): Option[Option[String]] =
+    e match
+      case d: DotRef if d.name.isInstanceOf[Wildcard] =>
+        d.qualifier match
+          case i: Identifier =>
+            Some(Some(i.leafName))
+          case _ =>
+            None
+      case other if isStar(other) =>
+        Some(None)
+      case _ =>
+        None
 
 end PlannerAggregations

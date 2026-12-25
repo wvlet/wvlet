@@ -43,9 +43,4 @@ case class QueryResult(
 
 case class Column(name: String, typeName: String)
 
-case class QueryError(
-    statusCode: StatusCode,
-    message: String,
-    sourceLocation: SourceLocation,
-    stackTrace: Option[Throwable]
-)
+case class QueryError(statusCode: StatusCode, message: String, sourceLocation: SourceLocation)

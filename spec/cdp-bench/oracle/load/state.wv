@@ -1,0 +1,7 @@
+-- Empty state tables before the first epoch
+create table journey_state;
+create table intents;
+create table audience_members;
+create table audience_changes;
+create table recovery_state;
+create table recovery_intents;

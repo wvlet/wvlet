@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.uni.log.LogSupport
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import scala.util.control.NonFatal
 
 /** The lifecycle point a [[QueryEvent]] reports */
@@ -25,6 +27,10 @@ enum QueryEventType:
   * A query lifecycle event. Every query gets one CREATED and one COMPLETED event; STARTED is
   * skipped for a query cancelled while queued.
   *
+  * @param user
+  *   The user the query ran as
+  * @param org
+  *   The org of that user
   * @param query
   *   The query text, on CREATED only
   * @param queuedMillis
@@ -35,6 +41,21 @@ enum QueryEventType:
   *   Rows of the final tabular result, on a FINISHED query that returns one
   * @param hasMoreRows
   *   The query stopped early: its result has more than `resultRows` rows
+  * @param native
+  *   The query came over the native protocol (`POST /v1/statement`)
+  * @param admin
+  *   The user is a server admin principal
+  * @param queue
+  *   The queue the query was submitted to
+  * @param target
+  *   Where its queue sends it ([[wvlet.lang.api.v1.job.JobInfo.target]]); None for this server
+  * @param language
+  *   The language of a query that `query` holds in full, set only on CREATED: the whole text ran,
+  *   and no credentials were redacted
+  * @param debugRun
+  *   Whether the query's `test` expressions are evaluated
+  * @param clusterQueries
+  *   What ran on the server's cluster and how it ended, on COMPLETED only
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -52,7 +73,16 @@ case class QueryEvent(
     resultRows: Option[Int] = None,
     hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
-    query: Option[String] = None
+    query: Option[String] = None,
+    user: Option[String] = None,
+    org: Option[String] = None,
+    native: Boolean = false,
+    admin: Boolean = false,
+    queue: Option[String] = None,
+    target: Option[String] = None,
+    language: Option[String] = None,
+    debugRun: Boolean = true,
+    clusterQueries: Seq[ClusterQuery] = Nil
 )
 
 /**
@@ -64,38 +94,99 @@ trait QueryEventListener extends AutoCloseable:
   def onEvent(event: QueryEvent): Unit
   override def close(): Unit = ()
 
+object QueryEvent:
+  /** Notable tasks kept per cluster stage in the event log and the job history */
+  val MaxNotableTasks: Int = 5
+
 object QueryEventListener:
   /** Drops every event */
   val noOp: QueryEventListener = (_: QueryEvent) => ()
+
+  /**
+    * Sends each event to every listener in order. One listener's failure is logged and doesn't keep
+    * the event from the others
+    */
+  def all(listeners: QueryEventListener*): QueryEventListener =
+    new QueryEventListener with LogSupport:
+      override def onEvent(event: QueryEvent): Unit = listeners.foreach { l =>
+        try
+          l.onEvent(event)
+        catch
+          case NonFatal(e) =>
+            warn(s"Query event listener failed on ${event.eventType}: ${e.getMessage}")
+      }
+
+      override def close(): Unit = listeners.foreach { l =>
+        try
+          l.close()
+        catch
+          case NonFatal(e) =>
+            warn(s"Query event listener failed to close: ${e.getMessage}")
+      }
+
+/**
+  * Passes on the events of `users` only for queries that failed or were cancelled, once they ended.
+  * What these users ran successfully, or were running when the server stopped, leaves no event
+  */
+class UnrecordedUsers(users: Set[String], next: QueryEventListener) extends QueryEventListener:
+  private val held = ConcurrentHashMap[String, Seq[QueryEvent]]()
+
+  override def onEvent(event: QueryEvent): Unit =
+    if !event.user.exists(users.contains) then
+      next.onEvent(event)
+    else if event.eventType != QueryEventType.COMPLETED then
+      held.merge(event.queryId, Seq(event), _ ++ _)
+    else
+      val before = Option(held.remove(event.queryId)).getOrElse(Nil)
+      if event.status != QueryStatus.FINISHED then
+        (before :+ event).foreach(next.onEvent)
+
+  override def close(): Unit = next.close()
+
+end UnrecordedUsers
 
 /**
   * Appends each event as one JSON line to `<folder>/query-events-yyyy-MM-dd.jsonl`, starting a new
   * file per UTC day.
   */
 class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with LogSupport:
-  private val weaver  = Weaver.of[QueryEvent]
-  private val dayFmt  = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
-  private var day     = ""
-  private var current = Option.empty[BufferedWriter]
-  private var closed  = false
+  private val weaver = Weaver.of[QueryEvent]
+  private val out    = DailyJsonLines(folder, "query-events")
 
-  /** The file today's events go to */
-  def fileOf(at: Instant): File = File(folder, s"query-events-${dayFmt.format(at)}.jsonl")
+  /** The file the events of `at`'s day go to */
+  def fileOf(at: Instant): File = out.fileOf(at)
 
   override def onEvent(event: QueryEvent): Unit =
     debug(
       s"Query ${event.queryId} ${event.eventType}: ${event.status}" +
         event.errorMessage.map(m => s" (${m})").getOrElse("")
     )
-    val line = weaver.toJson(event)
-    synchronized {
-      // Events of queries still finishing at shutdown are dropped, not written to a reopened file
-      if !closed then
-        val w = writerFor(Instant.now())
-        w.write(line)
-        w.newLine()
-        w.flush()
-    }
+    out.append(weaver.toJson(event))
+
+  override def close(): Unit = out.close()
+
+end JsonLinesQueryEventLogger
+
+/**
+  * Appends lines to `<folder>/<prefix>-yyyy-MM-dd.jsonl`, starting a new file per UTC day. Lines
+  * appended after [[close]] are dropped, so events still arriving at shutdown don't reopen a file.
+  */
+class DailyJsonLines(folder: String, prefix: String) extends AutoCloseable with LogSupport:
+  private val dayFmt  = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
+  private var day     = ""
+  private var current = Option.empty[BufferedWriter]
+  private var closed  = false
+
+  /** The file the lines of `at`'s day go to */
+  def fileOf(at: Instant): File = File(folder, s"${prefix}-${dayFmt.format(at)}.jsonl")
+
+  def append(line: String): Unit = synchronized {
+    if !closed then
+      val w = writerFor(Instant.now())
+      w.write(line)
+      w.newLine()
+      w.flush()
+  }
 
   private def writerFor(now: Instant): BufferedWriter =
     val today = dayFmt.format(now)
@@ -118,7 +209,7 @@ class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with 
       w.close()
     catch
       case NonFatal(e) =>
-        warn(s"Failed to close the query event log: ${e.getMessage}")
+        warn(s"Failed to close ${prefix} log: ${e.getMessage}")
 
   override def close(): Unit = synchronized {
     closed = true
@@ -126,4 +217,4 @@ class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with 
     current = None
   }
 
-end JsonLinesQueryEventLogger
+end DailyJsonLines

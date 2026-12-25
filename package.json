@@ -8,22 +8,21 @@
     "build-ui": "pnpm --filter wvlet-ui-main run build",
     "playground": "pnpm --filter wvlet-ui-playground run dev",
     "build-playground": "pnpm --filter wvlet-ui-playground run build",
+    "build-runner": "pnpm --filter wvlet-ui-docs-runner run build",
     "build-vscode-extension": "pnpm --filter wvlet run package"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "^1.32.0",
     "apache-arrow": "^21.2.0",
-    "koffi": "^3.3.4",
-    "monaco-editor": "^0.57.0",
-    "rollup": "^4.68.8"
+    "koffi": "^3.5.1",
+    "rollup": "^4.71.0"
   },
   "devDependencies": {
-    "@rollup/plugin-replace": "^6.0.3",
+    "@rollup/plugin-replace": "^6.1.0",
     "esbuild": "^0.28.2",
-    "jsdom": "31.0.1",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.8",
-    "vite-plugin-monaco-editor": "^1.1.0"
+    "jsdom": "31.3.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.2"
   },
   "optionalDependencies": {
     "lightningcss-linux-x64-gnu": "^1.33.0"

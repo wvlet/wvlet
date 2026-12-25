@@ -84,7 +84,7 @@ class SubstringInListTest extends UniTest:
 
   test("keep the signature of the plain IN list") {
     val plain = InList(substring(1, 2), Set("13"), false, false)
-    plain.copy(substringRegions = true).sig shouldBe plain.sig
+    plain.copy(substringRegions = true).display shouldBe plain.display
   }
 
 end SubstringInListTest

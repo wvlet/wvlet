@@ -1,0 +1,4 @@
+-- L0 and B: every product's current version from all landed rows
+flow cdp_product_catalog_full = {
+  stage publish_catalog = from cdp_current_products save to cdp.main.product_catalog
+}

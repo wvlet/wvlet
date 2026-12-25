@@ -46,10 +46,51 @@ import wvlet.uni.log.LogSupport
   * @param sourceFile
   */
 object DataTypeParser extends LogSupport:
+
+  /**
+    * Parse a type name reported by a SQL engine or written in SQL, e.g. a catalog column type.
+    * SQL-only names such as `interval` map to their Wvlet types
+    */
   def parse(str: String): DataType = DataTypeParser(WvletScanner(SourceFile.fromWvletString(str)))
     .parse()
 
-  def parse(str: String, typeParams: List[DataType]): DataType = toDataType(str, typeParams)
+  /**
+    * The type of a result column that a SQL engine reports, where a struct is a record, as in the
+    * results of the Wvlet engine
+    */
+  def parseResultType(str: String): DataType =
+    def structsAsRecords(t: DataType): DataType =
+      t match
+        case NamedType(name, tpe) =>
+          NamedType(name, structsAsRecords(tpe))
+        case ArrayType(elem) =>
+          ArrayType(structsAsRecords(elem))
+        case FixedSizeArrayType(elem, size) =>
+          FixedSizeArrayType(structsAsRecords(elem), size)
+        case MapType(k, v) =>
+          MapType(structsAsRecords(k), structsAsRecords(v))
+        case g: GenericType if isStruct(g.typeName.name) =>
+          DataType.RecordType(g.typeParams.map(structsAsRecords))
+        case other =>
+          other
+    structsAsRecords(DataType.parse(str))
+
+  private def isStruct(typeName: String): Boolean = typeName == "struct" || typeName == "row"
+
+  /**
+    * Parse a type name written in a .wv source, where SQL-only names such as `interval` are not
+    * type names
+    */
+  def parseWvlet(str: String): DataType = DataTypeParser(
+    WvletScanner(SourceFile.fromWvletString(str)),
+    sqlNames = false
+  ).parse()
+
+  def parse(str: String, typeParams: List[DataType]): DataType = toDataType(
+    str,
+    typeParams,
+    sqlNames = false
+  )
 
   /**
     * Build a type from a SQL type name, keeping element type names as written (e.g. `BIGINT` in
@@ -58,8 +99,32 @@ object DataTypeParser extends LogSupport:
   def parseSqlType(str: String, typeParams: List[DataType]): DataType = toDataType(
     str,
     typeParams,
-    resolvePrimitiveParams = false
+    resolvePrimitiveParams = false,
+    sqlNames = true
   )
+
+  /** SQL type names that Wvlet spells differently */
+  private val sqlTypeAliases: Map[String, DataType] = Map(
+    "interval" -> DataType.DurationType,
+    // Other names of DuckDB and PostgreSQL for the same types
+    "float4"   -> DataType.RealType,
+    "float8"   -> DataType.DoubleType,
+    "int1"     -> DataType.ByteType,
+    "int2"     -> DataType.ShortType,
+    "int4"     -> DataType.IntType,
+    "int8"     -> DataType.LongType,
+    "signed"   -> DataType.IntType,
+    "integral" -> DataType.IntType,
+    "int16"    -> DataType.ShortType,
+    "oid"      -> DataType.LongType,
+    "bool"     -> DataType.BooleanType,
+    "logical"  -> DataType.BooleanType,
+    "text"     -> DataType.StringType,
+    "bpchar"   -> DataType.StringType,
+    "datetime" -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
+  )
+
+  private def isSqlTypeAlias(name: String): Boolean = sqlTypeAliases.contains(name)
 
   private def unexpected(msg: String): WvletLangException = StatusCode
     .SYNTAX_ERROR
@@ -80,7 +145,8 @@ object DataTypeParser extends LogSupport:
   private def toDataType(
       typeName: String,
       params: List[DataType],
-      resolvePrimitiveParams: Boolean = true
+      resolvePrimitiveParams: Boolean = true,
+      sqlNames: Boolean
   ): DataType =
     def elem(p: DataType): DataType =
       if resolvePrimitiveParams then
@@ -93,21 +159,32 @@ object DataTypeParser extends LogSupport:
     typeName.toLowerCase match
       case p if params.isEmpty && DataType.isPrimitiveTypeName(p) =>
         DataType.getPrimitiveType(p)
+      case p if sqlNames && isSqlTypeAlias(p) =>
+        sqlTypeAliases(p)
       case "varchar" if params.size <= 1 =>
         if params.isEmpty then
           DataType.getPrimitiveType("varchar")
         else
           VarcharType(params.headOption)
+      case "time" if params.size <= 1 =>
+        TimestampType(TimestampField.TIME, withTimeZone = false, params.headOption)
       case "array" if params.size == 1 =>
         ArrayType(elem(params(0)))
       case "map" if params.size == 2 =>
         MapType(elem(params(0)), elem(params(1)))
-      case "decimal" =>
+      case "decimal" | "numeric" =>
         if params.size == 0 then
           // Use the default precision and scale of DuckDb
           DecimalType(IntConstant(18), IntConstant(3))
+        else if params.size == 1 then
+          // decimal(p) has scale 0 in Trino and DuckDB
+          params(0) match
+            case p: TypeParameter =>
+              DecimalType(p, IntConstant(0))
+            case _ =>
+              throw unexpected(s"Invalid decimal type parameters: ${params}")
         else if params.size != 2 then
-          throw unexpected(s"decimal type requires two parameters: ${params}")
+          throw unexpected(s"decimal type requires one or two parameters: ${params}")
         else
           (params(0), params(1)) match
             case (p: TypeParameter, s: TypeParameter) =>
@@ -116,12 +193,13 @@ object DataTypeParser extends LogSupport:
               throw unexpected(s"Invalid decimal type parameters: ${params}")
       case _ =>
         GenericType(Name.typeName(typeName), params)
+    end match
 
   end toDataType
 
 end DataTypeParser
 
-class DataTypeParser(scanner: WvletScanner) extends LogSupport:
+class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends LogSupport:
   import DataTypeParser.*
 
   private def consume(expected: WvletToken): TokenData[WvletToken] =
@@ -147,53 +225,81 @@ class DataTypeParser(scanner: WvletScanner) extends LogSupport:
     t.token match
       case WvletToken.NULL =>
         consume(WvletToken.NULL)
-        NullType
+        arraysOf(NullType)
       case l if l.isStringLiteral && t.str.toLowerCase == "null" =>
         consumeToken()
-        NullType
+        arraysOf(NullType)
       case token if token.isIdentifier || token.isKeyword =>
-        val id       = consume(t.token)
-        val typeName = id.str.toLowerCase
-        typeName match
-          case "timestamp" =>
-            timestampType(TimestampField.TIMESTAMP)
-          case "time" =>
-            timestampType(TimestampField.TIME)
-          case other =>
-            var params: List[DataType] = Nil
-            val tt                     = scanner.lookAhead()
-            tt.token match
-              case WvletToken.L_PAREN =>
-                consume(WvletToken.L_PAREN)
-                params = typeParams()
-                consume(WvletToken.R_PAREN)
-                toDataType(typeName, params)
-              case WvletToken.L_BRACKET =>
-                // duckdb list types: integer[], varchar[], ...
-                consume(WvletToken.L_BRACKET)
-                val t2 = scanner.lookAhead()
-                t2.token match
-                  case WvletToken.R_BRACKET =>
-                    consume(WvletToken.R_BRACKET)
-                    ArrayType(toDataType(typeName, Nil))
-                  case WvletToken.IDENTIFIER =>
-                    consume(WvletToken.IDENTIFIER)
-                    consume(WvletToken.R_BRACKET)
-                    ArrayType(toDataType(typeName, Nil))
-                  case WvletToken.INTEGER_LITERAL =>
-                    val size = consume(WvletToken.INTEGER_LITERAL)
-                    consume(WvletToken.R_BRACKET)
-                    FixedSizeArrayType(toDataType(typeName, Nil), size.str.toInt)
-                  case _ =>
-                    throw unexpected(s"Unexpected token ${t2}")
-              case _ => // do nothing
-                toDataType(typeName, params)
-        end match
+        dataTypeOf(consumeToken().str)
       case _ =>
         throw unexpected(s"Unexpected token ${t}")
-    end match
 
-  end dataType
+  /** The type that starts with the name `str`, which is consumed */
+  private def dataTypeOf(str: String): DataType =
+    val typeName = str.toLowerCase
+    val tpe      =
+      typeName match
+        case "timestamp" =>
+          timestampType(TimestampField.TIMESTAMP)
+        case "time" =>
+          timestampType(TimestampField.TIME)
+        case _ if scanner.lookAhead().token == WvletToken.L_PAREN =>
+          consume(WvletToken.L_PAREN)
+          val params =
+            if isStruct(typeName) then
+              typeParams(() => structField())
+            else
+              typeParams(() => typeParam())
+          consume(WvletToken.R_PAREN)
+          toDataType(typeName, params, sqlNames = sqlNames)
+        case _ =>
+          toDataType(typeName, Nil, sqlNames = sqlNames)
+    arraysOf(tpe)
+
+  /** DuckDB's list and array types of `elem`: integer[], decimal(10,2)[3], struct(k integer)[][] */
+  @scala.annotation.tailrec
+  private def arraysOf(elem: DataType): DataType =
+    if scanner.lookAhead().token != WvletToken.L_BRACKET then
+      elem
+    else
+      consume(WvletToken.L_BRACKET)
+      val t = scanner.lookAhead()
+      t.token match
+        case WvletToken.R_BRACKET =>
+          consume(WvletToken.R_BRACKET)
+          arraysOf(ArrayType(elem))
+        case WvletToken.IDENTIFIER =>
+          consume(WvletToken.IDENTIFIER)
+          consume(WvletToken.R_BRACKET)
+          arraysOf(ArrayType(elem))
+        case WvletToken.INTEGER_LITERAL =>
+          val size = consume(WvletToken.INTEGER_LITERAL)
+          consume(WvletToken.R_BRACKET)
+          arraysOf(FixedSizeArrayType(elem, size.str.toInt))
+        case _ =>
+          throw unexpected(s"Unexpected token ${t}")
+
+  /** A field of a struct type: `k varchar`, `"k" varchar`, or the type alone */
+  private def structField(): DataType =
+    val t        = scanner.lookAhead()
+    val isQuoted = t.token.isStringLiteral
+    if isQuoted || t.token.isIdentifier || t.token.isKeyword then
+      consumeToken()
+      val next       = scanner.lookAhead()
+      val startsType = next.token.isStringLiteral || next.token.isIdentifier || next.token.isKeyword
+      if startsType && !isZoneOption(next) then
+        NamedType(Name.termName(t.str), dataType())
+      else if isQuoted && t.str.equalsIgnoreCase("null") then
+        // DuckDB quotes the type of NULL
+        arraysOf(NullType)
+      else
+        dataTypeOf(t.str)
+    else
+      typeParam()
+
+  /** The start of `with time zone` or `without time zone` */
+  private def isZoneOption(t: TokenData[WvletToken]): Boolean =
+    t.str.equalsIgnoreCase("with") || t.str.equalsIgnoreCase("without")
 
   def timestampType(timestampField: TimestampField): TimestampType =
     val precision: Option[DataType] =
@@ -207,28 +313,23 @@ class DataTypeParser(scanner: WvletScanner) extends LogSupport:
           None
 
     val withTimeZone: Boolean =
+      // SQL engines also write the type in upper case
       val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.WITH =>
-          consume(WvletToken.WITH)
-          consumeIdentifier("time")
-          consumeIdentifier("zone")
-          true
-        case WvletToken.IDENTIFIER if t.str == "without" =>
-          consume(WvletToken.IDENTIFIER)
-          consumeIdentifier("time")
-          consumeIdentifier("zone")
-          false
-        case _ =>
-          false
+      if isZoneOption(t) then
+        consumeToken()
+        consumeIdentifier("time")
+        consumeIdentifier("zone")
+        t.str.equalsIgnoreCase("with")
+      else
+        false
     TimestampType(timestampField, withTimeZone, precision)
 
   end timestampType
 
-  def typeParams(): List[DataType] =
+  def typeParams(param: () => DataType = () => typeParam()): List[DataType] =
     val params = List.newBuilder[DataType]
     while !scanner.lookAhead().token.isRightParenOrBracket do
-      params += typeParam()
+      params += param()
       if scanner.lookAhead().token == WvletToken.COMMA then
         consume(WvletToken.COMMA)
     params.result()
@@ -248,7 +349,9 @@ class DataTypeParser(scanner: WvletScanner) extends LogSupport:
         val paramName = ts.str.toLowerCase
         val paramType = dataType()
         NamedType(Name.termName(paramName), paramType)
-      case WvletToken.IDENTIFIER if !DataType.isKnownTypeName(t.str.toLowerCase) =>
+      case WvletToken.IDENTIFIER
+          if !DataType.isKnownTypeName(t.str.toLowerCase) &&
+            !(sqlNames && isSqlTypeAlias(t.str.toLowerCase)) =>
         val id = consume(WvletToken.IDENTIFIER)
         TypeVariable(Name.typeName(id.str.trim))
       case _ =>

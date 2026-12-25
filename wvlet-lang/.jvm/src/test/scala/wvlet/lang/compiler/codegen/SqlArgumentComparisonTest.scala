@@ -127,7 +127,12 @@ class SqlArgumentComparisonTest extends UniTest:
       val wv = normalized(
         fromWv("from t\nagg count_if(x = 'F') as a, count(distinct x = 'F') as b", db)
       )
-      wv shouldContain "count_if(x = 'F')"
+      wv shouldContain (
+        if db == DBType.DuckDB then
+          "count(case when x = 'F' then 1 end)"
+        else
+          "count_if(x = 'F')"
+      )
       wv.replace("(distinct ", "( distinct ") shouldContain "distinct x = 'F'"
   }
 

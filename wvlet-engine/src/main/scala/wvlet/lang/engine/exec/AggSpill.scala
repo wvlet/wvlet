@@ -33,6 +33,9 @@ import scala.collection.mutable
   * to estimated bytes seen so far (shared strings encode in full). Holders that can spill see that
   * memory and spill sooner; the number of chunks in flight stays `runner.parallelism`, since
   * `parallelism / footprint` made TPC-DS q67 1.11-1.15x slower (SF10, 256 MB threshold)
+  *
+  * With `partials`, a chunk in which at most [[SpilledPartials.MaxRatio]] of the rows have distinct
+  * keys is merged before it is routed
   */
 final class AggSpillRouter(
     schema: Schema,
@@ -41,7 +44,8 @@ final class AggSpillRouter(
     memory: MemoryContext,
     runner: TaskRunner,
     seed: Int = 0,
-    countCopies: Boolean = false
+    countCopies: Boolean = false,
+    partials: Option[SpilledPartials] = None
 ):
   import AggSpillRouter.Block
 
@@ -80,7 +84,7 @@ final class AggSpillRouter(
         chunkMemory.reserve(((footprint - 1) * chunkSize).toLong)
       val bs = chunk.toIndexedSeq
       val h  = runner.submit(() =>
-        AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings)
+        AggSpillRouter.route(schema, keys, longDecimalKeys, bs, seed, space.latin1Strings, partials)
       )
       inFlight.enqueue((h, chunkMemory, chunkSize))
       chunk = mutable.ArrayBuffer.empty[Batch]
@@ -160,15 +164,34 @@ object AggSpillRouter:
       longDecimalKeys: Boolean,
       batches: IndexedSeq[Batch],
       seed: Int,
-      latin1Strings: Boolean
+      latin1Strings: Boolean,
+      partials: Option[SpilledPartials]
   ): Array[Block] =
-    val parts  = AggSpill.Partitions
-    val hasher = GroupTable(keys.map(_.ptype), 0, longDecimalKeys)
-    val pieces = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
-    batches.foreach { deferred =>
-      val c = deferred.compact()
+    val parts                          = AggSpill.Partitions
+    val hasher                         = GroupTable(keys.map(_.ptype), 0, longDecimalKeys)
+    val pieces                         = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
+    def hashesOf(c: Batch): Array[Int] = hasher.keyHashes(keys.map(_.eval(c)).toArray, c.size)
+    // The rows to route with their key hashes. Unless they may merge, each batch is gathered and
+    // hashed only when its turn comes
+    val inputs: Iterator[(Batch, Array[Int])] =
+      partials match
+        case Some(p) if batches.map(_.size.toLong).sum >= SpilledPartials.MinRows =>
+          val rows   = batches.map(_.compact())
+          val hashes = rows.map(hashesOf)
+          val groups = SpilledPartials.distinctHashes(hashes)
+          if groups <= SpilledPartials.MaxRatio * rows.map(_.size.toLong).sum then
+            p.merge(rows, groups.toInt).iterator.map(b => b -> hashesOf(b))
+          else
+            rows.iterator.zip(hashes)
+        case _ =>
+          batches
+            .iterator
+            .map { b =>
+              val c = b.compact()
+              c -> hashesOf(c)
+            }
+    inputs.foreach { (c, h) =>
       if c.size > 0 then
-        val h = hasher.keyHashes(keys.map(_.eval(c)).toArray, c.size)
         reseed(h, c.size, seed)
         val idx = GroupTable.partitionRows(h, c.size, parts)
         var p   = 0

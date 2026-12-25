@@ -18,12 +18,9 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.connector.KeyedTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.engine.catalog.JsonRows
-import wvlet.lang.engine.catalog.StringRows
-import wvlet.lang.engine.vector.Field
-import wvlet.lang.engine.vector.Schema
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
@@ -32,7 +29,8 @@ import java.nio.file.Files
 
 /**
   * Moves rows between connectors for cross-connector staging: reads a table engine-independently as
-  * JSON lines and lands them in a staging table on the target engine (#1861 Phase 2/3)
+  * JSON lines and lands them in a staging table on a SQL engine (#1861 Phase 2/3), or registers it
+  * on the in-process wvlet engine as a typed [[RemoteFragmentSource]]
   */
 object SourceTableStaging extends LogSupport:
 
@@ -80,28 +78,58 @@ object SourceTableStaging extends LogSupport:
     }
 
   /**
-    * Copy a source connector's table into `stagingTable`, an in-memory table of the in-process
-    * wvlet engine `session`. Columns follow `schemaFields` (the compile-time table schema) when
-    * given; otherwise they are inferred from the rows. Returns the number of staged rows
+    * Copy the rows of a keyed table (OLTP) that `access` selects into `stagingTable` on the target
+    * engine, read in the statement's shared transaction `txn`. Returns the number of staged rows
+    */
+  def stageKeyedTable(
+      table: KeyedTable,
+      txn: SharedKeyedTransaction,
+      access: KeyAccess,
+      engine: DBConnector,
+      engineName: String,
+      stagingTable: String,
+      schemaFields: Seq[NamedType]
+  ): Long =
+    val rows = txn.rows(table, access).iterator.map(table.rowJson)
+    loadJsonRows(engine, engineName, stagingTable, rows, schemaFields)
+
+  /**
+    * Register a source connector's table as `stagingTable` on the in-process wvlet engine
+    * `session`, read from the connector when a query scans it ([[RemoteFragmentSource]]). Columns
+    * follow `schemaFields` (the compile-time table schema) when given; otherwise they come from the
+    * connector. Returns the number of rows when known without reading the table
     */
   def stageTableOnEngine(
       source: Connector,
       qualifiedName: List[String],
       session: WvletEngineSession,
       stagingTable: String,
-      schemaFields: Seq[NamedType]
-  ): Long =
-    val schema =
-      Option.when(schemaFields.nonEmpty)(
-        Schema(
-          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
-        )
-      )
-    streamTableAsJsonRows(source, qualifiedName) { rows =>
-      val table = JsonRows.toMemTable(stagingTable, rows, schema)
-      session.registerTemporary(table)
-      table.estimatedRows.getOrElse(0L)
-    }
+      schemaFields: Seq[NamedType],
+      keyed: Option[(SharedKeyedTransaction, KeyAccess)] = None
+  ): Option[Long] =
+    val table =
+      keyed match
+        case Some((txn, access)) =>
+          RemoteFragmentSource.ofKeyedTable(
+            source,
+            stagingTable,
+            qualifiedName.last,
+            schemaFields,
+            Some(txn),
+            access
+          )
+        case None =>
+          RemoteFragmentSource.ofTable(source, stagingTable, qualifiedName, schemaFields)
+    session.registerTemporary(table)
+    table.estimatedRows
+
+  /** The log line for a staged table, with its row count when known */
+  def stagedMessage(table: String, stagingTable: String, rowCount: Option[Long]): String =
+    rowCount match
+      case Some(n) =>
+        s"Staged ${table} (${n} rows) as ${stagingTable}"
+      case None =>
+        s"Staged ${table} as ${stagingTable}, read when scanned"
 
   /**
     * Land JSON rows in `stagingTable` on the target engine, consuming the row iterator

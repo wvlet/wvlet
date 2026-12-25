@@ -112,10 +112,8 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
   )
 
   private val editor: CodeEditor = CodeEditor(
-    s"pg-cell-${c.id}",
     c.text,
     language = state.mode.map(_.editorLanguage),
-    theme = state.theme,
     onAction = {
       case "run-query" | "run-production-query" =>
         state.runCell(c, Some(editor.cursor))

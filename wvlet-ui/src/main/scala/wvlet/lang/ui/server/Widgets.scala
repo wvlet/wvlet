@@ -102,6 +102,25 @@ object Widgets:
       span()
   }
 
+  /** Runs a change that draws buttons anew, and focuses the new button with the same `data-key` */
+  def keepFocus(change: => Unit): Unit =
+    val key = Option(dom.document.activeElement).flatMap(e => Option(e.getAttribute("data-key")))
+    change
+    key.foreach { k =>
+      dom
+        .window
+        .setTimeout(
+          () =>
+            if dom.document.activeElement == dom.document.body then
+              dom
+                .document
+                .querySelectorAll("[data-key]")
+                .find(_.getAttribute("data-key") == k)
+                .foreach(_.asInstanceOf[dom.html.Element].focus()),
+          0
+        )
+    }
+
 end Widgets
 
 /**

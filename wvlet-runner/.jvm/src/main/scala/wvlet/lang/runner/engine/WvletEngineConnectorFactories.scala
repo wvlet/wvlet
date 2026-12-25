@@ -13,9 +13,28 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryProvider
 
-/** Registers the in-process wvlet engine connector */
+/** Registers the in-process wvlet engine connector, and the catalogs whose tables it reads */
 class WvletEngineConnectorFactories extends ConnectorFactoryProvider:
-  override def factories: Seq[ConnectorFactory] = Seq(WvletEngineConnectorFactory)
+  override def factories: Seq[ConnectorFactory] =
+    WvletEngineConnectorFactory +:
+      ConnectorConfig.hostedCatalogTypes.toSeq.map(HostedCatalogConnectorFactory(_))
+
+/**
+  * A hosted catalog of the profile as a connector. It has no capability of its own: the in-process
+  * wvlet engine of the profile reads its tables
+  */
+class HostedCatalogConnector(config: ConnectorConfig) extends Connector:
+  override def name: String          = config.name
+  override def connectorType: String = config.`type`.toLowerCase
+  override def close(): Unit         = ()
+
+class HostedCatalogConnectorFactory(override val connectorType: String) extends ConnectorFactory:
+  override def isEngine: Boolean                                            = false
+  override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
+    HostedCatalogConnector(config)
