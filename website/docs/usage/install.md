@@ -29,7 +29,7 @@ This installs the `wvlet` command and its `wv` alias (`wvlet repl`) on Apple sil
 
 Without Homebrew, for example on Windows, download a package from the [release page](https://github.com/wvlet/wvlet/releases) and add its `bin` folder to your `PATH`:
 
-- `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
+- `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed, and a native binary that makes [`run`, `build`, and `init`](cli-reference.md#native-commands) start faster.
 - `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 24 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
 
 ## Container image

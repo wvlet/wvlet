@@ -186,11 +186,13 @@ case class WvletCliCompileOption(
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
 
+  /** The path of the query file, in the work folder */
+  private[cli] def filePath: Option[String] = file.map(f => s"${workFolder}/${f}".stripPrefix("./"))
+
   /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
   def inputUnit(forSQL: Boolean = false): CompilationUnit =
-    (file, query) match
-      case (Some(f), None) =>
-        val path = s"${workFolder}/${f}".stripPrefix("./")
+    (filePath, query) match
+      case (Some(path), None) =>
         // Not isFile, which is false for a pipe such as /dev/stdin
         if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
           throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
