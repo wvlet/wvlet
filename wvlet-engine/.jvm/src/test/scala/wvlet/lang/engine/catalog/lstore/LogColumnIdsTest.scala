@@ -21,6 +21,7 @@ import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.distributed.DatabaseSink
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -197,6 +198,59 @@ class LogColumnIdsTest extends UniTest:
     writer.alterTable("t", Seq(AlterOp.SetType("p", PType.Decimal(12, 2))))
     w.refresh()
     rowsOf(w.table("t"), ScanSpec()) shouldBe Seq(Seq(java.math.BigDecimal("1.25")))
+  }
+
+  test("read each value under its own column after a type change or a replace moves columns") {
+    val root   = newRoot()
+    val w      = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val writer = TableWriter(engineOn, Some(w))
+    val price  = java.math.BigDecimal("1.25")
+    val s      = schemaOf(a, ("p", PType.Decimal(10, 2)), c)
+    w.replace("t", s, batchOf(s, Seq(1L, price, "x")))
+    w.refresh()
+    def rows = rowsOf(w.table("t"), ScanSpec(columns = Some(Seq("a", "p", "c"))))
+    engineOn.catalog.register(w.table("t"))
+    writer.alterTable("t", Seq(AlterOp.SetType("p", PType.Decimal(12, 2))))
+    w.refresh()
+    rows shouldBe Seq(Seq(1L, price, "x"))
+    val moved = schemaOf(c, ("p", PType.Decimal(12, 2)), a)
+    w.replace("t", moved, batchOf(moved, Seq("y", price, 2L)))
+    w.refresh()
+    rows shouldBe Seq(Seq(2L, price, "y"))
+    // Whether the table's files are read without column maps
+    w.table("t").asInstanceOf[LogTable].mapsColumns shouldBe false
+  }
+
+  test("read files whose fields are in another order than the table's columns") {
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a, b, c)
+    w.replace("t", s, batchOf(s, Seq(1L, 10, "x")))
+    // As builds before 2026-12-25 wrote a table replaced with other columns
+    val moved   = schemaOf(c, a, b)
+    val storage = w.catalog.database
+    val tx      = w.catalog.begin()
+    val id      = w.catalog.latest.tableId("t").get
+    val file    =
+      DatabaseSink.writeFile(
+        storage,
+        s"data/${id}/moved.parquet",
+        moved,
+        IndexedSeq(2, 0, 1),
+        batchOf(moved, Seq("y", 2L, 20)).iterator
+      )(_ => true)
+    tx.append(
+      CatalogOp.AddFiles(
+        tx.ref(id),
+        1,
+        Seq(DataFile(file.path, file.rows, file.bytes, file.stats, file.checksum))
+      )
+    )
+    tx.commit()
+    w.refresh()
+    rowsOf(w.table("t")) shouldBe Seq(Seq(1L, 10, "x"), Seq(2L, 20, "y"))
+    rowsOf(w.table("t"), ScanSpec(columns = Some(Seq("c", "b")))) shouldBe
+      Seq(Seq("x", 10), Seq("y", 20))
   }
 
   test("refuse a data file without field ids") {

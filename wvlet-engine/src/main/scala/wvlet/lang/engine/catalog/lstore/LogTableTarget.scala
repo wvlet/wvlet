@@ -66,17 +66,19 @@ class LogTableTarget(
     val write       = LogTableWrite(key, schema, append, properties, mustBeNew)
     val (layout, _) = warehouse.stageWrite(StagedChanges.trial(catalog, writeId), write)
     planned = Some((write, layout))
+    // The files get the table's column order, as reads without column maps need
+    val order = LogWarehouse.tableOrder(layout.columns.map(c => Some(c._1)))
     WriteSink(
       layout.folder,
-      schema,
-      sources,
+      Schema(order.map(schema.fields)),
+      order.map(sources),
       database = Some(
         DatabaseSink(
           SourceDescriptor.absolute(warehouse.root),
           ObjectDatabases
             .databaseOf(s"${warehouse.root}/${layout.folder}")
             .map(LogDatabases.resolved),
-          layout.columns.map(_._1)
+          order.map(layout.columns(_)._1)
         )
       )
     )

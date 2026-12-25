@@ -169,12 +169,27 @@ private class ParquetLogTable(val version: LogTableVersion)
       l: FolderListing,
       ds: ParquetDataset
   ): Option[FolderFiles] =
-    if !mapsColumns then
-      super.openListed(l, ds)
+    val opened =
+      if mapsColumns then
+        None
+      else
+        super.openListed(l, ds)
+    val files =
+      opened match
+        case Some(f: ParquetFolder) =>
+          f.files
+        case _ =>
+          l.files.map((p, _) => ParquetSource(name, p, footerCache))
+    if !mapsColumns && files.forall(hasTableOrder) then
+      opened
     else
-      val files = l.files.map((p, _) => ParquetSource(name, p, footerCache))
-      val maps  = files.map(f => ParquetLogFiles.columnMap(columns, f.path, f.parquetSchema))
+      val maps = files.map(f => ParquetLogFiles.columnMap(columns, f.path, f.parquetSchema))
       Some(ParquetFolder.mapped(files, l, ds, schema, maps))
+
+  // Older builds wrote a table replaced with other columns in its query's column order
+  private def hasTableOrder(f: ParquetSource): Boolean =
+    val ids = f.parquetSchema.fields.map(_.fieldId)
+    ids.forall(_.isEmpty) || ids == columns.map(c => Some(LogTable.fieldIdOf(c.id)))
 
   override private[catalog] def sharePlanning(): Unit =
     folder match
