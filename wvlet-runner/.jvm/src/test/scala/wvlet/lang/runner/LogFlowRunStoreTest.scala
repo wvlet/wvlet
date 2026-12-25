@@ -110,6 +110,31 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     objects.keys.count(k => k.contains("/roots/0")) shouldBe 2
   }
 
+  test("clean up again after a root that was written during a cleanup") {
+    val storage  = MemoryLogStorage()
+    val started  = java.util.concurrent.CountDownLatch(1)
+    val goOn     = java.util.concurrent.CountDownLatch(1)
+    val interval = LogFlowRunStore.RootInterval
+    val store    = LogFlowRunStore(
+      new LogStorage:
+        export storage.{deleteAll as _, *}
+        override def deleteAll(paths: Seq[String]): Unit =
+          if paths.exists(_.startsWith("roots/")) then
+            started.countDown()
+            goOn.await()
+          storage.deleteAll(paths)
+    )
+    try
+      // The third root is the first one with an older one to delete
+      commits(store, interval * 3)
+      started.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+      commits(store, interval)
+    finally
+      goOn.countDown()
+      store.close()
+    storage.list("roots/0", limit = Int.MaxValue).size shouldBe 2
+  }
+
   test("save runs while a root is being written, and write it before closing") {
     val storage = MemoryLogStorage()
     val slow    = java.util.concurrent.CountDownLatch(1)
