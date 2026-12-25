@@ -114,6 +114,14 @@ private[engine] object IcebergRead:
       .flatMap(string(_, key))
       .flatMap(_.toLongOption)
 
+    /** A table property */
+    def property(key: String): Option[String] = content
+      .flatMap(_.get("properties"))
+      .collect { case p: JSONObject =>
+        p
+      }
+      .flatMap(string(_, key))
+
     /** The listing of the table at `path` in this state */
     def listing(path: String): IcebergListing = IcebergListing(path, state, deleteFiles)
 
@@ -123,30 +131,43 @@ private[engine] object IcebergRead:
       .flatMap(snapshots.get)
       .flatMap(count(_, "total-delete-files"))
 
+    private def isAppend(snapshot: JSONObject): Boolean = summaryOf(snapshot)
+      .flatMap(string(_, "operation"))
+      .contains("append")
+
+    // Whether `p` holds for every snapshot of this state after `since`, as far as they are known
+    @tailrec
+    private def allSince(since: Option[Long], id: Option[Long] = state.snapshotId)(
+        p: JSONObject => Boolean
+    ): Boolean =
+      id == since || {
+        id.flatMap(snapshots.get) match
+          case Some(s) if p(s) =>
+            allSince(since, long(s, "parent-snapshot-id"))(p)
+          case _ =>
+            false
+      }
+
     // Counts are optional in a summary, so one without any may hide deletes
     private def addsNoDeletes(snapshot: JSONObject): Boolean =
-      summaryOf(snapshot).flatMap(string(_, "operation")).contains("append") ||
+      isAppend(snapshot) ||
         count(snapshot, "total-delete-files").isDefined &&
         count(snapshot, "added-delete-files").forall(_ == 0)
 
     /** Whether each file of `l` that is still in the table has the rows it had then */
     def keepsRowsOf(l: IcebergListing): Boolean =
-      @tailrec
-      def onlyAdded(id: Option[Long]): Boolean =
-        id == l.state.snapshotId || {
-          id.flatMap(snapshots.get) match
-            case Some(s) if addsNoDeletes(s) =>
-              onlyAdded(long(s, "parent-snapshot-id"))
-            case _ =>
-              false
-        }
       state == l.state ||
-      // Also when the snapshots in between have expired
-      l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
-      // Without its content, a metadata file has no snapshot id either
-      l.state.snapshotId.isDefined && onlyAdded(state.snapshotId)
+        // Also when the snapshots in between have expired
+        l.deleteFiles.contains(0L) && deleteFiles.contains(0L) ||
+        // Without its content, a metadata file has no snapshot id either
+        l.state.snapshotId.isDefined && allSince(l.state.snapshotId)(addsNoDeletes)
 
     def keepsRowsOf(before: Metadata): Boolean = keepsRowsOf(before.listing(file))
+
+    /** Whether others have only added rows to the table since `before` */
+    def onlyAddsTo(before: Metadata): Boolean =
+      state == before.state ||
+        before.state.snapshotId.isDefined && allSince(before.state.snapshotId)(isAppend)
 
   end Metadata
 
@@ -217,16 +238,23 @@ private[engine] object IcebergRead:
 
   /**
     * The replace of files of the table shown as `name`, whose metadata `load` gives, by rows made
-    * from it at `reads`. Its files were listed at `listings`
+    * from it at `reads`. Its files were listed at `listings`. Or, with `onlyAdds`, the append of
+    * such rows
     */
-  def replaceOf(name: String, reads: Seq[IcebergRead], listings: Seq[IcebergListing])(
-      load: => Option[Metadata]
-  ): IcebergReplace = IcebergReplace(
+  def checkedCommitOf(
+      name: String,
+      reads: Seq[IcebergRead],
+      listings: Seq[IcebergListing],
+      newKeys: Option[IcebergNewKeys] = None,
+      onlyAdds: Boolean = false
+  )(load: => Option[Metadata]): IcebergCheckedCommit = IcebergCheckedCommit(
     () => changedMeanwhile(name),
     () => load,
     now => reads.forall(_.state == now.map(_.state)),
     hasReads = reads.nonEmpty,
-    listings
+    listings,
+    newKeys,
+    onlyAdds
   )
 
   def changedMeanwhile(name: String): WvletLangException = StatusCode

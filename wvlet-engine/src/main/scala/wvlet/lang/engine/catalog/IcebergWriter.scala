@@ -126,7 +126,7 @@ object IcebergWriter:
         // `save to t`
         Map(TableWriter.SpecProperty -> ""),
         IcebergRead.snapshotOf(reads),
-        IcebergRead.replaceOf(path, reads, Nil)(IcebergRead.metadataOf(path)),
+        IcebergRead.checkedCommitOf(path, reads, Nil)(IcebergRead.metadataOf(path)),
         partitionBy,
         writeOptions
       )
@@ -138,18 +138,15 @@ object IcebergWriter:
   /**
     * `append to '<dir>'`: commit `batches` as a new snapshot of the Iceberg table at `path`.
     * `schema` must be the table's schema (names and types); uni keeps the table's partition spec.
-    * It fails if the table changed since `reads`, those of its rows that `batches` were checked
-    * against
+    * It fails if others added rows with the same declared unique keys since `reads`, those of its
+    * rows that `batches` were checked against
     */
   def append(path: String, schema: Schema, batches: Seq[Batch], reads: Seq[TableRead] = Nil): Unit =
-    val own = IcebergRead.of(path, reads)
-    write(
-      path,
-      schema,
-      batches,
-      ParquetWriteMode.Append,
-      beforeCommit = () => IcebergRead.checkUnchanged(path, path, own)
-    )
+    IcebergRead.of(path, reads).flatMap(_.state).headOption match
+      case Some(state) =>
+        appendNew(path, path, schema, batches, Nil, state)(IcebergRead.metadataOf(path))
+      case None =>
+        write(path, schema, batches, ParquetWriteMode.Append)
     ParquetSource.folderAppends.incrementAndGet()
 
   /**
@@ -204,7 +201,8 @@ object IcebergWriter:
     * files, so a table without any is appended to. A table that uni can only replace as a whole,
     * such as one with a partition spec that it can't write, is replaced so. With `snapshot`, the
     * one that the rows were made from, replacing the whole table fails when it has another by then.
-    * Replacing only files fails unless it has `checked`, the one that an [[IcebergReplace]] gave
+    * Replacing only files fails unless it has `checked`, the one that an [[IcebergCheckedCommit]]
+    * gave
     */
   private[catalog] def openReplace[A](
       replaced: Option[Seq[String]],
@@ -246,7 +244,7 @@ object IcebergWriter:
       replaced: Option[Seq[String]],
       properties: Map[String, String],
       snapshot: Option[Option[Long]],
-      replace: IcebergReplace,
+      replace: IcebergCheckedCommit,
       partitionBy: Seq[String] = Nil,
       writeOptions: ParquetWriteOptions = DataFileWriter.writeOptionsOf(Map.empty)
   ): Unit =
@@ -268,7 +266,7 @@ object IcebergWriter:
           rewrite(None)
         case Some(files) =>
           if !commitOnce(path, schema, batches, withAll(replacing(files)), replace) then
-            replace.commit(IcebergReplace.MaxRewrites)(s => rewrite(Some(s)))
+            replace.commit(IcebergCheckedCommit.MaxRewrites)(s => rewrite(Some(s)))
     catch
       case e: ParquetException =>
         throw failed(path, e)
@@ -284,21 +282,47 @@ object IcebergWriter:
       schema: Schema,
       batches: Seq[Batch],
       files: Seq[String],
-      replace: IcebergReplace
+      replace: IcebergCheckedCommit
+  ): Unit = commitChecked(path, schema, batches, replacing(files), replace)
+
+  /**
+    * Adds `batches`, whose declared unique keys aren't in the table at `since`, to the one at
+    * `path`, shown as `name`. They were made from its rows at `reads`. `load` gives its metadata
+    */
+  private[catalog] def appendNew(
+      path: String,
+      name: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      reads: Seq[IcebergRead],
+      since: IcebergState
+  )(load: => Option[IcebergRead.Metadata]): Unit =
+    val keys  = IcebergNewKeys(path, schema, batches, Nil, since)
+    val check = IcebergRead.checkedCommitOf(name, reads, Nil, Some(keys), onlyAdds = true)(load)
+    IcebergRead.writeAfter(check.check())(
+      commitChecked(path, schema, batches, optionsOf(ParquetWriteMode.Append), check)
+    )
+
+  private def commitChecked(
+      path: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      writeOptions: ParquetDatasetWriteOptions,
+      check: IcebergCheckedCommit
   ): Unit =
-    val options = replacing(files).withTableFormat(ParquetTableFormat.Iceberg)
+    val options = writeOptions.withTableFormat(ParquetTableFormat.Iceberg)
     val pschema = DataFileWriter.parquetSchemaOf(schema)
     try
-      if !commitOnce(path, schema, batches, options, replace) then
-        replace.commit(IcebergReplace.MaxRewrites) { s =>
+      if !commitOnce(path, schema, batches, options, check) then
+        check.commit(IcebergCheckedCommit.MaxRewrites) { s =>
           val writer = Parquet.newDatasetBatchWriter(path, pschema, options.withExpectedSnapshot(s))
-          commit(writer, pschema, schema, batches, () => replace.check())
+          commit(writer, pschema, schema, batches, () => check.check())
         }
     catch
       case e: ParquetException =>
         throw failed(path, e)
 
-  end replaceFiles
+  end commitChecked
 
   /**
     * Writes `batches` to one data file, then commits it with `options` as `replace` allows, so that
@@ -310,7 +334,7 @@ object IcebergWriter:
       schema: Schema,
       batches: Seq[Batch],
       options: ParquetDatasetWriteOptions,
-      replace: IcebergReplace
+      replace: IcebergCheckedCommit
   ): Boolean =
     val pschema = DataFileWriter.parquetSchemaOf(schema)
     def open(options: ParquetDatasetWriteOptions): IcebergFileCommit = Iceberg.newFileCommit(
@@ -351,7 +375,7 @@ object IcebergWriter:
               takeBack(e)
               throw e
       try
-        replace.commit(IcebergReplace.MaxCommits) { snapshot =>
+        replace.commit(IcebergCheckedCommit.MaxCommits) { snapshot =>
           val c = open(options.withExpectedSnapshot(snapshot))
           try
             if c.schema != first.schema then

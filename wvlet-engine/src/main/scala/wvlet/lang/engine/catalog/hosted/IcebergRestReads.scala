@@ -16,7 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.IcebergRead
-import wvlet.lang.engine.catalog.IcebergReplace
+import wvlet.lang.engine.catalog.IcebergCheckedCommit
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.Schema
@@ -41,7 +41,7 @@ private[hosted] class IcebergRestReads(
       r
   }
 
-  private val replace = IcebergReplace(
+  private val replace = IcebergCheckedCommit(
     () => IcebergRead.changedMeanwhile(name),
     () => load(),
     now => own.forall(r => now.exists(_.file == r.metadata)),
@@ -64,8 +64,8 @@ private[hosted] class IcebergRestReads(
 
   /**
     * Commits the write with `run`, given the snapshot that a replace of [[replacedFiles]] must
-    * find: up to `tries` times, as [[IcebergReplace.commit]] does. None for a write that isn't made
-    * from the table's rows
+    * find: up to `tries` times, as [[IcebergCheckedCommit.commit]] does. None for a write that
+    * isn't made from the table's rows
     */
   def commit[A](tries: Int)(run: Option[Option[Long]] => A): A =
     if own.isEmpty then

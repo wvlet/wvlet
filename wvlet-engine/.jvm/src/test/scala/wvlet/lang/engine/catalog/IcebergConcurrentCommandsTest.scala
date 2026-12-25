@@ -640,13 +640,13 @@ class IcebergConcurrentCommandsTest extends UniTest:
     // The appends', and none of the delete
     files() shouldBe before + w.checks
     keysOf(root).contains(1L) shouldBe true
-    w.checks <= IcebergReplace.MaxCommits + 2 shouldBe true
+    w.checks <= IcebergCheckedCommit.MaxCommits + 2 shouldBe true
   }
 
   test("should try only a commit again that a newer snapshot stopped") {
     val root                                     = rewrittenTable()
     val w                                        = IcebergWarehouse(root)
-    def replace()                                = w.replaceOf("t", Nil, Nil)
+    def replace()                                = w.checkedCommitOf("t", Nil, Nil)
     def tries(e: Option[Long] => Throwable): Int =
       var n = 0
       intercept[ParquetException] {
