@@ -3,6 +3,7 @@ package wvlet.lang.compiler.parser
 import scala.annotation.tailrec
 import scala.collection.mutable.ListBuffer
 import wvlet.uni.util.SourceCode
+import wvlet.lang.compiler.parser.Tokens.removeUnderscore
 import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
@@ -39,6 +40,7 @@ import wvlet.lang.model.plan.Values
 import wvlet.uni.log.LogSupport
 
 class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends LogSupport:
+  import SqlParser.*
 
   given src: SourceFile                  = unit.sourceFile
   given compilationUnit: CompilationUnit = unit
@@ -2654,16 +2656,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       Distinct,
       Between
 
-  private val comparisonTokens = Set(
-    SqlToken.EQ,
-    SqlToken.NEQ,
-    SqlToken.NEQ2,
-    SqlToken.LT,
-    SqlToken.GT,
-    SqlToken.LTEQ,
-    SqlToken.GTEQ
-  )
-
   /** True before the query of `x IN (SELECT ...)` or `ANY(SELECT ...)`, which has no parentheses */
   private var queryArgumentAllowed = false
 
@@ -4039,8 +4031,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     consume(SqlToken.R_PAREN)
     Extract(field, expr, spanFrom(t))
 
-  private def removeUnderscore(s: String): String = s.replaceAll("_", "")
-
   def literal(): Literal =
     val t = consumeToken()
     t.token match
@@ -4392,8 +4382,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         joinKindWords.contains(w) && scanner.peekTokens(2).lastOption.contains(SqlToken.JOIN)
       )
 
-  private val joinKindWords = Set("semi", "anti", "positional")
-
   /**
     * `l SEMI JOIN r ON c` as `l WHERE EXISTS (SELECT 1 FROM r WHERE c)`, and ANTI JOIN as NOT
     * EXISTS. USING keys compare the columns of `r` with those of `l`, which must have a name
@@ -4579,43 +4567,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
     r
   end relationPrimary
-
-  /** Words that DuckDB and Trino both reserve, which can't name a table unless quoted */
-  private val reservedTableAliases: Set[SqlToken] = Set(
-    SqlToken.AND,
-    SqlToken.AS,
-    SqlToken.CASE,
-    SqlToken.CAST,
-    SqlToken.CONSTRAINT,
-    SqlToken.CREATE,
-    SqlToken.DESCRIBE,
-    SqlToken.DISTINCT,
-    SqlToken.ELSE,
-    SqlToken.END,
-    SqlToken.EXCEPT,
-    SqlToken.FALSE,
-    SqlToken.FOR,
-    SqlToken.FROM,
-    SqlToken.GROUP,
-    SqlToken.HAVING,
-    SqlToken.IN,
-    SqlToken.INTERSECT,
-    SqlToken.INTO,
-    SqlToken.NOT,
-    SqlToken.NULL,
-    SqlToken.ON,
-    SqlToken.OR,
-    SqlToken.ORDER,
-    SqlToken.SELECT,
-    SqlToken.TABLE,
-    SqlToken.THEN,
-    SqlToken.TRUE,
-    SqlToken.UNION,
-    SqlToken.USING,
-    SqlToken.WHEN,
-    SqlToken.WHERE,
-    SqlToken.WITH
-  )
 
   def tableAlias(input: Relation): AliasedRelation =
     val t = scanner.lookAhead()
@@ -4828,8 +4779,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         NamedType(name, DataType.parseSqlType(tpeName, tpeParams))
       case _ =>
         NamedType(name, DataType.UnknownType)
-
-  private val integerTypeParams = Set("decimal", "numeric", "varchar", "char", "character")
 
   def typeName(): DataType =
     // DuckDB's list and array types: INT[], VARCHAR[3], INT[][]. Brackets after a type are
@@ -5184,6 +5133,57 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 end SqlParser
 
 object SqlParser:
+  private val comparisonTokens = Set(
+    SqlToken.EQ,
+    SqlToken.NEQ,
+    SqlToken.NEQ2,
+    SqlToken.LT,
+    SqlToken.GT,
+    SqlToken.LTEQ,
+    SqlToken.GTEQ
+  )
+
+  private val joinKindWords = Set("semi", "anti", "positional")
+
+  /** Words that DuckDB and Trino both reserve, which can't name a table unless quoted */
+  private val reservedTableAliases: Set[SqlToken] = Set(
+    SqlToken.AND,
+    SqlToken.AS,
+    SqlToken.CASE,
+    SqlToken.CAST,
+    SqlToken.CONSTRAINT,
+    SqlToken.CREATE,
+    SqlToken.DESCRIBE,
+    SqlToken.DISTINCT,
+    SqlToken.ELSE,
+    SqlToken.END,
+    SqlToken.EXCEPT,
+    SqlToken.FALSE,
+    SqlToken.FOR,
+    SqlToken.FROM,
+    SqlToken.GROUP,
+    SqlToken.HAVING,
+    SqlToken.IN,
+    SqlToken.INTERSECT,
+    SqlToken.INTO,
+    SqlToken.NOT,
+    SqlToken.NULL,
+    SqlToken.ON,
+    SqlToken.OR,
+    SqlToken.ORDER,
+    SqlToken.SELECT,
+    SqlToken.TABLE,
+    SqlToken.THEN,
+    SqlToken.TRUE,
+    SqlToken.UNION,
+    SqlToken.USING,
+    SqlToken.WHEN,
+    SqlToken.WHERE,
+    SqlToken.WITH
+  )
+
+  private val integerTypeParams = Set("decimal", "numeric", "varchar", "char", "character")
+
   // DuckDB's schema of built-in functions (pg_catalog.f() chains over a column pg_catalog)
   private val FunctionSchemas = Set("main")
 

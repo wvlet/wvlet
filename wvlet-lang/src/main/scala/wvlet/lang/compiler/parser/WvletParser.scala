@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.parser
 
 import wvlet.uni.util.SourceCode
+import wvlet.lang.compiler.parser.Tokens.removeUnderscore
 import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
@@ -4763,7 +4764,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     DataTypeParser.parse(tpe, params)
 
   def literal(): Literal = node {
-    def removeUnderscore(s: String): String = s.replaceAll("_", "")
 
     def literalRest(l: Literal): Literal =
       scanner.lookAhead().token match
