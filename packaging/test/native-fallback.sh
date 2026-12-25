@@ -13,7 +13,7 @@ pack=$(cd "${work}"/wvlet-cli-* && pwd)
 check() {
   local log
   log=$(docker run --rm -e WVLET_NATIVE=debug -v "${pack}:/opt/wvlet:ro" "$1" sh -ec "
-    { $2; } > /dev/null 2>&1
+    { $2; } > /tmp/log 2>&1 || { tail /tmp/log; exit 1; }
     cd /tmp
     /opt/wvlet/bin/wvlet init shop
     cd shop
@@ -35,5 +35,5 @@ libraries='apt-get update && apt-get install -y libcurl4 zlib1g tzdata'
 check ubuntu:22.04 "${libraries}" natively
 check debian:trixie-slim 'apt-get update && apt-get install -y libcurl4t64 zlib1g tzdata' natively
 check ubuntu:22.04 true 'on the JVM'
-# Its glibc is older than the one the binary was linked with
-check debian:bullseye-slim "${libraries}" 'on the JVM'
+# It has the libraries, but its glibc (2.34) is older than the one the binary was linked with
+check amazonlinux:2023 true 'on the JVM'

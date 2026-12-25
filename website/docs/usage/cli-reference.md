@@ -44,6 +44,7 @@ The Homebrew `wvlet` and the release packages for a platform include a native bi
 
 - The profile connects to Trino, DuckDB, Snowflake, or another system, or reads a remote location such as `s3://`.
 - `wvlet run` is given statements that write, such as `save to`.
+- A query reads the generated `tpch` or `tpcds` tables, or has a regular expression with lookaround, back references, or other syntax that only Java supports.
 - The project uses script functions, the GPU plugin, `--run-store`, or a model with an `engine` or a `timeout`.
 - The tables and files of the project are larger than 256 MB. The Java runtime builds independent models in parallel.
 - `JAVA_OPTS` or `JVM_OPTS` is set.
