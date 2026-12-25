@@ -358,7 +358,8 @@ class JobStoreTest extends UniTest:
         s.cut().isDefined shouldBe true
         s.mirrorPath
       }
-    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldBe """{"version":5}"""
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
+      s"${JobStore.FormatVersion}"
     rows(mirror, "jobs").map(_.head.toString).toSet shouldBe before.keySet + "named"
     rows(mirror, "job_tasks").size shouldBe 4
     rows(mirror, "job_labels").toSet shouldBe
@@ -683,6 +684,53 @@ class JobStoreTest extends UniTest:
       FileSystem.exists(IOPath.parse(s.movedAside.get) / JobStore.MirrorDatabase) shouldBe true
     }
     withStore(config)(_.movedAside shouldBe None)
+  }
+
+  test("should go on with a store of format version 5, and its mirror, which get marks") {
+    val config = newConfig()
+    // Written by the last build of version 5, with one job that isn't mirrored yet
+    unzip("job-store-v5.zip", Path.of(config.dir))
+    val keep   = config.withRetention(Duration.ofDays(36500))
+    val folder = IOPath.parse(config.dir)
+    val before =
+      rows(s"${config.dir}/${JobStore.MirrorDatabase}", "jobs").map(_.head.toString).toSet
+    before shouldContain "named"
+    withStore(keep) { s =>
+      s.movedAside shouldBe None
+      s.write(Seq(JobWrite.Create(job("new", t0.plusSeconds(40))))) shouldBe Seq(true)
+      s.cut() shouldBe Some(s.version)
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+      storedJobs(s).map(_._1.toString).toSet shouldBe before ++ Set("late", "new")
+    }
+    // The mirror went on instead of a new one
+    FileSystem.list(folder).map(_.fileName).filter(_.startsWith("unreadable")) shouldBe Nil
+    FileSystem.readString(folder / "format.json") shouldContain s"${JobStore.FormatVersion}"
+    withStore(keep)(_.movedAside shouldBe None)
+  }
+
+  test("should start a new mirror when an older copy of the store went on past the mirror") {
+    val config = newConfig()
+    val older  =
+      withStore(config) { s =>
+        s.write(Seq(JobWrite.Create(job("kept"))))
+        val image = crashImage(config)
+        s.write(Seq(JobWrite.Create(job("undone"))))
+        image
+      }
+    // The copy goes on elsewhere, level with the mirror and then past it
+    withStore(older) { s =>
+      (1 to 3).foreach(i => s.write(Seq(JobWrite.Create(job(s"new${i}")))))
+    }
+    val dir = IOPath.parse(config.dir)
+    FileSystem.move(dir / "store", dir / "gone")
+    FileSystem.move(IOPath.parse(older.dir) / "store", dir / "store")
+    withStore(config) { s =>
+      s.movedAside shouldBe None
+      s.write(Seq(JobWrite.Create(job("last"))))
+      s.cut() shouldBe Some(s.version)
+      storedJobs(s).map(_._1) shouldBe Seq("kept", "last", "new1", "new2", "new3")
+      mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
+    }
   }
 
   test("should start a new mirror when the store was replaced by an older copy") {

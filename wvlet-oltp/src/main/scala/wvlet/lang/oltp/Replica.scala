@@ -148,11 +148,14 @@ class Replica private[oltp] (store: OltpStore)
 
   override def get(key: Bytes, v: Long): Option[Bytes] =
     checkReadable(v)
-    lsm.get(key, v)
+    if HistoryMarks.isMark(key) then
+      None
+    else
+      lsm.get(key, v)
 
   override def scan(range: KeyRange, v: Long): SnapshotScan =
     checkReadable(v)
-    lsm.scan(range.from, range.until, v)
+    HistoryMarks.hide(range, lsm.scan(range.from, range.until, v))
 
   private def checkReadable(v: Long): Unit =
     if v < horizon then

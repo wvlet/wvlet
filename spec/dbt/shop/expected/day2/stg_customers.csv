@@ -1,0 +1,9 @@
+customer_id,email,full_name,country_code,created_at,updated_at
+1,ann@example.com,Ann Lee,CA,2026-01-05 08:00:00,2026-02-02 07:00:00
+2,bob@example.com,Bob Sato,JP,2026-01-07 09:30:00,2026-01-07 09:30:00
+3,cy@example.com,Cy Young,US,2026-01-09 10:00:00,2026-02-02 07:30:00
+4,dee@example.com,,DE,2026-01-12 11:15:00,2026-01-12 11:15:00
+5,eve@example.com,Eve Moss,,2026-01-20 12:00:00,2026-01-20 12:00:00
+6,flo@example.com,Flo Berg,BR,2026-01-25 13:45:00,2026-01-25 13:45:00
+7,gus@example.com,Gus Hall,DE,2026-02-02 08:00:00,2026-02-02 08:00:00
+10,hal@example.com,,US,2026-02-02 09:00:00,2026-02-02 09:00:00

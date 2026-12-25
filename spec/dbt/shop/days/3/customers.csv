@@ -1,0 +1,3 @@
+id,email,first_name,last_name,country,created_at,updated_at
+1,ann.lee@example.com,Ann,Lee,CA,2026-01-05 08:00:00,2026-02-03 07:00:00
+9,ivy@example.com,Ivy,Quinn,JP,2026-02-03 07:30:00,2026-02-03 07:30:00

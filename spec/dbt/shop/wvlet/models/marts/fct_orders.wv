@@ -1,0 +1,28 @@
+type order_key = {
+  order_id: int primary key
+}
+
+model order_payments with { materialized: 'incremental' } = {
+  from stg_payments
+  group by order_id
+  agg
+    sum(if status = 'success' then amount else 0) as paid_amount,
+    count_if(status = 'failed') as failed_payments,
+    updated_at.max as updated_at
+}
+
+---
+One row per order, with what was paid for it
+---
+model fct_orders extends order_key with { materialized: 'incremental' } = {
+  from stg_orders
+  left join order_payments on stg_orders.order_id = order_payments.order_id
+  select
+    stg_orders.order_id,
+    customer_id,
+    status,
+    ordered_on,
+    coalesce(paid_amount, 0) as paid_amount,
+    coalesce(failed_payments, 0) as failed_payments,
+    greatest(stg_orders.updated_at, coalesce(order_payments.updated_at, stg_orders.updated_at)) as updated_at
+}

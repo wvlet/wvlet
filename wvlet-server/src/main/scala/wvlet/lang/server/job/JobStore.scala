@@ -611,12 +611,12 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 5
+  val FormatVersion: Int = 6
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
-  // of what they didn't hold: flow runs (2), tasks (2 and 3), and the labels of tasks. The mirror
-  // adds their tables with its next cut
-  private val ReadableVersions = Set(2, 3, 4, FormatVersion)
+  // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),
+  // and history marks. The mirror adds their tables with its next cut
+  private val ReadableVersions = Set(2, 3, 4, 5, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
@@ -633,7 +633,7 @@ object JobStore extends LogSupport:
   private def logContentOf(version: Int): String = s"wvlet-jobs/${version}"
 
   // Logs on an object store came with version 3
-  private val ReadableLogContents = Set(3, 4).map(logContentOf)
+  private val ReadableLogContents = Set(3, 4, 5).map(logContentOf)
 
   /** The OLTP source id of the mirror */
   val SourceId: String = "wvlet_server.jobs"
@@ -1036,13 +1036,14 @@ object JobStore extends LogSupport:
       )
       val found = subscriber()
       val m     =
-        if found.version.exists(_ > store.currentVersion) then
-          // The store was replaced by an older copy; the next cut seeds a new mirror from it
-          found.close()
-          moveAside(IOPath.parse(dir), "the job history is ahead of the store", Seq(MirrorDatabase))
-          subscriber()
-        else
-          found
+        found.mismatch match
+          case Some(reason) =>
+            // The store was replaced by an older copy; the next cut seeds a new mirror from it
+            found.close()
+            moveAside(IOPath.parse(dir), reason, Seq(MirrorDatabase))
+            subscriber()
+          case None =>
+            found
       m.resume()
       Some(m)
     catch

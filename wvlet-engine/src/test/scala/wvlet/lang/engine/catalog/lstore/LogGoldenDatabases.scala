@@ -66,7 +66,8 @@ object LogGoldenDatabases:
     "1.0-text-index",
     "1.0-vector-index",
     "1.0-footer-index",
-    "1.0-mpc1"
+    "1.0-mpc1",
+    "1.0-mirror-marks"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -1059,6 +1060,55 @@ object LogGoldenDatabases:
     m.compactNow()
     m.rewriteFiles("mixed_copy")
     m.refresh()
+
+    // A mirror whose first version has no history mark, then marked cuts, a compaction, and a
+    // rebuild at a lower version of another history
+    def markedCut(version: Long, mark: Option[Long], rebuild: Boolean = false)(
+        write: Map[String, String] => Unit
+    ): Unit =
+      val held = m.catalog.latest.tableNamed("oltp_marked")
+      m.beginTransaction()
+      if rebuild then
+        m.drop("oltp_marked")
+      write(
+        Map(
+          OltpMirror.sourceProperty  -> "marked",
+          OltpMirror.versionProperty -> version.toString
+        ) ++ mark.map(x => OltpMirror.markProperty -> x.toString)
+      )
+      val base =
+        held
+          .filterNot(_ => rebuild)
+          .fold(Map.empty[String, Long]) { (id, row) =>
+            OltpMirror.baseReads(
+              id,
+              row.properties(OltpMirror.versionProperty).toLong,
+              OltpMirror.markOf(row.properties)
+            )
+          }
+      m.recordReads(Map(OltpMirror.readsKey("marked") -> version) ++ base)
+      m.endTransaction(publish = true)
+      m.refresh()
+    def upserted(deleted: Seq[Long], rows: Seq[Seq[Any]])(properties: Map[String, String]): Unit =
+      m.upsertByKey(
+        "oltp_marked",
+        items,
+        Seq("k"),
+        batch(Schema(IndexedSeq(items(0))), deleted.map(Seq(_))),
+        batch(items, rows)
+      )
+      m.setProperties("oltp_marked", properties)
+    markedCut(2, None)(
+      m.replace("oltp_marked", items, batch(items, Seq(Seq(1L, 10L), Seq(2L, 20L))), _)
+    )
+    markedCut(4, Some(4611686018427387904L))(upserted(Seq(1L), Seq(Seq(1L, 11L))))
+    m.rewriteFiles("oltp_marked", RewriteOptions().withDeleteCoverage(0.0))
+    m.refresh()
+    markedCut(7, Some(9223372036854775807L))(upserted(Seq(2L, 3L), Seq(Seq(3L, 30L))))
+    markedCut(5, Some(42L), rebuild = true)(
+      m.replace("oltp_marked", items, batch(items, Seq(Seq(1L, 91L), Seq(4L, 94L))), _)
+    )
+    markedCut(6, Some(42L))(upserted(Seq(4L), Nil))
 
   end write
 

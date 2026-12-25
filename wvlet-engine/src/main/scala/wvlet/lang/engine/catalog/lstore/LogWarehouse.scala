@@ -2793,20 +2793,22 @@ class LogWarehouse(
     * create_vector_index(...)`)
     */
   def createVectorIndex(key: String, column: String, metric: VectorMetric): IndexBuild =
-    createIndex(VectorIndexes, key) {
-      declareIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
-        LogWarehouse.ptypeOf(column.dataType) match
-          case PType.ListT(e) if e.isNumeric =>
-            ()
-          case _ =>
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"A vector index needs a column of lists of numbers, but ${column.name} of " +
-                  s"${table} is ${column.dataType}"
-              )
-      }(ids => VectorIndexSettings(ids.head, metric))
-    }
+    createIndex(VectorIndexes, key)(declareVectorIndex(key, column, metric))
+
+  /** Declares a vector index as [[createVectorIndex]] does, also in a transaction block */
+  def declareVectorIndex(key: String, column: String, metric: VectorMetric): Unit =
+    declareIndex(VectorIndexes, key, Seq(column)) { (table, column) =>
+      LogWarehouse.ptypeOf(column.dataType) match
+        case PType.ListT(e) if e.isNumeric =>
+          ()
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"A vector index needs a column of lists of numbers, but ${column.name} of " +
+                s"${table} is ${column.dataType}"
+            )
+    }(ids => VectorIndexSettings(ids.head, metric))
 
   // Declares the index with `declare`, and builds it
   private def createIndex(kind: TableIndex, key: String)(declare: => Unit): IndexBuild =
