@@ -27,6 +27,7 @@
 | `wvlet compile -f q.wv --target trino` | SQL for another engine (`duckdb`, `trino`, `snowflake`, `hive`) |
 | `wvlet compile -f q.wv --strict` | Fail on typing errors too, and on columns the input is known not to have |
 | `wvlet run "<query>"`, `wvlet run -f q.wv` | Execute and print the result; a failed `test` exits 1 |
+| `wvlet run --inline "from m"` | Run every model from its definition; by default `run` and the REPL read the tables of `wvlet build` |
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wvlet repl --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |

@@ -57,6 +57,12 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 - An L-Store table lists its columns by id, not in the query's order, so an order change is shown only for DuckDB and Trino.
 - `BuildPreviewTest` compares each preview with what the build then does.
 
+## Reading built models in queries
+
+- `wvlet run` and the REPL read a built model's table in place of its query ([`BuiltModelReader`](../wvlet-runner/src/main/scala/wvlet/lang/runner/BuiltModelReader.scala)), through `GlobalContext.builtModelOf`, which is set only while such a statement runs. Builds, flows, `wvlet compile`, the server, and spec tests never set it.
+- `BuiltModelState.of` decides whether a table is current: the fingerprint above when the table recorded one, else the columns, then the save time of the model's files against the time that the table's rows were last replaced (`LogWarehouse.rowsReplacedAt`). It stores nothing new. The preview uses only the fingerprint and the columns, since a saved file doesn't prove a change.
+- The session opens the default `target/lstore` with `lstoreSchemasReadOnly`: it creates no database there, a table it saves stays in memory, and a statement that would change a stored table fails.
+
 ## What can't be skipped
 
 A model is `full` on every build when `IncrementalSources.of` or the session can't follow its sources:

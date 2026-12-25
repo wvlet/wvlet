@@ -83,8 +83,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - Variables: `"vars": {"min_amount": 10, "start": "2026-01-01"}` in `wvlet.json` declares typed
   defaults. Read them as `var.min_amount` or `var.start.to_date`, and set them for one command with
   `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.
-- Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
-  reads an unbuilt or stale table.
+- After `wvlet build`, `wvlet run "from m"` and the REPL read the built table with no import or
+  profile, and say so on stderr: `Read built table m (built 3 min ago)`. A model that isn't built, or
+  was edited since, runs from its definition over its built upstreams. `--inline` runs every model
+  from its definition. `wvlet compile`, flows, and spec tests always inline.
 - A dependency cycle among materialized models is an error.
 - `wvlet.json` (JSONC, can be `{}`) marks a project root, whose nested folders (`models/staging/`,
   `models/marts/`) are all read; without it only folders with a source file in each parent, and
@@ -92,7 +94,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
   `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
   `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /
-  `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it. `wvlet deploy` uploads
+  `--schema` override it. `wvlet run` and the REPL find the built tables with it. `wvlet deploy` uploads
   a named project to a wvlet server as a revision; the server runs its `schedule:` flows from the
   active revision, `wvlet project run <flow>` starts one, and a rollback switches them (see cli.md).
 - `wvlet model extract <query files or folders> [-o <folder>] [--verify]` proposes shared models
