@@ -3,6 +3,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.uni.test.UniTest
 
 /** Lists with nothing between two commas, and operators without the items they need */
@@ -41,7 +42,6 @@ class EmptyItemTest extends UniTest:
       "add",
       "add to left",
       "agg",
-      "group by",
       "exclude",
       "shift",
       "shift to right",
@@ -68,10 +68,18 @@ class EmptyItemTest extends UniTest:
         "from t group by a, agg _.count,",
         "from t exclude a,",
         "from t where a in (1, 2,)",
-        "from [[1, 2,],] as t(a, b,)"
+        "from [[1, 2,],] as t(a, b,)",
+        "from a, 'b.parquet', c"
       )
     do
       ParserPhase.parseOnly(CompilationUnit.fromWvletString(text))
+  }
+
+  test("read `group by` with no keys, which HAVING without GROUP BY is converted to") {
+    val sql  = "select count(*) as n from t having count(*) > 5"
+    val flow = WvletGenerator().print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    flow shouldContain "group by"
+    ParserPhase.parseOnly(CompilationUnit.fromWvletString(flow))
   }
 
 end EmptyItemTest

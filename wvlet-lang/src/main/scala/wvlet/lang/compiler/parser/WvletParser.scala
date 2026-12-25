@@ -3817,7 +3817,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def groupByExpr(input: Relation): GroupBy = node {
     val t = consume(WvletToken.GROUP)
     consume(WvletToken.BY)
-    val items = itemsOf(t)(groupByItemList())
+    // With no keys, all rows are one group. SQL's HAVING without GROUP BY is converted to this
+    val items = groupByItemList()
     GroupBy(input, items, spanFrom(t))
   }
 
@@ -5360,7 +5361,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   def stringLiteral(): StringLiteral = node {
-    val t = scanner.nextToken()
+    val t = consumeToken()
     t.token match
       case WvletToken.SINGLE_QUOTE_STRING =>
         SingleQuoteString(t.str, t.span)
