@@ -5,10 +5,11 @@
 # ///
 """Compare five modeling tasks in Wvlet and dbt, on the project of spec/dbt/shop. See design/dbt-import.md.
 
-    uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --rounds 5
+    uv run --script spec/dbt/five_tasks.py --wvlet <pack>/bin/wvlet --dbt-v2 --rounds 5
 
 Each task is a list of edits and commands that an experienced user of the tool would make. The script
 counts them, times the commands, and checks the rows at the end. It works in a temporary folder.
+--dbt-v2 also installs dbt v2 there, from PyPI. That is a download under the dbt Product Licensing Agreement.
 """
 import argparse, csv, difflib, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import duckdb
 
+DBT_V2 = "dbt==2.0.20"
 SHOP = Path(__file__).resolve().parent / "shop"
 RAW = {
     "customers": "id int, email varchar, first_name varchar, last_name varchar, country varchar, "
@@ -140,8 +142,8 @@ select date_trunc('month', ordered_on) as month, count(*) as orders, sum(paid_am
 from {{ ref('fct_orders') }}
 group by 1
 """),
-        # Before its tests: dbt show runs the tests of a selected model too, which need its table
-        Run("dbt show -s revenue_by_month", shows=["120.50"]),
+        # Before its tests, for dbt v1: see the slip below
+        Run("dbt show -s revenue_by_month", shows=["120.5"]),
         Edit("models/marts/schema.yml", "  - name: revenue_by_country\n", """\
   - name: revenue_by_month
     columns:
@@ -178,7 +180,7 @@ RENAME = Task(
         Edit("models/marts/schema.yml", "- name: paid_amount", "- name: amount_paid"),
         Edit("models/marts/dim_customers.sql", "then paid_amount", "then amount_paid"),
         Edit("models/marts/revenue_by_country.sql", "o.paid_amount", "o.amount_paid"),
-        Run("dbt build -s fct_orders+ --full-refresh"),
+        Run("dbt build -s fct_orders+ -f"),
     ],
     wvlet=[
         Run("grep -rn paid_amount models", shows=["dim_customers"]),
@@ -216,7 +218,7 @@ BACKFILL = Task(
     dbt=[
         Edit("models/marts/fct_orders.sql", "when status = 'success' then",
              "when status = 'success' and method <> 'coupon' then"),
-        Run("dbt build -s fct_orders+ --full-refresh"),
+        Run("dbt build -s fct_orders+ -f"),
         Run("""dbt show --inline "select * from {{ ref('fct_orders') }} where order_id = 102\"""",
             shows=["70.25"]),
     ],
@@ -242,6 +244,9 @@ SLIPS = [
     Slip("Read all 8 rows of an incremental model by its name", RENAME,
          dbt=[Run("dbt show -s fct_orders --limit 10", shows=["102", "107"])],
          wvlet=[Run('wvlet run "from fct_orders limit 10"', shows=["102", "107"])]),
+    # In dbt v1, dbt show runs the tests of the model too, which need its table
+    Slip("Preview a new model whose tests are written", ADD,
+         dbt=[ADD.dbt[0], ADD.dbt[2], ADD.dbt[1]], wvlet=ADD.wvlet[:2]),
     Slip("Misspell a column in the new model", ADD,
          dbt=[ADD.dbt[0], ADD.dbt[2],
               Edit("models/marts/revenue_by_month.sql", "paid_amount", "paid_amout"), Run("dbt build")],
@@ -257,19 +262,41 @@ SLIPS = [
 ]
 
 
+def isolated(work, bin_dir):
+    """An environment without the user's settings, whose home, caches, and drivers are in the work folder"""
+    home = str(work / "home")
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith(("DBT_", "XDG_", "UV_"))},
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": home, "JAVA_OPTS": f"-Duser.home={home}",
+        "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DBT_ENGINE_SEND_ANONYMOUS_USAGE_STATS": "false",
+        "DO_NOT_TRACK": "1", "NO_COLOR": "1",
+    }
+
+
+def install_dbt_v2(work):
+    """Install dbt v2 into the work folder, and return the folder of its launcher"""
+    venv, env = work / "dbt-v2", isolated(work, "")
+    for command in (["uv", "venv", "--no-config", "--python", sys.executable, venv],
+                    ["uv", "pip", "install", "--no-config", "--python", venv / "bin" / "python", DBT_V2]):
+        p = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if p.returncode != 0:
+            sys.exit(f"{DBT_V2} can't be installed:\n{p.stdout}")
+    return venv / "bin"
+
+
 class Tool:
     """The files, environment, and tables of one tool"""
 
     def __init__(self, name, bin_dir, work):
         self.name, self.work = name, work
-        self.base = {empty: work / f"{name}-{'empty' if empty else 'shop'}" for empty in (True, False)}
-        self.env = {
-            **os.environ,
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-            "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1", "NO_COLOR": "1",
-            # A home without profiles or drivers
-            "JAVA_OPTS": f"-Duser.home={work / 'home'}",
-        }
+        # Start from an empty folder, or from the built shop project
+        self.base = {empty: Path(tempfile.mkdtemp(prefix=f"{self.command}-", dir=work))
+                     for empty in (True, False)}
+        self.env = isolated(work, bin_dir)
+
+    def steps(self, task):
+        return task.dbt if self.command == "dbt" else task.wvlet
 
     def sh(self, folder, line):
         start = time.perf_counter()
@@ -280,23 +307,24 @@ class Tool:
 
     def prepare(self):
         for empty, folder in self.base.items():
-            folder.mkdir()
             if not empty:
-                shutil.copytree(SHOP / self.name, folder, dirs_exist_ok=True)
-                if self.name == "dbt":
-                    (folder / "profiles.yml").write_text(PROFILE)
+                shutil.copytree(SHOP / self.command, folder, dirs_exist_ok=True)
+                self.configure(folder)
             self.load(folder)
-        code, out, _ = self.sh(self.base[False], f"{self.name} build")
+        code, out, _ = self.sh(self.base[False], f"{self.command} build")
         if code != 0:
             sys.exit(f"{self.name}: the shop project didn't build:\n{out}")
 
-    def must(self, folder, line):
-        code, out, _ = self.sh(folder, line)
-        if code != 0:
-            sys.exit(f"{line}\n{out}")
+    def configure(self, folder):
+        pass
 
 
 class Dbt(Tool):
+    command = "dbt"
+
+    def configure(self, folder):
+        (folder / "profiles.yml").write_text(PROFILE)
+
     def load(self, folder):
         with duckdb.connect(str(folder / "shop.duckdb")) as con:
             con.execute("create schema raw")
@@ -318,7 +346,22 @@ class Dbt(Tool):
                     for r in [result.columns, *result.fetchall()]]
 
 
+class StrictDbt(Dbt):
+    """dbt v2 with the project setting that checks columns"""
+
+    def configure(self, folder):
+        super().configure(folder)
+        project = folder / "dbt_project.yml"
+        old = "models:\n  shop:\n"
+        text = project.read_text()
+        if old not in text:
+            sys.exit(f"{project} has no '{old}'")
+        project.write_text(text.replace(old, old + "    +static_analysis: strict\n"))
+
+
 class Wvlet(Tool):
+    command = "wvlet"
+
     def script(self, folder, statements):
         """Run statements from a folder without models, and return the output"""
         path = Path(tempfile.mkstemp(suffix=".wv", dir=self.work)[1])
@@ -361,7 +404,7 @@ def changed_lines(old, new):
 
 def play(tool, task, steps):
     """Do the steps in a fresh copy. Returns the folder, the numbers, and the output of each command"""
-    folder = Path(tempfile.mkdtemp(prefix=f"{tool.name}-", dir=tool.work)) / "shop"
+    folder = Path(tempfile.mkdtemp(prefix=f"{tool.command}-", dir=tool.work)) / "shop"
     shutil.copytree(tool.base[task.empty], folder)
     if task.bad_rows:
         tool.add_bad_rows(folder)
@@ -397,15 +440,14 @@ def numbers(rows):
 
 
 def final_rows(tool, folder, task):
-    return numbers(tool.rows(folder, task.check[0 if tool.name == "dbt" else 1])[1:])
+    return numbers(tool.rows(folder, task.check[0 if tool.command == "dbt" else 1])[1:])
 
 
 def slip_result(tool, slip):
-    steps = slip.dbt if tool.name == "dbt" else slip.wvlet
-    folder, _, commands, _ = play(tool, slip.task, steps)
+    folder, _, commands, _ = play(tool, slip.task, tool.steps(slip))
     step, code, out = commands[-1]
-    query = "select * from {} order by all" if tool.name == "dbt" else "from {}"
-    published = [f"{'' if tool.name == 'dbt' else 'built.'}{t}" for t in
+    query = "select * from {} order by all" if tool.command == "dbt" else "from {}"
+    published = [f"{'' if tool.command == 'dbt' else 'built.'}{t}" for t in
                  ("fct_orders", "dim_customers", "revenue_by_country")]
     if step.shows:
         result = ("works" if as_expected(step, code, out) else
@@ -425,6 +467,7 @@ def slip_result(tool, slip):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--wvlet", required=True, help="the wvlet launcher to measure")
+    p.add_argument("--dbt-v2", action="store_true", help=f"compare with {DBT_V2} too")
     p.add_argument("--rounds", type=int, default=1, help="times are medians of this many rounds")
     p.add_argument("--verbose", action="store_true", help="print the output of every command")
     args = p.parse_args()
@@ -435,29 +478,34 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="five-tasks-")).resolve()
     try:
         (work / "home").mkdir()
-        tools = [Dbt("dbt", Path(sys.executable).parent, work), Wvlet("wvlet", launcher.parent, work)]
+        tools = [Dbt("dbt v1", Path(sys.executable).parent, work), Wvlet("wvlet", launcher.parent, work)]
+        only_slips = []
+        if args.dbt_v2:
+            v2 = install_dbt_v2(work)
+            tools.insert(1, Dbt("dbt v2", v2, work))
+            only_slips = [StrictDbt("dbt v2, strict", v2, work)]
         with ThreadPoolExecutor() as pool:
-            list(pool.map(Tool.prepare, tools))
-        measure(tools, args, launcher)
+            list(pool.map(Tool.prepare, tools + only_slips))
+        measure(tools, only_slips, args, launcher)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def measure(tools, args, launcher):
-    wvlet = tools[1].sh(tools[1].work, "wvlet --version")[1].strip()
+def measure(tools, only_slips, args, launcher):
+    wvlet = tools[-1].sh(tools[-1].work, "wvlet --version")[1].strip()
     aot = (launcher.parent.parent / "runtime" / "wvlet.aot").exists()
     print(f"{wvlet} ({'with' if aot else 'WITHOUT'} the AOT cache of a release), "
-          f"dbt-core {version('dbt-core')}, dbt-duckdb {version('dbt-duckdb')}\n{platform.system()} {platform.machine()}, "
+          f"dbt-core {version('dbt-core')}, dbt-duckdb {version('dbt-duckdb')}"
+          f"{', ' + DBT_V2 if args.dbt_v2 else ''}\n{platform.system()} {platform.machine()}, "
           f"{os.cpu_count()} cores, load {os.getloadavg()[0]:.1f}, rounds: {args.rounds}\n")
 
     results = {}  # (task, tool) -> commands, characters, lines, correct, times
     failed = False
     for n in range(args.rounds):
         for task in TASKS:
-            # Take turns, so that a change of the load hits both tools
+            # Take turns, so that a change of the load hits every tool
             for tool in tools if n % 2 == 0 else reversed(tools):
-                folder, lines, commands, seconds = play(
-                    tool, task, task.dbt if tool.name == "dbt" else task.wvlet)
+                folder, lines, commands, seconds = play(tool, task, tool.steps(task))
                 bad = [(s.line, out) for s, code, out in commands if not as_expected(s, code, out)]
                 rows = final_rows(tool, folder, task) if task.check else []
                 correct = not bad and (not task.check or rows == numbers(task.check[2]))
@@ -487,12 +535,13 @@ def measure(tools, args, launcher):
                   f"{statistics.median(times):.1f} ({min(times):.1f}-{max(times):.1f}) | "
                   f"{'yes' if correct else 'NO'} |")
 
-    print("\n| Slip | dbt | wvlet |\n|---|---|---|")
+    tools = tools[:-1] + only_slips + tools[-1:]
+    print(f"\n| Slip | {' | '.join(t.name for t in tools)} |\n|---{'|---' * len(tools)}|")
     with ThreadPoolExecutor(4) as pool:  # these aren't timed
         slips = [[pool.submit(slip_result, tool, slip) for tool in tools] for slip in SLIPS]
     for slip, futures in zip(SLIPS, slips):
         found = [f.result() for f in futures]
-        print(f"| {slip.name} | {found[0][0]} | {found[1][0]} |")
+        print(f"| {slip.name} | {' | '.join(result for result, _ in found)} |")
         if args.verbose:
             for tool, (_, errors) in zip(tools, found):
                 print("\n".join(f"  [{tool.name}] {e}" for e in errors[:5]))
