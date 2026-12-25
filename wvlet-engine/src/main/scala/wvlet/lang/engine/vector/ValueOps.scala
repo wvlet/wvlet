@@ -301,6 +301,9 @@ object ValueOps:
         nestedString(s)
       case b: Blob =>
         nestedString(b.toString)
+      // On Scala.js, a whole double looks like an integer without its type
+      case d: Double if t == PType.Float64 =>
+        formatDouble(d)
       case _ if isTemporalOf(x, t) =>
         nestedString(toStr(x, t))
       case _ if t.isNested && t != PType.AnyT =>
