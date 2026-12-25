@@ -31,9 +31,17 @@ trait LogFileFormat:
 
   /**
     * Writes one file of `rows`, encoding each batch as the iterator yields it, and closes `out`.
-    * `columnIds` are the ids of the columns of `schema`, by which readers find them
+    * `columnIds` are the ids of the columns of `schema`, by which readers find them. The parts of
+    * the file that scans read in parallel hold about `rowGroupRows` rows, or as many as the format
+    * chooses
     */
-  def write(out: OutputStream, schema: Schema, columnIds: Seq[Int], rows: Iterator[Batch]): Unit
+  def write(
+      out: OutputStream,
+      schema: Schema,
+      columnIds: Seq[Int],
+      rows: Iterator[Batch],
+      rowGroupRows: Option[Int] = None
+  ): Unit
 
   /** The source that reads the files of `version` */
   def table(version: LogTableVersion): LogTable

@@ -288,18 +288,24 @@ class ClusterTableWriteTest extends UniTest:
     val w      = new LogWarehouse(root, LogWarehouse.create(root))
     val target = LogTableTarget(w, "t", "01TESTMEMORY", append = false)
     val sink   = target.sink(longSchema, IndexedSeq(0))
+    // The first rows are read ahead to size the row groups, so a file has at least 16K of them
+    val all    = 1L to 20000L
     val pool   = MemoryPool(1L << 30)
     val memory = pool.newQuery().withSpill(1L, dir.toString)
     val fs     =
       try
         MemoryContext.withCurrent(memory)(
-          sink.write("01TESTMEMORY-0-0-", longSchema, (longs(1, 2) ++ longs(3)).iterator)
+          sink.write(
+            "01TESTMEMORY-0-0-",
+            longSchema,
+            (longs(all.init*) ++ longs(all.last)).iterator
+          )
         )
       finally memory.close()
-    fs.map(_.rows) shouldBe Seq(2L, 1L)
+    fs.map(_.rows) shouldBe Seq(19999L, 1L)
     pool.reservedBytes shouldBe 0L
     target.publish(target.version(), fs) shouldBe PublishResult.Committed
-    ids(w) shouldBe Seq(1L, 2L, 3L)
+    ids(w) shouldBe all
   }
 
   test("should write each row once when a worker dies while its tasks write") {

@@ -14,6 +14,9 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.IO
 import wvlet.uni.log.LogSupport
@@ -26,6 +29,7 @@ import wvlet.uni.cloud.parquet.ParquetField
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.cloud.parquet.format.ColumnChunkMeta
 import wvlet.uni.cloud.parquet.format.CompressionCodec
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
@@ -262,22 +266,107 @@ object DataFileWriter extends LogSupport:
 
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
-    * with the Parquet `field_id`s as [[parquetBytes]] takes them. Returns the closed writer, which
-    * knows the file's statistics
+    * with the Parquet `field_id`s as [[parquetBytes]] takes them. A row group ends at about
+    * `rowGroupRows` rows, if not at uni's size limit before: scans read row groups in parallel, so
+    * a file of one large row group is read by one thread. Returns the closed writer, which knows
+    * the file's statistics
     */
   def writeParquet(
       out: java.io.OutputStream,
       schema: Schema,
       batches: IterableOnce[Batch],
-      fieldIds: Seq[Int]
+      fieldIds: Seq[Int],
+      rowGroupRows: Int = defaultRowGroupRows(onObjectStore = false)
   ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
-    writeBatches(
-      Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
-      pschema,
-      schema,
-      batches
-    )
+    val options = writeOptionsOf(Map.empty)
+    val rest    = batches.iterator.filter(_.size > 0)
+    val first   = List.newBuilder[Batch]
+    var sampled = 0
+    var bytes   = 0L
+    if rowGroupRows < Int.MaxValue then
+      while sampled < SampleRows && bytes < options.rowGroupSize && rest.hasNext do
+        val b = rest.next()
+        first += b
+        sampled += b.size
+        bytes += MemoryContext.estimatedBytes(b) * SampleRows.min(b.size) / b.size
+    val head = first.result()
+    // Rows this large fill a row group by its bytes long before its rows.
+    // Asking `rest` for more here would take rows of the next file, which starts by bytes written
+    val bounded =
+      if sampled >= SampleRows && bytes < options.rowGroupSize then
+        options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
+      else
+        options
+    writeBatches(Parquet.newBatchWriter(out, pschema, bounded), pschema, schema, head ++ rest)
+
+  end writeParquet
+
+  // The most bytes that uni counts until row `rows` of a row group whose rows are like the first of
+  // `head`: it ends row groups by bytes only, which are those of the pages written and, before
+  // encoding, of each column's open page
+  private def rowGroupBytes(
+      pschema: ParquetSchema,
+      schema: Schema,
+      options: ParquetWriteOptions,
+      head: Seq[Batch],
+      rows: Int
+  ): Long =
+    var left   = SampleRows
+    val sample = head.flatMap { b =>
+      val n = math.min(left, b.size)
+      left -= n
+      Option.when(n > 0)(b.slice(0, n))
+    }
+    val out = java.io.ByteArrayOutputStream()
+    writeBatches(Parquet.newBatchWriter(out, pschema, options), pschema, schema, sample)
+    val file    = Parquet.open(out.toByteArray)
+    val columns =
+      try file.rowGroups.flatMap(g => g.columns.map(SampledColumn(_, g.numRows, options.pageSize)))
+      finally file.close()
+    val bytes = Iterator
+      .range(SampleRows, rows.max(SampleRows) + 1, SampleRows)
+      .map(n => columns.map(_.bytesAt(n)).sum)
+    bytes.max.toLong.max(MinRowGroupBytes).min(options.rowGroupSize)
+
+  // What a leaf column adds to the bytes of a row group, from its chunk of `rows` sampled rows
+  private class SampledColumn(c: ColumnChunkMeta, rows: Long, pageSize: Long):
+    private val values      = c.numValues.toDouble / rows
+    private val writtenSize = c.totalCompressedSize.toDouble / c.numValues.max(1L)
+    // Of a value in the open page: a dictionary index or the plain value, and half a byte of levels
+    private val openSize =
+      0.5 + (
+        if c.dictionaryPageOffset.isDefined then
+          4.0
+        else
+          c.totalUncompressedSize.toDouble / c.numValues.max(1L)
+      )
+
+    private val pageValues = pageSize / openSize
+
+    def bytesAt(row: Long): Double =
+      val n    = row * values
+      val open = n % pageValues
+      (n - open) * writtenSize + open * openSize
+
+  /** The rows of a full row group in the data files of warehouses (`warehouse_row_group_rows`) */
+  val RowGroupRows: Int = 1 << 17
+
+  /** [[RowGroupRows]] on an object store, where a scan sends requests for each row group */
+  val ObjectStoreRowGroupRows: Int = 1 << 20
+
+  private val SampleRows = 16 * 1024
+  // The first rows of a file may take far fewer bytes than later ones
+  private val MinRowGroupBytes = 4L << 20
+
+  private[engine] def defaultRowGroupRows(onObjectStore: Boolean): Int =
+    if OptimizerOptions.fromSystem().isEnabled(Optimization.WarehouseRowGroupRows) then
+      if onObjectStore then
+        ObjectStoreRowGroupRows
+      else
+        RowGroupRows
+    else
+      Int.MaxValue
 
   /** Parquet write options from the `compression` option */
   private[catalog] def writeOptionsOf(opts: Map[String, Any]): ParquetWriteOptions =

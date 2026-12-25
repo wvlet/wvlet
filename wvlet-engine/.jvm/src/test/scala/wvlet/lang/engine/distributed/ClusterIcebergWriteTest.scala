@@ -335,11 +335,17 @@ class ClusterIcebergWriteTest extends UniTest:
     target.prepare()
     val sink  = target.sink(longSchema, IndexedSeq(0))
     val small = sink.copy(iceberg = sink.iceberg.map(_.copy(fileBytes = 1L)))
-    val fs    = small.write("01TESTPARTS-0-0-", longSchema, (longs(1, 2) ++ longs(3)).iterator)
-    fs.map(_.rows) shouldBe Seq(2L, 1L)
+    // The first rows are read ahead to size the row groups, so a file has at least 16K of them
+    val all = 1L to 20000L
+    val fs  = small.write(
+      "01TESTPARTS-0-0-",
+      longSchema,
+      (longs(all.init*) ++ longs(all.last)).iterator
+    )
+    fs.map(_.rows) shouldBe Seq(19999L, 1L)
     target.publish(target.version(), fs) shouldBe PublishResult.Committed
     target.close()
-    ids(w) shouldBe Seq(1L, 2L, 3L)
+    ids(w) shouldBe all
     stored(w) shouldBe fs.map(_.path).toSet
   }
 

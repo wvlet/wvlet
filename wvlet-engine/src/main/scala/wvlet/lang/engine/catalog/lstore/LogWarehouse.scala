@@ -24,6 +24,7 @@ import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
@@ -111,7 +112,8 @@ class LogWarehouse(
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
-    dataFileBytes: Option[Long] = None
+    dataFileBytes: Option[Long] = None,
+    rowGroupRows: Option[Int] = None
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -119,6 +121,10 @@ class LogWarehouse(
       DatabaseSink.DefaultFileBytes
     else
       Long.MaxValue
+  )
+
+  private def fileRowGroupRows: Option[Int] = rowGroupRows.orElse(
+    Some(DataFileWriter.defaultRowGroupRows(LogDatabases.isObjectStore(root)))
   )
 
   private var onBranch: LogCatalog = opened
@@ -149,7 +155,8 @@ class LogWarehouse(
         compactionBytes,
         expiryBytes,
         expiryFiles,
-        dataFileBytes
+        dataFileBytes,
+        rowGroupRows
       )
     w.blockTables = blockTables
     w
@@ -2019,7 +2026,7 @@ class LogWarehouse(
           LogFileFormat.default.suffix,
           rows,
           storage.deleteAll
-        )(DatabaseSink.writeFile(storage, _, schema, ids, rows)(_ < fileBytes))
+        )(DatabaseSink.writeFile(storage, _, schema, ids, rows, fileRowGroupRows)(_ < fileBytes))
         .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 

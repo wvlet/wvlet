@@ -36,12 +36,14 @@ object ParquetLogFiles extends LogFileFormat:
       out: OutputStream,
       schema: Schema,
       columnIds: Seq[Int],
-      rows: Iterator[Batch]
+      rows: Iterator[Batch],
+      rowGroupRows: Option[Int]
   ): Unit = DataFileWriter.writeParquet(
     out,
     schema,
     rows,
-    columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype))
+    columnIds.zip(schema.fields).flatMap((id, f) => LogTable.fieldIdsOf(id, f.ptype)),
+    rowGroupRows.getOrElse(DataFileWriter.defaultRowGroupRows(onObjectStore = false))
   )
 
   override def table(version: LogTableVersion): LogTable = ParquetLogTable(version)

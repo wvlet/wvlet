@@ -1,0 +1,117 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.test.UniTest
+
+/** The row groups of a warehouse's data files (`warehouse_row_group_rows`) */
+class LogRowGroupsTest extends UniTest:
+  private val limit = DataFileWriter.RowGroupRows
+
+  // More bytes per row than the smallest row group has at the limit
+  private val longs = 4
+
+  // Rows `from` until `until` of `longs` increasing columns, and of `flags` columns of two values
+  private def batch(from: Int, until: Int, flags: Int = 0): Batch = Batch(
+    Array.tabulate[Vec](longs + flags) { c =>
+      LongVec(
+        PType.Int64,
+        Array.tabulate(until - from) { i =>
+          if c < longs then
+            (from + i).toLong
+          else
+            ((from + i) / 7 % 2).toLong
+        },
+        null
+      )
+    },
+    until - from
+  )
+
+  // The rows of each row group of the one data file of a table of `batches`
+  private def groupsOf(
+      batches: Seq[Batch],
+      folder: String = "target/engine-lstore-row-groups"
+  ): Seq[Long] =
+    val root   = s"${folder}/${System.nanoTime()}"
+    val schema = Schema(
+      batches.head.columns.indices.map(c => Field(s"c${c}", PType.Int64)).toIndexedSeq
+    )
+    val w = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    w.replace("t", schema, batches)
+    w.refresh()
+    val table = w.table("t").asInstanceOf[LogTable]
+    val ids   = table
+      .scan(ScanSpec(columns = Some(Seq("c0"))))
+      .flatMap(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long]))
+    ids.sameElements(Iterator.range(0, batches.map(_.size).sum).map(_.toLong)) shouldBe true
+    val f = ParquetSource("f", table.logFiles.head.path).openForScan(ScanSpec())
+    try f.rowGroups.map(_.numRows)
+    finally f.close()
+
+  private def checkGroups(groups: Seq[Long], rows: Long): Unit =
+    groups.sum shouldBe rows
+    (groups.size > 1) shouldBe true
+    groups
+      .init
+      .foreach { n =>
+        if n < limit * 0.75 || n > limit * 1.5 then
+          fail(s"Row groups of ${groups} rows, not of about ${limit}")
+      }
+
+  test("end row groups at about the row limit") {
+    val rows = 4 * limit
+    checkGroups(groupsOf(Seq(batch(0, rows))), rows)
+    // As operators yield them
+    checkGroups(groupsOf((0 until rows by 4096).map(i => batch(i, i + 4096))), rows)
+  }
+
+  test("end row groups at about the row limit with columns of few values") {
+    val rows = 6 * limit
+    checkGroups(groupsOf((0 until rows by 65536).map(i => batch(i, i + 65536, 8))), rows)
+  }
+
+  test("write larger row groups on an object store") {
+    LogDatabases.setStore("s3://row-groups", MemoryObjectStore())
+    val n = 3 * limit
+    groupsOf(Seq(batch(0, n)), "s3://row-groups/db") shouldBe Seq(n.toLong)
+  }
+
+  test("write one row group for few rows, or with warehouse_row_group_rows off") {
+    groupsOf(Seq(batch(0, 0), batch(0, 10))) shouldBe Seq(10L)
+    val n = 3 * limit
+    sys.props(OptimizerOptions.PropertyName) = "warehouse_row_group_rows"
+    try groupsOf(Seq(batch(0, n))) shouldBe Seq(n.toLong)
+    finally sys.props.remove(OptimizerOptions.PropertyName)
+  }
+
+  test("write rows of any size with any row limit") {
+    val schema = Schema(IndexedSeq(Field("s", PType.Str)))
+    val large  = "x" * 20000
+    val b      = Batch(Array[Vec](StrVec(Array.fill(1024)(large), null)), 1024)
+    for limit <- Seq(1, 100000) do
+      val out = java.io.ByteArrayOutputStream()
+      DataFileWriter.writeParquet(out, schema, Iterator.fill(20)(b), Seq(1), limit)
+      val f = wvlet.uni.cloud.parquet.Parquet.open(out.toByteArray)
+      try f.numRows shouldBe 20 * 1024L
+      finally f.close()
+  }
+
+end LogRowGroupsTest
