@@ -375,7 +375,11 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                     c -> column.name
                 }
                 .toMap
-            if t.textIndex.isEmpty then
+            // A setting wins over what the old table declares
+            val configured =
+              t.textIndex.map(_ => TextIndexes).toSet[TableIndex] ++
+                t.vectorIndexes.map(_ => VectorIndexes)
+            if !configured.contains(TextIndexes) then
               TextIndexes
                 .declared(row.properties)
                 .foreach { i =>
@@ -383,7 +387,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                   if columns.nonEmpty then
                     warehouse.declareTextIndex(t.name, columns, i.analyzer)
                 }
-            if t.vectorIndexes.isEmpty then
+            if !configured.contains(VectorIndexes) then
               VectorIndexes
                 .declared(row.properties)
                 .foreach(i =>
@@ -391,7 +395,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                 )
             TableIndex
               .all
-              .filter(_.isUnknown(row.properties))
+              .filter(k => !configured.contains(k) && k.isUnknown(row.properties))
               .foreach(k =>
                 warn(s"The new table ${t.name} has no ${k.kind} index: this build doesn't know it")
               )
