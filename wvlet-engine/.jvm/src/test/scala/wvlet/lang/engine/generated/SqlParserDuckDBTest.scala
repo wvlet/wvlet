@@ -114,7 +114,7 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"select count(a ignore nulls) over () as x ${t}", "IGNORE NULLS")
     rejected(s"select first_value(a ignore nulls) as x ${t}", "needs an OVER clause")
     rejected(s"select first_value(a ignore nulls) ignore nulls over () as x ${t}", "given twice")
-    rejected(s"select a ignore nulls as x ${t}", "IGNORE")
+    rejected(s"select a ignore nulls as x ${t}", "Unexpected 'ignore'")
     // DuckDB rejects FILTER on a window function too; the OVER after FILTER is read
     rejected(
       s"select first_value(a ignore nulls) filter (where i > 1) over (order by i) as x ${t}",
@@ -153,8 +153,8 @@ class SqlParserDuckDBTest extends UniTest:
   }
 
   test("should reject a SELECT without items") {
-    rejected(s"select ${ab}", "SELECT clause without selection list")
-    rejected(s"select distinct ${ab}", "SELECT clause without selection list")
+    rejected(s"select ${ab}", "Expected a column or '*'")
+    rejected(s"select distinct ${ab}", "Expected a column or '*'")
   }
 
   test("should reject chained comparisons") {
