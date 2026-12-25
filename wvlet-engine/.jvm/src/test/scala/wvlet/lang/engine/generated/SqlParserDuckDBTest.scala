@@ -281,7 +281,7 @@ class SqlParserDuckDBTest extends UniTest:
     rejected("""select e'\000' as x""", "Null character")
     rejected("""select e'\400' as x""", "Null character")
     rejected("""select e'\xFF' as x""", "Invalid UTF-8")
-    rejected("""select e'abc""", "unterminated string literal")
+    rejected("""select e'abc""", "Unclosed string literal")
   }
 
   test("should read SELECT ALL as SELECT") {

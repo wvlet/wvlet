@@ -14,13 +14,19 @@ import wvlet.lang.api.StatusCode
 class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[SqlToken](sourceFile, config):
 
+  /** A scanner to look ahead with. An error ahead is reported when the parser reads that far */
+  private def scannerFrom(start: Int): SqlScanner = SqlScanner(
+    sourceFile,
+    config.copy(startFrom = start, skipComments = true, reportErrorToken = true)
+  )
+
   /**
     * Peek the next `n` tokens without consuming them, skipping comments. Call this after
     * `lookAhead()`, whose token is the first one returned
     */
   def peekTokens(n: Int): List[SqlToken] =
     val start = lookAhead().span.start
-    val s     = SqlScanner(sourceFile, config.copy(startFrom = start, skipComments = true))
+    val s     = scannerFrom(start)
     List.fill(n)(s.nextToken().token)
 
   /**
@@ -29,14 +35,14 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     */
   def parenHasTopLevelComma(): Boolean =
     val start = lookAhead().span.start
-    val s     = SqlScanner(sourceFile, config.copy(startFrom = start, skipComments = true))
+    val s     = scannerFrom(start)
     if s.nextToken().token != SqlToken.L_PAREN then
       false
     else
       @annotation.tailrec
       def loop(depth: Int): Boolean =
         s.nextToken().token match
-          case SqlToken.EOF =>
+          case SqlToken.EOF | SqlToken.ERROR =>
             false
           case SqlToken.L_PAREN | SqlToken.L_BRACKET =>
             loop(depth + 1)
@@ -94,22 +100,22 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
       case '/' =>
         scanSlash()
       case SU =>
-        current.token = SqlToken.EOF
-        current.str = ""
+        getEndOfFile(SqlToken.EOF)
       case _ =>
-        putChar(ch)
-        nextChar()
-        finishNamedToken()
+        getSymbol()
     end match
 
   end fetchToken
+
+  /** SQL has no doc comments: `---` starts a line comment */
+  override protected def getDocComment(): Unit = getLineComment()
 
   /**
     * A name in quotes, where a doubled quote stands for one: `"my""col"` is `my"col`
     */
   private def getQuotedName(quote: Char, token: SqlToken): Unit =
     val start = offset
-    consume(quote)
+    nextChar()
     var done = false
     while !done do
       if ch == quote then
@@ -121,7 +127,6 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
           done = true
       else if ch == SU && isAtEnd then
         failUnclosed("quoted name", start)
-        done = true
       else
         putChar(ch)
         nextChar()
@@ -154,10 +159,8 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
         -1
       else
         value
-    def fail(msg: String): Nothing =
-      throw StatusCode.SYNTAX_ERROR.newException(msg, sourceFile.sourceLocationAt(offset))
 
-    consume('\'')
+    nextChar()
     var done = false
     while !done do
       ch match
@@ -172,7 +175,7 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
           nextChar()
           ch match
             case SU if isAtEnd =>
-              fail("unterminated string literal")
+              failUnclosed("string literal", offset)
             case 'b' =>
               addByte(8)
               nextChar()
@@ -209,17 +212,17 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
               nextChar()
           end match
         case SU if isAtEnd =>
-          fail("unterminated string literal")
+          failUnclosed("string literal", offset)
         case c =>
           addChar(c)
           nextChar()
     end while
     flushChars()
     if bytes.contains(0.toByte) then
-      fail("Null character not permitted in escape string literal")
+      fail("Null character not permitted in escape string literal", offset)
     val text = String(bytes.toArray, StandardCharsets.UTF_8)
     if !java.util.Arrays.equals(text.getBytes(StandardCharsets.UTF_8), bytes.toArray) then
-      fail("Invalid UTF-8 in escape string literal")
+      fail("Invalid UTF-8 in escape string literal", offset)
     current.token = SqlToken.SINGLE_QUOTE_STRING
     current.str = text
 

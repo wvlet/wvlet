@@ -11,7 +11,7 @@ limit 5
 from person_q
 order by id
 
---- ascending order
+-- ascending order
 from person_q
 order by id asc
 
