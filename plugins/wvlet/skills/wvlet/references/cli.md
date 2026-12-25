@@ -161,8 +161,7 @@ https://wvlet.org/wvlet/docs/usage/federated-queries-reference.
 
 ## Flows
 
-A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules
-(experimental):
+A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules:
 
 ```wvlet
 flow my_pipeline = {
@@ -177,6 +176,7 @@ connector of the profile. A stage body may end with `save to <table>` or `append
 (no `|` before it), and `depends on a, b` after the body orders it after other stages; inside a
 `transaction { … }` block, `run flow` commits those writes with the block. Run with `wvlet flow run my_pipeline`; list with
 `wvlet flow list`. See https://wvlet.org/wvlet/docs/syntax/flow for triggers and scheduling.
+Stages of shell commands (`sh"..."`) and activities (`activity '<type>'`) are experimental.
 
 ## More documentation
 

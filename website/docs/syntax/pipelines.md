@@ -69,7 +69,7 @@ flow daily_report with {
 }
 ```
 
-Flows are experimental. See [Flows](flow.md).
+See [Flows](flow.md).
 
 ## Which one to use
 

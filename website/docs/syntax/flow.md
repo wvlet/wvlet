@@ -13,9 +13,7 @@ import {flowAnchors} from '@site/src/components/MovedAnchors/pipelinesAnchors';
 
 A `flow` runs `stage` steps in dependency order, with retries, timeouts, schedules, and error handling. Use a flow when a pipeline needs more than building models: loading and appending data, waiting for files to land, branching when a step fails, calling a webhook, or running every night. Each stage names the stages it reads from or waits for, and the flow runs them as a directed acyclic graph (DAG).
 
-:::info Experimental
-Flows are **experimental**. Scheduling, sensors, run stores, and the web UI work on the Wvlet engine, DuckDB, and Trino. The syntax can still change, most likely the `wait until` sensor grammar, sensor row semantics, and notification payloads. Release notes list each breaking change. Send feedback on the [flow syntax issue](https://github.com/wvlet/wvlet/issues/2021).
-:::
+Flows run on the Wvlet engine, DuckDB, and Trino. Two kinds of stages are still experimental: [activities](#invoking-activities-with-for-each) and [shell commands](#shell-commands-with-sh).
 
 ```wvlet
 flow my_pipeline = {
@@ -519,6 +517,10 @@ A sink failure fails the stage attempt and follows the stage's retry policy. The
 
 ### Invoking activities with for each
 
+:::info Experimental
+Activity stages are experimental. Their syntax, settings, and output columns can still change; the release notes list each breaking change.
+:::
+
 `activity '<type>'` invokes non-SQL work, such as an agent session, from a stage. `for each <key> activity '<type>'` invokes it once per distinct key of the stage input:
 
 ```wvlet
@@ -539,6 +541,10 @@ flow investigate_customers = {
 - Cancelling a run stops admitting items and asks running ones to stop. An item stays `cancelling` until its worker confirms, then becomes `cancelled`; a late result still lands. The run waits up to 60s for confirmation, then ends with unconfirmed items still `cancelling`. Effects that already happened are not undone.
 
 ### Shell commands with sh
+
+:::info Experimental
+Shell command stages are experimental. Their syntax, settings, and output columns can still change; the release notes list each breaking change.
+:::
 
 `sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
 
