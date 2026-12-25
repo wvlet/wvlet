@@ -57,6 +57,8 @@ jobs:
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
               - 'website/docs/for-ai-agents.md'
+              # FlowDocExamplesTest runs its examples
+              - 'website/docs/syntax/flow.md'
             # DocExamplesTest runs every ```wvlet run block of the docs and the blog on the browser engine
             docs:
               - 'website/docs/**'

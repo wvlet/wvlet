@@ -893,6 +893,24 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "done") shouldBe 2L
   }
 
+  test("run a stage after a skipped one only if its trigger is done") {
+    val result = runFlow("""flow SkippedTriggerFlow = {
+        |  stage broken = from nonexistent_table_xyz
+        |  stage skipped = from broken
+        |  stage after_skip = from skipped
+        |  stage on_failed if skipped.failed = from [[1]] as t(id)
+        |  stage on_done if skipped.done = from [[1]] as t(id)
+        |}""".stripMargin)
+    result.stageResults.map(r => r.name -> r.state) shouldBe
+      List(
+        "broken"     -> StageState.Failed,
+        "skipped"    -> StageState.Skipped,
+        "after_skip" -> StageState.Skipped,
+        "on_failed"  -> StageState.Skipped,
+        "on_done"    -> StageState.Success
+      )
+  }
+
   test("cancel remaining stages when cancellation is requested") {
     val (flow, ctx) = compileFlow("""flow CancelFlow = {
         |  stage a = from [[1]] as t(id)
@@ -1169,6 +1187,28 @@ class FlowExecutorTest extends UniTest:
 
     // Dependency-skipped runs are recorded with the skipped state
     registry.latestRunOf("Orphan").get.state shouldBe FlowRunRecord.STATE_SKIPPED
+  }
+
+  test("run dependent flows by the terminal state of the upstream run, as the docs list") {
+    val (flows, ctx) = compileFlows("""flow StateUpstream = { stage src = from [[1]] as t(id) }
+        |flow OnSuccess depends on StateUpstream = { stage s = from [[1]] as t(id) }
+        |flow OnFailed if StateUpstream.failed = { stage s = from [[1]] as t(id) }
+        |flow OnDone if StateUpstream.done = { stage s = from [[1]] as t(id) }
+        |""".stripMargin)
+    def ranAfter(state: String): List[String] =
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-states"))
+      val now      = System.currentTimeMillis()
+      registry.save(FlowRunRecord(s"run_${state}", "StateUpstream", state, now, Some(now), Nil))
+      List("OnSuccess", "OnFailed", "OnDone").filter { name =>
+        FlowExecutor(connector, workEnv, registry = Some(registry))
+          .execute(flows(name))(using ctx)
+          .stageResults
+          .forall(_.state == StageState.Success)
+      }
+    ranAfter("success") shouldBe List("OnSuccess", "OnDone")
+    ranAfter("failed") shouldBe List("OnFailed", "OnDone")
+    ranAfter("skipped") shouldBe List("OnDone")
+    ranAfter("cancelled") shouldBe List("OnDone")
   }
 
   test("treat a stale running record as failed in cross-flow dependency evaluation") {
