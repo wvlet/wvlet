@@ -24,6 +24,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 | `1.0-nested-truncated` | `1.0-nested` expired and truncated as `1.0-truncated`, so it has a record of what the pass checked (`retention/checked.json`) |
 | `1.0-text-index` | `1.0-nested`'s writes, then a table with a text index: segments of two files, one of which a delete file hides rows of, a rename of an indexed column, and a file without a segment |
 | `1.0-vector-index` | `1.0-text-index`'s writes, then a table with a vector index by `cosine`: rows that no cluster holds, an upsert whose file has no segment, and then an index by `euclidean`, which leaves the segment of the first |
+| `1.0-footer-index` | `1.0-vector-index` and a table with footer indexes, one of them for a transaction with several files, a delete file among them |
 
 ## Layout
 
