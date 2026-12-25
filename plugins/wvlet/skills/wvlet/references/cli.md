@@ -32,7 +32,7 @@
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
 | `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
-| `wvlet build [-s sel] [--dry-run] [--full-refresh] [--skip-tests]` | Build materialized models in dependency order and run their data tests on the built rows; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
+| `wvlet build [-s sel] [--dry-run] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |

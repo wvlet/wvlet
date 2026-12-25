@@ -149,6 +149,41 @@ flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
 
 On the wvlet engine, a failed test leaves the tables of the last successful build in place, because a build [publishes its tables together at the end](#when-a-build-fails). On DuckDB, Trino, and other SQL engines each model is written when it is built, so the tables that fail a test stay there until the next build.
 
+### Set values with variables {#variables}
+
+Declare the values that change between builds, such as a start date or a threshold, in `vars` of the project's [`wvlet.json`](#projects), each with its default:
+
+```json
+{
+  "vars": {
+    "start_date": "2026-01-01",
+    "min_amount": 10,
+    "region": "eu"
+  }
+}
+```
+
+Read them as `var.<name>` in any model, query, test, or function of the project, and give another value for one command with `--var`:
+
+```wvlet
+model recent_orders with { materialized: 'table' } = {
+  from s`orders_${var.region}`
+  where ordered_on >= var.start_date.to_date
+  where amount > var.min_amount
+}
+```
+
+```bash
+wvlet build
+wvlet build --var start_date=2026-06-01 --var min_amount=100
+```
+
+- `build`, `run`, and `compile` take `--var`. The REPL, flows, and servers use the defaults.
+- The default sets the type: a string, an integer, a number, or a boolean. A value of another type is an error, and so is a name that `vars` doesn't declare.
+- JSON has no dates: write a string, and convert it with `to_date` or `to_timestamp`.
+- A changed value changes the model's definition, so an incremental model that reads it is rebuilt.
+- In a project with `vars`, don't use `var` as the alias of a table.
+
 ### Where built tables live
 
 Builds run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and `target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their upstream models there. `--schema dev` builds the default schema's models into `target/lstore/dev`.
@@ -612,6 +647,7 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 |-----|-------------|
 | `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use; required by `wvlet deploy` |
 | `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default, like dbt's target schema. Both are optional |
+| `vars` | The project's [variables](#variables): the name and default value of each |
 | `runAs` | The principal a server runs the project's flows as. Unused by the CLI. Recorded with each [deployed revision](#deploy) |
 
 Unknown keys print a warning, so older `wvlet` releases can read manifests that use newer keys. Malformed JSON or an invalid `name` is an `INVALID_ARGUMENT` error that names the file.
@@ -632,7 +668,8 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 | Test `severity` | [`test_severity: 'warn'`](#data-tests) on the model |
 | Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
-| `var()`, `env_var()` | Flow parameters. Model variables are planned |
+| `var()` and `--vars` | [`var.<name>`](#variables) with typed defaults in `wvlet.json`, and `--var name=value` |
+| `env_var()` | [`--var name="$NAME"`](#variables) on the command line, and `${NAME}` in [profiles](../usage/connectors.md) |
 | Pre- and post-hooks | `execute` statements in flows. Model hooks are planned |
 | Docs and lineage | `---` doc comments. Generated docs and lineage are planned |
 | Targets and profiles | [Profiles](../usage/connectors.md) |
