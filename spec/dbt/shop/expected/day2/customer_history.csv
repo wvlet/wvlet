@@ -8,3 +8,4 @@ customer_id,email,country_code,valid_from,valid_to
 5,eve@example.com,,2026-01-20 12:00:00,
 6,flo@example.com,BR,2026-01-25 13:45:00,
 7,gus@example.com,DE,2026-02-02 08:00:00,
+10,hal@example.com,US,2026-02-02 09:00:00,

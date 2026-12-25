@@ -423,7 +423,7 @@ The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (
 Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, the model definition to write, and the models it reads, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet. An AI agent can do the rewrite: `wvlet skill show dbt-migration` prints the guide it follows, with dbt-to-Wvlet mappings for macros and `dbt_utils`.
 :::
 
-SQL's `a || b` isn't converted either, because it differs from Wvlet's `+`: `||` returns NULL when either side is NULL, and [`+` counts NULL as an empty string](expressions.md#concatenate-strings). Write `a + b`, or `if b is null then null else a + b` where `b` can be NULL and the result must be too.
+SQL's `a || b` isn't converted either, because it differs from Wvlet's `+`: `||` returns NULL when either side is NULL, and [`+` counts NULL as an empty string](expressions.md#concatenate-strings). Write `a + b`, or `if a is null or b is null then null else a + b` where a side can be NULL and the result must be too.
 
 After fixing the TODOs, build and test the project:
 

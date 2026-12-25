@@ -30,13 +30,21 @@ trait DbtShopParity:
     "event_time"   -> "timestamp"
   )
 
-  private val views  = List("stg_customers", "stg_orders", "stg_payments", "stg_events")
-  private val tables = List(
-    "fct_orders",
-    "dim_customers",
-    "event_sessions",
-    "sessions",
-    "revenue_by_country"
+  private val views = List("stg_customers", "stg_orders", "stg_payments", "stg_events")
+
+  // Models of the dbt project that the native project doesn't have yet
+  private val missing = Set("customer_history")
+
+  // CSV prints NULL as an empty string, so these columns are compared with their NULLs marked
+  private val textColumns = Set(
+    "email",
+    "full_name",
+    "country",
+    "country_code",
+    "region",
+    "status",
+    "method",
+    "page"
   )
 
   // The wvlet engine doesn't store views, so the test adds a table of each one's rows
@@ -118,43 +126,74 @@ trait DbtShopParity:
 
   end load
 
-  // dbt and Wvlet print decimals with different trailing zeros
-  private def rowsOf(csv: String): List[String] =
-    val lines =
-      csv
-        .trim
-        .linesIterator
-        .map(
-          _.split(",", -1)
-            .map { v =>
-              if v.matches("-?[0-9]+\\.[0-9]+") then
-                BigDecimal(v).bigDecimal.stripTrailingZeros.toPlainString
-              else
-                v
-            }
-            .mkString(",")
-        )
-        .toList
-    // The header first, then the rows in any order
-    lines.take(1) ++ lines.drop(1).sorted
+  private def expected(day: Int): List[(String, String)] =
+    IO.list(IOPath.parse(s"${spec}/expected/day${day}"), ListOptions.default)
+      .map(f => f.fileName.stripSuffix(".csv") -> IO.readString(f))
+      .filterNot(m => missing(m._1))
+      .sortBy(_._1)
+      .toList
 
-  /** The differences from dbt after each day, as `day <n> <model>` and the rows */
-  protected def differences(dir: String): List[String] =
-    for
-      day <- List(1, 2, 3)
-      _ = load(dir, day)
-      _ = wvlet("build", "-w", dir)
-      model <- views ++ tables
-      actual = wvlet(
-        "run",
-        "--format",
-        "csv",
-        s"import '${dir}/target/lstore/main' as built\n;\nfrom built.${tableOf(model)}"
+  private def markNulls(csv: String): String =
+    val lines  = csv.trim.linesIterator.toList
+    val isText = lines.head.split(",").map(textColumns)
+    val rows   = lines
+      .tail
+      .map(
+        _.split(",", -1)
+          .zip(isText)
+          .map { (v, text) =>
+            if text && v.isEmpty then
+              "NULL"
+            else
+              v
+          }
+          .mkString(",")
       )
-      expected = rowsOf(IO.readString(s"${spec}/expected/day${day}/${model}.csv"))
-      if rowsOf(actual) != expected
-    yield s"day ${day} ${model}:\n${rowsOf(actual).mkString("\n")}\ndbt:\n${expected.mkString(
-        "\n"
-      )}"
+    (lines.head :: rows).mkString("\n")
+
+  /**
+    * The differences from dbt after each day, as `day <n> <model>` and the rows, and the models of
+    * `incremental` that a later day rebuilt in full
+    */
+  protected def differences(dir: String, incremental: List[String] = Nil): List[String] = List(
+    1,
+    2,
+    3
+  ).flatMap { day =>
+    load(dir, day)
+    val build = wvlet("build", "-w", dir)
+    val full  = incremental
+      .filter(m => day > 1 && !s"stage ${m}: .*, incremental \\(".r.unanchored.matches(build))
+      .map(m => s"day ${day} ${m} wasn't refreshed incrementally:\n${build}")
+    val models = expected(day)
+    models.size shouldBe 9
+    val rows = models.flatMap { (model, csv) =>
+      val columns = csv
+        .linesIterator
+        .next()
+        .split(",")
+        .map { c =>
+          if textColumns(c) then
+            s"if ${c} is null then 'NULL' else ${c} as ${c}"
+          else
+            c
+        }
+      val actual = DbtRows.normalize(
+        wvlet(
+          "run",
+          "--format",
+          "csv",
+          s"import '${dir}/target/lstore/main' as built\n;\nfrom built.${tableOf(
+              model
+            )}\nselect ${columns.mkString(", ")}"
+        )
+      )
+      val dbt = DbtRows.normalize(markNulls(csv))
+      Option.when(actual != dbt)(
+        s"day ${day} ${model}:\n${actual.mkString("\n")}\ndbt:\n${dbt.mkString("\n")}"
+      )
+    }
+    full ++ rows
+  }
 
 end DbtShopParity

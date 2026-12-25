@@ -5,7 +5,7 @@
 - Turn each difference from dbt into a fix or a filed finding.
 
 ## Background
-- `spec/dbt/expected` checks one build of a small converted project. It has no changing sources, so it says nothing about incremental models, late updates, or deletes.
+- `spec/dbt/expected` checks one build of a small converted project. It has no changing sources, so it says nothing about incremental models, updates, or deletes.
 - CI has no dbt, so its results must be checked in.
 
 ## Design

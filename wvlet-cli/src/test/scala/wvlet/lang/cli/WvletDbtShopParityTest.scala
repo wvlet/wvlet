@@ -10,7 +10,10 @@ class WvletDbtShopParityTest extends UniTest with DbtShopParity:
   }
 
   test("should build the rows of dbt on each day with the native models") {
-    differences(nativeProject()) shouldBe Nil
+    differences(
+      nativeProject(),
+      incremental = List("order_payments", "fct_orders", "sessions", "revenue_by_country")
+    ) shouldBe Nil
   }
 
 end WvletDbtShopParityTest
