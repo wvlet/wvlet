@@ -980,6 +980,22 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             )
         StatePredicate(stageName, stateName, spanFrom(t))
 
+  private var inRouteCondition = false
+
+  /** Whether the next `->` ends the condition of a route case, as in `case _.id > n -> target` */
+  private def isRouteArrow: Boolean =
+    inRouteCondition &&
+      scanner
+        .peekAhead(3)
+        .lift(2)
+        .exists { t =>
+          t.token match
+            case WvletToken.CASE | WvletToken.ELSE | WvletToken.R_BRACE | WvletToken.SEMICOLON =>
+              true
+            case _ =>
+              false
+        }
+
   /**
     * Parse flow route expression: `route { case cond -> target; ... }` or `route by hash(key) {
     * case 50% -> target; ... }`
@@ -1010,7 +1026,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       caseT.token match
         case WvletToken.CASE =>
           consume(WvletToken.CASE)
-          val caseExpr = expression()
+          inRouteCondition = true
+          val caseExpr =
+            try expression()
+            finally inRouteCondition = false
           consume(WvletToken.R_ARROW)
           val target = identifier()
 
@@ -4826,7 +4845,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
           val t3 = scanner.lookAhead()
           t3.token match
-            case WvletToken.R_ARROW if args.forall(_.isInstanceOf[Identifier]) =>
+            case WvletToken.R_ARROW if args.forall(_.isInstanceOf[Identifier]) && !isRouteArrow =>
               // Lambda - only if all expressions are identifiers
               consume(WvletToken.R_ARROW)
               val body = expression()
@@ -5198,7 +5217,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val index = expression()
         consume(WvletToken.R_BRACKET)
         primaryExpressionRest(ArrayAccess(expr, index, spanFrom(t)))
-      case WvletToken.R_ARROW if expr.isIdentifier =>
+      case WvletToken.R_ARROW if expr.isIdentifier && !isRouteArrow =>
         consume(WvletToken.R_ARROW)
         val body = expression()
         primaryExpressionRest(
