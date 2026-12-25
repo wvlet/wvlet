@@ -223,7 +223,7 @@ object IncrementalState:
     * The version of the rules that decide a model's action. A newer version rebuilds every
     * incremental model once
     */
-  val RulesVersion: Int = 2
+  val RulesVersion: Int = 3
 
   val FingerprintKey: String = "wvlet.incremental.fingerprint"
   val RulesKey: String       = "wvlet.incremental.rules"

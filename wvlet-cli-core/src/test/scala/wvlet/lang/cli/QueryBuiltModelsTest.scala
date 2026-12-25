@@ -22,8 +22,12 @@ class QueryBuiltModelsTest extends UniTest:
   private case class Output(out: String, err: String):
     def rows: List[String] = out.linesIterator.drop(1).toList
 
-  private class Project(files: (String, String)*):
-    val dir: String = IO.createTempDirectory(prefix = "query-built-models").path
+  private class Project(val dir: String, files: (String, String)*):
+    def this(files: (String, String)*) = this(
+      IO.createTempDirectory(prefix = "query-built-models").path,
+      files*
+    )
+
     files.foreach(write)
 
     def write(name: String, text: String): Unit =
@@ -389,7 +393,54 @@ class QueryBuiltModelsTest extends UniTest:
     p.run("import 'target/lstore/main' as b; call b.compact_catalog()")
     val r = p.run("from totals")
     r.rows shouldBe List("a,3", "b,3")
-    r.err shouldContain "Read built table totals (build time unknown, definition unknown)"
+    r.err shouldContain "Read built table totals (built "
+    r.err.contains("unknown") shouldBe false
+    p.edit("totals.wv", totals.replace("amount.sum as total", "(amount * 10).sum as total"))
+    p.run("from totals").err shouldContain "Ran totals from the definition changed"
+  }
+
+  test("know the definition of models that read files, whichever way the folder is given") {
+    val folder = s"target/query-built-models-${System.nanoTime()}"
+    val files  = List(
+      "data/orders.csv" -> "customer,amount\na,1\n",
+      "raw.wv"          -> "model raw = {\n  from './data/orders.csv'\n}\n",
+      "direct.wv"       ->
+        "model direct with { materialized: 'table' } = {\n  from 'data/orders.csv'\n}\n",
+      "nested.wv" -> """model nested with { materialized: 'incremental' } = {
+          |  from raw
+          |  where customer in (from 'data/orders.csv' select customer)
+          |}
+          |""".stripMargin
+    )
+    val byName = Project(folder, files*)
+    val byPath = Project(s"${IO.currentDirectory.posixPath}/${folder}")
+    for (built, read) <- List((byName, byPath), (byPath, byName)) do
+      built.build()
+      for model <- List("direct", "nested") do
+        val err = read.run(s"from ${model}").err
+        err shouldContain s"Read built table ${model} (built "
+        err.contains("unknown") shouldBe false
+      val preview = read.build("--dry-run").out
+      preview shouldContain "direct (table): definition unchanged"
+      preview shouldContain "nested (incremental): definition unchanged"
+  }
+
+  test("take a definition of an earlier format as unknown, and rebuild once") {
+    val p = shop()
+    p.write("sums.wv", totals.replace("totals", "sums").replace("'table'", "'incremental'"))
+    p.build()
+    p.run("from totals").err.contains("unknown") shouldBe false
+    val main = LogWarehouse(s"${p.dir}/target/lstore/main")
+    main.setProperties("main.totals", Map("wvlet.build.definition" -> "1:0123456789abcdef"))
+    main.setProperties("main.sums", Map("wvlet.incremental.rules" -> "2"))
+    for model <- List("totals", "sums") do
+      val r = p.run(s"from ${model}")
+      r.rows shouldBe List("a,3", "b,3")
+      r.err shouldContain s"Read built table ${model} (built "
+      r.err shouldContain "definition unknown"
+    p.build("--dry-run", "-s", "sums").out shouldContain "full (new refresh rules)"
+    p.build("-s", "sums").out shouldContain "full (new refresh rules)"
+    p.build("-s", "sums").out shouldContain "no data"
   }
 
   test("run the models from their definitions with other variables") {

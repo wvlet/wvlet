@@ -3393,9 +3393,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.pin
         case _ =>
           None
+    def projectFile(path: StringLiteral): Doc = expr(
+      SingleQuoteString(ctx.projectPath(path.unquotedValue), path.span)
+    )
     pin match
       case None =>
-        expr(t.sqlExpr)
+        t match
+          case f: FileRef if ctx.printsProjectPaths =>
+            projectFile(f.path)
+          case f: FileScan if ctx.printsProjectPaths =>
+            projectFile(f.path)
+          case _ =>
+            expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
         wl(expr(t.sqlExpr), "FOR VERSION AS OF", v.toString)
       case Some(_: TablePin.Changes) =>

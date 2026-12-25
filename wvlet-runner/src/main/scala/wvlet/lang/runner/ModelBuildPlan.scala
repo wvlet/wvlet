@@ -424,10 +424,12 @@ object ModelBuildPlan extends LogSupport:
   /** The fingerprint of the statements that build model `m`, which an incremental model records */
   def fingerprintOf(m: BuildModel, graph: ModelGraph)(using ctx: Context): String =
     val key = ModelKeys.keyOf(m.model)
+    // The same whether the command runs in the project folder or is given it
+    val portable = ctx.withProjectPaths(true)
     // A changed key changes how the table is applied: rebuild it
     IncrementalState.fingerprintOf(
       GenSQL
-        .generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), ctx)
+        .generateSaveSQL(ModelBuildPlanner.saveStatement(m, graph), portable)
         .map(GenSQL.withoutHeader) ++ Option.when(key.nonEmpty)(s"key: ${key.mkString(", ")}") ++
         // Not in the statements when the query's columns aren't known
         Option.when(m.spec.isSnapshot)(s"snapshot: ${m.spec.snapshot}")

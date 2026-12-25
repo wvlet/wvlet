@@ -21,19 +21,24 @@ package wvlet.lang.compiler.pipeline
   *   The fingerprint of the model's build statements ([[IncrementalState.fingerprintOf]])
   * @param builtAtMillis
   *   When the build started, in epoch milliseconds
+  * @param table
+  *   The table after the build's write ([[IncrementalState.tableVersion]]): any other write to it
+  *   since, which keeps these properties, makes it differ
   */
-case class BuiltDefinition(fingerprint: String, builtAtMillis: Long):
+case class BuiltDefinition(fingerprint: String, builtAtMillis: Long, table: String):
   def properties: Map[String, String] = Map(
     BuiltDefinition.DefinitionKey -> s"${BuiltDefinition.Version}:${fingerprint}",
-    BuiltDefinition.BuiltAtKey    -> builtAtMillis.toString
+    BuiltDefinition.BuiltAtKey    -> builtAtMillis.toString,
+    BuiltDefinition.TableKey      -> table
   )
 
 object BuiltDefinition:
   /** The version of the fingerprint. A definition of another version is read as not recorded */
-  val Version: Int = 1
+  val Version: Int = 2
 
   val DefinitionKey: String = "wvlet.build.definition"
   val BuiltAtKey: String    = "wvlet.build.built_at"
+  val TableKey: String      = "wvlet.build.table"
 
   /** The definition recorded in table properties, or None without one of this version */
   def fromProperties(properties: Map[String, String]): Option[BuiltDefinition] =
@@ -41,6 +46,7 @@ object BuiltDefinition:
       definition <- properties.get(DefinitionKey)
       if definition.startsWith(s"${Version}:")
       builtAt <- properties.get(BuiltAtKey).flatMap(_.toLongOption)
-    yield BuiltDefinition(definition.stripPrefix(s"${Version}:"), builtAt)
+      table   <- properties.get(TableKey)
+    yield BuiltDefinition(definition.stripPrefix(s"${Version}:"), builtAt, table)
 
 end BuiltDefinition
