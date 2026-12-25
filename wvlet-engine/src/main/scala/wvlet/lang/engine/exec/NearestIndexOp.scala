@@ -215,7 +215,12 @@ class NearestIndexOp private (
       TaskRunner
         .inParallel(runner, files.size) { f =>
           val i    = files(f)
-          val live = Array.range(0, i.file.rowCount).filterNot(i.isHidden)
+          val all  = Array.range(0, i.file.rowCount)
+          val live =
+            if i.hidden == null then
+              all
+            else
+              all.filterNot(i.isHidden)
           i.file.readers(live, scanSpec(once)).map((from, read) => (i, live, from, read))
         }
         .flatten

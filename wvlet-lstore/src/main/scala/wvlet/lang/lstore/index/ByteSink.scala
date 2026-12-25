@@ -13,6 +13,8 @@
  */
 package wvlet.lang.lstore.index
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Arrays
 
 /** A byte array that grows, with the integers of the segment format */
@@ -126,11 +128,32 @@ private[index] class ByteReader(val bytes: Array[Byte], var at: Int = 0):
     at += width
     v
 
-  def ints(count: Int): Array[Int]   = Array.fill(count)(fixed(4))
-  def longs(count: Int): Array[Long] =
-    Array.fill(count)(fixed(4) & 0xffffffffL | fixed(4).toLong << 32)
+  def ints(count: Int): Array[Int] =
+    val in  = next(count, 4)
+    val out = new Array[Int](count)
+    in.asIntBuffer().get(out)
+    out
 
-  def floats(count: Int): Array[Float] = Array.fill(count)(java.lang.Float.intBitsToFloat(fixed(4)))
+  def longs(count: Int): Array[Long] =
+    val in  = next(count, 8)
+    val out = new Array[Long](count)
+    in.asLongBuffer().get(out)
+    out
+
+  def floats(count: Int): Array[Float] =
+    val in  = next(count, 4)
+    val out = new Array[Float](count)
+    in.asFloatBuffer().get(out)
+    out
+
+  // The next `count` numbers of `width` bytes
+  private def next(count: Int, width: Int): ByteBuffer =
+    val length = count.toLong * width
+    if length > bytes.length - at then
+      throw IndexOutOfBoundsException(s"${length} bytes at ${at} of ${bytes.length}")
+    val in = ByteBuffer.wrap(bytes, at, length.toInt).slice().order(ByteOrder.LITTLE_ENDIAN)
+    at += length.toInt
+    in
 
   /** What [[ByteSink.packed]] wrote */
   def packed(out: Array[Int], count: Int): Unit =
