@@ -571,6 +571,12 @@ class LogCatalog private (
     // for the fork, which a snapshot may retain below them
     // Recorded even at 0, which tells passes that the creation is done
     RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
+    // Last, since a drop of this branch that listed its children before may delete it at any time
+    if !LogBranches.hasParent(created, LogBranches.read(database, _)) then
+      dropBranch(name)
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Branch ${name} can't be created: branch ${branch} was dropped meanwhile")
     created
 
   // A branch replays the log up to its fork, so unlike a clone it can't start at a version that a
@@ -596,14 +602,19 @@ class LogCatalog private (
       LogRootCodec.seqs(storage).filter(_ >= horizon - 1).minOption.getOrElse(horizon)
 
   /**
-    * Whether branch `b`, which can't be opened, is left from a creation that never finished: the
-    * log was truncated past its fork before its creator checked that, and nothing was written to it
+    * Whether branch `b`, which can't be opened, is left from a creation that never finished: a
+    * branch it starts from was dropped, or the log was truncated past its fork, before its creator
+    * checked that, and nothing was written to it
     */
   private[lstore] def isLeftover(b: LogBranch): Boolean =
     !retention.branches.contains(b.id) &&
       database.list(LogBranches.folder(b.name, b.id), limit = 1).isEmpty &&
-      LogBranches.read(database, b.parent).fold(b.parent == LogBranches.Main)(_.id == b.parentId) &&
-      b.forkSeq < onBranch(b.parent).forkStart(b.forkSeq)
+      (isOrphan(b) || b.forkSeq < onBranch(b.parent).forkStart(b.forkSeq))
+
+  // Whether a branch that `b` starts from, directly or not, was dropped
+  private def isOrphan(b: LogBranch): Boolean =
+    b.parent != LogBranches.Main &&
+      LogBranches.read(database, b.parent).filter(_.id == b.parentId).forall(isOrphan)
 
   /** The latest version of branch `b`; None when its creation never finished */
   def headOf(b: LogBranch): Option[Long] = CatalogExpiry
