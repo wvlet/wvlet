@@ -224,7 +224,9 @@ object ParseBench extends LogSupport:
       body
     catch
       case NonFatal(e) =>
-        out ++= s"${e.getClass.getSimpleName}: ${e.getMessage}\n"
+        // Lines of the parsers' own sources change with every edit
+        val message = String.valueOf(e.getMessage).replaceAll("""\.scala:\d+""", ".scala")
+        out ++= s"${e.getClass.getSimpleName}: ${message}\n"
 
   /** Every node with its span, its fields, and its comments, a line each */
   def planText(root: SyntaxTreeNode): String =
