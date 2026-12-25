@@ -160,7 +160,7 @@ trait array[A] = {
   def distinct: array[A] = sql"array_distinct(${this})"
 
   -- Flatten an array of arrays into a single array
-  def flatten: array[A] = sql"flatten(${this})"
+  def flatten: A = sql"flatten(${this})"
 
   -- Sort the elements in ascending order
   -- @example [3, 1, 2].sort

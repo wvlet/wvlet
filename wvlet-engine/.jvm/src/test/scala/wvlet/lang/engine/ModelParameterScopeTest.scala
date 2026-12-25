@@ -712,6 +712,22 @@ class ModelParameterScopeTest extends UniTest:
       fails(
         run(
           "",
+          """def anys(a: any): array[any] = sql"${a}"
+            |model b(c: any) = {
+            |  from [[1]] as t(id)
+            |  select id, anys([2, 3]) as d
+            |  select id, c[1].from_unixtime as x
+            |}
+            |model m(c: any, d: any) = { from b(c) where id < 9 select x }
+            |from m(d, [1])""".stripMargin
+        )
+      )
+    }
+
+    test(s"an array of a lambda's results has their type: ${route}") {
+      orFail(
+        run(
+          "",
           """model b(c: any) = {
             |  from [[1]] as t(id)
             |  select id, [1, 2].transform(e -> e + 1) as d
@@ -720,7 +736,7 @@ class ModelParameterScopeTest extends UniTest:
             |model m(c: any, d: any) = { from b(c) where id < 9 select x }
             |from m(d, [1])""".stripMargin
         )
-      )
+      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:02'")
     }
 
     test(s"a lambda parameter named like a column and the caller's parameter: ${route}") {

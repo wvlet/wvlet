@@ -494,6 +494,11 @@ object DataType extends LogSupport:
       extends TypeParameter(name):
     override def isResolved: Boolean = false
 
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = typeArgMap.getOrElse(
+      typeName,
+      this
+    )
+
   /**
     * Constant type used for arguments of varchar(n), char(n), decimal(p, q), etc.
     */
@@ -717,15 +722,26 @@ object DataType extends LogSupport:
   case object BinaryType extends PrimitiveType("binary")
 
   case class ArrayType(elemType: DataType) extends DataType(Name.typeName("array"), List(elemType)):
-    override def isResolved: Boolean = elemType.isResolved
+    override def isResolved: Boolean                                 = elemType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = ArrayType(
+      elemType.bind(typeArgMap)
+    )
 
   case class FixedSizeArrayType(elemType: DataType, size: Int)
       extends DataType(Name.typeName("array"), List(elemType)):
-    override def isResolved: Boolean = elemType.isResolved
+    override def isResolved: Boolean                                 = elemType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = FixedSizeArrayType(
+      elemType.bind(typeArgMap),
+      size
+    )
 
   case class MapType(keyType: DataType, valueType: DataType)
       extends DataType(Name.typeName(s"map"), List(keyType, valueType)):
     override def isResolved: Boolean = keyType.isResolved && valueType.isResolved
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = MapType(
+      keyType.bind(typeArgMap),
+      valueType.bind(typeArgMap)
+    )
 
   case class RecordType(elems: List[DataType]) extends DataType(Name.typeName("record"), elems):
     def hasField(name: String): Boolean = elems.exists {
@@ -741,7 +757,10 @@ object DataType extends LogSupport:
         f.dataType
     }
 
-    override def isResolved: Boolean = elems.forall(_.isResolved)
+    override def isResolved: Boolean                                 = elems.forall(_.isResolved)
+    override def bind(typeArgMap: Map[TypeName, DataType]): DataType = RecordType(
+      elems.map(_.bind(typeArgMap))
+    )
 
   /**
     * For describing the type of 'select *'

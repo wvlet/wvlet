@@ -1134,6 +1134,8 @@ object FunctionInliner extends ContextLogSupport:
               )
           }
 
+        val returnType = lambdaResultType(m.ft.returnType, f)
+
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
 
@@ -1147,16 +1149,39 @@ object FunctionInliner extends ContextLogSupport:
             case None =>
               expr
         result match
-          case t: TypedExpression if t.targetType == m.ft.returnType =>
+          case t: TypedExpression if t.targetType == returnType =>
             t
-          case _ if m.ft.returnType == UnknownType =>
+          case _ if returnType == UnknownType =>
             // No declared type to hide the type of the body
             result
           case _ =>
             val isTemplate = m.body.exists(_.isInstanceOf[InterpolatedString])
-            TypedExpression(result, m.ft.returnType, expr.span, isTemplate)
+            TypedExpression(result, returnType, expr.span, isTemplate)
     end match
   end inlineFunctionApply
+
+  /** Functions that return an array of what their last argument, a lambda, returns */
+  private val mappingFunctions = Set(
+    "transform",
+    "list_transform",
+    "array_transform",
+    "list_apply",
+    "array_apply",
+    "apply",
+    "zip_with"
+  )
+
+  /**
+    * The type of a call. `xs.transform(x -> x.upper)` is declared to return `array[any]`, but it is
+    * an array of what the lambda returns, once that is known
+    */
+  def lambdaResultType(declared: DataType, f: FunctionApply): DataType =
+    (declared, f.base, f.args.lastOption.map(_.value)) match
+      case (DataType.ArrayType(DataType.AnyType), n: NameExpr, Some(l: LambdaExpr))
+          if mappingFunctions(n.leafName) && l.body.dataType.isResolved =>
+        DataType.ArrayType(l.body.dataType)
+      case _ =>
+        declared
 
   /**
     * The cast that makes an inlined def body return its declared type: `def f(...): int = expr`
