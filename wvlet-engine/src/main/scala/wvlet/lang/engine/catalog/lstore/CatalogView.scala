@@ -615,6 +615,13 @@ trait CatalogReader:
   /** The table's live data files whose rows date from before `at`, from the catalog only */
   def liveBefore(id: LogId, at: Long): Option[FileId] = stable(filesBefore(id, at).nextOption())
 
+  /**
+    * The ids of the table's live data and delete files, without reading partition sets, which may
+    * have expired
+    */
+  def liveFileIds(id: LogId): Set[FileId] =
+    stable(filesBefore(id, Long.MaxValue).toSet) ++ deleteFiles(id).map(_._1)
+
   /** Loads the file indexes [[liveBefore]] may read */
   def preloadBefore(id: LogId, at: Long): Unit = stable(filesBefore(id, at).foreach(_ => ()))
 

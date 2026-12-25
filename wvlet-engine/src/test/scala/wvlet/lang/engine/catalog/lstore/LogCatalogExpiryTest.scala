@@ -424,6 +424,65 @@ class LogCatalogExpiryTest extends UniTest:
     paths(c.latest, "t") shouldBe Seq("data/1")
   }
 
+  test("should keep a file that a clone had added again when the log forgot the clone") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t      = c.latest.tableId("t").get
+    val shared = file(storage, "data/1")
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(shared)))))
+    val at = committed(c.commit(Seq(CloneTable("u", t, c.head))))
+    val u  = c.latest.tableId("u").get
+    committed(c.commit(Seq(RetireAll(u), AddFiles(u, 1, Seq(file(storage, "data/2"))))))
+    committed(
+      c.commit(Seq(RestoreTable(u, "u", at, None), RetireAll(u), AddFiles(u, 1, Seq(shared))))
+    )
+    committed(c.commit(Seq(DropTable(u))))
+    committed(c.commit(Seq(CreateTable("v", cols))))
+    // Past the grace period, so that the horizon passes the drop
+    c.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 6 * day)
+    committed(c.commit(Seq(CreateTable("w", cols))))
+    c.compact()
+
+    val reopened = LogCatalog.open(storage)
+    reopened.relations.tables.versions(u) shouldBe Nil
+    reopened.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 1000)
+    storage.list("data/") shouldBe Seq("data/1")
+    paths(reopened.latest, "t") shouldBe Seq("data/1")
+  }
+
+  test("should keep a file of a forgotten clone whose id another branch gave to its own table") {
+    val storage = newStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main.commit(Seq(CreateTable("t", cols))))
+    val t      = main.latest.tableId("t").get
+    val shared = file(storage, "data/1")
+    committed(main.commit(Seq(AddFiles(t, 1, Seq(shared)))))
+    main.createBranch("b")
+    val b  = main.onBranch("b")
+    val at = committed(b.commit(Seq(CloneTable("u", t, b.head))))
+    val u  = b.latest.tableId("u").get
+    committed(main.commit(Seq(CreateTable("x", cols))))
+    main.latest.tableId("x") shouldBe Some(u)
+    committed(b.commit(Seq(RetireAll(u), AddFiles(u, 1, Seq(file(storage, "data/2"))))))
+    committed(
+      b.commit(Seq(RestoreTable(u, "u", at, None), RetireAll(u), AddFiles(u, 1, Seq(shared))))
+    )
+    committed(b.commit(Seq(DropTable(u))))
+    committed(b.commit(Seq(CreateTable("v", cols))))
+    main.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 6 * day)
+    committed(b.commit(Seq(CreateTable("w", cols))))
+    b.compact()
+    main.compact()
+
+    val reopened = LogCatalog.open(storage)
+    reopened.onBranch("b").relations.tables.versions(u) shouldBe Nil
+    reopened.expire(Some(RetentionPolicy(0, 1, 0)), now = System.currentTimeMillis() + 1000)
+    storage.list("data/") shouldBe Seq("data/1")
+    paths(reopened.latest, "t") shouldBe Seq("data/1")
+    paths(reopened.onBranch("b").latest, "t") shouldBe Seq("data/1")
+  }
+
   // Counts the reads of partition sets
   private class CountingStorage extends MemoryLogStorage:
     val reads = scala.collection.mutable.ArrayBuffer.empty[String]

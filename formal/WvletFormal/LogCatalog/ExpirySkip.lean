@@ -19,6 +19,10 @@ Iceberg export names the path.
   same transaction (`Adds`). So of two files with one path, the later one was added by such a
   transaction (`marks`).
 - `skip_correct`: the two together.
+- `same_family`, `forgotten_restored`: a pass reads only the sets of the tables that share an ancestor
+  with an unkept file's table, a clone's parent being its ancestor. A root forgets a dropped table,
+  and so its ancestors, before its files. No table it knows shares such a file's path unless a
+  restore added the file, so the pass takes only those as any table's.
 
 A table may also hold files outside the database (`outside`), which a pass treats as pinned: it
 never deletes one (`outside_never_deleted`). Any commit may add such a path again, after a removal
@@ -123,6 +127,85 @@ theorem skip_correct (marks outside : Nat → Prop) (fs : List (Nat × Nat))
   deleted_iff rows kept pinned read _ hi hc
     (fun r hr k hk hx he =>
       mayShare_sound h r k (hrows r hr) (hrows k hk) (fun o => hx (ho _ o)) he) p
+
+/-- A file as it was added, and the table it was added to. -/
+structure File where
+  id : Nat
+  path : Nat
+  table : Nat
+
+/-- Files in the order they were added, the last one first. A restore adds the path of a file that its
+table read, so one added to the table or to an ancestor (`anc`), and is in `marks`. -/
+inductive Restores (marks : Nat → Prop) (anc : Nat → Nat → Prop) : List File → Prop where
+  | nil : Restores marks anc []
+  | new (f : File) (fs : List File) (h : Restores marks anc fs) (hp : ∀ g ∈ fs, g.path ≠ f.path) :
+      Restores marks anc (f :: fs)
+  | again (f g : File) (fs : List File) (h : Restores marks anc fs) (hg : g ∈ fs)
+      (hp : g.path = f.path) (ha : anc g.table f.table) (hm : marks f.id) :
+      Restores marks anc (f :: fs)
+
+/-- The files of a path descend from the table it was first added to, and restores added the others. -/
+theorem origin {marks : Nat → Prop} {anc : Nat → Nat → Prop} (refl : ∀ t, anc t t)
+    (trans : ∀ a b c, anc a b → anc b c → anc a c) {fs : List File}
+    (h : Restores marks anc fs) :
+    ∀ f ∈ fs, ∃ o, ∀ g ∈ fs, g.path = f.path → anc o g.table ∧ (g.table = o ∨ marks g.id) := by
+  induction h with
+  | nil => intro f hf; cases hf
+  | new n fs _ hp ih =>
+    intro f hf
+    rcases List.mem_cons.mp hf with rfl | hf'
+    · refine ⟨f.table, fun g hg he => ?_⟩
+      rcases List.mem_cons.mp hg with rfl | hg'
+      · exact ⟨refl _, Or.inl rfl⟩
+      · exact absurd he (hp g hg')
+    · obtain ⟨o, ho⟩ := ih f hf'
+      refine ⟨o, fun g hg he => ?_⟩
+      rcases List.mem_cons.mp hg with rfl | hg'
+      · exact absurd he.symm (hp f hf')
+      · exact ho g hg' he
+  | again n b fs _ hb hp ha hm ih =>
+    have step : ∀ f ∈ fs, f.path = n.path →
+        ∃ o, ∀ g ∈ n :: fs, g.path = f.path → anc o g.table ∧ (g.table = o ∨ marks g.id) := by
+      intro f hf hfn
+      obtain ⟨o, ho⟩ := ih f hf
+      refine ⟨o, fun g hg he => ?_⟩
+      rcases List.mem_cons.mp hg with rfl | hg'
+      · exact ⟨trans _ _ _ (ho b hb (hp.trans hfn.symm)).1 ha, Or.inr hm⟩
+      · exact ho g hg' he
+    intro f hf
+    rcases List.mem_cons.mp hf with rfl | hf'
+    · obtain ⟨o, ho⟩ := step b hb hp
+      exact ⟨o, fun g hg he => ho g hg (he.trans hp.symm)⟩
+    · by_cases hfn : f.path = n.path
+      · exact step f hf' hfn
+      · obtain ⟨o, ho⟩ := ih f hf'
+        refine ⟨o, fun g hg he => ?_⟩
+        rcases List.mem_cons.mp hg with rfl | hg'
+        · exact absurd he.symm hfn
+        · exact ho g hg' he
+
+/-- The tables of two files with one path share an ancestor. -/
+theorem same_family {marks : Nat → Prop} {anc : Nat → Nat → Prop} (refl : ∀ t, anc t t)
+    (trans : ∀ a b c, anc a b → anc b c → anc a c) {fs : List File}
+    (h : Restores marks anc fs) (r k : File) (hr : r ∈ fs) (hk : k ∈ fs) (he : r.path = k.path) :
+    ∃ o, anc o r.table ∧ anc o k.table := by
+  obtain ⟨o, ho⟩ := origin refl trans h r hr
+  exact ⟨o, (ho r hr rfl).1, (ho k hk he.symm).1⟩
+
+/-- A file of a table the root forgot has the path of a known table's file only when a restore added
+it. A root that knows a table knows its ancestors, whose versions at the forks it keeps
+(`FullRoots.lean`). `known` is of one branch, and tables here are distinct over all branches: two
+branches may give one id to different tables, so an id that another branch knows tells nothing. -/
+theorem forgotten_restored {marks : Nat → Prop} {anc : Nat → Nat → Prop} (refl : ∀ t, anc t t)
+    (trans : ∀ a b c, anc a b → anc b c → anc a c) {fs : List File}
+    (h : Restores marks anc fs) (known : Nat → Prop) (hn : ∀ o t, anc o t → known t → known o)
+    (r k : File) (hr : r ∈ fs) (hk : k ∈ fs) (he : r.path = k.path) (hkt : known k.table)
+    (hrt : ¬ known r.table) : marks r.id := by
+  obtain ⟨o, ho⟩ := origin refl trans h r hr
+  have hok := hn o _ (ho k hk he.symm).1 hkt
+  rcases (ho r hr rfl).2 with heq | hm
+  · exact absurd (heq ▸ hok) hrt
+  · exact hm
 
 /-- No pass deletes a file outside the database, whatever lists it and whichever sets it read. -/
 theorem outside_never_deleted (outside : Nat → Prop) (rows : List Row) (kept : Row → Prop)
