@@ -121,6 +121,16 @@ enum Optimization(val name: String):
   case ParquetFooterCacheChunks extends Optimization("parquet_footer_cache_chunks")
 
   /**
+    * Keep the footers of as many remote files as of local ones
+    * ([[wvlet.lang.engine.catalog.RemoteFiles]]: up to 8192 files, bounded by the column chunks
+    * they describe) instead of 256 files, so that a query doesn't request every footer of a table
+    * of more files on S3 again. The cache is shared by the process, so the
+    * `wvlet.engine.optimizer.disabled` system property (or environment variable) of the process
+    * turns this off, not a query's options
+    */
+  case RemoteFooterCacheChunks extends Optimization("remote_footer_cache_chunks")
+
+  /**
     * Keep the schema of a local Parquet folder across queries
     * ([[wvlet.lang.engine.catalog.ParquetFooterCache.datasetSchema]]), keyed by its files' paths,
     * sizes, and last-modified times, so that each source of a folder doesn't parse every file's

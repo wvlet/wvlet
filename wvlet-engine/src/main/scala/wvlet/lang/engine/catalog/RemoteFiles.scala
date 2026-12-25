@@ -19,6 +19,8 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDataset
@@ -117,7 +119,7 @@ final class RemoteFile private[catalog] (
             ParquetFooterCache.Opened(ParquetFile.open(source(), e.metadata), Some(e), true)
           case None =>
             val f = parse()
-            val e = ParquetFooterCache.Entry(version.size, 0L, f.metadata)
+            val e = ParquetFooterCache.Entry.of(f, version.size, 0L)
             footer = e
             RemoteFiles.cacheFooter(this, e)
             ParquetFooterCache.Opened(f, Some(e), false)
@@ -149,7 +151,9 @@ object RemoteFile:
   * [[RemoteAccess]] policy here, each time it is opened, whatever is cached.
   */
 object RemoteFiles:
-  /** Up to how many files keep their version and footer */
+  /**
+    * Up to how many files keep their version, and their footer without `remote_footer_cache_chunks`
+    */
   val MaxEntries: Int = 256
 
   private case class Head(readAt: Long, file: RemoteFile)
@@ -160,7 +164,23 @@ object RemoteFiles:
         size() > max
 
   private val heads   = lru[Head](MaxEntries)
-  private val footers = lru[(ObjectVersion, ParquetFooterCache.Entry)](MaxEntries)
+  private val footers = FooterLru[RemoteFile.Key, (ObjectVersion, ParquetFooterCache.Entry)](
+    _._2.chunks
+  )
+
+  /**
+    * The (files, column chunks) limits of the kept footers, by whether `remote_footer_cache_chunks`
+    * is enabled: those of local files, or [[MaxEntries]] files
+    */
+  private[catalog] def footerLimits(byChunks: Boolean): (Int, Long) =
+    if byChunks then
+      (ParquetFooterCache.MaxEntries, ParquetFooterCache.MaxChunks)
+    else
+      (MaxEntries, Long.MaxValue)
+
+  private lazy val processFooterLimits: (Int, Long) = footerLimits(
+    OptimizerOptions.fromSystem().isEnabled(Optimization.RemoteFooterCacheChunks)
+  )
 
   // The schemas of datasets, by their path, S3 settings, and files' versions
   private val schemas =
@@ -198,12 +218,12 @@ object RemoteFiles:
   /** Forget what is known of every remote file */
   def clear(): Unit =
     heads.synchronized(heads.clear())
-    footers.synchronized(footers.clear())
+    footers.clear()
     schemas.synchronized(schemas.clear())
 
   private[catalog] def forget(key: RemoteFile.Key): Unit =
     heads.synchronized(heads.remove(key))
-    footers.synchronized(footers.remove(key))
+    footers.remove(key)
 
   // Only a strong ETag promises that a later version with it has the same bytes
   private[catalog] def cachedFooter(f: RemoteFile): Option[ParquetFooterCache.Entry] = f
@@ -211,14 +231,15 @@ object RemoteFiles:
     .strongETag
     .flatMap { _ =>
       footers
-        .synchronized(Option(footers.get(f.cacheKey)))
+        .get(f.cacheKey)
         .filter((v, _) => v.size == f.version.size && v.etag == f.version.etag)
         .map(_._2)
     }
 
   private[catalog] def cacheFooter(f: RemoteFile, e: ParquetFooterCache.Entry): Unit =
     if f.version.strongETag.isDefined then
-      footers.synchronized(footers.put(f.cacheKey, (f.version, e)))
+      val (maxEntries, maxChunks) = processFooterLimits
+      footers.put(f.cacheKey, (f.version, e), maxEntries, maxChunks)
 
   /**
     * Whether the remote `path` names one Parquet file rather than a glob or a table. The one rule

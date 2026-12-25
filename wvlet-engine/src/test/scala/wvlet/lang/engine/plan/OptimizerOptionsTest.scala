@@ -52,6 +52,7 @@ class OptimizerOptionsTest extends UniTest:
         "parallel_text_scans",
         "json_from_bytes",
         "parquet_footer_cache_chunks",
+        "remote_footer_cache_chunks",
         "parquet_dataset_schema_cache",
         "parquet_direct_footer",
         "parallel_column_samples",
