@@ -346,6 +346,9 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
 - `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.
 
+- With a `wvlet.json`, every command that reads the folder, such as `wvlet build`, `flow`, `run`, and `compile`, finds the `.wv` and `.sql` files of all its subfolders at any depth, so dbt's `models/staging` and `models/marts` layout works as is. `spec/`, `target/`, hidden folders, `node_modules`, and nested folders with a `wvlet.json` of their own are skipped.
+- Without one, a subfolder is searched only when the folder above it has a source file, so that starting Wvlet in a large folder stays fast. `models/` is searched too when it holds a `.wv` file and the work folder has no source file itself.
+
 See [`wvlet.json` keys](#wvletjson-keys) for every key.
 
 ### Deploy a project to a server {#deploy}
@@ -364,7 +367,7 @@ wvlet project rollback 6 --server http://localhost:9090
 ```
 
 - The project needs a `name` in its `wvlet.json`. `wvlet deploy` finds the project like `wvlet build` does.
-- It uploads `wvlet.json` and the project's `.wv` and `.sql` files (a module can be a `.sql` file), skipping `spec/`, `target/`, and hidden folders such as `.git`. Data files are not uploaded: read data from catalogs or object stores.
+- It uploads `wvlet.json` and the project's `.wv` and `.sql` files (a module can be a `.sql` file), skipping `spec/`, `target/`, hidden folders such as `.git`, `node_modules`, and nested projects. Data files are not uploaded: read data from catalogs or object stores.
 - A revision records the Git commit (`--commit`, else `GITHUB_SHA` or `CI_COMMIT_SHA`, else `git rev-parse HEAD`) and the deployer (`--deployer`, else `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`). The server never reads Git itself. On a server with [users](../usage/remote-server.md#users-and-sign-in), the deployer is the signed-in user; with the static token, it is what the client reports.
 - On a server with an [access policy](../usage/remote-server.md#access-control), a new project needs `create` on your org and makes you its owner; later deploys and rollbacks need `deploy` on the project, and changing `runAs` needs `ownership`.
 - Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet project rollback <n>` makes revision `n` active. A later deploy gets the next number.
@@ -538,7 +541,8 @@ Separate several selectors with commas. A selector that names no model (for exam
 
 - By default, a build writes one L-Store database per schema under the project's `target/lstore`, and commits the tables it writes together at its end, as one version of each database it wrote.
 - A `wvlet` connector of a profile can set its own `lstore` (one database, whose schemas commit together) or `lstoreSchemas` folder instead, or a `warehouse` folder to keep Iceberg tables.
-- When the work folder has no `.wv` file directly in it, the folder is `~/.cache/wvlet/target/lstore`, which all such work folders share: give a project whose files are only in subfolders an `lstoreSchemas` of its own.
+- A project folder holds a `wvlet.json`, a `.wv` file, or a `.wv` file in `models/`. For any other work folder, the storage is `~/.cache/wvlet/target/lstore`, which all such folders share.
+- Earlier versions used that shared folder also for a project without a `.wv` file directly in its root. After upgrading, such a project's first build builds every model again, and its flow runs and a server's queued tasks recorded in `~/.cache/wvlet/target` are no longer listed: finish them before you upgrade.
 - The wvlet engine keeps views only until a session ends, so its builds inline `view` models (built on the default engine) into the models that read them, as ephemeral models are: the results are the same, but no view is created for other tools to query. To create views, build on DuckDB with `wvlet build -t duckdb` or another connector.
 - Builds before L-Store became the default kept Iceberg tables in `target/warehouse`. Builds no longer read them, so the first build after upgrading builds every materialized model again, and a selection whose upstream models exist only in `target/warehouse` fails until they are built. To keep using those tables, set `"warehouse": "target/warehouse"` on the profile's `wvlet` connector.
 

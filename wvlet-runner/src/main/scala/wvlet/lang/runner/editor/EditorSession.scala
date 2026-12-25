@@ -174,7 +174,8 @@ class EditorSession(baseDir: String, sourceFolder: Option[String]) extends AutoC
   private def otherUnits(docPath: String): List[CompilationUnit] = sourceFolder
     .toList
     .flatMap { folder =>
-      CompilationUnit.fromPath(folder) ++ CompilationUnit.fromCatalogPath(s"${folder}/catalog")
+      CompilationUnit.fromWorkFolder(folder) ++
+        CompilationUnit.fromCatalogPath(s"${folder}/catalog")
     }
     .distinctBy(_.sourceFile.file.path)
     .filterNot(u => EditorSession.samePath(u.sourceFile.file.path, docPath))

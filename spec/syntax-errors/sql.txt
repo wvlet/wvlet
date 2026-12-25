@@ -176,20 +176,22 @@ select a from t where group by a
 === double equals
 select * from t where a == 1
 =>
-[SYNTAX_ERROR] Unexpected '==' after 'a'
+[SYNTAX_ERROR] There is no operator '=='
   --> query.sql:1:25
    |
  1 | select * from t where a == 1
    |                         ^^
+   = hint: write '='
 
 === logical and of a programming language
 select * from t where a = 1 && b = 2
 =>
-[SYNTAX_ERROR] Unexpected '&&' after '1'
+[SYNTAX_ERROR] There is no operator '&&'
   --> query.sql:1:29
    |
  1 | select * from t where a = 1 && b = 2
    |                             ^^
+   = hint: write 'AND'
 
 === group without by
 select a from t group a
@@ -199,6 +201,7 @@ select a from t group a
    |
  1 | select a from t group a
    |                       ^
+   = hint: write 'group by a'
 
 === order without by
 select a from t order a
@@ -208,6 +211,7 @@ select a from t order a
    |
  1 | select a from t order a
    |                       ^
+   = hint: write 'order by a'
 
 === order with no key
 select a from t order by
@@ -257,11 +261,12 @@ select * from t join u on
 === misspelled where
 select * from t as x wher a = 1
 =>
-[SYNTAX_ERROR] Unexpected 'wher' after 'x'
+[SYNTAX_ERROR] Unexpected 'wher'
   --> query.sql:1:22
    |
  1 | select * from t as x wher a = 1
    |                      ^^^^
+   = hint: did you mean 'where'?
 
 === is with a value
 select * from t where a is 1
@@ -356,11 +361,12 @@ foo
 === misspelled select
 slect a from t
 =>
-[SYNTAX_ERROR] Expected a statement, such as 'SELECT', but found 'slect'
+[SYNTAX_ERROR] Unexpected 'slect'
   --> query.sql:1:1
    |
  1 | slect a from t
    | ^^^^^
+   = hint: did you mean 'select'?
 
 === with and no query
 with a as (select 1)
@@ -415,3 +421,73 @@ select count(a +
    |
  1 | select count(a +
    |                 ^ in the select list
+
+=== misspelled from
+select a form t where a = 1
+=>
+[SYNTAX_ERROR] Unexpected 'form'
+  --> query.sql:1:10
+   |
+ 1 | select a form t where a = 1
+   |          ^^^^
+   = hint: did you mean 'from'?
+
+=== misspelled where without an alias
+select a from t wher a = 1
+=>
+[SYNTAX_ERROR] Unexpected 'wher'
+  --> query.sql:1:17
+   |
+ 1 | select a from t wher a = 1
+   |                 ^^^^
+   = hint: did you mean 'where'?
+
+=== misspelled delete
+delte from t
+=>
+[SYNTAX_ERROR] Unexpected 'delte'
+  --> query.sql:1:1
+   |
+ 1 | delte from t
+   | ^^^^^
+   = hint: did you mean 'delete'?
+
+=== reserved word as a selected column
+select order from t
+=>
+[SYNTAX_ERROR] Expected a column or '*' after 'select', but found 'order'
+  --> query.sql:1:8
+   |
+ 1 | select order from t
+   |        ^^^^^
+   = hint: 'order' is a reserved word. To use it as a name, write "order"
+
+=== reserved word in a condition
+select a from t where order = 1
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but found 'order'
+  --> query.sql:1:23
+   |
+ 1 | select a from t where order = 1
+   |                       ^^^^^ in 'WHERE'
+   = hint: 'order' is a reserved word. To use it as a name, write "order"
+
+=== logical and with parentheses
+select a from t where (a = 1) && (b = 2)
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.sql:1:31
+   |
+ 1 | select a from t where (a = 1) && (b = 2)
+   |                               ^^
+   = hint: write 'AND'
+
+=== misspelled group
+select a from t grop by a
+=>
+[SYNTAX_ERROR] Unexpected 'grop'
+  --> query.sql:1:17
+   |
+ 1 | select a from t grop by a
+   |                 ^^^^
+   = hint: did you mean 'group'?

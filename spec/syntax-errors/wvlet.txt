@@ -293,38 +293,42 @@ from t select a +
 === double equals
 from t where a == 1
 =>
-[SYNTAX_ERROR] Unexpected '1' after '=='
-  --> query.wv:1:19
+[SYNTAX_ERROR] There is no operator '=='
+  --> query.wv:1:16
    |
  1 | from t where a == 1
-   |                   ^
+   |                ^^
+   = hint: write '='
 
 === not equal in SQL
 from t where a <> 1
 =>
-[SYNTAX_ERROR] Unexpected '1' after '<>'
-  --> query.wv:1:19
+[SYNTAX_ERROR] There is no operator '<>'
+  --> query.wv:1:16
    |
  1 | from t where a <> 1
-   |                   ^
+   |                ^^
+   = hint: write '!='
 
 === logical and of a programming language
 from t where a = 1 && b = 2
 =>
-[SYNTAX_ERROR] Unexpected '=' after 'b'
-  --> query.wv:1:25
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:20
    |
  1 | from t where a = 1 && b = 2
-   |                         ^
+   |                    ^^
+   = hint: write 'and'
 
 === logical or of a programming language
 from t where a = 1 || b = 2
 =>
-[SYNTAX_ERROR] Unexpected '=' after 'b'
-  --> query.wv:1:25
+[SYNTAX_ERROR] There is no operator '||'
+  --> query.wv:1:20
    |
  1 | from t where a = 1 || b = 2
-   |                         ^
+   |                    ^^
+   = hint: write 'or' for conditions, or '+' to join text
 
 === not without an operator
 from t where a not 1
@@ -352,6 +356,7 @@ from t group a
    |
  1 | from t group a
    |              ^ in 'group by'
+   = hint: write 'group by a'
 
 === order without by
 from t order a
@@ -361,6 +366,7 @@ from t order a
    |
  1 | from t order a
    |              ^ in 'order by'
+   = hint: write 'order by a'
 
 === order with no key
 from t order by
@@ -410,11 +416,12 @@ from t join u on
 === having
 from t group by a having count(*) > 1
 =>
-[SYNTAX_ERROR] Unexpected 'having' after 'a'
+[SYNTAX_ERROR] Wvlet has no 'having'
   --> query.wv:1:19
    |
  1 | from t group by a having count(*) > 1
    |                   ^^^^^^
+   = hint: use 'where' after 'group by'
 
 === if without then
 from t select if a > 1 'x' else 'y'
@@ -428,11 +435,12 @@ from t select if a > 1 'x' else 'y'
 === if without else
 from t select if a > 1 then 'x'
 =>
-[SYNTAX_ERROR] Expected 'else' after 'x', but the query ends here
+[SYNTAX_ERROR] 'if' needs an 'else'
   --> query.wv:1:32
    |
  1 | from t select if a > 1 then 'x'
-   |                                ^ in 'select'
+   |                                ^
+   = hint: add 'else null' if there is no other value
 
 === reserved word as a table
 from select
@@ -728,3 +736,93 @@ from t where (a =
    |
  1 | from t where (a =
    |                  ^ in 'where'
+
+=== misspelled from
+form 'x.parquet'
+=>
+[SYNTAX_ERROR] Unexpected 'form'
+  --> query.wv:1:1
+   |
+ 1 | form 'x.parquet'
+   | ^^^^
+   = hint: did you mean 'from'?
+
+=== misspelled model
+modle m = { from t }
+=>
+[SYNTAX_ERROR] Unexpected 'modle'
+  --> query.wv:1:1
+   |
+ 1 | modle m = { from t }
+   | ^^^^^
+   = hint: did you mean 'model'?
+
+=== select before from in braces
+from { select a from t }
+=>
+[SYNTAX_ERROR] 'from' comes before 'select' in Wvlet
+  --> query.wv:1:17
+   |
+ 1 | from { select a from t }
+   |                 ^^^^
+   = hint: write 'from t select a'
+
+=== reserved word as a selected column
+from t select order
+=>
+[SYNTAX_ERROR] 'select' needs at least one item after it
+  --> query.wv:1:8
+   |
+ 1 | from t select order
+   |        ^^^^^^
+   = hint: 'order' is a reserved word. To use it as a name, write `order`
+
+=== reserved word in a list
+from t select a, group, b
+=>
+[SYNTAX_ERROR] Expected 'by' after 'group', but found ','
+  --> query.wv:1:23
+   |
+ 1 | from t select a, group, b
+   |                       ^ in 'group by'
+   = hint: 'group' is a reserved word. To use it as a name, write `group`
+
+=== reserved word in a condition
+from t where limit = 1
+=>
+[SYNTAX_ERROR] Expected a value after 'where', but found 'limit'
+  --> query.wv:1:14
+   |
+ 1 | from t where limit = 1
+   |              ^^^^^ in 'where'
+   = hint: 'limit' is a reserved word. To use it as a name, write `limit`
+
+=== reserved word as a table name
+from order select a
+=>
+[SYNTAX_ERROR] Expected a table, a model, a file, or a query after 'from', but found 'order'
+  --> query.wv:1:6
+   |
+ 1 | from order select a
+   |      ^^^^^ in 'from'
+   = hint: 'order' is a reserved word. To use it as a name, write `order`
+
+=== having with an alias
+from t group by a having n > 1
+=>
+[SYNTAX_ERROR] Wvlet has no 'having'
+  --> query.wv:1:19
+   |
+ 1 | from t group by a having n > 1
+   |                   ^^^^^^
+   = hint: use 'where' after 'group by'
+
+=== and as in other languages
+from t where a > 1 && b = 2
+=>
+[SYNTAX_ERROR] There is no operator '&&'
+  --> query.wv:1:20
+   |
+ 1 | from t where a > 1 && b = 2
+   |                    ^^
+   = hint: write 'and'

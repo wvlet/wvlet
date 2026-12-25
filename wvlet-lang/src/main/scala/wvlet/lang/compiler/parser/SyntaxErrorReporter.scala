@@ -36,6 +36,27 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
     */
   protected def startsClause(token: Token): Boolean
 
+  protected def isReservedWord(token: Token): Boolean
+
+  /** `word` as a quoted name */
+  protected def quotedName(word: String): String
+
+  /** What to write instead of `symbol`, an operator of another language */
+  protected def operatorHint(symbol: String): Option[String]
+
+  /** The keyword that `word` is probably a misspelling of */
+  protected def keywordLike(word: String, startsStatement: Boolean): Option[String]
+
+  /** The fix of a mistake that only this language has */
+  protected def languageHint(
+      before: IndexedSeq[TokenData[Token]],
+      t: TokenData[Token],
+      expectation: String
+  ): Option[Fix] = None
+
+  /** What to write instead of the text `at` */
+  protected case class Fix(message: String, at: Span, hint: String)
+
   // The names of the constructs being read, outermost first
   private var constructs = new Array[String](32)
   private var depth      = 0
@@ -81,7 +102,8 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       case _ =>
         '}'
 
-  private def isClosing(bracket: Char): Boolean = bracket == ')' || bracket == ']' || bracket == '}'
+  protected def isClosing(bracket: Char): Boolean =
+    bracket == ')' || bracket == ']' || bracket == '}'
 
   private def openBrackets(tokens: IndexedSeq[TokenData[Token]]): List[OpenBracket] =
     var open = List.empty[OpenBracket]
@@ -168,10 +190,123 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       s"add '${b.closing}' after ${quoted(last.span, quote = false)}"
     )
 
+  // Where reading went on after the last error
+  private var resumedAt: Int = -1
+
+  /** The tokens after the last semicolon, without those of a statement that failed before */
+  private def sinceStatementStart(before: IndexedSeq[TokenData[Token]]) =
+    val read = before.dropWhile(_.offset < resumedAt)
+    read.drop(read.lastIndexWhere(b => textOf(b.span) == ";") + 1)
+
+  private def isName(t: TokenData[Token]): Boolean =
+    endsValue(t.token) && textOf(t.span).forall(c => c.isLetterOrDigit || c == '_')
+
+  /** A mistake around `t` with a known fix, which may start a few tokens before it */
+  private def fixOf(
+      before: IndexedSeq[TokenData[Token]],
+      t: TokenData[Token],
+      expectation: String
+  ): Option[Fix] =
+    val near = (before.takeRight(3) :+ t).filterNot(x => isEndOfFile(x.token))
+
+    def foreignOperator = near
+      .iterator
+      .flatMap { x =>
+        val symbol = textOf(x.span)
+        operatorHint(symbol).map(hint => Fix(s"There is no operator '${symbol}'", x.span, hint))
+      }
+      .nextOption()
+
+    // `slect` in `from t slect a, b`: a name after a value, where only an operator fits
+    // Only names may be between the word and the error, as it is not the cause of others
+    def misspelled = near
+      .reverse
+      .iterator
+      .takeWhile(x => x.offset == t.offset || endsValue(x.token))
+      .filter(isName)
+      .flatMap { x =>
+        val word     = textOf(x.span)
+        val previous =
+          before.lastIndexWhere(_.offset < x.offset) match
+            case -1 =>
+              None
+            case i =>
+              Some(before(i))
+        val startsStatement = previous.forall(p => Set(";", "{").contains(textOf(p.span)))
+        def followsQuery    = previous.exists { p =>
+          val s = textOf(p.span)
+          // `*` for all columns, and not a multiplication
+          def isWildcard = before
+            .takeWhile(_.offset < p.offset)
+            .lastOption
+            .forall(b => !endsValue(b.token))
+          endsValue(p.token) || s == "|" || (s == "*" && isWildcard)
+        }
+        if startsStatement || followsQuery then
+          keywordLike(word, startsStatement).map(k =>
+            Fix(s"Unexpected '${word}'", x.span, s"did you mean '${k}'?")
+          )
+        else
+          None
+      }
+      .nextOption()
+
+    foreignOperator.orElse(languageHint(before, t, expectation)).orElse(misspelled)
+
+  end fixOf
+
+  private def nextOf(t: TokenData[Token]): Option[TokenData[Token]] = tokensBefore(Int.MaxValue)
+    .find(_.offset > t.offset)
+
+  private def lineOf(offset: Int): Int = sourceFile.offsetToLine(offset)
+
+  /** A hint to quote `t` if it is a reserved word that seems to be meant as a name */
+  protected def reservedWordHint(t: TokenData[Token], previous: Option[TokenData[Token]]): String =
+    // `limit` starts an operator in `limit 10` and on a line of its own, but not in `limit, a`
+    def isMeantAsName =
+      previous.exists(p => lineOf(p.offset) == lineOf(t.offset)) &&
+        nextOf(t).forall { n =>
+          Set(",", ")", "]", "}", ".", "=", "!=", "<", ">", "as", ";").contains(textOf(n.span)) ||
+          startsClause(n.token) || lineOf(n.offset) != lineOf(t.offset)
+        }
+    if !isEndOfFile(t.token) && isReservedWord(t.token) && isMeantAsName &&
+      !KnownMistakes.isConnective(textOf(t.span))
+    then
+      val word = textOf(t.span)
+      s"'${word}' is a reserved word. To use it as a name, write ${quotedName(word)}"
+    else
+      ""
+
+  private def hintOf(
+      before: IndexedSeq[TokenData[Token]],
+      t: TokenData[Token],
+      expectation: String
+  ): String =
+    val previous = before.lastOption
+    if expectation.equalsIgnoreCase("Expected 'by'") then
+      if endsValue(t.token) && bracketOf(t.token).isEmpty then
+        previous
+          .map(p => s"write '${textOf(p.span)} by ${quoted(t.span, quote = false)}'")
+          .getOrElse("")
+      else
+        // After a value, as in `from t order`, only the operator fits
+        val beforeWord = before.dropRight(1).lastOption
+        previous
+          .filterNot(_ => beforeWord.exists(b => endsValue(b.token)))
+          .map(reservedWordHint(_, beforeWord))
+          .getOrElse("")
+    else if expectation.startsWith("Expected a ") then
+      reservedWordHint(t, previous)
+    else
+      ""
+
   private def failAt(t: TokenData[Token], expectation: String)(using SourceCode): Nothing =
     val before = tokensBefore(t.offset)
-    val open   = openBrackets(before)
-    val after  = before.lastOption.map(p => s" after ${quoted(p.span)}").getOrElse("")
+    fixOf(sinceStatementStart(before), t, expectation).foreach(f =>
+      syntaxError(f.message, f.at, hint = f.hint)
+    )
+    val open  = openBrackets(before)
+    val after = before.lastOption.map(p => s" after ${quoted(p.span)}").getOrElse("")
     if isEndOfFile(t.token) then
       // After `(a =`, a value is missing before the bracket is
       open
@@ -186,7 +321,7 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           s"The query ends too early${after}"
         else
           s"${expectation}${after}, but the query ends here"
-      syntaxError(msg, placeOf(t), innermost)
+      syntaxError(msg, placeOf(t), innermost, hintOf(before, t, expectation))
     else
       bracketOf(t.token)
         .filter(b => isClosing(b) && open.isEmpty)
@@ -196,7 +331,7 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           s"Unexpected ${quoted(t.span)}${after}"
         else
           s"${expectation}${after}, but found ${quoted(t.span)}"
-      syntaxError(msg, t.span, innermost)
+      syntaxError(msg, t.span, innermost, hintOf(before, t, expectation))
   end failAt
 
   /** The tokens at which reading can go on after an error in a statement before them */
@@ -224,7 +359,6 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   ): List[Throwable] =
     val errors    = List.newBuilder[Throwable]
     var numErrors = 0
-    var resumed   = -1
     var continues = true
     while continues do
       continues =
@@ -236,10 +370,10 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
             numErrors += 1
             // Never go on at the same place, or a statement that fails at its first token would be
             // read forever
-            val from = lastOffset.max(resumed)
+            val from = lastOffset.max(resumedAt)
             safePoints.find(_.offset > from).filter(_ => numErrors < maxErrors) match
               case Some(t) =>
-                resumed = t.offset
+                resumedAt = t.offset
                 depth = 0
                 resumeAt(t)
                 true
