@@ -16,6 +16,7 @@ package bench
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.uni.cloud.parquet.ColumnVector
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -172,9 +173,52 @@ class EngineBenchMainTest extends UniTest:
     (groups("parquet-none-1mb") > 1) shouldBe true
   }
 
+  test("compare files of data made from lineitem, with nulls, many columns, and nested values") {
+    intercept[WvletLangException](FormatBenchOption(data = "nulls-0").validate())
+    val lineitem            = FormatBenchData.load("spec/tpch/data/lineitem.parquet", 500)
+    def shape(name: String) = FormatBenchData.shapeOf(name)(lineitem)
+    def keys(name: String)  = shape(name).column("l_orderkey").rowsOf
+    extension (c: ColumnVector)
+      def rowsOf = (0 until c.size).map(c.getValue)
+    (keys("unsorted") == keys("lineitem")) shouldBe false
+    keys("unsorted").toSet shouldBe keys("lineitem").toSet
+    keys("nested") shouldBe keys("lineitem").distinct
+    shape("wide-20").columnNames.takeRight(4) shouldBe
+      lineitem.columnNames.take(4).map(n => s"${n}_1")
+    val nulls = shape("nulls-90").column("l_comment").rowsOf.count(_ == null)
+    (nulls > 400 && nulls < 500) shouldBe true
+    // A file names its columns even when all of their values are null
+    val sparse = FormatBenchData.slice(shape("nulls-99"), 0, 5)
+    val mpc1   = java.io.ByteArrayOutputStream()
+    FormatBench.writeRows(FormatBench.formatOf("mpc1-gzip"), sparse, mpc1, FormatBench.Timer())
+    FormatBench.verify(FormatBench.formatOf("mpc1-gzip"), mpc1.toByteArray, sparse)
+    // Each run checks the files' values and the sums of its reads
+    Seq("unsorted" -> 14, "nested" -> 7, "nulls-30" -> 14, "wide-20" -> 14).foreach { (data, ops) =>
+      val out  = Files.createTempDirectory(Paths.get("target"), "format-bench-data-test")
+      val opts = FormatBenchOption(
+        rows = 500,
+        rowsPerFile = "100,500",
+        data = data,
+        formats = "mpc1-gzip,parquet-snappy",
+        runs = 1,
+        warmup = 0,
+        dataDir = "spec/tpch/data",
+        outDir = out.toString
+      )
+      opts.validate()
+      FormatBench.run(opts, Nil)
+      val parquet = Files
+        .readAllLines(out.resolve("formats.tsv"))
+        .asScala
+        .map(_.split("\t"))
+        .count(r => r(2) == "parquet-snappy")
+      parquet -> data shouldBe (2 * ops) -> data
+    }
+  }
+
   test("reject a file that doesn't hold the source's rows") {
-    val source = FormatBench.load("spec/tpch/data/lineitem.parquet", 200)
-    val other  = FormatBench.load("spec/tpch/data/lineitem.parquet", 199)
+    val source = FormatBenchData.load("spec/tpch/data/lineitem.parquet", 200)
+    val other  = FormatBenchData.load("spec/tpch/data/lineitem.parquet", 199)
     source.numRows shouldBe 200
     FormatBench
       .defaultFormats
