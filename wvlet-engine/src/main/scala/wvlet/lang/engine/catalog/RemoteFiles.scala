@@ -18,6 +18,7 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.lstore.LogDataFiles
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -28,6 +29,7 @@ import wvlet.uni.cloud.parquet.ParquetDatasetOptions
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFile
 import wvlet.uni.cloud.parquet.ParquetSchema
+import wvlet.uni.cloud.parquet.format.FileMetaData
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -41,12 +43,16 @@ import wvlet.uni.rx.Rx
   * With a strong ETag, each request carries `If-Match` and the ETag of each answer is compared.
   * With a weak ETag or none, the ETag, the Last-Modified time, and the size of each answer are
   * compared as far as the server sends them.
+  *
+  * An `immutable` object is never replaced, as a data file of a database: its size identifies it
   */
 final class RemoteFile private[catalog] (
     val location: RemoteLocation,
     private[catalog] val version: ObjectVersion,
     private[catalog] val cacheKey: RemoteFile.Key,
-    reader: (Long, Int) => Array[Byte]
+    reader: (Long, Int) => Array[Byte],
+    supplied: Option[FileMetaData] = None,
+    private[catalog] val immutable: Boolean = false
 ):
   /** Bytes `[offset, offset + length)`. A cancelled query doesn't wait for them */
   def read(offset: Long, length: Int): Array[Byte] =
@@ -97,16 +103,27 @@ final class RemoteFile private[catalog] (
               kept.synchronized(kept.getOrElseUpdate((offset, length), b))
             else
               b
-    RemoteFile(location, version, cacheKey, memo)
+    RemoteFile(location, version, cacheKey, memo, supplied, immutable)
+
+  /** This version with its footer, which is then never read from the file */
+  private[catalog] def withMetadata(m: FileMetaData): RemoteFile = RemoteFile(
+    location,
+    version,
+    cacheKey,
+    reader,
+    Some(m),
+    immutable
+  )
 
   // The footer of this version, parsed once
   @volatile
-  private var footer: ParquetFooterCache.Entry = null
+  private var footer: ParquetFooterCache.Entry =
+    supplied.map(ParquetFooterCache.Entry(version.size, 0L, _)).orNull
 
   /** The file, its footer reused when `cached` */
   def open(cached: Boolean): ParquetFooterCache.Opened =
     def parse(): ParquetFile = wrapped(Parquet.open(source()))
-    if !cached then
+    if !cached && supplied.isEmpty then
       ParquetFooterCache.Opened(parse(), None, false)
     else
       val known = footer
@@ -220,24 +237,27 @@ object RemoteFiles:
     heads.synchronized(heads.clear())
     footers.clear()
     schemas.synchronized(schemas.clear())
+    LogDataFiles.clear()
 
   private[catalog] def forget(key: RemoteFile.Key): Unit =
+    LogDataFiles.forget(key.location)
     heads.synchronized(heads.remove(key))
     footers.remove(key)
 
   // Only a strong ETag promises that a later version with it has the same bytes
-  private[catalog] def cachedFooter(f: RemoteFile): Option[ParquetFooterCache.Entry] = f
-    .version
-    .strongETag
-    .flatMap { _ =>
+  private def isFooterCached(f: RemoteFile): Boolean = f.immutable || f.version.strongETag.isDefined
+
+  private[catalog] def cachedFooter(f: RemoteFile): Option[ParquetFooterCache.Entry] =
+    if isFooterCached(f) then
       footers
         .get(f.cacheKey)
         .filter((v, _) => v.size == f.version.size && v.etag == f.version.etag)
         .map(_._2)
-    }
+    else
+      None
 
   private[catalog] def cacheFooter(f: RemoteFile, e: ParquetFooterCache.Entry): Unit =
-    if f.version.strongETag.isDefined then
+    if isFooterCached(f) then
       val (maxEntries, maxChunks) = processFooterLimits
       footers.put(f.cacheKey, (f.version, e), maxEntries, maxChunks)
 
@@ -401,7 +421,16 @@ object RemoteFiles:
         case e: Throwable =>
           throw RemoteHttp.error(at, e)
 
+  /** The footer of the data file at `path` of a database on an object store */
+  private[catalog] def databaseFooter(path: String): FileMetaData =
+    val f = open(path, S3Settings.default).open(cached = true).file
+    try f.metadata
+    finally f.close()
+
   private def openRemote(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
+    LogDataFiles.find(loc.display).getOrElse(openCurrent(loc, s3, key))
+
+  private def openCurrent(loc: RemoteLocation, s3: S3Settings, key: RemoteFile.Key): RemoteFile =
     val now   = VersionClock.nanoTime()
     val known = heads.synchronized(Option(heads.get(key)))
     known.filter(h => now - h.readAt < ParquetSource.VersionRecheckNanos) match

@@ -49,7 +49,7 @@ class FooterIndex private (
     name: String,
     groups: IndexedSeq[FooterIndex.Group],
     read: (Long, Int) => Array[Byte]
-):
+) extends LogSupport:
   import FooterIndex.*
 
   // The blocks read, by their position in `blocks`
@@ -77,16 +77,24 @@ class FooterIndex private (
   /** The data files whose footers it holds, with their sizes */
   def files: Seq[(String, Long)] = filesOf.flatMap(t => t.paths.zip(t.sizes))
 
-  /** The footer of data file `path` with `size` bytes; None when the index holds none for it */
-  def footer(path: String, size: Long): Option[FileMetaData] = byPath
+  /**
+    * The footer of data file `path` with `size` bytes; None when the index holds none for it. When
+    * the index can't be read any more, `own` gives the footer in the file instead
+    */
+  def footer(
+      path: String,
+      size: Long,
+      own: Option[() => FileMetaData] = None
+  ): Option[FileMetaData] = byPath
     .get(path)
     .filter((g, i) => filesOf(g).sizes(i) == size)
     .map { (g, i) =>
       val t         = filesOf(g)
       val from      = t.starts(i)
+      lazy val file = own.map(_())
       val rowGroups = (from until t.starts(i + 1)).map(r =>
         RowGroupMeta(
-          Chunks(g, r),
+          Chunks(g, r, own.map(_ => c => file.get.rowGroups(r - from).columns(c))),
           t.bytes(r),
           t.rows(r),
           Option.when(t.ordinals(r) > 0)(t.ordinals(r).toInt - 1),
@@ -115,14 +123,22 @@ class FooterIndex private (
   private var fetchedBytes            = 0L
 
   // The column chunks of row group `r` of a schema group: a list whose elements are read when asked
-  private class Chunks(g: Int, r: Int)
+  private class Chunks(g: Int, r: Int, own: Option[Int => ColumnChunkMeta])
       extends scala.collection.immutable.AbstractSeq[ColumnChunkMeta]
       with IndexedSeq[ColumnChunkMeta]:
     override def length: Int                    = groups(g).columns.size
     override def apply(i: Int): ColumnChunkMeta =
       if i < 0 || i >= length then
         throw IndexOutOfBoundsException(s"column ${i} of ${length}")
-      block(firstBlock(g) + 1 + i)(ChunkTable.decode(_, groups(g).rowGroups)).chunk(r)
+      val table =
+        try
+          Some(block(firstBlock(g) + 1 + i)(ChunkTable.decode(_, groups(g).rowGroups)))
+        catch
+          case NonFatal(e) if own.isDefined =>
+            // An older build's garbage collection may delete an index that is in use
+            debug(s"Reading the footers of data files: ${e.getMessage}")
+            None
+      table.fold(own.get(i))(_.chunk(r))
 
   // Block `i`, decoded once
   private def block[A <: AnyRef](i: Int)(decode: Input => A): A = synchronized {

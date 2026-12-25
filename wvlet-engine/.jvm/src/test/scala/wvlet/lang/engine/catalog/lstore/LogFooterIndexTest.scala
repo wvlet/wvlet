@@ -13,7 +13,11 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.FooterText
+import wvlet.lang.engine.catalog.RemoteFiles
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.distributed.PublishResult
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -23,6 +27,8 @@ import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.test.UniTest
 
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
 import scala.util.Random
 
 /** The footer indexes that writes to L-Store tables keep, and their garbage collection */
@@ -30,8 +36,15 @@ class LogFooterIndexTest extends UniTest:
   @volatile
   private var failPut: String => Boolean = _ => false
 
+  // The requests for data files and indexes, as `<call> <data or indexes>/...`
+  private val requests = ConcurrentLinkedQueue[String]()
+
   private val store = MemoryObjectStore(beforeRequest =
-    (_, uri) =>
+    (call, uri) =>
+      Seq("/data/", "/indexes/")
+        .map(uri.key.indexOf(_))
+        .filter(_ >= 0)
+        .foreach(i => requests.add(s"${call} ${uri.key.substring(i + 1)}"))
       if failPut(uri.key) then
         throw IOException(s"injected failure of ${uri.key}")
   )
@@ -176,6 +189,141 @@ class LogFooterIndexTest extends UniTest:
     val off = OptimizerOptions().withDisabled(Optimization.LogFooterIndex)
     FooterIndex.minFileBytes(onObjectStore = true, off) shouldBe None
     FooterIndex.minFileBytes(onObjectStore = true, OptimizerOptions()) shouldBe Some(1L << 20)
+  }
+
+  private val wide = Schema(IndexedSeq.tabulate(4)(i => Field(s"c${i}", PType.Int64)))
+  private val Rows = 60000
+
+  // Three files of 1.9 MB that one transaction added
+  private def newWideTable(): LogWarehouse =
+    val w      = newWarehouse(footerBytes = None)
+    val random = Random(7)
+    w.beginTransaction()
+    (0 until 3).foreach { f =>
+      val first   = Vec.fromValues(PType.Int64, (0 until Rows).map(i => f * Rows + i.toLong))
+      val others  = Seq.fill(3)(Vec.fromValues(PType.Int64, Seq.fill(Rows)(random.nextLong())))
+      val batches = Seq(Batch((first +: others).toArray, Rows))
+      if f == 0 then
+        w.replace("t", wide, batches)
+      else
+        w.append("t", wide, batches)
+    }
+    w.endTransaction(publish = true)
+    indexes(w).size shouldBe 1
+    w
+
+  // The sum of a column as a new process that opens the database reads it, and its requests for
+  // data files and indexes
+  private def sumOf(w: LogWarehouse, column: String): (Long, Seq[String]) =
+    RemoteFiles.clear()
+    val reader = new LogWarehouse(w.root, LogWarehouse.open(w.root))
+    val table  = reader.table("t")
+    requests.clear()
+    val spec    = ScanSpec(columns = Some(Seq(column)), footerCache = true)
+    val batches =
+      table.scanSplits(spec) match
+        case Some(s) =>
+          try s.parts.flatMap(p => p().toSeq)
+          finally s.close()
+        case None =>
+          table.scan(spec).toSeq
+    val sum = batches.map(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long]).sum).sum
+    (sum, requests.asScala.toSeq)
+
+  private val sumOfRows = (0L until 3L * Rows).sum
+
+  test("should scan with no request for a size or a footer") {
+    val w             = newWideTable()
+    val (sum, asked)  = sumOf(w, "c0")
+    val (index, data) = asked.partition(_.contains(" indexes/"))
+    sum shouldBe sumOfRows
+    // The index fits its first request, and each file has one row group
+    index.size shouldBe 1
+    data.size shouldBe 3
+    data.exists(_.startsWith("head")) shouldBe false
+  }
+
+  test("should scan again with no request for a footer") {
+    val w = newWideTable()
+    // Without the index, the footers come from the files once per process
+    w.catalog.database.delete(indexes(w).head)
+    sumOf(w, "c0")
+    val again = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+    requests.clear()
+    val spec = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
+    again.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    requests.asScala.count(_.startsWith("getRange data/")) shouldBe 3
+    requests.size shouldBe 3
+  }
+
+  test("should read small files whole with one request each") {
+    val w = newWarehouse(footerBytes = None)
+    w.replace("t", wide, Seq(wideRow(1L)))
+    w.append("t", wide, Seq(wideRow(2L)))
+    val (sum, asked) = sumOf(w, "c0")
+    sum shouldBe 3L
+    asked.size shouldBe 2
+    asked.forall(_.startsWith("get ")) shouldBe true
+  }
+
+  private def wideRow(v: Long): Batch = Batch(
+    Array.fill[Vec](4)(Vec.fromValues(PType.Int64, Seq(v))),
+    1
+  )
+
+  test("should read the footers of files without an index") {
+    val w = newWideTable()
+    w.catalog.database.delete(indexes(w).head)
+    val (sum, asked) = sumOf(w, "c0")
+    sum shouldBe sumOfRows
+    asked.count(_.startsWith("head data/")) shouldBe 3
+    // One request reads the end of a file with its footer, another its column
+    asked.count(_.startsWith("getRange data/")) <= 6 shouldBe true
+  }
+
+  test("should go on with the files' footers when the index is deleted or damaged in use") {
+    val w     = newWideTable()
+    val bytes = w.catalog.database.read(indexes(w).head).get
+    val head  = java.nio.ByteBuffer.wrap(bytes, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt
+    Seq[Array[Byte] => Option[Array[Byte]]](_ => None, b => Some(b.map(x => (x ^ 1).toByte)))
+      .foreach { damage =>
+        var isDamaged = false
+        val index     =
+          FooterIndex
+            .open("test") { (offset, length) =>
+              val part = bytes.slice(offset.toInt, (offset + length).toInt)
+              if offset == 0 then
+                // The head alone
+                Some(part.take(12 + head))
+              else if isDamaged then
+                damage(part)
+              else
+                Some(part)
+            }
+            .get
+        val (file, size) = index.files.head
+        isDamaged = true
+        val own      = Parquet.open(w.catalog.database.read(file).get)
+        val expected = FooterText.text(own.metadata)
+        FooterText.text(index.footer(file, size, Some(() => own.metadata)).get) shouldBe expected
+        own.close()
+        intercept[WvletLangException](index.footer(file, size).get.rowGroups.head.columns(0))
+      }
+  }
+
+  test("should tell that a file is missing or truncated when a query reads it") {
+    val w    = newWideTable()
+    val db   = w.catalog.database
+    val path = dataFiles(w).last
+    val all  = db.read(path).get
+    db.put(path, all.take(1000))
+    val cut = intercept[WvletLangException](sumOf(w, "c0"))
+    cut.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+    cut.getMessage shouldContain "is 1000 bytes, but its catalog entry records"
+    db.delete(path)
+    val gone = intercept[WvletLangException](sumOf(w, "c0"))
+    gone.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+    gone.getMessage shouldContain "is missing"
   }
 
 end LogFooterIndexTest

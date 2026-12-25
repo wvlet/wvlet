@@ -2310,7 +2310,12 @@ object ParquetSource:
     val store                          = files.headOption.flatMap(ObjectDatabases.storeOf).map(_._1)
     def open(o: ParquetDatasetOptions) =
       store.fold(Parquet.dataset(files, o))(Parquet.dataset(_, files, o))
-    val ds    = open(ParquetDatasetOptions.default)
+    val options =
+      if store.isDefined then
+        ParquetDatasetOptions.default.withFooterReader(f => RemoteFiles.databaseFooter(f.path))
+      else
+        ParquetDatasetOptions.default
+    val ds    = open(options)
     val types = stringKeyTypes(ds)
     if types.isEmpty then
       ds
