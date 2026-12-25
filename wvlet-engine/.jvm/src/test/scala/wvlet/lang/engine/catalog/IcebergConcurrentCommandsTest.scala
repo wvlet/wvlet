@@ -419,6 +419,21 @@ class IcebergConcurrentCommandsTest extends UniTest:
     contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
   }
 
+  test("should save a folder registered under another name with the rows and columns it has now") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, batches(1L -> 10L))
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    engine.catalog.registerParquet("alias", w.pathOf("t"))
+    engine.execute(scan("alias")).numRows shouldBe 1
+    IcebergWarehouse(root).append("t", schema, batches(2L -> 20L))
+    addColumn(IcebergWarehouse(root))
+    TableWriter(engine, _ => Some(w)).saveTo("t", scan("alias"))
+    w.table("t").schema.names shouldBe Seq("k", "v", "c")
+    contentOf(root) shouldBe Seq(Seq(1L, 10L, null), Seq(2L, 20L, null))
+  }
+
   test("should replace a folder that the query didn't read, whatever it holds") {
     val root = newRoot()
     IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))

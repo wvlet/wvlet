@@ -372,15 +372,21 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
   // compared: relative paths, symlinks, and letter case can name one folder in several ways
-  private def reopenFolders(): Seq[TableSource] = catalog
-    .tableNames
-    .flatMap(catalog.find)
-    .collect {
-      case m: ManagedTable =>
+  private def reopenFolders(): Seq[TableSource] =
+    catalog
+      .tableNames
+      .flatMap(catalog.find)
+      .collect { case m: ManagedTable =>
         reopen(m)
+      } ++ folderSources.map(p => register(p.reopened))
+
+  // The local folders registered as tables outside the warehouses
+  private def folderSources: Seq[ParquetSource] = catalog
+    .registeredTables
+    .collect {
       case p: ParquetSource
           if !p.isInstanceOf[WarehouseTable] && !p.isRemote && !p.isSingleFile && p.files.isEmpty =>
-        register(p.reopened)
+        p
     }
 
   // The table as it is now: a write by path may have replaced its columns and constraints
@@ -502,6 +508,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     do
       forgetSpec(name)
       register(table)
+      table match
+        case m: ManagedTable =>
+          // The write's query may read the folder by another name
+          val folders = folderSources.filter(p => IcebergRead.isSameFolder(p.path, m.path))
+          folders.foreach(p => register(p.reopened))
+        case _ =>
 
   // The versions of warehouse and Iceberg tables that queries on `on` read, recorded as they are planned
   private class Reads(on: WvletEngine):

@@ -93,6 +93,9 @@ private[engine] object IcebergRead:
     IcebergRead(RealPath.of(path), Some(state))
   )
 
+  /** Whether two local paths name one folder */
+  def isSameFolder(a: String, b: String): Boolean = RealPath.of(a) == RealPath.of(b)
+
   /** The reads among `reads` of the table in the folder `path`, whatever names it */
   def of(path: String, reads: Seq[TableRead]): Seq[IcebergRead] =
     val target = RealPath.of(path)
