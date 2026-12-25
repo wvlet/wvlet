@@ -18,6 +18,7 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.DataType
 import wvlet.lang.model.Type
 import wvlet.lang.model.plan.SetOperation
 
@@ -127,8 +128,8 @@ case class ColumnCountMismatch(
 case class ArgumentTypeMismatch(
     target: String,
     param: String,
-    expected: Type,
-    actual: Type,
+    expected: DataType,
+    actual: DataType,
     location: SourceLocation,
     span: Span,
     override val severity: TyperError.Severity
@@ -140,7 +141,8 @@ case class ArgumentTypeMismatch(
       location
 
   def message: String =
-    s"Type mismatch: parameter '${param}' of '${target}' is ${expected}, got ${actual}"
+    val (declared, found) = (DataType.declarationOf(expected), DataType.declarationOf(actual))
+    s"Type mismatch: parameter '${param}' of '${target}' is ${declared}, got ${found}"
 
 /**
   * Error for type mismatches

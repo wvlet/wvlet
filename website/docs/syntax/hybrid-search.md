@@ -32,14 +32,14 @@ model by_words(words: string, t: int) = {
   select id, row_number() over (order by score desc, id) as rank
 }
 
-model by_meaning(query: array, t: int) = {
+model by_meaning(query: array[double], t: int) = {
   from chunks
   where tenant = t
   apply nearest(embedding, query, 50)
   select id, row_number() over (order by distance, id) as rank
 }
 
-model hits(words: string, query: array, t: int) = {
+model hits(words: string, query: array[double], t: int) = {
   from by_words(words, t)
   concat { from by_meaning(query, t) }
   group by id

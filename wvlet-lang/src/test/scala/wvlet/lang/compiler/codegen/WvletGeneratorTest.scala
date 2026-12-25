@@ -506,4 +506,19 @@ class WvletGeneratorTest extends UniTest:
     appended shouldContain "append to users(id, name)"
   }
 
+  test("should keep the arguments of parameter types") {
+    val printed = print(
+      """model m(q: array[double], g: array[array[int]], d: decimal[10, 2] = 1.5, ts: array[timestamptz], b: array) = {
+        |  from t
+        |}
+        |def near(q: array[double], k: int) = where a > q[1]""".stripMargin
+    )
+    printed shouldContain "q:array[double]"
+    printed shouldContain "g:array[array[int]]"
+    printed shouldContain "d:decimal[10,2] = 1.5"
+    printed shouldContain "ts:array[timestamptz]"
+    printed.linesIterator.map(_.trim).contains("b:array") shouldBe true
+    print(printed) shouldBe printed
+  }
+
 end WvletGeneratorTest

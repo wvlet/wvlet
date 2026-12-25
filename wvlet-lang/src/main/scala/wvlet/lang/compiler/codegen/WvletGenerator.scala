@@ -1892,7 +1892,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl((expr(s.key) + ":"), expr(s.value))
         case d: DefArg =>
           wl(
-            d.name.name + ":" + d.dataType.typeName.toString,
+            d.name.name + ":" + DataType.declarationOf(d.givenDataType),
             d.defaultValue.map(x => wl("=", expr(x)))
           )
         case f: FieldDef =>

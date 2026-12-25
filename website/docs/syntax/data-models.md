@@ -245,6 +245,8 @@ limit 3
 
 `from customers_in(1)` passes the same argument by position. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
 
+A parameter's type can have type arguments, such as `array[double]`, `array[array[int]]`, or `decimal[10, 2]`. An argument that can't be of the declared type, such as `['a']` for `array[double]`, is reported as a warning, or as an error with `--strict`.
+
 ## Functions and query fragments
 
 `def` defines a function. A function whose body is an expression returns a value and can be used wherever an expression is allowed. A function whose body is a relational operator, such as `where`, `select`, or `order by`, is a query fragment: apply it to the rows so far with `apply name` or `apply name(args)`. Both can take parameters:

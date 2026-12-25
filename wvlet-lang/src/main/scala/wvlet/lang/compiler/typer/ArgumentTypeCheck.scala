@@ -39,7 +39,8 @@ private[compiler] object ArgumentTypeCheck:
     case Number,
       Text,
       Bool,
-      Time
+      Time,
+      Array
 
   private def kindOf(t: DataType): Option[Kind] =
     t match
@@ -51,6 +52,8 @@ private[compiler] object ArgumentTypeCheck:
         Some(Kind.Bool)
       case DataType.DateType | _: DataType.TimestampType =>
         Some(Kind.Time)
+      case _: DataType.ArrayType =>
+        Some(Kind.Array)
       case _ =>
         None
 
@@ -67,11 +70,17 @@ private[compiler] object ArgumentTypeCheck:
     * that tell their type by themselves have one: `d1 - d2` of two dates would read as a date
     */
   private def typeOf(e: Expression, input: RelationType)(using ctx: Context): DataType =
-    e match
-      case _: Literal | _: Cast =>
-        e.dataType
+    valueOf(e) match
+      case v @ (_: Literal | _: Cast) =>
+        v.dataType
       case p: ParenthesizedExpression =>
         typeOf(p.child, input)
+      case a: ArrayConstructor =>
+        a.values.map(typeOf(_, input)).distinct match
+          case List(t) =>
+            DataType.ArrayType(t)
+          case _ =>
+            DataType.ArrayType(DataType.AnyType)
       // A val or a loop variable hides a column of its name
       case i: Identifier if ctx.findSymbolByName(Name.termName(i.leafName)).isEmpty =>
         input.fields.filter(_.name.name.equalsIgnoreCase(i.leafName)) match
@@ -90,8 +99,32 @@ private[compiler] object ArgumentTypeCheck:
         Set("nan", "inf", "infinity").contains(text.toLowerCase.stripPrefix("-").stripPrefix("+"))
       case Kind.Bool =>
         Set("true", "false", "t", "f", "1", "0").contains(text.toLowerCase)
+      case Kind.Array =>
+        text.startsWith("[")
       case Kind.Time | Kind.Text =>
         true
+
+  /** Whether the types differ in kind, or are arrays whose elements do */
+  private def differ(expected: DataType, actual: DataType): Boolean =
+    (expected, actual) match
+      case (DataType.ArrayType(e), DataType.ArrayType(a)) =>
+        differ(e, a)
+      case _ =>
+        kindOf(expected).exists(e => kindOf(actual).exists(_ != e))
+
+  /** Whether an argument can't be of the declared type. An array literal is checked by element */
+  private def mismatches(expected: DataType, arg: Expression, input: RelationType)(using
+      ctx: Context
+  ): Boolean =
+    (expected, valueOf(arg)) match
+      case (e, p: ParenthesizedExpression) =>
+        mismatches(e, p.child, input)
+      case (DataType.ArrayType(elem), a: ArrayConstructor) =>
+        a.values.exists(mismatches(elem, _, input))
+      case (e, s: StringLiteral) if kindOf(e).exists(readsAs(s, _)) =>
+        false
+      case (e, value) =>
+        differ(e, typeOf(value, input))
 
   /**
     * Report the arguments of a wrong type
@@ -110,33 +143,28 @@ private[compiler] object ArgumentTypeCheck:
   )(using ctx: Context): Unit =
     for
       (param, arg) <- bound
-      value = valueOf(arg)
-      expected <- kindOf(param.givenDataType)
-      actual   <- kindOf(typeOf(value, input))
-      if expected != actual
+      if mismatches(param.givenDataType, arg, input)
     do
-      value match
-        case s: StringLiteral if readsAs(s, expected) =>
-        case _                                        =>
-          val location = SourceLocator.locationOf(value)
-          // Editors show the span in this file, which the argument may not be in
-          val span =
-            if location == SourceLocation.NoSourceLocation ||
-              location.path == ctx.sourceLocationAt(value.span).path
-            then
-              value.span
-            else
-              Span.NoSpan
-          ctx.addTyperError(
-            ArgumentTypeMismatch(
-              target,
-              param.name.name,
-              param.givenDataType,
-              typeOf(value, input),
-              location,
-              span,
-              TyperError.severityByOption
-            )
-          )
+      val value    = valueOf(arg)
+      val location = SourceLocator.locationOf(value)
+      // Editors show the span in this file, which the argument may not be in
+      val span =
+        if location == SourceLocation.NoSourceLocation ||
+          location.path == ctx.sourceLocationAt(value.span).path
+        then
+          value.span
+        else
+          Span.NoSpan
+      ctx.addTyperError(
+        ArgumentTypeMismatch(
+          target,
+          param.name.name,
+          param.givenDataType,
+          typeOf(value, input),
+          location,
+          span,
+          TyperError.severityByOption
+        )
+      )
 
 end ArgumentTypeCheck

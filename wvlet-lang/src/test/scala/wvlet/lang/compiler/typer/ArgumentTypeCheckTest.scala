@@ -33,6 +33,11 @@ class ArgumentTypeCheckTest extends UniTest:
       |def outer_least(x: string) = where id > 0 | at_least(x)
       |def below(x: double) = where id < x
       |def anything(v: any) = where id = v
+      |def close_to(v: array[double]) = where id > v[1]
+      |def outer_close(x: string) = where id > 0 | close_to([x])
+      |def in_grid(g: array[array[int]]) = where id > g[1][1]
+      |model v(q: array[double]) = { from [[q]] as t(q) }
+      |model bare(q: array) = { from [[q]] as t(q) }
       |model m(n: int, s: string) = {
       |  from [[1, 'x']] as t(id, name)
       |  where id = n and name = s
@@ -62,8 +67,20 @@ class ArgumentTypeCheckTest extends UniTest:
       s"${rows}apply since(3)"              -> "parameter 'd' of 'since' is date, got int",
       s"${rows}apply in_range(hi = 'A', 1)" -> "parameter 'hi' of 'in_range' is int, got string",
       s"${rows}apply outer_least('A')"      -> "parameter 'n' of 'at_least' is int, got string",
-      "from m('abc', 'x')"                  -> "parameter 'n' of 'm' is int, got string",
-      "from m(s = 'x', n = 'abc')"          -> "parameter 'n' of 'm' is int, got string"
+      s"${rows}apply close_to(['a', 'b'])"  ->
+        "parameter 'v' of 'close_to' is array[double], got array[string]",
+      s"${rows}apply outer_close('A')" ->
+        "parameter 'v' of 'close_to' is array[double], got array[string]",
+      s"${rows}apply close_to(1)" -> "parameter 'v' of 'close_to' is array[double], got int",
+      s"${rows}apply close_to([0.1, 'a'])" ->
+        "parameter 'v' of 'close_to' is array[double], got array[any]",
+      s"${rows}apply in_grid([[1], ['a']])" ->
+        "parameter 'g' of 'in_grid' is array[array[int]], got array[any]",
+      s"${rows}apply at_least([1])" -> "parameter 'n' of 'at_least' is int, got array[int]",
+      "from v('abc')"               -> "parameter 'q' of 'v' is array[double], got string",
+      "from v(q = [true])"          -> "parameter 'q' of 'v' is array[double], got array[boolean]",
+      "from m('abc', 'x')"          -> "parameter 'n' of 'm' is int, got string",
+      "from m(s = 'x', n = 'abc')"  -> "parameter 'n' of 'm' is int, got string"
     ).foreach { (query, message) =>
       mismatchesOf(query).map(e => (query, e.severity, e.message)) shouldBe
         List((query, TyperError.Severity.Warning, s"Type mismatch: ${message}"))
@@ -102,6 +119,13 @@ class ArgumentTypeCheckTest extends UniTest:
       // A val hides a column of its name
       s"val name = 5\n${rows}apply at_least(name)",
       s"for name in [1, 2] {\n  ${rows}  apply at_least(name)\n}",
+      s"${rows}apply close_to([1, -0.5, null, id])",
+      s"${rows}apply close_to(null)",
+      s"${rows}apply close_to([])",
+      s"${rows}apply in_grid([[1, 2], []])",
+      "from v([0.1, 0.2])",
+      "from v('[0.1, 0.2]')",
+      "from bare([0.1, 0.2])",
       "from m(1, 'x')",
       "from m(n = '2', s = 'x')"
     ).foreach { query =>
