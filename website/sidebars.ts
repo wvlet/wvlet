@@ -120,6 +120,28 @@ const sidebars: SidebarsConfig = {
         'book/writing-tests/logic-and-data',
       ],
     },
+    {
+      type: 'category',
+      label: '13. Project: Building a Sales Report',
+      link: {type: 'doc', id: 'book/sales-report/index'},
+      items: [
+        'book/sales-report/looking-at-the-data',
+        'book/sales-report/cleaning-the-orders',
+        'book/sales-report/adding-up-each-city',
+        'book/sales-report/testing-the-report',
+        'book/sales-report/saving-the-report',
+      ],
+    },
+    {
+      type: 'category',
+      label: '14. Building Pipelines',
+      link: {type: 'doc', id: 'book/pipelines/index'},
+      items: [
+        'book/pipelines/saved-models',
+        'book/pipelines/wvlet-build',
+        'book/pipelines/incremental-models',
+      ],
+    },
   ],
   tutorialSidebar: [
     {
