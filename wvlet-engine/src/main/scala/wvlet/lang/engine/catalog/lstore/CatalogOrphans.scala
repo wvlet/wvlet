@@ -109,12 +109,21 @@ object CatalogOrphans extends LogSupport:
 
     // Before the data files: a file with an index was there, so if it isn't listed below, it was
     // deleted, and no file gets its name again (`IndexSegments.lean`, `collect_gone`)
-    val indexFiles = storage
+    val (footerIndexes, segments) = storage
       .listInfo(IndexFiles.Folder)
       .toList
-      .flatMap((p, info) =>
-        IndexFiles.parse(p).map((data, suffix) => IndexFile(p, info, data, suffix))
-      )
+      .partition((p, _) => FooterIndex.attemptOfIndex(p).isDefined)
+    // The data files left of each transaction and table with a footer index. The same order of
+    // listings holds for them: the index is put after all of its files
+    val footerFiles =
+      footerIndexes
+        .flatMap((p, _) => FooterIndex.attemptOfIndex(p))
+        .map(_ -> java.util.concurrent.atomic.AtomicLong())
+        .toMap
+    def filesWithFooter(p: String) = FooterIndex.attemptOf(p).flatMap(footerFiles.get)
+    val indexFiles                 = segments.flatMap((p, info) =>
+      IndexFiles.parse(p).map((data, suffix) => IndexFile(p, info, data, suffix))
+    )
     val indexed      = indexFiles.map(_.dataPath).toSet
     val stillIndexed = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
 
@@ -122,7 +131,9 @@ object CatalogOrphans extends LogSupport:
     // other files, so the listing keeps only these: not those within the grace period, which stay
     // anyway
     def dataFiles(r: Option[PassRecord]): Seq[(String, Option[LogFileInfo])] =
+      footerFiles.values.foreach(_.set(0))
       storage.listInfoWhere("data/") { (p, info) =>
+        filesWithFooter(p).foreach(_.incrementAndGet())
         if indexed.contains(p) then
           stillIndexed.add(p)
         info.exists { i =>
@@ -233,7 +244,10 @@ object CatalogOrphans extends LogSupport:
     val (setFiles, files) = orphans.partition((p, _) => isRootFile(p))
     storage.deleteAll(files.map(_._1))
     // Indexes after their data files, and those that no table declares any more
-    files.foreach((p, _) => stillIndexed.remove(p))
+    files.foreach { (p, _) =>
+      stillIndexed.remove(p)
+      filesWithFooter(p).foreach(_.decrementAndGet())
+    }
     // For each kind, None while a table declares an index that this build doesn't know: any segment
     // of the kind may be of it
     lazy val declared: Seq[(TableIndex, Option[Set[String]])] =
@@ -246,7 +260,7 @@ object CatalogOrphans extends LogSupport:
               properties.flatMap(k.declared).map(_.suffix).toSet
             )
         )
-    val indexOrphans = indexFiles
+    val segmentOrphans = indexFiles
       .filter(f =>
         !stillIndexed.contains(f.dataPath) ||
           f.info.exists(_.modifiedMillis < cutoff) &&
@@ -255,6 +269,12 @@ object CatalogOrphans extends LogSupport:
           )
       )
       .map(f => f.path -> f.info.fold(0L)(_.size))
+    val indexOrphans =
+      segmentOrphans ++
+        footerIndexes.collect {
+          case (p, info) if FooterIndex.attemptOfIndex(p).exists(footerFiles(_).get == 0) =>
+            p -> info.fold(0L)(_.size)
+        }
     storage.deleteAll(indexOrphans.map(_._1))
     val exportOrphans = IcebergExport.sweep(storage, exportFiles, cutoff)
     val rootFiles_    = roots.toSeq.sorted.flatMap(p => old(p).map(p -> _))

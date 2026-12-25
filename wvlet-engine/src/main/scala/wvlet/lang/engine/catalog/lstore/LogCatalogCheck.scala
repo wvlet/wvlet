@@ -198,7 +198,67 @@ object LogCatalogCheck:
       database: LogStorage,
       files: collection.Map[String, DataFile],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
-  ): Unit = listAll(database, IndexFiles.Folder).foreach { path =>
+  ): Unit =
+    val (footers, segments) = listAll(database, IndexFiles.Folder).partition(p =>
+      FooterIndex.attemptOfIndex(p).isDefined
+    )
+    checkFooterIndexes(database, files, footers.toSeq, issues)
+    segments.foreach(checkSegment(database, files, _, issues))
+
+  // Every footer index reads as it was written, and has the size and the rows of each data file
+  private def checkFooterIndexes(
+      database: LogStorage,
+      files: collection.Map[String, DataFile],
+      paths: Seq[String],
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Unit =
+    lazy val filesOf = files.values.groupBy(f => FooterIndex.pathOf(f.path))
+    // Those of other versions have other names
+    paths
+      .filter(p => FooterIndex.attemptOfIndex(p).exists(a => p == FooterIndex.pathOfAttempt(a)))
+      .foreach { path =>
+        def issue(detail: String) =
+          issues +=
+            CheckIssue("index", path, s"${detail}. Delete it: queries then read the files' footers")
+        try
+          FooterIndex
+            .read(database, path)
+            .foreach { index =>
+              index.load(s => s.columns.indices)
+              val sizes = index.files.toMap
+              filesOf
+                .getOrElse(Some(path), Nil)
+                .foreach { f =>
+                  sizes
+                    .get(f.path)
+                    .foreach { size =>
+                      if size != f.bytes then
+                        issue(s"has ${size} bytes for ${f.path}, but its entry has ${f.bytes}")
+                      else
+                        index
+                          .footer(f.path, size)
+                          .filter(_.numRows != f.rows)
+                          .foreach(m =>
+                            issue(
+                              s"has ${m.numRows} rows for ${f.path}, but its entry has ${f.rows}"
+                            )
+                          )
+                    }
+                }
+            }
+        catch
+          case NonFatal(e) =>
+            issue(s"can't be read: ${e.getMessage}")
+      }
+
+  end checkFooterIndexes
+
+  private def checkSegment(
+      database: LogStorage,
+      files: collection.Map[String, DataFile],
+      path: String,
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Unit =
     for
       (data, suffix) <- IndexFiles.parse(path)
       kind           <- TableIndex.all.find(_.isCurrent(suffix))
@@ -224,7 +284,6 @@ object LogCatalogCheck:
       catch
         case NonFatal(e) =>
           issue(s"can't be read: ${e.getMessage}")
-  }
 
   // Every workspace object a retained version of any branch names exists, and each entry's bytes
   // in it match the entry's size, CRC32, and SHA-256; every workspace mark can be read

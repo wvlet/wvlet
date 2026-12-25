@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.distributed.WrittenFile
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBatch
 import wvlet.lang.lstore.LogBatchCodec
@@ -59,6 +60,7 @@ class StagedChanges private (
   private var conditions         = Vector.empty[CatalogCondition]
   private var recorded           = Map.empty[String, Long]
   private var closed             = false
+  private var footers            = Vector.empty[Array[Byte]]
   private def provisionalSeq     = base + 1
   private def stagingPath        = StagedChanges.stagingPath(attemptId)
   def operations: Seq[CatalogOp] = ops
@@ -293,6 +295,13 @@ class StagedChanges private (
     Seq(NoMatchingFileSince(table, since, predicate))
   )
 
+  /**
+    * Keep the footers of `files`, which staged operations add, in the footer indexes that
+    * [[commit]] puts. A process that resumes the changeset doesn't know them
+    */
+  private[lstore] def keepFooters(files: Seq[WrittenFile]): Unit =
+    footers ++= files.flatMap(_.footer)
+
   /** The transaction [[commit]] submits */
   def toTransaction: LogTransaction = transactionOf(ops, conditions)
 
@@ -330,6 +339,8 @@ class StagedChanges private (
       .map(CommitResult.Committed(_))
       .getOrElse {
         checkNotDiscarded()
+        FooterIndex.put(catalog.database, footers)
+        footers = Vector.empty
         catalog.commitAll(Seq(toTransaction)).head match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))

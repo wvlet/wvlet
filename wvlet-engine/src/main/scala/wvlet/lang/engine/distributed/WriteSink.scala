@@ -19,6 +19,7 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.lstore.ColumnStatistics
+import wvlet.lang.engine.catalog.lstore.FooterIndex
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogFileFormat
 import wvlet.lang.engine.catalog.lstore.LogFiles
@@ -194,7 +195,15 @@ final case class DatabaseSink(
   ): WrittenFile =
     val groupRows                       = DataFileWriter.defaultRowGroupRows(store.isDefined)
     def write(hasRoom: Long => Boolean) =
-      DatabaseSink.writeFile(storage, path, schema, columnIds, rows, Some(groupRows))(hasRoom)
+      DatabaseSink.writeFile(
+        storage,
+        path,
+        schema,
+        columnIds,
+        rows,
+        Some(groupRows),
+        FooterIndex.minFileBytes(onObjectStore = store.isDefined)
+      )(hasRoom)
     if store.isEmpty then
       write(_ < fileBytes)
     else
@@ -210,7 +219,8 @@ object DatabaseSink:
   /**
     * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
     * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
-    * table's ids of the columns, and `rowGroupRows` is as [[LogFileFormat.write]] takes it
+    * table's ids of the columns, and `rowGroupRows` is as [[LogFileFormat.write]] takes it. The
+    * result has the footer of a file of at least `footerBytes`
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -218,7 +228,8 @@ object DatabaseSink:
       schema: Schema,
       columnIds: IndexedSeq[Int],
       rows: Iterator[Batch],
-      rowGroupRows: Option[Int] = None
+      rowGroupRows: Option[Int] = None,
+      footerBytes: Option[Long] = None
   )(hasRoom: Long => Boolean): WrittenFile =
     val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
     var written                        = 0L
@@ -236,7 +247,15 @@ object DatabaseSink:
       // The writer closes `bytes`, which closes `out`
       LogFileFormat.default.write(bytes, schema, columnIds, part, rowGroupRows)
     }
-    WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
+    val footer =
+      if footerBytes.exists(bytes.size >= _) then
+        bytes
+          .footer
+          .flatMap(FooterIndex.footerOf(path, bytes.size, _))
+          .map(f => FooterIndex.encode(Seq(f)))
+      else
+        None
+    WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum), footer = footer)
 
   end writeFile
 

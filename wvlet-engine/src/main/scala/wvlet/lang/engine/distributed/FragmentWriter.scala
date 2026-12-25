@@ -382,6 +382,7 @@ private[distributed] class FragmentWriter(
           opt(c.upper)(blob)
         }
       }
+      opt(f.footer)(blob)
     }
 
   private def database(d: ObjectDatabase): Unit =

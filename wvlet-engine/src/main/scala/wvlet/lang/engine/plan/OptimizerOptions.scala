@@ -913,6 +913,12 @@ enum Optimization(val name: String):
   case LogVectorIndexBuild extends Optimization("log_vector_index_build")
 
   /**
+    * A write to an L-Store table on an object store keeps the Parquet footers of its data files in
+    * one index file per transaction. Off, it writes none
+    */
+  case LogFooterIndex extends Optimization("log_footer_index")
+
+  /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
     * (Parquet `field_id`). Off, every column change rewrites all the table's files

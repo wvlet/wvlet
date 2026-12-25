@@ -115,7 +115,8 @@ class LogWarehouse(
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles,
     dataFileBytes: Option[Long] = None,
-    rowGroupRows: Option[Int] = None
+    rowGroupRows: Option[Int] = None,
+    footerBytes: Option[Long] = None
 ) extends Warehouse
     with LogSupport:
   private val maxDataFileBytes: Long = dataFileBytes.getOrElse(
@@ -127,6 +128,10 @@ class LogWarehouse(
 
   private def fileRowGroupRows: Option[Int] = rowGroupRows.orElse(
     Some(DataFileWriter.defaultRowGroupRows(LogDatabases.isObjectStore(root)))
+  )
+
+  private def minFooterBytes: Option[Long] = footerBytes.orElse(
+    FooterIndex.minFileBytes(onObjectStore = LogDatabases.isObjectStore(root))
   )
 
   private var onBranch: LogCatalog = opened
@@ -2022,14 +2027,19 @@ class LogWarehouse(
           )
         )
       val storage = catalog.database
-      WriteSink
-        .writeParts(
+      val written =
+        WriteSink.writeParts(
           s"data/${tx.tableFolder(t)}/${tx.attemptId}-${tx.operations.size}-",
           LogFileFormat.default.suffix,
           rows,
           storage.deleteAll
-        )(DatabaseSink.writeFile(storage, _, schema, ids, rows, fileRowGroupRows)(_ < fileBytes))
-        .map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
+        )(
+          DatabaseSink.writeFile(storage, _, schema, ids, rows, fileRowGroupRows, minFooterBytes)(
+            _ < fileBytes
+          )
+        )
+      tx.keepFooters(written)
+      written.map(f => DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
     end if
 
   end writeChunks

@@ -482,6 +482,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // VectorIndexesTest checks that writes build a vector index only with the flag
     Optimization.LogVectorIndexBuild ->
       "Changes when L-Store writes build vector indexes, not plans",
+    // LogFooterIndexTest checks that writes keep footers only with the flag
+    Optimization.LogFooterIndex -> "Changes which index files L-Store writes put, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off

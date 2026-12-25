@@ -47,13 +47,33 @@ object LogFiles:
     /** The number of bytes written so far */
     def size: Long = count + filled
 
+    // The last writes, latest first: a Parquet writer ends with the footer, then its length and magic
+    private var last = List.empty[Array[Byte]]
+
+    /** The Parquet footer that the bytes written end with; None when they end otherwise */
+    def footer: Option[Array[Byte]] =
+      last match
+        case tail :: footer :: _
+            if tail.length == 8 && String(tail, 4, 4, "US-ASCII") == "PAR1" &&
+              java.nio.ByteBuffer.wrap(tail).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt ==
+              footer.length =>
+          Some(footer)
+        case _ =>
+          None
+
     override def write(b: Int): Unit =
+      last = Nil
       if filled == buf.length then
         drain()
       buf(filled) = b.toByte
       filled += 1
 
     override def write(b: Array[Byte], off: Int, len: Int): Unit =
+      last =
+        if off == 0 && len == b.length then
+          b :: last.take(1)
+        else
+          Nil
       if len >= buf.length then
         drain()
         pass(b, off, len)

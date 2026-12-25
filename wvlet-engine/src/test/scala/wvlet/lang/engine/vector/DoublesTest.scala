@@ -79,4 +79,8 @@ class DoublesTest extends UniTest:
     Doubles.boxedKey(null) shouldBe null
   }
 
+  test("should print whole doubles in lists with a fraction") {
+    ValueOps.toStr(Seq(4.0, 0.5, null), PType.ListT(PType.Float64)) shouldBe "[4.0, 0.5, NULL]"
+  }
+
 end DoublesTest

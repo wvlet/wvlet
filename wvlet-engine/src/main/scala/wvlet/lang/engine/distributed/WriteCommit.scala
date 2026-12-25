@@ -24,8 +24,9 @@ import scala.util.control.NonFatal
 
 /**
   * A data file that a write task finished, at `path` in its target. A file of an L-Store table has
-  * the statistics and the checksum that its catalog keeps, and one of an Iceberg table what its
-  * manifest records
+  * the statistics and the checksum that its catalog keeps, and the footer index of only this file
+  * (`FooterIndex`) when its database keeps one. One of an Iceberg table has what its manifest
+  * records
   */
 final case class WrittenFile(
     path: String,
@@ -33,7 +34,8 @@ final case class WrittenFile(
     bytes: Long,
     stats: Seq[ColumnStats] = Nil,
     checksum: Option[Long] = None,
-    iceberg: Option[IcebergDataFile] = None
+    iceberg: Option[IcebergDataFile] = None,
+    footer: Option[Array[Byte]] = None
 )
 
 /** Names of a write's data files: `<write id>-<task>-<attempt>-<part>` and an extension */

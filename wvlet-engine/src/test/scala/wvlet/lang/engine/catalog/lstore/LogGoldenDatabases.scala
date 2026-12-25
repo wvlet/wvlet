@@ -59,7 +59,8 @@ object LogGoldenDatabases:
     "1.0-nested",
     "1.0-nested-truncated",
     "1.0-text-index",
-    "1.0-vector-index"
+    "1.0-vector-index",
+    "1.0-footer-index"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -123,7 +124,8 @@ object LogGoldenDatabases:
     * more append. Then a table with list, struct, and map columns, which adds a reader feature: a
     * save, a rename, an added list of structs, and an append. Then a table with a text index
     * (`indexes/<table>/`), whose last file has no segment. Then a table with a vector index, by two
-    * metrics one after the other
+    * metrics one after the other. Then a table whose transactions keep footer indexes, one of them
+    * with several files, a delete file among them
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -921,6 +923,42 @@ object LogGoldenDatabases:
     m.createVectorIndex("vectors", "v", VectorMetric.Euclidean)
     m.refresh()
 
+    val f       = new LogWarehouse(root, LogWarehouse.open(root), footerBytes = Some(0L))
+    val footers = Schema(
+      IndexedSeq(
+        Field("id", PType.Int64),
+        Field("name", PType.Str),
+        Field("tags", PType.ListT(PType.Str))
+      )
+    )
+    def footerRows(ids: Seq[Long]) = batch(
+      footers,
+      ids.map(i =>
+        Seq(
+          i,
+          if i % 3 == 0 then
+            null
+          else
+            s"n${i}"
+          ,
+          Seq("a", s"${i % 2}")
+        )
+      )
+    )
+    f.replace("footers", footers, footerRows(1L to 5L))
+    f.refresh()
+    f.beginTransaction()
+    f.upsertByKey(
+      "footers",
+      footers,
+      Seq("id"),
+      batch(Schema(IndexedSeq(footers(0))), Seq(Seq(2L))),
+      footerRows(Seq(2L, 8L))
+    )
+    f.append("footers", footers, footerRows(6L to 7L))
+    f.endTransaction(publish = true)
+    f.refresh()
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -1215,6 +1253,36 @@ object LogGoldenDatabases:
                     .result()
                     .mkString(" ")}\n"
             }
+          }
+      }
+    storage
+      .list(IndexFiles.Folder, limit = Int.MaxValue)
+      .filter(p => FooterIndex.attemptOfIndex(p).isDefined)
+      .foreach { p =>
+        val index = FooterIndex.read(storage, p).get
+        out ++= s"index ${p} footers\n"
+        index
+          .files
+          .foreach { (file, size) =>
+            val m = index.footer(file, size).get
+            out ++= s"  ${file} bytes ${size} rows ${m.numRows} by ${m.createdBy.mkString}\n"
+            m.rowGroups
+              .foreach { g =>
+                out ++= s"    row group ${g.ordinal} rows ${g.numRows} bytes ${g.totalByteSize}\n"
+                g.columns
+                  .foreach { c =>
+                    def hex(b: Option[Array[Byte]]) = b.map(_.map(x => f"${x}%02x").mkString)
+                    val stats                       = c.statistics
+                    out ++=
+                      s"      ${c.path.mkString(".")} ${c.physicalType} ${c.codec} ${c
+                          .encodings
+                          .mkString(",")} values ${c.numValues} bytes ${c.totalCompressedSize}/${c
+                          .totalUncompressedSize} at ${c.dictionaryPageOffset} ${c
+                          .dataPageOffset} nulls ${stats.flatMap(_.nullCount)} min ${hex(
+                          stats.flatMap(_.min)
+                        )} max ${hex(stats.flatMap(_.max))}\n"
+                  }
+              }
           }
       }
     val check = w.checkNow()
