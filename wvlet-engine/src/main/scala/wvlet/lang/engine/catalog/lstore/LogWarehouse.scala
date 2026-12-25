@@ -2271,7 +2271,15 @@ class LogWarehouse(
         .newException("compact can't run inside a transaction block: call it after the block")
     val c      = catalog
     val before = c.root
+    val head   = c.head
     c.compact(stateHash = true) match
+      case r if r.forall(_.seq < head) && head > 0 =>
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(
+            s"The catalog wasn't compacted at version ${head}: files of its latest root are gone, " +
+              "or the compaction was suspended for long. Try again, or open the database again"
+          )
       case None =>
         LogWarehouse.Compaction(None, Nil)
       case Some(r) =>

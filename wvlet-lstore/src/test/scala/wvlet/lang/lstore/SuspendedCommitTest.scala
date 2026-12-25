@@ -111,9 +111,19 @@ class SuspendedCommitTest extends UniTest:
   test("should delete a batch of its own on a branch, but none of its parent") {
     val mem    = MemoryLogStorage()
     val branch = BranchLogStorage(mem, "branches/b/1/", 3, mem)
-    branch.putIfAbsent(LogStorage.logPath(4), Array[Byte](1)) shouldBe true
-    branch.delete(LogStorage.logPath(4))
+    val paths  = Seq(LogStorage.logPath(4), LogStorage.rootPath(4))
+    paths.foreach { p =>
+      // The parent has a version 4 of its own
+      mem.putIfAbsent(p, Array[Byte](1)) shouldBe true
+      branch.putIfAbsent(p, Array[Byte](1)) shouldBe true
+      branch.delete(p)
+    }
     mem.list("branches/") shouldBe Nil
+    paths.forall(p => mem.read(p).isDefined) shouldBe true
+    // A root up to the fork is the parent's, wherever it was written
+    branch.putIfAbsent(LogStorage.rootPath(3), Array[Byte](1)) shouldBe true
+    branch.delete(LogStorage.rootPath(3))
+    mem.read(LogStorage.rootPath(3)) shouldBe None
     mem.putIfAbsent(LogStorage.logPath(3), Array[Byte](1)) shouldBe true
     intercept[WvletLangException](branch.delete(LogStorage.logPath(3))).statusCode shouldBe
       StatusCode.INVALID_ARGUMENT
