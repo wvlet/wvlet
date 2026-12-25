@@ -171,10 +171,10 @@ trait DbtShopParity:
     load(dir, day)
     val build = wvlet("build", "-w", dir)
     val full  = incremental
-      .filter(m => day > 1 && !s"stage ${m}: .*, incremental \\(".r.unanchored.matches(build))
+      .filter(m => day > 1 && !s"\\.${m} .* incremental \\(".r.unanchored.matches(build))
       .map(m => s"day ${day} ${m} wasn't refreshed incrementally:\n${build}")
     val warned =
-      "success, warning: ([0-9]+) was not equal to 0"
+      "warning: ([0-9]+) was not equal to 0"
         .r
         .findAllMatchIn(build)
         .map(_.group(1).toInt)

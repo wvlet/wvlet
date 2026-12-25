@@ -92,6 +92,11 @@ case class WvletUdfOption(
   def withUdfLauncher(command: String): WvletUdfOption     = copy(udfLauncher = Some(command))
   def noUdfLauncher(): WvletUdfOption                      = copy(udfLauncher = None)
 
+  /** These options as command-line arguments */
+  def args: List[String] =
+    allowUdfDirs.flatMap(List("--allow-udf-dir", _)) ++ udfEnv.flatMap(List("--udf-env", _)) ++
+      udfLauncher.toList.flatMap(List("--udf-launcher", _))
+
   /** The process's policy of user-defined functions with these options */
   def policy: UdfPolicy = UdfPolicy
     .default
@@ -458,6 +463,13 @@ case class WvletBuildOption(
     catalog,
     schema
   )
+
+  /** The options that `wvlet run` takes too, as arguments for a command on the same engine */
+  def sharedArgs: List[String] =
+    def arg(prefix: String, value: Option[String]) = value.toList.flatMap(List(prefix, _))
+    arg("-w", Option.when(workFolder != ".")(workFolder)) ++ arg("-p", profile) ++
+      arg("-t", targetDBType) ++ arg("--catalog", catalog) ++ arg("--schema", schema) ++
+      variables.flatMap(List("--var", _))
 
   /** The selectors of `-s` (comma-split by the model graph) */
   def selectors: List[String] = select.toList

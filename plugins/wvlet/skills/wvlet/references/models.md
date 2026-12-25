@@ -81,6 +81,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   and queries with `test` that name a model, in any project file such as `tests/orders.wv`. A
   failure skips the downstream models, fails the build, and publishes no L-Store table.
   `test_severity: 'warn'` in `with { }` only warns; `--skip-tests` skips them.
+  Under each failed test, `See the rows: wvlet run ...` is a command that shows all its rows: run it.
 - Variables: `"vars": {"min_amount": 10, "start": "2026-01-01"}` in `wvlet.json` declares typed
   defaults. Read them as `var.min_amount` or `var.start.to_date`, and set them for one command with
   `--var min_amount=100` on `build`, `run`, or `compile`. An unknown name is an error.

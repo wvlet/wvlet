@@ -19,15 +19,13 @@ wvlet build
 ```
 
 ```
-flow build (run: ...):
-  stage stg_orders: success (attempts: 1)
-  test stg_orders: order_id primary key: success
-  test stg_orders: order_id not null: success
-  test tests/orders.wv:2: success
-  stage daily_revenue: success (attempts: 1)
-  test daily_revenue: ordered_on primary key: success
-  test daily_revenue: ordered_on not null: success
+build (run: ...) in target/lstore:
+  main.stg_orders     6 rows  317ms
+  main.daily_revenue  3 rows   63ms
+Built 2 models in 1.59s. Tests: 5 passed
 ```
+
+Each line has the table, its rows, and the time it took to build. The row count is left out where the engine doesn't know it without a scan, such as on Trino.
 
 The project has raw data in `data/orders.csv` and two models. `models/staging/stg_orders.wv` cleans the raw rows, and `models/marts/daily_revenue.wv` sums them by day:
 
@@ -248,13 +246,16 @@ test _.size should be 0
 ```
 
 ```
-flow build (run: 01manw6pjbacrsh30b8bmyc9p3):
-  stage stg_orders: success (attempts: 1)
-  test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 1, rows_with_this_value = 2)
-  test stg_orders: order_id not null: success
-  ...
-  stage daily_revenue: skipped (attempts: 0)
+build (run: 01manw6pjbacrsh30b8bmyc9p3) in target/lstore:
+  main.stg_orders  7 rows  313ms
+  skipped: daily_revenue
+  test stg_orders: order_id primary key: failed: 1 was not equal to 0 (first row: order_id = 6, rows_with_this_value = 2)
+    See the rows: wvlet run --inline "from stg_orders where order_id is not null group by order_id agg _.count as rows_with_this_value where rows_with_this_value > 1"
+Build failed: 1 of 2 models built in 1.67s. Tests: 2 passed, 1 failed, 2 skipped
+Nothing was published: the tables are those of the last successful build
 ```
+
+Copy the command under a failed test to see all its rows. It has `--inline` when the failed build didn't publish the tested table, so it runs the models again.
 
 - `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
 - A test query counts as a data test when it names a model of the project and writes nothing. See [Test syntax](test-syntax.md) for what `test` can check.
@@ -355,9 +356,10 @@ model daily_sales with { materialized: 'incremental' } = {
 The rule to remember: after each build, the table equals the model's query over its sources as that build read them. The result is always the same as a full rebuild; incremental refreshes only make it cheaper. The build result shows what each incremental model did:
 
 ```
-flow build (run: ...):
-  stage orders: success (attempts: 1)
-  stage daily_sales: success (attempts: 1), no data
+build (run: ...) in target/lstore:
+  main.orders       1,200 rows  95ms
+  main.daily_sales     31 rows   4ms  no data
+Built 2 models (1 unchanged) in 1.21s
 ```
 
 | Action | Meaning |

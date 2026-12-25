@@ -51,6 +51,7 @@ The rules are DBSP's Z-set algebra, modeled in [`formal/WvletFormal/Incremental/
 
 ## Previewing a build
 
+- [`ModelBuildReport`](../wvlet-runner/src/main/scala/wvlet/lang/runner/ModelBuildReport.scala) prints the result of both builders, the flow executor and `ModelBuilder`, which only fill `rows` and `elapsedMillis` of `StageResult`. `WvletEngineSession.rowCount` is None for a table with delete files, whose metadata counts the rows that they hide, so the report never shows a wrong number. `BuildReportTest` runs on both builders and executes the commands that the report prints.
 - `wvlet build --dry-run` ([`ModelBuildPreview`](../wvlet-runner/src/main/scala/wvlet/lang/runner/ModelBuildPreview.scala)) writes nothing and adds no stored state. `BuiltModelState` is what is known of a definition since its build: only the fingerprint above proves `Unchanged`, so any other model whose columns are the same is `Unknown`, never unchanged.
 - The fingerprint covers the header comment of the generated SQL, which has the wvlet version and the model's line. A model that moved in its file, or an upgrade, therefore counts as a changed definition, in a build and in the preview.
 - Columns come from planning each model's query on its engine with the selected upstream models inlined (`PreviewQuery`), not from compile-time types, which can differ from the stored ones. Snapshots aren't inlined, since their table is a history.

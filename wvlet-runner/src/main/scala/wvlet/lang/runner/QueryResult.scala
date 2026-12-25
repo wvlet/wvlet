@@ -215,6 +215,11 @@ case class TestFailure(msg: String, loc: SourceLocation) extends QueryResult:
   *   warning of a data test
   * @param isTest
   *   Whether this is a data test of a build, not a stage with rows
+  * @param rows
+  *   The rows of the table that a build wrote, when the engine knows them, or of the query of a
+  *   data test that didn't pass
+  * @param elapsedMillis
+  *   The time from the first attempt to the end
   */
 case class StageResult(
     name: String,
@@ -223,7 +228,9 @@ case class StageResult(
     error: Option[Throwable] = None,
     table: Option[String] = None,
     action: Option[String] = None,
-    isTest: Boolean = false
+    isTest: Boolean = false,
+    rows: Option[Long] = None,
+    elapsedMillis: Option[Long] = None
 )
 
 /**

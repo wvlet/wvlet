@@ -327,7 +327,8 @@ object FlowRunLauncher extends LogSupport:
         stageSlots = run.stageSlots,
         typeStage = typeStage,
         commandRunner = run.commandRunner,
-        stageTests = stageTests
+        stageTests = stageTests,
+        forBuild = oneTransaction
       )
       val result =
         try

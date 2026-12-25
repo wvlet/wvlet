@@ -101,6 +101,9 @@ private[runner] trait FlowStageEngine:
     */
   def rowCount(table: String): Option[Long]
 
+  /** As [[rowCount]], of the table that a `save to` statement names */
+  def savedRowCount(target: String): Option[Long] = rowCount(target)
+
   /**
     * Make the table `qualifiedName` of another connector readable as `stagingTable` on this engine,
     * with the compile-time columns `schemaFields`: a copy, or a table read from the connector when
@@ -261,11 +264,16 @@ private[runner] class SqlStageEngine(db: DBConnector) extends FlowStageEngine wi
 
   end replaceTableWithRows
 
-  override def rowCount(table: String): Option[Long] =
+  override def rowCount(table: String): Option[Long] = countRowsOf(quoted(table))
+
+  // `save to` writes the name without quotes, which some engines store in upper case
+  override def savedRowCount(target: String): Option[Long] = countRowsOf(target)
+
+  private def countRowsOf(relation: String): Option[Long] =
     db.dbType match
       // These engines answer count(*) of a table from its metadata
       case DBType.DuckDB | DBType.Snowflake =>
-        db.queryJsonRows(s"""select count(*) as "n" from ${quoted(table)}""")
+        db.queryJsonRows(s"""select count(*) as "n" from ${relation}""")
           .headOption
           .flatMap { row =>
             JSON.parse(row) match
