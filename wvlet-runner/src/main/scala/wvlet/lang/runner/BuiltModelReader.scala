@@ -134,9 +134,9 @@ private[runner] class BuiltModelReader(
       .map(_.sourceFile.lastUpdatedAt)
       .foldLeft(manifestSavedAt)(_ max _)
 
-  private val known = mutable.LinkedHashMap.empty[String, Known]
+  private val known = mutable.Map.empty[String, Known]
   // The models whose tables the statement read, and those that ran from a changed definition
-  private val read = mutable.LinkedHashSet.empty[String]
+  private val read = mutable.LinkedHashMap.empty[String, Known]
   private val ran  = mutable.LinkedHashSet.empty[String]
 
   private def relationOf(m: BuildModel): TableName =
@@ -170,8 +170,7 @@ private[runner] class BuiltModelReader(
     }
   )
 
-  private def isOnEngine(m: BuildModel): Boolean =
-    m.spec.engine.forall(_ == engine.name) && m.spec.materialization != Materialization.View
+  private def isOnEngine(m: BuildModel): Boolean = m.spec.engine.forall(_ == engine.name)
 
   /** The built table to read for a reference to a model, None to run the model's query */
   def relationFor(scan: ModelScan, symbol: Symbol): Option[Relation] =
@@ -185,7 +184,8 @@ private[runner] class BuiltModelReader(
         g <- graph
         m <- g.get(name)
         // A model that the statement's own text defines isn't the one that was built
-        if isOnEngine(m) &&
+        // A view runs its query anyway, here over built tables
+        if isOnEngine(m) && m.spec.materialization != Materialization.View &&
           unitOf.get(name).exists(_.sourceFile eq symbol.compilationUnit.sourceFile)
         relation <- relationFor(m, g, scan)
       yield relation
@@ -193,10 +193,12 @@ private[runner] class BuiltModelReader(
       global.builtModelOf = hook
 
   private def relationFor(m: BuildModel, g: ModelGraph, scan: ModelScan): Option[Relation] =
+    // An earlier statement may have saved over the table
+    known.remove(m.name)
     val k = stateOf(m, g)
     k.table match
       case Some(t) if !k.state.isChanged =>
-        read += m.name
+        read(m.name) = k
         val tpe =
           if m.model.relationType.isResolved && !m.spec.isSnapshot then
             m.model.relationType
@@ -221,8 +223,7 @@ private[runner] class BuiltModelReader(
 
   /** One line on the built tables that the statement read, None when it involved none */
   def notice(nowMillis: Long): Option[String] =
-    def ageOf(name: String): String =
-      val k = known(name)
+    def ageOf(k: Known): String =
       k.table.flatMap(_.builtAtMillis).map(t => ago(nowMillis - t)) match
         // Builds add to a history, and only the first one wrote it anew
         case Some(age) if k.model.spec.isSnapshot =>
@@ -238,14 +239,14 @@ private[runner] class BuiltModelReader(
         s"${s}s"
     val tables = read
       .toList
-      .map { name =>
+      .map { (name, k) =>
         val edited = graph.map(editedUpstreams(name, _)).getOrElse(Nil)
         val stale  =
           if edited.isEmpty then
             ""
           else
             s", before ${edited.mkString(", ")} changed"
-        s"${name} (${ageOf(name)}${stale})"
+        s"${name} (${ageOf(k)}${stale})"
       }
     val parts =
       List(

@@ -40,6 +40,7 @@ import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
+import scala.util.control.NonFatal
 
 /**
   * The engine-agnostic `ExecutionPlan` interpreter shared by every platform: walks the plan, tracks
@@ -413,10 +414,14 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       case None =>
         body
       case Some(config) =>
-        val reader = BuiltModelReader(config, context, builtTable(config, _)(using context))
+        // `use` may have switched to another engine meanwhile, which has none of the tables
+        val reader = BuiltModelReader(
+          config,
+          context,
+          table => activeDefaultEngine.flatMap(_ => builtTable(config, table)(using context))
+        )
         global.builtModelOf =
           (scan, symbol) =>
-            // `use` may have switched to another engine meanwhile
             if activeDefaultEngine.isDefined then
               reader.relationFor(scan, symbol)
             else
@@ -425,7 +430,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           body
         finally
           global.builtModelOf = (_, _) => None
-          reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
+          try
+            reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
+          catch
+            case NonFatal(e) =>
+              debug(s"Can't tell the built tables that were read: ${e.getMessage}")
 
   private def builtTable(engine: ConnectorConfig, table: TableName)(using
       Context

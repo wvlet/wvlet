@@ -812,20 +812,21 @@ class WvletEngineSession private (
   private def refreshWarehouse(): Unit = (warehouse.toSeq ++ schemaDatabaseList ++ attached.values)
     .foreach(w => refreshed(w.refresh()))
 
+  // Whether a table that this session saved in memory hides the stored one of its name
+  private def isHidden(name: String): Boolean =
+    readsSchemasOnly &&
+      engine
+        .catalog
+        .find(name)
+        .exists {
+          case _: WarehouseTable =>
+            false
+          case _ =>
+            true
+        }
+
   // Registers the tables that a refresh found changed, and unregisters the dropped ones
   private def refreshed(changes: (Seq[TableSource], Seq[String])): Unit =
-    // A table that this session saved in memory hides the stored one of its name
-    def isHidden(name: String): Boolean =
-      readsSchemasOnly &&
-        engine
-          .catalog
-          .find(name)
-          .exists {
-            case _: WarehouseTable =>
-              false
-            case _ =>
-              true
-          }
     val changed = changes._1.filterNot(t => isHidden(t.name))
     val dropped = changes._2.filterNot(isHidden)
     dropped.foreach { name =>
@@ -950,6 +951,7 @@ class WvletEngineSession private (
       b.attached ++= attached.map((alias, w) => alias -> w.sibling())
       b.memoryDatabases ++= memoryDatabases
       b.schemaDatabases ++= schemaDatabases.map((schema, w) => schema -> w.sibling())
+      b.replacedSchemas ++= replacedSchemas
       b.temporaries ++= temporaries
       b.schemas ++= schemas
       b
@@ -970,7 +972,9 @@ class WvletEngineSession private (
   private def beginBlock(): Unit =
     // The owner's registrations may be behind the version the block starts on
     engine.catalog.registeredTables.filter(isLogTable).foreach(t => engine.catalog.drop(t.name))
-    logWarehouses.foreach(_.beginTransactionWithTables().foreach(register))
+    logWarehouses.foreach(
+      _.beginTransactionWithTables().filterNot(t => isHidden(t.name)).foreach(register)
+    )
     inheritedTables = sessionTables
     inheritedSchemas = schemas.toSet
 
@@ -2539,7 +2543,7 @@ class WvletEngineSession private (
   private def storesTables(key: String): Boolean =
     hostedOf(key).isDefined || (
       key.split("\\.").toList match
-        case s :: _ :: Nil if isOtherSchema(s) =>
+        case s :: _ :: Nil if isOtherSchema(s) && !readsSchemasOnly =>
           true
         case _ =>
           targetWarehouse(key).isDefined
@@ -4021,11 +4025,21 @@ class WvletEngineSession private (
     for
       case _: WarehouseTable <- engine.catalog.find(key)
       w      <- logOf(key)
-      at     <- w.rowsReplacedAt(key)
       schema <- tableSchema(name)
     yield
       val recorded = recordedState(name)
-      BuiltTable(schema, Some(recorded.map(_.refreshedAtMillis).getOrElse(at)), recorded)
+      val at       = recorded.map(_.refreshedAtMillis).orElse(w.rowsReplacedAt(key))
+      // The commit that wrote it may have expired: it is older than those kept
+      BuiltTable(
+        schema,
+        at,
+        recorded,
+        builtBeforeMillis =
+          if at.isEmpty then
+            w.oldestCommitAt
+          else
+            None
+      )
 
   /** Whether a table of this name is registered (in memory, in the warehouse, or from files) */
   def hasTable(name: String): Boolean = engine.catalog.find(tableKey(name)).isDefined

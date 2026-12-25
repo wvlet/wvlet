@@ -260,6 +260,42 @@ class QueryBuiltModelsTest extends UniTest:
     p.run("from totals").rows shouldBe List("a,3", "b,3")
   }
 
+  test("read a table that a query saved in memory, also inside a transaction block") {
+    val p     = shop()
+    val saved = "from [['z', 1]] as t(customer, total) save to totals;"
+    p.build()
+    p.run(s"${saved} from main.totals").rows shouldBe List("z,1")
+    p.run(s"${saved} transaction { from main.totals }; from main.totals").rows shouldBe List("z,1")
+    p.run("from main.totals").rows shouldBe List("a,3", "b,3")
+    // The name of the model means its query, whether or not its table was read before
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    p.run(s"${saved} from totals").rows shouldBe p.run(s"from totals; ${saved} from totals").rows
+  }
+
+  test("save a view in another schema than the project's in memory") {
+    val p = shop()
+    p.write(
+      "m.wv",
+      "model m with { materialized: 'table', schema: 'marts' } = {\n  from orders\n}\n"
+    )
+    p.build()
+    p.run("from m save as view marts.v; from marts.v agg _.count").rows shouldBe List("3")
+  }
+
+  test("read a table whose first commits expired") {
+    val p = shop()
+    p.build()
+    p.write("orders.csv", "customer,amount\nc,9\n")
+    p.run(
+      "import 'target/lstore/main' as b; call b.set_retention(days: 0, versions: 1); " +
+        "from [[1]] as t(x) save to b.other; from [[2]] as t(x) save to b.other; " +
+        "call b.expire(); call b.compact_catalog()"
+    )
+    val r = p.run("from totals")
+    r.rows shouldBe List("a,3", "b,3")
+    r.err shouldContain "Read built table totals (build time unknown)"
+  }
+
   test("run the models from their definitions with other variables") {
     val p = Project(
       "wvlet.json" -> """{"vars": {"n": 1}}""",
