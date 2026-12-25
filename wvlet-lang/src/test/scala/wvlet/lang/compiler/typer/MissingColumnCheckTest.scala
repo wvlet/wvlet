@@ -152,6 +152,14 @@ class MissingColumnCheckTest extends UniTest:
       "group by id | agg no_col.sum as s",
       "order by no_col",
       "select no_col.upper() as u",
+      "select no_col.upper as u",
+      "select no_col.trim.upper as u",
+      "select no_col.substring(1, 2) as u",
+      "where no_col.upper = 'X'",
+      "add no_col.upper as u",
+      "group by no_col.upper as u",
+      "agg no_col.upper.max as u",
+      "select id\norder by no_col.upper",
       "select t.no_col",
       "select if no_col > 1 then 1 else 0 as x",
       "select s\"${no_col}\" as x",
@@ -228,6 +236,31 @@ class MissingColumnCheckTest extends UniTest:
     compile(s"model m(x: int) = {\n  ${values}  where id = x\n}\nfrom m(1)")
     compile(s"for x in [1, 2] {\n  ${values}  where id = x\n}")
     compile(s"def f(x: int) = where id = x\n${values}apply f(1)")
+  }
+
+  test("accept a qualifier of a method's name that is not a missing column") {
+    List(
+      // Columns named like a method
+      "from [[1, 'x']] as t(id, lower)\nselect t.lower",
+      "from [[1, 'x']] as t(id, lower)\nselect id\nwhere t.lower = 'x'",
+      "from [[1, 'x']] as t(id, lower)\njoin { from [[1, 'y']] } as r(id, upper) on t.id = r.id\n" +
+        "select t.lower, r.upper",
+      "model m = {\n  from [[1, 'x']] as t(id, lower)\n}\nfrom m\njoin m as o on m.id = o.id\n" +
+        "select m.lower, o.lower as l2",
+      "from [[1]] as t(id)\nselect {lower: 'x', b: id} as s\nselect s.lower",
+      s"${values}where exists { from [[1]] as u(k) | where t.name.upper = 'X' }",
+      s"${values}select [name].transform(x -> x.upper) as xs",
+      s"${values}select name as n, n.upper as u",
+      s"val label = 'x'\n${values}add label.upper as u",
+      // The name of a relation is its row
+      s"${values}select t.to_json as j",
+      // The columns of the source aren't known
+      "from unknown_table\nselect no_col.upper as u",
+      "from unknown_table as u\nselect u.upper",
+      // A function of a schema, and a value that only the engine knows
+      s"${values}select my_schema.clean(name) as c",
+      s"${values}select my_sequence.nextval as v"
+    ).foreach(compile(_))
   }
 
   test("not check the plan of an imported query file") {
