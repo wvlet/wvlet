@@ -3,7 +3,8 @@
 # to develop again. The merge commit gets develop's required check on a temporary branch first, and
 # then the same commit is pushed. See "develop and main" in design/testing.md.
 #
-# Needs git push access as `origin`, and GH_TOKEN with actions: write.
+# Needs git push access as `origin`, with a token whose pushes start workflows (GITHUB_TOKEN's
+# don't), and GH_TOKEN with checks: read.
 set -euo pipefail
 
 BRANCH="merge-main/${GITHUB_RUN_ID:?}"
@@ -40,8 +41,8 @@ while true; do
   # refuses an app's push that changes workflow files
   git push -q --force origin "origin/develop:refs/heads/$BRANCH" ||
     fail "GitHub refused the push of $BRANCH."
+  # This push starts develop.yml
   git push -q origin "HEAD:refs/heads/$BRANCH" || fail "GitHub refused the push of the merge."
-  gh workflow run develop.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
   result=""
   while [ -z "$result" ] && [ "$SECONDS" -lt "$DEADLINE_SECONDS" ]; do

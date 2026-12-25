@@ -10,15 +10,18 @@ on:
       - develop
       # Not develop/**: git can't hold develop and develop/<name> at once
       - 'topic/**'
-  # merge-main.yml checks its merge commit with this
-  workflow_dispatch:
+  # merge-main.yml checks its merge commit with this. A workflow_dispatch run can't stand in for it:
+  # GitHub doesn't count its check as a required one
+  push:
+    branches:
+      - 'merge-main/**'
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -32,7 +35,7 @@ jobs:
       - uses: dorny/paths-filter@v4
         id: filter
         with:
-          # Pull requests ignore this. A dispatched run compares its branch with develop
+          # Pull requests ignore this. A push compares its branch with develop
           base: develop
           filters: |
             src:
