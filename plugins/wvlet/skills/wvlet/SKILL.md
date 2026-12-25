@@ -119,7 +119,8 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
 ## Reusable code
 
 ```wvlet
--- A constant and a reusable, parameterized model
+-- A value, computed once per run (also for random() or current_timestamp), and a reusable,
+-- parameterized model
 val min_amount = 100
 
 model big_orders(threshold: int) = {

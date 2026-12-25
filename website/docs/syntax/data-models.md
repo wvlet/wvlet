@@ -36,6 +36,15 @@ select s"Hello ${name}!" as msg
 -- Returns [['Hello wvlet!']]
 ```
 
+Every use reads the same value, also in later statements and in models, even when the expression would return another value the next time, such as `random()`, `current_timestamp`, or a query in parentheses:
+
+```wvlet
+val started_at = current_timestamp
+val last_id = (from orders | agg id.max as id)
+```
+
+[`wvlet compile`](../usage/cli.md) doesn't run anything, so the SQL it prints has the expression at each use.
+
 `val` with column names names a table of constant rows. Use it for tests, small lookup tables, and sample data:
 
 ```wvlet

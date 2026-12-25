@@ -214,10 +214,9 @@ object Trino extends LogSupport:
     * Map a Trino type string (`bigint`, `varchar(100)`, `timestamp(3) with time zone`, …) to a
     * wvlet `DataType`. We strip trailing parameters before parsing because wvlet's `DataType.parse`
     * doesn't accept the full Trino type grammar — close-enough for column metadata used by the CLI
-    * printer. Anything we still can't map (compound types like `array(bigint)`, vendor extensions,
-    * future Trino additions) falls back to `any` so column display never breaks rendering. Decimal
-    * precision/scale and the time zone of timestamps are kept, so local file exports (Parquet)
-    * write the source's column types.
+    * printer. Anything we still can't map (vendor extensions, future Trino additions) falls back to
+    * `any` so column display never breaks rendering. Decimal precision/scale and the time zone of
+    * timestamps are kept, so local file exports (Parquet) write the source's column types.
     */
   private[trino] def parseTrinoType(name: String): DataType =
     val lower = name.trim.toLowerCase
@@ -227,6 +226,8 @@ object Trino extends LogSupport:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
       else if base == "decimal" then
         Try(DataType.parse(lower)).getOrElse(DataType.parse(base))
+      else if base == "array" && lower.endsWith(")") then
+        DataType.ArrayType(parseTrinoType(lower.drop("array(".length).dropRight(1)))
       else
         DataType.parse(base)
     catch

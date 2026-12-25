@@ -1,0 +1,58 @@
+-- A val has one value for the whole run, however often it is read
+val once_x = random()
+
+select once_x as a, once_x as b
+where a = b
+test _.size should be 1
+
+-- A val that reads another val
+val once_y = once_x + 1
+
+select once_y - once_x as a, once_y as b, once_y as c
+where b = c and a > 0.999 and a < 1.001
+test _.size should be 1
+
+-- In a model that is read twice
+model once_model = {
+  select once_x as v
+}
+
+from once_model
+concat { from once_model }
+concat { select once_x as v }
+select distinct v
+test _.size should be 1
+
+-- In the rows of a table val
+val once_rows(id, v) = [[1, random()], [2, random()]]
+
+from once_rows
+concat { from once_rows }
+select distinct id, v
+test _.size should be 2
+
+-- Every kind of value keeps its type
+val once_ts = current_timestamp
+val once_date = current_date
+val once_list = [random(), random()]
+val once_text = s"id-${random()}"
+val once_id = uuid()
+val once_now = now()
+
+select once_ts as a, once_ts as b, once_date as c, once_date as d, once_list[1] as e, once_list[1] as f, once_text as g, once_text as h, once_id as i, once_id as j, once_now as k, once_now as l
+where a = b and c = d and e = f and g = h and i = j and k = l
+test _.size should be 1
+
+-- A query runs once, too
+val once_max = (from [[1], [5]] as t(v) | agg v.max as m)
+
+select once_max + 1 as a
+test _.rows should be [[6]]
+
+-- An array, whose elements a SQL engine returns as text
+val once_texts = (from [['a, "b"'], ["it's"]] as t(v) | agg v.to_array as vs)
+val once_draws = [1, 2].transform(x -> random() + x)
+
+select once_texts.size as n, once_draws as a, once_draws as b
+where a = b and once_texts.contains('a, "b"')
+test _.size should be 1

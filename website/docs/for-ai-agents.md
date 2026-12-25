@@ -102,7 +102,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `with` | Name a subquery | `with paid as { from orders where status = 'paid' }` |
 | `model` | Define a reusable query | `model paid_orders = { from orders where status = 'paid' }` |
 | `model ... with { materialized: ... }` | Persist a model as a `table`, `incremental` table, `snapshot` (row history), or `view` with `wvlet build` | `model daily with { materialized: 'table' } = { from orders ... }` |
-| `val` | Define a constant or an inline table | `val t(id, name) = [[1, 'a'], [2, 'b']]` |
+| `val` | Define a value, computed once per run (`val t = current_timestamp`), or an inline table | `val t(id, name) = [[1, 'a'], [2, 'b']]` |
 | `save to` / `append to` | Write a table, a file, or an Iceberg folder | `save to daily`, `save to 'out.parquet'`, `save to 'out/' with format: 'parquet'` (a folder), `save to 'lake/t' with format: 'iceberg'` |
 | `append to t on k when ...` | Merge (MERGE INTO): `when matched [and c] then update ... \| delete`, `when unmatched [and c] then insert`, `when missing [and c] then delete`; `new.<c>` is the incoming row, `t.<c>` the table row | `append to users on id when matched then update visits = users.visits + new.visits when unmatched then insert` |
 | `test` | Assert on the result | `test _.size should be 10` |

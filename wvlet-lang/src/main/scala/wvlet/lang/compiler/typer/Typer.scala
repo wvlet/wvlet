@@ -436,13 +436,25 @@ object Typer extends Phase("typer") with LogSupport:
               ExpressionEvaluator.eval(n)(using ctx)
             case other =>
               other.mapChildExpressions(evalNatives)
+        // The name in `uuid()` is inlined with its call below
+        val calledNames = List.newBuilder[Expression]
+        v.expr
+          .traverseExpressions { case f: FunctionApply =>
+            calledNames += f.base
+          }
+        val called  = calledNames.result()
         val newExpr = evalNatives(
           v.expr
             .transformUpExpression {
               case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
                 FunctionInliner
                   .findNativeFunction(ctx, id.fullName)
-                  .orElse(FunctionInliner.inlineBareFunction(id)(using ctx))
+                  .orElse(
+                    if called.exists(_ eq id) then
+                      None
+                    else
+                      FunctionInliner.inlineBareFunction(id)(using ctx)
+                  )
                   .getOrElse(id)
               // ulid_string()
               case f: FunctionApply if f.args.isEmpty && f.base.isInstanceOf[NativeExpression] =>

@@ -234,6 +234,8 @@ case class FlowSymbolInfo(
   *
   * @param isModelArgument
   *   True for an argument in the context where GenSQL expands a model's body
+  * @param isEvaluated
+  *   True when parts of `expr` were replaced by their values, so that every read sees one value
   */
 case class ValSymbolInfo(
     override val owner: Symbol,
@@ -242,7 +244,8 @@ case class ValSymbolInfo(
     override val tpe: DataType,
     expr: Expression,
     override val compilationUnit: CompilationUnit,
-    isModelArgument: Boolean = false
+    isModelArgument: Boolean = false,
+    isEvaluated: Boolean = false
 ) extends SymbolInfo(SymbolType.ValDef, owner, symbol, name, tpe):
   override def toString: String =
     tpe match

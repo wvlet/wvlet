@@ -350,24 +350,8 @@ object IncrementalSources:
     body.traverseExpressions {
       // The build's time, bound to one value per build (ContextWindow)
       case c if ContextWindow.isContext(c) =>
-      case c: CurrentTimeBase              =>
-        reasons += s"calls ${currentTimeName(c)}"
-      case f: FunctionApply if functionName(f).exists(volatileFunctions.contains) =>
-        reasons += s"calls ${functionName(f).get}()"
-      case n: NativeExpression if volatileFunctions.contains(n.name) =>
-        reasons += s"calls ${n.name}"
-      // The SQL body of an inlined function, e.g. `current_date` as sql"cast(now() ...)"
-      case s: InterpolatedString =>
-        s.parts
-          .collect { case p: StringPart =>
-            p.value
-          }
-          .flatMap(volatileSql.findFirstMatchIn(_))
-          .headOption
-          .foreach { m =>
-            val call = Option(m.group(1)).getOrElse(s"${m.group(2)}()")
-            reasons += s"calls ${call.toLowerCase}"
-          }
+      case e                               =>
+        volatileCall(e).foreach(call => reasons += s"calls ${call}")
     }
     ContextWindow.of(body).left.foreach(reasons += _)
     reasons.result().distinct match
@@ -377,6 +361,30 @@ object IncrementalSources:
         Left(first)
 
   end of
+
+  /**
+    * The call that `e` itself makes, not one in its children, when its value differs between two
+    * evaluations: another value per row, or the current time
+    */
+  def volatileCall(e: Expression): Option[String] =
+    e match
+      case c: CurrentTimeBase =>
+        Some(currentTimeName(c))
+      case f: FunctionApply =>
+        functionName(f).filter(volatileFunctions.contains).map(name => s"${name}()")
+      case n: NativeExpression =>
+        Some(n.name).filter(volatileFunctions.contains)
+      // The SQL body of an inlined function, e.g. `current_date` as sql"cast(now() ...)"
+      case s: InterpolatedString =>
+        s.parts
+          .collect { case p: StringPart =>
+            p.value
+          }
+          .flatMap(volatileSql.findFirstMatchIn(_))
+          .headOption
+          .map(m => Option(m.group(1)).getOrElse(s"${m.group(2)}()").toLowerCase)
+      case _ =>
+        None
 
   // A read at a fixed version doesn't change, so it is no source
   private def readOf(name: String, pin: Option[TablePin]): Option[String] =

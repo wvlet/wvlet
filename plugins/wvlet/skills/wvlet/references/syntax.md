@@ -373,7 +373,7 @@ order by customer_id
 test _.rows should be [['c1', 30], ['c2', 5]]
 ```
 
-Frames: `rows [,0]` (unbounded preceding to current, the default), `rows [-1,1]`, `rows [0,]`.
+Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`. Without `rows`, `order by` gives a running value that includes all rows with the same `order by` value.
 
 ## Expressions
 
