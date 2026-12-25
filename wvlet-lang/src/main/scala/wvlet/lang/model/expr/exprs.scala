@@ -87,8 +87,13 @@ case class UserFunctionCall(
 case class ParenthesizedExpression(child: Expression, span: Span) extends UnaryExpression:
   override protected def structuralType: DataType = child.dataType
 
-case class TypedExpression(child: Expression, targetType: DataType, span: Span)
-    extends UnaryExpression:
+case class TypedExpression(
+    child: Expression,
+    targetType: DataType,
+    span: Span,
+    // The call of a def written as sql"...", which returns what its SQL gives, without a cast
+    isTemplate: Boolean = false
+) extends UnaryExpression:
   override protected def structuralType: DataType = targetType
 
 case class TableAlias(name: NameExpr, alias: NameExpr, span: Span) extends LeafExpression

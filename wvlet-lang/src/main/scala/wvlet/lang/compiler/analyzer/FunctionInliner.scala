@@ -1153,7 +1153,8 @@ object FunctionInliner extends ContextLogSupport:
             // No declared type to hide the type of the body
             result
           case _ =>
-            TypedExpression(result, m.ft.returnType, expr.span)
+            val isTemplate = m.body.exists(_.isInstanceOf[InterpolatedString])
+            TypedExpression(result, m.ft.returnType, expr.span, isTemplate)
     end match
   end inlineFunctionApply
 
@@ -1175,8 +1176,9 @@ object FunctionInliner extends ContextLogSupport:
     // A function that the body calls may be a sql"..." template, whose result can differ from its
     // declared type: round on a decimal is declared to return a double, and returns a decimal
     def callsTemplate: Boolean =
-      !t.child.isInstanceOf[InterpolatedString] && bodyType.isNumeric &&
-        t.child.collectSubExpressions.exists(_.isInstanceOf[InterpolatedString])
+      !t.isTemplate &&
+        (t.targetType == DataType.DoubleType || t.targetType == DataType.FloatType) &&
+        (t.child :: t.child.collectSubExpressions).exists(_.isInstanceOf[InterpolatedString])
     Option.when(
       !literalFits && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
         (bodyType != t.targetType || callsTemplate)

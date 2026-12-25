@@ -2,6 +2,7 @@
 def return_with_tax(price: int): double = (price * 1.1).round(1)
 def return_plus_one(price: int): double = (price * 1.1).round(1) + 1
 def return_whole(price: double): int = price.round
+def return_rounded(price: int): double = (price * 1.1).round
 
 from [[10], [30]] as t(amount)
 select
@@ -12,6 +13,6 @@ order by a
 test _.rows should be [[11.0, 12.0, 2], [33.0, 34.0, 2]]
 
 from [[10]] as t(amount)
-select return_with_tax(amount) as a, return_plus_one(amount) as b, return_whole(1.6) as c
+select return_with_tax(amount) as a, return_plus_one(amount) as b, return_whole(1.6) as c, return_rounded(amount) as d
 describe
-test _.rows should be [['a', 'double'], ['b', 'double'], ['c', 'int']]
+test _.rows should be [['a', 'double'], ['b', 'double'], ['c', 'int'], ['d', 'double']]
