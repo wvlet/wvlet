@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.Span
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.SyntaxTreeNode
 
@@ -44,22 +45,24 @@ object CommentAttachment:
     var rest  = sortedComments
     var start = nodes.outermost.span.start
     while rest.nonEmpty && start <= nodes.lastStart do
-      val n = nodes.innermostAt(start)
-      if n != null then
-        val end = n.span.end
-        // The last node takes no preceding comments: they are the package's
-        if start < nodes.lastStart then
-          while rest.nonEmpty && rest.head.span.end <= start do
-            n.withComment(rest.head)
-            rest = rest.tail
-        if rest.nonEmpty && end <= rest.head.span.start then
-          val line = src.offsetToLine(end)
-          while rest.nonEmpty && end <= rest.head.span.start &&
-            src.offsetToLine(rest.head.span.end) == line
-          do
-            n.withPostComment(rest.head)
-            rest = rest.tail
-      start += 1
+      // The nodes from here to the next comment that gets a node, all compared with the same one
+      val c         = rest.head
+      val lineStart = src.startOfLine(c.span.end)
+      var found     = false
+      while !found && start <= nodes.lastStart do
+        val n = nodes.innermostAt(start)
+        if n != null then
+          // The last node takes no preceding comments: they are the package's
+          if c.span.end <= start && start < nodes.lastStart then
+            n.withComment(c)
+            found = true
+          else if n.span.end <= c.span.start && n.span.end >= lineStart then
+            n.withPostComment(c)
+            found = true
+        if !found then
+          start += 1
+      if found then
+        rest = rest.tail
     rest.foreach(nodes.outermost.withPostComment(_))
 
   /** The innermost node at each start offset. Of nodes with the same span, the last in pre-order */
@@ -74,7 +77,9 @@ object CommentAttachment:
     /** Add the nodes in the given value: a node, or a field of a node */
     def add(x: Any): Unit =
       x match
-        case n: SyntaxTreeNode =>
+        // Most fields of leaves. Tests for a final class are cheaper than those for a trait
+        case _: String | _: Span | _: java.lang.Boolean =>
+        case n: SyntaxTreeNode                          =>
           if n.span.nonEmpty then
             addNode(n)
           var i     = 0
@@ -82,10 +87,16 @@ object CommentAttachment:
           while i < arity do
             add(n.productElement(i))
             i += 1
+        case o: Option[?] =>
+          if o.isDefined then
+            add(o.get)
+        case xs: List[?] =>
+          var rest = xs
+          while rest.nonEmpty do
+            add(rest.head)
+            rest = rest.tail
         case xs: Seq[?] =>
           xs.foreach(add)
-        case o: Option[?] =>
-          o.foreach(add)
         case i: Iterator[?] =>
           i.foreach(add)
         case _ =>
