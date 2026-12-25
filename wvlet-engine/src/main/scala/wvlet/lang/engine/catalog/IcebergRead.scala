@@ -30,7 +30,10 @@ private[engine] case class IcebergState(
     table: String,
     schemaId: Option[Long],
     snapshotId: Option[Long]
-)
+):
+  /** Whether both are states of one table with the same columns */
+  def hasColumnsOf(other: IcebergState): Boolean =
+    table == other.table && schemaId == other.schemaId
 
 private[engine] object IcebergRead:
   // `v3.metadata.json`, `v3.gz.metadata.json`, or `00003-<uuid>.metadata.json`

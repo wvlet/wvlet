@@ -284,6 +284,49 @@ class IcebergConcurrentCommandsTest extends UniTest:
     contentOf(root) shouldBe Seq(Seq(1L, 12L))
   }
 
+  test("should conflict when the columns change after a write opened its target") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    w.replace("t", schema, batches(1L -> 10L))
+    val target = w.writeTo("t").get
+    target.schema.size shouldBe 2
+    // Rows added before the query's scan are read
+    w.append("t", schema, batches(2L -> 20L))
+    w.checkUnchanged("t", w.readsOf("t", target.read.toSeq))
+    addColumn(w)
+    val e = intercept[WvletLangException] {
+      w.replace("t", schema, batches(1L -> 10L), Map.empty, target.read.toSeq)
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    w.table("t").schema.names shouldBe Seq("k", "v", "c")
+  }
+
+  test("should append to a table with a unique key that got other rows during the query") {
+    val root = newRoot()
+    val spec = TableWriter.TableSpec(
+      Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64)),
+      Seq(Seq("k"))
+    )
+    val w      = IcebergWarehouse(root)
+    val writer = writerOf(w)
+    writer.createTable("t", spec)
+    // Another writer commits after the append opened its target, as its query starts
+    val engine = WvletEngine()
+    engine.catalog.register(w.table("t"))
+    val src =
+      new MemTable("src", schema, batches(1L -> 10L)):
+        override def scan(spec: ScanSpec): Iterator[Batch] =
+          IcebergWarehouse(root).append(
+            "t",
+            IcebergConcurrentCommandsTest.this.schema,
+            IcebergConcurrentCommandsTest.this.batches(2L -> 20L)
+          )
+          super.scan(spec)
+    engine.catalog.register(src)
+    TableWriter(engine, _ => Some(w)).appendTo("t", scan("src"))
+    contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
+  }
+
   test("should not save rows from a listing of the table that is older than the last append") {
     val root = newRoot()
     val w    = IcebergWarehouse(root)

@@ -47,16 +47,18 @@ class ManagedTable(name: String, path: String, openedAt: Option[IcebergState] = 
   override def reopened: ManagedTable = ManagedTable(name, path)
 
   @volatile
-  private var lastRead: Option[IcebergRead] = None
+  private var lastState: Option[IcebergState] = None
 
   // Each scan reads the table as it is then, so this must be taken before the first one. A changed
-  // table is listed again, as a scan of an older listing would read less than this state has
+  // table is listed again, as a scan of an older listing would read less than this state has. When
+  // the columns may be older than the table's, the state is theirs, so that the write conflicts
   override def read: Option[TableRead] =
-    val now = Some(IcebergRead(path, openedAt.orElse(IcebergRead.stateOf(path))))
-    if lastRead != now then
+    val now = IcebergRead.stateOf(path)
+    if lastState != now then
       ParquetSource.folderAppends.incrementAndGet()
-      lastRead = now
-    now
+      lastState = now
+    val outdated = openedAt.filterNot(o => now.exists(_.hasColumnsOf(o)))
+    Some(IcebergRead(path, outdated.orElse(now)))
 
   /** The table properties */
   lazy val properties: Map[String, String] =
