@@ -32,9 +32,6 @@ trait DbtShopParity:
 
   private val views = List("stg_customers", "stg_orders", "stg_payments", "stg_events")
 
-  // Models of the dbt project that the native project doesn't have yet
-  private val missing = Set("customer_history")
-
   // CSV prints NULL as an empty string, so these columns are compared with their NULLs marked
   private val textColumns = Set(
     "email",
@@ -126,7 +123,7 @@ trait DbtShopParity:
 
   end load
 
-  private def expected(day: Int): List[(String, String)] =
+  private def expected(day: Int, missing: Set[String]): List[(String, String)] =
     IO.list(IOPath.parse(s"${spec}/expected/day${day}"), ListOptions.default)
       .map(f => f.fileName.stripSuffix(".csv") -> IO.readString(f))
       .filterNot(m => missing(m._1))
@@ -153,27 +150,30 @@ trait DbtShopParity:
 
   /**
     * The differences from dbt after each day, as `day <n> <model>` and the rows, and the models of
-    * `incremental` that a later day rebuilt in full
+    * `incremental` that a later day rebuilt in full. The project has no models of `missing`
     */
-  protected def differences(dir: String, incremental: List[String] = Nil): List[String] = List(
-    1,
-    2,
-    3
-  ).flatMap { day =>
+  protected def differences(
+      dir: String,
+      incremental: List[String] = Nil,
+      missing: Set[String] = Set.empty
+  ): List[String] = List(1, 2, 3).flatMap { day =>
     load(dir, day)
     val build = wvlet("build", "-w", dir)
     val full  = incremental
       .filter(m => day > 1 && !s"stage ${m}: .*, incremental \\(".r.unanchored.matches(build))
       .map(m => s"day ${day} ${m} wasn't refreshed incrementally:\n${build}")
-    val models = expected(day)
-    models.size shouldBe 9
+    val models = expected(day, missing)
+    models.size shouldBe 10 - missing.size
     val rows = models.flatMap { (model, csv) =>
       val columns = csv
         .linesIterator
         .next()
         .split(",")
         .map { c =>
-          if textColumns(c) then
+          if model == "customer_history" && c == "valid_to" then
+            // The history of a deleted customer ends at the time of the build, after the last day
+            "if valid_to > '2026-02-04 00:00:00'::timestamp then 'build time' else valid_to::string as valid_to"
+          else if textColumns(c) then
             s"if ${c} is null then 'NULL' else ${c} as ${c}"
           else
             c
