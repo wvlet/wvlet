@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.RemoteFile
 import wvlet.lang.engine.catalog.RemoteHttp
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.ObjectLogStorage
@@ -43,19 +44,25 @@ import scala.util.control.NonFatal
 object LogDataFiles extends LogSupport:
   // `open` gives a new file each time unless `index` has its footer, so that the footers read from
   // files are kept only in the cache of RemoteFiles, which bounds them
-  private case class Known(
+  private[lstore] case class Known(
       entry: DataFile,
       open: () => RemoteFile,
       index: Option[FooterIndex],
       chunks: Long,
       // The index that has its footer, but couldn't be read or wasn't there
-      lacks: Option[String] = None
+      lacks: Option[String] = None,
+      // Whether a read failed, so that the next open compares the file's size with its entry's
+      isSuspect: Boolean = false
   )
 
   // By path. Bounded by the column chunks of the footers, as those that are read from files
-  private val files       = FooterLru[String, Known](_.chunks)
-  private val MaxFiles    = 65536
-  private lazy val chunks = ParquetFooterCache.MaxChunks
+  private[lstore] val files = FooterLru[String, Known](_.chunks)
+  private val MaxFiles      = 65536
+  private lazy val chunks   = ParquetFooterCache.MaxChunks
+
+  // The entries of more files than `files` holds, whose sizes let the others open without a HEAD
+  private val entriesOf  = FooterLru[String, DataFile](_ => 0)
+  private val MaxEntries = 1 << 20
 
   // The bytes of small files, by path
   private val contents             = FooterLru[String, Array[Byte]](_.length.toLong)
@@ -72,24 +79,31 @@ object LogDataFiles extends LogSupport:
     .isEnabled(Optimization.LogFooterIndexReads)
 
   /** The file at `path`, if it is known here */
-  private[catalog] def find(path: String): Option[RemoteFile] = files.get(path).map(_.open())
+  private[catalog] def find(path: String): Option[RemoteFile] = lookup(path).map { k =>
+    if k.isSuspect then
+      val why =
+        try
+          RemoteCall.run(LogFiles.sizeMismatch(path, k.entry))
+        catch
+          case e: Throwable =>
+            throw RemoteHttp.error(RemoteLocation.parse(path), e)
+      why.foreach(w => throw LogFiles.corrupted(w))
+      keep(k.copy(isSuspect = false))
+    k.open()
+  }
+
+  private def lookup(path: String): Option[Known] = files
+    .get(path)
+    .orElse(entriesOf.get(path).map(f => Known(f, () => rangesOf(f), None, 1)))
 
   /** A read of the file at `path` failed: its next open compares its size with its entry's again */
   private[catalog] def forget(path: String): Unit =
     contents.remove(path)
-    files
-      .get(path)
-      .foreach { k =>
-        def verified(): RemoteFile =
-          LogFiles.sizeMismatch(path, k.entry).foreach(why => throw LogFiles.corrupted(why))
-          val file = k.open()
-          files.put(path, k, MaxFiles, chunks)
-          file
-        files.put(path, k.copy(open = () => verified()), MaxFiles, chunks)
-      }
+    lookup(path).filterNot(_.isSuspect).foreach(k => keep(k.copy(isSuspect = true)))
 
   private[catalog] def clear(): Unit =
     files.clear()
+    entriesOf.clear()
     contents.clear()
     missing.clear()
 
@@ -106,14 +120,19 @@ object LogDataFiles extends LogSupport:
       entries
     else
       val (sized, unsized) = entries.partition(_.bytes > 0)
-      val groups           = sized.filterNot(isKnown).groupBy(indexOf).toIndexedSeq
+      sized.foreach(f => entriesOf.put(f.path, f, MaxEntries, Long.MaxValue))
+      // The files of each transaction, with their index if they are enough for one
+      val groups = sized
+        .filterNot(isKnown)
+        .groupBy(indexOf)
+        .toIndexedSeq
+        .map((at, fs) => (at.filter(_ => fs.iterator.map(_.bytes).sum >= FooterIndex.MinBytes), fs))
       // Files to read whole: tiny ones, and those of transactions too small for an index
       val (tiny, rest) =
         groups
           .map { (index, fs) =>
-            val hasIndex = index.isDefined && fs.iterator.map(_.bytes).sum >= FooterIndex.MinBytes
-            val (t, r)   = fs.partition(f =>
-              f.bytes < WholeFileBytes || !hasIndex && f.bytes < FooterIndex.MinBytes
+            val (t, r) = fs.partition(f =>
+              f.bytes < WholeFileBytes || index.isEmpty && f.bytes < FooterIndex.MinBytes
             )
             (index -> t, index -> r)
           }
@@ -147,9 +166,7 @@ object LogDataFiles extends LogSupport:
   private def knowIndexed(groups: IndexedSeq[(Option[(String, String)], Seq[DataFile])]): Unit =
     LogCatalog.parallelCalls(groups.size) { i =>
       val (at, fs) = groups(i)
-      val index    = at
-        .filter(_ => fs.iterator.map(_.bytes).sum >= FooterIndex.MinBytes)
-        .map((root, path) => (root, s"${root}/${path}", readIndex(root, path)))
+      val index    = at.map((root, path) => (root, s"${root}/${path}", readIndex(root, path)))
       fs.foreach { f =>
         if !index.exists((root, _, x) => x.exists(knowFrom(_, root, f))) then
           val lacks = index.collect { case (_, name, None) =>
@@ -171,6 +188,8 @@ object LogDataFiles extends LogSupport:
             val (store, _) = storeOf(name)
             ObjectLogStorage(store, root).readRange(path, offset, length)
           )
+        // Read now, as only its column chunks fall back to the files' footers later
+        index.foreach(_.files)
         if index.isEmpty then
           missing.put(name, (), MaxMissing, Long.MaxValue)
         index

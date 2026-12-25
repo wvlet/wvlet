@@ -266,8 +266,8 @@ class LogFooterIndexTest extends UniTest:
     asked.forall(_.startsWith("get ")) shouldBe true
   }
 
-  test("should load only the parts of the index for the columns of a scan") {
-    // Enough files and columns for an index of more than its first read
+  // Files with an index of more than its first read, as 60 files have 100 columns each
+  private def newManyColumns(): LogWarehouse =
     val many   = Schema((0 until 100).map(i => Field(s"c${i}", PType.Int64)))
     val w      = newWarehouse(footerBytes = None)
     val random = Random(5)
@@ -282,8 +282,70 @@ class LogFooterIndexTest extends UniTest:
     w.endTransaction(publish = true)
     val bytes = w.catalog.database.read(indexes(w).head).get.length
     bytes > FooterIndex.FirstRead shouldBe true
+    w
+
+  test("should load only the parts of the index for the columns of a scan") {
+    val w = newManyColumns()
     // The last column is beyond the first read
     sumOf(w, "c99")._2.count(_.contains(" indexes/")) shouldBe 2
+  }
+
+  test("should read the files' footers when an index is damaged after its first read") {
+    val w        = newManyColumns()
+    val (sum, _) = sumOf(w, "c99")
+    val other    = newWarehouse()
+    other.replace("t", schema, longs(1L to 10L))
+    val db   = w.catalog.database
+    val path = indexes(w).head
+    // The file list of the second schema is at the end of the index
+    val footers =
+      FooterIndex.ofBytes(path, db.read(path).get).footers ++
+        FooterIndex.ofBytes("other", other.catalog.database.read(indexes(other).head).get).footers
+    val bytes = FooterIndex.encode(footers)
+    db.put(path, bytes)
+    sumOf(w, "c99")._1 shouldBe sum
+    val bad = bytes
+      .zipWithIndex
+      .map((b, i) =>
+        if i < FooterIndex.FirstRead then
+          b
+        else
+          (b ^ 1).toByte
+      )
+    db.put(path, bad)
+    sumOf(w, "c99")._1 shouldBe sum
+  }
+
+  test("should compare the size of a file once after its reads failed") {
+    val w            = newWideTable()
+    val table        = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+    val spec         = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
+    def heads(): Int =
+      // Another table object, as one keeps the files that it opened
+      val table = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+      requests.clear()
+      table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+      requests.asScala.count(_.startsWith("head data/"))
+    heads() shouldBe 0
+    val path = s"${w.root}/${dataFiles(w).head}"
+    (1 to 5).foreach(_ => LogDataFiles.forget(path))
+    heads() shouldBe 1
+    heads() shouldBe 0
+  }
+
+  test("should open files that are no longer kept without a HEAD, and tell their damage") {
+    val w     = newWideTable()
+    val table = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
+    val spec  = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
+    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    LogDataFiles.files.clear()
+    requests.clear()
+    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    requests.asScala.count(_.startsWith("head data/")) shouldBe 0
+    LogDataFiles.files.clear()
+    w.catalog.database.delete(dataFiles(w).last)
+    val e = intercept[WvletLangException](table.scan(spec).map(_.size).sum)
+    e.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
   }
 
   test("should use the index for small files that one transaction added") {
@@ -305,6 +367,27 @@ class LogFooterIndexTest extends UniTest:
     asked.count(_.startsWith("getRange data/")) shouldBe 5
     asked.count(_.contains(" indexes/")) shouldBe 1
     asked.size shouldBe 6
+  }
+
+  test("should use the index for a file added with many tiny ones") {
+    val w      = newWarehouse(footerBytes = None)
+    val random = Random(4)
+    w.beginTransaction()
+    // Ten files of about 100 KB and one of 500 KB
+    (Seq.fill(10)(3000) :+ 16000)
+      .zipWithIndex
+      .foreach { (n, f) =>
+        val vecs = Array.fill[Vec](4)(Vec.fromValues(PType.Int64, Seq.fill(n)(random.nextLong())))
+        if f == 0 then
+          w.replace("t", wide, Seq(Batch(vecs, n)))
+        else
+          w.append("t", wide, Seq(Batch(vecs, n)))
+      }
+    w.endTransaction(publish = true)
+    val (_, asked) = sumOf(w, "c1")
+    asked.count(_.startsWith("get data/")) shouldBe 10
+    asked.count(_.startsWith("getRange data/")) shouldBe 1
+    asked.count(_.contains(" indexes/")) shouldBe 1
   }
 
   private def wideRow(v: Long): Batch = Batch(

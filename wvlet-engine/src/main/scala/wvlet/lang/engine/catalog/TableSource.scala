@@ -1489,7 +1489,7 @@ class ParquetSource(
     val checked = checkedVersion
     if isRemote then
       val v = remoteFile.version
-      v.strongETag.map(_ => (v.size, 0L))
+      Option.when(remoteFile.immutable || v.strongETag.isDefined)((v.size, 0L))
     else if local.isDefined then
       local
         .get
