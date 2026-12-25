@@ -184,4 +184,4 @@ One value can hold many values. An array holds a list of them, and `unnest` retu
 
 [Unnest](../syntax/unnest.md) shows other ways to use `unnest`. [Expressions and Types](../syntax/expressions.md#arrays-maps-and-structs) covers more functions of arrays, and *maps*, which hold values that you look up by a key.
 
-You now know the main operators of Wvlet. The [Syntax](../syntax/index.md) page lists all of them. In [Chapter 9](./names-stand-for-queries.md), you give names to queries so that you can use them again. In [Chapter 9](./names-stand-for-queries.md), you give names to queries so that you can use them again.
+You now know the main operators of Wvlet. The [Syntax](../syntax/index.md) page lists all of them. In [Chapter 9](./names-stand-for-queries.md), you give names to queries so that you can use them again.
