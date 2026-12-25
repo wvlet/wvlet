@@ -414,7 +414,7 @@ What limits it, from one-second samples of each host:
 - S3 reads are bound by the network and by waiting, not by CPU. On 2 workers, S3 takes 2.9 to 3.0 times as long as uncached NVMe. CPU averaged about 20% on 2 workers and 14 to 18% on 4, against 28% from uncached NVMe and 54% from cached files.
 - With 4 workers, the time at a full network halves or better. The time when the workers received more than 1.6 GB/s on average, of the card's 1.9 GB/s, fell from 443 s to 206 s on TPC-H and from 916 s to 367 s on TPC-DS (warm runs).
 - The time when every worker is idle doesn't shrink as much: 161 s to 104 s on TPC-H, and 501 s to 398 s on TPC-DS. That is why the speedup is 1.3x to 1.6x, and why TPC-DS, with many short queries, gains less.
-- Most of the idle time is the coordinator reading Parquet footers: 99 s and 62 s on TPC-H (11% of the warm runs), and 354 s and 304 s on TPC-DS (16% and 18%). It is counted as the time when workers are idle while the coordinator receives data. With local files it is 1 s. This build kept the footers of at most 256 remote files, so a query on a 500-file table read all its footers again: 90 MB for lineitem and 61 MB for store_sales. `remote_footer_cache_chunks` (#3793), which came after this build, keeps them across queries. It isn't measured at this size yet.
+- Most of the idle time is the coordinator reading Parquet footers: 99 s and 62 s on TPC-H (11% of the warm runs), and 354 s and 304 s on TPC-DS (16% and 18%). It is counted as the time when workers are idle while the coordinator receives data. With local files it is 1 s. This build kept the footers of at most 256 remote files, so a query on a 500-file table read all its footers again: 90 MB for lineitem and 61 MB for store_sales. `remote_footer_cache_chunks` (#3793), which came after this build, keeps them across queries. Its effect is in [SF1000 on S3 with the footer cache](#sf1000-on-s3-with-the-footer-cache).
 - TPC-H q16 and nine TPC-DS queries are slower on 4 workers by 0.3 to 1.4 s (warm): q01, q15, q20, q21, q22, q32, q83, q84, and q91. Each takes under 10 s on 2 workers.
 
 TPC-H, in seconds:
@@ -550,6 +550,156 @@ TPC-DS, in seconds:
 | q99 | 6.2 | 5.9 | 6.1 | 5.4 | 1.2 | 1.1 |
 | Total | 2,409.7 | 2,177.1 | 1,811.1 | 1,673.4 | 790.5 | 516.0 |
 
+### SF1000 on S3 with the footer cache
+
+The 2-worker runs of [SF1000 on S3 with cloud workers](#sf1000-on-s3-with-cloud-workers), repeated a few hours later on the same instance types, files, and settings with a build that keeps the footers of large S3 tables across queries (#3793, `remote_footer_cache_chunks`).
+
+| Suite, 2 workers | Before (89a920110) | After (ac359ab78) | Change |
+| --- | ---: | ---: | ---: |
+| TPC-H, cold | 1,048.7 s | 810.0 s | -23% |
+| TPC-H, warm | 936.1 s | 724.8 s | -23% |
+| TPC-DS, cold | 2,409.7 s | 1,618.1 s | -33% |
+| TPC-DS, warm | 2,177.1 s | 1,489.6 s | -32% |
+
+- 120 of the 121 queries are clearly faster warm; q41 stays at 0.8 s. All rows match DuckDB's again, with the same queries' tied rows in another order, and no retry or S3 throttling is logged.
+- The footer cache explains the gain where it was tested. 14 short TPC-DS queries (q03, q07, q15, q20, q32, q37, q42, q52, q55, q82, q84, q91, q92, q98) ran once more on the new build with only `remote_footer_cache_chunks` off: 154.9 s warm, against 151.0 s before and 86.7 s with it on. The other queries weren't run with it off.
+- The coordinator's wait for footers is nearly gone from warm runs. The time when every worker is idle fell from 161 s to 21 s on TPC-H and from 501 s to 16 s on TPC-DS, and the part of it in which the coordinator receives data from 99 s to 4 s and from 354 s to 8 s. The totals fell by more than that, 211 s and 688 s. Workers read footers too, while other workers are busy, which this measure doesn't count; that is a likely reason, not a measured one.
+- Against Trino's cold runs on 2 workers ([Trino at SF1000 on S3](#trino-at-sf1000-on-s3)), Wvlet now takes 0.59x the time on TPC-H and 0.33x on TPC-DS, and Trino is ahead on 2 of 22 and 7 of 99 queries, down from 9 and 22.
+- Not measured: 4 workers with the footer cache.
+
+TPC-H, in seconds:
+
+| Query | Before, cold | After, cold | Before, warm | After, warm |
+| --- | ---: | ---: | ---: | ---: |
+| q1 | 42.8 | 36.1 | 21.7 | 16.0 |
+| q2 | 46.7 | 34.9 | 9.6 | 5.4 |
+| q3 | 80.7 | 68.2 | 56.8 | 38.6 |
+| q4 | 40.1 | 27.2 | 39.9 | 26.2 |
+| q5 | 65.1 | 47.3 | 63.1 | 48.6 |
+| q6 | 20.4 | 15.3 | 19.7 | 15.3 |
+| q7 | 61.7 | 48.9 | 61.7 | 48.9 |
+| q8 | 66.6 | 46.9 | 63.9 | 47.4 |
+| q9 | 81.8 | 60.2 | 80.0 | 57.8 |
+| q10 | 58.3 | 44.0 | 59.0 | 45.7 |
+| q11 | 13.6 | 8.9 | 11.7 | 8.3 |
+| q12 | 38.7 | 27.7 | 36.5 | 26.5 |
+| q13 | 28.7 | 21.0 | 24.8 | 21.1 |
+| q14 | 43.5 | 34.9 | 44.4 | 36.1 |
+| q15 | 30.9 | 27.7 | 32.0 | 26.2 |
+| q16 | 16.0 | 8.0 | 9.5 | 5.8 |
+| q17 | 36.5 | 30.6 | 37.6 | 30.7 |
+| q18 | 49.6 | 34.7 | 47.2 | 35.4 |
+| q19 | 50.5 | 44.6 | 49.8 | 43.6 |
+| q20 | 54.2 | 40.8 | 50.3 | 39.8 |
+| q21 | 104.6 | 93.2 | 105.0 | 94.6 |
+| q22 | 17.5 | 8.7 | 11.9 | 6.6 |
+| Total | 1,048.7 | 810.0 | 936.1 | 724.8 |
+
+TPC-DS, in seconds:
+
+| Query | Before, cold | After, cold | Before, warm | After, warm |
+| --- | ---: | ---: | ---: | ---: |
+| q01 | 37.2 | 19.9 | 7.1 | 3.8 |
+| q02 | 53.3 | 28.1 | 11.6 | 6.0 |
+| q03 | 31.7 | 22.4 | 12.2 | 8.6 |
+| q04 | 47.4 | 37.4 | 47.4 | 37.1 |
+| q05 | 74.5 | 54.5 | 42.2 | 25.5 |
+| q06 | 22.5 | 11.6 | 15.1 | 6.9 |
+| q07 | 28.8 | 21.8 | 24.0 | 18.0 |
+| q08 | 20.3 | 12.6 | 19.2 | 12.7 |
+| q09 | 15.9 | 13.6 | 16.4 | 12.8 |
+| q10 | 25.8 | 10.3 | 23.2 | 9.7 |
+| q11 | 35.9 | 28.6 | 34.9 | 28.5 |
+| q12 | 5.0 | 3.4 | 5.1 | 3.1 |
+| q13 | 34.5 | 27.6 | 33.9 | 26.8 |
+| q14 | 86.1 | 61.1 | 82.7 | 57.5 |
+| q15 | 8.5 | 1.6 | 8.8 | 1.6 |
+| q16 | 17.9 | 9.6 | 15.7 | 9.3 |
+| q17 | 26.5 | 15.8 | 24.9 | 16.2 |
+| q18 | 28.0 | 18.4 | 27.1 | 18.4 |
+| q19 | 18.7 | 11.7 | 18.2 | 11.8 |
+| q20 | 4.6 | 1.1 | 4.4 | 1.0 |
+| q21 | 16.1 | 13.3 | 2.6 | 0.9 |
+| q22 | 3.5 | 1.7 | 3.4 | 1.7 |
+| q23 | 77.0 | 71.3 | 77.4 | 70.6 |
+| q24 | 47.1 | 30.5 | 42.7 | 29.5 |
+| q25 | 28.9 | 19.4 | 29.7 | 19.5 |
+| q26 | 9.6 | 4.1 | 9.3 | 4.2 |
+| q27 | 23.1 | 18.0 | 23.0 | 17.6 |
+| q28 | 40.4 | 37.2 | 39.4 | 36.4 |
+| q29 | 36.0 | 26.2 | 36.3 | 26.5 |
+| q30 | 11.7 | 3.6 | 7.7 | 2.8 |
+| q31 | 23.3 | 14.9 | 21.8 | 14.0 |
+| q32 | 4.7 | 1.4 | 4.6 | 1.0 |
+| q33 | 26.4 | 15.2 | 26.0 | 15.6 |
+| q34 | 15.9 | 10.6 | 15.7 | 11.2 |
+| q35 | 26.3 | 10.1 | 24.7 | 10.2 |
+| q36 | 18.6 | 15.3 | 19.0 | 15.6 |
+| q37 | 14.0 | 6.5 | 11.3 | 5.2 |
+| q38 | 23.5 | 12.5 | 23.4 | 12.8 |
+| q39 | 3.0 | 1.0 | 2.8 | 0.9 |
+| q40 | 10.6 | 2.4 | 7.7 | 2.1 |
+| q41 | 0.8 | 0.8 | 0.8 | 0.8 |
+| q42 | 12.6 | 8.8 | 12.5 | 8.5 |
+| q43 | 20.3 | 16.3 | 20.3 | 15.5 |
+| q44 | 27.0 | 19.9 | 27.8 | 19.7 |
+| q45 | 9.7 | 4.1 | 9.1 | 4.3 |
+| q46 | 27.6 | 21.0 | 28.7 | 21.7 |
+| q47 | 24.3 | 17.8 | 24.9 | 17.4 |
+| q48 | 27.7 | 20.8 | 27.2 | 20.5 |
+| q49 | 48.6 | 27.3 | 44.7 | 26.4 |
+| q50 | 19.3 | 12.7 | 18.3 | 12.6 |
+| q51 | 21.8 | 15.6 | 20.7 | 15.0 |
+| q52 | 12.3 | 8.4 | 12.5 | 8.9 |
+| q53 | 19.4 | 16.5 | 19.5 | 15.2 |
+| q54 | 27.6 | 13.3 | 26.9 | 13.4 |
+| q55 | 12.7 | 8.9 | 12.3 | 8.4 |
+| q56 | 24.6 | 15.4 | 24.4 | 15.0 |
+| q57 | 6.9 | 3.4 | 6.6 | 2.9 |
+| q58 | 27.7 | 18.2 | 26.8 | 17.5 |
+| q59 | 19.3 | 15.6 | 19.0 | 15.4 |
+| q60 | 27.0 | 15.1 | 25.9 | 15.3 |
+| q61 | 31.5 | 24.0 | 30.6 | 24.9 |
+| q62 | 5.0 | 2.7 | 3.9 | 1.7 |
+| q63 | 19.9 | 15.4 | 19.9 | 15.2 |
+| q64 | 59.5 | 32.8 | 50.4 | 33.4 |
+| q65 | 23.9 | 21.5 | 23.8 | 20.1 |
+| q66 | 13.0 | 7.0 | 11.4 | 5.8 |
+| q67 | 75.9 | 70.4 | 71.2 | 66.9 |
+| q68 | 30.1 | 24.3 | 30.0 | 23.3 |
+| q69 | 24.0 | 10.9 | 23.4 | 10.9 |
+| q70 | 15.1 | 11.3 | 15.5 | 11.8 |
+| q71 | 21.9 | 11.4 | 21.3 | 11.1 |
+| q72 | 23.6 | 11.2 | 19.3 | 10.9 |
+| q73 | 16.4 | 10.2 | 16.3 | 10.2 |
+| q74 | 25.1 | 17.4 | 25.3 | 17.7 |
+| q75 | 65.4 | 42.8 | 58.5 | 42.8 |
+| q76 | 31.9 | 23.3 | 32.4 | 24.0 |
+| q77 | 43.8 | 22.3 | 37.4 | 21.0 |
+| q78 | 66.5 | 53.9 | 68.8 | 54.3 |
+| q79 | 27.4 | 21.3 | 26.4 | 20.7 |
+| q80 | 44.5 | 27.9 | 44.3 | 26.9 |
+| q81 | 8.1 | 2.9 | 8.6 | 2.6 |
+| q82 | 16.3 | 9.1 | 14.6 | 9.2 |
+| q83 | 10.5 | 4.0 | 8.5 | 3.6 |
+| q84 | 8.5 | 2.0 | 8.5 | 2.2 |
+| q85 | 16.1 | 9.8 | 16.3 | 9.8 |
+| q86 | 5.1 | 3.3 | 5.1 | 3.9 |
+| q87 | 23.3 | 12.8 | 23.7 | 12.7 |
+| q88 | 11.6 | 7.5 | 11.6 | 7.7 |
+| q89 | 21.2 | 17.8 | 19.6 | 16.5 |
+| q90 | 4.4 | 2.7 | 3.6 | 1.8 |
+| q91 | 9.0 | 2.0 | 8.1 | 1.7 |
+| q92 | 4.8 | 3.1 | 4.7 | 3.2 |
+| q93 | 22.8 | 18.6 | 22.8 | 19.3 |
+| q94 | 14.0 | 7.7 | 12.4 | 7.2 |
+| q95 | 17.4 | 12.4 | 16.4 | 12.3 |
+| q96 | 11.4 | 7.5 | 11.2 | 7.9 |
+| q97 | 21.8 | 14.8 | 21.4 | 15.0 |
+| q98 | 12.7 | 9.6 | 12.5 | 9.1 |
+| q99 | 6.2 | 2.2 | 5.9 | 2.2 |
+| Total | 2,409.7 | 1,618.1 | 2,177.1 | 1,489.6 |
+
 ### Writes
 
 `save to` of TPC-H `lineitem`, all 16 columns, with `engine-bench dist --write-to` at 10 slots per host and 40 GB heaps. After each write, the table's rows are checked against the source by count and by each column's count, extremes, and sum. Times are medians of 2 or 3 runs after a warm-up. The two hosts are spark1 and spark2, with their own copies of the source file.
@@ -607,7 +757,7 @@ The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#sca
 Trino 484 on the same instance types, S3 files, and day (2026-12-24) as [SF1000 on S3 with cloud workers](#sf1000-on-s3-with-cloud-workers).
 
 - Setup: a coordinator that runs no tasks (r8g.2xlarge, 48 GB heap) and r8gd.8xlarge workers with 192 GB heaps, `query.max-memory-per-node=120GB`, and spilling on (almost nothing was written to disk). The Hive connector with Trino's native S3 file system and a file metastore, external tables over the Parquet folders, and otherwise default settings. `ANALYZE` on every table took 241 s on 2 workers and isn't in the times.
-- Runs: each TPC-H query twice in a row, cold and then warm, and each TPC-DS query once. Times are Trino's own elapsed times. One Trino cluster ran everything, so its code was compiled before TPC-DS began, while Wvlet's workers started anew for each suite. Wvlet's build is from before #3793, which keeps the footers of large S3 tables across queries.
+- Runs: each TPC-H query twice in a row, cold and then warm, and each TPC-DS query once. Times are Trino's own elapsed times. One Trino cluster ran everything, so its code was compiled before TPC-DS began, while Wvlet's workers started anew for each suite. Wvlet's build is from before #3793, which keeps the footers of large S3 tables across queries. [With it](#sf1000-on-s3-with-the-footer-cache), Wvlet's 2-worker runs are faster than in this table.
 - Texts: ten TPC-DS queries needed Trino's dialect: `DATE` literals (q16, q32, q58, q83, q92, q94, q95), an interval for `d_date + 5` (q72), and `lochierarchy` instead of repeated `grouping(...)` in ORDER BY (q70, q86).
 - Rows: no query failed. All 22 TPC-H and 95 TPC-DS results match DuckDB's, some with decimals rounded to the type's scale. q06, q44, q49, and q58 differ, because Trino rounds decimal averages and ratios before it compares, ranks, or multiplies them. For q06 a separate check confirms that the rounded average lets three fewer items pass the filter; for the other three the cause is read from their differences.
 
