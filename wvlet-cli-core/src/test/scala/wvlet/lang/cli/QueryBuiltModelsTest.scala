@@ -1,6 +1,9 @@
 package wvlet.lang.cli
 
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.lstore.CatalogOp
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.lstore.CommitResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuilder
 import wvlet.lang.runner.PlanScriptRunner
@@ -287,10 +290,14 @@ class QueryBuiltModelsTest extends UniTest:
     p.build()
     p.write("orders.csv", "customer,amount\nc,9\n")
     p.run(
-      "import 'target/lstore/main' as b; call b.set_retention(days: 0, versions: 1); " +
-        "from [[1]] as t(x) save to b.other; from [[2]] as t(x) save to b.other; " +
-        "call b.expire(); call b.compact_catalog()"
+      "import 'target/lstore/main' as b; " +
+        "from [[1]] as t(x) save to b.other; from [[2]] as t(x) save to b.other"
     )
+    // Expiry moves the horizon only once it can delete log files, which are kept for days
+    val catalog = LogWarehouse.openOrCreate(s"${p.dir}/target/lstore/main")
+    catalog.commit(Seq(CatalogOp.SetHorizon(catalog.head))) shouldBe
+      CommitResult.Committed(catalog.head)
+    p.run("import 'target/lstore/main' as b; call b.compact_catalog()")
     val r = p.run("from totals")
     r.rows shouldBe List("a,3", "b,3")
     r.err shouldContain "Read built table totals (build time unknown)"
