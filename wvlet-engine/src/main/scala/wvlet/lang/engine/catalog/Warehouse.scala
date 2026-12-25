@@ -81,6 +81,13 @@ trait Warehouse:
   ): WarehouseTable = append(key, schema, batches)
 
   /**
+    * A statement of a transaction block changed no row of table `key`, whose [[parts]] it read. A
+    * warehouse that commits blocks makes the block conflict with a concurrent write that may add a
+    * row the statement would have changed. `filter` is as in [[replaceFiles]]
+    */
+  def changedNothing(key: String, filter: Option[ParquetFilter]): Unit = ()
+
+  /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
     * one commit: a copy-on-write update or delete. `filter` is implied by the rows the statement
     * changes; a warehouse that knows the statistics of its files may let a concurrent write of

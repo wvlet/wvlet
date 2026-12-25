@@ -1131,6 +1131,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           Some(part.filePath -> onPart.execute(Filter(scan, keepRows(cond), NoSpan)).batches)
       }
       if touched.isEmpty then
+        wh(name).changedNothing(name, filter)
         table
       else
         register(
@@ -1368,6 +1369,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               Nil
           checkConstraints(name, schema, untouched ++ written, notNullOf = written)
           if touched.isEmpty && inserted.isEmpty then
+            if allRows || keySet.nonEmpty then
+              wh(name).changedNothing(name, catalogFilter)
             table
           else if touched.isEmpty then
             register(wh(name).insertUnmatched(name, schema, written, catalogFilter))

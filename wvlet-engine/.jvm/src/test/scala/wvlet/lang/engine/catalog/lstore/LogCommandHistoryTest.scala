@@ -869,6 +869,7 @@ object LogCommandHistoryTest:
             else
               ""
           }"
+      val start     = b.head
       var applied   = false
       var disturbed = false
       inside.foreach { body =>
@@ -903,9 +904,12 @@ object LogCommandHistoryTest:
                 Some(c)
             ) || applied
           if !applied then
-            val st = b.latest
-            c.effect(b.head, st).tables.view.mapValues(_.content).toMap shouldBeSame
-              st.tables.view.mapValues(_.content).toMap
+            // It read one version, and other sessions may have committed after it
+            def contents(st: State) = st.tables.view.mapValues(_.content).toMap
+            def changed(v: Long) = contents(c.effect(v, b.versions(v))) -> contents(b.versions(v))
+            if !(start to b.head).exists(v => changed(v)._1 == changed(v)._2) then
+              val (now, before) = changed(b.head)
+              now shouldBeSame before
           c.then_()
           stats.commit(c.kind)
           trace +=

@@ -17,6 +17,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.engine.TableWriter
@@ -149,6 +150,81 @@ class LogConcurrentCommandsTest extends UniTest:
         contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L, 9L -> 90L)
     }
   }
+
+  private def scan(name: String): Relation =
+    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
+
+  // In one block, deletes the rows of `t` with key 2, and appends a row to `u`
+  private def deleteInBlock(w: LogWarehouse, merge: Boolean): Unit =
+    w.beginTransaction()
+    var done = false
+    try
+      val engine = WvletEngine()
+      w.tables.foreach(engine.catalog.register)
+      engine.catalog.register(MemTable("src", schema, batches(2L -> 0L)))
+      val writer = TableWriter(engine, n => Option.when(n != "src")(w))
+      if merge then
+        val clause    = MergeClause(MergeKind.Matched, None, MergeAction.Delete, NoSpan)
+        given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
+        writer.mergeInto("t", "t", scan("src"), Seq("k"), Seq(clause))
+      else
+        val cond = Eq(UnquotedIdentifier("k", NoSpan), LongLiteral(2, "2", NoSpan), NoSpan)
+        writer.delete("t", Filter(scan("t"), cond, NoSpan))
+      w.append("u", schema, batches(0L -> 0L))
+      done = true
+    finally
+      w.endTransaction(publish = done)
+
+  private def twoTables(w: LogWarehouse): Unit =
+    w.replace("t", schema, batches(1L -> 10L))
+    w.replace("u", schema, Nil)
+    ()
+
+  for merge <- Seq(false, true) do
+    val statement =
+      if merge then
+        "merge"
+      else
+        "delete"
+
+    test(
+      s"should conflict when a block's ${statement} matched no row and another command added one"
+    ) {
+      var conflicts = 0
+      interrupted(twoTables)(deleteInBlock(_, merge)) { w =>
+        w.append("t", schema, batches(2L -> 20L))
+        ()
+      } { (w, failure) =>
+        failure match
+          case Some(e) =>
+            conflicts += 1
+            e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+            contentOf(w.table("u")) shouldBe Nil
+          case None =>
+            // The version the block committed at has no row that the statement deletes
+            val at = (3L to w.catalog.head)
+              .find(v => contentOf(w.tableAtVersion("u", v, "u")).nonEmpty)
+              .get
+            contentOf(w.tableAtVersion("t", at, "t")) shouldBe Seq(1L -> 10L)
+      }
+      conflicts > 0 shouldBe true
+    }
+
+    test(
+      s"should not conflict when another command added rows a block's ${statement} can't match"
+    ) {
+      interrupted(twoTables)(deleteInBlock(_, merge)) { w =>
+        w.append("t", schema, batches(9L -> 90L))
+        ()
+      } { (w, failure) =>
+        failure shouldBe None
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 9L -> 90L)
+        contentOf(w.table("u")) shouldBe Seq(0L -> 0L)
+      }
+    }
+
+  end for
 
   test("should restore the version it names while the table changes") {
     var restored = Seq.empty[(Long, Long)]

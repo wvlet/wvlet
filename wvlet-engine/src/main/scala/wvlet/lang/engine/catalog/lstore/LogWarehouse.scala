@@ -3552,6 +3552,17 @@ class LogWarehouse(
         )
     }
 
+  override def changedNothing(key: String, filter: Option[ParquetFilter]): Unit =
+    val open = synchronized(staged)
+    open.foreach { tx =>
+      val view    = tx.overlay
+      val (id, _) = require(view, key)
+      tx.stage(
+        Nil,
+        Seq(CatalogCondition.NoMatchingFileSince(tx.ref(id), tx.base, rangesOf(filter, view, id)))
+      )
+    }
+
   // The version the parts of table `key` were listed at: the block's base inside a transaction
   private def listedBase(key: String): Long = synchronized(
     staged.fold(listedAt.getOrElse(key.toLowerCase, pinned))(_.base)
