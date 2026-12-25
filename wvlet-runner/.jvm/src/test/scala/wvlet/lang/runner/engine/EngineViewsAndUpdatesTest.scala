@@ -128,6 +128,15 @@ class EngineViewsAndUpdatesTest extends UniTest:
     }
   }
 
+  test("read a CTE in another letter case than its definition, next to a declared table") {
+    withSession(items) { db =>
+      db.rows("""table items in wvlet.main = { id: int }
+          |
+          |with Items as { from [[7]] as t(id) }
+          |from items""".stripMargin) shouldBe List(List("7"))
+    }
+  }
+
   test("keep a view's columns and its models") {
     withSession(
       items,
