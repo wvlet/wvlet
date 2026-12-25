@@ -16,6 +16,7 @@ package wvlet.lang.compiler
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
 import wvlet.lang.compiler.analyzer.DependencyDAG
@@ -57,6 +58,15 @@ case class CompilationUnit(
   export sourceFile.isWv
   export sourceFile.relativeFilePath
   export sourceFile.fileName
+
+  /**
+    * Compile the statements without a syntax error, and keep the errors in [[syntaxErrors]]. For
+    * editors only: such a unit must not run
+    */
+  var keepsIntactStatements: Boolean = false
+
+  /** The syntax errors of a unit that keeps its intact statements */
+  var syntaxErrors: List[WvletLangException] = Nil
 
   // Untyped plan tree
   var unresolvedPlan: LogicalPlan = LogicalPlan.empty
@@ -204,6 +214,7 @@ case class CompilationUnit(
     // accumulates via enter(), so keeping it would duplicate symbols across incremental
     // compilation runs
     unresolvedPlan = LogicalPlan.empty
+    syntaxErrors = Nil
     resolvedPlan = LogicalPlan.empty
     modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
@@ -304,7 +315,14 @@ object CompilationUnit extends LogSupport:
   val empty: CompilationUnit = CompilationUnit(NoSourceFile)
 
   def fromWvletString(text: String) = CompilationUnit(SourceFile.fromWvletString(text))
-  def fromSqlString(text: String)   = CompilationUnit(SourceFile.fromSqlString(text))
+
+  /** The text of a Wvlet file in an editor, which may have syntax errors */
+  def ofEditor(text: String): CompilationUnit =
+    val unit = fromWvletString(text)
+    unit.keepsIntactStatements = true
+    unit
+
+  def fromSqlString(text: String) = CompilationUnit(SourceFile.fromSqlString(text))
 
   /** A unit declaring functions that a host application registered, as `def … = native` */
   def ofHostFunctions(text: String) = CompilationUnit(

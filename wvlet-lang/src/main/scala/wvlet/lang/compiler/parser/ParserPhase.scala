@@ -28,7 +28,12 @@ import wvlet.uni.log.LogSupport
 object ParserPhase extends Phase("parser") with LogSupport:
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    unit.unresolvedPlan = parse(unit, context)
+    if unit.keepsIntactStatements then
+      val parsed = parseIntact(unit)
+      unit.syntaxErrors = parsed.syntaxErrors
+      unit.unresolvedPlan = parsed.plan
+    else
+      unit.unresolvedPlan = parse(unit, context)
     unit
 
   def parse(compileUnit: CompilationUnit, ctx: Context): LogicalPlan =
@@ -42,28 +47,40 @@ object ParserPhase extends Phase("parser") with LogSupport:
     )
     plan
 
+  // An editor shows more, but not thousands for a file in another language
+  private val maxErrorsInEditor = 100
+
   /**
-    * Just parse the given CompilationUnit and return an unresolved LogicalPlan
+    * Read the statements without a syntax error, for editors, whose text is often half-written. Its
+    * plan must not run: it lacks the statements with errors. To run or convert a text, or to find
+    * whether it is valid, use [[parseOnly]]
+    */
+  def parseIntact(unit: CompilationUnit): ParsedText = parseText(
+    unit,
+    isContextUnit = true,
+    maxErrorsInEditor
+  )
+
+  /**
+    * Just parse the given CompilationUnit and return an unresolved LogicalPlan. Fails if the text
+    * has a syntax error, with the first few errors in the message
     * @param compilationUnit
     * @param isContextUnit
     * @return
     */
   def parseOnly(compilationUnit: CompilationUnit, isContextUnit: Boolean = true): LogicalPlan =
-    val plan =
-      if compilationUnit.sourceFile.isSQL then
-        val p = SqlParser(unit = compilationUnit, isContextUnit = isContextUnit)
-        p.parse()
-      else if compilationUnit.sourceFile.isMarkdown then
-        val p   = MarkdownParser(unit = compilationUnit)
-        val doc = p.parse()
-        // Wrap MarkdownDocument (Expression) in MarkdownPlan (LogicalPlan)
-        MarkdownPlan(doc, doc.span)
-      else if compilationUnit.sourceFile.isWv then
-        val p = WvletParser(unit = compilationUnit, isContextUnit = isContextUnit)
-        p.parse()
-      else
-        LogicalPlan.empty
+    parseText(compilationUnit, isContextUnit, ParsedText.maxErrorsInMessage).planOrThrow
 
-    plan
+  private def parseText(unit: CompilationUnit, isContextUnit: Boolean, maxErrors: Int): ParsedText =
+    if unit.sourceFile.isSQL then
+      SqlParser(unit, isContextUnit).parse(maxErrors)
+    else if unit.sourceFile.isMarkdown then
+      val doc = MarkdownParser(unit).parse()
+      // Wrap MarkdownDocument (Expression) in MarkdownPlan (LogicalPlan)
+      ParsedText(MarkdownPlan(doc, doc.span), Nil)
+    else if unit.sourceFile.isWv then
+      WvletParser(unit, isContextUnit).parse(maxErrors)
+    else
+      ParsedText(LogicalPlan.empty, Nil)
 
 end ParserPhase

@@ -166,4 +166,23 @@ describe('WvletJS.setWorkspacePath', () => {
     );
     expect([unexpected[0].column, unexpected[0].endColumn]).toEqual([25, 31]);
   });
+
+  it('reports every syntax error and keeps the outline', () => {
+    const src = [
+      'model a = {',
+      '  from sales.orders',
+      '}',
+      'from a group status',
+      'model b = {',
+      '  from sales.orders',
+      '  where status =',
+      '}',
+      'from unknown_because_b_is_broken',
+      'val c = 1',
+    ].join('\n');
+    const diagnostics: LspDiagnostic[] = JSON.parse(WvletJS.analyzeDiagnostics(src));
+    expect(diagnostics.map((d) => d.line)).toEqual([4, 8]);
+    const symbols: { name: string }[] = JSON.parse(WvletJS.getDocumentSymbols(src));
+    expect(symbols.map((s) => s.name)).toEqual(['a', 'c']);
+  });
 });
