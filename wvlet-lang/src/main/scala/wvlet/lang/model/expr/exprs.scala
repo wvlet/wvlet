@@ -16,6 +16,7 @@ package wvlet.lang.model.expr
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.parser.SqlToken
+import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TermName
@@ -138,16 +139,27 @@ sealed trait NameExpr extends Expression:
     }
     .mkString(".")
 
-  def toWvletAttributeName: String = nameParts
-    .map { s =>
-      if s.startsWith("`") && s.endsWith("`") then
-        s
-      else if requiresQuotation(s) then
-        s"""`${s}`"""
+  /** The name in Wvlet, with the parts that need it in backquotes */
+  def toWvletAttributeName: String =
+    // Only a leading name can be confused with a keyword: `agg` starts an operator, x.agg doesn't
+    val head = nameParts.head
+    val name =
+      if NameExpr.isWvletReserved(head) then
+        s"`${head}`"
       else
-        s
-    }
-    .mkString(".")
+        wvletMemberName(head)
+    (name :: nameParts.tail.map(wvletMemberName)).mkString(".")
+
+  /** The name in Wvlet as it is written after a dot */
+  def toWvletMemberName: String = nameParts.map(wvletMemberName).mkString(".")
+
+  private def wvletMemberName(s: String): String =
+    if s.startsWith("`") && s.endsWith("`") then
+      s
+    else if requiresQuotation(s) then
+      s"`${s}`"
+    else
+      s
 
 end NameExpr
 
@@ -186,6 +198,11 @@ object NameExpr:
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
 
+  private val wvletReservedWords = WvletToken.keywords.filter(_.isReservedKeyword).map(_.str).toSet
+
+  /** Whether the name is a reserved word of Wvlet, which are all in lower case */
+  def isWvletReserved(s: String): Boolean = wvletReservedWords.contains(s)
+
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
 
@@ -201,6 +218,8 @@ object NameExpr:
 
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
+
+end NameExpr
 
 case class Wildcard(span: Span) extends LeafExpression with Identifier:
   override def unquotedValue: String = "*"
@@ -249,6 +268,7 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
 sealed trait Identifier extends QualifiedName with LeafExpression:
   override def qualifier: Expression   = NameExpr.EmptyName
   override def nameParts: List[String] = List(unquotedValue)
+  override def fullName: String        = unquotedValue
 
   // Unquoted value
   def unquotedValue: String

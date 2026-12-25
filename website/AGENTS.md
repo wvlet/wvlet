@@ -14,3 +14,16 @@ A docs-only PR targets `main`, which deploys the site when it is merged. Docs of
 - **A new engine or way to run Wvlet** gets a row in the table of `docs/engines/index.md` and a page under "Run Wvlet Anywhere" in `sidebars.ts`.
 
 Pages under `docs/development/` are for contributors and may describe internals. Benchmark pages report the setup behind their numbers.
+
+## The book
+
+`docs/book/` is *The Wvlet Book*, which newcomers read from the first chapter to the last. Chapters teach the common uses and link to the reference pages for options and limits. Don't remove text from a reference page because a chapter covers the same topic. The rules above apply, except that a chapter follows its teaching order instead of leading with the outcome.
+
+- **Teach one mental model per chapter.** Open with the question the chapter answers, and state the model as a literal rule, such as "each line takes a table and returns a table". Use the rule to explain each operator. End with a `## Summary`.
+- **Pick the mode first.** A project chapter is a tutorial. Each step has a visible result, the text says what readers see, and an explanation is one clause and a link. A concept chapter explains why the rules exist.
+- **Use only what earlier chapters taught.** A project chapter can use an operator early if it links to the operator's page.
+- **Start with the shortest example.** Then change one thing at a time. Show a query that fails, with its real error message, and explain the error with the chapter's model.
+- **Copy output, errors, and numbers from a real run.** Use `tpch.tiny.*` in projects. Use an inline `val` table of a few rows when readers must see every row. Use neutral names such as `mydb` and `dev`.
+- **Write literally.** Talk to the reader as "you". Avoid metaphors, "let's", and colons in the middle of a sentence. Code doesn't see, know, or want anything.
+- **Follow the Rust book's format.** Use Title Case headings that state a point, *italics* for a new term, function names without parentheses, and relative links between chapters. Put the file name of an example in `title=`. Use `bash` fences for command output and error messages, and keep code lines under 80 characters.
+- **List a new chapter** in `bookSidebar` in `sidebars.ts` and on the introduction page. Don't add placeholder pages.

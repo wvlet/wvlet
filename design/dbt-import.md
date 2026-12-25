@@ -5,7 +5,9 @@
 ## Contract
 
 - Convert only what has one systematic translation; leave the rest to an AI agent guided by the skill's [`references/dbt-migration.md`](../plugins/wvlet/skills/wvlet/references/dbt-migration.md). Don't widen the Jinja subset or render `dbt_utils` macros: make the TODO easier to resolve instead.
-- Never drop anything silently. A model, seed, or test that can't be converted is written as a `TODO(dbt)` comment with the original code, the model definition to write (`-- Rewrite as:`), the relations it references (`-- Reads:`), and the guide's name, and listed under TODO in `dbt-import-report.md`. A conversion that changes meaning (a removed `is_incremental()` block, a dropped config, a `severity: warn` test that now fails the run) is listed under Notes.
+- Never drop anything silently. A model, seed, or test that can't be converted is written as a `TODO(dbt)` comment with the original code, the model definition to write (`-- Rewrite as:`), the relations it references (`-- Reads:`), and the guide's name, and listed under TODO in `dbt-import-report.md`. A conversion that changes meaning (a removed `is_incremental()` block, a `severity: warn` test that now fails the run) and everything left out are listed under Notes.
+- The importer lists the keys it converts (`modelConfigs`, `resourceKeys`, `sourceKeys`, `projectKeys`, and the others next to them in `DbtImporter`), and notes any other key with a value: descriptions, tags, hooks, freshness, exposures, analyses, packages, and dbt features added later. When a key gets a conversion, add it to its set. Don't add a list of ignored keys.
+- A snapshot, from a `{% snapshot %}` block or a YAML file, is a TODO in `snapshots/<name>.wv`, and so are the models that read it.
 - Never guess. The Jinja subset in [`DbtJinja`](../wvlet-lang/src/main/scala/wvlet/lang/dbt/DbtJinja.scala) throws `DbtUnsupportedException` for any name, statement, filter, or method it doesn't know. Add a construct only with a rendering that matches dbt's output.
 - Every written model and test file parses as Wvlet: the converter re-parses its output and turns a failure into a TODO, so a `WvletGenerator` gap shows in the report, not as a broken project.
 - `is_incremental()` is `false` and `this` is unavailable outside such a block, since a Wvlet incremental model equals its full rebuild. The rendered model is therefore dbt's full-refresh SQL.
@@ -15,7 +17,7 @@
 
 ## Output layout
 
-- `dbt_project.wv` at the root, models in `models/`, seeds in `seeds/`, tests in `tests/`, all flat. dbt's nested model folders are not mirrored; the compiler reads nested folders only in a project with a `wvlet.json` (`SourceFolders.listWorkFolder`).
+- `dbt_project.wv` at the root, models in `models/`, seeds in `seeds/`, tests in `tests/`, snapshots in `snapshots/`, all flat. dbt's nested model folders are not mirrored; the compiler reads nested folders only in a project with a `wvlet.json` (`SourceFolders.listWorkFolder`).
 - Never write `.sql` files into the output: the compiler reads them as queries.
 
 ## Gates

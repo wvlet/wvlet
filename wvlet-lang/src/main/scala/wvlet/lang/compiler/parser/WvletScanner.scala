@@ -49,6 +49,11 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       case _ =>
         false
 
+  // The last result of peekAhead, the offset it starts from, and the region there
+  private var peeked: Array[TokenData[WvletToken]] = Array.empty
+  private var peekedFrom: Int                      = -1
+  private var peekedRegion: Region                 = currentRegion
+
   /**
     * Peek ahead multiple tokens without consuming them. Returns an array of the next n tokens for
     * lookahead purposes. This creates a temporary scanner starting from the next token position.
@@ -56,10 +61,20 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
   def peekAhead(maxTokens: Int = 20): Array[TokenData[WvletToken]] =
     // Use next.offset if available (after lookAhead was called), otherwise use current.offset
     val startPos =
-      if next.token != WvletToken.EMPTY then
+      if next.token ne WvletToken.EMPTY then
         next.offset
       else
         current.offset
+    if peekedFrom != startPos || (peekedRegion ne tokenRegion) || peeked.length < maxTokens then
+      peeked = scanAhead(startPos, maxTokens)
+      peekedFrom = startPos
+      peekedRegion = tokenRegion
+    if peeked.length <= maxTokens then
+      peeked
+    else
+      peeked.take(maxTokens)
+
+  private def scanAhead(startPos: Int, maxTokens: Int): Array[TokenData[WvletToken]] =
     val tempScanner = WvletScanner(
       sourceFile,
       // An error ahead is reported when the parser reads that far
@@ -68,7 +83,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
     tempScanner.currentRegion = tokenRegion
     val tokens = Array.newBuilder[TokenData[WvletToken]]
     var count  = 0
-    while count < maxTokens && tempScanner.currentToken.token != WvletToken.EOF do
+    while count < maxTokens && (tempScanner.current.token ne WvletToken.EOF) do
       tokens += tempScanner.nextToken()
       count += 1
     tokens.result()
@@ -82,7 +97,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   override protected def getNextToken(lastToken: WvletToken): Unit =
     // If the next token is already set, use it, otherwise fetch the next token
-    if next.token == WvletToken.EMPTY then
+    if next.token eq WvletToken.EMPTY then
       current.lastOffset = lastCharOffset
       tokenRegion = currentRegion
       currentRegion match

@@ -23,7 +23,6 @@ import wvlet.lang.compiler.parser.Tokens.*
 import wvlet.uni.util.ULID
 
 import java.util.concurrent.atomic.AtomicBoolean
-import scala.collection.mutable.ArrayBuffer
 
 object SourceFile:
   object NoSourceFile extends SourceFile(EmptyFile)
@@ -98,23 +97,23 @@ class SourceFile(val file: VirtualFile):
   def length: Int = getContent.length
 
   private def computeLineIndexes: Array[Int] =
-    val txt = content
-    val buf = new ArrayBuffer[Int]
-    buf += 0
-    var i = 0
-    while i < txt.length do
-      val isLineBreak =
-        val ch = txt(i)
-        // CR LF
-        if ch == CR then
-          i + 1 == txt.length || content(i + 1) != LF
-        else
-          isLineBreakChar(ch)
-      if isLineBreak then
-        buf += i + 1
+    val txt  = content
+    val size = txt.length
+    // The first line, the lines after line breaks, and a sentinel for the lookup of a line's end
+    var lines = new Array[Int](size / 32 + 8)
+    var count = 1
+    var i     = 0
+    while i < size do
+      val ch = txt(i)
+      // All line breaks are control characters
+      if ch < ' ' && isLineBreakChar(ch) && !(ch == CR && i + 1 < size && txt(i + 1) == LF) then
+        if count + 1 >= lines.length then
+          lines = java.util.Arrays.copyOf(lines, lines.length * 2)
+        lines(count) = i + 1
+        count += 1
       i += 1
-    buf += txt.length + 1 // sentinel, so that findLine below works smoother
-    buf.toArray
+    lines(count) = size + 1
+    java.util.Arrays.copyOf(lines, count + 1)
 
   private def findLineIndex(offset: Int, hint: Int = -1): Int =
     ensureLoaded
