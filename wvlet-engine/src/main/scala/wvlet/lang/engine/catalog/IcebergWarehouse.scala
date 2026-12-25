@@ -334,6 +334,7 @@ class IcebergWarehouse(
         batches,
         replaced,
         properties,
+        IcebergRead.snapshotOf(own),
         beforeCommit = () => checkUnchanged(key, own)
       )
     }

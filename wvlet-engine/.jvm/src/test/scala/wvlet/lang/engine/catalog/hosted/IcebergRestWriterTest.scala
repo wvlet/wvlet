@@ -16,15 +16,20 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.iceberg.IcebergTableId
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
+import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
@@ -151,6 +156,41 @@ class IcebergRestWriterTest extends UniTest:
       c.columns("sales", "t").get.names shouldBe Seq("id")
       idsOf(c) shouldBe Seq(2L)
     }
+  }
+
+  test("should conflict when another writer appends before a commit that changes the columns") {
+    fresh()
+    withCatalog() { c =>
+      c.writer.replace("sales", "t", columns, rows(1L -> "a"))
+      val reads =
+        c.find("sales", "t", "lake.sales.t")
+          .collect { case t: HostedTable =>
+            t.read
+          }
+          .toSeq
+      val ids   = Schema(columns.fields.take(1))
+      val batch = rows(3L -> "c").map(b => Batch(b.columns.take(1), b.size))
+      fake.beforeCommit =
+        () => withCatalog()(_.writer.append("sales", "t", columns, rows(2L -> "b")))
+      fails(StatusCode.COMMIT_CONFLICT)(c.writer.replace("sales", "t", ids, batch, reads))
+      idsOf(c) shouldBe Seq(1L, 2L)
+      c.columns("sales", "t").get.names shouldBe columns.names
+    }
+  }
+
+  // Not only by reading the table again, which may fail
+  test("should call a snapshot conflict from uni a commit conflict") {
+    val root     = java.nio.file.Files.createTempDirectory("iceberg-conflict").toString
+    val conflict = intercept[IcebergSnapshotConflict](
+      Iceberg.newFileCommit(
+        root,
+        DataFileWriter.parquetSchemaOf(columns),
+        IcebergWriter.optionsOf(ParquetWriteMode.Overwrite).withExpectedSnapshot(Some(1L))
+      )
+    )
+    fails(StatusCode.COMMIT_CONFLICT)(
+      CatalogRequests("Iceberg REST catalog").explained("write table t")(throw conflict)
+    ) shouldContain "write table t"
   }
 
   test("should not replace a table that another writer creates first") {

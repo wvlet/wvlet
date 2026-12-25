@@ -20,6 +20,7 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.ParquetException
 
 /**
@@ -52,6 +53,12 @@ private[engine] class CatalogRequests(val kind: String, secrets: Seq[String] = N
     catch
       case e: CloudException =>
         throw errorOf(what, e)
+      case _: IcebergSnapshotConflict =>
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"Failed to ${what}: another command changed the table after this one read it: run this one again"
+          )
       case e: (ParquetException | IllegalArgumentException) =>
         throw StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Failed to ${what}: ${shown(e)}")
       case e: WvletLangException =>

@@ -56,6 +56,9 @@ private[hosted] class IcebergRestReads(
             s"Another command changed table ${name} after this one read it: run this one again"
           )
 
+  /** The snapshot that a commit replacing every row must find, when it is made from the rows */
+  def snapshot: Option[Option[Long]] = own.headOption.map(_.snapshotId)
+
   /**
     * The files that the write replaces, when it is made from the table's rows and keeps its
     * columns. [[check]] must follow, as the table may be a newer one
