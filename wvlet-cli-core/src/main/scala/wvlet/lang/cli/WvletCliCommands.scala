@@ -172,7 +172,8 @@ trait WvletCliCommands extends LogSupport:
         result,
         profile,
         elapsedMillis = System.currentTimeMillis() - startedAt,
-        options = opt.sharedArgs ++ udf.args
+        options = opt.sharedArgs ++ udf.args,
+        root = opt.root
       )
       println(report.toText)
       if result.hasError then

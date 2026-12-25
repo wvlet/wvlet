@@ -669,17 +669,17 @@ class FlowExecutor(
     // The rows of a stage's materialized table, when its engine can tell them cheaply. Test stage
     // runners have no table to count, and stages saving to their own target count only in a build
     def rowsOf(ls: FlowLowering.LoweredStage): Option[Long] =
-      val table =
-        ls.body match
-          case Some(s: Save) =>
-            Option.when(forBuild && s.isForTable && !s.isInstanceOf[CreateView])(s.targetName)
-          case _ =>
-            Some(tableFor(ls.name))
       if stageRunner.isDefined || stageTests.contains(ls.name) then
         None
       else
         try
-          table.flatMap(engineFor(ls).rowCount)
+          ls.body match
+            case Some(s: Save) if forBuild && s.isForTable && !s.isInstanceOf[CreateView] =>
+              engineFor(ls).savedRowCount(s.targetName)
+            case Some(_: Save) =>
+              None
+            case _ =>
+              engineFor(ls).rowCount(tableFor(ls.name))
         catch
           case NonFatal(e) =>
             debug(s"Failed to count the rows of stage ${ls.name}: ${e.getMessage}")

@@ -20,6 +20,8 @@ import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.plan.*
 
+import scala.util.matching.Regex
+
 /**
   * A data test that `wvlet build` runs on the rows it built
   *
@@ -115,7 +117,12 @@ object ModelTests:
     .map((c, q) =>
       testOf(c.name, List(c.model.name.name), unit, q, graph).copy(rowsQuery =
         // Plain names need no quotes, which a shell reads
-        Some(QuotedName.replaceAllIn(rowsQueryOf(unit, q), m => unquoted(m.group(1))))
+        Some(
+          QuotedName.replaceAllIn(
+            rowsQueryOf(unit, q),
+            m => Regex.quoteReplacement(unquoted(m.group(1)))
+          )
+        )
       )
     )
 
@@ -275,9 +282,7 @@ object ModelTests:
       val c = line.charAt(i)
       quote match
         case Some(q) =>
-          if c == '\\' then
-            i += 1
-          else if c == q then
+          if c == q then
             quote = None
         case None =>
           if c == '\'' || c == '"' || c == '`' then

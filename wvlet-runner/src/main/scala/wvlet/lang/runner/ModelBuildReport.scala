@@ -9,7 +9,6 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.pipeline.BuildModel
 import wvlet.lang.compiler.pipeline.ModelTest
 import wvlet.lang.compiler.pipeline.RefreshAction
-import wvlet.lang.compiler.pipeline.SnapshotModel
 import wvlet.lang.runner.engine.WvletEngineSession
 
 /**
@@ -20,13 +19,16 @@ import wvlet.lang.runner.engine.WvletEngineSession
   *   The time of the whole command
   * @param options
   *   The options of the build that a command on the same project and engine needs
+  * @param root
+  *   The folder of the project that the build found
   */
 class ModelBuildReport(
     plan: ModelBuildPlan,
     result: FlowExecutionResult,
     profile: Profile,
     elapsedMillis: Long,
-    options: List[String] = Nil
+    options: List[String] = Nil,
+    root: String = "."
 ):
   import ModelBuildReport.*
 
@@ -180,20 +182,27 @@ class ModelBuildReport(
       t.upstreams.forall(m => engineOf(m).name == profile.defaultEngine.name) && t.engine.isEmpty
     val c         = profile.defaultEngine
     val published = isPersistent(c) && !(result.hasError && t.upstreams.exists(isStaged))
-    // A model's query has no columns of the history that a snapshot keeps
-    val needsHistory =
-      !published && t.upstreams.exists(_.spec.isSnapshot) &&
-        t.rowsQuery.forall(q => HistoryColumns.exists(q.contains))
+    // The query of a snapshot has only the current rows, not the history that the test read
+    val needsHistory = !published && t.upstreams.exists(_.spec.isSnapshot)
     Option.when(onDefaultEngine && !needsHistory) {
-      val flags =
-        Option.unless(published)("--inline").toList ++
-          // A box shows only the first rows
-          Option.when(r.rows.exists(_ > BoxRows))(List("--format", "csv")).toList.flatten
+      val flags = Option.unless(published)("--inline").toList
       t.rowsQuery match
         case Some(q) =>
-          commandOf("run", flags :+ q)
+          // A box shows only the first rows
+          val format =
+            if r.rows.exists(_ > BoxRows) then
+              List("--format", "csv")
+            else
+              Nil
+          commandOf("run", flags ++ format :+ q)
         case None =>
-          commandOf("run", flags ++ List("-f", t.name.replaceFirst(":[0-9]+$", "")))
+          // `-f` is a path in the folder of `-w`
+          val folder =
+            if root == "." || options.contains("-w") then
+              Nil
+            else
+              List("-w", root)
+          commandOf("run", folder ++ flags ++ List("-f", t.name.replaceFirst(":[0-9]+$", "")))
     }
 
   private def commandOf(command: String, args: List[String]): String =
@@ -204,9 +213,8 @@ end ModelBuildReport
 object ModelBuildReport:
 
   // How many names a line lists
-  private val MaxNames       = 10
-  private val BoxRows        = 40
-  private val HistoryColumns = List(SnapshotModel.ValidFrom, SnapshotModel.ValidTo)
+  private val MaxNames = 10
+  private val BoxRows  = 40
 
   private def isUnchanged(r: StageResult): Boolean = r
     .action

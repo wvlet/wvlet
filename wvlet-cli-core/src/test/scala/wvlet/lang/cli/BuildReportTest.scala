@@ -184,6 +184,51 @@ class BuildReportTest extends UniTest:
     cli(shellArgs(command).tail*).out.linesIterator.size shouldBe 51
   }
 
+  test("keep the names and the conditions of a test in its command") {
+    val p = Project(
+      "m.wv" -> """type price_row = {
+          |  `a$1`: int not null
+          |  `order`: int not null
+          |}
+          |
+          |model prices extends price_row with { materialized: 'table' } = {
+          |  from [[null, 1, 'C:\\'], [2, null, 'b']] as t(`a$1`, `order`, path)
+          |}
+          |""".stripMargin,
+      "t.wv" -> """from prices
+          |where path = 'C:\\' -- the root
+          |where `order` = 1
+          |test _.size should be 0
+          |""".stripMargin
+    )
+    val commands = p.build().commands
+    commands.size shouldBe 3
+    commands.exists(_.contains("the root")) shouldBe false
+    commands.map(rowsOf(_).size) shouldBe List(1, 1, 1)
+  }
+
+  test("print no command for a history that wasn't published") {
+    val p = Project(
+      "rows.csv" -> "id,status\n1,new\n",
+      "h.wv"     -> """type h_key = {
+          |  id: int primary key
+          |}
+          |
+          |model history extends h_key with { materialized: 'snapshot' } = {
+          |  from 'rows.csv'
+          |}
+          |""".stripMargin,
+      "t.wv" ->
+        "from history\ngroup by id\nagg _.count as n\nwhere n > 1\ntest _.size should be 0\n"
+    )
+    p.build().failed shouldBe false
+    p.write("rows.csv", "id,status\n1,paid\n")
+    val r = p.build()
+    r.failed shouldBe true
+    r.out shouldContain "test t.wv:"
+    r.commands shouldBe Nil
+  }
+
   test("read the built table for the rows of a test that only warns") {
     val p = shop(badRows, ", test_severity: 'warn'")
     val r = p.build()
