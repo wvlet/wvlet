@@ -125,6 +125,34 @@ class LazyWorkspaceChunksTest extends UniTest:
     reads(follower, w) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0), w)
   }
 
+  test(
+    "should name the chunks again that a moved horizon takes nothing from, without loading them"
+  ) {
+    val (storage, c, w, first) = written()
+    // Two versions of `p04`: the horizon takes the first
+    put(c, w, 2, "p04")
+    val second   = c.compact().get.state.workspaces(w)
+    val writer   = LogCatalog.open(storage)
+    val follower = LogCatalog.open(storage)
+    writer.rootChunkPaths = 3
+    writer.commit(Seq(SetHorizon(writer.head)))
+    val third = writer.compact().get.state.workspaces(w)
+    third.map(_.segment.path).zip(second.map(_.segment.path)).map(_ == _) shouldBe
+      Seq(true, false, true, true)
+    unloaded(writer) shouldBe Seq("p00", "p06", "p09")
+    val pruned = LogCatalog.open(storage).relations
+    pruned.workspaceFiles.versions((w, "p04")).size shouldBe 1
+    pruned.pathChanges.versions((w, "p04")).size shouldBe 1
+    // A horizon that moves again takes nothing more, also from the versions still in memory
+    writer.commit(Seq(SetHorizon(writer.head)))
+    writer.compact().get.state.workspaces(w).map(_.segment) shouldBe third.map(_.segment)
+    follower.head
+    follower.followRootIfDue(0L, Long.MaxValue) shouldBe true
+    unloaded(follower) shouldBe Seq("p00", "p06", "p09")
+    follower.latest.entries(w).toSeq shouldBe writer.latest.entries(w).toSeq
+    LogCatalog.open(storage).latest.entries(w).toSeq shouldBe writer.latest.entries(w).toSeq
+  }
+
   test("should open every chunk at once with lstore_lazy_workspace_chunks off") {
     val (storage, _, w, _) = written()
     sys.props(wvlet.lang.engine.plan.OptimizerOptions.PropertyName) = "lstore_lazy_workspace_chunks"

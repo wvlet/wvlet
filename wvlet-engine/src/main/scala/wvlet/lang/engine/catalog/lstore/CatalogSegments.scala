@@ -623,16 +623,24 @@ object CatalogSegments:
       moved = prevFull.isEmpty,
       chunkCommits
     )
+    // What a horizon that moved since the previous root takes from its workspace chunks
+    val expired: Option[RowVersion[?] => Boolean] = prev
+      .filter(_ => prevFull.isEmpty)
+      .map { r =>
+        val before = RootPruning.of(relations, r.seq)
+        v => before.keep(v) && !pruning.keep(v)
+      }
     val workspaces = workspaceIds(relations).flatMap { w =>
-      val prevChunks = prevFull.flatMap(_._2.workspaces.get(w)).getOrElse(Nil)
+      val prevChunks = prev.flatMap(_.state.workspaces.get(w)).getOrElse(Nil)
       val written    = workspaceChunks(
         relations,
         w,
         prevChunks,
-        prevFull.fold(-1L)(_._1),
+        prev.fold(-1L)(_.seq),
         seq,
         database,
         pruning,
+        expired,
         chunkPaths
       )
       Option.when(written.nonEmpty)(w -> written)
@@ -821,12 +829,23 @@ object CatalogSegments:
     .loadedEntriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
     .map((k, vs) => k._2 -> vs)
 
+  // [[range]] without loading what it reads
+  private def peekedRange[R](
+      relation: LogRelation[(LogId, String), R],
+      w: LogId,
+      lo: Option[String],
+      hi: Option[String]
+  ): Iterator[(String, Seq[RowVersion[R]])] = relation
+    .peekEntriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
+    .map((k, vs) => k._2 -> vs)
+
   /**
-    * The chunks of workspace `w` in a root at `seq`. Chunk `i` of `prev` (the previous root's,
-    * under the same horizon, at `prevSeq`) owns the paths from its first path to the next chunk's,
-    * the first chunk also those before it and the last those after it. A chunk none of whose paths
-    * changed after `prevSeq` is reused; each run of changed ones is written again, cut into chunks
-    * of `chunkPaths` paths, the last merged into the one before when under half of that
+    * The chunks of workspace `w` in a root at `seq`. Chunk `i` of `prev` (the previous root's, at
+    * `prevSeq`) owns the paths from its first path to the next chunk's, the first chunk also those
+    * before it and the last those after it. A chunk none of whose paths changed after `prevSeq` and
+    * that has no version `expired` takes is reused, so that a process that follows the roots
+    * needn't read it; each run of changed ones is written again, cut into chunks of `chunkPaths`
+    * paths, the last merged into the one before when under half of that
     */
   private def workspaceChunks(
       relations: CatalogRelations,
@@ -836,6 +855,7 @@ object CatalogSegments:
       seq: Long,
       database: LogStorage,
       pruning: RootPruning,
+      expired: Option[RowVersion[?] => Boolean],
       chunkPaths: Int
   ): Seq[WorkspaceChunk] =
     def rewrite(lo: Option[String], hi: Option[String]): Seq[WorkspaceChunk] =
@@ -901,7 +921,11 @@ object CatalogSegments:
       val his                      = prev.tail.map(c => Some(c.first)) :+ None
       def touched(i: Int): Boolean =
         changedIn(loadedRange(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
-          changedIn(loadedRange(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
+          changedIn(loadedRange(relations.pathChanges, w, los(i), his(i)), prevSeq, seq) ||
+          expired.exists(gone =>
+            peekedRange(relations.workspaceFiles, w, los(i), his(i)).exists(_._2.exists(gone)) ||
+              peekedRange(relations.pathChanges, w, los(i), his(i)).exists(_._2.exists(gone))
+          )
       val marks = prev.indices.map(touched)
       val out   = Seq.newBuilder[WorkspaceChunk]
       var i     = 0
