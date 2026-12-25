@@ -259,6 +259,9 @@ class MissingColumnCheckTest extends UniTest:
       "from unknown_table as u\nselect u.upper",
       // A function of a schema, and a value that only the engine knows
       s"${values}select my_schema.clean(name) as c",
+      s"${values}select my_schema.trim(name) as c",
+      // A stage's name
+      "flow f = {\n  stage src = from [[1, 2]] as t(id, day)\n  stage out = from src | select src.day\n}",
       s"${values}select my_sequence.nextval as v"
     ).foreach(compile(_))
   }

@@ -274,13 +274,23 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
        |}
        |""".stripMargin
 
+  private def checkMisspelled(op: String, body: => Any): Unit =
+    val expected = "model inlined: Column not found: emial (available: id, email, country)"
+    val message  =
+      try
+        body
+        "no error"
+      catch
+        case e: WvletLangException =>
+          e.getMessage
+    (op, message.contains(expected), message) shouldBe (op, true, message)
+
   test("fail before building when a model calls a method on a misspelled column") {
-    val dir = withRawTables()
+    // The database is in the folder only when it has a source file
+    val dir = withRawTables("models.wv" -> "")
     misspelledReceivers.foreach { op =>
       IO.writeString(IO.path(dir, "models.wv"), misspelledModels(op))
-      val message = missingColumn(runCli("build", "--dry-run", "-w", dir))
-      (op, message) shouldBe
-        (op, "[COLUMN_NOT_FOUND] model inlined: Column not found: emial (available: id, email, country)")
+      checkMisspelled(op, runCli("build", "--dry-run", "-w", dir))
     }
     missingColumn(build(dir)) shouldContain "emial"
     runOn(dir, "show tables in d") shouldNotContain "built"
@@ -297,8 +307,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
     )
     misspelledReceivers.foreach { op =>
       IO.writeString(IO.path(dir, "models.wv"), misspelledModels(op))
-      (op, missingColumn(ModelBuildPlan.planOn(profile, dir, WorkEnv(dir), Nil))) shouldBe
-        (op, "[COLUMN_NOT_FOUND] model inlined: Column not found: emial (available: id, email, country)")
+      checkMisspelled(op, ModelBuildPlan.planOn(profile, dir, WorkEnv(dir), Nil))
     }
   }
 

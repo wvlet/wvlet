@@ -314,8 +314,15 @@ private[lang] object MissingColumnCheck:
       plan match
         case a: AliasedRelation =>
           relationNames += lower(a.alias)
+        case t: TableRef =>
+          // A stage of a flow, whose type has the names of its own input
+          relationNames ++= t.name.fullName.toLowerCase.split('.')
+        case f: FileScan =>
+          // DuckDB names a file's rows by its base name
+          relationNames += f.path.unquotedValue.split('/').last.takeWhile(_ != '.').toLowerCase
         case t: HasTableName =>
-          relationNames ++= (t.name.name :: t.name.schema.toList ++ t.name.catalog).map(_.toLowerCase)
+          relationNames ++=
+            (t.name.name :: t.name.schema.toList ++ t.name.catalog).map(_.toLowerCase)
         case _ =>
       plan match
         case w: WithQuery =>
@@ -341,6 +348,8 @@ private[lang] object MissingColumnCheck:
           r.children.foreach(visitPlan(_, outer, bound))
         case other =>
           other.children.foreach(visitPlan(_, outer, bound))
+
+    end visitPlan
 
     @annotation.tailrec
     private def recordAliases(input: Relation, items: List[Attribute]): Unit =
@@ -448,9 +457,11 @@ private[lang] object MissingColumnCheck:
             case d: DotRef =>
               d.qualifier match
                 case q: Identifier =>
-                  // `x.f(y)` of an unknown f may call a function of the schema x
-                  if (f.args.isEmpty && f.tpe.isResolved) || isMethodName(d.name) then
-                    visitReceiver(q, scope, bound)
+                  // `x.f(y)` may call a function of the schema x, which takes the value as an
+                  // argument, and so more of them than a method f
+                  visitReceiver(q, scope, bound)(
+                    (f.args.isEmpty && f.tpe.isResolved) || isMethodName(d.name, f.args.size)
+                  )
                 case other =>
                   visit(other)
             case _: Identifier =>
@@ -512,26 +523,29 @@ private[lang] object MissingColumnCheck:
           .map(Missing(i, i.leafName, _))
 
     /** The value that a method is called on, which must be a column if it is a plain name */
-    private def visitReceiver(q: Identifier, scope: List[RelationType], bound: Set[String]): Unit =
-      missingIn(q, scope, bound)
-        .filterNot(_ => isNamespace(q))
-        .foreach { m =>
-          receivers.put(m.name, true)
-          missing += m
-        }
+    private def visitReceiver(q: Identifier, scope: List[RelationType], bound: Set[String])(
+        isMethod: => Boolean
+    ): Unit = missingIn(q, scope, bound)
+      .filter(_ => isMethod && !isNamespace(q))
+      .foreach { m =>
+        receivers.put(m.name, true)
+        missing += m
+      }
 
     /**
-      * `t.x`, where t is a relation of the input, or `x.f`, where f is a method. Any other qualifier
-      * is left to the engine
+      * `t.x`, where t is a relation of the input, or `x.f`, where f is a method. Any other
+      * qualifier is left to the engine
       */
     private def visitDotRef(d: DotRef, scope: List[RelationType], bound: Set[String]): Unit =
       d.qualifier match
         case q: Identifier =>
           val isValue  = bound.contains(lower(q)) || scope.exists(_.fields.exists(isNamed(_, q)))
-          val relation =
-            scope.iterator.flatMap(RelationType.findRelation(_, q.leafName)).nextOption()
-          if !isValue && relation.isEmpty && isMethodName(d.name) then
-            visitReceiver(q, scope, bound)
+          val relation = scope
+            .iterator
+            .flatMap(RelationType.findRelation(_, q.leafName))
+            .nextOption()
+          if !isValue && relation.isEmpty then
+            visitReceiver(q, scope, bound)(isMethodName(d.name))
           else if !isValue && d.tpe.isInstanceOf[ErrorType] then
             for
               r       <- relation
@@ -543,14 +557,18 @@ private[lang] object MissingColumnCheck:
         case other =>
           visitExpr(other, scope, bound)
 
-    /** The methods of the standard library's types, which a column of an unknown type may have */
-    private lazy val methodNames: Set[String] =
+    /**
+      * The methods of the standard library's types, which a column of an unknown type may have,
+      * with the most arguments that each takes
+      */
+    private lazy val methodArity: Map[String, Int] =
       receiverTypes
         .flatMap(t => FunctionInliner.memberMethodsInHierarchy(Name.typeName(t), ctx))
-        .map(_.name.name)
-        .toSet
+        .groupMapReduce(_.name.name)(_.ft.args.size)(_ max _)
 
-    private def isMethodName(n: NameExpr): Boolean = methodNames.contains(n.leafName)
+    private def isMethodName(n: NameExpr, args: Int = 0): Boolean = methodArity
+      .get(n.leafName)
+      .exists(_ >= args)
 
     private def lower(n: NameExpr): String = n.leafName.toLowerCase
 
