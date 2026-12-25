@@ -115,7 +115,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   )
 
   // For each declared unique key that `added` has values of, a filter that every row with one of
-  // them passes. No row collides with a NULL
+  // them passes. No row collides with a NULL. The bounds are in the order of a catalog's
+  // statistics, which isn't Parquet's for strings, so no scan may take these filters
   private def declaredKeyFilters(
       name: String,
       schema: Schema,
@@ -125,20 +126,41 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     .toSeq
     .flatMap(_.uniqueKeys)
     .flatMap { key =>
-      val idx    = key.map(indexOfColumn(schema.names, _))
-      val values = added
-        .flatMap(b => (0 until b.size).map(r => idx.map(b.column(_).get(r))))
-        .filterNot(_.contains(null))
-      Option.when(values.nonEmpty)(
-        idx
-          .zipWithIndex
-          .flatMap((c, i) =>
-            ScanFilters.valuesFilter(schema(c).name, schema(c).ptype, values.map(_(i)))
-          )
-          .reduceOption(_ && _)
-          .filter(_ => catalogPruning)
+      val idx                                = key.map(indexOfColumn(schema.names, _))
+      def values(column: Int): Iterator[Any] = added
+        .iterator
+        .flatMap { b =>
+          val vec = b.column(column)
+          Iterator.range(0, b.size).filterNot(r => idx.exists(b.column(_).isNull(r))).map(vec.get)
+        }
+      Option.when(values(idx.head).hasNext)(
+        if catalogPruning then
+          idx.flatMap(c => boundsOf(schema(c), values(c))).reduceOption(_ && _)
+        else
+          None
       )
     }
+
+  private def boundsOf(f: Field, values: Iterator[Any]): Option[ParquetFilter] =
+    def between[A](vs: Iterator[A])(using o: Ordering[A]): Option[ParquetFilter] = vs
+      .map(v => (v, v))
+      .reduceOption((a, b) => (o.min(a._1, b._1), o.max(a._2, b._2)))
+      .map((lo, hi) =>
+        ParquetFilter.Compare(f.name, ParquetFilter.Op.GtEq, lo) &&
+          ParquetFilter.Compare(f.name, ParquetFilter.Op.LtEq, hi)
+      )
+    f.ptype match
+      case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+        between(values.map(ValueOps.toLong))
+      case PType.Str =>
+        between(values.map(_.toString))
+      case PType.Float64 =>
+        // NaN has no place in the order: its bound doesn't translate, so every file may match
+        between(values.map(ValueOps.toDouble))(using Ordering.Double.IeeeOrdering)
+      case _: PType.Decimal =>
+        between(values.map(v => java.math.BigDecimal(v.toString)))
+      case _ =>
+        None
 
   /** Forgets the cached declared shape of a table that another writer may have changed */
   def forgetSpec(name: String): Unit = specs.synchronized(specs.remove(name.toLowerCase))
@@ -1503,7 +1525,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           // An insert may give a row another key than the incoming one, which `parts` may not hold
           val commitFilter = catalogFilter.filterNot(_ =>
             hasUniqueKeys(name) &&
-              inserted.exists(r => !keySet.contains(keyIdx.map(r(_)).toIndexedSeq))
+              inserted.exists { r =>
+                val key = keyIdx.map(r(_)).toIndexedSeq
+                !key.contains(null) && !keySet.contains(key)
+              }
           )
           if commitFilter == catalogFilter then
             check(parts)

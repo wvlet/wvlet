@@ -186,6 +186,65 @@ class LogConcurrentCommandsTest extends UniTest:
     }
   }
 
+  test("should tell declared keys apart by their range, for every ordered type") {
+    // 100 keys of `t`, from `from`
+    def keys(t: PType, from: Int): Seq[Any] = (from until from + 100).map { i =>
+      t match
+        case PType.Str =>
+          f"k${i}%05d"
+        case PType.Float64 =>
+          i + 0.5
+        case _: PType.Decimal =>
+          java.math.BigDecimal.valueOf(i * 100L + 25, 2)
+        case PType.Int32 | PType.Date =>
+          i
+        case _ =>
+          i.toLong
+    }
+    val types = Seq(
+      PType.Str,
+      PType.Float64,
+      PType.Decimal(12, 2),
+      PType.Int32,
+      PType.Int64,
+      PType.Date,
+      PType.Timestamp
+    )
+    for
+      t                <- types
+      (other, commits) <- Seq(1000 -> true, 99 -> false)
+    do
+      val one                                      = Schema(IndexedSeq(Field("k", t)))
+      def append(w: LogWarehouse, from: Int): Unit =
+        val engine = WvletEngine()
+        w.tables.foreach(engine.catalog.register)
+        val rows = Batch(Array(Vec.fromValues(t, keys(t, from))), 100)
+        engine.catalog.register(MemTable("src", one, Seq(rows)))
+        val types = List(NamedType(Name.termName("k"), t.toDataType))
+        val src   = TableScan(
+          TableName("src"),
+          SchemaType(None, Name.typeName("src"), types),
+          types,
+          NoSpan
+        )
+        TableWriter(engine, n => Option.when(n != "src")(w)).appendTo("t", src)
+        ()
+      interrupted { w =>
+        val spec = TableWriter.TableSpec(Seq(ColumnSpec("k", t)), Seq(Seq("k")))
+        w.replace("t", one, Nil, Map(TableWriter.SpecProperty -> TableWriter.specToJson(spec)))
+        ()
+      }(append(_, 0))(append(_, other)) { (w, failure) =>
+        val rows = w.table("t").scan(ScanSpec()).map(_.size).sum
+        if commits then
+          (t, failure) shouldBe (t, None)
+          (t, rows) shouldBe (t, 200)
+        else
+          checkConflict(failure)
+          (t, rows) shouldBe (t, 100)
+      }
+    end for
+  }
+
   test("should keep appends of NULL as a declared key from conflicting") {
     interrupted(declared(Seq("k")))(appendRow(_, None, 20))(appendRow(_, None, 21)) {
       (w, failure) =>
