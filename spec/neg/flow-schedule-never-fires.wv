@@ -1,0 +1,5 @@
+-- error: INVALID_ARGUMENT Cron expression '0 0 30 2 *' never fires
+-- February has no day 30
+flow NeverFiringFlow with { schedule: '0 0 30 2 *' } = {
+  stage src = from [[1]] as t(id)
+}

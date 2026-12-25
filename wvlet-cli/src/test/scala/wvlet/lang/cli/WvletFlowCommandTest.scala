@@ -279,6 +279,20 @@ class WvletFlowCommandTest extends UniTest:
     runs.size shouldBe 2
   }
 
+  test("run the other flows when a file has a bad schedule") {
+    val dir = Files.createTempDirectory("wvlet-flow-bad-schedule")
+    def flow(name: String, cron: String): Unit = Files.writeString(
+      dir.resolve(s"${name}.wv"),
+      s"flow ${name} with { schedule: cron('${cron}') } = {\n  stage src = from [[1]] as t(id)\n}"
+    )
+    flow("BadCron", "nope")
+    flow("NeverFires", "0 0 30 2 *")
+    flow("EveryMinute", "* * * * *")
+    WvletMain.main(s"flow scheduler --once -w ${dir}")
+    val runs = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString)).list()
+    runs.map(_.flowName) shouldBe List("EveryMinute")
+  }
+
   test("reject an unparseable --retention argument") {
     val e = intercept[WvletLangException] {
       WvletMain.main(s"flow scheduler --once --retention forever -w ${flowDir}")

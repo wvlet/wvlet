@@ -147,6 +147,32 @@ class FlowCheckTest extends UniTest:
       .statusCode shouldBe StatusCode.STAGE_NOT_FOUND
   }
 
+  test("report jumps to undefined flows") {
+    val stages = "{\n  stage a = from [[1]] as t(id)\n  stage b = from a | -> G\n}"
+    val e      = error(s"flow F = ${stages}", at = (3, 25))
+    e.statusCode shouldBe StatusCode.FLOW_NOT_FOUND
+    e.getMessage shouldContain "Flow 'G', to which stage 'b' of flow 'F' jumps, is not found"
+    // The flow may come later
+    compile(s"flow F = ${stages}\n\nflow G = {\n  stage a = from [[1]] as t(id)\n}")
+  }
+
+  test("report schedules that can't be read or never fire") {
+    def cronError(cron: String): String =
+      val e = error(withFlowSetting(s"schedule: cron('${cron}')"), at = (1, 30))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage
+    cronError("nope") shouldContain "expected 5 fields"
+    cronError("0 25 * * *") shouldContain "value 25 is out of range [0, 23]"
+    cronError("0 0 30 2 *") shouldContain "never fires"
+    cronError("0 0 31 4,6 *") shouldContain "never fires"
+    // The other form of the setting
+    error(withFlowSetting("schedule: 'nope'"), at = (1, 25)).getMessage shouldContain "nope"
+    // February 29 exists in leap years, and a weekday matches without the day of the month
+    List("0 0 29 2 *", "0 0 30 2 1", "0 0 31 4,5 *").foreach { cron =>
+      compile(withFlowSetting(s"schedule: cron('${cron}')"))
+    }
+  }
+
   test("report stages that wait for each other") {
     val e = error(
       """flow F = {

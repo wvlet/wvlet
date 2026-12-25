@@ -2,6 +2,7 @@ package wvlet.lang.compiler.transform
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.model.expr.*
@@ -100,6 +101,7 @@ object FlowCheck:
   def check(flow: FlowDef)(using ctx: Context): Unit =
     val stages = flow.allStages
     checkSettings(flow.config, flowSettings, s"flow '${flow.name.name}'")
+    checkSchedule(flow)
     stages.foreach { s =>
       s.body match
         case Some(_: FlowShell) =>
@@ -108,6 +110,7 @@ object FlowCheck:
           checkSettings(s.config, stageSettings, s"stage '${s.name.name}'")
     }
     checkDependency(flow)
+    checkJumps(flow, stages)
     checkStageNames(flow, stages)
     checkCycles(stages)
 
@@ -189,6 +192,45 @@ object FlowCheck:
         item.span
       )
 
+  /** Fails if the scheduler could not tell when to run the flow */
+  private def checkSchedule(flow: FlowDef)(using ctx: Context): Unit = flow
+    .config
+    .foreach { item =>
+      (item.key.unquotedValue, item.value) match
+        case ("schedule", s: StringLiteral) =>
+          checkCron(s)
+        case ("schedule", f: FunctionApply) =>
+          f.args
+            .map(_.value)
+            .foreach {
+              case s: StringLiteral =>
+                checkCron(s)
+              case _ =>
+            }
+        case ("timezone", s: StringLiteral) if !TimeZoneCompat.isKnown(s.unquotedValue) =>
+          fail(
+            StatusCode.INVALID_ARGUMENT,
+            s"Unknown time zone '${s
+                .unquotedValue}'. Use a name such as 'UTC' or 'America/Los_Angeles'",
+            s.span
+          )
+        case _ =>
+    }
+
+  private def checkCron(schedule: StringLiteral)(using ctx: Context): Unit =
+    val cron =
+      try
+        CronExpression.parse(schedule.unquotedValue)
+      catch
+        case e: WvletLangException =>
+          fail(e.statusCode, e.message, schedule.span)
+    if !cron.canFire then
+      fail(
+        StatusCode.INVALID_ARGUMENT,
+        s"Cron expression '${cron.expression}' never fires: none of its months has such a day",
+        schedule.span
+      )
+
   private def checkDependency(flow: FlowDef)(using ctx: Context): Unit = flow
     .dependency
     .map {
@@ -198,16 +240,32 @@ object FlowCheck:
         p.flowName
     }
     .foreach { ref =>
-      val isDefined = ctx
-        .findAllSymbolsByName(Name.termName(ref.fullName))
-        .exists(_.tree.isInstanceOf[FlowDef])
-      if !isDefined then
-        fail(
-          StatusCode.FLOW_NOT_FOUND,
-          s"Flow '${ref.fullName}', which flow '${flow.name.name}' depends on, is not found",
-          ref.span
-        )
+      checkFlowName(
+        ref,
+        s"Flow '${ref.fullName}', which flow '${flow.name.name}' depends on, is not found"
+      )
     }
+
+  private def checkJumps(flow: FlowDef, stages: List[StageDef])(using ctx: Context): Unit =
+    for
+      s    <- stages
+      body <- s.body
+    do
+      body.traverse { case j: FlowJump =>
+        checkFlowName(
+          j.targetFlow,
+          s"Flow '${j.targetFlow.fullName}', to which stage '${s.name.name}' of flow '${flow
+              .name
+              .name}' jumps, is not found"
+        )
+      }
+
+  private def checkFlowName(ref: NameExpr, notFound: String)(using ctx: Context): Unit =
+    val isDefined = ctx
+      .findAllSymbolsByName(Name.termName(ref.fullName))
+      .exists(_.tree.isInstanceOf[FlowDef])
+    if !isDefined then
+      fail(StatusCode.FLOW_NOT_FOUND, notFound, ref.span)
 
   private def checkStageNames(flow: FlowDef, stages: List[StageDef])(using ctx: Context): Unit =
     val defined = mutable.Map.empty[String, StageDef]
