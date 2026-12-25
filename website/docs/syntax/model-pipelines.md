@@ -60,7 +60,7 @@ model daily_revenue extends day_key with { materialized: 'table' } = {
 }
 ```
 
-`daily_revenue` reads `stg_orders`, so the build writes `stg_orders` first. The build then [tests the rows](#data-tests): each `primary key` must be unique and not null, and the query in `tests/orders.wv` must return no rows. To see the result, run the model:
+`daily_revenue` reads `stg_orders`, so the build writes `stg_orders` first. The build then [tests the rows](#data-tests): each `primary key` must be unique and not null, and the query in `tests/orders.wv` must return no rows. To see the result, query the model:
 
 ```bash
 wvlet run "from daily_revenue"
@@ -105,7 +105,30 @@ A model reference keeps the model's static type wherever it appears. Wvlet never
 
 - During `wvlet build`, a model that reads a materialized model reads its persisted table or view, as dbt's `ref()` does. This also applies when the read goes through ephemeral models without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
-- Everywhere else (`wvlet run`, the REPL, spec tests), models are inlined as before. Queries therefore never fail on a table that has not been built yet, and never read stale results.
+- `wvlet run` and the REPL read the tables that `wvlet build` wrote; see [Query what you built](#query-built-models).
+- Everywhere else (`wvlet compile`, flows, spec tests), models are inlined.
+
+### Query what you built {#query-built-models}
+
+After `wvlet build`, `wvlet run` and the REPL read built models from their tables, and find the same source tables as the build did, with no import or profile:
+
+```bash
+wvlet run "from daily_revenue"
+```
+
+A line on stderr says which tables the query read and when they were built, so `--format csv` output stays clean:
+
+```
+Read built table daily_revenue (built 3 min ago)
+```
+
+- **A model that isn't built** runs from its definition, over the built tables of the models it reads. A query therefore never fails because a model has no table yet.
+- **A model you edited after its build** also runs from its definition, and the line says so: `Ran daily_revenue from the definition changed since the build`. An `incremental` model records its definition. For a `table` model, a changed column or a file saved after the build counts as an edit: the model's own file, a file of a model inlined into it, `wvlet.json`, or a file that defines functions, types, or values.
+- **Built tables can be older than their sources.** New source rows show up after the next build. When an upstream model was edited, the line says `before stg_orders changed`.
+- **After a failed build** on the wvlet engine, the tables are still those of the last build that passed. To see the new rows that failed a test, pass `--inline`.
+- **To ignore the built tables,** pass `--inline`. Every model then runs from its definition. A run with `--var` does this too, since the tables were built with other values.
+- **Queries don't change the build's tables.** In the default `target/lstore`, `save to` in a query writes a table in memory that lasts until the command or the REPL ends, and `delete` or `drop` of a built table is an error. A profile that sets its own storage can still write there.
+- **On DuckDB**, this works for a profile whose connector sets a database `path`. The file doesn't tell when each table was built, so the line says `build time unknown`, and an edit is noticed only if it is later than the last write to the file. On Trino, Snowflake, and other engines, models are inlined; read a built table by its qualified name.
 
 ### Source columns are checked before a build {#source-columns}
 
@@ -301,7 +324,7 @@ wvlet build --var start_date=2026-06-01 --var min_amount=100
 
 Builds run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and `target/lstore/marts` for models with `schema: 'marts'`. Later builds of a selection find their upstream models there. `--schema dev` builds the default schema's models into `target/lstore/dev`.
 
-The built tables are read by later builds. To query them with `wvlet run` or the REPL, use a profile whose `wvlet` connector sets `lstoreSchemas` to the build's folder. To build on another engine, pass `-t duckdb` or a profile; see [Storage](#storage) for the other storage settings.
+Later builds, `wvlet run`, and the REPL [read the built tables](#query-built-models). To build on another engine, pass `-t duckdb` or a profile; see [Storage](#storage) for the other storage settings.
 
 :::warning
 `target/` is disposable. Models whose history can't be rebuilt, such as [snapshots](#snapshots) and `append to` models, need explicit storage: set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector. `-t duckdb` builds into an in-memory database that is gone when the command ends, so persist DuckDB builds with a profile that sets a database `path`.
@@ -525,7 +548,7 @@ What to expect from builds:
 Set a place for the history before you rely on it: `wvlet build` warns when it goes to the default `target/lstore`, which is disposable, or to an in-memory DuckDB database. Set `lstore` or `lstoreSchemas` on the profile's `wvlet` connector, or a database `path` on a `duckdb` connector.
 :::
 
-Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. As with every model, `wvlet run` and the REPL inline a snapshot instead of reading its table, so there it returns only the current rows of the source. To query the history, read the table by its qualified name, such as `from main.customer_history`, with the profile you build with.
+Snapshots work on the wvlet engine and DuckDB. On Trino, Snowflake, and other engines, a snapshot model fails with an error that says so. `wvlet run "from customer_history"` [reads the history](#query-built-models) once it is built; with `--inline`, it returns only the current rows of the source.
 
 ## Check that sources are fresh {#source-freshness}
 
@@ -562,7 +585,7 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 - `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w` (or with `-w .`), they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
 - `target` is not the engine that `-t, --target` picks. It changes the default catalog and schema of the profile: `--catalog` and `--schema` override it, and a model's own `schema:` config still applies to that model. On the wvlet engine, `"schema": "finance"` builds the default schema's models into `target/lstore/finance`.
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
-- `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.
+- `wvlet run` and the REPL read the models of `-w`, by default the current folder, and use `target` to find the [built tables](#query-built-models). `wvlet compile` ignores `target`.
 
 - With a `wvlet.json`, every command that reads the folder, such as `wvlet build`, `flow`, `run`, and `compile`, finds the `.wv` and `.sql` files of all its subfolders at any depth, so dbt's `models/staging` and `models/marts` layout works as is. `spec/`, `target/`, hidden folders, `node_modules`, and nested folders with a `wvlet.json` of their own are skipped.
 - Without one, a subfolder is searched only when the folder above it has a source file, so that starting Wvlet in a large folder stays fast. `models/` is searched too when it holds a `.wv` file and the work folder has no source file itself.

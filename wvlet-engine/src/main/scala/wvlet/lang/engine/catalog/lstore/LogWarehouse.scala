@@ -3300,6 +3300,29 @@ class LogWarehouse(
       )
     }
 
+  /**
+    * When all rows of table `key` were last written anew, in epoch milliseconds: its creation, or
+    * the latest `save to`. Appends, deletes, and compactions don't count. None when that commit
+    * expired
+    */
+  def rowsReplacedAt(key: String): Option[Long] =
+    val view = catalog.at(pinnedSeq)
+    lookup(view, key).flatMap { (id, _) =>
+      view
+        .changeSeqs(id)
+        .toSeq
+        .sorted(using Ordering[Long].reverse)
+        .iterator
+        .flatMap(view.commitsAt)
+        .collectFirst {
+          case c if c.kind.split(",").exists(op => op == "create_table" || op == "retire_all") =>
+            c.timeMillis
+        }
+    }
+
+  /** The time of the oldest commit that expiry kept, in epoch milliseconds */
+  def oldestCommitAt: Option[Long] = catalog.at(pinnedSeq).commits.map(_._2.timeMillis).minOption
+
   /** The properties of table `key` as of version `seq`, None when it didn't exist then */
   def propertiesAt(key: String, seq: Long): Option[Map[String, String]] =
     if seq < 0 || seq > catalog.head then

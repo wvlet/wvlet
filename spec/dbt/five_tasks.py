@@ -91,7 +91,6 @@ class Slip:
 
 
 STATUSES = "('placed', 'shipped', 'completed', 'returned')"
-BUILT = "import 'target/lstore/main' as built;"
 
 START = Task(
     "1. Start: raw tables to a tested model",
@@ -128,7 +127,7 @@ model stg_orders extends order_key with { materialized: 'table' } = {
 }
 """),
         Run("wvlet build"),
-        Run(f'wvlet run "{BUILT} from built.stg_orders limit 5"', shows=["100", "completed"]),
+        Run('wvlet run "from stg_orders limit 5"', shows=["100", "completed"]),
     ],
     check=("select count(*), count(distinct status) from stg_orders",
            "from built.stg_orders agg _.count, status.count_distinct", ["8,4"]),
@@ -164,7 +163,7 @@ model revenue_by_month extends month_key with { materialized: 'table' } = {
   agg _.count as orders, paid_amount.sum as revenue
 }
 """),
-        Run("""wvlet run "import 'target/lstore/raw' as raw; from revenue_by_month\"""", shows=["120.50"]),
+        Run('wvlet run "from revenue_by_month"', shows=["120.50"]),
         Run("wvlet build -s revenue_by_month"),
     ],
     check=("select month::date, orders, revenue from revenue_by_month order by 1",
@@ -208,7 +207,7 @@ BAD_ROW = Task(
     ],
     wvlet=[
         Run("wvlet build", fails=True, shows=["tests/orders.wv"]),
-        Run(f"""wvlet run "import 'target/lstore/raw' as raw; from stg_orders where status not in {STATUSES}\"""",
+        Run(f"""wvlet run --inline "from stg_orders where status not in {STATUSES}\"""",
             shows=["110", "111"]),
     ],
 )
@@ -226,7 +225,7 @@ BACKFILL = Task(
         Edit("models/marts/fct_orders.wv", "if status = 'success' then",
              "if status = 'success' and method != 'coupon' then"),
         Run("wvlet build -s order_payments+"),
-        Run(f'wvlet run "{BUILT} from built.fct_orders where order_id = 102"', shows=["70.25"]),
+        Run('wvlet run "from fct_orders where order_id = 102"', shows=["70.25"]),
     ],
     check=("select sum(paid_amount), (select sum(revenue) from dim_customers), "
            "(select sum(revenue) from revenue_by_country) from fct_orders",
