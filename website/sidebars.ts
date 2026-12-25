@@ -142,6 +142,25 @@ const sidebars: SidebarsConfig = {
         'book/pipelines/incremental-models',
       ],
     },
+    {
+      type: 'category',
+      label: '15. Running Flows',
+      link: {type: 'doc', id: 'book/flows/index'},
+      items: [
+        'book/flows/stages',
+        'book/flows/handling-failures',
+        'book/flows/schedules',
+      ],
+    },
+    {
+      type: 'category',
+      label: '16. Using Other Engines',
+      link: {type: 'doc', id: 'book/other-engines/index'},
+      items: [
+        'book/other-engines/connectors',
+        'book/other-engines/queries-across-databases',
+      ],
+    },
   ],
   tutorialSidebar: [
     {
