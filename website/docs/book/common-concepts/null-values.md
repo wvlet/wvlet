@@ -1,6 +1,6 @@
 ---
 description: "Null means that a value is unknown. Learn how it affects calculations, conditions, and where, and how to replace it."
-sidebar_label: "4.3 Null Values"
+sidebar_label: "4.4 Null Values"
 title: "Null Values"
 ---
 
@@ -49,7 +49,7 @@ where age <= 30
 
 Cy is in neither result. Whether an unknown age is above 30 is unknown, and so is whether it is 30 or below. Two opposite conditions can therefore miss some of your rows. If the row counts of two such queries don't add up to the size of the table, look for nulls.
 
-To find the nulls, compare the column with `null`. The condition `a or b` is true if at least one of the two is true:
+To find the nulls, compare the column with `null`:
 
 ```wvlet run
 val people(name, city, age) = [
@@ -100,19 +100,6 @@ select
   as at_least_30
 ```
 
+[Conditions with `if` and `case`](./conditions.md) explains `else if`.
+
 `+` is another exception when one side is a string. It joins the two sides into one string and reads null as an empty string, so `'Age: ' + age` returns `Age: ` for Cy.
-
-## Summary
-
-Every value has a type, and the type decides what you can do with the value:
-
-- `add`, `rename`, `exclude`, and `shift` keep the columns you don't name. `select`, and `group by` with `agg`, return only the columns they name.
-- Quotes make a string, and a word without quotes is a column name.
-- You call a function with a dot, and the function must belong to the type of the value.
-- `::` converts a value to another type. A value that can't be converted stops the query.
-- Null means that the value is unknown. `age + 1` and `age > 30` return null if `age` is null, and `where` drops a row if its condition is null.
-- `= null` tests whether a value is missing, and `or_else` replaces a missing value.
-
-[Expressions and Types](../../syntax/expressions.md) lists the other expressions, including conditions such as `like`, `in`, and `between`.
-
-So far, each expression has computed one value from one row. In [Chapter 5](../aggregation/index.md), an expression computes one value from many rows.

@@ -55,7 +55,7 @@ select shop, total, target
 
 The query in the braces is an ordinary query. Below it, `totals` works like a table with the columns `shop` and `total`. You can read the steps in the order in which you think of them. First you compute the totals, and then you compare them.
 
-The name `totals` exists only in the query that follows the `with`. This file has two queries after it:
+The name `totals` exists only in the query that follows the `with`. A file can have several queries, and a `from` outside the braces starts the next one. This file has two queries after the `with`:
 
 ```wvlet
 val sales(shop, item, amount) = [

@@ -12,3 +12,4 @@ This chapter has these sections:
 
 - [`group by` and `agg`](./group-by-and-agg.md) puts rows into groups and computes values from each group.
 - [Filtering Groups](./filtering-groups.md) shows where to put a `where` to filter rows or groups.
+- [Pivot Tables](./pivot.md) turns the values of a column into columns, and columns into rows.

@@ -15,3 +15,4 @@ This chapter has these sections:
 - [`val` and `with`](./val-and-with.md) names a value, and names one step of a query.
 - [Models](./models.md) names a query that every file can read.
 - [Functions](./functions.md) names an expression or a few lines, and helps you choose the right kind of name.
+- [Splitting a Project into Files](./project-files.md) puts models, queries, and data in their own files.

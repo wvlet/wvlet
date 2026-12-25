@@ -62,7 +62,7 @@ To avoid the mistake, ask what one row stands for. Below this join, one row is a
 
 ## Columns with the Same Name
 
-A table name tells two columns apart. Both tables can have a column with the same name. This query fails, because `name` could be the name of the person or the name of the item:
+If both tables have a column with the same name, write the table name before the column. This query fails, because `name` could be the name of the person or the name of the item:
 
 ```wvlet
 val people(id, name) = [[1, 'Ann'], [2, 'Bob']]
