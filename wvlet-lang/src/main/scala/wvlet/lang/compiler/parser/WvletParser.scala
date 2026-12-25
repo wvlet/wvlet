@@ -479,7 +479,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               case _ =>
                 val id = identifier()
                 val tp = typeArgs(id.fullName)
-                Some(DataType.parse(id.fullName, tp))
+                Some(DataTypeParser.parse(id.fullName, tp))
           case _ =>
             None
 
@@ -1807,7 +1807,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             val id = identifier()
             val tp = typeArgs(id.fullName)
             consume(WvletToken.R_BRACKET)
-            DataType.parse(id.fullName, tp)
+            DataTypeParser.parse(id.fullName, tp)
           case _ =>
             throw StatusCode
               .SYNTAX_ERROR
@@ -2557,18 +2557,56 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       TypeDef(name, tp, scopes, parents, elems, spanFrom(t))
     }
 
-  /** The type parameters where the type `typeName` is used, with no empty brackets (`int[]`) */
-  private def typeArgs(typeName: String): List[TypeParameter] =
-    val t      = scanner.lookAhead()
-    val params = typeParams()
-    if params.isEmpty && t.token == WvletToken.L_BRACKET then
-      val msg =
-        if typeName.equalsIgnoreCase("array") then
-          "array[] has no element type. Write it as in array[int]"
-        else
-          s"${typeName}[] is not a type. Write array[${typeName}] for a list of ${typeName} values"
-      throw StatusCode.SYNTAX_ERROR.newException(msg, t.sourceLocation)
-    params
+  /**
+    * The type arguments where the type `typeName` is used, which can be types with arguments, too:
+    * `array[array[int]]`. Empty brackets (`int[]`) are an error
+    */
+  private def typeArgs(typeName: String): List[DataType] =
+    val t = scanner.lookAhead()
+    if t.token != WvletToken.L_BRACKET then
+      Nil
+    else
+      consume(WvletToken.L_BRACKET)
+      val args          = List.newBuilder[DataType]
+      def nextArg: Unit =
+        scanner.lookAhead().token match
+          case WvletToken.COMMA =>
+            consume(WvletToken.COMMA)
+            nextArg
+          case WvletToken.R_BRACKET       =>
+          case WvletToken.INTEGER_LITERAL =>
+            // e.g., decimal[15, 2]
+            args += IntConstant(consume(WvletToken.INTEGER_LITERAL).str.toInt)
+            endOfItem(WvletToken.R_BRACKET)
+            nextArg
+          case _ =>
+            val name = identifier().fullName
+            args += {
+              typeArgs(name) match
+                case Nil =>
+                  // A type name or a type parameter, such as `A` in `array[A]`
+                  UnresolvedTypeParameter(name, None)
+                case nested =>
+                  DataTypeParser.parse(name, nested)
+            }
+            endOfItem(WvletToken.R_BRACKET)
+            nextArg
+      nextArg
+      consume(WvletToken.R_BRACKET)
+      val result = args.result()
+      if result.isEmpty then
+        emptyTypeArgs(typeName, t)
+      result
+    end if
+  end typeArgs
+
+  private def emptyTypeArgs(typeName: String, bracket: TokenData[WvletToken]): Nothing =
+    val msg =
+      if typeName.equalsIgnoreCase("array") then
+        "array[] has no element type. Write it as in array[int]"
+      else
+        s"${typeName}[] is not a type. Write array[${typeName}] for a list of ${typeName} values"
+    throw StatusCode.SYNTAX_ERROR.newException(msg, bracket.sourceLocation)
 
   /** After an item of a list, go to the next one or the end of the list */
   private def endOfItem(closing: WvletToken): Unit =
@@ -2658,7 +2696,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val name = identifier()
         consume(WvletToken.COLON)
         val valType = identifier()
-        val tp      = typeArgs(valType.fullName)
+        val bracket = scanner.lookAhead()
+        val tp      = typeParams()
+        if tp.isEmpty && bracket.token == WvletToken.L_BRACKET then
+          emptyTypeArgs(valType.fullName, bracket)
         // Field constraints (#1997) and the `= expr` default trail the type as soft words, in
         // any order. A constraint word must sit on the same line as its field: type bodies
         // have no separators, so the line check tells a trailing `unique` constraint apart
@@ -2743,7 +2784,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(WvletToken.COLON)
         val tpeName   = identifier().fullName
         val tpeParams = typeArgs(tpeName)
-        NamedType(name, DataType.parse(tpeName, tpeParams))
+        NamedType(name, DataTypeParser.parse(tpeName, tpeParams))
       case _ =>
         NamedType(name, DataType.UnknownType)
 
@@ -2783,7 +2824,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(WvletToken.COLON)
             val id = identifier()
             val tp = typeArgs(id.fullName)
-            Some(DataType.parse(id.fullName, tp))
+            Some(DataTypeParser.parse(id.fullName, tp))
           case _ =>
             None
 
@@ -2860,6 +2901,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val name = identifier()
     consume(WvletToken.COLON)
     val tpe      = identifier()
+    val tpeArgs  = typeArgs(tpe.fullName)
     val isVarArg =
       scanner.lookAhead().token match
         case WvletToken.STAR =>
@@ -2876,7 +2918,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           None
     var dt =
-      if DataType.isPrimitiveTypeName(tpe.fullName) then
+      if tpeArgs.nonEmpty then
+        DataTypeParser.parse(tpe.fullName, tpeArgs)
+      else if DataType.isPrimitiveTypeName(tpe.fullName) then
         DataType.getPrimitiveType(tpe.fullName)
       else
         UnresolvedType(tpe.fullName)

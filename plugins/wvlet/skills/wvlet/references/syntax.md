@@ -250,7 +250,7 @@ model by_words(words: string, t: int) = {
   select id, row_number() over (order by score desc, id) as rank
 }
 
-model by_meaning(query: array, t: int) = {
+model by_meaning(query: array[double], t: int) = {
   from chunks
   where tenant = t
   apply nearest(embedding, query, 50)
