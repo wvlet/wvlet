@@ -658,7 +658,8 @@ class IcebergConcurrentCommandsTest extends UniTest:
       n
     tries(s => new IcebergSnapshotConflict("t", s, Some(1L))) shouldBe 3
     // It may have landed
-    tries(s => IcebergCommitUncertain("t", new IcebergSnapshotConflict("t", s, Some(1L)))) shouldBe 1
+    tries(s => IcebergCommitUncertain("t", new IcebergSnapshotConflict("t", s, Some(1L)))) shouldBe
+      1
     tries(_ => ParquetException("a file is gone")) shouldBe 1
     // Of the whole table, at the snapshot that was read
     tries(_ => new IcebergSnapshotConflict("t", Some(-5L), Some(1L))) shouldBe 1
