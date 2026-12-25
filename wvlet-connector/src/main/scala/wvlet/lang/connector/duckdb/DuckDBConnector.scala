@@ -72,6 +72,9 @@ class DuckDBConnector(
   // We need to reuse the same connection for preserving in-memory tables
   private var conn: DBConnection = null
 
+  @volatile
+  private var openFailure: Option[Throwable] = None
+
   private val initialized = AtomicBoolean(false)
   private val closed      = AtomicBoolean(false)
 
@@ -81,7 +84,13 @@ class DuckDBConnector(
     logger.trace("Initializing DuckDB connection")
     // The first connection in a JVM loads the DuckDB native library, which dominates the
     // session start-up time; log each phase separately so a slow first query is attributable
-    val opened = timed("Opened DuckDB connection")(newConnection)
+    val opened =
+      try
+        timed("Opened DuckDB connection")(newConnection)
+      catch
+        case NonFatal(e) =>
+          openFailure = Some(e)
+          throw e
     try
       if prepareTPCH then
         timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH(opened))
@@ -180,7 +189,14 @@ class DuckDBConnector(
   private def getConnection: DBConnection =
     verifyConnection
     if conn == null then
-      throw StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException("Failed to initialize DuckDB")
+      val message = "Failed to initialize DuckDB"
+      throw openFailure match
+        case Some(e) =>
+          StatusCode
+            .NON_RETRYABLE_INTERNAL_ERROR
+            .newException(s"${message}${path.fold("")(p => s" at ${p}")}: ${e.getMessage}", e)
+        case None =>
+          StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException(message)
     conn
 
   override def withConnection[U](body: DBConnection => U): U =

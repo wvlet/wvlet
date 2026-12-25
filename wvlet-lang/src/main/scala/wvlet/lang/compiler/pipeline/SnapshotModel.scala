@@ -17,6 +17,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -36,7 +37,11 @@ case class SnapshotConfig(
     updatedAt: Option[String] = None,
     compare: List[String] = Nil,
     closeDeleted: Boolean = true
-)
+):
+  def withUpdatedAt(column: String): SnapshotConfig      = copy(updatedAt = Some(column))
+  def noUpdatedAt(): SnapshotConfig                      = copy(updatedAt = None)
+  def withCompare(columns: List[String]): SnapshotConfig = copy(compare = columns)
+  def withCloseDeleted(close: Boolean): SnapshotConfig   = copy(closeDeleted = close)
 
 object SnapshotConfig:
   val UpdatedAt: String   = "updated_at"
@@ -199,10 +204,13 @@ case class SnapshotSQL(
 
   private val keyText = keys.map(text).mkString(" || ', ' || ")
 
-  /** The rows of the first build: each source row as a current version */
+  /** The versions of the first build: each source row as a current version */
   def firstVersions(source: String): String =
-    s"""select ${names}, ${startsAt} as ${ValidFrom}, cast(null as timestamp) as ${ValidTo}
-       |from ${source}""".stripMargin
+    s"""with __wv_source as (
+       |${checkedRows(source)}
+       |)
+       |select ${names}, __wv_at as ${ValidFrom}, cast(null as timestamp) as ${ValidTo}
+       |from __wv_source""".stripMargin
 
   /** The keys of `source` that can't be recorded, with the problem of each */
   def invalidRows(source: String): String =
@@ -217,12 +225,8 @@ case class SnapshotSQL(
       s" when count(*) over (partition by ${keys.mkString(", ")}) > 1 then '${SnapshotSQL
           .RepeatedKey}'" + s" when __wv_at is null then '${SnapshotSQL.NoTime}' end"
 
-  /**
-    * The versions this build ends and starts, given the rows of `source` and the versions in
-    * `table`. The latest version of each key tells its state: current, or ended because its row
-    * left the source
-    */
-  def changes(source: String, table: String): String =
+  // The rows of `source` with the time their versions start at, `__wv_at`
+  private def checkedRows(source: String): String =
     // Fails when the row is read, not when the statement is planned: the message depends on the key
     val time =
       if checksInSQL then
@@ -230,23 +234,35 @@ case class SnapshotSQL(
           s"|| __wv_problem || ' (key: ' || ${keyText} || ')') end"
       else
         "__wv_at"
+    s"""  select ${names}, ${time} as __wv_at
+       |  from (
+       |    select ${names}, __wv_at, ${problem} as __wv_problem
+       |    from (select ${names}, ${startsAt} as __wv_at from ${source}) as r
+       |  ) as p""".stripMargin
+
+  /**
+    * The versions this build ends and starts, given the rows of `source` and the versions in
+    * `table`. The latest version of each key tells its state: current, or ended because its row
+    * left the source. A version starts after the start of the one before it and not before its end,
+    * so no two versions of a key have the same `valid_from`, whatever the clocks say
+    */
+  def changes(source: String, table: String): String =
     val differs =
-      if config.updatedAt.nonEmpty then
-        ""
-      else
-        val compared =
-          if config.compare.nonEmpty then
-            config.compare.map(columnOf)
-          else
-            columns.filterNot(c => key.exists(_.equalsIgnoreCase(c)))
-        // A key without other columns never changes
-        val any = compared.map(quote).map(c => s"s.${c} is distinct from l.${c}")
-        s" and (${
-            if any.isEmpty then
-              "false"
+      config.updatedAt match
+        case Some(c) =>
+          // Not valid_from, which is later than updated_at in a version that started after a delete
+          s"s.__wv_at > ${at(s"l.${quote(columnOf(c))}")}"
+        case None =>
+          val compared =
+            if config.compare.nonEmpty then
+              config.compare.map(columnOf)
             else
-              any.mkString(" or ")
-          })"
+              columns.filterNot(c => key.exists(_.equalsIgnoreCase(c)))
+          // A key without other columns never changes
+          if compared.isEmpty then
+            "false"
+          else
+            compared.map(quote).map(c => s"s.${c} is distinct from l.${c}").mkString(" or ")
     val sameTypes =
       if checksInSQL then
         val cases = columns
@@ -261,22 +277,21 @@ case class SnapshotSQL(
         s"\n  and case ${cases.mkString(" ")} else true end"
       else
         ""
-    val changed =
-      s"s.__wv_at is not null and l.${ValidTo} is null and s.__wv_at > l.${ValidFrom}${differs}"
-    val ended =
+    val changed = s"s.__wv_at is not null and l.${ValidTo} is null and (${differs})"
+    val ended   =
       if config.closeDeleted then
         s"(${changed}) or s.__wv_at is null"
       else
-        s"${changed}"
-    s"""with source_rows as (
-       |  select ${names}, ${time} as __wv_at
-       |  from (
-       |    select ${names}, __wv_at, ${problem} as __wv_problem
-       |    from (select ${names}, ${startsAt} as __wv_at from ${source}) as r
-       |  ) as p
+        changed
+    val start   = "case when s.__wv_at < l.__wv_next then l.__wv_next else s.__wv_at end"
+    val deleted = s"case when ${now} < l.__wv_next then l.__wv_next else ${now} end"
+    s"""with __wv_source as (
+       |${checkedRows(source)}
        |),
-       |latest as (
-       |  select ${allColumns.mkString(", ")} from (
+       |__wv_latest as (
+       |  select ${allColumns.mkString(", ")},
+       |    case when ${ValidTo} is null then ${ValidFrom} + interval '0.000001' second else ${ValidTo} end as __wv_next
+       |  from (
        |    select ${allColumns.mkString(", ")}, row_number() over (partition by ${keys.mkString(
         ", "
       )} order by ${ValidFrom} desc) as __wv_pos
@@ -288,10 +303,10 @@ case class SnapshotSQL(
         .map(quote)
         .map(c => s"  case when side.ends = 1 then l.${c} else s.${c} end as ${c},")
         .mkString("\n")}
-       |  case when side.ends = 1 then l.${ValidFrom} when l.${ValidTo} > s.__wv_at then l.${ValidTo} else s.__wv_at end as ${ValidFrom},
-       |  case when side.ends = 0 then cast(null as timestamp) when s.__wv_at is not null then s.__wv_at when l.${ValidFrom} > ${now} then l.${ValidFrom} else ${now} end as ${ValidTo}
-       |from source_rows as s
-       |full join latest as l on ${on("s", "l")}
+       |  case when side.ends = 1 then l.${ValidFrom} else ${start} end as ${ValidFrom},
+       |  case when side.ends = 0 then cast(null as timestamp) when s.__wv_at is not null then ${start} else ${deleted} end as ${ValidTo}
+       |from __wv_source as s
+       |full join __wv_latest as l on ${on("s", "l")}
        |cross join (values (0), (1)) as side(ends)
        |where (
        |  side.ends = 1 and l.${ValidFrom} is not null and l.${ValidTo} is null and (${ended})
@@ -319,13 +334,11 @@ object SnapshotSQL:
   val RepeatedKey: String = "more than one row has the same key"
   val NoTime: String      = "the updated_at column of a row is NULL"
 
-  private def quoted(name: String): String = s"\"${name.replace("\"", "\"\"")}\""
-
   def duckdb(columns: List[String], key: List[String], config: SnapshotConfig): SnapshotSQL =
     // epoch_us is the same UTC time for a timestamp with or without time zone, whatever the
     // session's time zone
     def at(e: String) = s"make_timestamp(epoch_us(${e}))"
-    SnapshotSQL(columns, key, config, quoted, at, at("now()"), checksInSQL = true)
+    SnapshotSQL(columns, key, config, KeyFilterSQL.quoted, at, at("now()"), checksInSQL = true)
 
   /** For the wvlet engine, whose session checks the rows. `now` is the time of the build */
   def engine(
@@ -337,7 +350,7 @@ object SnapshotSQL:
     columns,
     key,
     config,
-    quoted,
+    KeyFilterSQL.quoted,
     e => s"cast(${e} as timestamp)",
     now,
     checksInSQL = false

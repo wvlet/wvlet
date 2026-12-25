@@ -32,6 +32,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.codegen.KeyFilterSQL
 import scala.collection.mutable
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.QueryClock
@@ -3093,7 +3094,7 @@ class WvletEngineSession private (
     val sql = SnapshotSQL.engine(columns, s.key, s.config, now)
     // Rows of an SQL query, whose text doubles the quotes in a table's name as in a column's
     def query(text: String): Relation = RawSQL(SingleQuoteString(text, s.span), s.span)
-    def quoted(name: String): String  = s"\"${name.replace("\"", "\"\"")}\""
+    def quoted(name: String): String  = KeyFilterSQL.quoted(name)
     val name                          = s"__wv_snapshot_${ULID.newULIDString.toLowerCase}"
     registerTemporary(MemTable(name, schema, rows.batches))
     try
@@ -3105,7 +3106,8 @@ class WvletEngineSession private (
       guarded {
         engine.catalog.find(key) match
           case None =>
-            registerSchema(writer.saveTo(key, query(sql.firstVersions(quoted(name)))))
+            // Fails when another build has created the table, where saveTo would replace it
+            registerSchema(writer.appendTo(key, query(sql.firstVersions(quoted(name)))))
             synchronized {
               if building then
                 buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt

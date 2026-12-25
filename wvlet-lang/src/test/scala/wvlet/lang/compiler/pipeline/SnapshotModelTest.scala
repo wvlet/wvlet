@@ -57,7 +57,7 @@ class SnapshotModelTest extends UniTest:
   test("create the table and merge the changes by key and start time") {
     val sql = saveSQL(s"model h extends user_key with { materialized: 'snapshot' } = { ${rows} }")
     sql.size shouldBe 2
-    sql(0) shouldContain "create table if not exists h"
+    sql(0) shouldContain "create table h"
     sql(1) shouldContain "merge into h"
     sql(1) shouldContain """t."id" = n."id" and t.valid_from = n.valid_from"""
     sql(1) shouldContain """s."name" is distinct from l."name""""

@@ -298,7 +298,7 @@ model orders_by_country with { materialized: 'table' } = {
 
 A snapshot needs a key to follow each row: `extends` a declaration with `primary key` columns, as [keyed models](#keyed-models) do. Choose how a build finds the changed rows:
 
-- With `updated_at: <column>`, a row has changed when that column is later than the `valid_from` of its current version. The new version starts at that time. Use it when the source updates the column with every change.
+- With `updated_at: <column>`, a row has changed when that column is later than in its current version. The new version starts at that time. Use it when the source updates the column with every change.
 - Without `updated_at`, a build compares the columns, and a new version starts at the time of the build. `compare: [name, country]` compares only those columns. By default, all columns outside the key are compared.
 
 A row that is gone from the source gets the time of the build as its `valid_to`. If it returns later, a new version starts, and the time between stays a gap. With `deleted_rows: 'ignore'`, missing rows stay current. Use that when the query returns only a part of the source, such as the last few days.

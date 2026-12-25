@@ -623,9 +623,9 @@ object GenSQL extends Phase("generate-sql"):
         name.fullName
 
   /**
-    * Records a build of a snapshot model: creates its table when missing, then merges the versions
-    * the build ends and starts. Without `describe` (a dry run), a query whose columns aren't known
-    * gives only its rows
+    * Records a build of a snapshot model: creates its table when missing, or merges the versions
+    * the build ends and starts. Without `describe` (a dry run) it gives both statements, or only
+    * the query's rows when its columns aren't known
     */
   private def snapshotSQL(s: SaveSnapshot, describe: Option[DescribeQuery])(using
       context: Context
@@ -664,11 +664,17 @@ object GenSQL extends Phase("generate-sql"):
           else
             SnapshotSQL.engine(columns, s.key, s.config, "cast(now() as timestamp)")
         val source = s"(\n${query}\n) as q"
-        val create =
-          Option.when(stored.isEmpty)(
-            s"create table if not exists ${s.targetName} as\n${sql.firstVersions(source)}\nlimit 0"
-          )
-        create.toList :+ sql.merge(source, s.targetName)
+        // Each is one statement, so a failed first build leaves no table. Without `if not exists`, a
+        // history that couldn't be read fails the build
+        def create = s"create table ${s.targetName} as\n${sql.firstVersions(source)}"
+        def merge  = sql.merge(source, s.targetName)
+        (describe, stored) match
+          case (None, _) =>
+            List(s"-- The first build\n${create}", s"-- Later builds\n${merge}")
+          case (_, None) =>
+            List(create)
+          case _ =>
+            List(merge)
     end match
 
   end snapshotSQL

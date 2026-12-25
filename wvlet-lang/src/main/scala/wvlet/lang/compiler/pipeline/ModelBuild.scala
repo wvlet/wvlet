@@ -152,11 +152,11 @@ object ModelBuildSpec:
           case "engine" =>
             engine = Some(nameValue(item))
           case SnapshotConfig.UpdatedAt =>
-            snapshot = snapshot.copy(updatedAt = Some(nameValue(item)))
+            snapshot = snapshot.withUpdatedAt(nameValue(item))
           case SnapshotConfig.Compare =>
-            snapshot = snapshot.copy(compare = nameValues(item))
+            snapshot = snapshot.withCompare(nameValues(item))
           case SnapshotConfig.DeletedRows =>
-            snapshot = snapshot.copy(closeDeleted =
+            snapshot = snapshot.withCloseDeleted(
               nameValue(item) match
                 case "close" =>
                   true

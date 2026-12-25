@@ -60,7 +60,7 @@ class SnapshotBuildTest extends UniTest:
     write(s"""type customer_key = { id: int primary key }
          |
          |model customers = {
-         |  from 'customers.csv'
+         |  from raw_customers
          |  select cast(id as int) as id, cast(email as string) as email, name, country,
          |    cast(updated_at as timestamp) as updated_at
          |}
@@ -77,7 +77,25 @@ class SnapshotBuildTest extends UniTest:
 
     def write(models: String): Unit = Files.writeString(dir.resolve("models.wv"), models)
 
-    def source(csv: String): Unit = Files.writeString(dir.resolve("customers.csv"), csv)
+    /**
+      * Sets the source rows, as constants: a server test in the same JVM can lock files to DuckDB
+      */
+    def source(csv: String): Unit =
+      val header :: rows = csv.linesIterator.toList: @unchecked
+      val values         = rows.map(
+        _.split(",", -1)
+          .map(v =>
+            if v.isEmpty then
+              "null"
+            else
+              s"'${v}'"
+          )
+          .mkString("[", ", ", "]")
+      )
+      Files.writeString(
+        dir.resolve("source.wv"),
+        s"model raw_customers = { from [${values.mkString(", ")}] as t(${header}) }"
+      )
 
     def plan(): ModelBuildPlan = ModelBuildPlan.plan(
       dir.toString,
@@ -243,6 +261,53 @@ class SnapshotBuildTest extends UniTest:
       // The periods don't overlap, although updated_at is the one of the first version
       restored.filter(_.head == "1").map(_.drop(5)) shouldBe
         List(List("2026-01-01 00:00:00", deletedAt.head), List(deletedAt.head, ""))
+    }
+
+    test(s"record an update that is older than the last delete ${name}") {
+      val p                                = project(one)
+      def row(country: String, at: String) = s"1,a@x.com,Ann,${country},${at}\n"
+      val other                            = "2,b@x.com,Bob,JP,2026-01-01 00:00:00\n"
+      def day(rows: String): Unit          =
+        p.source(header + rows + other)
+        p.build()
+      day(row("US", "2026-01-01 00:00:00"))
+      day("")
+      day(row("US", "2026-01-02 00:00:00"))
+      day(row("CA", "2026-01-03 00:00:00"))
+      val ann = p.rows("history").filter(_.head == "1").sortBy(_(5))
+      ann.map(_(3)) shouldBe List("US", "US", "CA")
+      ann.map(_(4)) shouldBe
+        List("2026-01-01 00:00:00", "2026-01-02 00:00:00", "2026-01-03 00:00:00")
+      // Each version starts where the one before it ends
+      ann.map(_(6)) shouldBe ann.map(_(5)).drop(1) :+ ""
+      p.build()
+      p.rows("history").filter(_.head == "1").sortBy(_(5)) shouldBe ann
+    }
+
+    test(s"keep a deleted version whose updated_at is in the future ${name}") {
+      val p                    = project(one)
+      val other                = "2,b@x.com,Bob,JP,2026-01-01 00:00:00\n"
+      def ann(country: String) = s"1,a@x.com,Ann,${country},2999-01-01 00:00:00\n"
+      p.source(header + ann("US") + other)
+      p.build()
+      p.source(header + other)
+      p.build()
+      p.source(header + ann("CA") + other)
+      p.build()
+      val versions = p.rows("history").filter(_.head == "1").sortBy(_(5))
+      versions.map(_(3)) shouldBe List("US", "CA")
+      versions.map(_(6)) shouldBe versions.map(_(5)).drop(1) :+ ""
+    }
+
+    test(s"leave no table when the first build fails ${name}") {
+      val p  = project(one)
+      val ok = "1,a@x.com,Ann,US,2026-01-01 00:00:00\n"
+      p.source(header + ok + ok)
+      p.failure() shouldContain "more than one row has the same key"
+      intercept[Exception](p.rows("history"))
+      p.source(header + ok)
+      p.build()
+      p.rows("history").size shouldBe 1
     }
 
     test(s"add nothing when a build fails ${name}") {
