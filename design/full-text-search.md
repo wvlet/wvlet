@@ -37,12 +37,12 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 ## Searches through the index
 
 - `SearchIndexOp` (`search_text_index`) replaces the scan and both search operators when the search is directly over all rows of an L-Store table whose declared index has the searched columns and the tokenizer. A filter below the search changes the statistics, so then the rows are scanned.
-- `TextIndexLookup` computes the segment names and asks for each once per query, or finds it among the opened segments the process keeps. Files next to each other without a segment are one scan, a `SearchMatchOp` that is a child of the operator. A segment that is damaged or gone while it is read turns its file into a scan too, and the statistics are added again.
+- `SegmentLookup` (`TextIndexLookup`) computes the segment names and asks for each once per query, or finds it among the opened segments the process keeps. Files next to each other without a segment are one scan, a `SearchMatchOp` that is a child of the operator. A segment that is damaged or gone while it is read turns its file into a scan too, and the statistics are added again.
 - Deleted rows: a segment has them, and `DeletedLogPart.hiddenRows` reads the file's key columns once to find them. They don't count in the statistics.
 - The rows come in the order of the scan, so that a limit cuts ties the same way.
 - With a limit on a sort by score, `SearchMatcher.nextAtLeast` passes over blocks whose bound is below the k-th best score so far. It keeps ties. The bound of an unknown block is that of an endless frequency and an empty row.
 - The other columns are read last, only from the row groups that have a returned row.
-- To return few rows of a row group, `IndexedTextFile.fewRows` reads the integer column with the widest range, filters by the values it has in those rows, and picks them out, so that the reader skips the other pages and strings. The Parquet reader takes no row numbers. Without an integer column, or with NULL in it for a returned row, the row group is decoded whole.
+- To return few rows of a row group, `ParquetLogPart.fewRows` reads the integer column with the widest range, filters by the values it has in those rows, and picks them out, so that the reader skips the other pages and strings. The Parquet reader takes no row numbers. Without an integer column, or with NULL in it for a returned row, the row group is decoded whole.
 - In a distributed query, search runs as before, by scanning.
 - `TextIndexesTest` compares every search with the scan, bit by bit and in order, over its random histories.
 

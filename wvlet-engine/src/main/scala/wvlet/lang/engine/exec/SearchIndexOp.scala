@@ -16,11 +16,13 @@ package wvlet.lang.engine.exec
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.*
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.catalog.lstore.IndexedTextFile
-import wvlet.lang.engine.catalog.lstore.TextFiles
+import wvlet.lang.engine.catalog.lstore.FileWithSegment
+import wvlet.lang.engine.catalog.lstore.SegmentLookup
+import wvlet.lang.engine.catalog.lstore.TableFiles
 import wvlet.lang.engine.catalog.lstore.TextIndexLookup
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.log.LogSupport
 
 import java.util.Arrays
@@ -41,7 +43,8 @@ import java.util.PriorityQueue
   */
 class SearchIndexOp private (
     scan: ScanOp,
-    files: IndexedSeq[TextFiles],
+    files: IndexedSeq[TableFiles[TextSegment]],
+    fields: IndexedSeq[Int],
     override val children: Seq[Operator],
     statistics: Seq[SearchStatisticsSum],
     val spec: SearchSpec,
@@ -54,14 +57,15 @@ class SearchIndexOp private (
     with LogSupport:
   import SearchIndexOp.*
 
-  private val indexed: IndexedSeq[IndexedTextFile] = files.collect { case TextFiles.Indexed(f) =>
-    f
+  private val indexed: IndexedSeq[FileWithSegment[TextSegment]] = files.collect {
+    case TableFiles.Indexed(f) =>
+      f
   }
 
   override protected def details: String =
     val scanned =
       files
-        .collect { case TextFiles.Unindexed(_, n) =>
+        .collect { case TableFiles.Unindexed(_, n) =>
           n
         }
         .sum
@@ -73,6 +77,7 @@ class SearchIndexOp private (
   def withColumns(keep: Array[Int], inputs: Seq[Operator]): SearchIndexOp = SearchIndexOp(
     scan,
     files,
+    fields,
     inputs,
     statistics,
     spec,
@@ -87,6 +92,7 @@ class SearchIndexOp private (
   def withChildren(inputs: Seq[Operator], runner: TaskRunner): SearchIndexOp = SearchIndexOp(
     scan,
     files,
+    fields,
     inputs,
     statistics,
     spec,
@@ -115,14 +121,14 @@ class SearchIndexOp private (
     val parts: Array[Searchable] =
       files
         .map {
-          case TextFiles.Indexed(f) =>
+          case TableFiles.Indexed(f) =>
             Indexed(f)
-          case _: TextFiles.Unindexed =>
+          case _: TableFiles.Unindexed[?] =>
             val (input, sum) = inputs.next()
             scanned(input, sum)
         }
         .toArray
-    TextIndexLookup.checkFiles(scan.source)
+    SegmentLookup.checkFiles(scan.source)
     var found: Option[Seq[Batch]] = None
     // Every failure turns files into scanned rows
     while found.isEmpty do
@@ -153,13 +159,13 @@ class SearchIndexOp private (
       .zipWithIndex
       .flatMap {
         case (Indexed(f), part) =>
-          (0 until f.partCount).map(Chunk(part, f, _))
+          f.segment.chunks.indices.map(Chunk(part, f, _))
         case _ =>
           Nil
       }
     val sources =
       readingAll(chunks) { i =>
-        val postings = chunks(i).file.postings(chunks(i).chunk)
+        val postings = chunks(i).postings(fields)
         // Made first, as it reads what the search needs
         val matcher = SearchMatcher(spec.parsed, postings)
         (matcher, matcher.statistics)
@@ -202,7 +208,7 @@ class SearchIndexOp private (
               val rows   = Array.newBuilder[Int]
               val scores = Array.newBuilder[Double]
               of.foreach { c =>
-                val first = f.firstRow(chunks(c).chunk)
+                val first = f.segment.chunks(chunks(c).chunk).firstRow.toInt
                 val h     = hits(c)
                 var i     = 0
                 while i < h.size do
@@ -234,7 +240,7 @@ class SearchIndexOp private (
 
   // Reads the returned columns of the rows of a file
   private def readersOf(
-      f: IndexedTextFile,
+      f: FileWithSegment[TextSegment],
       rows: Array[Int],
       scores: Array[Double]
   ): IndexedSeq[() => Batch] =
@@ -263,7 +269,7 @@ class SearchIndexOp private (
         try
           Right(read(i))
         catch
-          case e: WvletLangException if TextIndexLookup.isDamaged(e) =>
+          case e: WvletLangException if SegmentLookup.isDamaged(e) =>
             Left(e)
       }
     val damaged = chunks
@@ -288,14 +294,21 @@ object SearchIndexOp:
 
   /** Matching rows, with their hits as the last column, of files with these statistics */
   private case class Scanned(rows: Batch, statistics: SearchStatistics) extends Searchable
-  private case class Indexed(file: IndexedTextFile)                     extends Searchable
+  private case class Indexed(file: FileWithSegment[TextSegment])        extends Searchable
 
   /** The files, each with its position among the searched ones, whose index can't be read */
-  private class DamagedIndexes(val files: Seq[(Int, IndexedTextFile)], cause: Throwable)
-      extends RuntimeException(cause.getMessage, cause)
+  private class DamagedIndexes(
+      val files: Seq[(Int, FileWithSegment[TextSegment])],
+      cause: Throwable
+  ) extends RuntimeException(cause.getMessage, cause)
 
   /** Part `chunk` of `file`, which is the `part`-th of the searched ones */
-  private case class Chunk(part: Int, file: IndexedTextFile, chunk: Int)
+  private case class Chunk(part: Int, file: FileWithSegment[TextSegment], chunk: Int):
+    /** Its postings, for one thread */
+    def postings(fields: IndexedSeq[Int]): PostingsSource = file
+      .segment
+      .chunks(chunk)
+      .source(fields, file.hiddenRows)
 
   /** Matching rows of a chunk in order, with their scores */
   private class Hits:
@@ -389,15 +402,16 @@ object SearchIndexOp:
         else
           TextIndexLookup
             .filesOf(scan.source, names, spec.analyzer)
-            .map { files =>
+            .map { (files, fields) =>
               val columns = scan.schema.fields.indices.toArray
-              val inputs  = files.collect { case TextFiles.Unindexed(source, _) =>
+              val inputs  = files.collect { case TableFiles.Unindexed(source, _) =>
                 val sum = SearchStatisticsSum(spec)
                 matches(scan.withSource(source), spec, texts, columns, parallel, sum) -> sum
               }
               SearchIndexOp(
                 scan,
                 files,
+                fields,
                 inputs.map(_._1),
                 inputs.map(_._2),
                 spec,

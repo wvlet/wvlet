@@ -207,7 +207,7 @@ class TextIndexesTest extends UniTest:
                 column.name
             }
           if random.nextBoolean() then
-            TextIndexLookup.clear()
+            OpenedSegments.clear()
           (0 until 4).count { _ =>
             val top = Option.when(random.nextBoolean())(1L + random.nextInt(6))
             search(
@@ -460,7 +460,7 @@ class TextIndexesTest extends UniTest:
     w.refresh()
     w.buildNewIndex(TextIndexes, "t") shouldBe 2
     w.catalog.database.delete(indexFiles(w).last)
-    TextIndexLookup.clear()
+    OpenedSegments.clear()
     for
       q <- Seq(
         "common",
@@ -497,13 +497,13 @@ class TextIndexesTest extends UniTest:
       files(p)(at) = (files(p)(at) ^ 0x10).toByte
       storage.put(paths(p), files(p))
       files(p)(at) = (files(p)(at) ^ 0x10).toByte
-      TextIndexLookup.clear()
+      OpenedSegments.clear()
       search(w.table("t"), Seq("title", "body"), "\"c c\" OR a", TextAnalyzer.default).map(
         _.map(_.head)
       ) shouldBe Some(Seq(1L, 2L, 3L))
       storage.put(paths(p), files(p))
     // Opened, and deleted before it is read
-    TextIndexLookup.clear()
+    OpenedSegments.clear()
     val table = w.table("t")
     val scan  = ScanOp(table, table.schema, None, None)
     val spec  = SearchSpec("a", IndexedSeq("title"), TextAnalyzer.default)
