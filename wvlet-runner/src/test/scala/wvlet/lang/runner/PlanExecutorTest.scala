@@ -127,6 +127,21 @@ class PlanExecutorTest extends UniTest:
     result.hasError shouldBe false
   }
 
+  // The DuckDB readers of Scala.js and Native can't decode these types
+  test("keep one value of a val that is a timestamp, a date, or an array") {
+    skipIfNoDuckDB()
+    val result = run("""val started = now()
+                       |val today = current_date
+                       |val pair = (from [[[1, 2]]] as t(xs) | select xs)
+                       |from [[1]] as r(id)
+                       |where started <= now() and today <= current_date and pair[2] = 2
+                       |test _.size should be 1""".stripMargin)
+    result.hasError shouldBe false
+    collect(result) { case t: TestSuccess =>
+      t
+    }.size shouldBe 1
+  }
+
   test("keep one value of a val across statements, on each engine") {
     skipIfNoDuckDB()
     val engine = Profile(
