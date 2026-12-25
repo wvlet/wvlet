@@ -114,6 +114,14 @@ private[engine] object IcebergRead:
       .flatMap(string(_, key))
       .flatMap(_.toLongOption)
 
+    /** A table property */
+    def property(key: String): Option[String] = content
+      .flatMap(_.get("properties"))
+      .collect { case p: JSONObject =>
+        p
+      }
+      .flatMap(string(_, key))
+
     /** The listing of the table at `path` in this state */
     def listing(path: String): IcebergListing = IcebergListing(path, state, deleteFiles)
 
@@ -217,16 +225,23 @@ private[engine] object IcebergRead:
 
   /**
     * The replace of files of the table shown as `name`, whose metadata `load` gives, by rows made
-    * from it at `reads`. Its files were listed at `listings`
+    * from it at `reads`. Its files were listed at `listings`. Or, with `onlyAdds`, the append of
+    * such rows
     */
-  def replaceOf(name: String, reads: Seq[IcebergRead], listings: Seq[IcebergListing])(
-      load: => Option[Metadata]
-  ): IcebergReplace = IcebergReplace(
+  def checkedCommitOf(
+      name: String,
+      reads: Seq[IcebergRead],
+      listings: Seq[IcebergListing],
+      newKeys: Option[IcebergNewKeys] = None,
+      onlyAdds: Boolean = false
+  )(load: => Option[Metadata]): IcebergCheckedCommit = IcebergCheckedCommit(
     () => changedMeanwhile(name),
     () => load,
     now => reads.forall(_.state == now.map(_.state)),
     hasReads = reads.nonEmpty,
-    listings
+    listings,
+    newKeys,
+    onlyAdds
   )
 
   def changedMeanwhile(name: String): WvletLangException = StatusCode

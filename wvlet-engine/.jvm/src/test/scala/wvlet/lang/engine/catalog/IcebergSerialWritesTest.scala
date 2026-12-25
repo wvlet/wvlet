@@ -1,0 +1,325 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.TableWriter.ColumnSpec
+import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.distributed.PublishResult
+import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.iceberg.Iceberg
+import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+
+/**
+  * Every kind of write to an Iceberg table against every kind of commit of another writer, which
+  * lands at each step of the write in turn: before it reads the table, between two steps, and
+  * between its last check and its commit. The table then has the rows that one of the two serial
+  * orders gives, or the write failed with COMMIT_CONFLICT and changed nothing
+  */
+class IcebergSerialWritesTest extends UniTest:
+  private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
+
+  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+
+  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
+    Batch(
+      Array(
+        Vec.fromValues(PType.Int64, rows.map(_._1)),
+        Vec.fromValues(PType.Int64, rows.map(_._2))
+      ),
+      rows.size
+    )
+  )
+
+  // The columns and rows
+  private type Content = (Seq[String], Seq[String])
+
+  private def contentOf(root: String): Content =
+    val t = IcebergWarehouse(root).table("t")
+    t.schema.names.toSeq ->
+      t.scan(ScanSpec()).flatMap(b => (0 until b.size).map(b.row(_).mkString(","))).toSeq.sorted
+
+  /** Runs `other` at step `at` of a write */
+  private class Steps(root: String, at: Int, other: () => Unit) extends IcebergWarehouse(root):
+    var steps        = 0
+    def step(): Unit =
+      steps += 1
+      if steps == at then
+        other()
+
+    override def writeTo(key: String): Option[ManagedTable] =
+      step()
+      val t = super.writeTo(key)
+      step()
+      t
+
+    override def readNow(key: String): Option[TableRead] =
+      val r = super.readNow(key)
+      step()
+      r
+
+    override def parts(
+        key: String,
+        schema: Schema,
+        filter: Option[ParquetFilter],
+        reads: Seq[TableRead]
+    ): (Seq[DataFilePart], () => Unit) =
+      val p = super.parts(key, schema, filter, reads)
+      step()
+      p
+
+    // Of each check, the last one before the commit too
+    override private[catalog] def metadataOf(key: String): Option[IcebergRead.Metadata] =
+      val m = super.metadataOf(key)
+      step()
+      m
+
+  end Steps
+
+  private def writerOf(w: IcebergWarehouse, step: () => Unit = () => ()): TableWriter =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    for (name, rows) <- Seq("both" -> batches(1L -> 11L, 5L -> 50L), "added" -> batches(5L -> 50L))
+    do
+      engine
+        .catalog
+        .register(
+          new MemTable(name, schema, rows):
+            override def scan(spec: ScanSpec): Iterator[Batch] =
+              step()
+              super.scan(spec)
+        )
+    TableWriter(engine, _ => Some(w))
+
+  private def scan(name: String): Relation =
+    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
+
+  private def keyIs(k: Long): Expression = Eq(
+    UnquotedIdentifier("k", NoSpan),
+    LongLiteral(k, k.toString, NoSpan),
+    NoSpan
+  )
+
+  private def folder(path: String): Relation = FileRef(SingleQuoteString(path, NoSpan), NoSpan)
+
+  private def merge(kinds: (MergeKind, MergeAction)*): TableWriter => Any =
+    _.mergeInto(
+      "t",
+      "t",
+      scan("both"),
+      Seq("k"),
+      kinds.map((k, a) => MergeClause(k, None, a, NoSpan))
+    )
+
+  private def replaceOnWorkers(w: IcebergWarehouse): Unit =
+    val t      = w.writeTo("t").get
+    val reads  = t.read.toSeq
+    val rows   = t.scan(ScanSpec()).toSeq
+    val id     = "01TESTREADS"
+    val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
+    target.prepare()
+    try
+      val files = target.sink(schema, IndexedSeq(0, 1)).write(s"${id}-0-0-", schema, rows.iterator)
+      target.publish(target.version(), files) match
+        case PublishResult.Refused(e) =>
+          throw e
+        case r =>
+          r shouldBe PublishResult.Committed
+    finally
+      target.close()
+
+  private type Write = (IcebergWarehouse, TableWriter) => Any
+
+  private def pathOf(w: IcebergWarehouse): String = w.pathOf("t")
+
+  private val writes: Seq[(String, Write)] = Seq(
+    "append to"               -> ((_, tw) => tw.appendTo("t", scan("added"))),
+    "append to its folder"    -> ((w, tw) => tw.appendToFile(pathOf(w), scan("added"))),
+    "keyed append"            -> ((_, tw) => tw.appendTo("t", scan("both"), keys = Seq("k"))),
+    "keyed append of a key"   -> ((_, tw) => tw.appendTo("t", scan("added"), keys = Seq("k"))),
+    "merge that only updates" ->
+      ((_, tw) => merge(MergeKind.Matched -> MergeAction.Update(Nil))(tw)),
+    "merge that inserts" -> (
+      (_, tw) =>
+        merge(
+          MergeKind.Matched   -> MergeAction.Update(Nil),
+          MergeKind.Unmatched -> MergeAction.Insert(Nil)
+        )(tw)
+    ),
+    "incremental change" ->
+      ((_, tw) => tw.applyChanges("t", schema, batches(5L -> 50L), Seq(IndexedSeq(1L, 10L) -> 1L))),
+    "keyed incremental change" -> (
+      (_, tw) =>
+        tw.applyChanges(
+          "t",
+          schema,
+          batches(1L              -> 11L, 5L -> 50L),
+          Seq(IndexedSeq(1L, 10L) -> 1L),
+          keys = Seq("k")
+        )
+    ),
+    "keyed incremental change that only inserts" ->
+      ((_, tw) => tw.applyChanges("t", schema, batches(5L -> 50L), Nil, keys = Seq("k"))),
+    "delete"            -> ((_, tw) => tw.delete("t", Filter(scan("t"), keyIs(1), NoSpan))),
+    "save to of itself" -> ((_, tw) => tw.saveTo("t", Filter(scan("t"), keyIs(1), NoSpan))),
+    "save to of itself with other columns" -> (
+      (_, tw) =>
+        tw.saveTo(
+          "t",
+          Project(
+            scan("t"),
+            List(SingleColumn(NameExpr.EmptyName, UnquotedIdentifier("k", NoSpan), NoSpan)),
+            NoSpan
+          )
+        )
+    ),
+    "save to of its folder"           -> ((w, tw) => tw.saveTo("t", folder(pathOf(w)))),
+    "save to by workers"              -> ((w, _) => replaceOnWorkers(w)),
+    "save to of other rows"           -> ((_, tw) => tw.saveTo("t", scan("added"))),
+    "alter that adds a filled column" -> (
+      (_, tw) => tw.alterTable("t", Seq(AlterOp.AddColumn(ColumnSpec("x", PType.Int64, 7L), false)))
+    ),
+    "alter that adds a column" ->
+      ((_, tw) => tw.alterTable("t", Seq(AlterOp.AddColumn(ColumnSpec("x", PType.Int64), false))))
+  )
+
+  private def deleteByFile(w: IcebergWarehouse, k: Long): Unit = Iceberg.deleteRows(
+    pathOf(w),
+    ParquetFilter.col("k") === k
+  )
+
+  private def updateByFile(w: IcebergWarehouse, k: Long): Unit =
+    Iceberg.updateRows(pathOf(w), ParquetFilter.col("k") === k)((r: Map[String, Any]) =>
+      r.updated("v", 99L)
+    )
+
+  private val others: Seq[(String, IcebergWarehouse => Any)] = Seq(
+    "an append"                 -> (_.append("t", schema, batches(9L -> 90L))),
+    "an insert of the same key" -> { w =>
+      w.replace("same", schema, batches(5L -> 51L))
+      writerOf(w).appendTo("t", scan("same"), keys = Seq("k"))
+    },
+    "a delete file of the same row" -> (deleteByFile(_, 1)),
+    "a delete file of another row"  -> (deleteByFile(_, 2)),
+    "an update of the same row"     -> (updateByFile(_, 1)),
+    "an update of another row"      -> (updateByFile(_, 2)),
+    "a copy-on-write delete" -> (w => writerOf(w).delete("t", Filter(scan("t"), keyIs(2), NoSpan))),
+    "a replace"              -> (_.replace("t", schema, batches(1L -> 12L, 7L -> 70L))),
+    "a new column"           ->
+      (_.alter("t", Seq(TableAlteration.AddColumn(Field("c", PType.Int64))), () => Nil, false, Nil))
+  )
+
+  // Files with keys 1 and 2, and with key 3
+  private def newTable(declared: Boolean): String =
+    val root = Files.createTempDirectory("wvlet-iceberg-serial").toString
+    val w    = IcebergWarehouse(root)
+    if declared then
+      val columns = Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64))
+      writerOf(w).createTable("t", TableWriter.TableSpec(columns, Seq(Seq("k"))))
+      w.append("t", schema, batches(1L -> 10L, 2L -> 20L))
+    else
+      w.replace("t", schema, batches(1L -> 10L, 2L -> 20L))
+    w.append("t", schema, batches(3L -> 30L))
+    root
+
+  // The error of `body`, when it fails
+  private def failureOf(body: => Any): Option[StatusCode] =
+    try
+      body
+      None
+    catch
+      case e: WvletLangException =>
+        Some(e.statusCode)
+
+  for
+    declared        <- Seq(false, true)
+    (write, run)    <- writes
+    (change, other) <- others
+  do
+    test(
+      s"${write} beside ${change}${
+          if declared then
+            ", with a declared key"
+          else
+            ""
+        }"
+    ) {
+      def write(root: String): Unit =
+        val w = IcebergWarehouse(root)
+        run(w, writerOf(w))
+      def serial(first: String => Any, second: String => Any): Content =
+        val root = newTable(declared)
+        failureOf(first(root))
+        failureOf(second(root))
+        contentOf(root)
+      def change(root: String) = other(IcebergWarehouse(root))
+      val orders               = Set(serial(write, change), serial(change, write))
+      val failsAfter           =
+        val root = newTable(declared)
+        change(root)
+        failureOf(write(root))
+
+      var at   = 1
+      var more = true
+      val bad  = List.newBuilder[String]
+      while more do
+        val root  = newTable(declared)
+        var after = Option.empty[Content]
+        val w     = Steps(
+          root,
+          at,
+          { () =>
+            change(root)
+            after = Some(contentOf(root))
+          }
+        )
+        val failure = failureOf(run(w, writerOf(w, () => w.step())))
+        more = after.isDefined
+        val content = contentOf(root)
+        val isRight =
+          failure match
+            case None =>
+              orders.contains(content)
+            case Some(StatusCode.COMMIT_CONFLICT) =>
+              after.contains(content)
+            case e =>
+              e == failsAfter && after.contains(content)
+        if !isRight then
+          bad +=
+            s"step ${at}: ${failure.getOrElse("committed")} ${content}, not ${orders.mkString(
+                " or "
+              )}"
+        at += 1
+      end while
+      bad.result() shouldBe Nil
+    }
+  end for
+
+end IcebergSerialWritesTest

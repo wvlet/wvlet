@@ -279,18 +279,21 @@ class IcebergWarehouse(
     .metadataOf(pathOf(key))
 
   /** Fail unless table `key` is still as `reads`, its [[readsOf]], found it */
-  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = replaceOf(
+  private[catalog] def checkUnchanged(key: String, reads: Seq[IcebergRead]): Unit = checkedCommitOf(
     key,
     reads,
     Nil
   ).checkReads()
 
   /** The replace of files of table `key`, listed at `listings`, by rows made at `reads` */
-  private[catalog] def replaceOf(
+  private[catalog] def checkedCommitOf(
       key: String,
       reads: Seq[IcebergRead],
-      listings: Seq[IcebergListing]
-  ): IcebergReplace = IcebergRead.replaceOf(key, reads, listings)(metadataOf(key))
+      listings: Seq[IcebergListing],
+      newKeys: Option[IcebergNewKeys] = None,
+      onlyAdds: Boolean = false
+  ): IcebergCheckedCommit =
+    IcebergRead.checkedCommitOf(key, reads, listings, newKeys, onlyAdds)(metadataOf(key))
 
   private def changedMeanwhile(key: String): WvletLangException = IcebergRead.changedMeanwhile(key)
 
@@ -349,7 +352,7 @@ class IcebergWarehouse(
         replaced,
         properties,
         IcebergRead.snapshotOf(own),
-        replaceOf(key, own, Nil)
+        checkedCommitOf(key, own, Nil)
       )
     }
     committed(key)
@@ -389,7 +392,10 @@ class IcebergWarehouse(
   override def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable =
     insertUnmatched(key, schema, batches, None, Nil)
 
-  /** Iceberg has no unique keys, so only the rows that the statement read can conflict */
+  /**
+    * Only the rows that the statement read, and rows with the same declared unique keys, can
+    * conflict
+    */
   override def insertUnmatched(
       key: String,
       schema: Schema,
@@ -398,16 +404,63 @@ class IcebergWarehouse(
       reads: Seq[TableRead]
   ): ManagedTable =
     val own = readsOf(key, reads)
-    writeAfter(key, own) {
-      IcebergWriter.write(
-        pathOf(key),
-        schema,
-        batches,
-        ParquetWriteMode.Append,
-        beforeCommit = () => checkUnchanged(key, own)
-      )
-    }
+    listingsOf(key, reads).headOption.filter(_ => hasDeclaredKeys(key, schema)) match
+      case Some(l) =>
+        appendNew(key, schema, batches, own, l.state)
+      case None =>
+        writeAfter(key, own) {
+          IcebergWriter.write(
+            pathOf(key),
+            schema,
+            batches,
+            ParquetWriteMode.Append,
+            beforeCommit = () => checkUnchanged(key, own)
+          )
+        }
+        committed(key)
+
+  end insertUnmatched
+
+  /** Only rows with the same declared unique keys, added since `reads`, conflict */
+  override def appendUnique(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      filters: Seq[Option[ParquetFilter]],
+      reads: Seq[TableRead]
+  ): ManagedTable =
+    readsOf(key, reads).flatMap(_.state).headOption match
+      case Some(state) =>
+        appendNew(key, schema, batches, Nil, state)
+      case None =>
+        insertUnmatched(key, schema, batches, None, reads)
+
+  // Adds rows whose declared unique keys aren't in the table at `since`
+  private def appendNew(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      own: Seq[IcebergRead],
+      since: IcebergState
+  ): ManagedTable =
+    val path   = pathOf(key)
+    val keys   = IcebergNewKeys(path, schema, batches, Nil, since)
+    val commit = checkedCommitOf(key, own, Nil, Some(keys), onlyAdds = true)
+    IcebergRead.writeAfter(commit.check())(
+      IcebergWriter.appendChecked(path, schema, batches, commit)
+    )
     committed(key)
+
+  private def hasDeclaredKeys(key: String, schema: Schema): Boolean = IcebergRead
+    .metadataOf(pathOf(key))
+    .exists(IcebergNewKeys.declaredKeys(_, schema).nonEmpty)
+
+  private def listingsOf(key: String, reads: Seq[TableRead]): Seq[IcebergListing] =
+    val path = pathOf(key)
+    reads.collect {
+      case l: IcebergListing if l.path == path =>
+        l
+    }
 
   /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
@@ -424,12 +477,12 @@ class IcebergWarehouse(
     if files.nonEmpty then
       val own      = readsOf(key, reads)
       val path     = pathOf(key)
-      val listings = reads.collect {
-        case l: IcebergListing if l.path == path =>
-          l
-      }
+      val listings = listingsOf(key, reads)
+      val newKeys  = listings
+        .headOption
+        .map(l => IcebergNewKeys(path, schema, batches, files, l.state))
       // A file that got deletes is still there to replace, and its new copy would lack them
-      val replace = replaceOf(key, own, listings)
+      val replace = checkedCommitOf(key, own, listings, newKeys)
       IcebergRead.writeAfter(replace.check()) {
         try
           IcebergWriter.replaceFiles(path, schema, batches, files, replace)

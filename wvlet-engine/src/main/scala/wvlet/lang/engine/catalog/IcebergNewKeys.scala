@@ -1,0 +1,121 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog
+
+import wvlet.lang.engine.TableWriter
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Schema
+import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetDataset
+import wvlet.uni.cloud.parquet.ParquetDatasetOptions
+import wvlet.uni.cloud.parquet.ParquetException
+
+import scala.collection.mutable
+
+/**
+  * Whether the rows that a write adds to the Iceberg table at `path` have declared unique keys that
+  * no other writer added since the write read the table. The write has compared its rows with those
+  * at `since`, so only the key columns of files added later are read
+  *
+  * @param batches
+  *   the rows, in the columns `schema` of the table
+  * @param replaced
+  *   the files that the write removes
+  */
+private[catalog] class IcebergNewKeys(
+    path: String,
+    schema: Schema,
+    batches: Seq[Batch],
+    replaced: Seq[String],
+    since: IcebergState
+):
+  import IcebergNewKeys.*
+
+  // The snapshot whose rows were compared last
+  private var compared = since.currentSnapshot
+
+  private val ours = mutable.HashMap.empty[Seq[String], Set[Seq[Any]]]
+
+  // A row with a NULL in the key collides with no other row
+  private def keysOf(rows: Iterator[Batch], columns: Seq[Int]): Iterator[Seq[Any]] = rows
+    .flatMap(b => Iterator.range(0, b.size).map(r => columns.map(b.column(_).get(r))))
+    .filterNot(_.contains(null))
+
+  /** Whether the write may commit on the snapshot of `now` */
+  def areNewIn(now: Option[IcebergRead.Metadata]): Boolean = now.exists { m =>
+    val snapshot = m.state.currentSnapshot
+    val keys     = declaredKeys(m, schema)
+    keys.isEmpty || snapshot == compared && m.state.hasColumnsOf(since) ||
+    m.state.hasColumnsOf(since) && {
+      val isNew = snapshot.forall(hasNoneOf(keys, _))
+      if isNew then
+        compared = snapshot
+      isNew
+    }
+  }
+
+  private def hasNoneOf(keys: Seq[Seq[String]], snapshot: Long): Boolean =
+    val mine = keys
+      .map { key =>
+        val columns = key.map(k => schema.names.indexWhere(_.equalsIgnoreCase(k)))
+        columns.map(schema.names) ->
+          ours.getOrElseUpdate(key, keysOf(batches.iterator, columns).toSet)
+      }
+      .filter(_._2.nonEmpty)
+    mine.isEmpty || {
+      // All files are compared when that snapshot has expired
+      val known = compared.flatMap(filesAt(path, _)).getOrElse(Set.empty) ++ replaced
+      withSnapshot(path, snapshot) { ds =>
+        ds.files
+          .filterNot(f => known.contains(f.path))
+          .forall { f =>
+            val part = DataFilePart(path, schema, ds, f)
+            mine.forall { (names, values) =>
+              val rows = part.scan(ScanSpec(columns = Some(names)))
+              !keysOf(rows, names.indices).exists(values.contains)
+            }
+          }
+      }.getOrElse(false)
+    }
+
+end IcebergNewKeys
+
+private[catalog] object IcebergNewKeys:
+  /** The unique keys that `create table` declared for a table of the columns `schema` */
+  def declaredKeys(m: IcebergRead.Metadata, schema: Schema): Seq[Seq[String]] = m
+    .property(TableWriter.SpecProperty)
+    .filter(_.nonEmpty)
+    .map(TableWriter.specFromJson(_, schema))
+    // As the constraints of a table whose columns another engine changed are ignored
+    .filter(_.columns.size == schema.size)
+    .toSeq
+    .flatMap(_.uniqueKeys)
+
+  // None when the table hasn't that snapshot anymore
+  private def withSnapshot[A](path: String, snapshot: Long)(body: ParquetDataset => A): Option[A] =
+    val ds =
+      try
+        Some(Parquet.dataset(path, ParquetDatasetOptions.default.withSnapshotId(snapshot)))
+      catch
+        case _: ParquetException =>
+          None
+    ds.map { d =>
+      try body(d)
+      finally d.close()
+    }
+
+  private def filesAt(path: String, snapshot: Long): Option[Set[String]] =
+    withSnapshot(path, snapshot)(_.files.map(_.path).toSet)
+
+end IcebergNewKeys
