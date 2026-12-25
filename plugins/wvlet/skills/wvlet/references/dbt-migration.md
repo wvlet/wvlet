@@ -12,7 +12,9 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 ## Workflow
 
 1. Read `dbt-import-report.md`. Its TODO list names each file and the reason, and its Notes list
-   conversions that changed meaning (dropped configs, `severity: warn` tests that now fail).
+   conversions that changed meaning (`severity: warn` tests that now fail) and everything left out:
+   configs such as hooks and tags, descriptions, source freshness, exposures, and packages. Tell the
+   user which of these the project relied on.
 2. For each TODO file, read its header:
    - `-- Rewrite as: model <name> with { ... } = { ... }` is the definition to write, with the
      materialization already resolved from `config()`, `schema.yml`, and `dbt_project.yml`.

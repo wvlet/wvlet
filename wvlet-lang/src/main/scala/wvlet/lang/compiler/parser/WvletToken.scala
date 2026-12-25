@@ -396,6 +396,28 @@ object WvletToken:
     WvletToken.APPEND
   )
 
+  /** Keywords at which reading goes on after an error. Not those that also follow a query */
+  val statementStarts: Set[WvletToken] = Set(
+    WvletToken.MODEL,
+    WvletToken.TYPE,
+    WvletToken.DEF,
+    WvletToken.VAL,
+    WvletToken.FLOW,
+    WvletToken.FOR,
+    WvletToken.IMPORT,
+    WvletToken.FROM,
+    WvletToken.WITH,
+    WvletToken.SHOW,
+    WvletToken.USE,
+    WvletToken.RUN,
+    WvletToken.CALL,
+    WvletToken.EXECUTE,
+    WvletToken.EXPLAIN,
+    WvletToken.DESCRIBE,
+    WvletToken.CREATE,
+    WvletToken.DROP
+  )
+
   val queryDelimiters = Set(
     WvletToken.EOF,
     // WvletToken.END,

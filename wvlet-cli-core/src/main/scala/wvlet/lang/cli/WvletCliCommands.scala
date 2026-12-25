@@ -12,7 +12,6 @@ import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -130,16 +129,7 @@ trait WvletCliCommands extends LogSupport:
     checkBuildOptions(opt)
     val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
-    // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
-    val plan = ModelBuildPlan.plan(
-      opt.root,
-      workEnv,
-      opt.selectors,
-      profile.defaultEngine.dbType,
-      inProcess = WvletEngineSession.isInProcess(profile.defaultEngine),
-      binaryAsString = WvletEngineSession.readsBinaryAsString(profile.defaultEngine),
-      schemaFiles = profile.schemaFiles
-    )
+    val plan    = ModelBuildPlan.planOn(profile, opt.root, workEnv, opt.selectors)
     if plan.graph.inlinedViews.nonEmpty then
       println(
         s"-- View models inlined into the models that read them (the wvlet engine has no views): ${plan

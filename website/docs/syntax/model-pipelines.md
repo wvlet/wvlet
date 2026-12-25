@@ -53,11 +53,22 @@ Use `table` for results that are expensive to compute or that other tools read, 
 
 ### Models keep their static type {#static-types-inlined-outside-a-build}
 
-A model reference keeps the model's static type wherever it appears. Wvlet never looks the persisted relation up in the live database to type-check it. What a reference reads depends on the command:
+A model reference keeps the model's static type wherever it appears. Wvlet never looks the persisted relation up in the live database to type-check it. A joined model's columns can be qualified by the model's name (`stg_orders.customer_id`), whatever its `materialized:`, `schema:`, or `alias:`. What a reference reads depends on the command:
 
 - During `wvlet build`, a model that reads a materialized model reads its persisted table or view, as dbt's `ref()` does. This also applies when the read goes through ephemeral models without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
 - Everywhere else (`wvlet run`, the REPL, spec tests), models are inlined as before. Queries therefore never fail on a table that has not been built yet, and never read stale results.
+
+### Source columns are checked before a build {#source-columns}
+
+`wvlet build` looks up the columns of the tables and files that models read, on the wvlet engine, DuckDB, and Trino. Methods such as `email.lower` therefore work on source columns, and a misspelled column stops the build, or a `--dry-run`, before anything runs:
+
+```
+model stg_customers: Column not found: emial (available: id, email, country)
+```
+
+- Only the selected models and the models inlined into them are checked.
+- A source that isn't there yet, one of another connector, a remote file, the tables that `prepareTPCH` generates in DuckDB, and a relation that the same project builds, when read by its table name, are read without this check. A wrong column then fails when the model runs.
 
 ## Build all or part of a project {#building-models}
 
@@ -441,8 +452,9 @@ The folder holds:
 
 - `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
 - `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
-- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests of `schema.yml`, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
-- `dbt-import-report.md`: what needs a manual fix, and what changed meaning.
+- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests that `schema.yml` declares for models, seeds, and sources, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
+- `snapshots/<name>.wv`: each dbt snapshot as a `TODO(dbt)` comment with its original code, to rewrite as a [`snapshot` model](#snapshots).
+- `dbt-import-report.md`: what needs a manual fix, what changed meaning, and what was left out, such as descriptions, tags, hooks, source freshness, exposures, and packages.
 
 For example, this dbt model:
 

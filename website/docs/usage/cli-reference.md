@@ -73,7 +73,7 @@ wvlet compile -f query.wv --target trino
 
 #### Syntax errors
 
-A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write.
+A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write. A file with mistakes in several statements shows up to five of them.
 
 ```text
 [SYNTAX_ERROR] Missing ')' to close the arguments of count

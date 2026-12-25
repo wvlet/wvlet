@@ -4,8 +4,15 @@
 
 ## Strict parsing
 
-- `ParserPhase.parseOnly` throws on the first mistake and never repairs a text. Callers use the throw as an answer: `QueryLanguage.Auto` ("not this language"), the REPL ("the input isn't complete"), and the dbt import. A repaired text would run another query than the one written.
+- `ParserPhase.parseOnly` throws if the text has any mistake, with the first few in the message, and never repairs a text. Callers use the throw as an answer: `QueryLanguage.Auto` ("not this language"), the REPL ("the input isn't complete"), and the dbt import. A repaired text would run another query than the one written.
 - Text that is not a valid token fails in the scanner, where it is: at the opener for an unclosed quote or comment. No scanner path may log a problem and go on.
+
+## Reading on after an error
+
+- `ParserPhase.parseIntact` returns the statements without a syntax error, and every error. It is for editors only, as its plan lacks statements: the outline, completion, hover, definition, and diagnostics use it, the ones that compile through `CompilationUnit.ofEditor`. Both entry points run the same code, so their first error is the same.
+- After an error, a Wvlet text is read on from the next semicolon outside of braces, or the next keyword that starts a statement (`WvletToken.statementStarts`) on a line that isn't indented more than the first line of the text. SQL is read on after the next semicolon outside of a transaction. A keyword that also continues a query, such as `select` or `save`, is not a place to go on.
+- A parser field that a failed statement may leave changed is reset in `resumeAt`.
+- Next to a syntax error, editors show no type errors: a name may be unknown only because its definition is broken.
 
 ## Scans of text being typed
 
@@ -23,4 +30,5 @@
 ## Gates
 
 - `SyntaxErrorCatalogTest` holds the full message of common mistakes in `spec/syntax-errors/`. Add an entry for a new kind of mistake, and read the diff when a message changes.
+- `SyntaxErrorRecoveryTest` breaks one token of texts under `spec/`: no crash, the same first error as `parseOnly`, and at most 3 errors in 95% of them. PRs run a sample. After a change to where reading goes on, run all files with `WVLET_PARSER_MUTATIONS=all`.
 - `LexicalErrorTest` has a case per lexical error, in both languages, strict and being typed.

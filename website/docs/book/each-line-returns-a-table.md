@@ -305,3 +305,5 @@ Each line takes the table from the line above and returns a new table:
 - `add`, `rename`, `exclude`, and `shift` keep the columns you don't name. `select`, and `group by` with `agg`, return only the columns they name.
 
 [Rows and Columns](../syntax/rows-and-columns.md) covers `add`, `where`, `select`, and the other operators that change rows or columns. When you read about a new operator, check which table it takes and which table it returns.
+
+The lines in this chapter used expressions such as `qty > 2` and `price * qty`. [Chapter 4](./every-value-has-a-type.md) explains what you can write in them.

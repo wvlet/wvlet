@@ -69,6 +69,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   current. `--full-refresh` never rebuilds a history. Set lasting storage in the profile (`lstore`
   or `lstoreSchemas`, or `path` of a `duckdb` connector): `target/lstore` is disposable. Works on
   the wvlet engine and DuckDB.
+- A build types the source tables and files that models read, so `email.lower` works on them, and a
+  misspelled source column fails before anything runs (also with `--dry-run`). Qualify the columns
+  of joined models by the model names (`stg_orders.customer_id`) or aliases.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.

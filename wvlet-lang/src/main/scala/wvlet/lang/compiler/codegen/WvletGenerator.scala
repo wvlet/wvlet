@@ -1783,7 +1783,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case l: ListExpr =>
           cl(l.exprs.map(x => expr(x)))
         case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-          receiver(qual) + text(".") + expr(name)
+          receiver(qual) + text(".") + memberName(name)
         case in: In =>
           val left  = operand(in.a)
           val right = cl(in.list.map(x => expr(x)))
@@ -1921,11 +1921,19 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def nameExpr(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case DotRef(qual, name, _, _) =>
-        expr(qual) + text(".") + nameExpr(name)
+        expr(qual) + text(".") + memberName(name)
       case b: BackquoteInterpolatedIdentifier =>
         expr(b)
       case other =>
         text(e.toWvletAttributeName)
+
+  /** A name after a dot, where Wvlet accepts its keywords as they are */
+  private def memberName(e: NameExpr)(using sc: SyntaxContext): Doc =
+    e match
+      case _: UnquotedIdentifier | _: DoubleQuotedIdentifier | _: ResolvedIdentifier =>
+        text(e.toWvletMemberName)
+      case other =>
+        expr(other)
 
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     text("unnest") + paren(cl(u.columns.map(c => expr(c))))

@@ -1235,7 +1235,7 @@ object GenSQL extends Phase("generate-sql"):
     * alias. A join scope is a Join and its nested Join children down to their legs; plans below a
     * leg, such as subqueries, start their own scopes.
     */
-  private def repeatedModelScans(plan: LogicalPlan): List[ModelScan] =
+  private[compiler] def repeatedModelScans(plan: LogicalPlan): List[ModelScan] =
     val repeated = List.newBuilder[ModelScan]
 
     def legsOf(r: LogicalPlan): List[LogicalPlan] =
