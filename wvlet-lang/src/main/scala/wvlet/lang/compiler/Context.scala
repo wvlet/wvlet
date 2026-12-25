@@ -564,11 +564,12 @@ case class Context(
         val definingFiles = entries.filterNot(_.unit.isPreset).map(_.fileName).distinct
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
-          warn(
-            s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
-                ", "
-              )}; the definition in ${definingFiles.head} is used"
-          )
+          if global.compilerOptions.logDiagnostics then
+            warn(
+              s"Duplicate top-level definition of '${name}' in ${definingFiles.mkString(
+                  ", "
+                )}; the definition in ${definingFiles.head} is used"
+            )
 
     // As a last resort, a name imported by its own name (e.g., import model1) still resolves
     // across all packages, regardless of package visibility

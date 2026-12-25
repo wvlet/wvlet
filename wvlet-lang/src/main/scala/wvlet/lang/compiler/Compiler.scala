@@ -124,7 +124,9 @@ case class CompilerOptions(
     // The folder whose wvlet.json declares the variables. The first source folder by default
     projectFolder: Option[String] = None,
     // The values that replace the defaults of the project's variables, as text
-    variableValues: Map[String, String] = Map.empty
+    variableValues: Map[String, String] = Map.empty,
+    // Whether to log type errors and duplicate definitions, which the result holds anyway
+    logDiagnostics: Boolean = true
 ):
   def withDBType(dbType: DBType): CompilerOptions = copy(dbType = dbType)
 
@@ -157,6 +159,11 @@ case class CompilerOptions(
 
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =
     failOnTypeErrors
+  )
+
+  /** Set to false to compile again a project whose diagnostics the user has seen */
+  def withLogDiagnostics(logDiagnostics: Boolean): CompilerOptions = copy(logDiagnostics =
+    logDiagnostics
   )
 
 end CompilerOptions

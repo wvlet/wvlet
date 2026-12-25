@@ -418,7 +418,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         val reader = BuiltModelReader(
           config,
           context,
-          table => activeDefaultEngine.flatMap(_ => builtTable(config, table)(using context))
+          table => activeDefaultEngine.flatMap(_ => builtTable(config, table)(using context)),
+          activeEngineSession.map(_.catalog)
         )
         global.builtModelOf =
           (scan, symbol) =>
