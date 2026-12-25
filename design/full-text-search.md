@@ -48,23 +48,24 @@ This page owns what a search query matches and how rows are scored: `wvlet.lang.
 
 ### Measured
 
-Warm top-10 queries that return id, text, and score, in ms: medians of 5 interleaved rounds on one DGX Spark with nothing else running (2026-12-24). DuckDB 2.0.1 with `fts`, without stemming and stopwords, and SQLite 3.45.1 with FTS5. DuckDB `fts` has no phrases and prefixes. The queries' best rows agree, apart from ties. The rare word runs first in each process, so its times include some warm-up of the JVM. SQLite was measured in rounds of its own on the same day.
+Warm top-10 queries that return id, text, and score, in ms: medians of 5 interleaved rounds on one DGX Spark with nothing else running (2026-12-25, #3870 with uni 2026.12.14). DuckDB 2.0.1 with `fts`, without stemming and stopwords, and SQLite 3.45.1 with FTS5. DuckDB `fts` has no phrases and prefixes. The queries' best rows agree, apart from ties. SQLite was measured in rounds of its own the day before.
 
 | Query | Orders: index | scan | DuckDB | SQLite | Corpus: index | scan | DuckDB | SQLite |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| rare word | 227 | 1531 | 131 | 71 | 56 | 1229 | 106 | 0.1 |
-| less common word | 146 | 1569 | 135 | 68 | 51 | 1145 | 104 | 4 |
-| common word | 161 | 1649 | 333 | 2017 | 54 | 1229 | 175 | 606 |
-| two words | 137 | 1648 | 240 | 465 | 49 | 1164 | 113 | 62 |
-| three words with OR | 171 | 1922 | 443 | 2953 | 59 | 1350 | 180 | 636 |
-| phrase | 162 | 1637 | - | 291 | 69 | 1232 | - | 170 |
-| prefix | 229 | 1730 | - | 2585 | 51 | 1069 | - | 24 |
+| rare word | 24 | 1623 | 131 | 71 | 15 | 1256 | 109 | 0.1 |
+| less common word | 18 | 1513 | 133 | 68 | 13 | 1134 | 108 | 4 |
+| common word | 67 | 1666 | 330 | 2017 | 17 | 1191 | 173 | 606 |
+| two words | 21 | 1627 | 234 | 465 | 15 | 1198 | 112 | 62 |
+| three words with OR | 42 | 1931 | 431 | 2953 | 23 | 1363 | 181 | 636 |
+| phrase | 60 | 1634 | - | 291 | 33 | 1172 | - | 170 |
+| prefix | 133 | 1685 | - | 2585 | 16 | 1067 | - | 24 |
 
+- On orders, the index is 12.7 (prefix) to 83 times faster than the scan, and 5 to 11 times faster than DuckDB. Before the rows were read by position, it was 6.8 to 12 times faster than the scan, as a whole key column was decoded for 10 rows.
+- The order of the queries hardly matters: with the reverse order, the rare word runs last instead of first and takes 22 ms.
 - Each index was built once, while other tasks used the machine, so the build times are rough.
 - Orders: `o_comment` of TPC-H SF10, 15M short texts. The index takes 3.6 s to build and 235 MB, next to 348 MB of data (DuckDB 2.8 s and 284 MB, SQLite 20.4 s and 523 MB).
 - Corpus: 1M generated documents with 107M words, by Zipf over a dictionary. The index takes 3.0 s and 226 MB, next to 457 MB of data (DuckDB 3.7 s and 253 MB, SQLite 22.4 s and 315 MB).
-- In a new process with nothing in the page cache (measured on a build just before the last change to the row lookup), opening the database and one query take 1.3 to 1.5 s, against 2.6 to 3.3 s with the scan, 0.3 to 0.5 s in DuckDB, and 0.04 to 9 s in SQLite. That includes the start of the JVM's code without an AOT cache.
-- Most of the time on orders goes to fetching the 10 rows: a row group has 5.8M rows, and its key column and text pages are read for them.
+- In a new process with nothing in the page cache (2026-12-24, before the rows were read by position), opening the database and one query take 1.3 to 1.5 s, against 2.6 to 3.3 s with the scan, 0.3 to 0.5 s in DuckDB, and 0.04 to 9 s in SQLite. That includes the start of the JVM's code without an AOT cache.
 
 ## Scores
 
