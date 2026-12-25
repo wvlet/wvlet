@@ -18,6 +18,7 @@ const sidebars: SidebarsConfig = {
     'book/groups-hold-rows',
     'book/windows-keep-rows',
     'book/joins-pair-rows',
+    'book/values-in-values',
   ],
   tutorialSidebar: [
     {
