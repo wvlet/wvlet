@@ -334,7 +334,7 @@ class VectorIndexesTest extends UniTest:
           if i % 5 == 0 then
             null
           else
-            s"n${i}"
+            filler(random)
           ,
           if i % 11 == 0 then
             null
@@ -343,8 +343,8 @@ class VectorIndexesTest extends UniTest:
         )
       )
     )
-    val w = newWarehouse(1000)
-    w.replace("t", s, rows(0 until 3500))
+    val w = newWarehouseOfSmallRowGroups()
+    w.replace("t", s, rows(0 until 30000))
     w.refresh()
     rowGroupsOf(w, "t").forall(_ > 1) shouldBe true
     w.createVectorIndex("t", "v", VectorMetric.Euclidean)
@@ -352,7 +352,7 @@ class VectorIndexesTest extends UniTest:
     def searches(): Unit =
       val id = ColRef(0, PType.Int64, "id")
       for
-        cond   <- Seq(None, Some(Compare(CmpOp.Lt, id, Const(1700L, PType.Int64))))
+        cond   <- Seq(None, Some(Compare(CmpOp.Lt, id, Const(20000L, PType.Int64))))
         effort <- Seq(NearestEffort.All, NearestEffort(0.2, 10, 10, 10))
       do
         val query = Seq.fill(dimension)(random.nextGaussian())
@@ -367,7 +367,7 @@ class VectorIndexesTest extends UniTest:
           "row groups"
         ) shouldBe true
     searches()
-    val changed = rows(0 until 3500 by 7)
+    val changed = rows(0 until 30000 by 97)
     w.upsertByKey("t", s, Seq("id"), changed.map(_.select(Array(0))), changed)
     w.refresh()
     w.table("t").isInstanceOf[DeletedLogTable] shouldBe true

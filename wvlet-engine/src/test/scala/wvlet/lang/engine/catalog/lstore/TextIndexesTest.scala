@@ -488,6 +488,7 @@ class TextIndexesTest extends UniTest:
         Field("name", PType.Str),
         Field("body", PType.Str),
         Field("price", PType.Float64),
+        Field("filler", PType.Str),
         Field("tags", PType.ListT(PType.Str))
       )
     )
@@ -505,24 +506,30 @@ class TextIndexesTest extends UniTest:
             s"odd ${words(i % 30)}"
           else
             s"${words(random.nextInt(30))} ${words(random.nextInt(30))}"
-        Seq(s"n${i}", orNull(7)(body), orNull(3)(i * 0.5), orNull(5)(Seq(s"t${i}", null)))
+        Seq(
+          s"n${i}",
+          orNull(7)(body),
+          orNull(3)(i * 0.5),
+          filler(random),
+          orNull(5)(Seq(s"t${i}", null))
+        )
       }
     )
-    val w = newWarehouse(25000)
-    w.replace("t", s, rows(0, 60000))
+    val w = newWarehouseOfSmallRowGroups()
+    w.replace("t", s, rows(0, 30000))
     w.refresh()
     rowGroupsOf(w, "t").forall(_ > 1) shouldBe true
     w.createTextIndex("t", Seq("body"), TextAnalyzer.default)
     w.refresh()
     def searches(): Unit =
       for
-        q   <- Seq("odd", "w1 w2", "w3", "w*")
+        q   <- Seq("odd", "w1 w2", "w3", "w1*")
         top <- Seq(None, Some(1L), Some(10L))
       do
         search(w.table("t"), Seq("body"), q, TextAnalyzer.default, top).isDefined shouldBe true
     searches()
     // Replaces rows of every row group, some of which match
-    val changed = rows(0, 60000).map(b => b.gather(Array.range(0, 60000, 1009), 60))
+    val changed = rows(0, 30000).map(_.gather(Array.range(0, 30000, 1009), 30))
     w.upsertByKey("t", s, Seq("name"), changed.map(_.select(Array(0))), changed)
     w.refresh()
     w.table("t").isInstanceOf[DeletedLogTable] shouldBe true

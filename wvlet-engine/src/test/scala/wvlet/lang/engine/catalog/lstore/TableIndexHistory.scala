@@ -167,10 +167,13 @@ object TableIndexHistory extends Assertions:
 
   def newWarehouse(): LogWarehouse = LogWarehouse(newRoot())
 
-  /** A database whose files have row groups of about `rows` rows */
-  def newWarehouse(rows: Int): LogWarehouse =
+  /** A database whose files have the smallest row groups that the writer makes, of about 4 MB */
+  def newWarehouseOfSmallRowGroups(): LogWarehouse =
     val root = newRoot()
-    new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = Some(rows))
+    new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = Some(1))
+
+  /** A text of 300 characters that hardly compresses, to fill row groups with few rows */
+  def filler(random: Random): String = random.alphanumeric.take(300).mkString
 
   /** The number of row groups of each live data file of a table */
   def rowGroupsOf(w: LogWarehouse, table: String): Seq[Int] = liveFiles(w, table).map(f =>
