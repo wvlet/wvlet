@@ -130,6 +130,10 @@ class SamplerTest(unittest.TestCase):
         p.lock(50, mode="READ")
         self.status("50-1000100", state="running", step="engine, others", waits_for="", queued_at=1, started_at=2)
         p.write("home/test/logs/51-1000100/sbt.log", "")
+        p.process(55, host, 100)  # a task of the job queue, which writes no status
+        p.write("proc/55/environ", "HOME=/home/test\0WVLET_TASK_LOCK=shared\0")
+        p.write("home/test/logs/55-1000100/sbt.log", "")
+        p.write("proc/51/environ", "WVLET_TASK_LOCK=\0HOME=/home/test\0")  # takes the lock itself
         self.status("52-1000100", state="waiting", waits_for="a test slot", queued_at=1)
         self.status("53-1000100", state="ended", result="passed", queued_at=1, started_at=2, ended_at=3)
         p.write("home/test/logs/54-1000100/sbt.log", "")

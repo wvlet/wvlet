@@ -863,7 +863,7 @@ object LogGoldenDatabases:
       batch(texts, Seq(Seq(2L, "again", ""), Seq(3L, "many", "w " * 200)))
     )
     m.refresh()
-    m.buildNewTextIndex("texts")
+    m.buildNewIndex(TextIndexes, "texts")
     m.alter(
       "texts",
       Seq(TableAlteration.RenameColumn("title", "name")),

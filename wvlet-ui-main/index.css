@@ -4435,7 +4435,7 @@ button.wv-segment__item--on {
     font-weight: 600;
 }
 
-.wv-machines button.wv-track__tag {
+.wv-machines button.wv-track__tag, .wv-machines a.wv-track__tag {
     flex: 0 10 auto;
     min-width: 40px;
     max-width: 100%;
@@ -4467,10 +4467,12 @@ button.wv-segment__item--on {
 }
 
 .wv-sheet__labels dd {
+    display: flex;
+    gap: 16px;
     margin: 0;
 }
 
-.wv-machines button.wv-track__name:hover, .wv-machines button.wv-track__tag:hover, .wv-machines button.wv-ci__title:hover, .wv-sheet__job:hover {
+.wv-machines button.wv-track__name:hover, .wv-machines button.wv-track__tag:hover, .wv-machines a.wv-track__tag:hover, .wv-machines button.wv-ci__title:hover, .wv-sheet__job:hover {
     text-decoration: underline;
 }
 

@@ -163,7 +163,8 @@ class MonitorApiTest extends WvletDITest:
     recorded
     val m = withRpc(rootKey)(_.MonitorApi.getMachines(MonitorRequest(0L)))
     (m.nowMillis - m.sinceMillis) shouldBe MonitorApi.MaxWindowMillis
-    m.points.size shouldNotBe 3
+    // The two latest samples share a point, unless a new one starts between them
+    m.points.size shouldBe Seq(9000, 20, 5).map(ago(_) / m.pointMillis).distinct.size
     m.points.last.at + m.pointMillis > ago(5) shouldBe true
     m.tasks.size shouldBe 4
   }

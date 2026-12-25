@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.IndexSettings
 import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogBatchCodec
@@ -2241,9 +2242,20 @@ class LogWarehouse(
     * Merges the small files of table `key` into sorted ones (`call rewrite_files()`), as one commit
     * of `AddFiles` (or a partition set) plus `RewriteFiles` per merged file, with no condition: it
     * never conflicts with appends, and with a delete only on the files both retire. The pinned
-    * version stays, so the next statement's [[refresh]] registers the rewritten table
+    * version stays, so the next statement's [[refresh]] registers the rewritten table. Then builds
+    * the merged files' indexes ([[buildIndexesOfNewFiles]])
     */
-  def rewriteFiles(key: String, options: RewriteOptions = RewriteOptions()): TableRewrite =
+  def rewriteFiles(
+      key: String,
+      options: RewriteOptions = RewriteOptions(),
+      optimizer: OptimizerOptions = OptimizerOptions.fromSystem()
+  ): TableRewrite =
+    val result = mergeFiles(key, options)
+    if result.version.isDefined then
+      buildIndexesOfNewFiles(key, optimizer)
+    result
+
+  private def mergeFiles(key: String, options: RewriteOptions): TableRewrite =
     if inTransaction then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -2320,7 +2332,7 @@ class LogWarehouse(
       summary(view, Some(view.seq))
     end if
 
-  end rewriteFiles
+  end mergeFiles
 
   /**
     * Stages the compaction of `group`, read at `view` with its delete files `deletes`: `AddFiles`
@@ -2413,15 +2425,18 @@ class LogWarehouse(
     * Rewrites every table of the current branch (`call rewrite_files()` with no table), in name
     * order
     */
-  def rewriteAllFiles(options: RewriteOptions = RewriteOptions()): FileRewriteResult =
-    FileRewriteResult({
-      val view = catalog.latest
-      visibleTables(view).map((_, row) => keyOf(view, row)).toSeq.sorted
-    }.map(rewriteFiles(_, options)))
+  def rewriteAllFiles(
+      options: RewriteOptions = RewriteOptions(),
+      optimizer: OptimizerOptions = OptimizerOptions.fromSystem()
+  ): FileRewriteResult = FileRewriteResult({
+    val view = catalog.latest
+    visibleTables(view).map((_, row) => keyOf(view, row)).toSeq.sorted
+  }.map(rewriteFiles(_, options, optimizer)))
 
   /**
     * Rewrites table `key` when it has more than [[RewriteOptions.DefaultTriggerFiles]] small inline
-    * files, outside a transaction block (the `log_file_rewrite` toggle)
+    * files, outside a transaction block (the `log_file_rewrite` toggle). The caller builds the
+    * indexes, along with those of the files it wrote
     */
   def rewriteIfDue(key: String): Option[TableRewrite] =
     if inTransaction then
@@ -2430,7 +2445,7 @@ class LogWarehouse(
       val latest = catalog.latest
       lookup(latest, key) match
         case Some((id, _)) if latest.smallFiles(id) > RewriteOptions.DefaultTriggerFiles =>
-          Some(rewriteFiles(key, RewriteOptions().withTiered(true)))
+          Some(mergeFiles(key, RewriteOptions().withTiered(true)))
         case _ =>
           None
 
@@ -2497,7 +2512,7 @@ class LogWarehouse(
         )
     catalog.removeOrphans()
 
-  // ---- Text indexes ----
+  // ---- Indexes ----
 
   private def outsideBlock(what: String): Unit =
     if inTransaction then
@@ -2509,8 +2524,22 @@ class LogWarehouse(
     * Declares a text index on string columns of table `key`, in place of the one it has, and builds
     * it for the table's files (`call create_text_index(...)`)
     */
-  def createTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): TextIndexBuild =
-    outsideBlock("create_text_index")
+  def createTextIndex(key: String, columns: Seq[String], analyzer: TextAnalyzer): IndexBuild =
+    createIndex(TextIndexes, key, columns) { (table, column) =>
+      if LogWarehouse.ptypeOf(column.dataType) != PType.Str then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A text index needs string columns, but ${column.name} of ${table} is " +
+              column.dataType
+          )
+    }(ids => TextIndexSettings.of(ids, analyzer))
+
+  // Declares the index with the settings of the columns' ids, and builds it
+  private def createIndex(kind: TableIndex, key: String, columns: Seq[String])(
+      checkColumn: (String, ColumnRow) => Unit
+  )(settingsOf: Seq[Int] => kind.Settings): IndexBuild =
+    outsideBlock(s"create_${kind.kind}_index")
     commit(key) { (tx, view) =>
       val (id, row) = require(view, key)
       val ids       = columns.map { name =>
@@ -2522,59 +2551,51 @@ class LogWarehouse(
               .COLUMN_NOT_FOUND
               .newException(s"Table ${row.name} has no column ${name}")
           )
-        if LogWarehouse.ptypeOf(c.dataType) != PType.Str then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"A text index needs string columns, but ${c.name} of ${row.name} is ${c.dataType}"
-            )
+        checkColumn(row.name, c)
         columnId
       }
       if ids.isEmpty then
-        throw StatusCode.INVALID_ARGUMENT.newException("A text index needs a column")
-      val settings = TextIndexSettings.of(ids, analyzer)
-      if !TextIndexes.declared(row.properties).contains(settings) then
-        tx.stage(
-          Seq(SetProperties(tx.ref(id), Map(TextIndexes.Property -> TextIndexes.encode(settings))))
-        )
+        throw StatusCode.INVALID_ARGUMENT.newException(s"A ${kind.kind} index needs a column")
+      val settings = settingsOf(ids)
+      if !kind.declared(row.properties).contains(settings) then
+        tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> kind.encode(settings)))))
     }
     declarationChanged(key)
-    buildTextIndex(key)
+    buildIndex(kind, key)
 
-  end createTextIndex
+  end createIndex
 
   /**
-    * Takes back the declaration of table `key`'s text index (`call drop_text_index(...)`); false
-    * when it has none. Garbage collection deletes its files
+    * Takes back the declaration of table `key`'s index of `kind` (`call drop_<kind>_index(...)`);
+    * false when it has none. Garbage collection deletes its files
     */
-  def dropTextIndex(key: String): Boolean =
-    outsideBlock("drop_text_index")
-    val has = require(catalog.latest, key)
-      ._2
-      .properties
-      .get(TextIndexes.Property)
-      .exists(_.nonEmpty)
+  def dropIndex(kind: TableIndex, key: String): Boolean =
+    outsideBlock(s"drop_${kind.kind}_index")
+    val has = require(catalog.latest, key)._2.properties.get(kind.property).exists(_.nonEmpty)
     if has then
       commit(key) { (tx, view) =>
-        tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), Map(TextIndexes.Property -> ""))))
+        tx.stage(Seq(SetProperties(tx.ref(require(view, key)._1), Map(kind.property -> ""))))
       }
       declarationChanged(key)
     has
 
   /**
-    * Builds the text index of table `key` for the files of its latest version that lack it, or with
-    * `rebuild` for all of them (`call build_text_index(...)`)
+    * Builds the index of `kind` of table `key` for the files of its latest version that lack it, or
+    * with `rebuild` for all of them (`call build_<kind>_index(...)`)
     */
-  def buildTextIndex(key: String, rebuild: Boolean = false): TextIndexBuild =
-    outsideBlock("build_text_index")
+  def buildIndex(kind: TableIndex, key: String, rebuild: Boolean = false): IndexBuild =
+    outsideBlock(s"build_${kind.kind}_index")
     val view      = catalog.latest
     val (id, row) = require(view, key)
-    val settings  = TextIndexes
+    val settings  = kind
       .of(row.properties, view.schema(id))
       .getOrElse(
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"Table ${row.name} has no text index: declare one with create_text_index")
+          .newException(
+            s"Table ${row.name} has no ${kind.kind} index: declare one with " +
+              s"create_${kind.kind}_index"
+          )
       )
     val files = view.files(id).map(_._2.file)
     val todo  =
@@ -2583,8 +2604,8 @@ class LogWarehouse(
         files.filter(f => IndexFiles.pathOf(f.path, settings).isDefined)
       else
         lacking(files, settings)
-    val bytes = todo.map(f => TextIndexes.build(catalog.database, f, absolute(f.path), settings))
-    TextIndexBuild(
+    val bytes = todo.map(f => kind.build(catalog.database, f, absolute(f.path), settings))
+    IndexBuild(
       row.name,
       view
         .schema(id)
@@ -2592,16 +2613,16 @@ class LogWarehouse(
           case (c, column) if settings.columnIds.contains(c) =>
             column.name
         },
-      settings.analyzer.name,
+      kind.describe(settings),
       files.size,
       todo.size,
       bytes.sum
     )
 
-  end buildTextIndex
+  end buildIndex
 
   // The files that can have a segment of `settings`, and don't
-  private def lacking(files: Seq[DataFile], settings: TextIndexSettings): Seq[DataFile] =
+  private def lacking(files: Seq[DataFile], settings: IndexSettings): Seq[DataFile] =
     val named = files.flatMap(f => IndexFiles.pathOf(f.path, settings).map(f -> _)).toIndexedSeq
     LogCatalog
       .parallelCalls(named.size)(i => catalog.database.info(named(i)._2).isEmpty)
@@ -2611,12 +2632,16 @@ class LogWarehouse(
       }
 
   /**
-    * Builds the text index of table `key`, if it has one, for the files that a write just added,
-    * outside a transaction block (the `log_text_index_build` toggle). It looks from the newest file
-    * back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a segment, so a
-    * write to a table of many files asks for few of them. Returns the number of files built
+    * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
+    * added, outside a transaction block (the `log_text_index_build` toggle). It looks from the
+    * newest file back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a
+    * segment, so a write to a table of many files asks for few of them. It builds from the oldest
+    * of them on, and goes on after a file that fails, so that a build that stops leaves no gap
+    * behind newer files, where the next one wouldn't look. After
+    * [[LogWarehouse.MaxIndexBuildFailures]] failures in a row it stops, as the cause isn't one
+    * file. Fails at the end if a file did. Returns the number of files built
     */
-  def buildNewTextIndex(key: String): Int =
+  def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
       0
     else
@@ -2624,7 +2649,7 @@ class LogWarehouse(
       val todo =
         for
           (id, row) <- lookup(view, key).toSeq
-          settings  <- TextIndexes.of(row.properties, view.schema(id)).toSeq
+          settings  <- kind.of(row.properties, view.schema(id)).toSeq
           recent = view.filesAfterRoot(id)
           // Reading what the root covers costs more, so only when the recent files don't settle it
           found =
@@ -2642,8 +2667,40 @@ class LogWarehouse(
               .flatten
           f <- found
         yield (f, settings)
-      todo.foreach((f, s) => TextIndexes.build(catalog.database, f, absolute(f.path), s))
+      var failed = Option.empty[Throwable]
+      var inRow  = 0
+      todo
+        .reverseIterator
+        .takeWhile(_ => inRow < LogWarehouse.MaxIndexBuildFailures)
+        .foreach { (f, s) =>
+          try
+            kind.build(catalog.database, f, absolute(f.path), s)
+            inRow = 0
+          catch
+            case NonFatal(e) =>
+              inRow += 1
+              failed match
+                case Some(first) =>
+                  if first ne e then
+                    first.addSuppressed(e)
+                case None =>
+                  failed = Some(e)
+        }
+      failed.foreach(throw _)
       todo.size
+
+  /**
+    * Builds the indexes of the files that a committed write or rewrite of table `key` added, with
+    * the `log_text_index_build` toggle of `optimizer`. A failure only logs a warning: a file
+    * without a segment is scanned
+    */
+  def buildIndexesOfNewFiles(key: String, optimizer: OptimizerOptions): Unit =
+    if optimizer.isEnabled(Optimization.LogTextIndexBuild) then
+      try
+        buildNewIndex(TextIndexes, key)
+      catch
+        case NonFatal(e) =>
+          warn(s"Building the text index of ${key} failed: ${e.getMessage}")
 
   // ---- Iceberg export ----
 
@@ -3512,6 +3569,9 @@ end LogWarehouse
 object LogWarehouse:
   /** How many of a table's newest files a write asks at a time whether they have a segment */
   val IndexLookback: Int = 32
+
+  /** How many files in a row may fail before a build of new files' segments stops */
+  val MaxIndexBuildFailures: Int = 3
 
   /** A compaction on an object store starts another file once one has this many bytes */
   private val MaxRewrittenFileBytes: Long = 1L << 30

@@ -31,6 +31,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexFiles
+import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.test.UniTest
 
@@ -263,14 +264,14 @@ class TextIndexesTest extends UniTest:
             TextAnalyzer.all(random.nextInt(2))
           )
         case 12 =>
-          w.dropTextIndex(table)
+          w.dropIndex(TextIndexes, table)
         case 13 =>
           val id = w.catalog.latest.tableId(table).get
           val v  = w.catalog.latest
           if TextIndexes.of(v.table(id).get.properties, v.schema(id)).isDefined then
-            w.buildTextIndex(table, rebuild = random.nextInt(3) == 0)
+            w.buildIndex(TextIndexes, table, rebuild = random.nextInt(3) == 0)
         case _ =>
-          w.buildNewTextIndex(table)
+          w.buildNewIndex(TextIndexes, table)
       end match
       w.refresh()
 
@@ -384,12 +385,12 @@ class TextIndexesTest extends UniTest:
               .of(v.table(id).get.properties, v.schema(id))
               .foreach { settings =>
                 if h.random.nextInt(4) == 0 then
-                  w.buildTextIndex(t)
+                  w.buildIndex(TextIndexes, t)
                   val named = indexFiles(w).toSet
                   liveFiles(w, t)
                     .flatMap(IndexFiles.pathOf(_, settings))
                     .filterNot(named.contains) shouldBe Nil
-                  w.buildTextIndex(t).built shouldBe 0
+                  w.buildIndex(TextIndexes, t).built shouldBe 0
               }
           }
       end for
@@ -413,15 +414,15 @@ class TextIndexesTest extends UniTest:
     indexFiles(w).size shouldBe 1
     w.alter("t", Seq(TableAlteration.RenameColumn("title", "name")), () => Nil, false)
     w.refresh()
-    val again = w.buildTextIndex("t")
+    val again = w.buildIndex(TextIndexes, "t")
     (again.columns, again.files, again.built) shouldBe (Seq("name", "body"), 1, 0)
     w.append("t", w.table("t").schema, batch(schema, Seq(Seq(3L, "d", "e"))))
-    w.buildNewTextIndex("t") shouldBe 1
-    w.buildNewTextIndex("t") shouldBe 0
-    w.dropTextIndex("t") shouldBe true
-    w.dropTextIndex("t") shouldBe false
-    w.buildNewTextIndex("t") shouldBe 0
-    val e = intercept[WvletLangException](w.buildTextIndex("t"))
+    w.buildNewIndex(TextIndexes, "t") shouldBe 1
+    w.buildNewIndex(TextIndexes, "t") shouldBe 0
+    w.dropIndex(TextIndexes, "t") shouldBe true
+    w.dropIndex(TextIndexes, "t") shouldBe false
+    w.buildNewIndex(TextIndexes, "t") shouldBe 0
+    val e = intercept[WvletLangException](w.buildIndex(TextIndexes, "t"))
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "create_text_index"
   }
@@ -438,6 +439,47 @@ class TextIndexesTest extends UniTest:
       WvletEngine().withOptimizer(OptimizerOptions().withDisabled(Optimization.LogTextIndexBuild))
     ) shouldBe 1
     write(WvletEngine()) shouldBe 3
+  }
+
+  test("should build every file of a rewrite that makes more than a lookup asks for") {
+    val w = indexed()
+    val n = 2 * LogWarehouse.IndexLookback + 10
+    for k <- 1 to 2 * n do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+    val bytes = w.catalog.latest.files(w.catalog.latest.tableId("t").get).map(_._2.file.bytes).max
+    val r     = w.rewriteFiles("t", RewriteOptions().withTargetBytes(2 * bytes + bytes / 2))
+    (r.filesAfter >= n) shouldBe true
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+  }
+
+  test("should build after a rewrite only with log_text_index_build") {
+    val w = indexed()
+    w.append("t", schema, batch(schema, Seq(Seq(3L, "d", "e"))))
+    val off = OptimizerOptions().withDisabled(Optimization.LogTextIndexBuild)
+    w.rewriteFiles("t", optimizer = off).filesAfter shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 1
+    w.append("t", schema, batch(schema, Seq(Seq(4L, "d", "e"))))
+    w.rewriteAllFiles(optimizer = off).tables.map(_.filesAfter) shouldBe Seq(1)
+    w.buildIndex(TextIndexes, "t").built shouldBe 1
+  }
+
+  test("should keep a rewrite whose index build fails") {
+    val w        = newWarehouse()
+    val settings = TextIndexSettings.of(Seq(1), TextAnalyzer.default)
+    w.replace("t", schema, batch(schema, Seq(Seq(1L, "a", "b"))))
+    w.append("t", schema, batch(schema, Seq(Seq(2L, "c", "d"))))
+    w.refresh()
+    w.alter(
+      "t",
+      Seq(TableAlteration.SetProperty(TextIndexes.property, TextIndexes.encode(settings))),
+      () => Nil,
+      rewriteFiles = false
+    )
+    // A file where the folder of the segments would be
+    w.catalog.database.put(IndexFiles.Folder.stripSuffix("/"), Array[Byte](1))
+    val r = w.rewriteFiles("t")
+    (r.version.isDefined, r.filesAfter) shouldBe (true, 1)
+    intercept[Exception](w.buildNewIndex(TextIndexes, "t"))
   }
 
   test("should refuse columns that aren't text or don't exist") {
@@ -481,7 +523,7 @@ class TextIndexesTest extends UniTest:
     w.alter(
       "t",
       Seq(
-        TableAlteration.SetProperty(TextIndexes.Property, """{"columns":[1],"tokenizer":"newer"}""")
+        TableAlteration.SetProperty(TextIndexes.property, """{"columns":[1],"tokenizer":"newer"}""")
       ),
       () => Nil,
       rewriteFiles = false
@@ -498,8 +540,42 @@ class TextIndexesTest extends UniTest:
       if k % 2 == 0 then
         w.catalog.compact()
       w.refresh()
-      w.buildNewTextIndex("t") shouldBe 1
-    w.buildTextIndex("t").built shouldBe 0
+      w.buildNewIndex(TextIndexes, "t") shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+  }
+
+  test("should build the other files when one fails") {
+    val w = indexed()
+    for k <- 3 to 8 do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+    val storage = w.catalog.database
+    val broken  = liveFiles(w, "t")(3)
+    val bytes   = storage.read(broken).get
+    storage.put(broken, Array[Byte](1))
+    val before = indexFiles(w).size
+    intercept[Exception](w.buildNewIndex(TextIndexes, "t"))
+    indexFiles(w).size shouldBe before + 5
+    storage.put(broken, bytes)
+    w.buildNewIndex(TextIndexes, "t") shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+  }
+
+  test("should stop building when file after file fails") {
+    val w = indexed()
+    for k <- 3 to 10 do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+    val storage = w.catalog.database
+    // The oldest files without a segment
+    val broken = liveFiles(w, "t")
+      .slice(1, 1 + LogWarehouse.MaxIndexBuildFailures)
+      .map(p => p -> storage.read(p).get)
+    broken.foreach((p, _) => storage.put(p, Array[Byte](1)))
+    val before = indexFiles(w).size
+    intercept[Exception](w.buildNewIndex(TextIndexes, "t"))
+    indexFiles(w).size shouldBe before
+    broken.foreach(storage.put(_, _))
+    w.buildNewIndex(TextIndexes, "t") shouldBe 8
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
   }
 
   test("should report a changed index file, and rebuild it") {
@@ -510,8 +586,8 @@ class TextIndexesTest extends UniTest:
     bytes(20) = (bytes(20) ^ 1).toByte
     storage.put(path, bytes)
     w.checkNow().issues.map(i => (i.kind, i.path)) shouldBe Seq(("index", path))
-    w.buildTextIndex("t").built shouldBe 0
-    w.buildTextIndex("t", rebuild = true).built shouldBe 1
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+    w.buildIndex(TextIndexes, "t", rebuild = true).built shouldBe 1
     w.checkNow().issues shouldBe Nil
   }
 
@@ -547,7 +623,7 @@ class TextIndexesTest extends UniTest:
     w.append("t", schema, rows(1000))
     w.append("t", schema, rows(2000))
     w.refresh()
-    w.buildNewTextIndex("t") shouldBe 2
+    w.buildNewIndex(TextIndexes, "t") shouldBe 2
     w.catalog.database.delete(indexFiles(w).last)
     TextIndexLookup.clear()
     for
@@ -575,7 +651,7 @@ class TextIndexesTest extends UniTest:
     val w = indexed()
     w.append("t", schema, batch(schema, Seq(Seq(3L, "a", "c c"), Seq(4L, "z", null))))
     w.refresh()
-    w.buildNewTextIndex("t") shouldBe 1
+    w.buildNewIndex(TextIndexes, "t") shouldBe 1
     val storage = w.catalog.database
     val paths   = indexFiles(w)
     val files   = paths.map(p => storage.read(p).get)
@@ -615,7 +691,7 @@ class TextIndexesTest extends UniTest:
 
   test("should ignore a declaration it doesn't know") {
     val ok = """{"columns":[1],"tokenizer":"words"}"""
-    TextIndexes.declared(Map(TextIndexes.Property -> ok)).isDefined shouldBe true
+    TextIndexes.declared(Map(TextIndexes.property -> ok)).isDefined shouldBe true
     Seq(
       "",
       "x",
@@ -623,7 +699,7 @@ class TextIndexesTest extends UniTest:
       """{"columns":[],"tokenizer":"words"}""",
       """{"columns":["a"],"tokenizer":"words"}""",
       """{"columns":[1],"tokenizer":"newer"}"""
-    ).foreach(v => TextIndexes.declared(Map(TextIndexes.Property -> v)) shouldBe None)
+    ).foreach(v => TextIndexes.declared(Map(TextIndexes.property -> v)) shouldBe None)
   }
 
 end TextIndexesTest

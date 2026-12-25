@@ -439,7 +439,7 @@ Options of `wvlet job submit`:
 | `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |
 | `-C`, `--folder <path>` | The folder on the machine to run in |
 | `--name <name>` | A short [name](./remote-server.md#names-and-labels) that lists show instead of the command, such as `'TPC-H A/B'` |
-| `--label <key>=<value>` | A [label](./remote-server.md#names-and-labels) that tells people more, such as `pr=123`. Repeat it for more labels |
+| `--label <key>=<value>` | A [label](./remote-server.md#names-and-labels) that tells people more, such as `pr=myorg/myrepo#123`. Repeat it for more labels |
 | `-f`, `--follow` | Print why the command waits and its output until it ends |
 
 With `-f`, `submit` and `logs` exit with a non-zero status unless the command succeeds. Ctrl-C stops following, not the command: use `wvlet job cancel`.

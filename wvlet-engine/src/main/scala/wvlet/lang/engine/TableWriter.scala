@@ -1548,9 +1548,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if l.rewriteIfDue(name).exists(_.version.isDefined) then
             catalog.register(l.table(name))
         }
-      if enabled(Optimization.LogTextIndexBuild) then
-        // A file without a segment is scanned
-        attempt(s"Building the text index of ${name}")(l.buildNewTextIndex(name))
+      l.buildIndexesOfNewFiles(name, engine.optimizer)
       if enabled(Optimization.LogIcebergExportRefresh) then
         // A failed refresh leaves the export at its older version
         attempt(s"Refreshing the Iceberg export of ${name}")(l.refreshIcebergExport(name))

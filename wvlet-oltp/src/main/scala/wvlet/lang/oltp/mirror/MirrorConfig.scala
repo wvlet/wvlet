@@ -79,8 +79,8 @@ case class MirrorTable(
   *   after a cut, a table whose delete files hold more rows than this fraction of its data files'
   *   rows is compacted, which retires its delete files; None never compacts
   * @param backgroundCompaction
-  *   whether compactions run on the subscriber's own thread, so they never delay the next cut,
-  *   instead of in line after the cut
+  *   whether compactions, and the builds of text index segments, run on the subscriber's own
+  *   thread, so they never delay the next cut, instead of in line after the cut
   */
 case class MirrorConfig(
     sourceId: String,

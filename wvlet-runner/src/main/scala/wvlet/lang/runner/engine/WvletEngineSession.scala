@@ -83,6 +83,7 @@ import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.StagedMerges
+import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.LogMerges
@@ -1920,10 +1921,10 @@ class WvletEngineSession private (
                   s"Argument rebuild of build_text_index must be true or false: ${other}",
                   loc
                 )
-        List(db, name, "ok", w.buildTextIndex(w.keyOfArg(args("table")), rebuild).toJSON)
+        List(db, name, "ok", w.buildIndex(TextIndexes, w.keyOfArg(args("table")), rebuild).toJSON)
       case "drop_text_index" =>
         val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropTextIndex(w.keyOfArg(table))
+        val dropped = w.dropIndex(TextIndexes, w.keyOfArg(table))
         List(
           db,
           name,
@@ -2162,13 +2163,13 @@ class WvletEngineSession private (
     args.get("sort_by").map(FileRewrite.parseSortBy).foreach(s => options = options.withSortBy(s))
     args.get("table") match
       case Some(t) =>
-        FileRewriteResult(Seq(w.rewriteFiles(w.keyOfArg(t), options))).toJSON
+        FileRewriteResult(Seq(w.rewriteFiles(w.keyOfArg(t), options, engine.optimizer))).toJSON
       case None =>
         if options.sortBy.isDefined then
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("sort_by needs a table: call rewrite_files('<table>', sort_by: ...)", loc)
-        w.rewriteAllFiles(options).toJSON
+        w.rewriteAllFiles(options, engine.optimizer).toJSON
 
   end rewriteFiles
 

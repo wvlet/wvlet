@@ -25,52 +25,19 @@ import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.TextIndexSettings
 import wvlet.lang.lstore.index.TextSegment
 import wvlet.uni.json.JSON
-import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
-import scala.util.control.NonFatal
 
 /**
-  * What a build of a table's text index did
-  *
-  * @param files
-  *   the table's data files
-  * @param built
-  *   the files that got a segment, which has `bytes` in all
+  * Text indexes of L-Store tables: a table declares one in its property [[property]], and each of
+  * its data files gets a segment ([[TextSegment]]) under `indexes/`. A segment is only an access
+  * path: a file without one is scanned (`WvletFormal/LogCatalog/IndexSegments.lean`)
   */
-case class TextIndexBuild(
-    table: String,
-    columns: Seq[String],
-    tokenizer: String,
-    files: Int,
-    built: Int,
-    bytes: Long
-):
-  /** The result of `call create_text_index(...)` and `call build_text_index(...)` */
-  def toJSON: String =
-    JSON
-      .JSONObject(
-        Seq(
-          "table"       -> JSON.JSONString(table),
-          "columns"     -> JSON.JSONArray(columns.map(JSON.JSONString(_)).toIndexedSeq),
-          "tokenizer"   -> JSON.JSONString(tokenizer),
-          "files"       -> JSON.JSONLong(files),
-          "files_built" -> JSON.JSONLong(built),
-          "bytes_built" -> JSON.JSONLong(bytes)
-        )
-      )
-      .toJSON
+object TextIndexes extends TableIndex:
+  type Settings = TextIndexSettings
 
-/**
-  * Text indexes of L-Store tables: a table declares one in its property [[TextIndexes.Property]],
-  * and each of its data files gets a segment ([[TextSegment]]) under `indexes/`. A segment is only
-  * an access path: a file without one is scanned (`WvletFormal/LogCatalog/IndexSegments.lean`)
-  */
-object TextIndexes extends LogSupport:
-  /** The table property that declares a text index: its column ids and its tokenizer, as JSON */
-  val Property: String = "index.text"
+  val kind: String = IndexFiles.TextKind
 
-  /** The value of [[Property]] that declares `settings` */
   def encode(settings: TextIndexSettings): String =
     JSON
       .JSONObject(
@@ -81,55 +48,36 @@ object TextIndexes extends LogSupport:
       )
       .toJSON
 
-  /**
-    * The index that a table's properties declare. None without one, and for one that this build
-    * doesn't know, which it neither reads nor builds
-    */
-  def declared(properties: Map[String, String]): Option[TextIndexSettings] = properties
-    .get(Property)
-    .filter(_.nonEmpty)
-    .flatMap { text =>
-      try
-        JSON.parse(text) match
-          case o: JSON.JSONObject =>
-            for
-              case JSON.JSONArray(ids) <- o.get("columns")
-              case JSON.JSONString(name) <- o.get("tokenizer")
-              analyzer <- TextAnalyzer.all.find(_.name == name)
-              columns = ids.collect { case JSON.JSONLong(i) =>
-                i.toInt
-              }
-              if columns.nonEmpty && columns.size == ids.size
-            yield TextIndexSettings.of(columns, analyzer)
-          case _ =>
-            None
-      catch
-        case NonFatal(_) =>
-          None
-    }
+  protected def decode(o: JSON.JSONObject): Option[TextIndexSettings] =
+    for
+      case JSON.JSONArray(ids) <- o.get("columns")
+      case JSON.JSONString(name) <- o.get("tokenizer")
+      analyzer <- TextAnalyzer.all.find(_.name == name)
+      columns = ids.collect { case JSON.JSONLong(i) =>
+        i.toInt
+      }
+      if columns.nonEmpty && columns.size == ids.size
+    yield TextIndexSettings.of(columns, analyzer)
 
-  /** Whether the properties declare an index that this build doesn't know, such as a newer one's */
-  def isUnknown(properties: Map[String, String]): Boolean =
-    properties.get(Property).exists(_.nonEmpty) && declared(properties).isEmpty
-
-  /** The declared index of a table, if one of its columns is still in the table */
-  def of(
-      properties: Map[String, String],
-      columns: Seq[(Int, ColumnRow)]
-  ): Option[TextIndexSettings] = declared(properties).filter(s =>
-    columns.exists(c => s.columnIds.contains(c._1))
+  def describe(settings: TextIndexSettings): Seq[(String, JSON.JSONValue)] = Seq(
+    "tokenizer" -> JSON.JSONString(settings.analyzer.name)
   )
+
+  def isKnown(suffix: String): Boolean   = IndexFiles.isKnownText(suffix)
+  def isCurrent(suffix: String): Boolean = IndexFiles.isCurrentText(suffix)
+
+  def verify(storage: LogStorage, path: String): Option[SegmentSummary] = TextSegment
+    .read(storage, path)
+    .map { s =>
+      s.verify()
+      SegmentSummary(s.settings.suffix, s.rowCount)
+    }
 
   // Rows encoded as one chunk are held in memory with their texts, up to about this many chars
   private val MaxGroupChars = 1L << 27
   // What encoding one chunk may take at most, to choose how many are encoded at a time
   private val GroupBytes = 1L << 29
 
-  /**
-    * Writes the segment of data file `file`, whose bytes are at `location` (an absolute path), and
-    * returns its size. The columns are read by id, whatever the table's columns are now, so that
-    * the segment of a file depends only on the file and `settings`
-    */
   def build(
       storage: LogStorage,
       file: DataFile,

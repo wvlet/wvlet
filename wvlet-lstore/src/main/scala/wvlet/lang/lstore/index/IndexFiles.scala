@@ -18,11 +18,22 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.TextAnalyzer
 
 /**
+  * What an index of a table covers and how it is built. A segment is a function of its data file
+  * and of these settings, which its name tells
+  */
+trait IndexSettings:
+  /** The ids of the columns that a segment is built from */
+  def columnIds: IndexedSeq[Int]
+
+  /** What follows the name of the data file in the name of a segment with these settings */
+  def suffix: String
+
+/**
   * What a text index covers: the columns by id, and how their texts are cut into terms. Segments of
   * other settings have other names, so a table's settings may change at any time
   */
-case class TextIndexSettings private (columnIds: IndexedSeq[Int], analyzer: TextAnalyzer):
-  /** What follows the name of the data file in the name of a segment with these settings */
+case class TextIndexSettings private (columnIds: IndexedSeq[Int], analyzer: TextAnalyzer)
+    extends IndexSettings:
   lazy val suffix: String =
     val text = s"${analyzer.name}|${columnIds.mkString(",")}"
     f"${IndexFiles.TextKind}-${TextSegment.FormatVersion}-${TextAnalyzer.Version}-${IndexFiles.hash(
@@ -48,7 +59,7 @@ object IndexFiles:
   private val DataExtension = ".parquet"
 
   /** The index file of a data file; None for a data file whose name writers don't give */
-  def pathOf(dataPath: String, settings: TextIndexSettings): Option[String] =
+  def pathOf(dataPath: String, settings: IndexSettings): Option[String] =
     Option.when(dataPath.startsWith(DataFolder) && dataPath.endsWith(DataExtension))(
       s"${Folder}${dataPath.substring(
           DataFolder.length,

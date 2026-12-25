@@ -234,17 +234,25 @@ object CatalogOrphans extends LogSupport:
     storage.deleteAll(files.map(_._1))
     // Indexes after their data files, and those that no table declares any more
     files.foreach((p, _) => stillIndexed.remove(p))
-    // None while a table declares an index that this build doesn't know: any segment may be of it
-    lazy val declared: Option[Set[String]] =
+    // For each kind, None while a table declares an index that this build doesn't know: any segment
+    // of the kind may be of it
+    lazy val declared: Seq[(TableIndex, Option[Set[String]])] =
       val properties = live.flatMap(tableProperties)
-      Option.when(!properties.exists(TextIndexes.isUnknown))(
-        properties.flatMap(TextIndexes.declared).map(_.suffix).toSet
-      )
+      TableIndex
+        .all
+        .map(k =>
+          k ->
+            Option.when(!properties.exists(k.isUnknown))(
+              properties.flatMap(k.declared).map(_.suffix).toSet
+            )
+        )
     val indexOrphans = indexFiles
       .filter(f =>
         !stillIndexed.contains(f.dataPath) ||
           f.info.exists(_.modifiedMillis < cutoff) &&
-          IndexFiles.isKnownText(f.suffix) && declared.exists(!_.contains(f.suffix))
+          declared.exists((k, suffixes) =>
+            k.isKnown(f.suffix) && suffixes.exists(!_.contains(f.suffix))
+          )
       )
       .map(f => f.path -> f.info.fold(0L)(_.size))
     storage.deleteAll(indexOrphans.map(_._1))

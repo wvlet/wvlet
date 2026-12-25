@@ -388,6 +388,16 @@ class MonitorModelTest extends UniTest:
     found(TaskFilter("branch=feature")) shouldBe Seq("TPC-H A/B")
     found(TaskFilter().withLabel("pr", "12")) shouldBe Seq("TPC-H A/B")
     found(TaskFilter("tests").withLabel("pr", "12")) shouldBe Nil
+    val c = named("Bench", "pr" -> "o/r#45")
+    Seq("#45", "o/r#45", "pr=45", "pr=o/r").foreach(text =>
+      TaskFilter(text).accepts(c) shouldBe true
+    )
+    // With or without its repository, as CI may tell it later
+    Seq("o/r#45" -> true, "45" -> true, "#45" -> true, "a/b#45" -> false, "4" -> false).foreach {
+      (pr, isFound) =>
+        TaskFilter().withLabel("pr", pr).accepts(c) shouldBe isFound
+    }
+    TaskFilter().withLabel("pr", "o/r#12").accepts(a) shouldBe true
     // One that is looked for isn't cut off
     TaskFilter("tests").first(1, Seq(a, b)) shouldBe Seq(b)
     TaskFilter().first(1, Seq(a, b)) shouldBe Seq(a)
@@ -408,13 +418,53 @@ class MonitorModelTest extends UniTest:
       .head
       .labels
       .get("pr")
-    pr("branch" -> "feature/x") shouldBe Some("12")
+    pr("branch" -> "feature/x") shouldBe Some("o/r#12")
+    pr("branch" -> "feature/x", "pr" -> "#12") shouldBe Some("o/r#12")
+    pr("branch" -> "feature/x", "pr" -> "a/b#12") shouldBe Some("a/b#12")
+    pr("pr" -> "12") shouldBe Some("12")
+    TaskLabel
+      .withPullRequests(
+        Seq(task("x").copy(labels = Map("branch" -> "feature/x"))),
+        runs :+ run(4, "feature/x", 5).copy(repository = "a/b")
+      )
+      .head
+      .labels
+      .get("pr") shouldBe None
     pr("branch" -> "main") shouldBe None
     pr("branch" -> "feature/x", "pr" -> "#7") shouldBe Some("7")
     pr() shouldBe None
     TaskLabel.main(Map("flow" -> "f", "branch" -> "b", "commit" -> "c")) shouldBe
       Some("branch" -> "b")
     TaskLabel("pr", "#7") shouldBe "#7"
+    TaskLabel("pr", "o/r#7") shouldBe "#7"
+    TaskLabel("tool", "o/r#7") shouldBe "o/r#7"
+  }
+
+  test("should link only a pull request whose repository is known") {
+    GitHubPage.ofPullRequest("wvlet/wvlet#3778") shouldBe
+      Some("https://github.com/wvlet/wvlet/pull/3778")
+    GitHubPage.ofPullRequest("my-org/a.b_c#1") shouldBe
+      Some("https://github.com/my-org/a.b_c/pull/1")
+    Seq(
+      "12",
+      "#12",
+      "r#12",
+      "o/r#",
+      "o/r#12x",
+      "o/r#12\n",
+      "o/r/s#12",
+      "../..#12",
+      "o/..#12",
+      "o/.#12",
+      "//evil.example#1",
+      "javascript:alert(1)//o/r#1",
+      "o/r?x#1",
+      "o/r#12345678901"
+    ).foreach(label => GitHubPage.ofPullRequest(label) shouldBe None)
+    GitHubPage.of("o/r", "actions/runs/1") shouldBe Some("https://github.com/o/r/actions/runs/1")
+    GitHubPage.of("o/.github", "x") shouldBe Some("https://github.com/o/.github/x")
+    GitHubPage.ofPullRequest("o/.github#5") shouldBe Some("https://github.com/o/.github/pull/5")
+    Seq("@evil.example/", "o/..", "o").foreach(r => GitHubPage.of(r, "x") shouldBe None)
   }
 
   test("should name a task of the queue by what it runs") {

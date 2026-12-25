@@ -22,8 +22,9 @@ import SimCheck.*
 
 /**
   * Transactions over the simulated log tier. Each serving writer has a sequencer with a real
-  * [[Resolver]] that checks commits in groups, as [[OltpStore]] does, and answers a client once the
-  * writer acknowledged its version. Replicas follow the acknowledged log into their own
+  * [[Resolver]] that checks commits in groups while earlier ones are appended, as [[OltpStore]]
+  * does, and answers a client once the writer acknowledged its version, or for a rejection the
+  * versions it was checked against. Replicas follow the acknowledged log into their own
   * [[LsmStore]]s, and clients run real [[Transaction]]s on a replica's snapshot: transfers between
   * accounts of an [[IndexedTable]] whose index is on the account's branch (SSI), branch moves that
   * read only what they write (SI), branch reports that scan the index and write a count (SSI), and
@@ -144,6 +145,8 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
     private var flushing = false
     // Versions waiting for the writer's acknowledgement
     private val waiting = mutable.TreeMap.empty[Long, (Txn, String)]
+    // Rejections, each with the last version it was checked against, which it waits for
+    private val rejected = mutable.ArrayDeque.empty[(Long, Txn, String)]
 
     def submit(t: Txn, client: String): Unit =
       group += t -> client
@@ -164,9 +167,10 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
               waiting(version) = t -> client
             case Some(reason) =>
               loop.note(s"${w.name} rejects txn ${t.id}: ${reason}")
-              net.send(w.name, client, s"rejected ${t.id}")(answer(t, None))
+              rejected += ((version, t, client))
         }
         w.append(records.toIndexedSeq)
+        answerRejected(w.writer.acknowledged)
       group.clear()
 
     def acked(n: Long): Unit =
@@ -174,6 +178,12 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
         val (v, (t, client)) = waiting.head
         waiting.remove(v)
         net.send(w.name, client, s"committed ${t.id} at ${v}")(answer(t, Some(v)))
+      answerRejected(n)
+
+    private def answerRejected(n: Long): Unit =
+      while rejected.nonEmpty && rejected.head._1 <= n do
+        val (_, t, client) = rejected.removeHead()
+        net.send(w.name, client, s"rejected ${t.id}")(answer(t, None))
 
   end Sequencer
 
