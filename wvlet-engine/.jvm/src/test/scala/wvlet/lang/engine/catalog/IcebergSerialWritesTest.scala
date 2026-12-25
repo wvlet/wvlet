@@ -268,13 +268,21 @@ class IcebergSerialWritesTest extends UniTest:
       (_.alter("t", Seq(TableAlteration.AddColumn(Field("c", PType.Int64))), () => Nil, false, Nil))
   )
 
-  // Files with keys 1 and 2, and with key 3
-  private def newTable(declared: Boolean): String =
-    val root = Files.createTempDirectory("wvlet-iceberg-serial").toString
-    val w    = IcebergWarehouse(root)
-    if declared then
-      val columns = Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64))
-      writerOf(w).createTable("t", TableWriter.TableSpec(columns, Seq(Seq("k"))))
+  // Files with keys 1 and 2, and with key 3. Partitioned by v, each row has its own file
+  private def newTable(declared: Boolean, partitioned: Boolean): String =
+    val root    = Files.createTempDirectory("wvlet-iceberg-serial").toString
+    val w       = IcebergWarehouse(root)
+    val columns = Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64))
+    val spec    = TableWriter.TableSpec(columns, Seq(Seq("k")))
+    if partitioned then
+      val rows = batches(1L -> 10L, 2L -> 20L)
+      IcebergWriter.create(w.pathOf("t"), schema, rows, Map("partition_by" -> "v"))
+      if declared then
+        val json = TableWriter.specToJson(spec)
+        val set  = TableAlteration.SetProperty(TableWriter.SpecProperty, json)
+        w.alter("t", Seq(set), () => Nil, false, Nil)
+    else if declared then
+      writerOf(w).createTable("t", spec)
       w.append("t", schema, batches(1L -> 10L, 2L -> 20L))
     else
       w.replace("t", schema, batches(1L -> 10L, 2L -> 20L))
@@ -291,9 +299,13 @@ class IcebergSerialWritesTest extends UniTest:
         Some(e.statusCode)
 
   for
-    declared        <- Seq(false, true)
-    (write, run)    <- writes
-    (change, other) <- others
+    (declared, partitioned) <- Seq(false -> false, true -> false, true -> true)
+    (write, run)            <- writes
+    (change, other)         <- others
+    // Partitioned tables differ only in the commit, which writes the files again for each try
+    if !partitioned ||
+      write != "save to by workers" &&
+      Set("an append", "an insert of the same key", "a delete file of the same row")(change)
   do
     // Tables without a declared key keep both rows of one key that two keyed writes insert
     val mayRepeatKey = !declared && change == "an insert of the same key"
@@ -307,20 +319,25 @@ class IcebergSerialWritesTest extends UniTest:
             ", with a declared key"
           else
             ""
+        }${
+          if partitioned then
+            " on a partitioned table"
+          else
+            ""
         }"
     ) {
       def write(root: String): Unit =
         val w = IcebergWarehouse(root)
         run(w, writerOf(w))
       def serial(first: String => Any, second: String => Any): Content =
-        val root = newTable(declared)
+        val root = newTable(declared, partitioned)
         failureOf(first(root))
         failureOf(second(root))
         contentOf(root)
       def change(root: String) = other(IcebergWarehouse(root))
       val orders               = Set(serial(write, change), serial(change, write))
       val failsAfter           =
-        val root = newTable(declared)
+        val root = newTable(declared, partitioned)
         change(root)
         failureOf(write(root))
 
@@ -328,7 +345,7 @@ class IcebergSerialWritesTest extends UniTest:
       var more = true
       val bad  = List.newBuilder[String]
       while more do
-        val root  = newTable(declared)
+        val root  = newTable(declared, partitioned)
         var after = Option.empty[Content]
         val w     = Steps(
           root,
@@ -363,7 +380,7 @@ class IcebergSerialWritesTest extends UniTest:
   end for
 
   test("delete beside an append after another engine renamed the column of a declared key") {
-    val root = newTable(declared = true)
+    val root = newTable(declared = true, partitioned = false)
     IcebergWarehouse(root).alter(
       "t",
       Seq(TableAlteration.RenameColumn("k", "id")),
