@@ -1,5 +1,5 @@
 select
-    coalesce(c.country_code, 'unknown') as country_code,
+    coalesce(c.country_code, '{{ var("unknown_country") }}') as country_code,
     count(*) as orders,
     sum(o.paid_amount) as revenue
 from {{ ref('fct_orders') }} as o

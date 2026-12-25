@@ -58,6 +58,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 | `dbt_utils.pivot(...)` | `pivot on col in (...)` then `group by` / `agg` |
 | `adapter.get_columns_in_relation(...)` loops | write the columns out, or use `select *`, `exclude`, `rename`; the compiler knows every model's columns |
 | `run_query(...)` to fetch values for SQL | a subquery or join in the model itself; for a fixed list, a `val` |
+| `var('x')` in a TODO model | `var.x`, with its default in `vars` of `wvlet.json`; a list of values has no variable, so write it out |
 | `env_var('X')`, `target.name` | a model parameter or a `val`; connection settings go in profiles |
 | `{{ this }}` outside `is_incremental()` | the model's own name is not readable from itself; restructure as a separate model |
 | Pre- and post-hooks | not converted; run the hook SQL before or after `wvlet build` (model hooks are planned) |
