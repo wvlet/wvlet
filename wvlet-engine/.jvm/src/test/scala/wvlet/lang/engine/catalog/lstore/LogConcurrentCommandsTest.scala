@@ -17,8 +17,11 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
+import wvlet.lang.engine.TableWriter.AlterOp
+import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.MemTable
@@ -149,6 +152,169 @@ class LogConcurrentCommandsTest extends UniTest:
         contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L, 9L -> 90L)
     }
   }
+
+  private def scan(name: String): Relation =
+    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
+    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
+
+  // In one block, deletes the rows of `t` with key 2, and appends a row to `u`
+  private def deleteInBlock(w: LogWarehouse, merge: Boolean): Unit =
+    w.beginTransaction()
+    var done = false
+    try
+      val engine = WvletEngine()
+      w.tables.foreach(engine.catalog.register)
+      engine.catalog.register(MemTable("src", schema, batches(2L -> 0L)))
+      val writer = TableWriter(engine, n => Option.when(n != "src")(w))
+      if merge then
+        val clause    = MergeClause(MergeKind.Matched, None, MergeAction.Delete, NoSpan)
+        given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
+        writer.mergeInto("t", "t", scan("src"), Seq("k"), Seq(clause))
+      else
+        val cond = Eq(UnquotedIdentifier("k", NoSpan), LongLiteral(2, "2", NoSpan), NoSpan)
+        writer.delete("t", Filter(scan("t"), cond, NoSpan))
+      w.append("u", schema, batches(0L -> 0L))
+      done = true
+    finally
+      w.endTransaction(publish = done)
+
+  private def twoTables(w: LogWarehouse): Unit =
+    w.replace("t", schema, batches(1L -> 10L))
+    w.replace("u", schema, Nil)
+    ()
+
+  for merge <- Seq(false, true) do
+    val statement =
+      if merge then
+        "merge"
+      else
+        "delete"
+
+    test(
+      s"should conflict when a block's ${statement} matched no row and another command added one"
+    ) {
+      var conflicts = 0
+      interrupted(twoTables)(deleteInBlock(_, merge)) { w =>
+        w.append("t", schema, batches(2L -> 20L))
+        ()
+      } { (w, failure) =>
+        failure match
+          case Some(e) =>
+            conflicts += 1
+            e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+            contentOf(w.table("u")) shouldBe Nil
+          case None =>
+            // The version the block committed at has no row that the statement deletes
+            val at = (3L to w.catalog.head)
+              .find(v => contentOf(w.tableAtVersion("u", v, "u")).nonEmpty)
+              .get
+            contentOf(w.tableAtVersion("t", at, "t")) shouldBe Seq(1L -> 10L)
+      }
+      conflicts > 0 shouldBe true
+    }
+
+    test(
+      s"should not conflict when another command added rows a block's ${statement} can't match"
+    ) {
+      interrupted(twoTables)(deleteInBlock(_, merge)) { w =>
+        w.append("t", schema, batches(9L -> 90L))
+        ()
+      } { (w, failure) =>
+        failure shouldBe None
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 9L -> 90L)
+        contentOf(w.table("u")) shouldBe Seq(0L -> 0L)
+      }
+    }
+
+  end for
+
+  // Adds a column to `t`, whose files a default makes it rewrite, as a block when `inBlock`
+  private def addColumn(w: LogWarehouse, default: Any, inBlock: Boolean): Unit =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    val writer = TableWriter(engine, _ => Some(w))
+    val op     = AlterOp.AddColumn(ColumnSpec("x", PType.Int64, default), ifNotExists = false)
+    if inBlock then
+      w.beginTransaction()
+      var done = false
+      try
+        writer.alterTable("t", Seq(op))
+        done = true
+      finally
+        w.endTransaction(publish = done)
+    else
+      writer.alterTable("t", Seq(op))
+      ()
+
+  for
+    inBlock <- Seq(false, true)
+    default <- Seq(null, 7L)
+  do
+    val command =
+      s"an alter table${
+          if default == null then
+            ""
+          else
+            " with a default"
+        }${
+          if inBlock then
+            " in a block"
+          else
+            ""
+        }"
+
+    test(s"should not bring back rows that another command deleted during ${command}") {
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(addColumn(_, default, inBlock)) { w =>
+        w.removeRows("t", schema)
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        contentOf(w.table("t")) shouldBe Nil
+      }
+    }
+
+    test(s"should not write rows into another table that took the name during ${command}") {
+      interrupted { w =>
+        w.replace("t", schema, batches(1L -> 10L))
+        w.replace("u", schema, batches(5L -> 50L))
+        ()
+      }(addColumn(_, default, inBlock)) { w =>
+        w.rename("t", "old")
+        w.rename("u", "t")
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        contentOf(w.table("t")) shouldBe Seq(5L -> 50L)
+        contentOf(w.table("old")) shouldBe Seq(1L -> 10L)
+      }
+    }
+
+    test(s"should keep the column and rows that another command added during ${command}") {
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(addColumn(_, default, inBlock)) { w =>
+        val engine = WvletEngine()
+        w.refresh()
+        w.tables.foreach(engine.catalog.register)
+        TableWriter(engine, _ => Some(w)).alterTable(
+          "t",
+          Seq(AlterOp.AddColumn(ColumnSpec("y", PType.Int64), ifNotExists = false))
+        )
+        w.refresh()
+        w.append("t", w.table("t").schema, w.table("t").scan(ScanSpec()).toSeq)
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        w.table("t").schema.names.contains("y") shouldBe true
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 1L -> 10L)
+      }
+    }
+
+  end for
 
   test("should restore the version it names while the table changes") {
     var restored = Seq.empty[(Long, Long)]

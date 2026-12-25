@@ -3375,6 +3375,39 @@ class LogWarehouse(
       properties: Map[String, String]
   ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false)
 
+  override def rewrite(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String]
+  ): WarehouseTable =
+    val readAt = registeredAt(key)
+    committed(key) { (tx, view) =>
+      checkRead(view, require(view, key)._1, key, readAt)
+      val s = stageTable(tx, view, key, schema, properties)
+      stageRows(tx, s, writeFiles(tx, s.table, schema, batches), readAt)
+    }
+
+  // The version the registered table `key` reads: None for one the open block changed, which reads
+  // the staged changes. A block may have begun on a later version than the other tables read
+  private def registeredAt(key: String): Option[Long] = synchronized(
+    Option.when(staged.isEmpty || !touched.contains(canonical(key)))(pinned)
+  )
+
+  // Fails when `key` named another table than `id` at `readAt`, or one with other columns: a command
+  // writes back the rows it read then
+  private def checkRead(view: CatalogReader, id: LogId, key: String, readAt: Option[Long]): Unit =
+    readAt
+      .map(catalog.at)
+      .foreach { read =>
+        if !lookup(read, key).exists(_._1 == id) then
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"${key} is another table since this write read it: run it again")
+        if read.schema(id) != view.schema(id) then
+          throw columnsChanged(key)
+      }
+
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
       key: String,
@@ -3433,9 +3466,18 @@ class LogWarehouse(
     tx.overlay.schema(tx.overlayId(t)).map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
   )
 
-  private def stageRows(tx: StagedChanges, s: StagedTable, files: Seq[DataFile]): Unit =
+  private def stageRows(
+      tx: StagedChanges,
+      s: StagedTable,
+      files: Seq[DataFile],
+      readAt: Option[Long] = None
+  ): Unit =
     if !s.created then
-      tx.replace(s.table, filesOp(tx, s.table, s.version, files))
+      tx.replace(
+        s.table,
+        filesOp(tx, s.table, s.version, files),
+        since = readAt.fold(tx.base)(_.min(tx.base))
+      )
     else if files.nonEmpty then
       tx.append(filesOp(tx, s.table, s.version, files))
 
@@ -3550,6 +3592,17 @@ class LogWarehouse(
           Seq(filesOp(tx, t, row.schemaVersion, files)),
           Seq(CatalogCondition.NoMatchingFileSince(t, base, rangesOf(filter, view, id)))
         )
+    }
+
+  override def changedNothing(key: String, filter: Option[ParquetFilter]): Unit =
+    val open = synchronized(staged)
+    open.foreach { tx =>
+      val view    = tx.overlay
+      val (id, _) = require(view, key)
+      tx.stage(
+        Nil,
+        Seq(CatalogCondition.NoMatchingFileSince(tx.ref(id), tx.base, rangesOf(filter, view, id)))
+      )
     }
 
   // The version the parts of table `key` were listed at: the block's base inside a transaction
@@ -3766,7 +3819,7 @@ class LogWarehouse(
       k -> v
     }
     val columnChanges = changes.filterNot(_.isInstanceOf[TableAlteration.SetProperty])
-    val base          = synchronized(staged.fold(pinned)(_.base))
+    val readAt        = registeredAt(key)
     committed(key) { (tx, view) =>
       val (id, row) = require(view, key)
       val t         = tx.ref(id)
@@ -3805,9 +3858,14 @@ class LogWarehouse(
         // to read older files by, so those tables keep rewriting
         val untyped = cols.exists(c => !LogWarehouse.isTyped(c.dataType))
         if rewriteFiles || newTyped || untyped || view.files(id).isEmpty then
+          checkRead(view, id, key, readAt)
           val schema = Schema(cols.map(c => Field(c.name, LogWarehouse.ptypeOf(c.dataType))))
           val files  = writeFiles(tx, t, schema, rows())
-          tx.replace(t, filesOp(tx, t, row.schemaVersion + 1, files), since = base)
+          tx.replace(
+            t,
+            filesOp(tx, t, row.schemaVersion + 1, files),
+            since = readAt.fold(tx.base)(_.min(tx.base))
+          )
       end if
       if properties.nonEmpty then
         tx.stage(Seq(SetProperties(t, properties.toMap)))

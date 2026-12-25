@@ -62,6 +62,18 @@ trait Warehouse:
       properties: Map[String, String] = Map.empty
   ): WarehouseTable
 
+  /**
+    * Replaces the rows of table `key` with `batches`, made from the rows of its registered table
+    * with other columns. A warehouse that detects conflicts fails if the table changed since those
+    * were read
+    */
+  def rewrite(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String]
+  ): WarehouseTable = replace(key, schema, batches, properties)
+
   /** Removes every row, keeping the columns */
   def removeRows(key: String, schema: Schema): WarehouseTable = replace(key, schema, Nil)
 
@@ -79,6 +91,13 @@ trait Warehouse:
       batches: Seq[Batch],
       filter: Option[ParquetFilter]
   ): WarehouseTable = append(key, schema, batches)
+
+  /**
+    * A statement of a transaction block changed no row of table `key`, whose [[parts]] it read. A
+    * warehouse that commits blocks makes the block conflict with a concurrent write that may add a
+    * row the statement would have changed. `filter` is as in [[replaceFiles]]
+    */
+  def changedNothing(key: String, filter: Option[ParquetFilter]): Unit = ()
 
   /**
     * Replaces only `files` (from [[parts]]) with `batches`, already cast to the table schema, in
