@@ -42,6 +42,14 @@ class WvletGeneratorTest extends UniTest:
       print(printed) shouldBe printed
   }
 
+  test("should quote names that start an operator, but not after a dot") {
+    val wv      = "from t as `agg`\nselect `add`, `agg`.test, x as `model`"
+    val printed = print(wv)
+    printed shouldContain "`agg`.test"
+    printed shouldContain "as `model`"
+    print(printed) shouldBe printed
+  }
+
   test("should keep a step after describe parseable") {
     val printed = print("from t\ndescribe\n| is_adult")
     printed shouldContain "| is_adult"
