@@ -842,7 +842,10 @@ object CatalogExpiry extends LogSupport:
           Right(main.onBranch(b.name, listed))
         catch
           case e: WvletLangException
-              if e.statusCode == StatusCode.CORRUPTED_LOG_RECORD && main.isLeftover(b) =>
+              if (
+                e.statusCode == StatusCode.CORRUPTED_LOG_RECORD ||
+                  e.statusCode == StatusCode.UNEXPECTED_STATE
+              ) && main.isLeftover(b) =>
             Left(b)
       }
     (main +: opened, leftover)
@@ -996,8 +999,8 @@ object CatalogExpiry extends LogSupport:
     val unusable = (leftover.map(_.name) ++ unfinished.map(_.branch)).sorted
     unusable.foreach(b =>
       warn(
-        s"Branch ${b} is unusable: the version it starts from expired before its creation " +
-          s"finished. Remove it with `drop branch ${b}`"
+        s"Branch ${b} is unusable: the version it starts from expired, or its parent was " +
+          s"dropped, before its creation finished. Remove it with `drop branch ${b}`"
       )
     )
     (

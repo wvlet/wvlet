@@ -458,6 +458,126 @@ class LogCommandExpiryRaceTest extends UniTest:
       inline = LogWarehouse.DefaultMaxInlineFileBytes
   }
 
+  // `history` with a branch `p` that has its own commit
+  private def withParent(): LogStorage =
+    val s = copyOf(history())
+    open(s).catalog.createBranch("p")
+    new LogWarehouse(
+      "target/lstore-race",
+      LogCatalog.open(s, branch = "p"),
+      maxInlineFileBytes = inline
+    ).replace("t", schema, row(8))
+    s
+
+  private def expireLatest(s: LogStorage, at: Long): Expiry = open(s)
+    .catalog
+    .expire(Some(RetentionPolicy(0, 1, 0)), at)
+
+  test("expire beside a branch whose parent was dropped while it was created") {
+    val base = withParent()
+    // Whether the creator crashed (it never goes on), or finished after the drop
+    val left     = AtomicInteger()
+    val refused  = AtomicInteger()
+    var suspends = true
+    var i        = 1
+    while suspends do
+      val s       = copyOf(base)
+      val creator = Process(s, i)(_.catalog.onBranch("p").createBranch("b"))
+      suspends = creator.runToStop()
+      if suspends then
+        val hasChild = LogBranches.read(s, "b").isDefined
+        // As a `drop branch p` that listed the branches before `b` was there
+        s.delete("branches/p/branch.json")
+        val w = open(s)
+        w.replace("t", schema, row(9))
+        val finished =
+          hasChild && w.catalog.retention.branches.contains(LogBranches.read(s, "b").get.id)
+        if hasChild && !finished then
+          left.incrementAndGet()
+          val e = expireLatest(s, now)
+          e.unusableBranches shouldBe Seq("b")
+          (e.files > 0) shouldBe true
+          BranchUsage.of(w.catalog, now).keySet shouldBe Set(LogBranches.Main)
+          w.catalog.headOf(LogBranches.read(s, "b").get) shouldBe None
+          LogCatalogCheck.run(s).issues.map(_.path) shouldContain "branch b"
+        creator.finish() match
+          case Some(e: WvletLangException) =>
+            refused.incrementAndGet()
+            e.getMessage shouldContain "p"
+          case other =>
+            fail(s"stopped at call ${i}: ${other}")
+        LogBranches.read(s, "b") shouldBe None
+        expireLatest(s, now + 1).unusableBranches shouldBe Nil
+        FullExpiry.missing(s) shouldBe Nil
+      i += 1
+    end while
+    (left.get > 0 && refused.get > left.get) shouldBe true
+  }
+
+  test("expire beside a leftover branch whose parent's name was taken again") {
+    val s = withParent()
+    LogBranches.create(s, "b", "p", LogCatalog.open(s, branch = "p").head)
+    s.delete("branches/p/branch.json")
+    open(s).catalog.createBranch("p")
+    expireLatest(s, now).unusableBranches shouldBe Seq("b")
+    expireLatest(s, later).unusableBranches shouldBe Seq("b")
+    open(s).catalog.dropBranch("b")
+    expireLatest(s, later + 1).unusableBranches shouldBe Nil
+    FullExpiry.missing(s) shouldBe Nil
+  }
+
+  test("refuse a branch whose grandparent was dropped while it was created") {
+    val base = withParent()
+    open(base).catalog.onBranch("p").createBranch("b")
+    var refused  = 0
+    var suspends = true
+    var i        = 1
+    while suspends do
+      val s       = copyOf(base)
+      val creator = Process(s, i)(_.catalog.onBranch("b").createBranch("d"))
+      suspends = creator.runToStop()
+      if suspends then
+        s.delete("branches/p/branch.json")
+        creator.finish().isDefined shouldBe true
+        LogBranches.read(s, "d") shouldBe None
+        refused += 1
+      i += 1
+    refused > 5 shouldBe true
+  }
+
+  test("remove a new branch whose parent was dropped, though it has a child") {
+    val base     = withParent()
+    var refused  = 0
+    var suspends = true
+    var i        = 1
+    while suspends do
+      val s       = copyOf(base)
+      val creator = Process(s, i)(_.catalog.onBranch("p").createBranch("b"))
+      suspends = creator.runToStop()
+      if suspends && LogBranches.read(s, "b").isDefined then
+        LogBranches.create(s, "c", "b", open(s).catalog.onBranch("b").head)
+        s.delete("branches/p/branch.json")
+        creator.finish().map(_.getMessage).getOrElse("") shouldContain "dropped meanwhile"
+        s.list("branches/").filter(_.endsWith("branch.json")) shouldBe Seq("branches/c/branch.json")
+        expireLatest(s, now).unusableBranches shouldBe Seq("c")
+        refused += 1
+      else
+        creator.finish()
+      i += 1
+    refused > 2 shouldBe true
+  }
+
+  test("fail and delete no file when the parent of a branch in use is gone") {
+    val s = withParent()
+    open(s).catalog.onBranch("p").createBranch("b")
+    open(s).replace("t", schema, row(9))
+    s.delete("branches/p/branch.json")
+    val files = s.list("data/", limit = Int.MaxValue)
+    val e     = intercept[WvletLangException](expireLatest(s, now))
+    e.getMessage shouldContain "of branch b was dropped"
+    s.list("data/", limit = Int.MaxValue) shouldBe files
+  }
+
   test("fail when the log of a branch with recorded floors is gone") {
     val s = leftover(later)
     val b = LogBranches.read(s, "b").get
