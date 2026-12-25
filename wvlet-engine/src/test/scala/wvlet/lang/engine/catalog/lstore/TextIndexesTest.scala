@@ -560,6 +560,24 @@ class TextIndexesTest extends UniTest:
     w.buildIndex(TextIndexes, "t").built shouldBe 0
   }
 
+  test("should stop building when file after file fails") {
+    val w = indexed()
+    for k <- 3 to 10 do
+      w.append("t", schema, batch(schema, Seq(Seq(k.toLong, "d", "e"))))
+    val storage = w.catalog.database
+    // The oldest files without a segment
+    val broken = liveFiles(w, "t")
+      .slice(1, 1 + LogWarehouse.MaxIndexBuildFailures)
+      .map(p => p -> storage.read(p).get)
+    broken.foreach((p, _) => storage.put(p, Array[Byte](1)))
+    val before = indexFiles(w).size
+    intercept[Exception](w.buildNewIndex(TextIndexes, "t"))
+    indexFiles(w).size shouldBe before
+    broken.foreach(storage.put(_, _))
+    w.buildNewIndex(TextIndexes, "t") shouldBe 8
+    w.buildIndex(TextIndexes, "t").built shouldBe 0
+  }
+
   test("should report a changed index file, and rebuild it") {
     val w       = indexed()
     val storage = w.catalog.database
