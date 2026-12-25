@@ -1039,7 +1039,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               if rewrite then
                 val batches = rows()
                 checkConstraints(name, schema, batches, notNullOf = batches)
-                register(wh(name).replace(name, schema, batches, specProperties(spec)))
+                register(wh(name).rewrite(name, schema, batches, specProperties(spec)))
               else
                 if columns.exists(c =>
                     c.notNull &&

@@ -228,30 +228,75 @@ class LogConcurrentCommandsTest extends UniTest:
 
   end for
 
-  test("should not bring back rows deleted before a block that alters their table began") {
-    interrupted(_.replace("t", schema, batches(1L -> 10L))) { w =>
-      val engine = WvletEngine()
-      w.tables.foreach(engine.catalog.register)
+  // Adds a column to `t`, whose files a default makes it rewrite, as a block when `inBlock`
+  private def addColumn(w: LogWarehouse, default: Any, inBlock: Boolean): Unit =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    val writer = TableWriter(engine, _ => Some(w))
+    val op     = AlterOp.AddColumn(ColumnSpec("x", PType.Int64, default), ifNotExists = false)
+    if inBlock then
       w.beginTransaction()
       var done = false
       try
-        TableWriter(engine, _ => Some(w)).alterTable(
-          "t",
-          Seq(AlterOp.AddColumn(ColumnSpec("x", PType.Int64), ifNotExists = false))
-        )
+        writer.alterTable("t", Seq(op))
         done = true
       finally
         w.endTransaction(publish = done)
-    } { w =>
-      w.removeRows("t", schema)
+    else
+      writer.alterTable("t", Seq(op))
       ()
-    } { (w, failure) =>
-      failure.foreach(
-        _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
-      )
-      contentOf(w.table("t")) shouldBe Nil
+
+  for
+    inBlock <- Seq(false, true)
+    default <- Seq(null, 7L)
+  do
+    val command =
+      s"an alter table${
+          if default == null then
+            ""
+          else
+            " with a default"
+        }${
+          if inBlock then
+            " in a block"
+          else
+            ""
+        }"
+
+    test(s"should not bring back rows that another command deleted during ${command}") {
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(addColumn(_, default, inBlock)) { w =>
+        w.removeRows("t", schema)
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        contentOf(w.table("t")) shouldBe Nil
+      }
     }
-  }
+
+    test(s"should keep the column and rows that another command added during ${command}") {
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(addColumn(_, default, inBlock)) { w =>
+        val engine = WvletEngine()
+        w.refresh()
+        w.tables.foreach(engine.catalog.register)
+        TableWriter(engine, _ => Some(w)).alterTable(
+          "t",
+          Seq(AlterOp.AddColumn(ColumnSpec("y", PType.Int64), ifNotExists = false))
+        )
+        w.refresh()
+        w.append("t", w.table("t").schema, w.table("t").scan(ScanSpec()).toSeq)
+        ()
+      } { (w, failure) =>
+        failure.foreach(
+          _.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        )
+        w.table("t").schema.names.contains("y") shouldBe true
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 1L -> 10L)
+      }
+    }
+
+  end for
 
   test("should restore the version it names while the table changes") {
     var restored = Seq.empty[(Long, Long)]

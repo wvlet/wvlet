@@ -62,6 +62,18 @@ trait Warehouse:
       properties: Map[String, String] = Map.empty
   ): WarehouseTable
 
+  /**
+    * Replaces the rows of table `key` with `batches`, made from the rows of its registered table
+    * with other columns. A warehouse that detects conflicts fails if the table changed since those
+    * were read
+    */
+  def rewrite(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String]
+  ): WarehouseTable = replace(key, schema, batches, properties)
+
   /** Removes every row, keeping the columns */
   def removeRows(key: String, schema: Schema): WarehouseTable = replace(key, schema, Nil)
 
