@@ -59,7 +59,14 @@ class NearestCodegenTest extends UniTest:
     def print(wv: String): String =
       val (unit, ctx) = compile(wv, DBType.Wvlet)
       WvletGenerator()(using ctx).print(unit.resolvedPlan)
-    for metric <- Seq("", ", metric = 'euclidean'", ", metric = 'inner_product'") do
+    for metric <- Seq(
+        "",
+        ", metric = 'euclidean'",
+        ", metric = 'inner_product'",
+        ", effort = 0.25",
+        ", metric = 'euclidean', effort = 1.0, exact = true"
+      )
+    do
       val printed = print(s"${docs}\napply nearest(embedding, [0.1, 0.2], 3${metric})")
       printed shouldContain s"nearest(embedding, [0.1, 0.2], 3${metric})"
       print(printed) shouldBe printed
@@ -78,6 +85,11 @@ class NearestCodegenTest extends UniTest:
     failure("nearest(embedding, [0.1, 0.2], 1, metric = 'l3')") shouldContain
       "use one of 'cosine', 'euclidean', 'inner_product'"
     failure("nearest(embedding, [0.1, 0.2], 1, top = 3)") shouldContain "no argument top"
+    for effort <- Seq("0", "1.5", "'high'") do
+      failure(s"nearest(embedding, [0.1, 0.2], 1, effort = ${effort})") shouldContain
+        "effort must be a number above 0 and up to 1"
+    failure("nearest(embedding, [0.1, 0.2], 1, exact = 1)") shouldContain
+      "exact must be true or false"
     failure("nearest(id, [0.1, 0.2], 1)") shouldContain "must be an array of numbers"
     failure("nearest(embedding, 'a', 1)") shouldContain
       "The query vector of nearest must be an array"
