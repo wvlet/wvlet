@@ -13,11 +13,26 @@
  */
 package wvlet.lang.engine.vector
 
-import wvlet.lang.api.StatusCode
+import wvlet.uni.io.FileSystem
 
-/** Scala Native has no time zone database: only UTC is supported (handled by [[TimeZones]]) */
+import java.util.concurrent.ConcurrentHashMap
+
+/** Time zone rules from the system's IANA database, since Scala Native has none */
 trait TimeZoneCompatImpl extends TimeZoneCompat:
+  private val zones = ConcurrentHashMap[String, TimeZoneFile]()
+
   def zoneOffsetSeconds(zone: String, epochSecond: Long): Int =
-    throw StatusCode
-      .NOT_IMPLEMENTED
-      .newException(s"Time zone '${zone}' is not supported in the native engine (only UTC)")
+    TimeZoneFile.offsetOfName(zone) match
+      case Some(offset) =>
+        offset
+      case None =>
+        zones.computeIfAbsent(zone, readZone).offsetAt(epochSecond)
+
+  private def readZone(zone: String): TimeZoneFile =
+    val file = s"/usr/share/zoneinfo/${zone}"
+    // The name comes from data: keep it inside the database
+    val isName = zone.matches("[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*")
+    Option
+      .when(isName && FileSystem.isFile(file))(FileSystem.readBytes(file))
+      .flatMap(TimeZoneFile.parse)
+      .getOrElse(throw TimeZones.unknownZone(zone))

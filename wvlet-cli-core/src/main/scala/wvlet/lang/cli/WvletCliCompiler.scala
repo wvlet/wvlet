@@ -65,18 +65,6 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
 
   end createCompiler
 
-  private def getInputUnit(forSQL: Boolean): CompilationUnit =
-    (opt.file, opt.query) match
-      case (Some(f), None) =>
-        CompilationUnit.fromFile(s"${opt.workFolder}/${f}".stripPrefix("./"))
-      case (None, Some(q)) =>
-        if forSQL then
-          CompilationUnit.fromSqlString(q)
-        else
-          CompilationUnit.fromWvletString(q)
-      case _ =>
-        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
-
   private def compileInternal(inputUnit: CompilationUnit, parseOnly: Boolean = false): Context =
     val compiler      = createCompiler(parseOnly = parseOnly)
     val compileResult = compiler.compileSingleUnit(inputUnit)
@@ -89,7 +77,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       .newContext(Symbol.NoSymbol)
 
   def generateSQL: String =
-    val inputUnit = getInputUnit(forSQL = false)
+    val inputUnit = opt.inputUnit()
     val ctx       = compileInternal(inputUnit)
     GenSQL.generateSQL(inputUnit)(using ctx)
 
@@ -100,7 +88,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     * they do in a build.
     */
   def compileForRun(engineSession: Option[WvletEngineSession]): (CompilationUnit, Context) =
-    val inputUnit     = getInputUnit(forSQL = false)
+    val inputUnit     = opt.inputUnit()
     val compiler      = createCompiler(engineSession = engineSession)
     val compileResult = compiler.compileSingleUnit(inputUnit)
     compileResult.reportAllErrors
@@ -112,7 +100,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     (inputUnit, ctx)
 
   def generateWvlet: String =
-    val inputUnit = getInputUnit(forSQL = true)
+    val inputUnit = opt.inputUnit(forSQL = true)
     val ctx       = compileInternal(inputUnit, parseOnly = inputUnit.sourceFile.isSQL)
     val config    = CodeFormatterConfig(sqlDBType = ctx.dbType)
     val generator = WvletGenerator(config)(using ctx)

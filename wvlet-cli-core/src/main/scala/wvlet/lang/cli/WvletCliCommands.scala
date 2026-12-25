@@ -431,6 +431,11 @@ trait WvletCliCommands extends LogSupport:
 end WvletCliCommands
 
 object WvletCliCommands:
+  /** Print why a command failed to standard error, in the same form in every distribution */
+  def printError(e: Throwable): Unit = Console
+    .err
+    .println(s"error: ${Option(e.getMessage).getOrElse(e.toString).trim}")
+
   /** `alice@example.com (org acme, groups analysts, server admin)` */
   def describe(me: wvlet.lang.api.v1.access.AccessApi.WhoAmI): String =
     val details =

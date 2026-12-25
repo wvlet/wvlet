@@ -80,7 +80,7 @@ object WvletMain:
           fail(e)
 
   private def fail(e: Throwable): Unit =
-    Console.err.println(s"error: ${e.getMessage}")
+    WvletCliCommands.printError(e)
     sys.exit(1)
 
   // git reads a remote helper's errors from standard error and its exit code
@@ -89,7 +89,7 @@ object WvletMain:
       GitRemoteHelper.main(args)
     catch
       case e: Throwable =>
-        Console.err.println(s"error: ${e.getMessage}")
+        WvletCliCommands.printError(e)
         sys.exit(1)
 
   def main(argLine: String): Unit = wrap(launcher.execute(argLine))
@@ -163,7 +163,7 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
       body
     catch
       case e: WvletLangException if !e.statusCode.isSuccess =>
-        error(e.getMessage)
+        WvletCliCommands.printError(e)
         if !isInSbt then
           System.exit(1)
         throw e
