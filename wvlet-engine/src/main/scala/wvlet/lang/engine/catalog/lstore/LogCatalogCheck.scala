@@ -136,7 +136,21 @@ object LogCatalogCheck:
     val files    = mutable.LinkedHashMap.empty[String, DataFile]
     val sets     = mutable.LinkedHashMap.empty[String, (PartitionSet, Int)]
     val records  = mutable.HashSet.empty[String]
-    val branches = LogBranches.Main +: LogBranches.list(database).map(_.name)
+    val branches =
+      LogBranches.Main +:
+        LogBranches
+          .list(database)
+          .map(_.name)
+          .filter { name =>
+            try
+              LogBranches.storage(database, name)
+              true
+            catch
+              case NonFatal(e) =>
+                issues +=
+                  CheckIssue("state", s"branch ${name}", s"can't be opened: ${e.getMessage}")
+                false
+          }
 
     // A truncated log starts at its horizon, after a root
     val truncated = branches.exists { name =>
