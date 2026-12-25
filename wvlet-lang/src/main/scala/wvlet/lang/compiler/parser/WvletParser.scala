@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.parser
 
 import wvlet.uni.util.SourceCode
+import wvlet.lang.compiler.parser.Tokens.removeUnderscore
 import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
@@ -2086,8 +2087,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * and `at branch <name>` after a table reference (`branches`). `at` alone stays a name
     */
   private def tablePin(branches: Boolean = false): Option[TablePin] =
-    // peekAhead starts at the pending lookahead token, so read one first
-    scanner.lookAhead()
+    if scanner.lookAhead().str != "at" then
+      return None
     val next                                    = scanner.peekAhead(2)
     def isWord(i: Int, words: String*): Boolean = next
       .lift(i)
@@ -4855,7 +4856,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     DataTypeParser.parse(tpe, params)
 
   def literal(): Literal = node {
-    def removeUnderscore(s: String): String = s.replaceAll("_", "")
 
     def literalRest(l: Literal): Literal =
       scanner.lookAhead().token match

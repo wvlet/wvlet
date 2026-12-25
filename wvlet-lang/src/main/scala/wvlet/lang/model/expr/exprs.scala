@@ -249,6 +249,7 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
 sealed trait Identifier extends QualifiedName with LeafExpression:
   override def qualifier: Expression   = NameExpr.EmptyName
   override def nameParts: List[String] = List(unquotedValue)
+  override def fullName: String        = unquotedValue
 
   // Unquoted value
   def unquotedValue: String

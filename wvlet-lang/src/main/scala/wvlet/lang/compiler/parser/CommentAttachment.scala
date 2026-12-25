@@ -16,6 +16,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.SyntaxTreeNode
+import wvlet.lang.model.expr.UnquotedIdentifier
 
 /**
   * Attaches the comments of a text to the syntax tree nodes (LogicalPlan or Expression) parsed from
@@ -43,21 +44,23 @@ object CommentAttachment:
       src: SourceFile
   ): Unit =
     var rest  = sortedComments
-    var start = nodes.outermost.span.start
+    var start = nodes.firstStart
     while rest.nonEmpty && start <= nodes.lastStart do
       // The nodes from here to the next comment that gets a node, all compared with the same one
       val c         = rest.head
-      val lineStart = src.startOfLine(c.span.end)
+      val cStart    = c.span.start
+      val cEnd      = c.span.end
+      val lineStart = src.startOfLine(cEnd)
       var found     = false
       while !found && start <= nodes.lastStart do
-        val n = nodes.innermostAt(start)
-        if n != null then
+        val end = nodes.innermostEnd(start)
+        if end >= 0 then
           // The last node takes no preceding comments: they are the package's
-          if c.span.end <= start && start < nodes.lastStart then
-            n.withComment(c)
+          if cEnd <= start && start < nodes.lastStart then
+            nodes.innermost(start).withComment(c)
             found = true
-          else if n.span.end <= c.span.start && n.span.end >= lineStart then
-            n.withPostComment(c)
+          else if end <= cStart && end >= lineStart then
+            nodes.innermost(start).withPostComment(c)
             found = true
         if !found then
           start += 1
@@ -67,21 +70,30 @@ object CommentAttachment:
 
   /** The innermost node at each start offset. Of nodes with the same span, the last in pre-order */
   private class NodesByStart(initialSize: Int):
-    private var innermost = new Array[SyntaxTreeNode](initialSize)
+    private var nodes = new Array[SyntaxTreeNode](initialSize)
+    // The ends of the nodes plus one, so that 0 is no node. Reading them is faster than the nodes
+    private var ends = new Array[Int](initialSize)
 
     var outermost: SyntaxTreeNode = null
+    var firstStart: Int           = Int.MaxValue
+    private var outermostEnd: Int = -1
     var lastStart: Int            = -1
 
-    def innermostAt(start: Int): SyntaxTreeNode = innermost(start)
+    def innermost(start: Int): SyntaxTreeNode = nodes(start)
+
+    /** The end of the innermost node at the offset, or -1 */
+    def innermostEnd(start: Int): Int = ends(start) - 1
 
     /** Add the nodes in the given value: a node, or a field of a node */
     def add(x: Any): Unit =
       x match
-        // Most fields of leaves. Tests for a final class are cheaper than those for a trait
+        // Most fields of leaves. Tests for a class are cheaper than those for a trait
         case _: String | _: Span | _: java.lang.Boolean =>
-        case n: SyntaxTreeNode                          =>
-          if n.span.nonEmpty then
-            addNode(n)
+        case n: UnquotedIdentifier                      =>
+          // The most frequent node, without nodes in it
+          addNode(n, n.span)
+        case n: SyntaxTreeNode =>
+          addNode(n, n.span)
           var i     = 0
           val arity = n.productArity
           while i < arity do
@@ -101,20 +113,25 @@ object CommentAttachment:
           i.foreach(add)
         case _ =>
 
-    private def addNode(n: SyntaxTreeNode): Unit =
-      val start = n.span.start
-      val end   = n.span.end
-      if start >= innermost.length then
-        // The offsets of a node in a sql"..." text are not those of the source
-        innermost = java.util.Arrays.copyOf(innermost, math.max(start + 1, innermost.length * 2))
-      val current = innermost(start)
-      if current == null || end <= current.span.end then
-        innermost(start) = n
-      if outermost == null || start < outermost.span.start ||
-        (start == outermost.span.start && end > outermost.span.end)
-      then
-        outermost = n
-      lastStart = math.max(lastStart, start)
+    private def addNode(n: SyntaxTreeNode, span: Span): Unit =
+      if span.nonEmpty then
+        val start = span.start
+        val end   = span.end
+        if start >= nodes.length then
+          // The offsets of a node in a sql"..." text are not those of the source
+          val size = math.max(start + 1, nodes.length * 2)
+          nodes = java.util.Arrays.copyOf(nodes, size)
+          ends = java.util.Arrays.copyOf(ends, size)
+        val current = ends(start)
+        if current == 0 || end < current then
+          nodes(start) = n
+          ends(start) = end + 1
+        if start < firstStart || (start == firstStart && end > outermostEnd) then
+          outermost = n
+          firstStart = start
+          outermostEnd = end
+        if start > lastStart then
+          lastStart = start
 
   end NodesByStart
 

@@ -11,6 +11,7 @@
 
 - With `ScannerConfig.reportErrorToken`, a scan returns an ERROR token instead of throwing, and goes on after it. REPL colors, completion, and the plan cache scan this way on every key press, so a scan must end: `ScannerBase.fail` needs at least one character read since the start of the token, or the end of the text.
 - A look-ahead of several tokens (`peekAhead`, `peekTokens`) also scans this way. The error is reported when the parser reads that far, so the first mistake in the text is the one reported.
+- `lookAhead` and `peekAhead` keep their last result. Anything new that changes what the scanner reads next, such as its region, has to be part of what a kept result is checked against.
 
 ## Messages
 

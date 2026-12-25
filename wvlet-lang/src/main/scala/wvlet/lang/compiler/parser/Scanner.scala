@@ -106,7 +106,9 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
   protected val tokenBuffer           = TokenBuffer()
   protected var currentRegion: Region = Indented(0, null)
   // The region that the last fetched token was read in, for scanning it again
-  protected var tokenRegion: Region                   = currentRegion
+  protected var tokenRegion: Region = currentRegion
+  // The token in `next`, or null when there is none
+  private var nextData: TokenData[Token]              = null
   protected var commentBuffer: List[TokenData[Token]] = Nil
 
   // The last read character
@@ -141,14 +143,21 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     */
   def getCommentTokens(): List[TokenData[Token]] = commentBuffer
 
-  def resetNextToken(): Unit = next.token = tokenTypeInfo.empty
+  def resetNextToken(): Unit =
+    next.token = tokenTypeInfo.empty
+    nextData = null
 
   /**
     * Consume and return the next token
     */
   def nextToken(): TokenData[Token] =
+    val ahead = nextData
     readToken()
-    val t = current.toTokenData(lastCharOffset)
+    val t =
+      if ahead != null then
+        ahead
+      else
+        current.toTokenData(lastCharOffset)
     if config.debugScanner then
       debug(s"${currentRegion} $t")
     t
@@ -174,12 +183,13 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     * @return
     */
   def lookAhead(): TokenData[Token] =
-    if next.token == tokenTypeInfo.empty then
+    if nextData == null then
       // prev <- current, current <- newToken
       peekAhead()
       // current, next
       shiftTokenHistory()
-    next.toTokenData(lastCharOffset)
+      nextData = next.toTokenData(lastCharOffset)
+    nextData
 
   protected def nextChar(): Unit =
     val index = charOffset
@@ -257,7 +267,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     val c     = ch
     putChar(c)
     nextChar()
-    if tokenTypeInfo.findToken(c.toString).isEmpty then
+    if !tokenTypeInfo.keywordsAndSymbols.contains(tokenBuffer.chars, 0, 1) then
       if !Character.isLetter(c) then
         val codePoint =
           if Character.isSurrogatePair(c, ch) then
@@ -342,15 +352,20 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     tokenBuffer.clear()
     str
 
-  protected def finishNamedToken(target: ScanState[Token] = current): Unit =
-    val currentTokenStr = flushTokenString()
-    trace(s"finishNamedToken at ${current}: '${currentTokenStr}'")
-    val token =
-      tokenTypeInfo.findToken(currentTokenStr) match
-        case Some(tokenType: Token) =>
-          target.token = tokenType
-        case _ =>
-          target.token = tokenTypeInfo.identifier
+  /** Read the characters in the buffer as a keyword, a symbol, or else a name */
+  protected def finishNamedToken(): Unit =
+    setNamedToken(tokenBuffer.chars, 0, tokenBuffer.length)
+    tokenBuffer.clear()
+
+  private def setNamedToken(chars: Array[Char], start: Int, length: Int): Unit =
+    val table = tokenTypeInfo.keywordsAndSymbols
+    val index = table.indexOf(chars, start, length)
+    if index >= 0 then
+      current.token = table.tokenAt(index)
+      current.str = table.textAt(index)
+    else
+      current.token = tokenTypeInfo.identifier
+      current.str = String(chars, start, length)
 
   protected def getWhiteSpaces(): Unit =
     def getWSRest(): Unit =
@@ -364,7 +379,8 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
     if config.skipWhiteSpace then
       // Skip white space characters without pushing them into the buffer
-      nextChar()
+      while isWhiteSpaceChar(ch) || ch == LF || ch == FF do
+        nextChar()
       fetchToken()
     else
       putChar(ch)
@@ -372,9 +388,13 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       getWSRest()
 
   protected def getIdentifier(): Unit =
-    putChar(ch)
+    val start = charOffset - 1
+    var end   = charOffset
+    while end < length && isIdentifierPart(buf(end)) do
+      end += 1
+    charOffset = end
     nextChar()
-    getIdentRest()
+    setNamedToken(buf.unsafeArray, start, end - start)
 
   protected def getOperator(): Unit =
     putChar(ch)
@@ -425,24 +445,19 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       case _ =>
         getOperatorRest()
 
-  @tailrec
-  final protected def getIdentRest(): Unit =
-    trace(s"getIdentRest[${offset}]: ch: '${String.valueOf(ch)}'")
-    (ch: @switch) match
+  private def isIdentifierPart(c: Char): Boolean =
+    (c: @switch) match
       case 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' |
           'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z' | '$' | 'a' | 'b' | 'c' |
           'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' |
           's' | 't' | 'u' | 'v' | 'w' | 'x' | 'y' | 'z' | '0' | '1' | '2' | '3' | '4' | '5' | '6' |
           '7' | '8' | '9' | '_' =>
-        putChar(ch)
-        nextChar()
-        getIdentRest()
+        true
       case _ =>
-        finishNamedToken()
+        false
 
   @tailrec
   final protected def getOperatorRest(): Unit =
-    trace(s"getOperatorRest[${offset}]: ch: '${String.valueOf(ch)}'")
     (ch: @switch) match
       case '>' =>
         // Special handling for '>>' to emit two GT tokens instead of one identifier
