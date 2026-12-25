@@ -62,6 +62,7 @@ import wvlet.lang.engine.catalog.hosted.HostedTableWriter
 import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.incremental.KeyedChange
@@ -550,9 +551,12 @@ class WvletEngineSession private (
 
   private def saveToHosted(save: Save)(using Context): Boolean =
     onHosted(save.targetName) { (h, w, schema, table) =>
-      val name                                   = s"${h.name}.${schema}.${table}"
-      def unsupported(what: String)              = throw HostedCompileCatalog.notSupported(h, what)
-      def rows(): wvlet.lang.engine.EngineResult = queryEngine.execute(save.inputRelation)
+      val name                      = s"${h.name}.${schema}.${table}"
+      def unsupported(what: String) = throw HostedCompileCatalog.notSupported(h, what)
+      def rows(): (wvlet.lang.engine.EngineResult, Seq[TableRead]) = writer.executeWithReads(
+        save.inputRelation,
+        queryEngine
+      )
       def writeFiles(
           columns: Option[Schema],
           names: Seq[String],
@@ -561,9 +565,10 @@ class WvletEngineSession private (
       ): Unit =
         var target: HostedTarget = null
         try
-          writer.writeToTarget(name, save.inputRelation, columns, names, writeEngine) { writeId =>
-            target = w.fileTarget(schema, table, writeId, append, ifNotExists)
-            target
+          writer.writeToTarget(name, save.inputRelation, columns, names, writeEngine) {
+            (writeId, reads) =>
+              target = w.fileTarget(schema, table, writeId, append, ifNotExists, reads)
+              target
           }
         catch
           case _: WvletLangException if target != null && target.lostToCreator =>
@@ -576,11 +581,12 @@ class WvletEngineSession private (
             if w.whyNotInTasks(schema, table).isEmpty then
               writeFiles(None, Nil, append = false, ifNotExists = s.ifNotExists)
             else
-              val (columns, batches) = writer.rowsFor(name, rows())
+              val (result, reads)    = rows()
+              val (columns, batches) = writer.rowsFor(name, result)
               if s.ifNotExists then
                 w.createWith(schema, table, columns, batches)
               else
-                w.replace(schema, table, columns, batches)
+                w.replace(schema, table, columns, batches, reads)
         case a: AppendTo if a.keyColumns.isEmpty && !a.isMerge =>
           val existing = h
             .columns(schema, table)
@@ -594,7 +600,7 @@ class WvletEngineSession private (
           if w.whyNotInTasks(schema, table).isEmpty then
             writeFiles(existing, names, append = true)
           else
-            val (columns, batches) = writer.rowsFor(name, rows(), existing, names)
+            val (columns, batches) = writer.rowsFor(name, rows()._1, existing, names)
             w.append(schema, table, columns, batches)
         case _: AppendTo =>
           unsupported("append to with keys")

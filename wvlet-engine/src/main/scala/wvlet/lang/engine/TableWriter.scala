@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableRead
+import wvlet.lang.engine.catalog.hosted.HostedTable
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.catalog.Warehouse
@@ -431,10 +432,20 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val engine: WvletEngine = on.withTableListener {
       case t: WarehouseTable =>
         synchronized(seen ++= t.read)
+      case t: HostedTable =>
+        synchronized(seen :+= t.read)
       case _ =>
     }
 
     def versions: Seq[TableRead] = synchronized(seen.distinct)
+
+  /** The result of `query` on `on`, and the table versions that it read */
+  def executeWithReads(query: Relation, on: WvletEngine)(using
+      Context
+  ): (EngineResult, Seq[TableRead]) =
+    val reads  = Reads(on)
+    val result = reads.engine.execute(query)
+    (result, reads.versions)
 
   private def replaceWith(name: String, query: Relation, on: WvletEngine, mustBeNew: Boolean)(using
       Context
@@ -459,16 +470,15 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         setSpec(name, None)
         register(table)
       case None =>
-        val reads  = Reads(engine)
-        val result = reads.engine.execute(query)
-        val schema = unqualified(result.schema)
-        val table  =
+        val (result, reads) = executeWithReads(query, engine)
+        val schema          = unqualified(result.schema)
+        val table           =
           if !persistent(name) then
             MemTable(name, schema, result.batches)
           else if mustBeNew then
             wh(name).createWith(name, schema, written(result.batches), props)
           else
-            wh(name).replace(name, schema, written(result.batches), props, reads.versions)
+            wh(name).replace(name, schema, written(result.batches), props, reads)
         setSpec(name, None)
         register(table)
 
@@ -522,8 +532,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /**
     * Write the rows of `query`, run on `on`, in one commit to the table `name` of a catalog that
-    * commits its tables itself. `targetOf` gives the target of a write id. With `table`, the
-    * columns of the table, the rows are arranged and cast as for `append to`
+    * commits its tables itself. `targetOf` gives the target of a write id, and takes what gives,
+    * once the query ran, the table versions it read. With `table`, the columns of the table, the
+    * rows are arranged and cast as for `append to`
     */
   def writeToTarget(
       name: String,
@@ -531,10 +542,11 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       table: Option[Schema],
       columns: Seq[String],
       on: WvletEngine
-  )(targetOf: String => SinkTarget)(using Context): Unit =
+  )(targetOf: (String, () => Seq[TableRead]) => SinkTarget)(using Context): Unit =
     val writeId = ULID.newULIDString
-    val target  = targetOf(writeId)
-    writeFiles(name, target, writeId, query, on) { from =>
+    val reads   = Reads(on)
+    val target  = targetOf(writeId, () => reads.versions)
+    writeFiles(name, target, writeId, query, reads.engine) { from =>
       table.map(unqualified) match
         case None =>
           target.sink(unqualified(from), from.fields.indices)
@@ -581,9 +593,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           }
         )
       case _ =>
-        val reads  = Reads(engine)
-        val result = reads.engine.execute(query)
-        appendResult(name, result, columns, keys, reads.versions)
+        val (result, reads) = executeWithReads(query, engine)
+        appendResult(name, result, columns, keys, reads)
 
   end appendTo
 
@@ -1040,6 +1051,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               uniqueKeys
             )
           )
+        val reads =
+          table match
+            case m: WarehouseTable =>
+              m.read.toSeq
+            case _ =>
+              Nil
         // The rows in the new shape, computed only when they are rewritten
         def rows(): Seq[Batch] = batchesOf(table).map { b =>
           val cols = columns.map { c =>
@@ -1073,9 +1090,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               if rewrite then
                 val batches = rows()
                 checkConstraints(name, schema, batches, notNullOf = batches)
-                register(
-                  wh(name).rewrite(name, schema, batches, specProperties(spec), m.read.toSeq)
-                )
+                register(wh(name).rewrite(name, schema, batches, specProperties(spec), reads))
               else
                 if columns.exists(c =>
                     c.notNull &&
@@ -1094,7 +1109,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                     () => rows(),
                     rewriteFiles =
                       !engine.optimizer.isEnabled(Optimization.LogMetadataSchemaChanges),
-                    reads = m.read.toSeq
+                    reads = reads
                   )
                 )
             case _ =>
@@ -1357,12 +1372,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         ),
       "append to"
     )
-    val schema   = unqualified(table.schema)
-    val recorded = Reads(engine)
-    val result   = recorded.engine.execute(query)
-    val reads    = recorded.versions
-    val defaults = defaultsOf(name, schema)
-    val keyIdx   = keys.map { k =>
+    val schema          = unqualified(table.schema)
+    val (result, reads) = executeWithReads(query, engine)
+    val defaults        = defaultsOf(name, schema)
+    val keyIdx          = keys.map { k =>
       val i = indexOfColumn(schema.names, k)
       if i < 0 || indexOfColumn(result.schema.names, k) < 0 then
         throw StatusCode.SYNTAX_ERROR.newException(s"Key column(s) ${k} not found in table ${name}")
