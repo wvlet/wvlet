@@ -14,14 +14,14 @@
 
 ## Choice
 
-IVF with 1-bit codes. Either structure is far below the target of 0.49 s, so the choice rests on the costs around the search:
+IVF with 1-bit codes. Without a filter, both structures answer in 1 to 37 ms, far below the target of 0.49 s, so the choice rests on filters and on the costs around the search:
 
-- **Filters:** at 1% and 0.1% of the rows, IVF takes 1 to 7 ms at any number of files. HNSW takes 9 to 486 ms, since it walks through rows that the filter drops.
+- **Filters:** at 1% and 0.1% of the rows, IVF takes 1 to 7 ms at any number of files. HNSW takes 9 to 486 ms, up to the target itself, since it walks through rows that the filter drops.
 - **Building:** 13 to 36 s against 181 s at 10 files, and 7 to 9 s against 79 s at 100 files. At one file it depends on the size of the clusters: 31 s with 1000 rows per cluster and 192 s with 250, against 123 s.
-- **Reading:** a query of IVF reads 5 to 23 MB in ranges known after the centroids are compared. HNSW reads 1,500 to 44,000 vectors at scattered places, each step depending on the one before, so in practice it needs the whole 861 MB in memory.
-- **Contract:** visiting every cluster is a scan of the file, so "all clusters visited equals the scan" and "k rows whenever the scan has them" follow from the structure.
+- **Reading:** with the centroids in memory, a query of IVF without a filter reads 5 to 22 MB in two steps: the clusters, then the 8-bit vectors of the best candidates. HNSW reads 1,500 to 44,000 vectors at scattered places in 80 to 2,200 steps, each depending on the one before, so in practice it needs the whole 861 MB in memory.
+- **Contract:** the clusters hold every row once. Visiting all of them and ranking every row exactly is the scan, so k rows come back whenever the scan has them. With a limit on the candidates, recall stays below 1 even when every cluster is visited (0.970 to 0.999 measured).
 
-What it costs: without a filter and with everything in memory, HNSW is faster, 0.6 ms against 3.9 ms at one file and 3.2 ms against 8.2 ms at 10 files. They are equal at 100 files.
+What it costs: without a filter and with everything in memory, HNSW is faster, 0.6 ms against 3.9 ms at one file and 3.2 ms against 8.2 ms at 10 files. They are equal at 100 files. At one file it is also faster with a filter that keeps 10%, 1.3 ms against 1.7 ms.
 
 ## Measurements
 
@@ -42,20 +42,22 @@ Fastest setting measured with recall@10 of at least 0.95, as mean latency (recal
 | 100 | 1% | 242.36 ms (1.000) | 6.84 ms (0.977) | not measured |
 | 100 | 0.1% | 485.58 ms (1.000) | 5.92 ms (0.962) | not measured |
 
+Building, without the 8 s that rotating and rounding all vectors took for either structure:
+
 | Files | Build, HNSW | Build, IVF 250 | Build, IVF 1000 |
 | --- | --- | --- | --- |
 | 1 | 123 s | 192 s | 31 s |
 | 10 | 181 s | 36 s | 13 s |
 | 100 | 79 s | 9 s | 7 s |
 
-- Size: IVF 841 to 850 MB (codes 106, 8-bit vectors 731, centroids 2 to 11), HNSW 861 MB (graph 130, 8-bit vectors 731). The float vectors are 2,927 MB. All sizes are in MiB.
-- Read per query without a filter, at the settings above: 5.4 MB in 149 to 249 ranges at one file, 11 MB in 199 to 449 at 10 files, and 23 MB in 830 at 100 files with 250 rows per cluster.
-- Baselines on one thread: float scan 145 to 149 ms, 8-bit scan 193 to 196 ms with recall 1.0, and an 8-bit scan of only the rows a filter keeps 31 to 35, 2.1 to 2.4, and 0.25 ms at 10%, 1%, and 0.1%.
+- Size: IVF 841 to 850 MB (codes 106, 8-bit vectors 731, centroids 2 to 11), HNSW 861 MB (graph 130, 8-bit vectors 731). The float vectors are 2,927 MB. Sizes on this page are in MiB.
+- Read per query without a filter, at the settings above: 5.3 MB in 149 to 249 ranges at one file, 11 MB in 199 to 449 at 10 files, and 22 MB in 830 at 100 files with 250 rows per cluster. 50 to 100 of the ranges are candidates. The centroids aren't counted. Selective filters needed more clusters, up to 52 MB in 2,100 ranges.
+- Baselines on one thread: float scan 145 to 149 ms, 8-bit scan 192 to 196 ms with recall 1.0, and an 8-bit scan of only the rows a filter keeps 31 to 35, 2.1 to 2.4, and 0.25 ms at 10%, 1%, and 0.1%.
 
 How it was measured:
 
 - 999,000 rows and 1,000 other rows as queries, from `Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M` (MIT, revision `4a9731217921bc476a0f03544f11f22ae4903fa5`), cut to 768 dimensions and normalized again. The dataset stays on the benchmark machine.
-- A Java prototype outside the engine, on one DGX Spark that ran nothing else, with 20 threads to build and one to search. Each setting ran once.
+- A Java prototype outside the engine, on one DGX Spark that ran nothing else, with one thread to search. Each setting ran once. One file was built by 20 threads together, and many files by one thread each, so 10 files kept only 10 threads busy.
 - HNSW: M = 16, efConstruction = 200, ef from 10. IVF: 0.5% to 100% of the clusters visited, and 50 to 200 candidates ranked again.
 - Everything was in memory. Reading the final candidates' floats from Parquet isn't included.
 
@@ -71,9 +73,9 @@ Not measured:
 - **The clusters of all files compete together.** A file without a near cluster isn't read beyond its centroids.
 - The best candidates by code are ranked by the 8-bit vectors, and the best of those by the exact distance to the stored floats. The distances in the result are always exact.
 - Rows deleted later and rows that a filter drops are skipped before the candidates are counted. When fewer than k rows remain, more clusters are visited, up to all of them.
-- When a filter keeps few rows, comparing just those rows is the fastest and exact.
-- A file gets about as many clusters as the square root of its rows. The best size falls with the size of the file: 1000 rows per cluster won at 1M rows per file and 250 at 10K. The benchmark of the finished index checks this rule.
-- More files need a larger share of clusters for the same recall: 5% at one file, 10% at 10, and 20% at 100. The default therefore depends on the segments, not on one fixed share.
+- When a filter keeps few rows, comparing just those rows is the fastest and exact: 0.25 ms at 0.1% in memory. At 1% the clusters are about as fast.
+- A file gets about as many clusters as the square root of its rows. This is a guess between the two sizes measured: 1000 rows per cluster won at 1M rows per file, 250 won without a filter at 10K, and they were close at 100K. The benchmark of the finished index checks it.
+- More files need a larger share of clusters for the same recall: 5% at one file, 10% at 10, and 20% at 100 with 250 rows per cluster. Filters need more too, 10% to 50%, which costs little as dropped rows aren't compared. The default therefore depends on the segments and on how many rows pass, not on one fixed share.
 - The lifecycle is the one that text indexes use (#3779). The column stays a list of doubles.
 
 ## Alternatives and Why Not?
