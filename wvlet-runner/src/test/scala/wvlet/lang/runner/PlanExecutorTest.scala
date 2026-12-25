@@ -169,6 +169,13 @@ class PlanExecutorTest extends UniTest:
     } shouldBe List("12")
   }
 
+  test("not evaluate a val that nothing reads") {
+    skipIfNoDuckDB()
+    val result = run("""val n = (from no_such_table_for_val | agg _.count as c)
+                       |select 1 as a""".stripMargin)
+    result.hasError shouldBe false
+  }
+
   test("evaluate a val again in each iteration of a for-loop") {
     skipIfNoDuckDB()
     val result = run("""for i in [1, 2] {

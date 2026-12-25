@@ -50,9 +50,23 @@ select once_max + 1 as a
 test _.rows should be [[6]]
 
 -- An array, whose elements a SQL engine returns as text
-val once_texts = (from [['a, "b"'], ["it's"]] as t(v) | agg v.to_array as vs)
+val once_texts = (from [['a, "b"'], ["it's"], [null]] as t(v) | agg v.to_array as vs)
 val once_draws = [1, 2].transform(x -> random() + x)
 
 select once_texts.size as n, once_draws as a, once_draws as b
-where a = b and once_texts.contains('a, "b"')
+where a = b and once_texts.contains('a, "b"') and once_texts[3] is null
 test _.size should be 1
+
+-- A val may have the name of a column of its query
+val once_src(id, once_amount) = [[1, 10], [2, 20]]
+val once_n = (from once_src | agg _.count as once_n)
+val once_amount = (from once_src | agg once_amount.sum as total)
+
+select once_n + 1 as a, once_amount as b
+test _.rows should be [[3, 30]]
+
+-- An array without elements
+val once_none = [1, 2].filter(x -> random() > 2)
+
+select once_none.size as n
+test _.rows should be [[0]]

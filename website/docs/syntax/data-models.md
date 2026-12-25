@@ -43,7 +43,7 @@ val started_at = current_timestamp
 val last_id = (from orders | agg id.max as id)
 ```
 
-[`wvlet compile`](../usage/cli.md) doesn't run anything, so the SQL it prints has the expression at each use.
+[`wvlet compile`](../usage/cli.md) doesn't run anything, so the SQL it prints has the expression at each use. A `val` that holds a map or a struct is also computed at each use, with a warning.
 
 `val` with column names names a table of constant rows. Use it for tests, small lookup tables, and sample data:
 

@@ -701,13 +701,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteFlow(flow) =>
           report(executeFlow(flow))
         case ExecuteValDef(v) =>
-          ValEvaluator.bind(
-            v,
-            name =>
-              activeEngineSession.exists(
-                _.engine.catalog.findFunction(name).exists(!_.deterministic)
-              )
-          )(executeQueryAllRows)
+          ValEvaluator.bind(v)(executeQueryAllRows)
           QueryResult.empty
         case ExecuteTransaction(block, body) =>
           processTransaction(block, body)

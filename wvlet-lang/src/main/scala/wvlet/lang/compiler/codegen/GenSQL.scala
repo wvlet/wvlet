@@ -749,20 +749,26 @@ object GenSQL extends Phase("generate-sql"):
   /**
     * Bind a val to its expression, in which the vals before it are replaced by theirs. A runner
     * calls ValEvaluator.bind instead, which also computes the parts that could change
+    *
+    * @param evaluate
+    *   Computes parts of the expression, before the name of the val is in scope: a query in the
+    *   expression may have a column of that name
     */
-  def bindVal(v: ValDef)(using ctx: Context): Unit =
+  def bindVal(v: ValDef, evaluate: Expression => Expression = identity)(using ctx: Context): Unit =
     val (rename, bind) = bindingRules(Set(v.name.name))
     val expr           = ExpressionEvaluator
       .eval(v.expr)
       .transformUpExpression(rename)
       .transformUpExpression(bind)
+    val value = evaluate(expr)
     v.symbol.symbolInfo = ValSymbolInfo(
       ctx.owner,
       v.symbol,
       v.name,
-      expr.dataType,
-      expr,
-      ctx.compilationUnit
+      value.dataType,
+      value,
+      ctx.compilationUnit,
+      isEvaluated = value ne expr
     )
     ctx.enter(v.symbol)
 

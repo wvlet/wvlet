@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.model.DataType
@@ -27,29 +26,38 @@ import wvlet.uni.log.LogSupport
 /**
   * Binds a val to one value for the whole run. A read of a val is replaced by its expression, so
   * the parts that could differ between two reads (`random()`, the current time, subqueries) are
-  * computed here, by one query. The other parts stay as written, so that constants still fold
+  * computed here, once. The other parts stay as written, so that constants still fold
   */
 object ValEvaluator extends LogSupport:
 
   /**
-    * @param isVolatileFunction
-    *   Whether a user-defined function of this name may return another value on each call
     * @param query
     *   Runs a query of one row on the active engine
     */
-  def bind(v: ValDef, isVolatileFunction: String => Boolean = _ => false)(
-      query: Relation => QueryResult
-  )(using ctx: Context): Unit =
-    GenSQL.bindVal(v)
-    v.symbol.symbolInfo match
-      case info: ValSymbolInfo =>
-        val changing = Changing(isVolatileFunction)
-        val parts    = changing.partsOf(info.expr)
-        if parts.nonEmpty then
-          val values = evaluate(v, parts, query).iterator
-          val expr   = changing.replaceParts(info.expr)(_ => values.next())
-          v.symbol.symbolInfo = info.copy(expr = expr, isEvaluated = true)
-      case _ =>
+  def bind(v: ValDef)(query: Relation => QueryResult)(using ctx: Context): Unit = GenSQL.bindVal(
+    v,
+    expr =>
+      val parts = Changing.partsOf(expr)
+      if parts.isEmpty || !isRead(v) then
+        expr
+      else
+        val values = evaluate(v, parts, query).iterator
+        Changing.replaceParts(expr)(_ => values.next())
+  )
+
+  /**
+    * Whether another part of the file has the name of the val, so that an unused val costs nothing
+    */
+  private def isRead(v: ValDef)(using ctx: Context): Boolean =
+    val plan  = ctx.compilationUnit.unresolvedPlan
+    var found = plan.isEmpty
+    plan.traverseExpressions {
+      case n: NameExpr
+          if n.nonEmpty && !v.span.contains(n.span.start) &&
+            n.fullName.split('.').contains(v.name.name) =>
+        found = true
+    }
+    found
 
   private def evaluate(v: ValDef, parts: List[Expression], query: Relation => QueryResult)(using
       ctx: Context
@@ -105,18 +113,19 @@ object ValEvaluator extends LogSupport:
           .INVALID_ARGUMENT
           .newException(s"val ${v.name.name} must have one value", ctx.sourceLocationAt(v.span))
 
-  private val nestedTypeNames = Set("array", "list", "map", "row", "struct", "union")
-
-  /** Whether a value of this type can be written as an expression */
+  /**
+    * Whether a value of this type can be written as an expression. A cast of the text isn't the
+    * value for the other types: Trino turns it into a JSON string, for example
+    */
   private def hasLiterals(t: DataType): Boolean =
     t match
       case DataType.ArrayType(e) =>
         hasLiterals(e)
-      case _: DataType.MapType | _: DataType.SchemaType | _: DataType.RecordType | DataType
-            .AnyType =>
-        false
+      case DataType.BooleanType | DataType.StringType | _: DataType.VarcharType |
+          _: DataType.CharType | DataType.DateType | _: DataType.TimestampType =>
+        true
       case _ =>
-        t.isResolved && !nestedTypeNames(t.typeName.name.toLowerCase)
+        t.isNumeric || t.typeName.name.equalsIgnoreCase("uuid")
 
   private def asStrings(t: DataType): DataType =
     t match
@@ -132,7 +141,7 @@ object ValEvaluator extends LogSupport:
           xs.map(toValue)
         case JSON.JSONString(s) =>
           s
-        case JSON.JSONNull =>
+        case _: JSON.JSONNull =>
           null
         case other =>
           other.toJSON
@@ -142,19 +151,19 @@ object ValEvaluator extends LogSupport:
   private def literalOf(value: Any, dataType: DataType, part: Expression): Option[Expression] =
     val span = part.span
     (value, dataType) match
-      case (null, _) =>
-        val n = NullLiteral(span)
-        Some(
-          if dataType.isResolved && dataType != DataType.NullType then
-            Cast(n, dataType, false, span)
-          else
-            n
-        )
+      case (null, DataType.NullType) =>
+        Some(NullLiteral(span))
+      case (null, t) if hasLiterals(t) =>
+        Some(Cast(NullLiteral(span), t, false, span))
       case (xs: Seq[?], DataType.ArrayType(elementType)) =>
         val elements = xs.map(literalOf(_, elementType, part)).toList
-        Option.when(elements.nonEmpty && elements.forall(_.isDefined))(
-          ArrayConstructor(elements.flatten, span)
-        )
+        Option.when(hasLiterals(elementType) && elements.forall(_.isDefined)) {
+          val array = ArrayConstructor(elements.flatten, span)
+          if elements.isEmpty then
+            Cast(array, dataType, false, span)
+          else
+            array
+        }
       case (_, t) if t.isInstanceOf[DataType.ArrayType] || !hasLiterals(t) =>
         None
       case (d, DataType.DoubleType | DataType.FloatType | DataType.RealType)
@@ -175,7 +184,7 @@ object ValEvaluator extends LogSupport:
   end literalOf
 
   /** Finds the parts of an expression whose value differs between two evaluations */
-  private class Changing(isVolatileFunction: String => Boolean):
+  private object Changing:
 
     def partsOf(e: Expression): List[Expression] =
       val parts = List.newBuilder[Expression]
@@ -217,14 +226,8 @@ object ValEvaluator extends LogSupport:
         case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
             _: TupleNotInRelation | _: Exists =>
           true
-        case f: FunctionApply =>
-          IncrementalSources.volatileCall(f).isDefined || {
-            f.base match
-              case n: NameExpr if isVolatileFunction(n.leafName) =>
-                true
-              case _ =>
-                false
-          }
+        case _: UserFunctionCall =>
+          true
         case _ =>
           IncrementalSources.volatileCall(e).isDefined
 
