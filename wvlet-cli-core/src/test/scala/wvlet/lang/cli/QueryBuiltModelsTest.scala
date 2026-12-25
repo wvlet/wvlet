@@ -1,6 +1,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.lstore.CommitResult
@@ -357,6 +358,8 @@ class QueryBuiltModelsTest extends UniTest:
   }
 
   test("read the tables of a DuckDB file") {
+    if !DuckDB.canExecute then
+      skip("libduckdb is not installed")
     val p       = shop()
     val profile = wvlet
       .lang
@@ -392,13 +395,9 @@ class QueryBuiltModelsTest extends UniTest:
           )
         )
       (r.toPrettyBox(), err.toString)
-    try
-      val builder = ModelBuilder(profile, env)
-      try builder.build(ModelBuildPlan.planOn(profile, p.dir, env, Nil)).hasError shouldBe false
-      finally builder.close()
-    catch
-      case e: Throwable if e.getMessage != null && e.getMessage.contains("libduckdb") =>
-        skip("libduckdb is not installed")
+    val builder = ModelBuilder(profile, env)
+    try builder.build(ModelBuildPlan.planOn(profile, p.dir, env, Nil)).hasError shouldBe false
+    finally builder.close()
     p.write("orders.csv", "customer,amount\nc,9\n")
     val (built, notice) = query(inline = false)
     built shouldContain "a"
