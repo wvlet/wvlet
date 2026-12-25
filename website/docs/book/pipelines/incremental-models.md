@@ -68,3 +68,5 @@ You don't write how to update the table. The rule for an incremental model is th
 - When a model fails, the build skips the models that read it, and no table changes.
 
 [Model Pipelines](../../syntax/model-pipelines.md) covers the other options, such as building only some of the models or saving to another place.
+
+A build runs when you type the command. In [Chapter 15](../flows/index.md), you run steps on a schedule, and decide what happens when one fails.
