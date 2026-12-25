@@ -74,7 +74,8 @@ object TyperRules:
   }
 
   /**
-    * The declared type of the enclosing model's or flow's parameter of the name, unknown for `any`
+    * The declared type of the enclosing model's or flow's parameter of the name, unknown for `any`.
+    * A flow has the parameters `run_time` and `run_date` without declaring them
     */
   private[compiler] def enclosingParameterType(name: Name)(using ctx: Context): Option[DataType] =
     ctx
@@ -82,19 +83,24 @@ object TyperRules:
       .map(_.owner.tree)
       .collectFirst {
         case m: ModelDef =>
-          m.params
+          m.params.find(_.name == name).map(_.dataType)
         case f: FlowDef =>
-          f.params
+          f.params.find(_.name == name).map(_.dataType).orElse(flowRunParameters.get(name.name))
       }
-      .flatMap(_.find(_.name == name))
+      .flatten
       .map {
-        _.dataType match
-          case DataType.AnyType =>
-            // The argument decides the type
-            DataType.UnknownType
-          case t =>
-            t
+        case DataType.AnyType =>
+          // The argument decides the type
+          DataType.UnknownType
+        case t =>
+          t
       }
+
+  // As FlowExecutor.runTimeBindings binds them
+  private val flowRunParameters: Map[String, DataType] = Map(
+    "run_time" -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false),
+    "run_date" -> DataType.StringType
+  )
 
   /**
     * All typing rules for relations. Sets tpe field from relationType.

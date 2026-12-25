@@ -119,6 +119,10 @@ class ConnectorCatalog(
     .get(schemaName)
     .map(_.name)
 
+  override def listCurrentTableNames(schemaName: String): Seq[String] = dbConnector
+    .listTables(catalogName, schemaName)
+    .map(_.name)
+
   override def listTables(schemaName: String): Seq[Catalog.TableDef] = tablesInSchemaCache.get(
     schemaName
   )

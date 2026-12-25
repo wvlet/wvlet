@@ -81,6 +81,12 @@ class AccessFilteredCatalog(
     else
       Nil
 
+  override def listCurrentTableNames(schemaName: String): Seq[String] =
+    if schemaVisible(catalogName, schemaName) then
+      underlying.listCurrentTableNames(schemaName)
+    else
+      Nil
+
   override def listTables(schemaName: String): Seq[Catalog.TableDef] =
     if schemaVisible(catalogName, schemaName) then
       underlying.listTables(schemaName).filter(tableVisible)

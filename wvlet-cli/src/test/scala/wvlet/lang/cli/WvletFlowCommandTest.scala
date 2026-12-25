@@ -46,6 +46,19 @@ class WvletFlowCommandTest extends UniTest:
     WvletMain.main(s"flow list -w ${flowDir}")
   }
 
+  test("list a schedule as it is written") {
+    val dir = Files.createTempDirectory("wvlet-flow-schedule")
+    Files.writeString(
+      dir.resolve("nightly.wv"),
+      "flow nightly with { schedule: cron('0 2 * * *') } = { stage a = from [[1]] as t(x) }"
+    )
+    val out = java.io.ByteArrayOutputStream()
+    Console.withOut(out) {
+      WvletMain.main(s"flow list -w ${dir}")
+    }
+    out.toString shouldContain "[schedule: cron('0 2 * * *')]"
+  }
+
   test("show a flow plan") {
     WvletMain.main(s"flow show SamplePipeline -w ${flowDir}")
   }

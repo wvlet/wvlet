@@ -342,7 +342,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
         val schedule = f
           .config
           .find(_.key.unquotedValue == "schedule")
-          .map(c => s" [schedule: ${c.value}]")
+          .map(c => s" [${unit.text(c.key.span.extendTo(c.value.span))}]")
           .getOrElse("")
         println(
           f"${f.name.name}%-30s ${f.stages.size}%2d stages${params}${dependency}${schedule} - ${unit

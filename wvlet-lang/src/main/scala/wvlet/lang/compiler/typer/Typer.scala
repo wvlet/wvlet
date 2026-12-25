@@ -1280,6 +1280,8 @@ object Typer extends Phase("typer") with LogSupport:
   ): PartialFunction[LogicalPlan, LogicalPlan] =
     case ref: TableRef if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableRef(ref)
+    case s: Show if s.inExpr.nonEmpty =>
+      RelationRefResolver.resolveConnectorShow(s).getOrElse(s)
     case ref: TableFunctionCall if !ref.relationType.isResolved =>
       RelationRefResolver.resolveTableFunctionCall(ref)
     case m: ModelScan if !m.resolved =>

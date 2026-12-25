@@ -133,6 +133,17 @@ class FlowTypingTest extends UniTest:
     calls shouldBe List(1, 1, 1)
   }
 
+  test("type run_time and run_date in a stage, unless the flow declares them") {
+    def types(params: String) =
+      val f = compileFlow(s"""${userType}
+          |flow RunTimes${params} = {
+          |  stage a = from users | select run_time as t, run_date as d, run_date.upper as u
+          |}""".stripMargin)
+      f.stages.head.relationType.fields.map(_.dataType.typeName.name)
+    types("") shouldBe List("timestamp", "string", "string")
+    types("(run_time: int)") shouldBe List("int", "string", "string")
+  }
+
   test("allow route targets to reference stages defined later") {
     val f = compileFlow(s"""${userType}
         |flow ForwardRoute = {

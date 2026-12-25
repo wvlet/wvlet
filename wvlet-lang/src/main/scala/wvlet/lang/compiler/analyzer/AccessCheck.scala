@@ -200,7 +200,7 @@ object AccessCheck extends Phase("access-check"):
     PinnedCopyPrefix
   )
 
-  private def isStatementTable(name: String): Boolean =
+  private[analyzer] def isStatementTable(name: String): Boolean =
     val n = name.toLowerCase
     statementTablePrefixes.exists(n.startsWith)
 
@@ -1021,7 +1021,7 @@ object AccessCheck extends Phase("access-check"):
     names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
 
   // A relation of the given string rows with the columns `show` returns, filtered by its pattern
-  private def listing(s: Show, rows: Seq[List[String]]): Relation =
+  private[analyzer] def listing(s: Show, rows: Seq[List[String]]): Relation =
     val schema = s.relationType
     val kept   =
       s.likePattern match
