@@ -23,6 +23,7 @@ const sidebars: SidebarsConfig = {
     'book/types-describe-tables',
     'book/where-tables-live',
     'book/tests-check-one-line',
+    'book/sales-report-project',
   ],
   tutorialSidebar: [
     {

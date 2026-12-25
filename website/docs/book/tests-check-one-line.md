@@ -164,3 +164,5 @@ A test is a line that states a fact about the table above it, and a false fact f
 - To test the data, query the rows that shouldn't exist and expect none.
 
 [Test Syntax](../syntax/test-syntax.md) lists the other checks, such as one for an expected error.
+
+You can now name queries, save results, and test both. In [Chapter 13](./sales-report-project.md), you do all three in a project of several files.
