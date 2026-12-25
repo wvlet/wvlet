@@ -235,7 +235,7 @@ The resolver rewrites leaves to `TableScan`/`FileScan` with an explicit `schema`
 
 **Logging**
 - Many phases respect debug flags; append `-- -l debug` to test invocations to see detailed logs, e.g.:
-  - `./sbt "runner/testOnly *BasicSpec -- -l debug"`
+  - `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- -l debug"`
 
 **Targeted testing**
 - Parser/typing focused tests live under `wvlet-lang/src/test/scala/...` and can be run per class with `testOnly`.
