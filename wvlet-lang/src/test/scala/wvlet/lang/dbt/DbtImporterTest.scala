@@ -394,4 +394,59 @@ class DbtImporterTest extends UniTest:
     r.files("models/m.wv") shouldContain "a.test"
   }
 
+  test("should note the parts of models that no other line of the report covers") {
+    val r = convert(
+      "models/score.py"         -> "def model(dbt, session):\n  return dbt.ref('a')\n",
+      "models/customers_v2.sql" -> "select 1 as id",
+      "models/schema.yml"       -> """models:
+          |  - name: score
+          |    description: Scores
+          |    config: {post_hook: analyze}
+          |  - name: customers
+          |    latest_version: 2
+          |""".stripMargin
+    )
+    r.todos.map(_.message) shouldBe List("Python models are not supported")
+    notesOf(r) shouldBe
+      List(
+        "models/score.wv: configs not converted: post_hook",
+        "models/score.wv: score: properties not converted: description",
+        "models/schema.yml: not converted: customers of models, which no file defines"
+      )
+  }
+
+  test("should note the configs of packages, and disabled snapshots") {
+    val r = DbtImporter.convert(
+      ListMap(
+        "dbt_project.yml" -> "name: shop\nmodels:\n  dbt_artifacts:\n    +schema: audit\n",
+        "snapshots/a.sql" ->
+          "{% snapshot a %}\n{{ config(enabled=false) }}\nselect 1\n{% endsnapshot %}",
+        "snapshots/b.yml" ->
+          "snapshots:\n  - name: b\n    relation: ref('x')\n    columns:\n      - name: id\n        data_tests: [not_null]\n"
+      )
+    )
+    notesOf(r) shouldBe
+      List(
+        "snapshots/a.wv: the snapshot is disabled (enabled: false), so it isn't converted",
+        "dbt_project.yml: not converted: dbt_artifacts of models"
+      )
+    r.files("snapshots/b.wv") shouldContain
+      "-- columns:\n--   - name: id\n--     data_tests: [not_null]"
+    r.files(DbtImporter.reportFile) shouldContain "| Snapshots | 0 | 1 |"
+  }
+
+  test("should keep the arguments of a data test that isn't converted") {
+    val r = convert(
+      "models/a.sql"      -> "select 1 as id",
+      "models/schema.yml" -> """models:
+          |  - name: a
+          |    columns:
+          |      - name: id
+          |        data_tests:
+          |          - not_null: {where: id > 0, severity: warn}
+          |""".stripMargin
+    )
+    r.files("tests/a.wv") shouldContain "-- not_null:\n--   where: id > 0\n--   severity: warn"
+  }
+
 end DbtImporterTest
