@@ -133,8 +133,9 @@ class PlanExecutorTest extends UniTest:
     val result = run("""val started = now()
                        |val today = current_date
                        |val pair = (from [[[1, 2]]] as t(xs) | select xs)
+                       |val same = now() = now()
                        |from [[1]] as r(id)
-                       |where started <= now() and today <= current_date and pair[2] = 2
+                       |where same and started <= now() and today <= current_date and pair[2] = 2
                        |test _.size should be 1""".stripMargin)
     result.hasError shouldBe false
     collect(result) { case t: TestSuccess =>
