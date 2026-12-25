@@ -77,3 +77,12 @@ from [['a', 2], ['b', 9]] as t(id, x)
 where id in (from [['a', 2], ['b', 3]] as u(k, m) where k = 'a' and current_date > '2020-01-01'::date select k)
 select id
 test _.rows should be [['a']]
+;
+
+-- The body of a function doesn't read the columns of the query that calls it
+def today_of_body: date = current_date
+def is_future(d: date): boolean = d >= today_of_body
+from [['a', '1999-01-01'::date]] as t(id, current_date)
+where id in (from [['a', '2001-01-01'::date]] as u(k, d) where is_future(d) select k)
+select id
+test _.size should be 0
