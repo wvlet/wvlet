@@ -37,9 +37,12 @@ const sidebars: SidebarsConfig = {
       label: '4. Common Query Concepts',
       link: {type: 'doc', id: 'book/common-concepts/index'},
       items: [
+        'book/common-concepts/filtering-and-sorting',
         'book/common-concepts/changing-columns',
         'book/common-concepts/data-types',
         'book/common-concepts/null-values',
+        'book/common-concepts/conditions',
+        'book/common-concepts/comments',
       ],
     },
     {
@@ -49,6 +52,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'book/aggregation/group-by-and-agg',
         'book/aggregation/filtering-groups',
+        'book/aggregation/pivot',
       ],
     },
     {
@@ -78,6 +82,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'book/arrays-and-structs/arrays-and-unnest',
         'book/arrays-and-structs/structs',
+        'book/arrays-and-structs/lambdas',
       ],
     },
     {
@@ -88,6 +93,7 @@ const sidebars: SidebarsConfig = {
         'book/naming-queries/val-and-with',
         'book/naming-queries/models',
         'book/naming-queries/functions',
+        'book/naming-queries/project-files',
       ],
     },
     {
@@ -182,6 +188,17 @@ const sidebars: SidebarsConfig = {
         'book/final-project/daily-report',
         'book/final-project/building-tables',
         'book/final-project/nightly-flow',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Appendix',
+      link: {type: 'doc', id: 'book/appendix/index'},
+      items: [
+        'book/appendix/keywords',
+        'book/appendix/operators',
+        'book/appendix/coming-from-sql',
+        'book/appendix/editors-and-tools',
       ],
     },
   ],

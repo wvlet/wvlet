@@ -40,6 +40,7 @@ A *concept chapter* teaches one model and uses it to explain several operators. 
 - In [Chapter 16](./other-engines/index.md), you learn how to run the same query on another engine.
 - In [Chapter 17](./advanced-features/index.md), you learn how to search texts, count overlapping intervals, follow links between rows, and call your own code.
 - In [Chapter 18](./final-project/index.md), the final project, you use models, tests, a build, and a flow to make a daily report from raw files.
+- The [Appendix](./appendix/index.md) lists keywords and operators, and shows the Wvlet form of SQL clauses.
 
 The [Syntax](../syntax/index.md) page lists every operator and links to the page that explains it.
 

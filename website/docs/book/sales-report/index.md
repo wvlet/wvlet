@@ -6,7 +6,7 @@ title: "Project: Building a Sales Report"
 
 # Project: Building a Sales Report
 
-How do you know that a report with several steps is right? *Put each step in a model or a `def`, and test it before you build on it.* In this project, you turn two CSV files into a report that shows how much the customers of each city spent in each month. You save the report to a file at the end. One of the tests finds a mistake that prints no error.
+How do you know that a report with several steps is right? *Put each step in a model or a `def`, so that you can test it on its own.* In this project, you turn two CSV files into a report that shows how much the customers of each city spent in each month. You save the report to a file at the end. One of the tests finds a mistake that prints no error.
 
 You need a terminal. Create an empty folder for the project, and a folder `data` inside it. Run every command in the project folder.
 
