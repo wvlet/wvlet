@@ -223,7 +223,8 @@ private[distributed] class FragmentReader(
             bool(),
             opt(database()),
             bool(),
-            bool()
+            bool(),
+            seq(str() -> str()).toMap
           )
         )
       case 7 =>

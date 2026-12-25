@@ -316,6 +316,7 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_broadcast_joins",
         "distributed_partial_aggregation",
         "distributed_partial_limits",
+        "distributed_nearest_vector_index",
         "distributed_adaptive_broadcast",
         "distributed_adaptive_buckets",
         "distributed_exchange_column_pruning",

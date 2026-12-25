@@ -226,8 +226,35 @@ object SegmentLookup:
         t.checkSizes()
       case _ =>
 
+  /**
+    * The rows of `source` in the data files that task `task` of `tasks` reads: about as many rows
+    * for each task, and every file for one. It depends only on the files, so all tasks agree. None
+    * for a source without files that can have segments
+    */
+  def filesOfTask(source: TableSource, task: Int, tasks: Int): Option[TableSource] =
+    def mine[A](files: IndexedSeq[A])(rows: A => Long): IndexedSeq[A] =
+      val load = Array.fill(tasks)(0L)
+      val kept = files
+        .indices
+        .sortBy(i => -rows(files(i)))
+        .filter { i =>
+          val t = load.indices.minBy(load(_))
+          load(t) += rows(files(i))
+          t == task
+        }
+      kept.sorted.map(files(_))
+    source match
+      case t: LogTable if !t.isInstanceOf[LogPart] =>
+        Some(t.over(mine(t.logFiles)(_.rows)))
+      case t: DeletedLogTable =>
+        Some(t.withParts(mine(t.parts)(_.file._1.rows)))
+      case _ =>
+        None
+
   /** Whether reading a segment failed with `e` because its file is damaged or gone */
   def isDamaged(e: WvletLangException): Boolean = e.statusCode == StatusCode.CORRUPTED_LOG_RECORD
+
+end SegmentLookup
 
 /**
   * The opened segments of all kinds by their absolute paths. One stays right for as long as it is

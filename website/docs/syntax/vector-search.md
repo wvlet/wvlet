@@ -100,7 +100,8 @@ With vectors of 128 dimensions or more, a table written by an older version of W
 - the table has no index for the column and metric, or `exact = true` is set
 - something other than `where` and `select` of columns comes between the table and `nearest`
 - `k` is over 1000
-- it runs on a [cluster](../engines/wvlet-engine-cluster.md)
+
+On a [cluster](../engines/wvlet-engine-cluster.md), the workers divide the files of the table, and each searches the indexes of its own. One worker then searches a table with a single file.
 
 `order by embedding.cosine_distance(...)` with `limit` never uses the index, so its result is always exact.
 

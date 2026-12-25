@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.catalog.*
+import wvlet.lang.engine.catalog.lstore.SegmentLookup
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.RuntimePlan.*
 import wvlet.lang.engine.vector.*
@@ -35,7 +36,8 @@ final case class TaskSlice(
 /**
   * Binds a stage fragment decoded by a worker to one of its tasks: each [[ExchangeInput]] becomes
   * an [[ExchangeSource]] over the task's streams, each other scan reads the task's slice of its
-  * source ([[SlicedSource]]), and VALUES rows are read by task 0 only
+  * source ([[SlicedSource]]), and VALUES rows are read by task 0 only. The scan of a `Nearest` with
+  * `index` reads whole files, as their vector index has the rows of a file
   */
 object TaskBinder:
   def bind(p: RuntimePlan, slice: TaskSlice): RuntimePlan =
@@ -62,8 +64,21 @@ object TaskBinder:
           v.copy(rows =
             Batch.empty(Schema(v.rows.columns.toIndexedSeq.map(c => Field("", c.ptype))))
           )
+      case n: Nearest if n.index =>
+        n.copy(child = bindFiles(n.child, slice))
       case other =>
         other.withChildren(other.children.map(bind(_, slice)))
+
+  private def bindFiles(p: RuntimePlan, slice: TaskSlice): RuntimePlan =
+    p match
+      case s: Scan =>
+        SegmentLookup.filesOfTask(s.source, slice.task, slice.tasks) match
+          case Some(files) =>
+            s.copy(source = files)
+          case None =>
+            bind(s, slice)
+      case other =>
+        other.withChildren(other.children.map(bindFiles(_, slice)))
 
 end TaskBinder
 
