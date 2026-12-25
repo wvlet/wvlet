@@ -207,3 +207,5 @@ The row from February has `25` as its item and `pen` as its amount. To prevent t
 - `concat` matches columns by position.
 
 [Combining Tables](../syntax/joins.md) covers the other joins, and `intersect` and `except`, which compare the rows of two tables.
+
+In this chapter, each column held one value in each row. In [Chapter 8](./values-in-values.md), one row holds a list of values in a column.
