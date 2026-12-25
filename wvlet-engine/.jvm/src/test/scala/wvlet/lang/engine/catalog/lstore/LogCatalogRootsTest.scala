@@ -21,12 +21,14 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogRootCodec
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
 /**
   * Writes through the engine compact an L-Store catalog once its inline rows pass the warehouse's
-  * budget (`log_catalog_compaction`); reads and pruning see the same files after it
+  * budget, or once many log batches follow the root (`log_catalog_compaction`); reads and pruning
+  * see the same files after it
   */
 class LogCatalogRootsTest extends UniTest:
   private val schema = Schema(IndexedSeq(Field("id", PType.Int64)))
@@ -91,6 +93,70 @@ class LogCatalogRootsTest extends UniTest:
     val under = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
     under.replace("t", schema, rows(1))
     under.compactIfDue() shouldBe None
+  }
+
+  // Small commits compact once more than `batches` log batches follow the root
+  private def small(root: String, batches: Long): LogWarehouse =
+    new LogWarehouse(root, LogWarehouse.openOrCreate(root), compactionBatches = batches)
+
+  private def newRoot(): String =
+    s"target/engine-lstore-roots/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+
+  private def append(w: LogWarehouse, id: Long): Option[CatalogRoot] =
+    w.append("t", schema, rows(id))
+    w.refresh()
+    val before = w.catalog.root.map(_.seq)
+    w.compactIfDue().filterNot(r => before.contains(r.seq))
+
+  test("compact once many small commits follow the root, whatever their bytes") {
+    val w = small(newRoot(), 10)
+    w.replace("t", schema, rows(0))
+    val written = (1 to 50).flatMap(i => append(w, i)).map(_.seq)
+    written.size > 1 shouldBe true
+    written.sliding(2).foreach(s => s(1) - s(0) shouldBe 11L)
+    w.catalog.tailBatches <= 10 shouldBe true
+    // A new process reads only the batches after the root
+    val other = small(w.root, 10)
+    other.catalog.root.map(_.seq) shouldBe Some(written.last)
+    other.catalog.tailBatches shouldBe w.catalog.tailBatches
+    ids(other.table("t")) shouldBe (0L to 50L)
+  }
+
+  test("adopt the root that another writer of small commits wrote, instead of writing one more") {
+    val a = small(newRoot(), 10)
+    a.replace("t", schema, rows(0))
+    val b       = small(a.root, 10)
+    val written = (1 to 60).flatMap { i =>
+      val w =
+        if i % 2 == 0 then
+          a
+        else
+          b
+      w.catalog.head
+      append(w, i)
+    }
+    val roots = LogRootCodec.seqs(a.catalog.storage)
+    // One writer alone writes a root every 11 commits
+    roots.size <= 60 / 11 + 1 shouldBe true
+    written.map(_.seq).distinct.sorted shouldBe roots.sorted
+    ids(small(a.root, 10).table("t")) shouldBe (0L to 60L)
+  }
+
+  test("count only a branch's own commits, so that a short-lived branch writes no root") {
+    val w = small(newRoot(), 10)
+    w.replace("t", schema, rows(0))
+    (1 to 8).foreach(i => w.append("t", schema, rows(i)))
+    w.refresh()
+    val b = w.catalog
+    b.createBranch("b")
+    val c = b.onBranch("b")
+    c.tailBatches shouldBe 0
+    b.tailBatches shouldBe 9
+    w.useBranch("b")
+    (1 to 5).foreach(i => append(w, 100 + i) shouldBe None)
+    c.tailBatches shouldBe 5
+    (6 to 11).flatMap(i => append(w, 100 + i)).size shouldBe 1
+    c.tailBatches shouldBe 0
   }
 
 end LogCatalogRootsTest

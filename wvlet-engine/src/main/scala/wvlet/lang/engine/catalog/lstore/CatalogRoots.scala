@@ -538,9 +538,9 @@ object CatalogRoots extends LogSupport:
     val tables = (
       previous.toSeq.flatMap(_.tables.keys) ++ relations.partitions.entries.map(_._1._1) ++
         relations.partitionSets.entries.map(_._1._1)
-    ).distinct
+    ).distinct.toIndexedSeq
     val expired = expiredSets(relations, previous, seq, database, floor)
-    val parts   = tables.flatMap { t =>
+    def partOf(t: LogId): Option[(LogId, TableRoot)] =
       val tr      = previous.flatMap(_.tables.get(t))
       val changed =
         tr.isEmpty || relations.changes.at(seq).lookup(t).exists(_.lastFileChangeSeq > prevSeq)
@@ -561,7 +561,8 @@ object CatalogRoots extends LogSupport:
         else
           tr.get
       Option.when(built.sets.nonEmpty || built.absorbed.nonEmpty)(t -> built)
-    }
+    // On an object store, each changed table waits for a few requests
+    val parts = LogCatalog.parallelCalls(tables.size)(i => partOf(tables(i))).flatten
     CatalogRoot(seq, parts.toMap, state)
 
   end build
