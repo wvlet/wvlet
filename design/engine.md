@@ -126,6 +126,7 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
   - The clusters of all files compete by the distance of their centers. Rounds visit the best ones until `effort` of them are visited and 20,000 rows that pass are scored, so a selective filter widens the search by itself. The 100 best rows by the 1-bit codes are scored by their 8-bit vectors, and the 20 best of these ranked by their stored vectors (more for a larger k).
   - A file is scanned when its segment is damaged, or when its vectors have another length than the query, so that the error is the scan's.
   - Runs on a cluster scan: a task reads parts of files, whose rows have no segment of their own.
+  - Measured at 1M x 768, warm, on one DGX Spark (2026-12-25): 37 ms against 577 ms for the exact scan (15x) at recall@10 of 0.977 in one file, and 0.970 in ten. Filters that keep 10%, 1%, and 0.1% of the rows give 10x, 8x, and 7x in one file at recall of at least 0.985. Reading the 20 last candidates takes most of the time, since each one decodes a row group of lists.
 - Ties keep the order of the input: `NearestOp` returns its rows in input order, parts are read in order, and the sort is stable. The order of distances is the engine's order of doubles, NaN last. On a cluster, ties follow the order of the gathered input: the same on every run with one number of tasks, but not the order of the source, whose parts go to the tasks in turn (`SlicedSource`).
 
 ### Physical: expressions and deferred columns
