@@ -41,6 +41,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 | A macro returning a whole query | a `model` with parameters: `model m(p: int) = { ... }`, read as `from m(1)` |
 | `dbt_utils.generate_surrogate_key([a, b])` | `md5(concat_ws('-', coalesce(a.to_string, '_dbt_utils_surrogate_key_null_'), ...))` |
 | `a \|\| b` | `a + b`, which counts NULL as an empty string; where a side can be NULL and dbt returns NULL, `if a is null or b is null then null else a + b` |
+| `freshness:` with `loaded_at_field: c` on a source | a file such as `freshness/orders.wv`: `from raw.orders`, `agg c.max as last_loaded_at`, `select last_loaded_at > now() - '6 hours':duration as is_fresh`, `test _.rows should be [[true]]`, one line each. Run it with `wvlet run -f` before `wvlet build` |
 | CTEs in an `incremental` model | a model of its own for each CTE: a model with a `with` clause is rebuilt in full for now |
 | A `post_hook` that deletes rows missing from the source | nothing: an incremental model removes them by itself |
 | `dbt_utils.star(from=x, except=[...])` | `from x` then `exclude c1, c2` |
