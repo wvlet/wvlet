@@ -289,9 +289,15 @@ object ModelBuildPlan:
       }
     val allModels = models.result()
     if allModels.isEmpty then
+      val hint =
+        if options.sourceFolders.exists(WvletProject.isRoot) then
+          ""
+        else
+          s". Models in nested folders such as models/staging are found when the project's root folder has a ${WvletProject
+              .ManifestFileName} (its content can be {})"
       throw StatusCode
         .MODEL_NOT_FOUND
-        .newException(s"No model is defined in ${options.sourceFolders.mkString(", ")}")
+        .newException(s"No model is defined in ${options.sourceFolders.mkString(", ")}${hint}")
     val unit           = allModels.head._1
     given ctx: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     // The wvlet engine has no views, so its builds inline view models into their readers

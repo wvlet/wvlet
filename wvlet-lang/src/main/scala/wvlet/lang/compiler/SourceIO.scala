@@ -13,6 +13,13 @@ import wvlet.uni.log.LogSupport
 object SourceIO extends SourceIOCompat with LogSupport:
   val ignoredFolders: Set[String] = Set("spec", "target")
 
+  /** The folder that is searched for models even when its parent has no source file */
+  val modelsFolder: String = "models"
+
+  /** Whether a folder inside a project belongs to a tool: hidden ones and `node_modules` */
+  private[compiler] def isToolFolder(name: String): Boolean =
+    name.startsWith(".") || name == "node_modules"
+
   private val windowsDrivePath = "[A-Za-z]:[\\\\/].*".r
 
   /** True for absolute local paths: `/...` or a Windows drive path such as `C:\...` */
@@ -44,8 +51,8 @@ object SourceIO extends SourceIOCompat with LogSupport:
     lst.result()
 
   /**
-    * List all source files under the path, descending into every subfolder except ignored and
-    * hidden ones. Used for well-known folders like `catalog/` (#1881) whose nested layout
+    * List all source files under the path, descending into every subfolder except ignored ones and
+    * those of tools. Used for well-known folders like `catalog/` (#1881) whose nested layout
     * (`catalog/<name>/<schema>.wv`) has no source files at the intermediate levels, so the
     * source-file-gated scan of [[listSourceFiles]] would skip them
     */
@@ -61,7 +68,8 @@ object SourceIO extends SourceIOCompat with LogSupport:
     val lst = Seq.newBuilder[VirtualFile]
     if level >= maxScanDepth then
       warn(s"Skipping ${path.path}: folder nesting exceeds ${maxScanDepth} levels")
-    else if path.isDirectory && !ignoredFolders.contains(path.name) && !path.name.startsWith(".")
+    else if path.isDirectory && !ignoredFolders.contains(path.name) &&
+      !(level > 0 && isToolFolder(path.name))
     then
       for f <- path.listFiles do
         lst ++= listSourceFilesRecursively(f, level + 1)

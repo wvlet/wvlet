@@ -64,7 +64,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
-- `wvlet.json` (JSONC) marks a project root: `{"name": "finance_etl", "target": {"catalog":
+- `wvlet.json` (JSONC, can be `{}`) marks a project root, whose nested folders (`models/staging/`,
+  `models/marts/`) are all read; without it only folders with a source file in each parent, and
+  `models/`, are: `{"name": "finance_etl", "target": {"catalog":
   "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
   `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
   `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /

@@ -15,7 +15,7 @@
 
 ## Output layout
 
-- `dbt_project.wv` at the root, models in `models/`, seeds in `seeds/`, tests in `tests/`, all flat. The compiler scans a subfolder only when its parent has a source file (`SourceIO.listSourceFiles`), so dbt's nested model folders are not mirrored.
+- `dbt_project.wv` at the root, models in `models/`, seeds in `seeds/`, tests in `tests/`, all flat. dbt's nested model folders are not mirrored; the compiler reads nested folders only in a project with a `wvlet.json` (`SourceFolders.listWorkFolder`).
 - Never write `.sql` files into the output: the compiler reads them as queries.
 
 ## Gates

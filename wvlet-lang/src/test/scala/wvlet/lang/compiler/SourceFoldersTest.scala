@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.io.IO
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 class SourceFoldersTest extends UniTest:
@@ -26,6 +28,38 @@ class SourceFoldersTest extends UniTest:
       names(folders.listSourceFiles(path)) shouldBe names(SourceIO.listSourceFiles(path))
       names(folders.listSourceFilesRecursively(path)) shouldBe
         names(SourceIO.listSourceFilesRecursively(path))
+  }
+
+  private def folderOf(files: String*): String =
+    val dir = IO.createTempDirectory(prefix = "source-folders-test")
+    files.foreach { f =>
+      val path = IOPath.parse(s"${dir.path}/${f}")
+      path.parent.foreach(IO.createDirectoryIfNotExists)
+      IO.writeString(path, "")
+    }
+    dir.path
+
+  private def workFiles(dir: String): List[String] =
+    SourceFolders().listWorkFolder(dir).map(_.path.stripPrefix(s"${dir}/")).toList.sorted
+
+  test("should list the nested folders of a project, other than those of tools") {
+    val files = List("models/marts/m.wv", "models/staging/web/s.wv", "models/staging/web/t.sql")
+    val dir   = folderOf(
+      files ++
+        List("node_modules/pkg/n.wv", ".git/g.wv", "target/t.wv", "models/spec/s.wv", "wvlet.json")*
+    )
+    workFiles(dir) shouldBe files
+    WorkEnv(dir).targetFolder shouldBe s"${dir}/target"
+  }
+
+  test("should not search a folder without wvlet.json, other than its models") {
+    val nested = folderOf("data/deep/a.wv", "models/staging/s.wv")
+    workFiles(nested) shouldBe Nil
+    WorkEnv(nested).targetFolder shouldNotBe s"${nested}/target"
+
+    val withModels = folderOf("data/deep/a.wv", "models/n.wv", "models/staging/s.wv")
+    workFiles(withModels) shouldBe List("models/n.wv", "models/staging/s.wv")
+    WorkEnv(withModels).targetFolder shouldBe s"${withModels}/target"
   }
 
 end SourceFoldersTest

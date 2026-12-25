@@ -71,6 +71,33 @@ class SharedBuildTest extends UniTest:
     cli.build(WvletBuildOption(workFolder = dir).withSelect("shared_names"))
   }
 
+  test("build the models of nested folders into the project's target folder") {
+    def nested(files: (String, String)*): String =
+      val dir = IO.createTempDirectory(prefix = "shared-build-test").path
+      files.foreach { (name, text) =>
+        val path = IO.path(s"${dir}/${name}")
+        path.parent.foreach(IO.createDirectoryIfNotExists)
+        IO.writeString(path, text)
+      }
+      dir
+    val staging = "model n_src with { materialized: 'table' } = {\n  from [[1]] as t(id)\n}\n"
+    val marts   = "model n_mart with { materialized: 'table' } = {\n  from n_src\n}\n"
+    val layout  = Seq("models/staging/s.wv" -> staging, "models/marts/m.wv" -> marts)
+    val dir     = nested((layout :+ ("wvlet.json" -> "{}"))*)
+    cli.build(WvletBuildOption(workFolder = dir))
+    val profile = WvletBuildOption(workFolder = dir).resolveProfile
+    profile.defaultEngine.properties("lstoreSchemas") shouldBe s"${dir}/target/lstore"
+    sessionOf(profile.defaultEngine, dir).rowCount("n_mart") shouldBe Some(1L)
+
+    // Without wvlet.json, models/ alone is searched, and the error tells how to find the others
+    val flat = nested("models/n.wv" -> staging)
+    cli.build(WvletBuildOption(workFolder = flat))
+    IO.exists(IO.path(s"${flat}/target/lstore")) shouldBe true
+    intercept[WvletLangException] {
+      cli.build(WvletBuildOption(workFolder = nested(layout*)))
+    }.getMessage shouldContain "wvlet.json"
+  }
+
   test("fail a selection whose upstream model is not built yet") {
     val dir = project(twoTables)
     val e   = intercept[WvletLangException] {

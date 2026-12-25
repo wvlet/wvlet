@@ -31,13 +31,28 @@ class SourceFolders:
   /** The files that [[SourceIO.listSourceFilesRecursively]] lists, in no particular order */
   def listSourceFilesRecursively(path: String): Seq[VirtualFile] = list(path, descendAlways = true)
 
+  /**
+    * The source files of a work folder: every one of a project, whose root holds `wvlet.json`. A
+    * folder without it may be large and hold no project, so there only a folder with a source file
+    * is searched, starting from the work folder or its `models/`
+    */
+  def listWorkFolder(path: String): Seq[VirtualFile] =
+    if WvletProject.isRoot(path) then
+      listSourceFilesRecursively(path)
+    else
+      val files = listSourceFiles(path)
+      if files.isEmpty then
+        listSourceFiles(s"${path}/${SourceIO.modelsFolder}")
+      else
+        files
+
   private def list(path: String, descendAlways: Boolean): Seq[VirtualFile] =
     val files = Seq.newBuilder[VirtualFile]
 
     def visit(folder: String, level: Int): Unit =
       val name = SourceIO.fileName(folder)
       if level < SourceIO.maxScanDepth && !SourceIO.ignoredFolders.contains(name) &&
-        !(descendAlways && name.startsWith("."))
+        !(descendAlways && level > 0 && SourceIO.isToolFolder(name))
       then
         val e = entriesOf(folder)
         if descendAlways || e.hasSourceName then
