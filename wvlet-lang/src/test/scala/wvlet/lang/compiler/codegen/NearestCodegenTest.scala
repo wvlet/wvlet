@@ -64,7 +64,7 @@ class NearestCodegenTest extends UniTest:
         ", metric = 'euclidean'",
         ", metric = 'inner_product'",
         ", effort = 0.25",
-        ", metric = 'euclidean', effort = 1.0, exact = true"
+        ", metric = 'euclidean', effort = 0.5, exact = true"
       )
     do
       val printed = print(s"${docs}\napply nearest(embedding, [0.1, 0.2], 3${metric})")

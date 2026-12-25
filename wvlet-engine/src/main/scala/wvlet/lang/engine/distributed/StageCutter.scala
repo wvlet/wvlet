@@ -439,7 +439,16 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       case s: SearchText =>
         // A score depends on all rows
         allInOne(s)
-      case n: Nearest =>
+      case indexed: Nearest =>
+        // A task reads parts of files, and the segments number the rows of whole ones
+        val n: Nearest = Nearest(
+          indexed.child,
+          indexed.spec,
+          indexed.vector,
+          indexed.distance,
+          indexed.parallel,
+          index = false
+        ).asInstanceOf[Nearest]
         val (c, d) = cutNode(n.child)
         if d == Dist.Spread then
           if options.partialLimits then

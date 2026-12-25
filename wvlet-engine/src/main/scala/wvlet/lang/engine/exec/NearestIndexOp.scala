@@ -161,10 +161,6 @@ class NearestIndexOp private (
     val parts: Array[Searchable] =
       files
         .map {
-          // A row of another length is an error, unless the filter drops it
-          case TableFiles.Indexed(f)
-              if f.segment.chunks.exists(c => c.dimension > 0 && c.dimension != query.dimension) =>
-            scanned(f.source)
           case TableFiles.Indexed(f) =>
             Indexed(f)
           case _: TableFiles.Unindexed[?] =>
@@ -214,16 +210,20 @@ class NearestIndexOp private (
     val names  = read.map(scan.sourceColumnName(_)).toSeq
     val once   = names.distinct
     val schema = Schema(read.toIndexedSeq.map(scan.schema(_)) :+ Field("row", PType.Int64))
-    val tasks  = files.flatMap { i =>
-      i.file
-        .readers(Array.range(0, i.file.rowCount), scanSpec(once))
-        .map((from, read) => (i, from, read))
-    }
+    // Not the deleted rows: the filter may fail for one
+    val tasks =
+      TaskRunner
+        .inParallel(runner, files.size) { f =>
+          val i    = files(f)
+          val live = Array.range(0, i.file.rowCount).filterNot(i.isHidden)
+          i.file.readers(live, scanSpec(once)).map((from, read) => (i, live, from, read))
+        }
+        .flatten
     val passing =
       TaskRunner.inParallel(runner, tasks.size) { t =>
-        val (_, from, read) = tasks(t)
-        val b               = read()
-        val rows = LongVec(PType.Int64, Array.tabulate(b.size)(i => (from + i).toLong), null)
+        val (_, live, from, read) = tasks(t)
+        val b                     = read()
+        val rows = LongVec(PType.Int64, Array.tabulate(b.size)(i => live(from + i).toLong), null)
         val in   = Batch(names.map(n => b.column(once.indexOf(n))).toArray[Vec] :+ rows, b.size)
         val op   = FilterOp(BatchesOp(schema, Seq(in)), filter, Array(schema.size - 1))
         val out  = Array.newBuilder[Int]
@@ -284,18 +284,20 @@ class NearestIndexOp private (
     val names                     = (columns :+ vector).map(scan.sourceColumnName(_)).toSeq
     val once                      = names.distinct
     val at                        = names.map(once.indexOf(_)).toArray
-    val readers: Seq[() => Batch] = parts
-      .zipWithIndex
-      .flatMap {
-        case (Scanned(b), _) =>
-          Seq(() => b)
-        case (i: Indexed, p) =>
-          val sorted = rows(p).toArray.sorted
-          if sorted.isEmpty then
-            Nil
-          else
-            i.file.readers(sorted, scanSpec(once)).map((_, read) => () => ranked(read(), at))
-      }
+    val readers: Seq[() => Batch] =
+      TaskRunner
+        .inParallel(runner, parts.size) { p =>
+          parts(p) match
+            case Scanned(b) =>
+              Seq(() => b)
+            case i: Indexed =>
+              val sorted = rows(p).toArray.sorted
+              if sorted.isEmpty then
+                Nil
+              else
+                i.file.readers(sorted, scanSpec(once)).map((_, read) => () => ranked(read(), at))
+        }
+        .flatten
     TaskRunner.inParallel(runner, readers.size)(readers(_)())
 
   end searchAll
@@ -322,7 +324,9 @@ class NearestIndexOp private (
   ): (IndexedSeq[Candidate], Boolean) =
     val wanted =
       math.min(clusters.size.toLong, math.ceil(effort.share * clusters.size).toLong).toInt
-    val best    = Best(effort.candidates)
+    val best = Best(effort.candidates)
+    // The clusters of the candidates
+    val held    = memory.child()
     var visited = 0
     var scored  = 0L
     while visited < clusters.size && (visited < wanted || scored < effort.minScored) do
@@ -352,7 +356,9 @@ class NearestIndexOp private (
         best.addAll(own)
         scored += count
       }
+      held.reserve(math.max(0L, best.retainedBytes - held.reservedBytes))
       visited = until.toInt
+    end while
     val all = best.result
     val top =
       if all.size <= effort.ranked then
@@ -363,6 +369,7 @@ class NearestIndexOp private (
             all(i).cluster.score(query, all(i).row)
           )
         all.indices.sortBy(i => -scores(i)).take(effort.ranked).map(all(_))
+    held.release()
     (top, visited == clusters.size)
 
   end candidates
@@ -417,8 +424,8 @@ object NearestIndexOp:
     var passing: BitSet = null
     lazy val hidden     = file.hiddenRows.orNull
 
-    def accepts(row: Int): Boolean =
-      (passing == null || passing.get(row)) && (hidden == null || !hidden.get(row))
+    def isHidden(row: Int): Boolean = hidden != null && hidden.get(row)
+    def accepts(row: Int): Boolean  = (passing == null || passing.get(row)) && !isHidden(row)
 
   /** A chunk of the `part`-th of the searched files */
   private class Chunk(val part: Int, file: Indexed, val chunk: wvlet.lang.lstore.index.VectorChunk):
@@ -457,12 +464,21 @@ object NearestIndexOp:
       .queue
       .forEach(c => add(c.score, c.chunk, c.cluster, c.row))
 
+    /** The memory that the clusters of the candidates take, in bytes */
+    def retainedBytes: Long =
+      val clusters = java.util.IdentityHashMap[VectorCluster, VectorCluster]()
+      queue.forEach(c => clusters.put(c.cluster, c.cluster): Unit)
+      var bytes = 0L
+      clusters.keySet.forEach(c => bytes += c.retainedBytes)
+      bytes
+
     def result: IndexedSeq[Candidate] = queue.toArray(Array.empty[Candidate]).toIndexedSeq
 
   /**
     * The search `spec` for the vectors in the column `vector` of `scan` among the rows that `cond`
     * accepts, reading a vector index. None when the source has no index of the column by the
-    * metric, or the index can't tell which rows are nearest
+    * metric, or the index can't tell which rows are nearest. `scanned` makes the [[NearestOp]] over
+    * files that the index doesn't cover
     */
   def of(
       scan: ScanOp,
@@ -471,9 +487,8 @@ object NearestIndexOp:
       columns: Array[Int],
       spec: NearestSpec,
       distance: Field,
-      parallel: Boolean,
       effort: Option[NearestEffort] = None
-  ): Option[NearestIndexOp] =
+  )(scanned: TableSource => Operator): Option[NearestIndexOp] =
     val refs = mutable.BitSet.empty
     cond.foreach(VExprs.collectRefs(_, refs))
     val isPlain = scan.rowFilter.isEmpty && scan.runtimeFilters.isEmpty
@@ -483,10 +498,19 @@ object NearestIndexOp:
       for
         metric <- VectorMetric.of(spec.metric.name)
         query  <- VectorQuery.of(spec.query.toArray, metric)
-        files  <- VectorIndexLookup.filesOf(scan.source, scan.sourceColumnName(vector), metric)
+        found  <- VectorIndexLookup.filesOf(scan.source, scan.sourceColumnName(vector), metric)
+        // A row of another length is an error of the scan, unless the filter drops it
+        files = found.map {
+          case TableFiles.Indexed(f)
+              if f.segment.chunks.exists(c => c.dimension > 0 && c.dimension != query.dimension) =>
+            TableFiles.Unindexed[VectorSegment](f.source, 1)
+          case other =>
+            other
+        }
+        if files.exists(_.isInstanceOf[TableFiles.Indexed[?]])
       yield
         val inputs = files.collect { case TableFiles.Unindexed(source, _) =>
-          exact(scan.withSource(source), cond, vector, columns, spec, distance, parallel)
+          scanned(source)
         }
         NearestIndexOp(
           scan,
@@ -501,6 +525,7 @@ object NearestIndexOp:
           distance,
           TaskRunner.Sequential
         )
+    end if
 
   end of
 

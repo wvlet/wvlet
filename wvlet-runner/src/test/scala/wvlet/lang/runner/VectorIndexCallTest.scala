@@ -96,6 +96,19 @@ class VectorIndexCallTest extends UniTest:
     }
   }
 
+  test("should scan files with vectors of another length") {
+    withDocs { e =>
+      e.query("from [[3, [0.0, 1.0, 0.0], 'new']] as t(id, v, title)\nappend to docs")
+      call(e, "call create_vector_index('docs', column: 'v')")
+      e.query("from docs\nwhere title = 'new'\napply nearest(v, [0.0, 1.0, 0.0], 2)\nselect id")
+        .rows shouldBe Seq(Seq(3L))
+      e.query("from docs\nwhere id < 3\napply nearest(v, [0.0, 1.0], 1)\nselect id").rows shouldBe
+        Seq(Seq(2L))
+      intercept[WvletLangException](e.query("from docs\napply nearest(v, [0.0, 1.0], 1)"))
+        .getMessage shouldContain "same dimensions"
+    }
+  }
+
   test("should explain wrong calls") {
     withDocs { e =>
       Seq(
