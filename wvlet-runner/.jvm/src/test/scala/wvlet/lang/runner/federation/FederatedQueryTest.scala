@@ -137,6 +137,13 @@ class FederatedQueryTest extends UniTest:
     Console.withOut(out)(run(q))
     out.toString
 
+  test("should list the tables and schemas of another connector") {
+    for in <- Seq("east", "east.main") do
+      run(s"show tables in ${in}\ntest _.rows should be [['items'], ['orders'], ['rates']]")
+    run("show tables in east\nwhere name like 'ord%'\ntest _.rows should be [['orders']]")
+    run("show schemas in west\nwhere name = 'main'\ntest _.rows should be [['west', 'main']]")
+  }
+
   test("should run a statement whose tables are on another connector there whole") {
     run("from east.orders order by o_id").toTSV shouldContain "100.25"
     output("explain from east.orders") shouldContain "runs whole on east"
