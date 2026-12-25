@@ -158,14 +158,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   ): Option[Fix] =
     if t.str.equalsIgnoreCase("having") && !t.token.isStringLiteral then
       Some(Fix("Wvlet has no 'having'", t.span, "use 'where' after 'group by'"))
-    else if expectation == "Expected 'else'" then
+    else if expectation == "Expected 'else'" &&
+      (startsClause(t.token) || t.token == WvletToken.COMMA || bracketOf(t.token).exists(isClosing))
+    then
       Some(Fix("'if' needs an 'else'", placeOf(t), "add 'else null' if there is no other value"))
     else if t.token == WvletToken.FROM && selectsBefore(before) then
       Some(Fix("'from' comes before 'select' in Wvlet", t.span, "write 'from t select a'"))
     else
       None
 
-  /** Whether the innermost open brace starts with `select` */
+  /** Whether an open brace is before the text, and `select` comes first in the innermost one */
   private def selectsBefore(before: IndexedSeq[TokenData[WvletToken]]): Boolean =
     var depth = 0
     val open  = before.lastIndexWhere { t =>
@@ -179,7 +181,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case None =>
           false
     }
-    before.lift(open + 1).exists(_.token == WvletToken.SELECT)
+    open >= 0 && before.lift(open + 1).exists(_.token == WvletToken.SELECT)
 
   override protected def endsValue(token: WvletToken): Boolean =
     token.isIdentifier || token.tokenType == TokenType.Literal ||

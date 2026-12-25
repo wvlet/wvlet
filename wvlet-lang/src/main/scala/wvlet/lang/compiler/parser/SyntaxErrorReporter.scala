@@ -102,7 +102,8 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       case _ =>
         '}'
 
-  private def isClosing(bracket: Char): Boolean = bracket == ')' || bracket == ']' || bracket == '}'
+  protected def isClosing(bracket: Char): Boolean =
+    bracket == ')' || bracket == ']' || bracket == '}'
 
   private def openBrackets(tokens: IndexedSeq[TokenData[Token]]): List[OpenBracket] =
     var open = List.empty[OpenBracket]
@@ -189,6 +190,17 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       s"add '${b.closing}' after ${quoted(last.span, quote = false)}"
     )
 
+  // Where reading went on after the last error
+  private var resumedAt: Int = -1
+
+  /** The tokens after the last semicolon, without those of a statement that failed before */
+  private def sinceStatementStart(before: IndexedSeq[TokenData[Token]]) =
+    val read = before.dropWhile(_.offset < resumedAt)
+    read.drop(read.lastIndexWhere(b => textOf(b.span) == ";") + 1)
+
+  private def isName(t: TokenData[Token]): Boolean =
+    endsValue(t.token) && textOf(t.span).forall(c => c.isLetterOrDigit || c == '_')
+
   /** A mistake around `t` with a known fix, which may start a few tokens before it */
   private def fixOf(
       before: IndexedSeq[TokenData[Token]],
@@ -211,7 +223,7 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
       .reverse
       .iterator
       .takeWhile(x => x.offset == t.offset || endsValue(x.token))
-      .filter(x => endsValue(x.token))
+      .filter(isName)
       .flatMap { x =>
         val word     = textOf(x.span)
         val previous =
@@ -221,7 +233,16 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
             case i =>
               Some(before(i))
         val startsStatement = previous.forall(p => Set(";", "{").contains(textOf(p.span)))
-        if startsStatement || previous.exists(p => endsValue(p.token) || textOf(p.span) == "|") then
+        def followsQuery    = previous.exists { p =>
+          val s = textOf(p.span)
+          // `*` for all columns, and not a multiplication
+          def isWildcard = before
+            .takeWhile(_.offset < p.offset)
+            .lastOption
+            .forall(b => !endsValue(b.token))
+          endsValue(p.token) || s == "|" || (s == "*" && isWildcard)
+        }
+        if startsStatement || followsQuery then
           keywordLike(word, startsStatement).map(k =>
             Fix(s"Unexpected '${word}'", x.span, s"did you mean '${k}'?")
           )
@@ -242,13 +263,15 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   /** A hint to quote `t` if it is a reserved word that seems to be meant as a name */
   protected def reservedWordHint(t: TokenData[Token], previous: Option[TokenData[Token]]): String =
     // `limit` starts an operator in `limit 10` and on a line of its own, but not in `limit, a`
-    def isName =
+    def isMeantAsName =
       previous.exists(p => lineOf(p.offset) == lineOf(t.offset)) &&
         nextOf(t).forall { n =>
           Set(",", ")", "]", "}", ".", "=", "!=", "<", ">", "as", ";").contains(textOf(n.span)) ||
           startsClause(n.token) || lineOf(n.offset) != lineOf(t.offset)
         }
-    if !isEndOfFile(t.token) && isReservedWord(t.token) && isName then
+    if !isEndOfFile(t.token) && isReservedWord(t.token) && isMeantAsName &&
+      !KnownMistakes.isConnective(textOf(t.span))
+    then
       val word = textOf(t.span)
       s"'${word}' is a reserved word. To use it as a name, write ${quotedName(word)}"
     else
@@ -266,7 +289,12 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
           .map(p => s"write '${textOf(p.span)} by ${quoted(t.span, quote = false)}'")
           .getOrElse("")
       else
-        previous.map(p => reservedWordHint(p, before.dropRight(1).lastOption)).getOrElse("")
+        // After a value, as in `from t order`, only the operator fits
+        val beforeWord = before.dropRight(1).lastOption
+        previous
+          .filterNot(_ => beforeWord.exists(b => endsValue(b.token)))
+          .map(reservedWordHint(_, beforeWord))
+          .getOrElse("")
     else if expectation.startsWith("Expected a ") then
       reservedWordHint(t, previous)
     else
@@ -274,7 +302,9 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
 
   private def failAt(t: TokenData[Token], expectation: String)(using SourceCode): Nothing =
     val before = tokensBefore(t.offset)
-    fixOf(before, t, expectation).foreach(f => syntaxError(f.message, f.at, hint = f.hint))
+    fixOf(sinceStatementStart(before), t, expectation).foreach(f =>
+      syntaxError(f.message, f.at, hint = f.hint)
+    )
     val open  = openBrackets(before)
     val after = before.lastOption.map(p => s" after ${quoted(p.span)}").getOrElse("")
     if isEndOfFile(t.token) then
@@ -329,7 +359,6 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
   ): List[Throwable] =
     val errors    = List.newBuilder[Throwable]
     var numErrors = 0
-    var resumed   = -1
     var continues = true
     while continues do
       continues =
@@ -341,10 +370,10 @@ trait SyntaxErrorReporter[Token] extends LogSupport:
             numErrors += 1
             // Never go on at the same place, or a statement that fails at its first token would be
             // read forever
-            val from = lastOffset.max(resumed)
+            val from = lastOffset.max(resumedAt)
             safePoints.find(_.offset > from).filter(_ => numErrors < maxErrors) match
               case Some(t) =>
-                resumed = t.offset
+                resumedAt = t.offset
                 depth = 0
                 resumeAt(t)
                 true

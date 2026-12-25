@@ -78,6 +78,11 @@ class KnownMistakesTest extends UniTest:
       (s"select a ${v} group a", "write 'group by a'", s"select a ${v} group by a"),
       (s"slect a ${v}", "did you mean 'select'?", s"select a ${v}"),
       (s"select a ${v} wher a = 1", "did you mean 'where'?", s"select a ${v} where a = 1"),
+      (
+        s"select * form (values (1)) as t(a)",
+        "did you mean 'from'?",
+        "select * from (values (1)) as t(a)"
+      ),
       (s"select a ${v} grop by a", "did you mean 'group'?", s"select a ${v} group by a"),
       (
         "select order from (values (1)) as t(\"order\")",
@@ -97,6 +102,33 @@ class KnownMistakesTest extends UniTest:
     errorOf(s"${t} foo a", sql = false).toLowerCase shouldNotContain "did you mean"
     // The name of a table is not taken for an operator
     errorOf("from orders 1", sql = false).toLowerCase shouldNotContain "did you mean"
+  }
+
+  test("report the error of each statement") {
+    errorOf("select a from t where a == 1; slect b from t", sql = true) shouldContain
+      "did you mean 'select'?"
+    errorOf("select 1\nfrom a join from b", sql = false) shouldNotContain "comes before 'select'"
+  }
+
+  test("don't suggest what the query has already") {
+    errorOf("select a from t where side 'left'", sql = true) shouldNotContain "did you mean"
+    errorOf("from t where kind 'test'", sql = false) shouldNotContain "did you mean"
+    errorOf(s"${t} select if a > 1 then 'x' esle 'y'", sql = false) shouldContain "found 'esle'"
+  }
+
+  test("explain column aliases next to a similar keyword") {
+    errorOf(s"${t} select count(*) counts", sql = false) shouldContain "To name a column"
+  }
+
+  test("don't take a keyword for a name where a value or 'by' is missing") {
+    for (q, sql) <- List(
+        "from t order"                           -> false,
+        "from t group"                           -> false,
+        "select a from t order"                  -> true,
+        "select case when a = 1 then end from t" -> true
+      )
+    do
+      errorOf(q, sql) shouldNotContain "reserved word"
   }
 
   test("don't blame a name for an error behind it") {

@@ -96,6 +96,28 @@ object KnownMistakes:
     "qualify"
   )
 
+  // Words that go on with a value or a condition. Before them, a value is missing
+  private val connectives = Set(
+    "and",
+    "as",
+    "between",
+    "by",
+    "else",
+    "end",
+    "in",
+    "is",
+    "like",
+    "not",
+    "on",
+    "or",
+    "then",
+    "using",
+    "when"
+  )
+
+  /** Whether `word` goes on with a value or a condition, so that it is hardly meant as a name */
+  def isConnective(word: String): Boolean = connectives.contains(word.toLowerCase)
+
   /** What to write in SQL instead of `symbol`, an operator of another language */
   def sqlOperatorHint(symbol: String): Option[String] = operators
     .get(symbol)

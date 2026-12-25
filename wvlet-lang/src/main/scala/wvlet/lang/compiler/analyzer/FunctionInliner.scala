@@ -1358,12 +1358,13 @@ object FunctionInliner extends ContextLogSupport:
             KnownMistakes
               .wvletOperatorHint(partialQueryName.name)
               .map(h => s". There is no such operator: ${h}")
-              .orElse(
-                KnownMistakes
+              .getOrElse {
+                val similar = KnownMistakes
                   .wvletWordFor(partialQueryName.name, startsStatement = false)
                   .map(w => s". Did you mean '${w}'?")
-              )
-              .getOrElse(aliasHint(p))
+                  .getOrElse("")
+                s"${aliasHint(p)}${similar}"
+              }
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
