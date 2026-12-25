@@ -4296,7 +4296,7 @@ object LogWarehouse:
   val DefaultCompactionBytes: Long = 4L * 1024 * 1024
 
   /** The log batches since the last root that make a write compact */
-  val DefaultCompactionBatches: Long = 256L
+  val DefaultCompactionBatches: Long = 512L
 
   /** The L-Store catalog at `root`, created when it holds none */
   def apply(
