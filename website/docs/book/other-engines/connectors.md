@@ -140,10 +140,32 @@ A *profile* says how to connect to a database. An engine on another computer nee
 
 `${TRINO_USER}` and `${TRINO_PASSWORD}` stand for *environment variables*, which are values that you set in the terminal, for example with `export TRINO_USER=...`. Leave these two lines as they are and set both variables, so that the password isn't in the file. Each entry in the list `connectors` describes one connector.
 
+Wvlet connects with HTTPS on port 443. If your server uses another port, add a line such as `"port": 8443`. A Trino server on your own computer often uses HTTP on port 8080. For such a server, add `"port": 8080` and `"useHttps": false`, and remove the line `password`, because Wvlet sends a password only with HTTPS.
+
+Suppose the table `orders` on the Trino server has the same three rows as `data/orders.csv`:
+
+| order_id | customer_id | amount |
+|---|---|---|
+| a1 | 1 | 120 |
+| a2 | 2 | 80 |
+| a3 | 1 | 200 |
+
 The option `-p` selects the profile. The query then runs on the Trino server and reads its table `orders`:
 
 ```bash
 wvlet run -p dev -f table_report.wv
+```
+
+```bash
+┌─────────────┬────────────┬───────┐
+│ customer_id │ num_orders │ total │
+│    long     │    long    │ long  │
+├─────────────┼────────────┼───────┤
+│           1 │          2 │   320 │
+│           2 │          1 │    80 │
+├─────────────┴────────────┴───────┤
+│ 2 rows                           │
+└──────────────────────────────────┘
 ```
 
 ## Differences Between Engines
