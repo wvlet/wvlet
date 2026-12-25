@@ -104,9 +104,12 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
 
   test("keep the two latest roots") {
     val objects = MemoryObjectStore()
-    val store   = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/flow-runs"))
-    commits(store, LogFlowRunStore.RootInterval * 4)
-    store.close()
+    // Closing waits for the cleanup, which a root written during another cleanup goes without
+    (1 to 4).foreach { _ =>
+      val store = LogFlowRunStore(ObjectLogStorage(objects, "s3://bucket/flow-runs"))
+      commits(store, LogFlowRunStore.RootInterval)
+      store.close()
+    }
     objects.keys.count(k => k.contains("/roots/0")) shouldBe 2
   }
 
@@ -283,9 +286,11 @@ class LogFlowRunStoreTest extends FlowRunStoreSuite:
     storage.put(LogStorage.rootPath(interval * 3L), Array[Byte](1))
     LogFlowRunStore(storage).list() shouldBe expected
     // The rest goes once the two latest roots can be read again
-    val next = Process(storage, 5 * days).store
-    commits(next, interval * 2)
-    next.close()
+    (1 to 2).foreach { _ =>
+      val next = Process(storage, 5 * days).store
+      commits(next, interval)
+      next.close()
+    }
     (logSeqs(storage).head >= interval * 2L) shouldBe true
   }
 
