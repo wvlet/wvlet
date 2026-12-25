@@ -1401,8 +1401,8 @@ object Typer extends Phase("typer") with LogSupport:
   private def checkNearest(n: Nearest)(using ctx: Context): Unit =
     def isOpen(t: DataType): Boolean =
       !t.isResolved || t == DataType.AnyType || t == DataType.NullType
-    def check(e: Expression, what: String): Unit =
-      e.dataType match
+    def check(dataType: DataType, what: String): Unit =
+      dataType match
         case DataType.ArrayType(t) if t.isNumeric || isOpen(t) =>
           ()
         case t if isOpen(t) =>
@@ -1414,8 +1414,14 @@ object Typer extends Phase("typer") with LogSupport:
               s"${what} of ${Nearest.name} must be an array of numbers, not ${t.typeDescription}",
               n.sourceLocation
             )
-    check(n.column, "The column")
-    check(n.query, "The query vector")
+    check(n.column.dataType, "The column")
+    n.vectorQuery.map(_.relationType.fields) match
+      case Some(Seq(vector)) =>
+        check(vector.dataType, "The query vector")
+      case Some(_) =>
+        ()
+      case None =>
+        check(n.query.dataType, "The query vector")
     if n.child.relationType.fields.exists(_.name.name.equalsIgnoreCase(Nearest.distanceColumn)) then
       throw StatusCode
         .INVALID_ARGUMENT

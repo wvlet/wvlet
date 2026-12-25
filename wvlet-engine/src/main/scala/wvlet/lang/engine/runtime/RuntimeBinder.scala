@@ -394,7 +394,10 @@ class RuntimeBinder(planner: Planner):
 
   end textSearch
 
-  /** The query vector and k of `n` are evaluated here, so its columns can't be used in them */
+  /**
+    * The query vector and k of `n` are evaluated here, a subquery included, so its columns can't be
+    * used in them
+    */
   private def nearest(n: Nearest): RuntimePlan =
     val in                                         = bind(n.child)
     val binder                                     = Binder(planner, BindScope(in.schema))
@@ -417,7 +420,13 @@ class RuntimeBinder(planner: Planner):
           .TYPE_ERROR
           .newException(s"The column of ${Nearest.name} must be an array of numbers, not ${t.name}")
     val query = VectorDistance.constant(Nearest.name, constant(n.query, "The query vector"))
-    val k     =
+    if query == null && n.vectorQuery.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The subquery of ${Nearest.name} must return one vector, but it returned no row or NULL"
+        )
+    val k =
       constant(n.k, "The number of rows") match
         case k: Long if k > 0 =>
           k
