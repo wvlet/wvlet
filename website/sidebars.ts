@@ -16,6 +16,8 @@ const sidebars: SidebarsConfig = {
     'book/each-line-returns-a-table',
     'book/every-value-has-a-type',
     'book/groups-hold-rows',
+    'book/windows-keep-rows',
+    'book/joins-pair-rows',
   ],
   tutorialSidebar: [
     {
