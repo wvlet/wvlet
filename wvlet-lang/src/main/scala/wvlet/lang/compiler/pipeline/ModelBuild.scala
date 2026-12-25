@@ -20,9 +20,12 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.TableBindings
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+
+import scala.collection.mutable
 
 /** How `wvlet build` persists a model */
 enum Materialization(val configName: String):
@@ -225,6 +228,23 @@ case class ModelGraph(
     val selectedByName = selected.map(m => m.name -> m).toMap
     ModelOrder.buildOrder(selected.map(_.name), upstreams).map(selectedByName)
 
+  /** The ephemeral models that a build inlines into `m`, directly or through one another */
+  def inlinedInto(m: ModelDef): List[ModelDef] =
+    val found                    = mutable.LinkedHashMap.empty[String, ModelDef]
+    def visit(d: ModelDef): Unit = d
+      .child
+      .traverse { case s: ModelScan =>
+        ephemeral
+          .get(s.name.name)
+          .filterNot(e => found.contains(e.name.name))
+          .foreach { e =>
+            found(e.name.name) = e
+            visit(e)
+          }
+      }
+    visit(m)
+    found.values.toList
+
   /** A dependency cycle among the materialized models, if any, with its first model repeated */
   def findCycle: Option[List[String]] = ModelOrder.findCycle(names, upstreams)
 
@@ -355,23 +375,46 @@ object ModelBuildPlanner:
     * Rewrite a model body so references to materialized models read their persisted relations. The
     * scan keeps the model's static type: the persisted relation is never looked up in the live
     * catalog. Ephemeral models without parameters are inlined here (as SQL generation would do), so
-    * materialized models they read are also replaced
+    * materialized models they read are also replaced. A relation that replaces a model keeps the
+    * model's name, so that its columns can be qualified by it (`stg_orders.customer_id`)
     */
   def readPersisted(q: Relation, graph: ModelGraph): Relation =
-    def loop(r: Relation, inlining: Set[String]): Relation = r
-      .transformUp {
-        case s: ModelScan if graph.get(s.name.name).nonEmpty =>
-          val target = graph.get(s.name.name).get
-          val tpe    = target.model.relationType
-          TableScan(TableName.parse(target.targetName), tpe, tpe.fields, s.span)
-        case s: ModelScan
-            if s.modelArgs.isEmpty && graph.ephemeral.contains(s.name.name) &&
-              !inlining.contains(s.name.name) =>
-          val md = graph.ephemeral(s.name.name)
-          loop(md.child.body, inlining + s.name.name)
-      }
-      .asInstanceOf[Relation]
+    def loop(r: Relation, inlining: Set[String]): Relation =
+      val repeated = GenSQL.repeatedModelScans(r)
+
+      def replaced(s: ModelScan): Option[Relation] =
+        val name = s.name.name
+        graph.get(name) match
+          case Some(target) =>
+            val tpe = target.model.relationType
+            Some(TableScan(TableName.parse(target.targetName), tpe, tpe.fields, s.span))
+          case None if s.modelArgs.isEmpty && !inlining.contains(name) =>
+            graph.ephemeral.get(name).map(md => loop(md.child.body, inlining + name))
+          case None =>
+            None
+
+      def named(s: ModelScan, r: Relation): Relation =
+        r match
+          case t: TableScan if t.name.name == s.name.name =>
+            t
+          case _ if repeated.exists(_ eq s) =>
+            r
+          case _ =>
+            AliasedRelation(r, NameExpr.fromString(s.name.name, s.span), None, s.span)
+
+      r.transformOnce {
+          case a @ AliasedRelation(s: ModelScan, _, _, _) =>
+            // The user's alias takes the place of the model's name
+            a.copy(child = replaced(s).getOrElse(s))
+          case s: ModelScan =>
+            replaced(s).map(named(s, _)).getOrElse(s)
+        }
+        .asInstanceOf[Relation]
+
+    end loop
     loop(q, Set.empty)
+
+  end readPersisted
 
   private def targetExpr(name: String): QualifiedName =
     name.split("\\.").toList.map(n => UnquotedIdentifier(n, NoSpan)) match
