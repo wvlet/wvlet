@@ -51,6 +51,19 @@ class ValTableTypesTest extends UniTest:
       ("date", "'2024-02-29'", "(cast('2024-02-29' as date))"),
       ("timestamp", "'2024-02-29'", "(cast('2024-02-29 00:00:00' as timestamp))"),
       ("timestamp", "'2024-02-29T01:02'", "(cast('2024-02-29 01:02:00' as timestamp))"),
+      ("timestamp", "'2024-01-01 00:00:00.123456000'", "'2024-01-01 00:00:00.123456000'"),
+      (
+        "timestamptz",
+        "'2024-01-01 10:00:00+09:00'",
+        "(cast('2024-01-01 10:00:00+09:00' as timestamp with time zone))"
+      ),
+      (
+        "timestamptz",
+        "'2024-01-01 10:00 America/New_York'",
+        "(cast('2024-01-01 10:00:00 america/new_york' as timestamp with time zone))"
+      ),
+      ("decimal[5,2]", "1.1f", "(cast('1.1' as decimal(5,2)))"),
+      ("string", "1.5f", "('1.5')"),
       ("int", "null", "(cast(null as int))"),
       ("int", "1 + 1", "(cast(1 + 1 as int))"),
       ("array[string]", "[1, 'a']", "(['1', 'a'])")
@@ -58,6 +71,7 @@ class ValTableTypesTest extends UniTest:
       sqlOf(tpe, value) shouldContain expected
     }
     sqlOf("float", "1.5", DBType.Trino) shouldContain "cast(1.5 as real)"
+    sqlOf("array[string]", "null", DBType.Hive) shouldContain "cast(null as array<string>)"
   }
 
   test("report a constant that has no value of the declared type") {
@@ -76,6 +90,14 @@ class ValTableTypesTest extends UniTest:
       ("date", "'2023-02-29'", "Cannot convert '2023-02-29' to date"),
       ("date", "20240229", "Cannot convert 20240229 to date"),
       ("timestamp", "'2024-02-29 25:00:00'", "Cannot convert '2024-02-29 25:00:00' to timestamp"),
+      ("timestamp", "'2024-02-29 10:00:00+09:00'", "Cannot convert '2024-02-29 10:00:00+09:00'"),
+      (
+        "timestamp",
+        "'2024-02-29 10:00:00.1234567'",
+        "Cannot convert '2024-02-29 10:00:00.1234567'"
+      ),
+      ("timestamptz", "'2024-02-29 10:00:5'", "Cannot convert '2024-02-29 10:00:5' to timestamp"),
+      ("float", "1e300", "Cannot convert 1e300 to float"),
       ("array[int]", "[1, 'a']", "Cannot convert 'a' to array(int) in column x")
     ).foreach { (tpe, value, message) =>
       val e = intercept[WvletLangException](sqlOf(tpe, value))

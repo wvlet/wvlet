@@ -4604,9 +4604,18 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val duckTypes =
           dbType == DBType.DuckDB || dbType == DBType.InMemory ||
             dbType == DBType.Wvlet
+        def isZonedTimestamp(t: DataType): Boolean =
+          t match
+            case ts: DataType.TimestampType =>
+              ts.withTimeZone
+            case _ =>
+              false
         def formatTypeForDB(t: DataType): String =
           val generic = t.sqlExpr
           dbType match
+            case _ if isZonedTimestamp(t) =>
+              // The generic form drops the time zone
+              t.toString
             // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
             case _ if duckTypes && t.isInstanceOf[DataType.ArrayType] =>
               s"${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}[]"
@@ -4631,8 +4640,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "real"
             case DBType.Trino if t.isInstanceOf[DataType.ArrayType] =>
               s"array(${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)})"
+            case DBType.Hive if t.isInstanceOf[DataType.ArrayType] =>
+              s"array<${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}>"
             case _ =>
               generic
+          end match
+        end formatTypeForDB
 
         group(
           wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))

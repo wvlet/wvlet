@@ -165,7 +165,8 @@ object ValTableTypes:
             dateTimeOf(v) match
               case Some((date, None)) =>
                 cast(SingleQuoteString(s"${date} 00:00:00", v.span))
-              case Some((date, Some((time, zone)))) if zone.isEmpty || ts.withTimeZone =>
+              case Some((date, Some((time, zone))))
+                  if (zone.isEmpty || ts.withTimeZone) && fractionDigits(time) <= precisionOf(ts) =>
                 cast(SingleQuoteString(s"${date} ${time}${zone}", v.span))
               case _ =>
                 fail
@@ -173,7 +174,7 @@ object ValTableTypes:
             nonFinite(v) match
               case Some(name) =>
                 cast(SingleQuoteString(name, v.span))
-              case None if numberOf(v).exists(!_.toDouble.isInfinite) =>
+              case None if numberOf(v).exists(n => isFinite(n, t)) =>
                 cast(v)
               case None =>
                 fail
@@ -209,6 +210,26 @@ object ValTableTypes:
 
   end convertValue
 
+  private def isFinite(n: BigDecimal, t: DataType): Boolean =
+    if t == DataType.DoubleType then
+      !n.toDouble.isInfinite
+    else
+      !n.toFloat.isInfinite
+
+  private def precisionOf(t: TimestampType): Int =
+    t.precision match
+      case Some(IntConstant(p)) =>
+        p
+      case _ =>
+        6
+
+  private def fractionDigits(time: String): Int =
+    val dot = time.indexOf('.')
+    if dot < 0 then
+      0
+    else
+      time.substring(dot + 1).reverse.dropWhile(_ == '0').length
+
   private def isConstant(v: Expression): Boolean =
     v match
       case _: LongLiteral | _: DecimalLiteral | _: DoubleLiteral | _: StringLiteral |
@@ -231,6 +252,14 @@ object ValTableTypes:
         l.value.toString
       case d: DecimalLiteral =>
         d.value
+      case d: DoubleLiteral =>
+        // 1_000.5f is 1000.5
+        d.stringValue
+          .replace("_", "")
+          .stripSuffix("f")
+          .stripSuffix("F")
+          .stripSuffix("d")
+          .stripSuffix("D")
       case u: ArithmeticUnaryExpr if u.sign == Sign.Negative =>
         s"-${textOf(u.child)}"
       case u: ArithmeticUnaryExpr =>
@@ -244,15 +273,6 @@ object ValTableTypes:
 
   private def numberOf(v: Expression): Option[BigDecimal] =
     v match
-      case d: DoubleLiteral =>
-        Try(BigDecimal(d.value)).toOption
-      case u: ArithmeticUnaryExpr if u.child.isInstanceOf[DoubleLiteral] =>
-        numberOf(u.child).map(n =>
-          if u.sign == Sign.Negative then
-            -n
-          else
-            n
-        )
       case _: BooleanLiteral =>
         None
       case _ =>
@@ -270,7 +290,8 @@ object ValTableTypes:
   // At most 3 digits of exponent, so that no value needs a huge expansion
   private val number   = """[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d{1,3})?""".r
   private val dateTime =
-    """(\d{4})-(\d{2})-(\d{2})([ T](\d{2}):(\d{2})(:(\d{2})(\.\d{1,9})?)?\s*(\S*))?""".r
+    """(\d{4})-(\d{2})-(\d{2})([ T](\d{2}):(\d{2})(:(\d{2})(\.\d{1,9})?)?(Z|[+-]\d{2}(?::?\d{2})?| [A-Za-z][A-Za-z0-9_/+-]*)?)?"""
+      .r
 
   /** The date, and the time and the zone (empty if there is none) if the text has a time */
   private def dateTimeOf(v: Expression): Option[(String, Option[(String, String)])] =
@@ -284,7 +305,7 @@ object ValTableTypes:
             else if hh.toInt < 24 && mm.toInt < 60 && Option(ss).forall(_.toInt < 60) then
               val time =
                 s"${hh}:${mm}:${Option(ss).getOrElse("00")}${Option(fraction).getOrElse("")}"
-              Some((s"${y}-${m}-${d}", Some((time, zone))))
+              Some((s"${y}-${m}-${d}", Some((time, Option(zone).getOrElse("")))))
             else
               None
           case _ =>
