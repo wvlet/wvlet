@@ -24,14 +24,16 @@ import java.util.concurrent.atomic.AtomicLong
   * table that doesn't reduce its input.
   *
   * Grouping stops once the parts' partial aggregates have seen at least `minRows` rows (summed over
-  * the finished parts, or within one part) and kept at least `minRatio` of them as groups. The
-  * decision is never reverted. Which rows skip grouping depends on when parts finish, but the final
+  * the finished parts, or within one part) and kept at least `minRatio` of them as groups. Rows
+  * without any repeated key may be sorted by it, so they need `minDistinctRows` rows. The decision
+  * is never reverted. Which rows skip grouping depends on when parts finish, but the final
   * aggregate's groups and values don't: only the order of its groups and of floating-point
   * additions can change.
   */
 final class PartialAggSkip(
     minRows: Long = PartialAggSkip.MinRows,
-    minRatio: Double = PartialAggSkip.MinRatio
+    minRatio: Double = PartialAggSkip.MinRatio,
+    val minDistinctRows: Long = 0
 ):
   private val rows   = AtomicLong(0)
   private val groups = AtomicLong(0)
@@ -45,7 +47,7 @@ final class PartialAggSkip(
   def shouldStop(n: Long, g: Long): Boolean =
     if passed then
       true
-    else if n >= minRows && g >= minRatio * n then
+    else if n >= minRows && g >= minRatio * n && (g < n || n >= minDistinctRows) then
       passed = true
       true
     else
@@ -66,3 +68,14 @@ object PartialAggSkip:
 
   /** The fraction of rows kept as groups above which grouping stops */
   final val MinRatio: Double = 0.9
+
+  /**
+    * Rows without a repeated key to see before deciding when `expectedGroups` groups are expected
+    * (0 when unknown): rows sorted by the key repeat none before all groups were seen. An estimate
+    * of [[GroupTable.MaxPresizeGroups]] is a capped one: too many groups for a scan part to repeat
+    */
+  def minDistinctRowsFor(expectedGroups: Int): Long =
+    if expectedGroups < GroupTable.MaxPresizeGroups then
+      expectedGroups.toLong
+    else
+      0L

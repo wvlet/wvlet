@@ -1615,6 +1615,13 @@ enum Optimization(val name: String):
     */
   case ByteMinMax extends Optimization("byte_min_max")
 
+  /**
+    * Partial aggregates that saw no key twice, and expect few enough groups for a scan part to
+    * repeat them, see as many rows as groups before they stop grouping (`adaptive_partial_aggs`).
+    * Rows sorted by the key repeat none at first, so a short part stopped every part (TPC-DS q22)
+    */
+  case PatientPartialAggs extends Optimization("patient_partial_aggs")
+
   // --- Physical: windows -----------------------------------------------------------------------
 
   /**

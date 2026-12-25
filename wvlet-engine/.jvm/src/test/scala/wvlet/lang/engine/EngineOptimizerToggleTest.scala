@@ -388,6 +388,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // FusedAccumulatorsTest that the column-major fold gives the same counts and sums
     Optimization.ColumnMajorFusedSums ->
       "Changes the order in which fused hash aggregations fold their sums, not the plan",
+    // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates
+    Optimization.PatientPartialAggs ->
+      "Changes when partial aggregates stop grouping, not the plan",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the partial aggregates, and
     // PartialAggSkipTest that one-row partial results give the same groups
     Optimization.OneRowPartials ->

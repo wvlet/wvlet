@@ -17,6 +17,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.PartialAggSkip
 import wvlet.lang.engine.exec.PartitionedAggOp
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.plan.Optimization
@@ -51,6 +52,16 @@ class EngineAdaptivePartialAggsTest extends UniTest:
     }
     flags(options, skips) shouldContain true
     flags(options.withDisabled(Optimization.AdaptivePartialAggs), skips).contains(true) shouldBe
+      false
+  }
+
+  test("see as many rows as groups are expected before a skip decision with patient_partial_aggs") {
+    val patient: PartialFunction[Operator, Boolean] = {
+      case a: HashAggOp if a.skip != null =>
+        a.skip.minDistinctRows > PartialAggSkip.MinRows
+    }
+    flags(options, patient) shouldContain true
+    flags(options.withDisabled(Optimization.PatientPartialAggs), patient).contains(true) shouldBe
       false
   }
 

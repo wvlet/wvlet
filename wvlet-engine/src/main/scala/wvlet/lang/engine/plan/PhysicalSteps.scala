@@ -244,6 +244,7 @@ trait PhysicalSteps:
           breakerBuildsFirst = enabled(Optimization.BreakerBuildsFirst),
           sharedPartials = enabled(Optimization.SharedAggPartials),
           adaptivePartials = enabled(Optimization.AdaptivePartialAggs),
+          patientPartials = enabled(Optimization.PatientPartialAggs),
           setOpJoins = enabled(Optimization.SetOpJoins),
           packAggKeys = enabled(Optimization.PackAggKeys),
           streamPackAggKeys = enabled(Optimization.StreamPackAggKeys),

@@ -46,6 +46,7 @@ object Parallelizer:
       breakerBuildsFirst: Boolean = true,
       sharedPartials: Boolean = true,
       adaptivePartials: Boolean = true,
+      patientPartials: Boolean = true,
       setOpJoins: Boolean = true,
       packAggKeys: Boolean = true,
       unionPipelines: Boolean = true,
@@ -78,6 +79,7 @@ object Parallelizer:
         breakerBuildsFirst,
         sharedPartials,
         adaptivePartials,
+        patientPartials,
         setOpJoins,
         packAggKeys,
         unionPipelines,
@@ -114,6 +116,8 @@ object Parallelizer:
       breakerBuildsFirst: Boolean,
       sharedPartials: Boolean,
       adaptivePartials: Boolean,
+      // Partial aggregates without a repeated key see as many rows as groups are expected
+      patientPartials: Boolean,
       setOpJoins: Boolean,
       packAggKeys: Boolean,
       unionPipelines: Boolean,
@@ -793,6 +797,7 @@ object Parallelizer:
             o.parallelPartitioning,
             o.sharedPartials,
             o.adaptivePartials,
+            o.patientPartials,
             o.packAggKeys,
             o.streamPackAggKeys,
             o.longDecimalKeys,
@@ -1273,6 +1278,7 @@ private[plan] object TwoPhaseAgg:
       parallelPartitioning: Boolean,
       sharedPartials: Boolean,
       adaptivePartials: Boolean = false,
+      patientPartials: Boolean = false,
       packAggKeys: Boolean = false,
       streamPackAggKeys: Boolean = false,
       longDecimalKeys: Boolean = false,
@@ -1295,21 +1301,20 @@ private[plan] object TwoPhaseAgg:
         partialAggs.zipWithIndex.map((c, i) => Field(s"__partial_${i}", c.ptype))
     )
     // Sized per part: the query-wide estimate would pre-size one table per scan part
-    val sizer = PartialGroupSizer(a.expectedGroups)
-    val skip  =
-      if adaptivePartials then
-        PartialAggSkip()
-      else
+    val sizer                            = PartialGroupSizer(a.expectedGroups)
+    def newSkip(): PartialAggSkip | Null =
+      if !adaptivePartials then
         null
+      else if patientPartials then
+        PartialAggSkip(minDistinctRows = PartialAggSkip.minDistinctRowsFor(a.expectedGroups))
+      else
+        PartialAggSkip()
+    val skip = newSkip()
     // What every copy of the partial aggregation counts for, in a profiled query
     val counted = OperatorStats.copies(OperatorStats.forNewOperator())
     // The tails decide apart from the parts: their rows are NULL in the join's other columns, so a key
     // near-unique in the parts may be one group in the tails
-    val tailSkip =
-      if adaptivePartials then
-        PartialAggSkip()
-      else
-        null
+    val tailSkip = newSkip()
     // The partial aggregation over a tail's rows, which may be most rows (the sales without a return
     // in a LEFT join that builds on them)
     def tailPartial(x: Operator): Operator = HashAggOp(
