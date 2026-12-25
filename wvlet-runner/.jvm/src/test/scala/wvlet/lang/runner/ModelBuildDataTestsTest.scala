@@ -90,4 +90,56 @@ class ModelBuildDataTestsTest extends UniTest:
       record.state shouldBe "failed"
     }
 
+  test("run a test on the engine that holds the tested models") {
+    val dir                                    = Files.createTempDirectory("wv-data-tests")
+    val workEnv                                = WorkEnv(dir.toString)
+    def duckdb(name: String, default: Boolean) = ConnectorConfig(
+      name,
+      `type` = "duckdb",
+      default = default,
+      properties = Map("path" -> dir.resolve(s"${name}.duckdb").toString)
+    )
+    val profile = Profile("local", connectors = Seq(duckdb("main", true), duckdb("other", false)))
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """type et_row = {
+        |  id: int not null
+        |}
+        |
+        |-- Built as a part of et_other, on its engine
+        |model et_stg extends et_row = {
+        |  from [[1], [2]] as t(id)
+        |}
+        |
+        |model et_other with { materialized: 'table', engine: 'other' } = {
+        |  from et_stg
+        |}
+        |
+        |model et_named with { materialized: 'table', engine: 'main' } = {
+        |  from [[1]] as t(id)
+        |}
+        |
+        |model et_default with { materialized: 'table' } = {
+        |  from [[1]] as t(id)
+        |}
+        |
+        |-- 18: one engine, named or not
+        |from et_named
+        |join et_default on et_named.id = et_default.id
+        |test _.size should be 1
+        |
+        |-- Two engines
+        |from et_other
+        |join et_default on et_other.id = et_default.id
+        |test _.size should be 1
+        |""".stripMargin
+    )
+    val plan = ModelBuildPlan.planOn(profile, dir.toString, workEnv, Nil)
+    plan.tests.map(_.engines) shouldBe List(List(Some("other")), List(None), Nil)
+    val store  = FlowRunRegistry(Files.createTempDirectory("wv-data-tests-runs"))
+    val result = ModelBuildLauncher.execute(plan, profile, workEnv, store)
+    result.getAllErrors shouldBe Nil
+    result.stageResults.count(_.isTest) shouldBe 2
+  }
+
 end ModelBuildDataTestsTest

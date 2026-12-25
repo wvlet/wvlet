@@ -238,4 +238,32 @@ class BuildDataTestsTest extends UniTest:
     isBuilt(dir, "dt_child") shouldBe false
   }
 
+  test("a test file that doesn't compile matters only to the models it names") {
+    val dir = project(
+      "models.wv" -> parentAndChild,
+      "adhoc.wv"  -> "from [['a']] as t(s)\nselect no_such_fn(s) as x\ntest _.size should be 1\n",
+      "tests.wv"  -> "from dt_parent\nselect no_such_fn(id) as x\ntest _.size should be 1\n"
+    )
+    statesOf(build(dir, List("dt_child"))) shouldBe Map("dt_child" -> "success")
+    val e = intercept[WvletLangException](build(dir, List("dt_parent")))
+    e.getMessage shouldContain "no_such_fn"
+  }
+
+  test("don't test a model with parameters") {
+    val dir = project("models.wv" -> """type p_row = {
+          |  id: int not null
+          |}
+          |
+          |model dt_from(x: int) extends p_row = {
+          |  from [[1], [2]] as t(id)
+          |  where id >= x
+          |}
+          |
+          |model dt_two with { materialized: 'table' } = {
+          |  from dt_from(2)
+          |}
+          |""".stripMargin)
+    statesOf(build(dir)) shouldBe Map("dt_two" -> "success")
+  }
+
 end BuildDataTestsTest

@@ -131,7 +131,10 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
 
   /** Run a data test on the engine of its models */
   private def runTest(test: ModelTest, run: ModelTestRun): StageResult =
-    val config = test.upstreams.headOption.map(engineOf).getOrElse(profile.defaultEngine)
+    val config = test
+      .engine
+      .flatMap(e => profile.connectors.find(_.name == e))
+      .getOrElse(profile.defaultEngine)
     try
       run.run(test) { (q, limit, ctx) =>
         given Context = ctx

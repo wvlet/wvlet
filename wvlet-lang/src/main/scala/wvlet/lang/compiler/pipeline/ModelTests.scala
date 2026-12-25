@@ -32,6 +32,8 @@ import wvlet.lang.model.plan.*
   *   The query with its `test` expressions
   * @param warnOnly
   *   Whether a failure is only a warning
+  * @param engines
+  *   The connectors that hold all it reads, the default engine (None) first
   */
 case class ModelTest(
     name: String,
@@ -39,11 +41,9 @@ case class ModelTest(
     upstreams: List[BuildModel],
     unit: CompilationUnit,
     statement: Relation,
-    warnOnly: Boolean
+    warnOnly: Boolean,
+    engines: List[Option[String]] = List(None)
 ):
-  /** The connectors of the models it reads (None: the default engine), which must be one */
-  def engines: List[Option[String]] = upstreams.map(_.spec.engine).distinct
-
   /** The connector the test runs on, or None for the default engine */
   def engine: Option[String] = engines.headOption.flatten
 
@@ -129,6 +129,64 @@ object ModelTests:
     queries ++ bodies.result()
 
   end of
+
+  /**
+    * The tests with the connectors that can run each. A model inlined into others is read where
+    * they are built. `defaultEngine` is the name of the default connector
+    */
+  def withEngines(
+      tests: List[ModelTest],
+      graph: ModelGraph,
+      defaultEngine: Option[String]
+  ): List[ModelTest] =
+    type Engines = Set[Option[String]]
+    def engineOf(m: BuildModel): Option[String] = m.spec.engine.filterNot(defaultEngine.contains)
+    lazy val readers: Map[String, Engines]      = graph
+      .models
+      .flatMap(m => graph.inlinedInto(m.model).map(_.name.name -> engineOf(m)))
+      .groupMap(_._1)(_._2)
+      .map((name, engines) => name -> engines.toSet)
+    tests.map { t =>
+      val inlined                = t.models.filter(graph.get(_).isEmpty).flatMap(readers.get)
+      val holders: List[Engines] = t.upstreams.map(m => Set(engineOf(m))) ++ inlined
+      val common                 = holders.reduceOption(_ & _).getOrElse(Set(None))
+      t.copy(engines = common.toList.sortBy(_.getOrElse("")))
+    }
+
+  /** Whether a unit has only queries, such as a file of tests, so that no model depends on it */
+  def hasOnlyQueries(unit: CompilationUnit): Boolean =
+    unit.unresolvedPlan.nonEmpty && !unit.hasDefinitions
+
+  /** The models that the queries of a unit name, which need not be typed */
+  def modelsNamedIn(unit: CompilationUnit, graph: ModelGraph): List[String] =
+    val found = List.newBuilder[String]
+    unit
+      .unresolvedPlan
+      .traverse { case r: TableRef =>
+        found += r.name.fullName
+      }
+    found
+      .result()
+      .distinct
+      .flatMap(n =>
+        if graph.defines(n) then
+          Some(n)
+        else if n.split("\\.").length <= 3 then
+          graph.modelAt(TableName.parse(n))
+        else
+          None
+      )
+
+  /** The query of `unit`, or the body of its model, at the place of a test's statement */
+  def statementAt(unit: CompilationUnit, statement: Relation): Option[Relation] =
+    var found = statementsOf(unit).find(_.span == statement.span)
+    unit
+      .resolvedPlan
+      .traverse {
+        case m: ModelDef if found.isEmpty && m.child.span == statement.span =>
+          found = Some(m.child)
+      }
+    found
 
   private def testOf(
       name: String,

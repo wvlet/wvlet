@@ -43,8 +43,9 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
     * Run the queries of a test with `query`, and check their results. A failed check is an error,
     * or a warning of a test that only warns. A query that can't run is always an error
     */
-  def run(test: ModelTest)(query: TestQuery): Unit =
-    given ctx: Context = plan
+  def run(planned: ModelTest)(query: TestQuery): Unit =
+    val (typed, test)  = plan.withRemoteTypes(planned).getOrElse(plan -> planned)
+    given ctx: Context = typed
       .compileResult
       .context
       .withCompilationUnit(test.unit)
@@ -75,7 +76,7 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
               ShownRows
           last =
             try
-              query(ModelBuildPlanner.readPersisted(q, plan.graph), limit, ctx)
+              query(ModelBuildPlanner.readPersisted(q, typed.graph), limit, ctx)
             catch
               case NonFatal(e)
                   if checks.exists(TestEvaluator.readsError) &&

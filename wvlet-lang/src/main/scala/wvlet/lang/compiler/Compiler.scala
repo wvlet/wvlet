@@ -39,6 +39,7 @@ import wvlet.lang.compiler.transform.TrinoRewritePivot
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -400,7 +401,7 @@ case class CompileResult(
     */
   def withRemoteTypes(
       unit: CompilationUnit,
-      definition: ModelDef | FlowDef,
+      definition: ModelDef | FlowDef | Relation,
       stage: Option[String] = None
   ): Option[(CompileResult, CompilationUnit)] =
     // Also the units without definitions, which `from 'query.wv'` reads
@@ -410,7 +411,11 @@ case class CompileResult(
     else
       // A compiler and units of its own: other parts of the units may be running
       val fresh = Compiler(
-        compiler.compilerOptions.copy(sourceFolders = Nil).withTypeRemoteFiles(true)
+        compiler
+          .compilerOptions
+          .copy(sourceFolders = Nil)
+          .withTypeRemoteFiles(true)
+          .withCompileTestQueries(false)
       )
       fresh.setDefaultCatalog(compiler.getDefaultCatalog)
       fresh.setAccessControl(context.global.principal, context.global.accessControl)

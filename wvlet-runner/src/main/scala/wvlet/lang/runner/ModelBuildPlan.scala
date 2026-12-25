@@ -139,7 +139,7 @@ case class ModelBuildPlan(
     val names                                = selected.map(_.name).toSet
     val built                                = mutable.Map.empty[String, Boolean]
     def reason(t: ModelTest): Option[String] =
-      if t.engines.size > 1 then
+      if t.engines.isEmpty then
         Some("it reads models of several engines")
       else
         t.upstreams
@@ -185,6 +185,22 @@ case class ModelBuildPlan(
       (result, _) <- compileResult.withRemoteTypes(unit, m.model)
       if !result.hasFailures
     yield ModelBuildPlan.of(result, List(name), typesFiles)
+
+  /**
+    * The plan and the statement to run a test with, with the types that the remote files it reads
+    * have now. None when it reads none, as with [[withRemoteTypes]]
+    */
+  def withRemoteTypes(test: ModelTest): Option[(ModelBuildPlan, ModelTest)] =
+    for
+      (result, unit) <-
+        if typesFiles then
+          compileResult.withRemoteTypes(test.unit, test.statement)
+        else
+          None
+      if !result.hasFailures
+      statement <- ModelTests.statementAt(unit, test.statement)
+    yield ModelBuildPlan.of(result, Nil, typesFiles) ->
+      test.copy(unit = unit, statement = statement)
 
   /** Materialized models the selection reads but does not build */
   def unselectedUpstreams: List[BuildModel] =
@@ -361,6 +377,7 @@ object ModelBuildPlan:
         schemaFiles = profile.schemaFiles,
         sources = sources,
         defaultSchema = engine.schema,
+        defaultEngine = Some(engine.name),
         runsTests = runsTests
       )
     }
@@ -381,6 +398,7 @@ object ModelBuildPlan:
       schemaFiles: Seq[String] = Nil,
       sources: Option[Catalog] = None,
       defaultSchema: Option[String] = None,
+      defaultEngine: Option[String] = None,
       runsTests: Boolean = true
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
@@ -403,17 +421,22 @@ object ModelBuildPlan:
       case None if typesFiles =>
         WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
       case None =>
-    val compileResult = compiler.compile()
+    val compiled = compiler.compile()
+    // The result has only the first failed unit. A broken file of tests matters only when it names
+    // a model to test
+    val failed = (compiled.units ++ compiler.localCompilationUnits).filter(_.isFailed).distinct
+    val (failedTests, broken) = failed.partition(u => runsTests && ModelTests.hasOnlyQueries(u))
     // Surface compile errors (e.g. an invalid model config) with their own status code
-    compileResult.failureReport.toList match
-      case Nil           =>
-      case (_, e) :: Nil =>
-        throw e
-      case _ =>
-        throw compileResult.failureException
-    val planned = of(compileResult, selectors, typesFiles)
+    broken.flatMap(_.lastError).headOption.foreach(e => throw e)
+    val planned = of(
+      compiled.copy(units = compiled.units.filterNot(_.isFailed)),
+      selectors,
+      typesFiles
+    )
     if runsTests then
-      planned.copy(tests = testsOf(planned, workFolder, selectsAll = selectors.isEmpty))
+      planned.copy(tests =
+        testsOf(planned, workFolder, selectsAll = selectors.isEmpty, defaultEngine, failedTests)
+      )
     else
       planned
 
@@ -426,7 +449,9 @@ object ModelBuildPlan:
   private def testsOf(
       plan: ModelBuildPlan,
       workFolder: String,
-      selectsAll: Boolean
+      selectsAll: Boolean,
+      defaultEngine: Option[String],
+      failedUnits: List[CompilationUnit]
   ): List[ModelTest] =
     given Context                                         = plan.context
     val graph                                             = plan.graph
@@ -447,21 +472,35 @@ object ModelBuildPlan:
         }
       else
         Nil
-    val models  = (read ++ unread).filter(_.params.isEmpty).distinctBy(_.name.name)
-    val names   = models.map(_.name.name).toSet
-    val queries = units
-      .flatMap(u => ModelTests.of(u, graph)(place(u)))
-      .filter(_.models.exists(names.contains))
-    queries.foreach(t => checkColumns(t.unit, t.statement.span, s"test ${t.name}"))
+    val models = (read ++ unread).filter(_.params.isEmpty).distinctBy(_.name.name)
+    val names  = models.map(_.name.name).toSet
+    failedUnits
+      .filter(ModelTests.modelsNamedIn(_, graph).exists(names.contains))
+      .flatMap(_.lastError)
+      .headOption
+      .foreach(e => throw e)
+    val queries = ModelTests.withEngines(
+      units.flatMap(u => ModelTests.of(u, graph)(place(u))).filter(_.models.exists(names.contains)),
+      graph,
+      defaultEngine
+    )
+    // The default engine's catalog typed them all
+    queries
+      .filter(_.engines.headOption.contains(None))
+      .foreach(t => checkColumns(t.unit, t.statement.span, s"test ${t.name}"))
     val constraints     = models.flatMap(ModelTests.constraintsOf)
     val constraintTests =
       if constraints.isEmpty then
         Nil
       else
-        val unit   = CompilationUnit(ModelTests.constraintSource(constraints))
-        val result = plan.compileResult.compiler.compileSingleUnit(unit)
-        result.reportAllErrors
-        ModelTests.constraintTests(constraints, unit, graph)
+        val unit = CompilationUnit(ModelTests.constraintSource(constraints))
+        // Throws an error of this unit
+        plan.compileResult.compiler.compileSingleUnit(unit)
+        ModelTests.withEngines(
+          ModelTests.constraintTests(constraints, unit, graph),
+          graph,
+          defaultEngine
+        )
     constraintTests ++ queries
 
   end testsOf
