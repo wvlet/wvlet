@@ -44,6 +44,7 @@ import wvlet.lang.compiler.analyzer.RelationRefResolver
 import wvlet.lang.compiler.analyzer.TableBindings
 import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
@@ -1010,17 +1011,9 @@ object Typer extends Phase("typer") with LogSupport:
     * from subsequent stages (e.g. `stage output = from entry | ...`)
     */
   private def resolveFlowDef(f: FlowDef)(using ctx: Context): FlowDef =
+    FlowCheck.check(f)
     var stageScope = Map.empty[String, RelationType]
     var changed    = false
-
-    def stateRefsOf(t: StageTrigger): List[NameExpr] =
-      t match
-        case StatePredicate(stageName, _, _) =>
-          List(stageName)
-        case TriggerAnd(left, right, _) =>
-          stateRefsOf(left) ::: stateRefsOf(right)
-        case TriggerOr(left, right, _) =>
-          stateRefsOf(left) ::: stateRefsOf(right)
 
     def requireStage(ref: NameExpr, usage: String, stageName: TermName): Unit =
       if !stageScope.contains(ref.fullName) then
@@ -1034,19 +1027,7 @@ object Typer extends Phase("typer") with LogSupport:
 
     // All stage names of the flow, including fork-nested stages. Route targets may reference
     // stages defined later in the flow (forward references), unlike triggers and merge sources
-    val allStageNames: Set[String] =
-      val names = Set.newBuilder[String]
-      f.stages
-        .foreach { s =>
-          names += s.name.name
-          s.body
-            .foreach {
-              _.traverse { case fork: FlowFork =>
-                fork.stages.foreach(ns => names += ns.name.name)
-              }
-            }
-        }
-      names.result()
+    val allStageNames: Set[String] = f.allStages.map(_.name.name).toSet
 
     def requireRouteTarget(ref: NameExpr, stageName: TermName): Unit =
       if !allStageNames.contains(ref.fullName) then
@@ -1063,7 +1044,7 @@ object Typer extends Phase("typer") with LogSupport:
       .map { s =>
         // Triggers and merge sources reference stage states, so they must refer to stages
         // defined earlier in the flow
-        s.trigger.foreach(t => stateRefsOf(t).foreach(ref => requireStage(ref, "trigger", s.name)))
+        s.trigger.foreach(t => t.stageRefs.foreach(ref => requireStage(ref, "trigger", s.name)))
         s.body
           .foreach {
             _.traverse {

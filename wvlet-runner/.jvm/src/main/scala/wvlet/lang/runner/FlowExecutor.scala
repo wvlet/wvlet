@@ -22,10 +22,12 @@ import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.FlowSymbolInfo
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.DataType
@@ -509,6 +511,20 @@ class FlowExecutor(
     val jumpTargetFlows: Map[String, FlowDef] =
       flowStages.flatMap(_.jumpTargets).distinct.map(name => name -> resolveJumpTarget(name)).toMap
 
+    // Likewise for a misspelled activation target, whose delivery would never arrive
+    val activationTargets = activationSinks.map(_.name).toSet
+    (flow :: jumpTargetFlows.values.toList).foreach { f =>
+      val definingUnit =
+        f.symbol.symbolInfo match
+          case i: FlowSymbolInfo =>
+            i.compilationUnit
+          case _ =>
+            ctx.compilationUnit
+      FlowCheck.checkActivationTargets(f, activationTargets)(using
+        ctx.withCompilationUnit(definingUnit)
+      )
+    }
+
     // Run tables live on the engine of the stage that produced them, so a stage can only read
     // stage outputs materialized on its own engine. Fail eagerly with a clear message instead
     // of a table-not-found error mid-run
@@ -776,9 +792,8 @@ class FlowExecutor(
               case (None, None) =>
                 materialize(typedStage)
             end match
-            // Deliver the materialized output to activation sinks. A missing sink logs the
-            // delivery instead of failing (local stub); a sink exception fails the attempt
-            // and follows the stage's retry policy
+            // Deliver the materialized output to activation sinks. A sink exception fails the
+            // attempt and follows the stage's retry policy
             ls.activateTargets
               .foreach { spec =>
                 beat(attemptKey)
@@ -1078,35 +1093,21 @@ class FlowExecutor(
         case TriggerOr(left, right, _) =>
           evalTrigger(left) || evalTrigger(right)
 
-    def triggerRefsOf(t: StageTrigger): List[String] =
-      t match
-        case StatePredicate(stageName, _, _) =>
-          List(stageName.fullName)
-        case TriggerAnd(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-        case TriggerOr(left, right, _) =>
-          triggerRefsOf(left) ::: triggerRefsOf(right)
-
     // Upstream stages referenced from this stage via from/merge/depends on. Names that do not
     // match a stage (e.g. real tables or models) impose no state dependency
-    def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] =
-      val refs = List.newBuilder[String]
-      ls.stage.inputRefs.foreach(r => refs += r.fullName)
-      ls.stage.dependsOn.foreach(r => refs += r.fullName)
-      ls.body
-        .foreach {
-          _.traverse { case m: FlowMerge =>
-            m.sources.foreach(src => refs += src.fullName)
-          }
-        }
-      refs.result().distinct.filter(stageNames.contains)
+    def upstreamStagesOf(ls: FlowLowering.LoweredStage): List[String] = ls
+      .stage
+      .upstreamRefs
+      .map(_.fullName)
+      .distinct
+      .filter(stageNames.contains)
 
     // Stages whose terminal states this stage's scheduling decision depends on
     def schedulingRefsOf(ls: FlowLowering.LoweredStage): List[String] =
       ls.stage.trigger match
         case Some(t) =>
           // An explicit trigger overrides the implicit success dependency
-          triggerRefsOf(t).distinct.filter(stageNames.contains)
+          t.stageRefs.map(_.fullName).distinct.filter(stageNames.contains)
         case None =>
           upstreamStagesOf(ls)
 

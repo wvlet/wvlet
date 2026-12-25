@@ -752,9 +752,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         // references found in the parsed body
         val body      = stageWrite(querySingle())
         val inputRefs = ListBuffer.empty[NameExpr]
-        body.traverse { case tr: TableRef =>
-          inputRefs += tr.name
-        }
+        FlowFork
+          .removeFrom(body)
+          .traverse { case tr: TableRef =>
+            inputRefs += tr.name
+          }
         (inputRefs.toList, Some(body))
       case WvletToken.MERGE =>
         consume(WvletToken.MERGE)
@@ -907,6 +909,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 LongLiteral(numValue, numToken.str, spanFrom(numToken))
           case _ =>
             LongLiteral(numValue, numToken.str, spanFrom(numToken))
+      case WvletToken.DOUBLE_LITERAL if t.str.matches("[0-9][0-9_]*d") =>
+        // The scanner reads a number followed by `d`, such as `1d`, as a double literal
+        val numToken = consumeToken()
+        val numValue = numToken.str.stripSuffix("d").replaceAll("_", "").toLong
+        DurationLiteral(numValue, DurationUnit.Days, spanFrom(numToken))
       case _ =>
         expression()
     end match

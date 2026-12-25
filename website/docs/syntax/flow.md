@@ -68,7 +68,7 @@ flow my_pipeline = {
 }
 ```
 
-Stages that don't depend on each other run in parallel. Each successful stage is materialized as a run-scoped temporary table (`__wv_flow_<run_id>_<stage>`), so stage names never collide with real tables and concurrent runs do not interfere with each other.
+Stages that don't depend on each other run in parallel. Stages that wait for each other in a cycle, and two stages of the same name, are compile errors. Each successful stage is materialized as a run-scoped temporary table (`__wv_flow_<run_id>_<stage>`), so stage names never collide with real tables and concurrent runs do not interfere with each other.
 
 ### Merging stages
 
@@ -182,7 +182,7 @@ Manual runs (`run flow`, `wvlet flow run`) bind the current time. A declared flo
 Flows can be managed from the command line:
 
 ```bash
-# List flows defined in the working folder
+# List flows defined in the working folder. Fails with the compile errors, if any
 wvlet flow list -w ./pipelines
 
 # Show the plan of a flow
@@ -277,7 +277,7 @@ A stage whose upstream didn't succeed and whose trigger doesn't match is `skippe
 
 ### Run another flow after this one {#flow-dependencies}
 
-Use `depends on` to create cross-flow dependencies. The dependent flow runs only after the upstream flow succeeds:
+Use `depends on` to create cross-flow dependencies. The dependent flow runs only after the upstream flow succeeds. The upstream flow must be defined in the same project:
 
 ```wvlet
 flow reporting depends on daily_etl = {
@@ -428,7 +428,7 @@ A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, 
 
 ### Parallel branches with fork
 
-`fork` defines nested stages that run as parallel branches of the flow:
+`fork` defines nested stages that run as parallel branches of the flow. Here, `email` and `sms` are [activation targets](#delivering-results-with-activate) that you registered:
 
 ```wvlet
 flow notification_flow = {
@@ -479,7 +479,7 @@ stage gate = from new_events | agg _.count as cnt | wait until _.cnt > 1000
 - `activate('file', path: 'out.csv')` exports to a local file. The format comes from the path extension or a `format:` parameter (csv, parquet, or json). On DuckDB the file is written directly with `COPY TO`, and the wvlet engine writes it with its file writers; on engines without local file output (e.g. Trino) the stage output is streamed page by page into the wvlet engine's file writers, so large results export without holding all rows in memory.
 - `activate('webhook', url: 'https://...')` posts the rows to an HTTP endpoint as a JSON array, or as newline-delimited JSON with `format: 'ndjson'`. At most `max_rows:` rows (1000 by default) are sent.
 
-A sink failure fails the stage attempt and follows the stage's retry policy; targets with no registered sink log the delivery instead of failing. Custom sinks can be plugged in from external modules via the Java ServiceLoader (`wvlet.lang.runner.ActivationSink`).
+A sink failure fails the stage attempt and follows the stage's retry policy. The name of each [connector](../connectors/index.md) in the profile is a target, too. A target with any other name is an error before the flow runs, so a typo never loses a delivery. Custom sinks can be plugged in from external modules via the Java ServiceLoader (`wvlet.lang.runner.ActivationSink`).
 
 ### Invoking activities with for each
 
@@ -660,7 +660,7 @@ stage <name> [if <trigger>] [with { <config> }] = <body> [save to <table> | appe
 
 ### Stage configuration {#stage-configuration-keys}
 
-Both flows and stages support `with { }` blocks for configuration, with one `key: value` item per line.
+Both flows and stages support `with { }` blocks for configuration, with one `key: value` item per line. An unknown property or a value of another type, such as `timeout: '5m'` instead of `timeout: 5m`, is a compile error.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
@@ -691,7 +691,7 @@ flow daily_etl with {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `schedule` | Schedule | Cron or interval schedule |
+| `schedule` | Schedule | Cron schedule: `cron('0 2 * * *')` or `'0 2 * * *'` |
 | `timezone` | String | Timezone for schedule evaluation |
 | `concurrency` | Int | Max concurrent flow executions |
 | `timeout` | Duration | Total flow timeout |

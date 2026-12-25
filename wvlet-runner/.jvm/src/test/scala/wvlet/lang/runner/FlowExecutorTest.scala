@@ -844,10 +844,48 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "delayed") shouldBe 1L
   }
 
-  test("activate materializes its input and succeeds as a local stub") {
-    val result = runFlow("""flow ActivateFlow = {
+  test("fail before any stage runs when an activation target is unknown") {
+    val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flow, ctx) = compileFlow("""flow UnknownTargetFlow = {
         |  stage src = from [[1], [2]] as t(id)
-        |  stage send = from src | activate('email')
+        |  stage send = from src | activate('emial')
+        |}""".stripMargin)
+    val e = intercept[WvletLangException] {
+      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flow)(using ctx)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "'emial'"
+    e.sourceLocation.position.line shouldBe 3
+    registry.list() shouldBe Nil
+  }
+
+  test("activate a target given as a flow argument") {
+    val registry  = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    var delivered = 0
+    val sink      =
+      new ActivationSink:
+        override def name: String                               = "slack"
+        override def activate(request: ActivationRequest): Unit = delivered += 1
+    val (flow, ctx) = compileFlow("""flow TargetParamFlow(ch: string) = {
+        |  stage send = from [[1]] as t(id) | activate(ch)
+        |}""".stripMargin)
+    def run(target: String): FlowExecutionResult =
+      val literal = SingleQuoteString(target, Span.NoSpan)
+      val arg     = FunctionArg(None, literal, false, Nil, Span.NoSpan)
+      FlowExecutor(connector, workEnv, activationSinks = List(sink), registry = Some(registry))
+        .execute(flow, args = List(arg))(using ctx)
+    run("slack").isSuccess shouldBe true
+    delivered shouldBe 1
+    val e = intercept[WvletLangException](run("slakc"))
+    e.getMessage shouldContain "No activation target is named 'slakc'"
+    registry.list().size shouldBe 1
+  }
+
+  test("activate materializes its input") {
+    val out    = java.nio.file.Files.createTempDirectory("wv-activate").resolve("out.csv")
+    val result = runFlow(s"""flow ActivateFlow = {
+        |  stage src = from [[1], [2]] as t(id)
+        |  stage send = from src | activate('file', path: '${out}')
         |  stage done = from send | end()
         |}""".stripMargin)
     result.isSuccess shouldBe true
@@ -1101,6 +1139,10 @@ class FlowExecutorTest extends UniTest:
         |
         |flow Cleanup if Upstream.done = {
         |  stage archive = from [[1]] as t(id)
+        |}
+        |
+        |flow NeverRunFlow = {
+        |  stage src = from [[1]] as t(id)
         |}
         |
         |flow Orphan depends on NeverRunFlow = {

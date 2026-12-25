@@ -353,7 +353,7 @@ class Compiler(
       refinedUnits = phase.runOn(refinedUnits, rootContext)
 
     // Include failed compilation units to the report
-    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.find(_.isFailed)
+    val reportingUnits = refinedUnits.filter(!_.isFailed) ++ units.filter(_.isFailed)
     val result         = CompileResult(reportingUnits, this, rootContext, contextUnit)
     result.reportErrorsInContextUnit
     result

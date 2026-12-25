@@ -1,0 +1,5 @@
+-- error: SYNTAX_ERROR Unknown setting 'retry' of stage 'src'
+-- A misspelled setting of a stage would leave it at its default
+flow UnknownStageSettingFlow = {
+  stage src with { retry: 3 } = from [[1]] as t(id)
+}
