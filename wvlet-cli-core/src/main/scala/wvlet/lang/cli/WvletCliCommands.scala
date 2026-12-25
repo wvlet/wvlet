@@ -144,6 +144,7 @@ trait WvletCliCommands extends LogSupport:
             .inlinedViews
             .mkString(", ")}"
       )
+    plan.snapshotStorageWarning(profile, workEnv).foreach(w => warn(w))
     if opt.dryRun then
       val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
       plan

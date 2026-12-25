@@ -122,11 +122,18 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv) extends AutoCloseable wit
         session.save(save)
       case None =>
         given QueryProgressMonitor = ctx.queryProgressMonitor
+        val connector              = connectorProvider.getConnector(config)
+        def columnsOf(sql: String) =
+          connector
+            .execute(s"select * from (\n${sql}\n) as __wv_columns limit 0")
+            .columns
+            .map(_.name.name)
+            .toList
         GenSQL
-          .generateSaveSQL(save, ctx)
+          .generateSaveSQL(save, ctx, Option.when(m.spec.isSnapshot)(columnsOf))
           .foreach { sql =>
             workEnv.info(s"Building ${m.name}:\n${UrlRedaction.redact(sql)}")
-            connectorProvider.getConnector(config).execute(sql)
+            connector.execute(sql)
           }
 
   /** Run a data test on the engine of its models */

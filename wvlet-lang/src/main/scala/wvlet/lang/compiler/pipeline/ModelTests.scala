@@ -63,6 +63,13 @@ object ModelTests:
     def quoted(c: String): String = s"`${c}`"
     val from                      = s"from ${quoted(m.name.name)}"
 
+    // A snapshot has a row per version, of which one is current
+    val current =
+      if ModelBuildSpec.of(m).isSnapshot then
+        s"\n|where ${SnapshotModel.ValidTo} is null"
+      else
+        ""
+
     def notNull(columns: List[String]): ConstraintQuery = ConstraintQuery(
       m,
       s"${m.name.name}: ${columns.mkString(", ")} not null",
@@ -74,7 +81,7 @@ object ModelTests:
     def unique(columns: List[String], kind: String): ConstraintQuery = ConstraintQuery(
       m,
       s"${m.name.name}: ${columns.mkString(", ")} ${kind}",
-      s"""${from}
+      s"""${from}${current}
          |where ${columns.map(c => s"${quoted(c)} is not null").mkString(" and ")}
          |group by ${columns.map(quoted).mkString(", ")}
          |agg _.count as rows_with_this_value
@@ -256,7 +263,7 @@ object ModelTests:
     found.result().distinct
 
   private def endTests(m: ModelDef): Option[TestRelation] =
-    m.child.body match
+    SnapshotModel.sourceOf(m.child) match
       case t: TestRelation =>
         Some(t)
       case _ =>

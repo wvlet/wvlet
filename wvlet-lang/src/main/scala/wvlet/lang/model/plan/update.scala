@@ -1,5 +1,6 @@
 package wvlet.lang.model.plan
 
+import wvlet.lang.compiler.pipeline.SnapshotConfig
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
@@ -66,6 +67,19 @@ case class AppendTo(
         q.leafName
       case l: StringLiteral =>
         l.unquotedValue
+
+/**
+  * Adds the changes of the rows of `child` since the last build to the history of `snapshot` model
+  * `model`, creating the table when it doesn't exist. Planned by `wvlet build`: it has no syntax
+  */
+case class SaveSnapshot(
+    child: Relation,
+    target: TableOrFileName,
+    model: String,
+    key: List[String],
+    config: SnapshotConfig,
+    span: Span
+) extends Save
 
 /** Which rows a merge clause applies to */
 enum MergeKind(val keyword: String):

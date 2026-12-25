@@ -45,20 +45,24 @@ import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
-  * In-memory DuckDB connector. The connection (and the optional TPC-H/TPC-DS demo data) is prepared
-  * in a background thread so that the first query only waits for whatever is still outstanding.
+  * DuckDB connector over an in-memory database, or over the database file `path`. The connection
+  * (and the optional TPC-H/TPC-DS demo data) is prepared in a background thread so that the first
+  * query only waits for whatever is still outstanding.
   *
   * @param prepareTPCH
   *   load the DuckDB tpch extension and generate the TPC-H tables with `tpchScaleFactor`
   * @param prepareTPCDS
   *   load the DuckDB tpcds extension and generate the TPC-DS tables with `tpcdsScaleFactor`
+  * @param path
+  *   the database file, created when it doesn't exist. None keeps the tables in memory
   */
 class DuckDBConnector(
     workEnv: WorkEnv,
     prepareTPCH: Boolean = false,
     prepareTPCDS: Boolean = false,
     tpchScaleFactor: Double = DuckDBConnector.defaultScaleFactor,
-    tpcdsScaleFactor: Double = DuckDBConnector.defaultScaleFactor
+    tpcdsScaleFactor: Double = DuckDBConnector.defaultScaleFactor,
+    path: Option[String] = None
 ) extends DBConnector(DuckDB, workEnv)
     with AutoCloseable
     with LogSupport:
@@ -67,6 +71,9 @@ class DuckDBConnector(
 
   // We need to reuse the same connection for preserving in-memory tables
   private var conn: DBConnection = null
+
+  @volatile
+  private var openFailure: Option[Throwable] = None
 
   private val initialized = AtomicBoolean(false)
   private val closed      = AtomicBoolean(false)
@@ -77,7 +84,13 @@ class DuckDBConnector(
     logger.trace("Initializing DuckDB connection")
     // The first connection in a JVM loads the DuckDB native library, which dominates the
     // session start-up time; log each phase separately so a slow first query is attributable
-    val opened = timed("Opened DuckDB connection")(newConnection)
+    val opened =
+      try
+        timed("Opened DuckDB connection")(newConnection)
+      catch
+        case NonFatal(e) =>
+          openFailure = Some(e)
+          throw e
     try
       if prepareTPCH then
         timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH(opened))
@@ -147,10 +160,16 @@ class DuckDBConnector(
 
   override private[connector] def newConnection: DBConnection =
     // For in-memory DuckDB, the connection will be created only once
-    DBConnection(JdbcDriver.duckdb.connect("jdbc:duckdb:"))
+    DBConnection(JdbcDriver.duckdb.connect(s"jdbc:duckdb:${path.getOrElse("")}"))
 
-  // The in-process DuckDB catalog is always named memory
-  override def defaultCatalogName: Option[String] = Some("memory")
+  // DuckDB names the catalog of a file after it, and the one in memory `memory`
+  override lazy val defaultCatalogName: Option[String] =
+    if path.isEmpty then
+      Some("memory")
+    else
+      runQuery("select current_database()") { rs =>
+        Option.when(rs.next())(rs.getString(1))
+      }
 
   override def close(): Unit =
     if closed.compareAndSet(false, true) then
@@ -170,7 +189,14 @@ class DuckDBConnector(
   private def getConnection: DBConnection =
     verifyConnection
     if conn == null then
-      throw StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException("Failed to initialize DuckDB")
+      val message = "Failed to initialize DuckDB"
+      throw openFailure match
+        case Some(e) =>
+          StatusCode
+            .NON_RETRYABLE_INTERNAL_ERROR
+            .newException(s"${message}${path.fold("")(p => s" at ${p}")}: ${e.getMessage}", e)
+        case None =>
+          StatusCode.NON_RETRYABLE_INTERNAL_ERROR.newException(message)
     conn
 
   override def withConnection[U](body: DBConnection => U): U =

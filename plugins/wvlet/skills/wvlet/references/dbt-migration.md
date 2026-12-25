@@ -49,7 +49,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 | `env_var('X')`, `target.name` | a model parameter or a `val`; connection settings go in profiles |
 | `{{ this }}` outside `is_incremental()` | the model's own name is not readable from itself; restructure as a separate model |
 | Pre- and post-hooks | not converted; run the hook SQL before or after `wvlet build` (model hooks are planned) |
-| Snapshots (SCD2) | not supported yet; keep them in dbt or write the merge with `append to t on keys` |
+| Snapshots (SCD2) | not converted; write a model with `materialized: 'snapshot'` that `extends` a type with the `unique_key` as `primary key`. `strategy='timestamp'` is `updated_at: c`, `strategy='check'` is `compare: [a, b]` (leave it out for `check_cols='all'`), and dbt's default for deleted rows is `deleted_rows: 'ignore'`. `dbt_valid_from`/`dbt_valid_to` are `valid_from`/`valid_to` |
 | Python models | not supported; keep them outside Wvlet and read their output table |
 
 ## Examples

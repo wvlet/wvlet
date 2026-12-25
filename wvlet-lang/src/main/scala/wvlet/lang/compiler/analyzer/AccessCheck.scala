@@ -692,6 +692,10 @@ object AccessCheck extends Phase("access-check"):
       s match
         case s: SaveTo =>
           saveTarget(s.target, Privilege.write, s.span)
+        case s: SaveSnapshot =>
+          // Reads the current versions to compare with
+          saveTarget(s.target, Privilege.write, s.span)
+          saveTarget(s.target, Privilege.read, s.span)
         case a: AppendTo if a.keyColumns.nonEmpty =>
           saveTarget(a.target, Privilege.write, a.span)
           // when clauses read the table row

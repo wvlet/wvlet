@@ -41,7 +41,7 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 }
 ```
 
-- `materialized:` is `ephemeral` (default, inlined), `view`, `table`, or `incremental`. Other
+- `materialized:` is `ephemeral` (default, inlined), `view`, `table`, `incremental`, or `snapshot`. Other
   keys: `schema`, `alias`, `engine`, `test_severity`, `retries`, `timeout`.
 - The wvlet engine (the default of `wvlet build`) stores no views: it inlines `view` models into the
   models that read them. `-t duckdb` or another connector creates real views.
@@ -61,6 +61,14 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   time; in one filter (`where d > current_date - '7 days':duration`) they form a time window, and
   a build deletes the rows leaving it and inserts those entering it (anywhere else they rebuild
   the model). `--full-refresh` rebuilds them all.
+- A `snapshot` model keeps the history of its rows (SCD2). It needs a key: `model h extends k with {
+  materialized: 'snapshot', updated_at: updated_at } = { from src }`, where `k` declares the `primary
+  key` columns. The table gets `valid_from` and `valid_to` (NULL for the current version, so read
+  the present with `where valid_to is null`). Without `updated_at`, builds compare columns
+  (`compare: [a, b]`, default all). `deleted_rows: 'ignore'` keeps rows that left the source
+  current. `--full-refresh` never rebuilds a history. Set lasting storage in the profile (`lstore`
+  or `lstoreSchemas`, or `path` of a `duckdb` connector): `target/lstore` is disposable. Works on
+  the wvlet engine and DuckDB.
 - A build types the source tables and files that models read, so `email.lower` works on them, and a
   misspelled source column fails before anything runs (also with `--dry-run`). Qualify the columns
   of joined models by the model names (`stg_orders.customer_id`) or aliases.

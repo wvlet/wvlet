@@ -81,6 +81,62 @@ class EngineViewsAndUpdatesTest extends UniTest:
     }
   }
 
+  test("read a table by its qualified name when a CTE has the same name") {
+    withSession(items, "import ':memory:' as raw", "save to raw.items { from [[5]] as t(id) }") {
+      db =>
+        for language <- List(QueryLanguage.Wvlet, QueryLanguage.Sql) do
+          def ids(wv: String, sql: String): List[String] =
+            db.query(
+                if language == QueryLanguage.Sql then
+                  sql
+                else
+                  wv
+                ,
+                language
+              )
+              .rows
+              .map(_.head.toString)
+              .toList
+              .sorted
+          // The CTE reads the table it is named after, once or shared by two readers
+          ids(
+            "with items as { from raw.items select id } from items",
+            "with items as (select id from raw.items) select id from items"
+          ) shouldBe List("5")
+          ids(
+            "with items as { from raw.items select id } from items concat { from items }",
+            "with items as (select id from raw.items) select id from items union all select id from items"
+          ) shouldBe List("5", "5")
+          // The CTE doesn't hide the table
+          ids(
+            "with items as { from [[7]] as t(id) } from items concat { from raw.items }",
+            "with items as (select 7 as id) select id from items union all select id from raw.items"
+          ) shouldBe List("5", "7")
+          ids(
+            "with items as { from [[7]] as t(id) } from items where id not in (from raw.items select id)",
+            "with items as (select 7 as id) select id from items where id not in (select id from raw.items)"
+          ) shouldBe List("7")
+          // An unqualified name still means the CTE, also in a subquery
+          ids(
+            "with items as { from [[2]] as t(id) } from raw.items where id > (from items select id.max)",
+            "with items as (select 2 as id) select id from raw.items where id > (select max(id) from items)"
+          ) shouldBe List("5")
+          ids(
+            "with items as { from [[5]] as t(id) } from raw.items where id in (from items select id)",
+            "with items as (select 5 as id) select id from raw.items where id in (select id from items)"
+          ) shouldBe List("5")
+    }
+  }
+
+  test("read a CTE in another letter case than its definition, next to a declared table") {
+    withSession(items) { db =>
+      db.rows("""table items in wvlet.main = { id: int }
+          |
+          |with Items as { from [[7]] as t(id) }
+          |from items""".stripMargin) shouldBe List(List("7"))
+    }
+  }
+
   test("keep a view's columns and its models") {
     withSession(
       items,

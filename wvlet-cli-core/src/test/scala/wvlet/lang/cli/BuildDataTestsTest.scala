@@ -266,4 +266,35 @@ class BuildDataTestsTest extends UniTest:
     statesOf(build(dir)) shouldBe Map("dt_two" -> "success")
   }
 
+  test("test the current versions of a snapshot for repeated keys") {
+    def models(rows: String) =
+      s"""type h_row = {
+         |  id: int primary key
+         |  code: string unique
+         |}
+         |
+         |model dt_history extends h_row with { materialized: 'snapshot' } = {
+         |  from [${rows}] as t(id, code, v)
+         |  test _.columns should contain 'valid_to'
+         |}
+         |""".stripMargin
+    val dir     = project("models.wv" -> models("[1, 'a', 10], [2, 'b', 20]"))
+    val passing = List(
+      "dt_history: code unique",
+      "dt_history: id not null",
+      "dt_history: id primary key",
+      "dt_history: models.wv:8"
+    )
+    def testsOf(r: FlowExecutionResult) =
+      r.stageResults.filter(t => t.isTest && t.error.isEmpty).map(_.name).sorted
+    testsOf(build(dir)) shouldBe passing
+    // The second version of id 1 keeps its code
+    IO.writeString(IO.path(s"${dir}/models.wv"), models("[1, 'a', 11], [2, 'b', 20]"))
+    testsOf(build(dir)) shouldBe passing
+    IO.writeString(IO.path(s"${dir}/models.wv"), models("[1, 'a', 11], [2, 'a', 21]"))
+    val bad = statesOf(build(dir))
+    bad("dt_history: code unique") shouldContain "code = a, rows_with_this_value = 2"
+    bad("dt_history: id primary key") shouldBe "success"
+  }
+
 end BuildDataTestsTest
