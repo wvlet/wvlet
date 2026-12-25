@@ -21,10 +21,14 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.exec.*
+import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.index.*
+import wvlet.lang.model.plan.NearestMetric
 import wvlet.uni.test.UniTest
 
 import java.math.BigDecimal as JBigDecimal
@@ -43,7 +47,77 @@ class VectorIndexesTest extends UniTest:
 
   private val dimension = 6
 
+  private def rowsOf(op: Operator): Seq[Seq[Any]] = op
+    .drain()
+    .flatMap(b => (0 until b.size).map(r => b.columns.map(_.get(r)).toSeq))
+
+  // The first k rows by distance, as the plan sorts them, or the error
+  private def firstRows(op: Operator, k: Int): Either[String, Seq[Seq[Any]]] =
+    val last = ColRef(op.schema.size - 1, PType.Float64, "distance")
+    try
+      Right(rowsOf(SortOp(op, Seq(SortKey(last, ascending = true, nullsFirst = false)), Some(k))))
+    catch
+      case e: WvletLangException =>
+        Left(e.statusCode.name)
+
+  /**
+    * Searches a table through its index and by a scan. With all clusters the rows are the same, and
+    * with a part of them they are among the rows that a scan ranks, as many as it returns, at the
+    * same distances. False without a segment
+    */
+  private def search(
+      table: TableSource,
+      column: String,
+      query: Seq[Double],
+      metric: VectorMetric,
+      k: Int,
+      cond: Option[VExpr],
+      effort: NearestEffort,
+      at: String
+  ): Boolean =
+    val scan     = ScanOp(table, table.schema, None, None)
+    val vector   = table.schema.names.indexOf(column)
+    val columns  = table.schema.fields.indices.toArray
+    val distance = Field("distance", PType.Float64)
+    val spec     = NearestSpec(
+      FlatDoubleList(query.toArray, 0, query.size),
+      NearestMetric.of(metric.name).get,
+      k
+    )
+    def exact(source: TableSource, k: Int): NearestOp =
+      val rows = scan.withSource(source)
+      NearestOp(
+        cond.fold[Operator](rows)(FilterOp(rows, _)),
+        spec.copy(k = k),
+        ColRef(vector, vectors, column),
+        columns,
+        false,
+        distance
+      )
+    def scanned(k: Int) = firstRows(exact(table, k), k)
+    NearestIndexOp
+      .of(scan, cond, vector, columns, spec, distance, Some(effort))(exact(_, k))
+      .map { op =>
+        val found = firstRows(op.withChildren(op.children, TaskRunner.default), k)
+        val about = s"${at}: ${metric.name}, k=${k}, ${cond}, ${effort}"
+        if effort == NearestEffort.All then
+          // Not by ==, as a distance may be NaN
+          (about, found.toString) shouldBe (about, scanned(k).toString)
+        else
+          val all = scanned(Int.MaxValue / 4)
+          (about, found.map(_.size)) shouldBe (about, all.map(_.size.min(k)))
+          val ranked  = all.getOrElse(Nil).map(_.toString)
+          val missing = found.getOrElse(Nil).map(_.toString).diff(ranked)
+          (about, missing) shouldBe (about, Nil)
+      }
+      .isDefined
+
+  end search
+
   private class VectorHistory(seed: Int) extends TableIndexHistory(VectorIndexes, schema, seed):
+    // Searches fail for vectors of another length, so most histories have none
+    private val hasOthers = seed % 4 == 0
+
     protected def isIndexable(f: Field): Boolean   = f.ptype == vectors
     protected def addedColumn(name: String): Field = Field(name, vectors)
 
@@ -53,9 +127,9 @@ class VectorIndexesTest extends UniTest:
           null
         case 2 =>
           Seq.fill(dimension)(0.0)
-        case 3 =>
+        case 3 if hasOthers =>
           Seq.fill(random.nextInt(3))(1.0)
-        case 4 =>
+        case 4 if hasOthers =>
           Seq.fill(dimension - 1)(1.0) :+ null
         case _ =>
           Seq.fill(dimension)(random.nextGaussian())
@@ -65,6 +139,46 @@ class VectorIndexesTest extends UniTest:
       columns(random.nextInt(columns.size)),
       VectorMetric.values(random.nextInt(VectorMetric.values.length))
     )
+
+    /** Searches a table by the metric of its index, and returns how many searches used the index */
+    def searches(at: String): Int =
+      val table = tables.toSeq.sorted.apply(random.nextInt(tables.size))
+      val v     = w.catalog.latest
+      val id    = v.tableId(table).get
+      VectorIndexes
+        .of(v.table(id).get.properties, v.schema(id))
+        .flatMap(s => v.schema(id).toMap.get(s.columnId).map(c => s -> c.name))
+        .map { (settings, column) =>
+          if random.nextBoolean() then
+            OpenedSegments.clear()
+          (0 until 4).count { _ =>
+            val source = w.table(table)
+            val key    = ColRef(source.schema.names.indexOf("id"), PType.Int64, "id")
+            val cond   =
+              Option.when(random.nextBoolean())(
+                Compare(CmpOp.Lt, key, Const(random.nextLong(100), PType.Int64))
+              )
+            val k      = 1 + random.nextInt(8)
+            val effort =
+              if random.nextBoolean() then
+                NearestEffort.All
+              else
+                NearestEffort(random.nextDouble(), k, k, k)
+            search(
+              source,
+              column,
+              Seq.fill(dimension)(random.nextGaussian()),
+              settings.metric,
+              k,
+              cond,
+              effort,
+              at
+            )
+          }
+        }
+        .getOrElse(0)
+
+    end searches
 
   end VectorHistory
 
@@ -156,8 +270,55 @@ class VectorIndexesTest extends UniTest:
   end checkChunk
 
   test("should keep every index file right over random histories") {
-    val built = replay(seeds)(VectorHistory(_))((h, at) => checkFiles(h.w, at))
+    val searched = java.util.concurrent.atomic.AtomicInteger()
+    val built    =
+      replay(seeds)(VectorHistory(_)) { (h, at) =>
+        val files = checkFiles(h.w, at)
+        searched.addAndGet(h.searches(at))
+        files
+      }
     (built > 50 * seeds.size) shouldBe true
+    (searched.get > 20 * seeds.size) shouldBe true
+  }
+
+  test("should not filter deleted rows, for which the filter may fail") {
+    val w = newWarehouse()
+    val s = Schema(
+      IndexedSeq(Field("id", PType.Int64), Field("code", PType.Str), Field("v", vectors))
+    )
+    val rows = Seq(
+      Seq(1L, "7", Seq(1.0, 0.0)),
+      Seq(2L, "none", Seq(0.0, 1.0)),
+      Seq(3L, "9", Seq(1.0, 1.0))
+    )
+    w.replace("t", s, batch(s, rows))
+    w.refresh()
+    w.createVectorIndex("t", "v", VectorMetric.Cosine)
+    w.refresh()
+    val query = Seq(0.0, 1.0)
+    val cond  = Compare(
+      CmpOp.Lt,
+      CastExpr(ColRef(1, PType.Str, "code"), PType.Int64),
+      Const(100L, PType.Int64)
+    )
+    def searches(): Unit =
+      search(
+        w.table("t"),
+        "v",
+        query,
+        VectorMetric.Cosine,
+        2,
+        Some(cond),
+        NearestEffort.All,
+        "cast"
+      ) shouldBe true
+    // Both fail while the row is there
+    searches()
+    val updated = batch(s, Seq(Seq(2L, "8", Seq(0.0, 2.0))))
+    w.upsertByKey("t", s, Seq("id"), updated.map(_.select(Array(0))), updated)
+    w.refresh()
+    w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
+    searches()
   }
 
   private def rowsOf(n: Int, from: Int = 0): Seq[Batch] = batch(

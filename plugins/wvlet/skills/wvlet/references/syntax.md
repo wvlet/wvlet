@@ -487,6 +487,8 @@ call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 
 call add_files('events', files: '/data/in/*.mpc1')  -- read MPC1 files in place, matched by column name (file, folder, or glob; local or s3://); never deleted. ignore_extra_columns: true, add_again: true. call remove_files('events', files: '...') takes them out; rewrite_files copies them to Parquet
 call create_text_index('articles', columns: 'title, body')  -- keep a text index (tokenizer: 'words+porter' to choose one); writes keep it up to date. search directly on the table (no where before it) uses it, with the same rows and scores
 call build_text_index('articles')          -- build it for files that lack it (rebuild: true for all); call drop_text_index('articles') removes it
+call create_vector_index('docs', column: 'embedding')  -- keep a vector index (metric: 'euclidean' or 'inner_product' instead of cosine). nearest by that metric uses it, also with where before it, and becomes approximate
+call build_vector_index('docs')            -- as for text; call drop_vector_index('docs') removes it
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)

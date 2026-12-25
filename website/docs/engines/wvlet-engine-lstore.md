@@ -728,6 +728,22 @@ call drop_text_index('articles')                             -- the table has no
 - `call check()` reports a damaged index file; `call build_text_index('articles', rebuild: true)` writes all of them again.
 - These calls can't run inside a `transaction` block.
 
+### Index a vector column {#vector-index}
+
+A vector index speeds up [`nearest`](../syntax/vector-search.md) over a large table, by making its result [approximate](../syntax/vector-search.md#search-a-large-table-through-an-index). It covers one column of arrays of numbers and one metric:
+
+```wvlet
+call create_vector_index('docs', column: 'embedding')                        -- by cosine distance
+call create_vector_index('docs', column: 'embedding', metric: 'euclidean')   -- or 'inner_product'
+call build_vector_index('docs')                                              -- build it for the files that lack it
+call drop_vector_index('docs')                                               -- the table has no vector index any more
+```
+
+- It is built, kept, checked, and deleted as a [text index](#text-index) is: writes and `rewrite_files` build it for their new files, `build_vector_index` for files left out, and with `rebuild: true` for all. A table can have one of each.
+- Files without an index are scanned, so a search never misses new rows.
+- The index takes about one byte per number of each vector: about 850 MB for a million vectors of 768 numbers.
+- A search reads the vectors of its best candidates from the table. That is fastest when the table also has an integer column with many different values, such as an id.
+
 ### Retention and expiry
 
 Every `save to` keeps the table's previous files so older versions stay readable. Without cleanup, a table that a pipeline replaces every hour would keep one copy per run. Expiry deletes the files that no retained version reads:

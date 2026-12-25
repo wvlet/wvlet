@@ -2903,7 +2903,7 @@ class LogWarehouse(
     val files = view.files(id).map(_._2.file)
     val todo  =
       if rebuild then
-        TextIndexLookup.clear()
+        OpenedSegments.clear()
         files.filter(f => !f.isExternal && IndexFiles.pathOf(f.path, settings).isDefined)
       else
         lacking(files, settings)

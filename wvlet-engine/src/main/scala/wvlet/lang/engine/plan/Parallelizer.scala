@@ -1011,6 +1011,8 @@ object Parallelizer:
             m.withChild(r(m.child))
           case n: NearestOp =>
             n.withChild(r(n.child))
+          case n: NearestIndexOp =>
+            n.withChildren(n.children.map(r(_)), runner)
           case w: ReachableOp =>
             // The edges are read in parallel; with `parallel`, the node ids and the searches
             // run as tasks too

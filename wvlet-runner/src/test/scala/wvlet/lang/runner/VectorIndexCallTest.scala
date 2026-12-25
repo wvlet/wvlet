@@ -58,6 +58,57 @@ class VectorIndexCallTest extends UniTest:
     }
   }
 
+  test("should search through the index, and explain it") {
+    withDocs { e =>
+      val search                     = "apply nearest(v, [0.0, 1.0], 2)"
+      def explain(q: String): String =
+        val out = java.io.ByteArrayOutputStream()
+        Console.withOut(out)(e.query(s"explain ${q}"))
+        val plan = out.toString("UTF-8")
+        plan shouldContain "Sort"
+        plan
+      explain(s"from docs\n${search}") shouldNotContain "NearestIndex"
+      call(e, "call create_vector_index('docs', column: 'v')")
+      e.query("from [[3, [0.0, 1.0], 'c']] as t(id, v, title)\nappend to docs")
+      val plan = explain(s"from docs\n${search}")
+      plan shouldContain "NearestIndex(k=2, cosine, 2 dimensions, approximate, effort=0.1"
+      plan shouldContain "index files=2, scanned files=0"
+      Seq("where id < 3", "select id, v as v", "where title != 'c'\nselect v, id").foreach { q =>
+        explain(s"from docs\n${q}\n${search}") shouldContain "NearestIndex"
+      }
+      e.query(s"from docs\nwhere id < 3\n${search}\nselect id, title").rows shouldBe
+        Seq(Seq(2L, "b"), Seq(1L, "a"))
+      e.query(s"from docs\nselect v, id as n\n${search}\nselect n").rows shouldBe
+        Seq(Seq(3L), Seq(2L))
+      // Compared one by one
+      Seq(
+        "apply nearest(v, [0.0, 1.0], 2, exact = true)",
+        "apply nearest(v, [0.0, 1.0], 2, metric = 'euclidean')",
+        "apply nearest(v, [0.0, 1.0], 1001)",
+        "limit 3\napply nearest(v, [0.0, 1.0], 2)",
+        "add v.cosine_distance([0.0, 1.0]) as d\norder by d\nlimit 2"
+      ).foreach(q => explain(s"from docs\n${q}") shouldNotContain "NearestIndex")
+      explain("from docs\napply nearest(v, [0.0, 1.0], 2, effort = 0.5)") shouldContain "effort=0.5"
+      intercept[WvletLangException](e.query("from docs\napply nearest(v, [0.0, 1.0, 0.0], 2)"))
+        .getMessage shouldContain "same dimensions"
+      call(e, "call drop_vector_index('docs')")
+      explain(s"from docs\n${search}") shouldNotContain "NearestIndex"
+    }
+  }
+
+  test("should scan files with vectors of another length") {
+    withDocs { e =>
+      e.query("from [[3, [0.0, 1.0, 0.0], 'new']] as t(id, v, title)\nappend to docs")
+      call(e, "call create_vector_index('docs', column: 'v')")
+      e.query("from docs\nwhere title = 'new'\napply nearest(v, [0.0, 1.0, 0.0], 2)\nselect id")
+        .rows shouldBe Seq(Seq(3L))
+      e.query("from docs\nwhere id < 3\napply nearest(v, [0.0, 1.0], 1)\nselect id").rows shouldBe
+        Seq(Seq(2L))
+      intercept[WvletLangException](e.query("from docs\napply nearest(v, [0.0, 1.0], 1)"))
+        .getMessage shouldContain "same dimensions"
+    }
+  }
+
   test("should explain wrong calls") {
     withDocs { e =>
       Seq(

@@ -460,14 +460,16 @@ enum RuntimePlan:
     * The rows of `child` whose `vector` is nearest to a query vector, nearest first, with their
     * distances in the column `distance`. Which rows they are depends on all rows of `child`, so no
     * filter or limit moves below it. With `parallel`, the tasks of the scan below each keep their
-    * nearest rows ([[wvlet.lang.engine.exec.NearestOp]])
+    * nearest rows ([[wvlet.lang.engine.exec.NearestOp]]). With `index`, a vector index of the table
+    * may tell the rows, approximately ([[wvlet.lang.engine.exec.NearestIndexOp]])
     */
   case Nearest(
       child: RuntimePlan,
       spec: NearestSpec,
       vector: BExpr,
       distance: Column,
-      parallel: Boolean
+      parallel: Boolean,
+      index: Boolean
   )
 
   /**
@@ -527,7 +529,7 @@ enum RuntimePlan:
         child.output ++ columns
       case SearchText(child, _, _, score, _, _, _) =>
         child.output :+ score
-      case Nearest(child, _, _, distance, _) =>
+      case Nearest(child, _, _, distance, _, _) =>
         child.output :+ distance
 
   def children: Seq[RuntimePlan] =
@@ -570,7 +572,7 @@ enum RuntimePlan:
         Seq(child)
       case SearchText(child, _, _, _, _, _, _) =>
         Seq(child)
-      case Nearest(child, _, _, _, _) =>
+      case Nearest(child, _, _, _, _, _) =>
         Seq(child)
 
   /**
@@ -737,7 +739,7 @@ enum RuntimePlan:
         s"TableFunction[${fn.name}](${args.mkString(", ")})"
       case SearchText(_, spec, _, _, _, _, _) =>
         s"SearchText(${spec.display})"
-      case Nearest(_, spec, vector, _, _) =>
+      case Nearest(_, spec, vector, _, _, _) =>
         s"Nearest(${vector}, ${spec.display})"
 
 end RuntimePlan

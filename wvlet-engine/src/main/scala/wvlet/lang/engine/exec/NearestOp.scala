@@ -24,8 +24,15 @@ import wvlet.lang.model.plan.NearestMetric
   *   the query vector, or null, which is near nothing
   * @param k
   *   the number of rows to return
+  * @param effort
+  *   the part of the clusters of a vector index to visit at least; None for the default
   */
-case class NearestSpec(query: FlatDoubles, metric: NearestMetric, k: Long):
+case class NearestSpec(
+    query: FlatDoubles,
+    metric: NearestMetric,
+    k: Long,
+    effort: Option[Double] = None
+):
   /** The distances of `vectors` to the query, NULL for a NULL vector */
   def distances(vectors: Vec, n: Int): Vec =
     val queries = ObjVec(PType.ListT(PType.Float64), Array.fill[AnyRef](n)(query), null)

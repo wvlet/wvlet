@@ -351,6 +351,13 @@ enum Optimization(val name: String):
     */
   case ParallelNearest extends Optimization("parallel_nearest")
 
+  /**
+    * `nearest` over an L-Store table with a vector index of the column and metric searches the
+    * index of the files that have one, which may miss some of the nearest rows. Off, or with
+    * `exact = true`, it compares all rows ([[wvlet.lang.engine.exec.NearestIndexOp]])
+    */
+  case NearestVectorIndex extends Optimization("nearest_vector_index")
+
   // --- Logical passes over the runtime plan (`Optimizer`) --------------------------------------
 
   /** `(a and b) or (a and c)` => `a and (b or c)` */

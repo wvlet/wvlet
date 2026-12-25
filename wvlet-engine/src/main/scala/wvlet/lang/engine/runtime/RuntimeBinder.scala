@@ -431,10 +431,11 @@ class RuntimeBinder(planner: Planner):
             )
     RuntimePlan.Nearest(
       in,
-      NearestSpec(query, n.metric, k),
+      NearestSpec(query, n.metric, k, n.effort),
       BExpr.of(vector, in.output),
       newColumn(Field(Nearest.distanceColumn, PType.Float64)),
-      planner.enabled(Optimization.ParallelNearest)
+      planner.enabled(Optimization.ParallelNearest),
+      !n.exact && planner.enabled(Optimization.NearestVectorIndex)
     )
 
   end nearest

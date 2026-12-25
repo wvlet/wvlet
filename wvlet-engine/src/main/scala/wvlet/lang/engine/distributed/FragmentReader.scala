@@ -485,9 +485,10 @@ private[distributed] class FragmentReader(
             .getOrElse(
               throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown nearest metric ${metric}")
             ),
-          long()
+          long(),
+          opt(double())
         )
-        P.Nearest(child, spec, bexpr(), column(), bool())
+        P.Nearest(child, spec, bexpr(), column(), bool(), bool())
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown plan node tag ${tag}")
     end match

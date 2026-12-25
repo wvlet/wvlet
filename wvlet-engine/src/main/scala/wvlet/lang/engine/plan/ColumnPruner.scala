@@ -222,6 +222,12 @@ object ColumnPruner:
           keep :+ last
         )
 
+      case n: NearestIndexOp =>
+        val last     = n.schema.size - 1
+        val keep     = required.filter(_ < last)
+        val children = n.children.map(c => prune(c, keep :+ last)._1)
+        (n.withColumns(keep, children), keep :+ last)
+
       case n: NearestOp =>
         // The last column is the distance, which the child doesn't have
         val last = n.schema.size - 1

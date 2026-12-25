@@ -17,6 +17,7 @@ import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -901,17 +902,84 @@ object Lowering:
             )
             SearchScoreOp(matches, spec, statistics, p.schema, top)
           }
-        case Nearest(child, spec, vector, distance, parallel) =>
-          val rows = NearestOp(
-            lower(child),
-            spec,
-            expr(vector, positions(child)),
-            child.output.indices.toArray,
-            parallel,
-            distance.toField
-          )
-          val key = ColRef(rows.schema.size - 1, PType.Float64, distance.name)
+        case n @ Nearest(child, spec, _, distance, _, _) =>
+          val rows = nearestByIndex(n).getOrElse(exactNearest(n, lower(child)))
+          val key  = ColRef(rows.schema.size - 1, PType.Float64, distance.name)
           SortOp(rows, Seq(SortKey(key, ascending = true, nullsFirst = false)), Some(spec.k))
+
+    private def exactNearest(n: Nearest, input: Operator): NearestOp = NearestOp(
+      input,
+      n.spec,
+      expr(n.vector, positions(n.child)),
+      n.child.output.indices.toArray,
+      n.parallel,
+      n.distance.toField
+    )
+
+    /** `n` over a scan, or a filter of one, of an L-Store table with a vector index */
+    private def nearestByIndex(n: Nearest): Option[Operator] =
+      // The scan, its filter, and which of its column ids an id of `p` is
+      def trace(p: RuntimePlan): Option[(Scan, Option[BExpr], Int => Option[Int])] =
+        p match
+          case s: Scan =>
+            Some((s, None, Some(_)))
+          case Filter(s: Scan, cond, _) =>
+            Some((s, Some(cond), Some(_)))
+          case Project(child, exprs, columns) =>
+            trace(child).map { (s, cond, idOf) =>
+              (
+                s,
+                cond,
+                id =>
+                  columns.indexWhere(_.id.value == id) match
+                    case -1 =>
+                      None
+                    case i =>
+                      exprs(i).expr match
+                        case c: ColRef =>
+                          idOf(c.index)
+                        case _ =>
+                          None
+              )
+            }
+          case _ =>
+            None
+      // `p` over other files of the same table
+      def over(p: RuntimePlan, source: TableSource): RuntimePlan =
+        p match
+          case s: Scan =>
+            s.copy(source = source)
+          case f: Filter =>
+            f.copy(child = over(f.child, source))
+          case x: Project =>
+            x.copy(child = over(x.child, source))
+          case other =>
+            other
+      if !n.index then
+        None
+      else
+        for
+          (s, cond, idOf) <- trace(n.child)
+          if s.source.isInstanceOf[WarehouseTable]
+          pos = positions(s)
+          ids = n.child.output.map(_.id.value)
+          case vector: ColRef <- Some(n.vector.expr)
+          id <- idOf(vector.index)
+          columns = ids.flatMap(idOf(_)).map(pos(_))
+          if columns.size == ids.size
+          case scan: ScanOp <- Some(lower(s))
+          op <-
+            NearestIndexOp.of(
+              scan,
+              cond.map(expr(_, pos, compiled = true)),
+              pos(id),
+              columns.toArray,
+              n.spec,
+              n.distance.toField
+            )(source => exactNearest(n, lower(over(n.child, source))))
+        yield op
+
+    end nearestByIndex
 
     /** The search with `topK` whose score decides first in the sort, highest first */
     private def topScores(child: RuntimePlan, keys: Seq[OrderKey]): Option[SearchText] =
