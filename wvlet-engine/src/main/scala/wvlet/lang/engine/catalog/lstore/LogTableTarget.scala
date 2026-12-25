@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.distributed.*
 import wvlet.lang.engine.vector.*
@@ -24,13 +25,14 @@ import wvlet.lang.lstore.CommitResult
 
 /**
   * A write of the rows of table `key`, with the columns of `schema`: added to it when `append`, or
-  * else all of its rows, with `properties` set
+  * else all of its rows, with `properties` set. With `mustBeNew`, it only creates the table
   */
 private[lstore] case class LogTableWrite(
     key: String,
     schema: Schema,
     append: Boolean,
-    properties: Map[String, String]
+    properties: Map[String, String],
+    mustBeNew: Boolean = false
 )
 
 /**
@@ -41,14 +43,17 @@ private[lstore] case class LogTableLayout(folder: String, columns: IndexedSeq[(I
 
 /**
   * An L-Store table that the tasks of a query write files to, committed as the one transaction
-  * `writeId` (`design/distributed.md`, L-Store tables)
+  * `writeId` (`design/distributed.md`, L-Store tables). `reads` gives the table versions the query
+  * read, once it ran
   */
 class LogTableTarget(
     warehouse: LogWarehouse,
     key: String,
     writeId: String,
     append: Boolean,
-    properties: Map[String, String] = Map.empty
+    properties: Map[String, String] = Map.empty,
+    mustBeNew: Boolean = false,
+    reads: () => Seq[TableRead] = () => Nil
 ) extends TableTarget:
   private val catalog                                          = warehouse.catalog
   private var planned: Option[(LogTableWrite, LogTableLayout)] = None
@@ -58,7 +63,7 @@ class LogTableTarget(
   private var committed = Option.empty[Long]
 
   def sink(schema: Schema, sources: IndexedSeq[Int]): WriteSink =
-    val write       = LogTableWrite(key, schema, append, properties)
+    val write       = LogTableWrite(key, schema, append, properties, mustBeNew)
     val (layout, _) = warehouse.stageWrite(StagedChanges.trial(catalog, writeId), write)
     planned = Some((write, layout))
     WriteSink(
@@ -86,7 +91,7 @@ class LogTableTarget(
       val tx = StagedChanges.at(catalog, writeId, base)
       try
         val (write, layout) = planned.get
-        val (now, addFiles) = warehouse.stageWrite(tx, write)
+        val (now, addFiles) = warehouse.stageWrite(tx, write, reads())
         if now != layout then
           throw StatusCode
             .COMMIT_CONFLICT

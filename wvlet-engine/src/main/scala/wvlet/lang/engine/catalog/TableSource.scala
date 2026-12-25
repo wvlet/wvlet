@@ -2973,13 +2973,16 @@ class EngineCatalog:
     * A copy of this catalog, with the same naming, where `source` replaces the table of its name:
     * for running a query over one part of a table
     */
-  def overlay(source: TableSource): EngineCatalog =
+  def overlay(source: TableSource): EngineCatalog = overlay(source.name, source)
+
+  /** [[overlay]] with `source` under `name`, whatever its own name is */
+  def overlay(name: String, source: TableSource): EngineCatalog =
     val c = EngineCatalog()
     tables.synchronized(c.tables ++= tables)
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns
-    c.register(source)
+    c.tables(name.toLowerCase) = source
     c
 
   /**

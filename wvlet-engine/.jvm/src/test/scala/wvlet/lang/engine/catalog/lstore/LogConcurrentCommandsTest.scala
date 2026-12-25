@@ -28,6 +28,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.ViewSource
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.model.DataType.NamedType
@@ -508,6 +509,191 @@ class LogConcurrentCommandsTest extends UniTest:
     val e = intercept[WvletLangException](w.restoreTable("t", Some(1), None))
     e.statusCode shouldBe StatusCode.VERSION_EXPIRED
     e.getMessage shouldContain "whose log has expired"
+  }
+
+  // The queries of the tests below read `t` in the version registered when they start
+  private def writing(w: LogWarehouse)(run: TableWriter => TableSource): Unit =
+    val engine = WvletEngine()
+    w.tables.foreach(engine.catalog.register)
+    engine.catalog.register(MemTable("src", schema, batches(5L -> 50L)))
+    engine.catalog.register(ViewSource("seen", schema, scan("t")))
+    run(TableWriter(engine, n => Option.when(n != "src")(w)))
+    ()
+
+  private val key                   = UnquotedIdentifier("k", NoSpan)
+  private def longLit(n: Long)      = LongLiteral(n, n.toString, NoSpan)
+  private def inTable(name: String) = InRelation(key, keysOf(scan(name)), NoSpan)
+  private def keysOf(r: Relation)   = Project(r, List(SingleColumn(key, key, NoSpan)), NoSpan)
+
+  private def isConflict(e: Throwable): Unit =
+    e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+
+  for (how, query) <- Seq[(String, () => Relation)](
+      "its table"        -> (() => scan("t")),
+      "a view of it"     -> (() => scan("seen")),
+      "it in a subquery" -> (() => Filter(scan("t"), inTable("t"), NoSpan))
+    )
+  do
+    test(s"should not lose a concurrent append in a save that reads ${how}") {
+      var conflicts = 0
+      interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
+        writing(w)(_.saveTo("t", query()))
+      )(_.append("t", schema, batches(2L -> 20L))) { (w, failure) =>
+        contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L)
+        failure.foreach { e =>
+          conflicts += 1
+          isConflict(e)
+        }
+      }
+      conflicts > 0 shouldBe true
+    }
+
+  test("should notice a target that only a subquery's filter reads") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
+      writing(w)(_.saveTo("t", Filter(scan("src"), Not(inTable("t"), NoSpan), NoSpan)))
+    )(_.append("t", schema, batches(5L -> 51L))) { (w, failure) =>
+      val rows = contentOf(w.table("t"))
+      failure match
+        case Some(e) =>
+          isConflict(e)
+          rows shouldBe Seq(1L -> 10L, 5L -> 51L)
+        case None =>
+          // The append came after the save
+          rows shouldBe Seq(5L -> 50L, 5L -> 51L)
+    }
+  }
+
+  test("should fail a save whose table another command replaced by one of the same name") {
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
+      writing(w)(_.saveTo("t", scan("t")))
+    ) { w =>
+      w.drop("t")
+      w.replace("t", schema, batches(7L -> 70L))
+      ()
+    } { (w, failure) =>
+      failure.foreach(isConflict)
+      contentOf(w.table("t")) shouldBe Seq(7L -> 70L)
+    }
+  }
+
+  test("should replace whatever is there in a save that doesn't read its table") {
+    // The other command commits while the save's query runs, before the save opens its transaction
+    val db = Database(_.replace("t", schema, batches(1L -> 10L)))
+    writing(db.first) { writer =>
+      db.second.append("t", schema, batches(2L -> 20L))
+      writer.saveTo("t", scan("src"))
+    }
+    contentOf(db.reopened().table("t")) shouldBe Seq(5L -> 50L)
+  }
+
+  test("should not overwrite a concurrent update in a keyed append that reads its table") {
+    // Adds 1 to the value of every row
+    val next = Project(
+      scan("t"),
+      List(
+        SingleColumn(key, key, NoSpan),
+        SingleColumn(
+          UnquotedIdentifier("v", NoSpan),
+          ArithmeticBinaryExpr(
+            BinaryExprType.Add,
+            UnquotedIdentifier("v", NoSpan),
+            longLit(1),
+            NoSpan
+          ),
+          NoSpan
+        )
+      ),
+      NoSpan
+    )
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
+      writing(w)(_.appendTo("t", next, keys = Seq("k")))
+    )(upsert(_, 1, 100)) { (w, failure) =>
+      val rows = contentOf(w.table("t"))
+      failure match
+        case Some(e) =>
+          isConflict(e)
+          rows shouldBe Seq(1L -> 100L)
+        case None =>
+          Seq(Seq(1L -> 100L), Seq(1L -> 101L)) shouldContain rows
+    }
+  }
+
+  // Runs `command`, which makes table `n`, while the other process makes it. `check` also takes
+  // whether the other one did
+  private def racingToMake(command: TableWriter => TableSource)(
+      check: (Seq[(Long, Long)], Option[Throwable], Boolean) => Unit
+  ): Unit =
+    var made = false
+    interrupted(_ => ())(w => writing(w)(command)) { w =>
+      w.createWith("n", schema, batches(2L -> 20L))
+      made = true
+    } { (w, failure) =>
+      check(contentOf(w.table("n")), failure, made)
+      made = false
+    }
+
+  test("should not take over a table made meanwhile in an append to a new name") {
+    racingToMake(_.appendTo("n", scan("src"))) { (rows, failure, made) =>
+      failure.foreach(isConflict)
+      failure.isDefined shouldBe made
+      rows shouldBe
+        Seq(
+          if made then
+            2L -> 20L
+          else
+            5L -> 50L
+        )
+    }
+  }
+
+  test("should keep a table made meanwhile in a save if not exists") {
+    racingToMake(_.saveTo("n", scan("src"), ifNotExists = true)) { (rows, failure, made) =>
+      failure shouldBe None
+      rows shouldBe
+        Seq(
+          if made then
+            2L -> 20L
+          else
+            5L -> 50L
+        )
+    }
+  }
+
+  test("should delete by a subquery over every file of the table itself") {
+    val db = Database { w =>
+      w.replace("t", schema, batches(1L -> 2L))
+      w.append("t", schema, batches(2L -> 9L))
+      ()
+    }
+    // Rows whose key is a value of another row, which is in another file
+    val values = Project(
+      scan("t"),
+      List(SingleColumn(key, UnquotedIdentifier("v", NoSpan), NoSpan)),
+      NoSpan
+    )
+    writing(db.first)(_.delete("t", Filter(scan("t"), InRelation(key, values, NoSpan), NoSpan)))
+    contentOf(db.reopened().table("t")) shouldBe Seq(1L -> 2L)
+  }
+
+  test("should not delete a row that the subquery of the delete didn't see") {
+    // Deletes the row of key 1, and the rows that aren't in the table itself, so no other one
+    val gone = Or(Eq(key, longLit(1), NoSpan), Not(inTable("t"), NoSpan), NoSpan)
+    interrupted { w =>
+      w.replace("t", schema, batches(1L -> 10L))
+      w.append("t", schema, batches(2L -> 20L))
+      ()
+    }(w => writing(w)(_.delete("t", Filter(scan("t"), gone, NoSpan))))(
+      _.append("t", schema, batches(3L -> 30L))
+    ) { (w, failure) =>
+      failure.foreach(isConflict)
+      val kept = Seq(2L -> 20L, 3L -> 30L)
+      contentOf(w.table("t")) shouldBe (
+        if failure.isEmpty then
+          kept
+        else
+          (1L -> 10L) +: kept
+      )
+    }
   }
 
 end LogConcurrentCommandsTest

@@ -18,6 +18,7 @@ import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.catalog.WarehousePart
@@ -421,7 +422,8 @@ class DeletedLogTable(
     whole: Option[DeletedLogTable] = None,
     parallelOpen: Boolean = false,
     mergedKeys: Boolean = true,
-    hiddenRows: Boolean = true
+    hiddenRows: Boolean = true,
+    override val read: Option[TableRead] = None
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
@@ -476,7 +478,8 @@ class DeletedLogTable(
     whole,
     parallelOpen,
     mergedKeys,
-    hiddenRows
+    hiddenRows,
+    read
   )
 
   private lazy val withoutFileScans: DeletedLogTable = like(fileScans = false)

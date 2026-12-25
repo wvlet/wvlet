@@ -108,7 +108,8 @@ class WvletEngine(
     val spillThreshold: Option[Long] = None,
     val spillDirectory: Option[String] = None,
     val s3: S3Settings = S3Settings.default,
-    val binaryAsString: Boolean = false
+    val binaryAsString: Boolean = false,
+    tableListener: TableSource => Unit = _ => ()
 ) extends LogSupport:
 
   private class DefaultResolver(using ctx: Context) extends SourceResolver:
@@ -317,7 +318,8 @@ class WvletEngine(
     catalog,
     DefaultResolver(),
     optimizer,
-    accelerator
+    accelerator,
+    tableListener = tableListener
   )
 
   /**
@@ -388,7 +390,8 @@ class WvletEngine(
       spillThreshold: Option[Long] = spillThreshold,
       spillDirectory: Option[String] = spillDirectory,
       s3: S3Settings = s3,
-      binaryAsString: Boolean = binaryAsString
+      binaryAsString: Boolean = binaryAsString,
+      tableListener: TableSource => Unit = tableListener
   ): WvletEngine = WvletEngine(
     catalog,
     baseDir,
@@ -399,11 +402,20 @@ class WvletEngine(
     spillThreshold,
     spillDirectory,
     s3,
-    binaryAsString
+    binaryAsString,
+    tableListener
   )
 
   /** An engine running only the given planner optimizations, over the same catalog and folder */
   def withOptimizer(o: OptimizerOptions): WvletEngine = copy(optimizer = o)
+
+  /**
+    * An engine that calls `f` with each catalog table a query reads, as its plan is made: after its
+    * views and models are in place, and from any thread
+    */
+  private[engine] def withTableListener(f: TableSource => Unit): WvletEngine = copy(tableListener =
+    f
+  )
 
   /** An engine over another catalog, resolving files against the same folder */
   def withCatalog(c: EngineCatalog): WvletEngine = copy(catalog = c)

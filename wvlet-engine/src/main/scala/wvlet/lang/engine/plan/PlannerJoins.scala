@@ -153,13 +153,7 @@ trait PlannerJoins:
     visit(e)
     found
 
-  private[engine] def hasSubquery(e: Expression): Boolean =
-    var found = false
-    e.traverseExpressions {
-      case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
-        found = true
-    }
-    found
+  private[engine] def hasSubquery(e: Expression): Boolean = Planner.hasSubquery(e)
 
   /** Whether a condition over the inputs of a join tree (by schema) references input i */
   private[engine] def referencesInput(c: Expression, inputs: List[Schema], i: Int): Boolean =
