@@ -20,8 +20,11 @@ import wvlet.lang.engine.catalog.lstore.Expiry
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.catalog.lstore.RewriteOptions
+import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TableRewrite
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.Bytes
@@ -47,11 +50,14 @@ import scala.util.control.NonFatal
   * The mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the
   * next cut reads.
   *
+  * The files a cut adds get their text index segments after it, on the same thread as the
+  * compactions ([[buildIndexes]]); until then, searches scan them.
+  *
   * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
   * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
   * and a cut built from an older version is still exact (`WvletFormal/Oltp/Mirror.lean`).
   *
-  * [[close]] stops the compaction thread.
+  * [[close]] stops the thread of the compactions and index builds.
   */
 class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: MirrorConfig)
     extends AutoCloseable
@@ -61,13 +67,21 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   private val readsKey = OltpMirror.readsKey(config.sourceId)
 
-  // Background compactions commit through their own warehouse, so they never stage into the
-  // transaction block of a cut running at the same time
+  // Background compactions and index builds work through their own warehouse: a compaction must not
+  // stage into the transaction block of a cut running at the same time, and a build does nothing
+  // while its warehouse has a block open
   private lazy val compactionWarehouse = warehouse.sibling()
   private val compactionLock           = Object()
   private var compactor                = Option.empty[ExecutorService]
   private var compactionQueued         = false
   private var closed                   = false
+  @volatile
+  private var indexesChecked = false
+
+  /** Whether the thread of the compactions and index builds was started */
+  private[mirror] def isBackgroundStarted: Boolean = compactionLock.synchronized(
+    compactor.isDefined
+  )
 
   // Called with each background compaction that rewrote files and its time in milliseconds
   @volatile
@@ -125,6 +139,28 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     * each moves the pin, so a restart resumes from the last one.
     */
   def cutAt(to: Long): Option[Long] =
+    var landed = false
+    val result =
+      try
+        cutsTo(to) {
+          landed = true
+        }
+      catch
+        case NonFatal(e) if landed =>
+          // The earlier commits of a catch-up stay
+          try
+            afterCuts(landed)
+          catch
+            case NonFatal(d) =>
+              e.addSuppressed(d)
+          throw e
+    afterCuts(landed)
+    result
+
+  end cutAt
+
+  // Commits the cuts up to `to`, and calls `onLanded` after each
+  private def cutsTo(to: Long)(onLanded: => Unit): Option[Long] =
     var attempt = 0
     var result  = Option.empty[Long]
     var done    = false
@@ -137,6 +173,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         // A try whose result was unknown may have landed
         if attempt > 0 then
           result = Some(to)
+          onLanded
           store.pin(pinName, to)
         done = true
       else
@@ -154,6 +191,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         landed match
           case Some(v) =>
             result = Some(v)
+            onLanded
             store.pin(pinName, v)
             attempt = 0
             done = v >= to
@@ -168,15 +206,21 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                 )
       end if
     end while
-    // Once per call, so a catch-up of several cuts compacts once
-    if result.isDefined && config.compactAt.isDefined then
+    result
+
+  end cutsTo
+
+  // Compacts and builds indexes once per call, so once for a catch-up of several cuts. The first
+  // call builds indexes even if no cut landed: a stop may have come between a cut and its build
+  private def afterCuts(landed: Boolean): Unit =
+    val build = (landed || !indexesChecked) && indexedTables(warehouse).nonEmpty
+    indexesChecked = true
+    if build || landed && config.compactAt.isDefined then
       if config.backgroundCompaction then
         scheduleCompaction()
       else
         compactIfDue()
-    result
-
-  end cutAt
+        buildIndexes()
 
   /**
     * Commits the changes after `from` up to `to` as one batch: a delete file of the changed keys
@@ -305,8 +349,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       batches(t, upserts)
     )
 
-  // Queues a compaction on the subscriber's thread unless one is queued already. A cut that lands
-  // while one runs queues the next, so at most one runs and one waits
+  // Queues a compaction and the index builds after it on the subscriber's thread, unless they are
+  // queued already. A cut that lands while they run queues the next, so at most one run is in
+  // progress and one waits
   private def scheduleCompaction(): Unit = compactionLock.synchronized {
     if !closed && !compactionQueued then
       compactionQueued = true
@@ -333,6 +378,14 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
           catch
             case NonFatal(e) =>
               warn(s"The compaction of the mirror of ${config.sourceId} failed: ${e.getMessage}")
+          // After the compaction, so that no segment is built for files it merges
+          try
+            buildIndexes(compactionWarehouse)
+          catch
+            case NonFatal(e) =>
+              warn(
+                s"Building the indexes of the mirror of ${config.sourceId} failed: ${e.getMessage}"
+              )
       }
   }
 
@@ -345,7 +398,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     refresh()
     warehouse.catalog.expire(now = now)
 
-  /** Waits until the compactions scheduled before this call have finished */
+  /** Waits until the compactions and index builds scheduled before this call have finished */
   def awaitCompaction(): Unit = compactionLock
     .synchronized(compactor)
     .foreach { e =>
@@ -353,11 +406,14 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         e.submit((() => ()): Runnable).get()
       catch
         case _: java.util.concurrent.RejectedExecutionException =>
-          // Closed: close() waits for the running compaction
+          // Closed: close() waits for the running work
           ()
     }
 
-  /** Stops the compaction thread, after the running compaction finishes */
+  /**
+    * Stops the thread of the compactions and index builds, after the running ones finish. Segments
+    * that were still to be built are built after the first [[cut]] of the next subscriber
+    */
   override def close(): Unit =
     val e = compactionLock.synchronized {
       closed = true
@@ -366,7 +422,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     e.foreach { e =>
       e.shutdown()
       while !e.awaitTermination(1, TimeUnit.MINUTES) do
-        warn(s"Waiting for the compaction of the mirror of ${config.sourceId} to finish")
+        warn(
+          s"Waiting for the compaction or index build of the mirror of ${config.sourceId} to finish"
+        )
     }
 
   /**
@@ -390,7 +448,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               Option
                 .when(deleted > 0 && deleted > at * view.files(id).map(_._2.file.rows).sum) {
                   try
-                    Some(w.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0)))
+                    Some(
+                      w.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0), optimizer)
+                    )
                   catch
                     case NonFatal(e) =>
                       warn(s"The compaction of mirrored table ${t.name} failed: ${e.getMessage}")
@@ -400,6 +460,31 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
             }
         }
     }
+
+  private[mirror] def optimizer: OptimizerOptions = OptimizerOptions.fromSystem()
+
+  // The mirrored tables that declare an index whose segments are built after cuts
+  private def indexedTables(w: LogWarehouse): Seq[MirrorTable] =
+    val view    = w.catalog.latest
+    val indexed = config
+      .tables
+      .filter(t =>
+        view
+          .tableNamed(t.name)
+          .exists((_, row) => TableIndex.all.exists(_.declared(row.properties).isDefined))
+      )
+    if indexed.nonEmpty && optimizer.isEnabled(Optimization.LogTextIndexBuild) then
+      indexed
+    else
+      Nil
+
+  /**
+    * Builds the index segments that the mirrored tables' files lack. A failure only warns: a file
+    * without a segment is scanned
+    */
+  private[mirror] def buildIndexes(w: LogWarehouse = warehouse): Unit = indexedTables(w).foreach(
+    t => w.buildIndexesOfNewFiles(t.name, optimizer)
+  )
 
   // A copy-on-write keyed rewrite: the files that hold a changed key are rewritten without the
   // key's old row, and the changed keys that still exist are added

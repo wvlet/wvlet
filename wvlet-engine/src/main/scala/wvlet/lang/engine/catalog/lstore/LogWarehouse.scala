@@ -2628,8 +2628,10 @@ class LogWarehouse(
     * Builds the index of `kind` of table `key`, if it has one, for the files that a write just
     * added, outside a transaction block (the `log_text_index_build` toggle). It looks from the
     * newest file back, and stops once it finds [[LogWarehouse.IndexLookback]] files that have a
-    * segment, so a write to a table of many files asks for few of them. Returns the number of files
-    * built
+    * segment, so a write to a table of many files asks for few of them. It builds from the oldest
+    * of them on, and goes on after a file that fails, so that a build that stops leaves no gap
+    * behind newer files, where the next one wouldn't look. Fails at the end if a file did. Returns
+    * the number of files built
     */
   def buildNewIndex(kind: TableIndex, key: String): Int =
     if inTransaction then
@@ -2657,7 +2659,22 @@ class LogWarehouse(
               .flatten
           f <- found
         yield (f, settings)
-      todo.foreach((f, s) => kind.build(catalog.database, f, absolute(f.path), s))
+      var failed = Option.empty[Throwable]
+      todo
+        .reverseIterator
+        .foreach { (f, s) =>
+          try
+            kind.build(catalog.database, f, absolute(f.path), s)
+          catch
+            case NonFatal(e) =>
+              failed match
+                case Some(first) =>
+                  if first ne e then
+                    first.addSuppressed(e)
+                case None =>
+                  failed = Some(e)
+        }
+      failed.foreach(throw _)
       todo.size
 
   /**
