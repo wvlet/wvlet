@@ -21,6 +21,7 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.IcebergRead
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.ManagedTable
@@ -274,8 +275,17 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       }
       reopenFolders()
     else
-      val result = engine.execute(query)
-      DataFileWriter.write(path, unqualified(result.schema), written(result.batches), options)
+      // The query may read the table by a name that was registered before others changed it
+      if IcebergWriter.isTable(path) then
+        reopenFolders()
+      val (result, reads) = executeWithReads(query, engine)
+      DataFileWriter.write(
+        path,
+        unqualified(result.schema),
+        written(result.batches),
+        options,
+        reads
+      )
       if IcebergWriter.isTable(path) then
         reopenFolders()
       else
@@ -422,8 +432,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         .batches
         .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
       val spec = declaredSpec(table)
+      // Before the scan, as it is the version whose rows are checked
+      val checked = Option.when(spec.exists(_.uniqueKeys.nonEmpty))(table.read).flatten.toSeq
       checkConstraints(path, schema, existingForKeys(spec, table) ++ added, added, spec)
-      IcebergWriter.append(path, schema, written(added))
+      IcebergWriter.append(path, schema, written(added), checked)
     else if !SourceIO.existsFile(path) then
       DataFileWriter.write(path, unqualified(result.schema), written(result.batches))
     else
@@ -491,7 +503,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       forgetSpec(name)
       register(table)
 
-  // The versions of warehouse tables that queries on `on` read, recorded as they are planned
+  // The versions of warehouse and Iceberg tables that queries on `on` read, recorded as they are planned
   private class Reads(on: WvletEngine):
     private var seen = Vector.empty[TableRead]
 
@@ -500,6 +512,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         synchronized(seen ++= t.read)
       case t: HostedTable =>
         synchronized(seen :+= t.read)
+      // A folder read by its path, or one that the profile names
+      case p: ParquetSource if !p.isRemote && !p.isSingleFile && p.files.isEmpty =>
+        synchronized(seen ++= IcebergRead.ofFolder(p.path))
       case _ =>
     }
 

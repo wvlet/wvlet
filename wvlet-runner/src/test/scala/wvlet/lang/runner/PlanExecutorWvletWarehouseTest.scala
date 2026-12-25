@@ -383,6 +383,39 @@ class PlanExecutorWvletWarehouseTest extends WarehouseCases("warehouse"):
 
   end for
 
+  test("save a folder to itself again and again, with the rows and columns others add") {
+    val w     = newWarehouse()
+    val path  = s"'${w}/main/t'"
+    val saves = Seq(
+      s"from ${path}\nsave to ${path} with format: 'iceberg'",
+      s"from t\nsave to ${path} with format: 'iceberg'",
+      s"from ${path}\nsave to t"
+    )
+    run(w, "from [[1, 'a']] as t(id, name)\nsave to t")
+    inSession(w) { q =>
+      saves.foreach(q)
+      run(
+        w,
+        "reshape t { add extra: int }\nappend to t { from [[2, 'b', 20]] as s(id, name, extra) }"
+      )
+      saves.foreach(q)
+      saves.foreach { save =>
+        run(w, "append to t { from [[3, 'c', 30]] as s(id, name, extra) }")
+        q(save)
+        run(w, "from t\nwhere id = 3\ndelete")
+        q(save)
+      }
+      q(s"from ${path}\nadd id + 1 as next\nsave to ${path} with format: 'iceberg'")
+    }
+    run(
+      w,
+      """from t
+        |order by id
+        |test _.columns should be ['id', 'name', 'extra', 'next']
+        |test _.rows should be [[1, 'a', null, 2], [2, 'b', 20, 3]]""".stripMargin
+    )
+  }
+
   test("append without the constraints another session dropped") {
     val w = newWarehouse()
     run(

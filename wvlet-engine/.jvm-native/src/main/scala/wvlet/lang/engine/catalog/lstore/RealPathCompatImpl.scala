@@ -16,7 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import java.io.IOException
 import java.nio.file.Paths
 
-private[lstore] trait RealPathCompatImpl extends RealPathCompat:
+private[catalog] trait RealPathCompatImpl extends RealPathCompat:
   override def realPath(path: String): Option[String] =
     try
       Some(Paths.get(path).toRealPath().toString)

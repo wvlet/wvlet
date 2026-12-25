@@ -327,6 +327,108 @@ class IcebergConcurrentCommandsTest extends UniTest:
     contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
   }
 
+  /** Runs `query` with `other` committing once a scan of `src`, which it joins, starts */
+  private def saveDuring(root: String, other: IcebergWarehouse => Any)(
+      save: TableWriter => Any
+  ): Unit =
+    var pending = true
+    val engine  = WvletEngine()
+    engine
+      .catalog
+      .register(
+        new MemTable("src", schema, batches(9L -> 90L)):
+          override def scan(spec: ScanSpec): Iterator[Batch] =
+            if pending then
+              pending = false
+              other(IcebergWarehouse(root))
+            super.scan(spec)
+      )
+    val w = IcebergWarehouse(root)
+    w.tables.foreach(engine.catalog.register)
+    save(TableWriter(engine, _ => Some(w)))
+
+  // The rows of `left`, then those of `src`, whose scan starts after that of `left`
+  private def withSrc(left: Relation): Relation = Concat(left, scan("src"), NoSpan)
+
+  private def folder(path: String): Relation = FileRef(SingleQuoteString(path, NoSpan), NoSpan)
+
+  for
+    (change, other)      <- others
+    (names, query, save) <-
+      Seq[(String, String => Relation, (TableWriter, String, Relation) => Any)](
+        (
+          "a folder path to itself",
+          folder(_),
+          (tw, path, q) => tw.saveToFile(path, q, Map("format" -> "iceberg"))
+        ),
+        (
+          "a folder path to itself, named in two ways",
+          path => folder(s"${path}/../t/"),
+          (tw, path, q) => tw.saveToFile(path, q, Map("format" -> "iceberg"))
+        ),
+        (
+          "a table to its folder path",
+          _ => scan("t"),
+          (tw, path, q) => tw.saveToFile(path, q, Map("format" -> "iceberg"))
+        ),
+        ("a folder path to its table", folder(_), (tw, _, q) => tw.saveTo("t", q))
+      )
+  do
+    test(s"should keep the rows of ${change} during a save of ${names}") {
+      val root = newRoot()
+      IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))
+      var after = Seq.empty[Seq[Any]]
+      val e     = intercept[WvletLangException] {
+        saveDuring(
+          root,
+          { o =>
+            other(o)
+            after = contentOf(root)
+          }
+        )(tw =>
+          save(
+            tw,
+            IcebergWarehouse(root).pathOf("t"),
+            withSrc(query(IcebergWarehouse(root).pathOf("t")))
+          )
+        )
+      }
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      contentOf(root) shouldBe after
+    }
+
+  end for
+
+  test("should not add a key by path that another command added after the check") {
+    val root = newRoot()
+    val w    = IcebergWarehouse(root)
+    val spec = TableWriter.TableSpec(
+      Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64)),
+      Seq(Seq("k"))
+    )
+    writerOf(w).createTable("t", spec)
+    val path  = w.pathOf("t")
+    val reads = w.table("t").read.toSeq
+    w.append("t", schema, batches(1L -> 10L))
+    val e = intercept[WvletLangException] {
+      IcebergWriter.append(path, schema, batches(1L -> 11L), reads)
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    contentOf(root) shouldBe Seq(Seq(1L, 10L))
+    IcebergWriter.append(path, schema, batches(2L -> 20L), w.table("t").read.toSeq)
+    contentOf(root) shouldBe Seq(Seq(1L, 10L), Seq(2L, 20L))
+  }
+
+  test("should replace a folder that the query didn't read, whatever it holds") {
+    val root = newRoot()
+    IcebergWarehouse(root).replace("t", schema, batches(1L -> 10L))
+    val path = IcebergWarehouse(root).pathOf("t")
+    saveDuring(root, _.append("t", schema, batches(2L -> 20L)))(
+      _.saveToFile(path, scan("src"), Map("format" -> "iceberg"))
+    )
+    contentOf(root) shouldBe Seq(Seq(9L, 90L))
+  }
+
   test("should not save rows from a listing of the table that is older than the last append") {
     val root = newRoot()
     val w    = IcebergWarehouse(root)

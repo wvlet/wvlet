@@ -13,14 +13,14 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
-private[lstore] trait RealPathCompat:
+private[catalog] trait RealPathCompat:
   /**
     * The path of the local file or folder at `path` without symbolic links, or None if it's missing
     */
   def realPath(path: String): Option[String]
 
 /** Local paths without symbolic links, so that one file has one name */
-private[lstore] object RealPath extends RealPathCompatImpl:
+private[catalog] object RealPath extends RealPathCompatImpl:
   /** The absolute `path` with the links of its longest existing part followed */
   def of(path: String): String = realPath(path).getOrElse {
     val slash = path.lastIndexOf('/')
