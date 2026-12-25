@@ -110,6 +110,21 @@ final class Batch private (
       sels = null
     this
 
+  /** This batch, whose nested and binary values its holder has reserved ([[ObjVec.held]]) */
+  private[engine] def held: Batch =
+    if columns.exists(_.isInstanceOf[ObjVec]) then
+      Batch(
+        columns.map {
+          case o: ObjVec =>
+            o.held
+          case v =>
+            v
+        },
+        size
+      )
+    else
+      this
+
   def isEmpty: Boolean        = size == 0
   def row(i: Int): Array[Any] = Array.tabulate(cols.length)(c => column(c).get(i))
 
