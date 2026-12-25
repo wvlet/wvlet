@@ -17,6 +17,7 @@ import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.analyzer.AccessCheck
@@ -31,6 +32,7 @@ import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LongLiteral
@@ -38,6 +40,7 @@ import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
+import scala.util.control.NonFatal
 
 /**
   * The engine-agnostic `ExecutionPlan` interpreter shared by every platform: walks the plan, tracks
@@ -381,12 +384,77 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
 
     val executionPlan = ExecutionPlanner.plan(u, targetStatement)(using ctx)
-    val result        = execute(executionPlan, ctx)
+    val result        = readingBuiltModels(ctx)(execute(executionPlan, ctx))
 
     workEnv.info(s"Completed ${u.sourceFile.fileName}")
     result
 
   end executeSelectedStatement
+
+  private var readsBuiltModels = false
+
+  /**
+    * Read the tables of the models that `wvlet build` persisted instead of running their queries
+    * again, and tell which on stderr. For a CLI: the default is to run every model's query
+    */
+  def setReadsBuiltModels(enabled: Boolean): this.type =
+    readsBuiltModels = enabled
+    this
+
+  /** The connector that statements run on, when it is the profile's default engine */
+  protected def activeDefaultEngine: Option[ConnectorConfig]
+
+  /** The columns of a table of the active SQL engine, None when it has no such table */
+  protected def columnsOf(table: TableName)(using Context): Option[SchemaType]
+
+  private def readingBuiltModels[A](context: Context)(body: => A): A =
+    val global = context.global
+    val engine = activeDefaultEngine.filter(_ => readsBuiltModels)
+    engine match
+      case None =>
+        body
+      case Some(config) =>
+        // `use` may have switched to another engine meanwhile, which has none of the tables
+        val reader = BuiltModelReader(
+          config,
+          context,
+          table => activeDefaultEngine.flatMap(_ => builtTable(config, table)(using context))
+        )
+        global.builtModelOf =
+          (scan, symbol) =>
+            if activeDefaultEngine.isDefined then
+              reader.relationFor(scan, symbol)
+            else
+              None
+        try
+          body
+        finally
+          global.builtModelOf = (_, _) => None
+          try
+            reader.notice(System.currentTimeMillis()).foreach(Console.err.println)
+          catch
+            case NonFatal(e) =>
+              debug(s"Can't tell the built tables that were read: ${e.getMessage}")
+
+  private def builtTable(engine: ConnectorConfig, table: TableName)(using
+      Context
+  ): Option[BuiltTable] =
+    activeEngineSession match
+      case Some(session) =>
+        session.builtTable(table.fullName)
+      case None if engine.dbType == DBType.DuckDB =>
+        // A database file tells the time of its last write only, and one in memory has no build
+        engine
+          .properties
+          .get("path")
+          .map(_.toString)
+          .filter(SourceIO.existsFile)
+          .flatMap { path =>
+            val writtenAt = SourceIO.lastUpdatedAt(path) max SourceIO.lastUpdatedAt(s"${path}.wal")
+            columnsOf(table).map(BuiltTable(_, builtBeforeMillis = Some(writtenAt)))
+          }
+      case None =>
+        None
 
   private var executing = false
 
@@ -753,7 +821,11 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           checkDatabaseAlias(ddl)
           report(executeDDL(ddl))
         case ExecuteFlow(flow) =>
-          report(executeFlow(flow))
+          // A flow builds its own tables, from the queries of the models it reads
+          val built = context.global.builtModelOf
+          context.global.builtModelOf = (_, _) => None
+          try report(executeFlow(flow))
+          finally context.global.builtModelOf = built
         case ExecuteValDef(v) =>
           ValEvaluator.bind(v)(queryAllRows)
           QueryResult.empty

@@ -33,6 +33,7 @@ import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.DataType.UnresolvedType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -203,6 +204,23 @@ class QueryExecutor(
 
   // The active connector: a SQL engine, or the in-process wvlet engine
   private def activeConnector: Connector = connectorOf(activeEngine)
+
+  override protected def activeDefaultEngine: Option[ConnectorConfig] = Some(activeEngine).filter(
+    _ == defaultProfile.defaultEngine
+  )
+
+  override protected def columnsOf(table: TableName)(using context: Context): Option[SchemaType] =
+    given QueryProgressMonitor = context.queryProgressMonitor
+    val db                     = activeDBConnector
+    val database               = table
+      .catalog
+      .getOrElse(
+        db.runQuery("select current_database()") { rs =>
+          rs.next()
+          rs.getString(1)
+        }
+      )
+    db.getTableDef(database, table.schema.getOrElse("main"), table.name).map(_.schemaType)
 
   // The in-process engine session when the active connector is a `wvlet` engine, which runs
   // typed plans directly instead of SQL

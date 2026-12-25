@@ -64,7 +64,7 @@ class WvletREPLMain(
     * with `TerminalIO.inMemory(...)`.
     */
   private[cli] def replDesign(isInteractive: Boolean): Design =
-    val currentProfile: Profile = replOpts.resolveProfile
+    val currentProfile: Profile = replOpts.resolveProjectProfile
 
     val selectedCatalog = currentProfile.defaultEngine.catalog
     val selectedSchema  = currentProfile.defaultEngine.schema
@@ -106,7 +106,7 @@ class WvletREPLMain(
             currentProfile,
             workEnv,
             QueryExecutorConfig().withItemStore(itemStore)
-          ).setGroupPreview(true)
+          ).setGroupPreview(true).setReadsBuiltModels(!replOpts.inlinesModels)
       }
       .bindInstance[WvletScriptRunnerConfig](
         WvletScriptRunnerConfig(
