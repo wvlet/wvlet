@@ -25,6 +25,16 @@ where amount >= min_amount
 
 The name says what the number means, and you can change the number in one place. A `val` is visible in the rest of the file.
 
+Wvlet computes a `val` once, and it keeps that value for the whole run. You can see it with `random`, a function that returns another number each time it runs:
+
+```wvlet run
+val number = random()
+
+select number as first_use, number as second_use
+```
+
+Both columns have the same number. If you wrote `random()` twice in the `select`, they would differ. Run the query again, and you get a new number, because it is a new run.
+
 ## Named Steps
 
 Some queries read two tables, and one of the two needs its own query. The next example compares the total of each shop with a target. The totals come from a `group by`, so they have to be ready before the `join`. `with` gives that query a name:

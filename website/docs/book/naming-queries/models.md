@@ -87,7 +87,7 @@ A parameter needs a type, such as `string` here. Its name must differ from the c
 
 ## When a Model Runs
 
-A model holds no rows. The definition stores the query, and the query runs each time you read the model. You can see it with `random`, a function that returns another number each time it runs:
+A model holds no rows. The definition stores the query, and the query runs each time you read the model. You can see it with `random`, which you know from the previous section:
 
 ```wvlet title="dice.wv"
 model dice = {

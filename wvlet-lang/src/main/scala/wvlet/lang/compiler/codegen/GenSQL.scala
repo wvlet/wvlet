@@ -746,20 +746,29 @@ object GenSQL extends Phase("generate-sql"):
       case _ =>
         None
 
-  /** Bind a val to its value, in which the vals before it are replaced by theirs */
-  def bindVal(v: ValDef)(using ctx: Context): Unit =
+  /**
+    * Bind a val to its expression, in which the vals before it are replaced by theirs. A runner
+    * calls ValEvaluator.bind instead, which also computes the parts that could change
+    *
+    * @param evaluate
+    *   Computes parts of the expression, before the name of the val is in scope: a query in the
+    *   expression may have a column of that name
+    */
+  def bindVal(v: ValDef, evaluate: Expression => Expression = identity)(using ctx: Context): Unit =
     val (rename, bind) = bindingRules(Set(v.name.name))
     val expr           = ExpressionEvaluator
       .eval(v.expr)
       .transformUpExpression(rename)
       .transformUpExpression(bind)
+    val value = evaluate(expr)
     v.symbol.symbolInfo = ValSymbolInfo(
       ctx.owner,
       v.symbol,
       v.name,
-      expr.dataType,
-      expr,
-      ctx.compilationUnit
+      value.dataType,
+      value,
+      ctx.compilationUnit,
+      isEvaluated = value ne expr
     )
     ctx.enter(v.symbol)
 
@@ -1588,12 +1597,35 @@ object GenSQL extends Phase("generate-sql"):
     val constantKey: PartialFunction[Expression, Expression] =
       case g: UnresolvedGroupingKey if !g.name.isEmpty && isIntegerLiteral(g.child) =>
         g.copy(child = Cast(g.child, DataType.LongType, false, g.child.span))
-    r.transformUpExpressions(rename)
+    evaluatedTableVals(r)
+      .transformUpExpressions(rename)
       .transformUpExpressions(computedKey)
       .transformUpExpressions(bind)
       .transformUpExpressions(constantKey)
       .asInstanceOf[Relation]
   end substituteContextBindings
+
+  /**
+    * A read of a table val holds a copy of its rows, made when the query was typed. Replace the
+    * rows by the evaluated ones
+    */
+  private def evaluatedTableVals(r: Relation)(using ctx: Context): Relation = r
+    .transformUp { case v: Values =>
+      v.schema match
+        case s: DataType.SchemaType =>
+          ctx.scope.lookupSymbol(Name.termName(s.typeName.name)).map(_.symbolInfo) match
+            case Some(info: ValSymbolInfo) if info.isEvaluated && info.expr.span == v.span =>
+              info.expr match
+                case rows: ArrayConstructor =>
+                  v.copy(rows = rows.values)
+                case _ =>
+                  v
+            case _ =>
+              v
+        case _ =>
+          v
+    }
+    .asInstanceOf[Relation]
 
   /**
     * The nearest context that isn't of a model's body: that of the query, where vals and for-loop

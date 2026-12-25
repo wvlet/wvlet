@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelTest
 import wvlet.lang.compiler.planner.ExecutionPlanner
@@ -55,7 +54,7 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
       .unit
       .resolvedPlan
       .traverse { case v: ValDef =>
-        GenSQL.bindVal(v)
+        ValEvaluator.bind(v)(q => query(q, Int.MaxValue, ctx))
       }
     val failures          = List.newBuilder[String]
     var last: QueryResult = QueryResult.empty
