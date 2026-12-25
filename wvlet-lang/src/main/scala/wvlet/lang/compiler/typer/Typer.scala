@@ -1915,7 +1915,15 @@ object Typer extends Phase("typer") with LogSupport:
         expr.children.foreach(typeExpression)
 
     // Apply expression rules - modifies tpe field in place, returns same instance
-    TyperRules.exprRules.applyOrElse(expr, identity[Expression])
+    TyperRules.exprRules.applyOrElse(expr, identity[Expression]) match
+      case f: FunctionApply =>
+        f.tpe match
+          case t: DataType =>
+            f.tpe = FunctionInliner.lambdaResultType(t, f)
+          case _ =>
+        f
+      case other =>
+        other
 
   end typeExpression
 

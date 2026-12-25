@@ -64,6 +64,21 @@ class LambdaTypingTest extends UniTest:
         fail(s"Expected a function type, but got ${other}")
   }
 
+  test("type the lambda parameter of a call on the result of another lambda call") {
+    val List(_, afterFilter) =
+      compileLambdas("select ['a', 'b'].filter(x -> x > 'a').transform(y -> y) as a"): @unchecked
+    afterFilter.args.head.dataType shouldBe DataType.StringType
+
+    for t <- List(DBType.DuckDB, DBType.Trino) do
+      val sql = generateSQL(
+        "select ['a', 'b'].transform(x -> x.upper).filter(y -> y.lower > 'a').transform(z -> z.trim) as a",
+        t
+      )
+      sql shouldContain "upper(x)"
+      sql shouldContain "lower(y)"
+      sql shouldContain "trim(z)"
+  }
+
   test("type both parameters of reduce with the element type") {
     val List(l) = compileLambdas("select ['a', 'b'].reduce((acc, s) -> acc + s) as a"): @unchecked
     l.args.map(_.dataType) shouldBe List(DataType.StringType, DataType.StringType)
