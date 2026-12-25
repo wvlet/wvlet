@@ -109,94 +109,21 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case _ =>
           val stmts = statements()
           PackageDef(EmptyName, stmts, unit.sourceFile, spanFrom(t))
-    attachComments(plan)
+    CommentAttachment.attach(plan, scanner.getCommentTokens())
+    plan
 
   private var lastToken: TokenData[WvletToken] = null
   private var lastNode: SyntaxTreeNode         = null
-
-  /**
-    * Attach comment tokens to syntax tree nodes (LogicalPlan or Expression).
-    *
-    *   - If a comment token follows a node in the same line, it will be attached as a post comment
-    *   - Otherwise, the comment will be attached to the following node.
-    *
-    * @param l
-    * @return
-    */
-  private def attachComments(l: LogicalPlan): LogicalPlan =
-    val comments      = scanner.getCommentTokens()
-    lazy val allNodes = l.nodesInSourceOrder
-
-    def attachComments(
-        comments: List[TokenData[WvletToken]],
-        nodes: List[SyntaxTreeNode],
-        lastNode: SyntaxTreeNode
-    ): Unit =
-      val lastLine = src.offsetToLine(lastNode.span.end)
-
-      def attachLineComment(lst: List[TokenData[WvletToken]]): List[TokenData[WvletToken]] =
-        lst match
-          case Nil =>
-            Nil
-          case c :: rest =>
-            val commentLine = src.offsetToLine(c.span.end)
-            if lastNode.span.end <= c.span.start && lastLine == commentLine then
-              // If the comment fits in the same line, attach it to the previous node
-              trace(
-                s"<-- ${c} to ${lastNode.nodeName}(${lastNode.sourceLocationOfCompilationUnit})"
-              )
-              lastNode.withPostComment(c)
-              attachLineComment(rest)
-            else
-              lst
-
-      def attachPrecedingComments(lst: List[TokenData[WvletToken]]): List[TokenData[WvletToken]] =
-        lst match
-          case Nil =>
-            Nil
-          case c :: rest =>
-            if c.span.end <= lastNode.span.start then
-              trace(
-                s"--> ${c} to ${lastNode.nodeName}(${lastNode.sourceLocationOfCompilationUnit})"
-              )
-              lastNode.withComment(c)
-              attachPrecedingComments(rest)
-            else
-              lst
-
-      nodes match
-        case Nil =>
-          // Attach remaining comments to the last node
-          val remainingComments = attachLineComment(comments)
-          // Attach end-of-file comments to the PackageNode
-          val packageNode = allNodes.head
-          remainingComments.foreach { c =>
-            packageNode.withPostComment(c)
-          }
-        case n :: rest =>
-          if lastNode.span.start == n.span.start then
-            // Select the most inner node if the start point is the same
-            attachComments(comments, rest, n)
-          else
-            // Attach the preceding comments to the last node
-            var remainingComments = attachPrecedingComments(comments)
-            // Attach end-of-line comments to the last node
-            remainingComments = attachLineComment(remainingComments)
-            attachComments(remainingComments, rest, n)
-    end attachComments
-
-    if comments.nonEmpty && allNodes.nonEmpty then
-      val sortedComments = comments.sortBy(_.span.end)(using Ordering.Int)
-      attachComments(sortedComments, allNodes.tail, allNodes.head)
-
-    l
-
-  end attachComments
 
   // private def sourceLocation: SourceLocation = SourceLocation(unit.sourceFile, nodeLocation())
   def consume(expected: WvletToken)(using code: SourceCode): TokenData[WvletToken] =
     val t = scanner.nextToken()
     if t.token == expected then
+      if expected == WvletToken.COMMA && lastToken != null && lastToken.token == WvletToken.COMMA
+      then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException("Nothing between two commas. Remove one of them", t.sourceLocation)
       lastToken = t
       t
     else
@@ -3652,7 +3579,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def addColumnsExpr(input: Relation): Relation = node {
     val t      = consume(WvletToken.ADD)
     val toLeft = toLeftOrRight(defaultLeft = false)
-    val items  = selectItems()
+    val items  = itemsOf(t)(selectItems())
     if toLeft then
       PrependColumnsToRelation(input, items, spanFrom(t))
     else
@@ -3661,7 +3588,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   def excludeColumnExpr(input: Relation): ExcludeColumnsFromRelation = node {
     val t     = consume(WvletToken.EXCLUDE)
-    val items = columnList()
+    val items = itemsOf(t)(columnList())
     ExcludeColumnsFromRelation(input, items, spanFrom(t))
   }
 
@@ -3684,6 +3611,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           first :: commaSeparated(canStart)(item)
         case _ =>
           List(first)
+
+  /** The items of the operator `op`, which needs at least one */
+  private def itemsOf[A](op: TokenData[WvletToken])(items: List[A]): List[A] =
+    if items.isEmpty then
+      val end  = lastToken.offset + lastToken.length
+      val name = src.getContent.slice(op.offset, end).mkString.stripSuffix(",").trim
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(s"`${name}` needs at least one item after it", op.sourceLocation)
+    items
 
   private def columnList(): List[Identifier] =
     commaSeparated(_.tokenType != TokenType.Keyword)(() => identifierSingle())
@@ -3784,7 +3721,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           nextItem()
 
     nextItem()
-    RenameColumnsFromRelation(relation, items.result(), spanFrom(t))
+    RenameColumnsFromRelation(relation, itemsOf(t)(items.result()), spanFrom(t))
   }
 
   def shiftColumnsExpr(input: Relation): ShiftColumns = node {
@@ -3793,13 +3730,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     val isLeftShift = toLeftOrRight(defaultLeft = true)
 
     val items =
-      commaSeparated(_.tokenType != TokenType.Keyword)(() => qualifiedColumn(identifierSingle()))
+      itemsOf(t) {
+        commaSeparated(_.tokenType != TokenType.Keyword)(() => qualifiedColumn(identifierSingle()))
+      }
     ShiftColumns(input, isLeftShift, items, spanFrom(t))
   }
 
   def groupByExpr(input: Relation): GroupBy = node {
     val t = consume(WvletToken.GROUP)
     consume(WvletToken.BY)
+    // With no keys, all rows are one group. SQL's HAVING without GROUP BY is converted to this
     val items = groupByItemList()
     GroupBy(input, items, spanFrom(t))
   }
@@ -3823,7 +3763,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         SingleColumn(key, key, g.span)
       }
     // report _1, _2, agg_expr...
-    val items = selectItems()
+    val items = itemsOf(t)(selectItems())
     Agg(input, groupingKeys, items, spanFrom(t))
   }
 
@@ -3877,14 +3817,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
     val t = consume(WvletToken.PIVOT)
     consume(WvletToken.ON)
-    val keys = pivotKeys
+    val keys = itemsOf(t)(pivotKeys)
 
     val groupByItems =
       scanner.lookAhead().token match
         case WvletToken.GROUP =>
-          consume(WvletToken.GROUP)
+          val g = consume(WvletToken.GROUP)
           consume(WvletToken.BY)
-          groupByItemList()
+          itemsOf(g)(groupByItemList())
         case _ =>
           Nil
     Pivot(input, keys, groupByItems, spanFrom(t))
@@ -3951,7 +3891,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def selectExpr(input: Relation): Relation = node {
     val t             = consume(WvletToken.SELECT)
     def proj: Project =
-      val items = selectItems()
+      val items = itemsOf(t)(selectItems())
       Project(input, items, spanFrom(t))
 
     scanner.lookAhead().token match
@@ -5343,7 +5283,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   def stringLiteral(): StringLiteral = node {
-    val t = scanner.nextToken()
+    val t = consumeToken()
     t.token match
       case WvletToken.SINGLE_QUOTE_STRING =>
         SingleQuoteString(t.str, t.span)

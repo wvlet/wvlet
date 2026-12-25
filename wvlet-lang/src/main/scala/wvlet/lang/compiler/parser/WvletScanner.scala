@@ -62,8 +62,10 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         current.offset
     val tempScanner = WvletScanner(
       sourceFile,
-      config.copy(startFrom = startPos, skipComments = true)
+      // An error ahead is reported when the parser reads that far
+      config.copy(startFrom = startPos, skipComments = true, reportErrorToken = true)
     )
+    tempScanner.currentRegion = tokenRegion
     val tokens = Array.newBuilder[TokenData[WvletToken]]
     var count  = 0
     while count < maxTokens && tempScanner.currentToken.token != WvletToken.EOF do
@@ -82,10 +84,11 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
     // If the next token is already set, use it, otherwise fetch the next token
     if next.token == WvletToken.EMPTY then
       current.lastOffset = lastCharOffset
+      tokenRegion = currentRegion
       currentRegion match
         case s: InString =>
           startStringPart(s.multiline)
-        case InBackquoteString(outer) =>
+        case _: InBackquoteString =>
           getBackquotePart()
         case _ =>
           fetchToken()
@@ -154,12 +157,9 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       case '/' =>
         scanSlash()
       case SU =>
-        current.token = WvletToken.EOF
-        current.str = ""
+        getEndOfFile(WvletToken.EOF)
       case _ =>
-        putChar(ch)
-        nextChar()
-        finishNamedToken()
+        getSymbol()
 
     end match
 
@@ -192,6 +192,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   private def startStringPart(multiline: Boolean): Unit =
     current.offset = charOffset - 1
+    tokenRegion = currentRegion
     getStringPart(multiline)
 
   private def keepsDollarEscape: Boolean =
@@ -246,7 +247,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             putChar(ch)
             nextChar()
             getStringPart(multiline)
-      case SU if multiline && !isAtEnd =>
+      case SU if !isAtEnd =>
         putChar(ch)
         nextRawChar()
         getStringPart(multiline)
@@ -258,7 +259,6 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             case _ =>
               offset
         failUnclosed("string", start)
-        reportError("unexpected end of file in string interpolation", start)
       case _ =>
         putChar(ch)
         nextRawChar()
@@ -283,7 +283,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   override protected def getBackQuoteString(): Unit =
     if current.token == BACKQUOTE_INTERPOLATION_PREFIX then
-      currentRegion = InBackquoteString(currentRegion)
+      currentRegion = InBackquoteString(offset, currentRegion)
       nextRawChar()
       if ch == '`' then
         nextChar()
@@ -297,6 +297,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
       // Regular backquote string
       super.getBackQuoteString()
 
+  @tailrec
   private def getBackquotePart(): Unit =
     (ch: @switch) match
       case '`' => // end of string
@@ -329,8 +330,14 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
             putChar(ch)
             nextChar()
             getBackquotePart()
-      case SU =>
-        reportError(s"unexpected end of file in string interpolation", offset)
+      case SU if isAtEnd =>
+        val start =
+          currentRegion match
+            case b: InBackquoteString =>
+              b.start
+            case _ =>
+              offset
+        failUnclosed("quoted name", start)
       case _ =>
         putChar(ch)
         nextRawChar()

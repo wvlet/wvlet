@@ -224,6 +224,29 @@ object DataFileWriter extends LogSupport:
 
   end writeParquet
 
+  // Whether the non-null lists of a column have LongListValues values on average, as embeddings do
+  private def hasLongLists(schema: Schema, head: Seq[Batch]): Boolean = schema
+    .fields
+    .indices
+    .filter(schema(_).ptype.isInstanceOf[PType.ListT])
+    .exists { c =>
+      var lists  = 0L
+      var values = 0L
+      head.foreach { b =>
+        val v    = b.column(c)
+        val rows = math.min(b.size, 1000)
+        var i    = 0
+        while i < rows do
+          v.get(i) match
+            case l: Seq[?] =>
+              lists += 1
+              values += l.size
+            case _ =>
+          i += 1
+      }
+      lists > 0 && values >= lists * LongListValues
+    }
+
   // Writes the non-empty batches and closes the writer, aborting it on an error
   private def writeBatches(
       writer: ParquetBatchWriter,
@@ -267,9 +290,9 @@ object DataFileWriter extends LogSupport:
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
     * with the Parquet `field_id`s as [[parquetBytes]] takes them. A row group ends at about
-    * `rowGroupRows` rows, if not at uni's size limit before: scans read row groups in parallel, so
-    * a file of one large row group is read by one thread. Returns the closed writer, which knows
-    * the file's statistics
+    * `rowGroupRows` rows, if not at uni's size limit before, or at [[LongListRowGroupBytes]] with
+    * long lists: scans read row groups in parallel, so a file of one large row group is read by one
+    * thread. Returns the closed writer, which knows the file's statistics
     */
   def writeParquet(
       out: java.io.OutputStream,
@@ -294,7 +317,9 @@ object DataFileWriter extends LogSupport:
     // Rows this large fill a row group by its bytes long before its rows.
     // Asking `rest` for more here would take rows of the next file, which starts by bytes written
     val bounded =
-      if sampled >= SampleRows && bytes < options.rowGroupSize then
+      if rowGroupRows < Int.MaxValue && hasLongLists(schema, head) then
+        options.withRowGroupSize(options.rowGroupSize.min(LongListRowGroupBytes))
+      else if sampled >= SampleRows && bytes < options.rowGroupSize then
         options.withRowGroupSize(rowGroupBytes(pschema, schema, options, head, rowGroupRows))
       else
         options
@@ -354,6 +379,14 @@ object DataFileWriter extends LogSupport:
 
   /** [[RowGroupRows]] on an object store, where a scan sends requests for each row group */
   val ObjectStoreRowGroupRows: Int = 1 << 20
+
+  /**
+    * The bytes of a row group with long lists. A Parquet reader decodes the lists of a whole row
+    * group to return one of its rows, as an indexed vector search does for each candidate
+    */
+  val LongListRowGroupBytes: Long = 8L << 20
+
+  private val LongListValues = 128
 
   private val SampleRows = 16 * 1024
   // The first rows of a file may take far fewer bytes than later ones

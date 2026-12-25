@@ -525,35 +525,29 @@ object WvletREPL extends LogSupport:
     var toContinue = true
     var lastOffset = 0
     while toContinue do
-      try
-        val t = scanner.nextToken()
+      val t = scanner.nextToken()
 
-        // Extract the raw string between the last offset and the current token
-        val rawString: String = src.getContent.slice(lastOffset, t.offset + t.length).mkString
-        lastOffset = t.offset + t.length
+      // Extract the raw string between the last offset and the current token
+      val rawString: String = src.getContent.slice(lastOffset, t.offset + t.length).mkString
+      lastOffset = t.offset + t.length
 
-        t.token match
-          case WvletToken.EOF =>
-            toContinue = false
-          case WvletToken.ERROR =>
-            builder.append(rawString)
-          case WvletToken.COMMENT =>
-            colored(rawString, AnsiColor.YELLOW)
-          case WvletToken.DOC_COMMENT =>
-            colored(rawString, AnsiColor.BLUE)
-          case token if token.isLiteral =>
-            colored(rawString, AnsiColor.GREEN)
-          case token if token.isKeyword =>
-            colored(rawString, AnsiColor.CYAN)
-          case WvletToken.IDENTIFIER =>
-            colored(rawString, AnsiColor.WHITE)
-          case _ =>
-            builder.append(rawString)
-      catch
-        case e: WvletLangException if e.statusCode == StatusCode.UNCLOSED_MULTILINE_LITERAL =>
-          // Skip the rest of the line
-          builder.append(src.getContent.slice(lastOffset, src.getContent.length).mkString)
+      t.token match
+        case WvletToken.EOF =>
           toContinue = false
+        case WvletToken.ERROR =>
+          builder.append(rawString)
+        case WvletToken.COMMENT =>
+          colored(rawString, AnsiColor.YELLOW)
+        case WvletToken.DOC_COMMENT =>
+          colored(rawString, AnsiColor.BLUE)
+        case token if token.isLiteral =>
+          colored(rawString, AnsiColor.GREEN)
+        case token if token.isKeyword =>
+          colored(rawString, AnsiColor.CYAN)
+        case WvletToken.IDENTIFIER =>
+          colored(rawString, AnsiColor.WHITE)
+        case _ =>
+          builder.append(rawString)
     end while
 
     builder.toString
