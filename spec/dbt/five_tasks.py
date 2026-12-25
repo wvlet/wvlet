@@ -13,6 +13,7 @@ counts them, times the commands, and checks the rows at the end. It works in a t
 import argparse, csv, difflib, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 
 import duckdb
@@ -34,6 +35,14 @@ shop:
       type: duckdb
       path: shop.duckdb
       threads: 4
+"""
+# The least that dbt needs, for the task that writes it
+SHORT_PROFILE = """\
+shop:
+  outputs:
+    default:
+      type: duckdb
+      path: shop.duckdb
 """
 
 
@@ -87,7 +96,7 @@ START = Task(
     empty=True,
     dbt=[
         Write("dbt_project.yml", "name: shop\nprofile: shop\n"),
-        Write("profiles.yml", PROFILE),
+        Write("profiles.yml", SHORT_PROFILE),
         Write("models/schema.yml", """\
 sources:
   - name: raw
@@ -304,12 +313,9 @@ class Dbt(Tool):
     def rows(self, folder, query):
         """The rows of the built tables as CSV lines, after a line of the column names"""
         with duckdb.connect(str(folder / "shop.duckdb"), read_only=True) as con:
-            try:
-                result = con.sql(query)
-                return [",".join("" if v is None else str(v) for v in r)
-                        for r in [result.columns, *result.fetchall()]]
-            except duckdb.Error as e:
-                return [f"error: {e}"]
+            result = con.sql(query)
+            return [",".join("" if v is None else str(v) for v in r)
+                    for r in [result.columns, *result.fetchall()]]
 
 
 class Wvlet(Tool):
@@ -340,7 +346,9 @@ class Wvlet(Tool):
 
     def rows(self, folder, query):
         code, out = self.script(folder, [f"import '{folder}/target/lstore/main' as built", query])
-        return out.strip().splitlines() if code == 0 else [f"error: {out}"]
+        if code != 0:
+            raise RuntimeError(f"{query}\n{out}")
+        return out.strip().splitlines()
 
 
 def changed_lines(old, new):
@@ -421,6 +429,8 @@ def main():
     p.add_argument("--verbose", action="store_true", help="print the output of every command")
     args = p.parse_args()
     launcher = Path(args.wvlet).absolute()
+    if launcher.name != "wvlet" or not os.access(launcher, os.X_OK):
+        p.error(f"{launcher} is not a wvlet launcher")
 
     work = Path(tempfile.mkdtemp(prefix="five-tasks-")).resolve()
     try:
@@ -434,10 +444,10 @@ def main():
 
 
 def measure(tools, args, launcher):
-    version = tools[1].sh(tools[1].work, "wvlet --version")[1].strip()
-    aot = (launcher.parent.parent / "runtime").exists()
-    print(f"{version} ({'with' if aot else 'WITHOUT'} the bundled Java runtime of a release), "
-          f"dbt-core 1.12.8, dbt-duckdb 1.12.0\n{platform.system()} {platform.machine()}, "
+    wvlet = tools[1].sh(tools[1].work, "wvlet --version")[1].strip()
+    aot = (launcher.parent.parent / "runtime" / "wvlet.aot").exists()
+    print(f"{wvlet} ({'with' if aot else 'WITHOUT'} the AOT cache of a release), "
+          f"dbt-core {version('dbt-core')}, dbt-duckdb {version('dbt-duckdb')}\n{platform.system()} {platform.machine()}, "
           f"{os.cpu_count()} cores, load {os.getloadavg()[0]:.1f}, rounds: {args.rounds}\n")
 
     results = {}  # (task, tool) -> commands, characters, lines, correct, times
