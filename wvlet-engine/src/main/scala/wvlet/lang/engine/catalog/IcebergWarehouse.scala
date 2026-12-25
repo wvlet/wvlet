@@ -389,28 +389,25 @@ class IcebergWarehouse(
 
   /** Adds rows already cast to the table schema */
   override def append(key: String, schema: Schema, batches: Seq[Batch]): ManagedTable =
-    insertUnmatched(key, schema, batches, None, Nil)
+    insertUnmatched(key, schema, batches, None, Nil, None)
 
   /**
-    * Only the rows that the statement read, and rows with the same declared unique keys, can
-    * conflict
+    * Only the rows that the statement read, and rows with the same `inserted` or declared unique
+    * keys, can conflict
     */
   override def insertUnmatched(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): ManagedTable =
     val own   = readsOf(key, reads)
-    val since = listingsOf(key, reads)
-      .headOption
-      .map(_.state)
-      .filter(_ => own.nonEmpty || hasDeclaredKeys(key, schema))
-      .orElse(own.flatMap(_.state).headOption)
-    since match
+    val since = listingsOf(key, reads).map(_.state) ++ own.flatMap(_.state)
+    since.headOption match
       case Some(state) =>
-        appendNew(key, schema, batches, own, state)
+        appendNew(key, schema, batches, own, state, inserted)
       case None =>
         writeAfter(key, own) {
           IcebergWriter.write(
@@ -435,24 +432,23 @@ class IcebergWarehouse(
   ): ManagedTable =
     readsOf(key, reads).flatMap(_.state).headOption match
       case Some(state) =>
-        appendNew(key, schema, batches, Nil, state)
+        appendNew(key, schema, batches, Nil, state, None)
       case None =>
-        insertUnmatched(key, schema, batches, None, reads)
+        insertUnmatched(key, schema, batches, None, reads, None)
 
-  // Adds rows whose declared unique keys aren't in the table at `since`
+  // Adds rows whose `inserted` and declared unique keys aren't in the table at `since`
   private def appendNew(
       key: String,
       schema: Schema,
       batches: Seq[Batch],
       own: Seq[IcebergRead],
-      since: IcebergState
+      since: IcebergState,
+      inserted: Option[InsertedKeys]
   ): ManagedTable =
-    IcebergWriter.appendNew(pathOf(key), key, schema, batches, own, since)(metadataOf(key))
+    IcebergWriter.appendNew(pathOf(key), key, schema, batches, own, since, inserted)(
+      metadataOf(key)
+    )
     committed(key)
-
-  private def hasDeclaredKeys(key: String, schema: Schema): Boolean = IcebergRead
-    .metadataOf(pathOf(key))
-    .exists(IcebergNewKeys.declaredKeys(_, schema).nonEmpty)
 
   private def listingsOf(key: String, reads: Seq[TableRead]): Seq[IcebergListing] =
     val path = pathOf(key)
@@ -471,7 +467,8 @@ class IcebergWarehouse(
       files: Seq[String],
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): ManagedTable =
     if files.nonEmpty then
       val own      = readsOf(key, reads)
@@ -479,7 +476,7 @@ class IcebergWarehouse(
       val listings = listingsOf(key, reads)
       val newKeys  = listings
         .headOption
-        .map(l => IcebergNewKeys(path, schema, batches, files, l.state))
+        .map(l => IcebergNewKeys(path, schema, batches, files, l.state, inserted))
       // A file that got deletes is still there to replace, and its new copy would lack them
       val replace = checkedCommitOf(key, own, listings, newKeys)
       IcebergRead.writeAfter(replace.check()) {

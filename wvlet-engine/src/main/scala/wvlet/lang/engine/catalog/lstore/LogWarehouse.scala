@@ -27,6 +27,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
@@ -3793,7 +3794,8 @@ class LogWarehouse(
       schema: Schema,
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): WarehouseTable = appendUnique(key, schema, batches, Seq(filter), reads)
 
   override def appendUnique(
@@ -3903,7 +3905,8 @@ class LogWarehouse(
       files: Seq[String],
       batches: Seq[Batch],
       filter: Option[ParquetFilter],
-      reads: Seq[TableRead]
+      reads: Seq[TableRead],
+      inserted: Option[InsertedKeys]
   ): WarehouseTable =
     if files.isEmpty then
       table(key)

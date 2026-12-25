@@ -286,8 +286,9 @@ object IcebergWriter:
   ): Unit = commitChecked(path, schema, batches, replacing(files), replace)
 
   /**
-    * Adds `batches`, whose declared unique keys aren't in the table at `since`, to the one at
-    * `path`, shown as `name`. They were made from its rows at `reads`. `load` gives its metadata
+    * Adds `batches`, whose `inserted` and declared unique keys aren't in the table at `since`, to
+    * the one at `path`, shown as `name`. They were made from its rows at `reads`. `load` gives its
+    * metadata
     */
   private[catalog] def appendNew(
       path: String,
@@ -295,9 +296,10 @@ object IcebergWriter:
       schema: Schema,
       batches: Seq[Batch],
       reads: Seq[IcebergRead],
-      since: IcebergState
+      since: IcebergState,
+      inserted: Option[InsertedKeys] = None
   )(load: => Option[IcebergRead.Metadata]): Unit =
-    val keys  = IcebergNewKeys(path, schema, batches, Nil, since)
+    val keys  = IcebergNewKeys(path, schema, batches, Nil, since, inserted)
     val check = IcebergRead.checkedCommitOf(name, reads, Nil, Some(keys), onlyAdds = true)(load)
     IcebergRead.writeAfter(check.check())(
       commitChecked(path, schema, batches, optionsOf(ParquetWriteMode.Append), check)

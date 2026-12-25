@@ -296,10 +296,11 @@ class IcebergConcurrentCommandsTest extends UniTest:
             files: Seq[String],
             batches: Seq[Batch],
             filter: Option[ParquetFilter],
-            reads: Seq[TableRead]
+            reads: Seq[TableRead],
+            inserted: Option[InsertedKeys]
         ): ManagedTable =
           other.replace("t", schema, IcebergConcurrentCommandsTest.this.batches(1L -> 11L))
-          super.replaceFiles(key, schema, files, batches, filter, reads)
+          super.replaceFiles(key, schema, files, batches, filter, reads, inserted)
     other.replace("src", schema, batches(1L -> 12L))
     val e = intercept[WvletLangException](writerOf(w).appendTo("t", scan("src"), keys = Seq("k")))
     e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
@@ -391,10 +392,11 @@ class IcebergConcurrentCommandsTest extends UniTest:
         files: Seq[String],
         batches: Seq[Batch],
         filter: Option[ParquetFilter],
-        reads: Seq[TableRead]
+        reads: Seq[TableRead],
+        inserted: Option[InsertedKeys]
     ): ManagedTable =
       other()
-      super.replaceFiles(key, schema, files, batches, filter, reads)
+      super.replaceFiles(key, schema, files, batches, filter, reads, inserted)
 
   // Each changes the row of key 1
   private val rewrites: Seq[(String, TableWriter => Any)] = Seq(
