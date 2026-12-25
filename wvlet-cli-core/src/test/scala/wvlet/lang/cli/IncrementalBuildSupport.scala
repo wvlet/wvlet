@@ -1,7 +1,6 @@
 package wvlet.lang.cli
 
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
@@ -31,7 +30,7 @@ trait IncrementalBuildSupport:
     val p       = profile.getOrElse(WvletBuildOption(workFolder = dir).resolveProfile)
     val builder = ModelBuilder(p, workEnv)
     val result  =
-      try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh, at)
+      try builder.build(ModelBuildPlan.planOn(p, dir, workEnv, select), fullRefresh, at)
       finally builder.close()
     if result.hasError then
       fail(

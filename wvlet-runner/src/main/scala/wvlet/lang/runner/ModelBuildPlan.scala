@@ -14,6 +14,9 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
@@ -34,9 +37,11 @@ import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
+import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.pipeline.ModelOrder
 import wvlet.lang.compiler.pipeline.ModelGraph
+import wvlet.lang.compiler.typer.ColumnNotFound
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -236,9 +241,35 @@ object ModelBuildPlan:
     .getOrElse(profile.defaultEngine)
 
   /**
-    * Compile the work folder and plan a build of the selected models. The wvlet engine types the
-    * data files they read when it runs `inProcess`, rather than on a remote server, with its
-    * `binaryAsString`
+    * Compile the work folder and plan a build of the selected models on `profile`, whose default
+    * engine types the tables and files they read. A selected model that reads a column its source
+    * doesn't have fails here, before anything runs
+    */
+  def planOn(
+      profile: Profile,
+      workFolder: String,
+      workEnv: WorkEnv,
+      selectors: List[String]
+  ): ModelBuildPlan =
+    val engine = profile.defaultEngine
+    BuildSourceCatalog.withCatalogOf(profile, workEnv) { sources =>
+      plan(
+        workFolder,
+        workEnv,
+        selectors,
+        engine.dbType,
+        inProcess = WvletEngineSession.isInProcess(engine),
+        binaryAsString = WvletEngineSession.readsBinaryAsString(engine),
+        schemaFiles = profile.schemaFiles,
+        sources = sources,
+        defaultSchema = engine.schema
+      )
+    }
+
+  /**
+    * Compile the work folder and plan a build of the selected models. `sources` types the tables
+    * that they read, and without it, the wvlet engine types the data files they read when it runs
+    * `inProcess`, rather than on a remote server, with its `binaryAsString`
     */
   def plan(
       workFolder: String,
@@ -247,16 +278,30 @@ object ModelBuildPlan:
       dbType: DBType,
       inProcess: Boolean = true,
       binaryAsString: Boolean = false,
-      schemaFiles: Seq[String] = Nil
+      schemaFiles: Seq[String] = Nil,
+      sources: Option[Catalog] = None,
+      defaultSchema: Option[String] = None
   ): ModelBuildPlan =
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv, dbType = dbType)
-        .withSchemaFiles(schemaFiles)
+      CompilerOptions(
+        sourceFolders = List(workFolder),
+        workEnv = workEnv,
+        schema = defaultSchema,
+        dbType = dbType
+      ).withSchemaFiles(schemaFiles)
     )
     val typesFiles = inProcess && dbType == DBType.Wvlet
-    if typesFiles then
-      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
+    sources match
+      case Some(catalog) =>
+        // The units are parsed before the typer looks up the first table
+        lazy val targets = targetsOf(compiler)
+        compiler.setDefaultCatalog(
+          BuildSourceCatalog(catalog, t => targets.contains(relationOf(t, compiler)))
+        )
+      case None if typesFiles =>
+        WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path, binaryAsString)
+      case None =>
     val compileResult = compiler.compile()
     // Surface compile errors (e.g. an invalid model config) with their own status code
     compileResult.failureReport.toList match
@@ -268,6 +313,64 @@ object ModelBuildPlan:
     of(compileResult, selectors, typesFiles)
 
   end plan
+
+  /** The catalog, schema, and name of a relation on the default engine, as engines match them */
+  private def relationOf(t: TableName, compiler: Compiler): (String, String, String) = (
+    t.catalog.getOrElse(compiler.getDefaultCatalog.catalogName).toLowerCase,
+    t.schema.getOrElse(compiler.getDefaultSchema).toLowerCase,
+    t.name.toLowerCase
+  )
+
+  /** The relations that the models of the parsed units persist to on the default engine */
+  private def targetsOf(compiler: Compiler): Set[(String, String, String)] =
+    val targets = Set.newBuilder[(String, String, String)]
+    compiler
+      .localCompilationUnits
+      .foreach { unit =>
+        given Context = compiler.contextOf(unit)
+        unit
+          .unresolvedPlan
+          .traverse { case m: ModelDef =>
+            try
+              val spec = ModelBuildSpec.of(m)
+              if spec.isMaterialized && spec.engine.isEmpty then
+                targets += relationOf(TableName.parse(spec.targetName(m.name.name)), compiler)
+            catch
+              // Planning the graph reports an invalid config
+              case _: WvletLangException =>
+          }
+      }
+    targets.result()
+
+  /**
+    * Fail when a model to build, or one inlined into it, reads a column that its input doesn't
+    * have. Models of another connector are skipped, as the default engine's catalog typed them
+    */
+  private def checkColumns(
+      graph: ModelGraph,
+      selected: List[BuildModel],
+      unitOf: Map[String, CompilationUnit]
+  )(using Context): Unit =
+    val inlined = selected
+      .filter(_.spec.engine.isEmpty)
+      .map(_.model)
+      .flatMap(m => m :: graph.inlinedInto(m))
+      .distinctBy(_.name.name)
+    inlined.foreach { m =>
+      unitOf
+        .get(m.name.name)
+        .foreach { unit =>
+          unit
+            .typerErrors
+            .collectFirst {
+              case e: ColumnNotFound if m.span.start <= e.span.start && e.span.start < m.span.end =>
+                val ctx = summon[Context].withCompilationUnit(unit)
+                throw StatusCode
+                  .COLUMN_NOT_FOUND
+                  .newException(s"model ${m.name.name}: ${e.message}", e.sourceLocation(using ctx))
+            }
+        }
+    }
 
   /** Plan a build of the selected models of a compiled work folder */
   private def of(
@@ -322,13 +425,15 @@ object ModelBuildPlan:
           )
       }
     val selected = graph.buildOrder(graph.select(selectors))
+    val unitOf   = allModels.map((u, m) => m.name.name -> u).toMap
+    checkColumns(graph, selected, unitOf)
     ModelBuildPlan(
       unit,
       compileResult,
       graph,
       selected,
       ModelBuildPlanner.toFlow(graph, selected),
-      unitOf = allModels.map((u, m) => m.name.name -> u).toMap,
+      unitOf = unitOf,
       typesFiles = typesFiles
     )
 

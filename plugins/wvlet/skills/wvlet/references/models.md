@@ -61,6 +61,9 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   time; in one filter (`where d > current_date - '7 days':duration`) they form a time window, and
   a build deletes the rows leaving it and inserts those entering it (anywhere else they rebuild
   the model). `--full-refresh` rebuilds them all.
+- A build types the source tables and files that models read, so `email.lower` works on them, and a
+  misspelled source column fails before anything runs (also with `--dry-run`). Qualify the columns
+  of joined models by the model names (`stg_orders.customer_id`) or aliases.
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
